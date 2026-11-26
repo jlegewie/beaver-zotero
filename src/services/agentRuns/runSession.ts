@@ -118,7 +118,9 @@ export class RunSession {
 
     /**
      * Called when something outside the session's store that decides whether
-     * it is busy changes (its writer claim). Set by the registry.
+     * it is busy changes (its writer claim, connect loops, a retry commit, a
+     * resume being started), so the registry follows it at once. Set by the
+     * registry.
      */
     lifecycleListener: (() => void) | null = null;
 

@@ -122,6 +122,18 @@ describe('syncPause', () => {
         expect(resume).toHaveBeenCalledTimes(1);
     });
 
+    it('releases a forgotten pause within five minutes, after any live wait for the user', async () => {
+        const resume = vi.fn();
+        const { pauseSyncForMutatingRun } = await loadSyncPause(() => resume);
+
+        pauseSyncForMutatingRun('chat:run:s1:run-1');
+        // A run waits live for the user for about three minutes, holding sync.
+        await vi.advanceTimersByTimeAsync(4 * 60_000);
+        expect(resume).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(resume).toHaveBeenCalledTimes(1);
+    });
+
     it('releases through the idle safety timer', async () => {
         const resume = vi.fn();
         const delayIndefinite = vi.fn(() => resume);

@@ -50,9 +50,7 @@ import {
     addAgentActionsAtom,
     upsertAgentActionsAtom,
     threadAgentActionsAtom,
-    recordUndeliveredActionsAtom,
     resumeUnrecordedResultsAtom,
-    retryUnrecordedActionsNow,
     withUnrecordedResults,
     isAnnotationAgentAction,
     isEditAnnotationsAgentAction,
@@ -465,8 +463,6 @@ export function createWindowRunViewer(view: Store): RunViewer {
             if (view.get(profileSyncStatusAtom).kind !== 'ok') {
                 triggerProfileRefresh();
             }
-            // Re-send acknowledgements of applied actions the server has yet to record.
-            retryUnrecordedActionsNow();
         },
         recordFeatureCredit: (gate, grant) => windowSet(gate)(recordFeatureCreditGrantAtom, grant),
         markHighTokenUsage: (gate, runId) =>
@@ -490,12 +486,9 @@ export function createWindowRunViewer(view: Store): RunViewer {
         removeRunActions: (gate, runIds) =>
             windowSet(gate)(threadAgentActionsAtom, (prev) => prev.filter((action) => !runIds.includes(action.run_id))),
         replaceAgentActions: (gate, actions, runIds) => gate(() => {
-            view.set(threadAgentActionsAtom, withUnrecordedResults(view.get, view.set, actions, runIds));
+            view.set(threadAgentActionsAtom, withUnrecordedResults(actions, runIds));
             view.set(resumeUnrecordedResultsAtom);
         }),
-        // Whether or not the run still owns the chat.
-        recordUndeliveredActions: (info, revocationsAtRunStart) =>
-            void view.set(recordUndeliveredActionsAtom, info, revocationsAtRunStart),
 
         enrichToolCall: (part) => {
             const itemReferences = extractZoteroReferencesFromToolCall(part);

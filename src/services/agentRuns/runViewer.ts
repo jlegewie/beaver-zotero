@@ -23,7 +23,6 @@ import type {
     FeatureCreditGrant,
     WSDeferredApprovalRequest,
     WSMissingZoteroDataEvent,
-    WSUndeliveredActionsInfo,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
@@ -40,6 +39,7 @@ import {
 } from '../systemNotifications';
 import { undoAppliedActions } from './undoAppliedActions';
 import { copyIn } from './copyIn';
+import type { UnrecordedResults } from './unrecordedResults';
 import { runEffect, type RunHost, type RunNotice, type RunWarningInput, type UndoConfirmResult } from './runHost';
 import { logger } from '@beaver/agent-core/platform/logger';
 
@@ -83,7 +83,6 @@ export interface RunViewer extends NotificationTarget {
     upsertAgentActions(gate: RunGate, actions: AgentAction[]): void;
     removeRunActions(gate: RunGate, runIds: readonly string[]): void;
     replaceAgentActions(gate: RunGate, actions: AgentAction[], runIds: ReadonlySet<string>): void;
-    recordUndeliveredActions(info: WSUndeliveredActionsInfo, revocationsAtRunStart: number | null): void;
 
     // --- Display enrichment and once-only window effects --------------------
     enrichToolCall(part: ToolCallPart): Promise<void> | undefined;
@@ -112,6 +111,8 @@ export interface ViewerTarget {
     model(): ModelConfig | null;
     /** Open the session's chat in a window, for a notification clicked while no window shows it. */
     openChat?(): void;
+    /** Where results of the session's writes that never reached the server are kept. */
+    unrecorded(): UnrecordedResults;
 }
 
 /**
@@ -195,7 +196,11 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         dismissDiffPreview: () => each((viewer) => viewer.dismissDiffPreview()),
         reloadThread: (threadId, userId) => all((viewer) => viewer.reloadThread(threadId, userId)),
         dropPromptEditDrafts: (set, runIds) => each((viewer) => viewer.dropPromptEditDrafts(gate(set), runIds)),
-        backendReachable: () => primary()?.backendReachable(),
+        backendReachable: () => {
+            primary()?.backendReachable();
+            // Re-send results of applied actions the server has yet to record.
+            target.unrecorded().retryNow();
+        },
         recordFeatureCredit: (set, grant) => each((viewer) => viewer.recordFeatureCredit(gate(set), grant)),
         markHighTokenUsage: (set, runId) => each((viewer) => viewer.markHighTokenUsage(gate(set), runId)),
         citationsChanged: (set) => each((viewer) => viewer.citationsChanged(gate(set))),
@@ -231,8 +236,8 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         upsertAgentActions: (set, actions) => each((viewer) => viewer.upsertAgentActions(gate(set), actions)),
         removeRunActions: (set, runIds) => each((viewer) => viewer.removeRunActions(gate(set), runIds)),
         replaceAgentActions: (set, actions, runIds) => each((viewer) => viewer.replaceAgentActions(gate(set), actions, runIds)),
-        // Recorded once: the record is the instance's, whichever window keeps it.
-        recordUndeliveredActions: (info, revocations) => primary()?.recordUndeliveredActions(info, revocations),
+        // Kept by the instance, with no window too, and shown in every window.
+        recordUndeliveredActions: (info, revocations) => void target.unrecorded().record(info, revocations),
 
         // Item data is the instance's: loading it once serves every window.
         enrichToolCall: (part) => primary()?.enrichToolCall(part),

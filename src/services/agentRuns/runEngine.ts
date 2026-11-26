@@ -101,7 +101,8 @@ import {
 import { isJobDeferral } from '@beaver/agent-core/protocol/jobCallProtocol';
 import { addExternalReferencesToMappingAtom, externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { externalReferencesOfToolReturn } from './toolReturnReferences';
-import { jobWaitAtom, settleJobWait } from './jobWait';
+import { jobWaitAtom, settleJobWait, type JobWait } from './jobWait';
+import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import type { Citation } from '@beaver/agent-core/types/citations';
 import {
@@ -497,11 +498,14 @@ function abandonReplacementIfThreadChanged(
 function beginRetryCommit(session: RunSession, runId: string): RetryCommit {
     const commit: RetryCommit = { runId, stopRequested: false };
     session.retryCommit = commit;
+    session.lifecycleListener?.();
     return commit;
 }
 
 function endRetryCommit(session: RunSession, commit: RetryCommit | undefined): void {
-    if (commit && session.retryCommit === commit) session.retryCommit = null;
+    if (!commit || session.retryCommit !== commit) return;
+    session.retryCommit = null;
+    session.lifecycleListener?.();
 }
 
 /**
@@ -1432,6 +1436,7 @@ export function createWSCallbacks(
      */
     const startReattach = (runId: string) => {
         session.connectLoopsInFlight++;
+        session.lifecycleListener?.();
         void reattachWithRetry({
             service: session.agentService,
             runId,
@@ -1447,6 +1452,7 @@ export function createWSCallbacks(
             })
             .finally(() => {
                 session.connectLoopsInFlight--;
+                session.lifecycleListener?.();
             });
     };
 
@@ -2320,6 +2326,7 @@ async function executeWSRequest(
     }
 
     session.connectLoopsInFlight++;
+    session.lifecycleListener?.();
     const result = await connectWithRetry({
         service: session.agentService,
         request,
@@ -2356,6 +2363,7 @@ async function executeWSRequest(
         },
     }).finally(() => {
         session.connectLoopsInFlight--;
+        session.lifecycleListener?.();
         // Also when the request was abandoned during the wait.
         endHandoff();
     });
@@ -3635,15 +3643,40 @@ function scheduleParkedAnswerFlush(session: RunSession): void {
  */
 function jobResumeAnswer(session: RunSession, get: Getter): { toolCallId: string; answer: ParkedCardAnswer } | null {
     const wait = get(jobWaitAtom);
-    if (!wait || wait.threadId !== get(currentThreadIdAtom)) return null;
-    const snapshot = Zotero.Beaver?.tableFills?.getJob(wait.jobId);
-    if (snapshot?.state !== 'done' || !snapshot.result) return null;
-    const parked = get(openParkedRunAtom)?.deferrals.some(
-        (deferral) => deferral.tool_call_id === wait.toolCallId && isJobDeferral(deferral),
-    );
+    const snapshot = wait && Zotero.Beaver?.tableFills?.getJob(wait.jobId);
     const agent = Zotero.Beaver?.tableFills?.agent;
-    if (!parked || !agent) return null;
+    if (!wait || !snapshot || !agent || !fillResumesRun(get, wait, snapshot)) return null;
     return { toolCallId: wait.toolCallId, answer: agent.doneAnswer(snapshot, `resume-${wait.toolCallId}`) };
+}
+
+/** Whether the fill's result resumes the run that waited: the fill is done, and the run parked on its call. */
+function fillResumesRun(get: Getter, wait: JobWait, snapshot: TableFillJobSnapshot): boolean {
+    return wait.threadId === get(currentThreadIdAtom)
+        && snapshot.state === 'done'
+        && !!snapshot.result
+        && !!get(openParkedRunAtom)?.deferrals.some(
+            (deferral) => deferral.tool_call_id === wait.toolCallId && isJobDeferral(deferral),
+        );
+}
+
+/**
+ * End the session's wait on a fill that can no longer resume its run, and
+ * say whether it did. A run still going (or reattaching, or a resume being
+ * started) settles the wait itself, and a fill still running may yet end the
+ * wait. Once the fill has ended (or is gone: its result was dismissed, Zotero
+ * dropped it), the wait goes on only while its result can resume the run
+ * parked on it: a run that ended any other way (an error, a lost connection)
+ * is never resumed.
+ */
+export function endFinishedJobWait(session: RunSession): boolean {
+    const { get, set } = session.store;
+    const wait = get(jobWaitAtom);
+    if (!wait || parkedResumeBlocked(session, get) || session.connectLoopsInFlight > 0 || session.retryCommit) return false;
+    const snapshot = Zotero.Beaver?.tableFills?.getJob(wait.jobId);
+    if (snapshot && (snapshot.state !== 'done' || fillResumesRun(get, wait, snapshot))) return false;
+    logger(`agentRuns: session ${session.id} stops waiting on fill ${wait.jobId}: its run can no longer be resumed`, 1);
+    set(jobWaitAtom, null);
+    return true;
 }
 
 const JOB_RESUME_RETRIES = 4;
@@ -3692,7 +3725,9 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
     const session = sessionOf(get);
     const queue = get(parkedAnswerQueueAtom);
     const job = jobResumeAnswer(session, get);
-    if ((queue.size === 0 && !job) || parkedResumeBlocked(session, get)) return;
+    if (parkedResumeBlocked(session, get)) return;
+    if (!job) endFinishedJobWait(session);
+    if (queue.size === 0 && !job) return;
     const threadId = get(currentThreadIdAtom);
     const open = get(openParkedRunAtom);
     const answers: Record<string, ParkedCardAnswer> = {};
@@ -3711,6 +3746,7 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
 
     session.parkedResumeStarting = true;
     session.resumingFill = !!jobCallId;
+    session.lifecycleListener?.();
     let started = false;
     try {
         started = (await withThreadWriter(set, guardedSet =>
@@ -3718,6 +3754,7 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
     } finally {
         session.parkedResumeStarting = false;
         session.resumingFill = false;
+        session.lifecycleListener?.();
         if (!started) {
             // Nothing was sent: the cards are still open, and answerable again.
             set(parkedAnswersInFlightAtom, new Set<string>());

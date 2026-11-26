@@ -10,7 +10,7 @@
  * The transport is a stand-in that hands back the callbacks the run was
  * started with; the atoms, the store and the retry loop are the real thing.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import '../../helpers/localRunSession';
 import { atom } from 'jotai';
 
@@ -98,7 +98,7 @@ import {
 import {
     ackAgentActionsAtom,
     pendingApprovalsAtom,
-    recordUndeliveredActionsAtom,
+    applyUnrecordedResultsEvent,
     setAgentActionsToErrorAtom,
     threadAgentActionsAtom,
     resumeUnrecordedResultsAtom,
@@ -120,6 +120,7 @@ import { threadAdmissionAtom } from '../../../src/services/agentRuns/threadAdmis
 import { reattachResolutionAtom } from '@beaver/agent-core/run-state/runResolution';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import { chatStore } from '../../helpers/runSession';
+import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 
 const DROP: ConnectionFailureEvidence = {
     stage: 'mid_run',
@@ -440,6 +441,17 @@ describe('a run reattaching after its connection dropped', () => {
     });
 
     describe('an action applied whose result never reached the server', () => {
+        // The instance's record, shown in this window as the instance publishes it.
+        let unrecorded: UnrecordedResults;
+        beforeEach(() => {
+            unrecorded = new UnrecordedResults((event) => applyUnrecordedResultsEvent(store.get, store.set, event));
+            (globalThis as any).Zotero.Beaver = { ...((globalThis as any).Zotero.Beaver ?? {}), agentRuns: { unrecorded } };
+            onTestFinished(() => {
+                unrecorded.dispose();
+                delete (globalThis as any).Zotero.Beaver.agentRuns;
+            });
+        });
+
         it('is recorded as applied, on the card and with the backend', async () => {
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockResolvedValue({ success: true, run_id: 'run', updated: 1, errors: [] } as any);
@@ -494,7 +506,7 @@ describe('a run reattaching after its connection dropped', () => {
                 ],
             } as any);
 
-            await store.set(recordUndeliveredActionsAtom, {
+            await unrecorded.record({
                 runId: 'run-1',
                 actions: ['action-1', 'action-2', 'action-3', 'action-4', 'action-5'].map((actionId) => (
                     { actionId, resultData: { collection_key: 'LOCAL' } }
@@ -525,7 +537,7 @@ describe('a run reattaching after its connection dropped', () => {
                 { id: 'other', run_id: 'run-1', action_type: 'create_note', status: 'applied', proposed_data: {} },
             ] as any);
 
-            await store.set(recordUndeliveredActionsAtom, {
+            await unrecorded.record({
                 runId: 'run-1',
                 actions: [{ actionId: 'action-1', resultData: {} }],
             }, 0);
@@ -545,7 +557,7 @@ describe('a run reattaching after its connection dropped', () => {
             vi.useFakeTimers();
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
                 }, 0);
@@ -578,7 +590,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const load = vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([
                     { id: 'action-1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'create_note', status: 'applied', proposed_data: { title: 'Stored' }, result_data: { zotero_key: 'NOTE1234' } },
                 ] as any);
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{
                         actionId: 'action-1',
@@ -613,7 +625,7 @@ describe('a run reattaching after its connection dropped', () => {
         it('shows the result over the server\'s unconfirmed copy when the thread loads, and records it at once', async () => {
             store.set(threadAgentActionsAtom, []);
             const loadThread = atom(null, (get, set, actions: any[]) => {
-                set(threadAgentActionsAtom, withUnrecordedResults(get, set, actions, new Set(['run-1'])));
+                set(threadAgentActionsAtom, withUnrecordedResults(actions, new Set(['run-1'])));
                 set(resumeUnrecordedResultsAtom);
             });
             vi.useFakeTimers();
@@ -621,7 +633,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                     .mockRejectedValueOnce(new Error('offline'))
                     .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
                 }, 0);
@@ -662,7 +674,7 @@ describe('a run reattaching after its connection dropped', () => {
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
                 const update = vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
                 }, 0);
@@ -693,7 +705,7 @@ describe('a run reattaching after its connection dropped', () => {
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
                 const update = vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
                 }, 0);
@@ -730,7 +742,7 @@ describe('a run reattaching after its connection dropped', () => {
             let respond!: (value: any) => void;
             const load = vi.spyOn(agentActionsService, 'getActionsForRun')
                 .mockImplementation(() => new Promise((resolve) => { respond = resolve; }));
-            const recording = store.set(recordUndeliveredActionsAtom, {
+            const recording = unrecorded.record({
                 runId: 'run-1',
                 actions: [{
                     actionId: 'action-1',
@@ -762,7 +774,7 @@ describe('a run reattaching after its connection dropped', () => {
             const update = vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
             libraryRevocationsMock.mockReturnValue(1);
             try {
-                await store.set(recordUndeliveredActionsAtom, {
+                await unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
                 }, 0);
@@ -787,7 +799,7 @@ describe('a run reattaching after its connection dropped', () => {
             const load = vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([
                 { id: 'action-1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'create_note', status: 'applied', proposed_data: {}, result_data: { zotero_key: 'NOTE1234' } },
             ] as any);
-            const recording = store.set(recordUndeliveredActionsAtom, {
+            const recording = unrecorded.record({
                 runId: 'run-1',
                 actions: [{
                     actionId: 'action-1',
@@ -813,13 +825,13 @@ describe('a run reattaching after its connection dropped', () => {
                 { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} } as any,
             ]);
             const loadThread = atom(null, (get, set, actions: any[]) => {
-                set(threadAgentActionsAtom, withUnrecordedResults(get, set, actions, new Set(['run-1'])));
+                set(threadAgentActionsAtom, withUnrecordedResults(actions, new Set(['run-1'])));
                 set(resumeUnrecordedResultsAtom);
             });
             vi.useFakeTimers();
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
                 }, 0);
@@ -851,10 +863,10 @@ describe('a run reattaching after its connection dropped', () => {
             } as any);
             const load = vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([]);
             const loadThread = atom(null, (get, set, actions: any[]) => {
-                set(threadAgentActionsAtom, withUnrecordedResults(get, set, actions, new Set(['run-1'])));
+                set(threadAgentActionsAtom, withUnrecordedResults(actions, new Set(['run-1'])));
                 set(resumeUnrecordedResultsAtom);
             });
-            await store.set(recordUndeliveredActionsAtom, {
+            await unrecorded.record({
                 runId: 'run-1',
                 actions: [{
                     actionId: 'action-1',
@@ -883,7 +895,7 @@ describe('a run reattaching after its connection dropped', () => {
             const load = vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([
                 { id: 'action-1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'create_note', status: 'applied', proposed_data: {}, result_data: { zotero_key: 'NOTE1234' } },
             ] as any);
-            const recording = store.set(recordUndeliveredActionsAtom, {
+            const recording = unrecorded.record({
                 runId: 'run-1',
                 actions: [{
                     actionId: 'action-1',
@@ -911,7 +923,7 @@ describe('a run reattaching after its connection dropped', () => {
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockImplementation(() => new Promise((resolve) => { respond = resolve; }));
             const update = vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
-            const recording = store.set(recordUndeliveredActionsAtom, {
+            const recording = unrecorded.record({
                 runId: 'run-1',
                 actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
             }, 0);
@@ -939,7 +951,7 @@ describe('a run reattaching after its connection dropped', () => {
                         throw dispatchError;
                     });
 
-                await store.set(recordUndeliveredActionsAtom, {
+                await unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: {} }],
                 }, 0);
@@ -958,7 +970,7 @@ describe('a run reattaching after its connection dropped', () => {
                 .mockResolvedValue({ success: true, run_id: 'run', updated: 1, errors: [] } as any);
             libraryRevocationsMock.mockReturnValue(1);
 
-            await store.set(recordUndeliveredActionsAtom, {
+            await unrecorded.record({
                 runId: 'run-1',
                 actions: [{ actionId: 'action-1', resultData: {} }],
             }, 0);
@@ -977,7 +989,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                     .mockRejectedValue(new Error('offline'));
 
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: {} }],
                 }, 0);
@@ -1027,7 +1039,7 @@ describe('a run reattaching after its connection dropped', () => {
                     .mockRejectedValueOnce(new Error('offline'))
                     .mockResolvedValue({ success: true, run_id: 'run', updated: 1, errors: [] } as any);
 
-                const recording = store.set(recordUndeliveredActionsAtom, {
+                const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: {} }],
                 }, 0);

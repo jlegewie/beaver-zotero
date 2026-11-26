@@ -613,11 +613,13 @@ export const loadThreadAtom = atom(
                 // Reconcile toolcall_id mismatches between REST API and model messages
                 const agent_actions = loadedAgentActions && reconcileToolcallIds(runs, loadedAgentActions);
 
-                // Set agent actions, with any this window applied whose
-                // results the server has yet to record
+                // Set agent actions, with the results the server had yet to
+                // record when it was read. Worked out when the load commits,
+                // which a staged load does later: a result may be recorded
+                // meanwhile.
                 set(
                     threadAgentActionsAtom,
-                    withUnrecordedResults(get, set, agent_actions || [], new Set(runs.map((run) => run.id))),
+                    () => withUnrecordedResults(agent_actions || [], new Set(runs.map((run) => run.id))),
                 );
                 set(resumeUnrecordedResultsAtom);
 

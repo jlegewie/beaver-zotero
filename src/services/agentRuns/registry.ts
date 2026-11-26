@@ -28,11 +28,11 @@ import { pendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTable
 import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { TABLE_FILL_CHANGED_EVENT } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { isRunActive } from '@beaver/agent-core/agents/types';
+import { isRunActive, type AgentRun } from '@beaver/agent-core/agents/types';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { createZoteroDataProvider } from '../zoteroDataProvider';
-import { getDeferredToolPreference } from '../agentDataProvider/utils';
+import { getDeferredToolPreference, getSearchableLibraryIds } from '../agentDataProvider/utils';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
@@ -48,6 +48,7 @@ import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '
 import type { ExternalRefContext } from '../../utils/noteCitationExpand';
 import { libraryRefForLibraryID, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { pendingApprovalsAtom } from './pendingApprovals';
+import { UnrecordedResults } from './unrecordedResults';
 import { jobWaitAtom } from './jobWait';
 import {
     grantCreatedNoteEditsForRunAtom,
@@ -59,9 +60,11 @@ import {
     abandonActiveRunLocallyAtom,
     buildModelSelectionOptions,
     closeWSConnectionForShutdownAtom,
+    endFinishedJobWait,
     isWSChatPendingAtom,
     isWSConnectedAtom,
     requestJobResume,
+    retryPendingRunIdAtom,
 } from './runEngine';
 
 /** Chats that may have a run going at once (`setCapacity` changes it, for tests). */
@@ -139,6 +142,7 @@ const WATCHED_ATOMS = [
     currentThreadIdAtom,
     activeRunStateAtom,
     isWSChatPendingAtom,
+    retryPendingRunIdAtom,
     jobWaitAtom,
     pendingApprovalsAtom,
     pendingQuestionsAtom,
@@ -179,7 +183,55 @@ function parkedOnJob(session: RunSession): boolean {
 
 let openSeq = 0;
 
+/** How long a windowless submit waits for the server to admit its run. */
+const ADMISSION_WAIT_MS = 30_000;
+
+/**
+ * Resolves once the server admitted the new chat's run (it named the chat),
+ * or the run stopped going, or after `ADMISSION_WAIT_MS`.
+ */
+function admission(port: SessionPort): Promise<void> {
+    const settled = () => !!port.get('currentThreadId') || !port.get('isWSChatPending');
+    if (settled()) return Promise.resolve();
+    return new Promise((resolve) => {
+        const done = () => {
+            clearTimeout(timer);
+            unsubscribe.forEach((stop) => stop());
+            resolve();
+        };
+        const check = () => {
+            if (settled()) done();
+        };
+        const timer = setTimeout(done, ADMISSION_WAIT_MS);
+        const unsubscribe = [port.sub('currentThreadId', check), port.sub('isWSChatPending', check)];
+    });
+}
+
+/**
+ * The attachments a run started with no window may send: Zotero items and
+ * attachments in a searchable library, each as the bare reference, its
+ * library as its portable reference names it. Anything else is left out.
+ */
+function apiAttachments(input: unknown): MessageAttachment[] {
+    if (!Array.isArray(input)) return [];
+    const searchable = new Set(getSearchableLibraryIds());
+    return input.flatMap((attachment): MessageAttachment[] => {
+        if (!attachment || typeof attachment !== 'object') return [];
+        const ref = attachment as { type?: unknown; library_ref?: unknown; library_id?: unknown; zotero_key?: unknown };
+        if (typeof ref.type !== 'string' || !API_ATTACHMENT_TYPES.has(ref.type) || typeof ref.zotero_key !== 'string') return [];
+        const libraryId = resolveLibraryRef({
+            library_ref: typeof ref.library_ref === 'string' ? ref.library_ref : null,
+            library_id: typeof ref.library_id === 'number' ? ref.library_id : null,
+        });
+        if (libraryId == null || !searchable.has(libraryId)) return [];
+        const libraryRef = libraryRefForLibraryID(libraryId) ?? undefined;
+        return [{ type: ref.type, library_id: libraryId, zotero_key: ref.zotero_key, library_ref: libraryRef } as MessageAttachment];
+    });
+}
+
 export class InstanceAgentRuns {
+    /** Results of the sessions' writes that never reached the server, kept with no window too. */
+    readonly unrecorded = new UnrecordedResults();
     private readonly sessions = new Map<string, SessionEntry>();
     private readonly byThread = new Map<string, SessionEntry>();
     private readonly viewers = new Map<string, RunViewer>();
@@ -207,7 +259,8 @@ export class InstanceAgentRuns {
             revocations = nextRevocations;
             generation = snapshot.generation;
         });
-        // A fill a session waits on may have ended: its parked run resumes.
+        // A fill a session waits on may have ended: its parked run resumes,
+        // or, when its run can no longer take the result, the wait ends.
         const runtime = Zotero.Beaver?.runtime;
         if (runtime) {
             this.cleanups.push(runtime.subscribe(TABLE_FILL_CHANGED_EVENT, (snapshot: { job_id?: string; state?: string }) => {
@@ -334,6 +387,7 @@ export class InstanceAgentRuns {
         this.unsubscribeAccount = null;
         this.cleanups.splice(0).forEach((cleanup) => cleanup());
         this.shutdown(reason);
+        this.unrecorded.dispose();
         this.viewers.clear();
         this.views.clear();
     }
@@ -401,59 +455,68 @@ export class InstanceAgentRuns {
      * reader or selection. Every write the run
      * proposes waits for the user's approval, in any window that opens the
      * chat, and nothing it approves grants further writes. Resolves once the
-     * run is accepted, with its session, or with why it was refused.
+     * run is accepted, with its session, or with why it was refused or could
+     * not start; a run that did not start leaves nothing going.
      */
-    submit(input: ApiSubmission): { sessionId: string } | { error: 'shut_down' | 'not_signed_in' | 'capacity' | 'empty'; message?: string } {
+    async submit(input: ApiSubmission): Promise<{ sessionId: string } | { error: 'shut_down' | 'not_signed_in' | 'capacity' | 'empty' | 'not_started'; message?: string }> {
         if (this.disposed) return { error: 'shut_down' };
         const userId = Zotero.Beaver?.account?.getSnapshot().session?.user.id;
         if (!userId) return { error: 'not_signed_in' };
-        if (!input.text?.trim()) return { error: 'empty' };
+        if (typeof input.text !== 'string' || !input.text.trim()) return { error: 'empty' };
+        const attachments = apiAttachments(input.attachments);
+        const model = input.model ? copyIn(input.model) : null;
         const holder = `api:${++openSeq}`;
         const port = this.acquire(holder, null);
-        const entry = this.sessions.get(port.sessionId)!;
-        const refusal = this.capacityRefusal(entry);
-        if (refusal) {
-            this.release(holder, port.sessionId);
-            return { error: 'capacity', message: refusal.text };
-        }
-        // Each reference's library as its portable reference names it; only
-        // the reference itself is sent, nothing else the caller attached to it.
-        const searchable = new Set(Zotero.Beaver?.searchableLibraryIds ?? []);
-        const attachments = (input.attachments ?? []).flatMap((attachment): MessageAttachment[] => {
-            if (!API_ATTACHMENT_TYPES.has(attachment.type)) return [];
-            const ref = attachment as { library_ref?: string | null; library_id?: number | null; zotero_key?: string };
-            const libraryId = resolveLibraryRef(ref);
-            if (libraryId == null || !searchable.has(libraryId) || typeof ref.zotero_key !== 'string') return [];
-            const libraryRef = libraryRefForLibraryID(libraryId) ?? undefined;
-            return [{ type: attachment.type, library_id: libraryId, zotero_key: ref.zotero_key, library_ref: libraryRef } as MessageAttachment];
-        });
-        entry.askEveryWrite = true;
-        const model = input.model ? copyIn(input.model) : null;
-        logger(`agentRuns: session ${port.sessionId} starts a run for ${input.origin.label}`, 3);
-        void port.withThreadWriter((scope) => {
-            // As a window's send does: the chat is busy from here on, so a
-            // window that opens it shows the response going, with Stop.
-            scope.set('prepareForNewRun');
-            scope.set('isWSChatPending', true);
-            scope.set('currentThreadName', input.text.substring(0, 35));
-            return scope.startMessageRun({
-            prompt: {
-                content: input.text,
-                ...(attachments.length ? { attachments } : {}),
-                filters: { libraries: null, collections: null, tags: null },
-            },
-            threadId: null,
-            userId,
-            model,
-            modelOptions: buildModelSelectionOptions(model),
+        try {
+            const entry = this.sessions.get(port.sessionId)!;
+            const refusal = this.capacityRefusal(entry);
+            if (refusal) return { error: 'capacity', message: refusal.text };
+            entry.askEveryWrite = true;
+            logger(`agentRuns: session ${port.sessionId} starts a run for ${input.origin.label}`, 3);
+            let started = false;
+            let failure: string | undefined;
+            await port.withThreadWriter(async (scope) => {
+                // As a window's send does: the chat is busy from here on, so a
+                // window that opens it shows the response going, with Stop.
+                scope.set('prepareForNewRun');
+                scope.set('isWSChatPending', true);
+                scope.set('currentThreadName', input.text.substring(0, 35));
+                try {
+                    await scope.startMessageRun({
+                        prompt: {
+                            content: input.text,
+                            ...(attachments.length ? { attachments } : {}),
+                            filters: { libraries: null, collections: null, tags: null },
+                        },
+                        threadId: null,
+                        userId,
+                        model,
+                        modelOptions: buildModelSelectionOptions(model),
+                    });
+                    started = true;
+                } catch (error) {
+                    failure = (error as { message?: string } | null)?.message ?? String(error);
+                    throw error;
+                }
             });
-        })
-            .catch((error) => {
-                logger(`agentRuns: the run of session ${port.sessionId} failed to start: ${error}`, 1);
-                port.set('isWSChatPending', false);
-            })
-            .finally(() => this.release(holder, port.sessionId));
-        return { sessionId: port.sessionId };
+            // The socket is up; the server may still refuse the run before it
+            // names the chat.
+            if (started) await admission(port);
+            const run = port.get('activeRun') as AgentRun | null;
+            if (started && port.get('currentThreadId') && run && run.status !== 'error' && run.status !== 'canceled') {
+                return { sessionId: port.sessionId };
+            }
+            // Refused, failed on its way, or never admitted: nothing may go on
+            // in the session, which no window can open (its chat was never
+            // named).
+            // Stopped as Stop stops it: also on a socket being reattached.
+            if (port.get('isWSChatPending') || isRunActive(run)) await port.set('closeWSConnection', null);
+            const message = failure ?? (port.get('wsError') as { message?: string } | null)?.message ?? 'The run could not be started.';
+            logger(`agentRuns: the run of session ${port.sessionId} did not start: ${message}`, 1);
+            return { error: 'not_started', message };
+        } finally {
+            this.release(holder, port.sessionId);
+        }
     }
 
     /** The port the registry uses itself (API submissions, development commands). */
@@ -480,6 +543,7 @@ export class InstanceAgentRuns {
                 live: () => !!entry && !entry.session.ended,
                 model: () => entry?.model ?? null,
                 openChat: () => this.openInMainWindow(entry),
+                unrecorded: () => this.unrecorded,
             }),
         );
         entry = {
@@ -578,6 +642,8 @@ export class InstanceAgentRuns {
             }
         }
         this.followSyncPause(entry);
+        // A fill that ended while its run could not take the result.
+        endFinishedJobWait(session);
         const busy = sessionBusy(session);
         if (busy && !entry.busy) entry.startedAt = Date.now();
         entry.busy = busy;

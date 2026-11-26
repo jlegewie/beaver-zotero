@@ -4,8 +4,13 @@ import {
 } from '@beaver/agent-core/transport/agentDataDispatch';
 
 export const RELEASE_DEBOUNCE_MS = 1000;
-/** An owner's pause lapses this long after its most recent pause call. */
-export const SAFETY_IDLE_MS = 600_000;
+/**
+ * An owner's pause lapses this long after its most recent pause call. A
+ * backstop for a release that never comes: it stays longer than a run's live
+ * wait for the user (about 3 minutes), during which the run holds sync on
+ * purpose.
+ */
+export const SAFETY_IDLE_MS = 300_000;
 /** No continuous hold outlives this, however often its owners renew. */
 export const MAX_HOLD_MS = 1_800_000;
 

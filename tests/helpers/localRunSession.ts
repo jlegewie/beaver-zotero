@@ -14,6 +14,7 @@ import { store } from '../../react/store';
 import { RunSession, installRunSession } from '../../src/services/agentRuns/runSession';
 import { createSessionPort } from '../../src/services/agentRuns/sessionPort';
 import { createViewerRunHost } from '../../src/services/agentRuns/runViewer';
+import { unrecordedResults } from '../../src/services/agentRuns/unrecordedResults';
 import { createWindowRunViewer } from '../../react/runtime/windowRunHost';
 import { projectRunSession } from '../../react/runtime/windowRunSession';
 import { tryGetWindowRuntime } from '../../react/runtime/windowRuntime';
@@ -32,6 +33,7 @@ export function installLocalRunSession(): RunSession {
             threadId: () => sessionStore.get(currentThreadIdAtom),
             live: () => true,
             model: () => null,
+            unrecorded: () => unrecordedResults(),
         }),
     );
     installRunSession(session, {

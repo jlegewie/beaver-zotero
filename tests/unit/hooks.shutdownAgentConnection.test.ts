@@ -186,6 +186,21 @@ describe('a chat window unloading', () => {
         expect((globalThis as any).addon.agentRuns.shutdown).not.toHaveBeenCalled();
     });
 
+    it('ends every run when Zotero quits, also when letting writes settle fails', async () => {
+        setupGlobals({ appShuttingDown: true });
+        const hooks = await loadHooks();
+        const instance = (globalThis as any).addon;
+        instance.mutations.dispose = vi.fn().mockRejectedValue(new Error('queue broke'));
+        const win = makeWindow();
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([win, makeWindow()]);
+
+        await hooks.onMainWindowUnload(win);
+        expect(instance.agentRuns.shutdown).toHaveBeenCalledExactlyOnceWith('Zotero quitting');
+        // At once, not on the timer the ended runs armed.
+        expect(instance.syncPause.resumeSyncNow.mock.invocationCallOrder[0])
+            .toBeGreaterThan(instance.agentRuns.shutdown.mock.invocationCallOrder[0]);
+    });
+
     it('ends every run when Zotero quits, once writes have settled', async () => {
         setupGlobals({ appShuttingDown: true });
         const hooks = await loadHooks();
@@ -298,6 +313,28 @@ describe('closing the agent connection on plugin shutdown', () => {
         expect(second).toHaveBeenCalledOnce();
         expect(runs.dispose).toHaveBeenCalledExactlyOnceWith('Beaver plugin shutting down');
     });
+
+    it.each([
+        ['letting writes settle', (instance: any) => { instance.mutations.dispose = vi.fn().mockRejectedValue(new Error('queue broke')); }],
+        ['closing the separate window', () => { mockCloseBeaverWindow.mockImplementationOnce(() => { throw new Error('window broke'); }); }],
+        ['closing a window\'s panels', () => { mockCloseWindowsRenderedBy.mockImplementationOnce(() => { throw new Error('panel broke'); }); }],
+        ['disposing image services', (instance: any) => { instance.images.dispose = vi.fn(() => { throw new Error('images broke'); }); }],
+    ])('ends every run and resumes sync when %s fails first', async (_step, breakIt) => {
+        setupGlobals({ appShuttingDown: false });
+        const hooks = await loadHooks();
+        const instance = (globalThis as any).addon;
+        const runs = instance.agentRuns;
+        breakIt(instance);
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([makeWindow()]);
+
+        await hooks.onShutdown();
+
+        expect(runs.dispose).toHaveBeenCalledExactlyOnceWith('Beaver plugin shutting down');
+        expect(instance.syncPause.resumeSyncNow).toHaveBeenCalled();
+        // Sync resumes after the runs end, so none of their pauses survives.
+        expect(instance.syncPause.resumeSyncNow.mock.invocationCallOrder.at(-1))
+            .toBeGreaterThan(runs.dispose.mock.invocationCallOrder[0]);
+    });
 });
 
 describe('late application shutdown', () => {
@@ -350,6 +387,23 @@ describe('late application shutdown', () => {
         expect(instance.mutations.dispose.mock.invocationCallOrder[0])
             .toBeLessThan(instance.agentRuns.shutdown.mock.invocationCallOrder[0]);
         expect(instance.agentRuns.dispose).not.toHaveBeenCalled();
+    });
+
+    it('stops sending results of unrecorded writes once Zotero quits', async () => {
+        const hooks = await loadHooks();
+        const instance = (globalThis as any).addon;
+        instance.agentRuns.unrecorded = { dispose: vi.fn() };
+        await hooks.onAppShutdown();
+        expect(instance.agentRuns.unrecorded.dispose).toHaveBeenCalledOnce();
+    });
+
+    it('ends the runs and resumes sync at app shutdown when letting writes settle fails', async () => {
+        const hooks = await loadHooks();
+        const instance = (globalThis as any).addon;
+        instance.mutations.dispose = vi.fn().mockRejectedValue(new Error('queue broke'));
+        await hooks.onAppShutdown();
+        expect(instance.agentRuns.shutdown).toHaveBeenCalledExactlyOnceWith('Zotero quitting');
+        expect(instance.syncPause.resumeSyncNow).toHaveBeenCalled();
     });
 
     it('continues service cleanup after failures and preserves the DB fallback', async () => {

@@ -39,6 +39,7 @@ import { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { createViewerRunHost, type RunViewer } from '../../../src/services/agentRuns/runViewer';
+import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 
 /** A window's viewer whose methods are `vi.fn()`s, except those given. */
 function viewer(overrides: Partial<RunViewer> = {}): RunViewer {
@@ -84,6 +85,7 @@ describe('the instance\'s run sessions', () => {
         (globalThis as any).Zotero.Beaver = {
             ...(beaver() ?? {}),
             searchableLibraryIds: [1, 2],
+            libraryScopeInitialized: true,
             libraryRevocations: 0,
             account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: 'user-1' } } }) },
             mutations: { cancelOwner: vi.fn() },
@@ -239,6 +241,9 @@ describe('the instance\'s run sessions', () => {
 
     it('waits on the fills its runs start, and resumes when one ends, with no window', async () => {
         const resume = vi.spyOn(await import('../../../src/services/agentRuns/runEngine'), 'requestJobResume');
+        let fill: { state: string; result?: object } = { state: 'running' };
+        beaver().tableFills = { getJob: () => fill };
+        onTestFinished(() => { delete beaver().tableFills; });
         runs.start(fakeAccount().account);
         runs.attachWindow('window-1', viewer());
         const port = runs.open('window-1', 'thread-1');
@@ -252,6 +257,7 @@ describe('the instance\'s run sessions', () => {
         expect(resume).not.toHaveBeenCalled();
         fillListener!({ job_id: 'job-1', state: 'running' });
         expect(resume).not.toHaveBeenCalled();
+        fill = { state: 'done', result: {} };
         fillListener!({ job_id: 'job-1', state: 'done' });
         expect(resume).toHaveBeenCalledOnce();
     });
@@ -295,7 +301,7 @@ describe('the instance\'s run sessions', () => {
         }
     });
 
-    it('ends every session on shutdown, with no window too, and starts none afterwards', () => {
+    it('ends every session on shutdown, with no window too, and starts none afterwards', async () => {
         runs.attachWindow('window-1', viewer());
         runs.open('window-1', 'thread-1');
         runs.acquire('api:1', null).set('activeRun', streaming());
@@ -304,22 +310,25 @@ describe('the instance\'s run sessions', () => {
 
         expect(runs.list()).toEqual([]);
         expect(() => runs.open('window-1', null)).toThrow(/shut down/);
-        expect(runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'shut_down' });
+        expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'shut_down' });
     });
 
-    it('starts a run with no window, refusing one it may not start', () => {
+    it('starts a run with no window, refusing one it may not start', async () => {
         beaver().account.getSnapshot = () => ({ session: null });
-        expect(runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'not_signed_in' });
+        expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'not_signed_in' });
         beaver().account.getSnapshot = () => ({ session: { user: { id: 'user-1' } } });
-        expect(runs.submit({ text: '  ', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'empty' });
+        expect(await runs.submit({ text: '  ', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'empty' });
         runs.setCapacity(1);
         runs.acquire('holder', 'thread-1').set('activeRun', streaming());
-        expect(runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toMatchObject({ error: 'capacity' });
+        expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toMatchObject({ error: 'capacity' });
         expect(runs.list()).toHaveLength(1);
     });
 
     it('starts a windowless run with only the items in the searchable scope, every write waiting for approval', async () => {
-        const connect = vi.spyOn(AgentService.prototype, 'connect').mockResolvedValue(undefined as never);
+        // The server admits the run: it names the new chat.
+        const connect = vi.spyOn(AgentService.prototype, 'connect').mockImplementation(async (_request: unknown, callbacks: any) => {
+            callbacks.onThread('thread-new');
+        });
         // The personal library is 1; the group the references name is not on this device.
         const zotero = (globalThis as any).Zotero;
         const { Libraries, Groups } = zotero;
@@ -327,7 +336,7 @@ describe('the instance\'s run sessions', () => {
         zotero.Groups = { getLibraryIDFromGroupID: () => false };
         onTestFinished(() => Object.assign(zotero, { Libraries, Groups }));
         beaver().account.getSnapshot = () => ({ session: { user: { id: 'user-1' } } });
-        const { sessionId } = runs.submit({
+        const { sessionId } = await runs.submit({
             text: 'Summarize these',
             attachments: [
                 // Sent as the bare reference, without what the caller added to it.
@@ -358,6 +367,125 @@ describe('the instance\'s run sessions', () => {
         // Approving a note it created grants nothing further.
         operation.grantCreatedNote(1, 'NOTE0001');
         expect(runs.portOf(sessionId)!.get('runApprovalPolicy')).toMatchObject({ approvedResources: new Set() });
+    });
+
+    it('stops waiting on a fill whose run can no longer take its result, and then ends the chat', async () => {
+        let fill: { state: string; result?: object } | null = { state: 'running' };
+        beaver().tableFills = { getJob: () => fill };
+        onTestFinished(() => { delete beaver().tableFills; });
+        runs.start(fakeAccount().account);
+        const port = runs.acquire('holder', 'thread-1');
+        // The run waited on the fill live, then failed (its reattach gave up): it never parked.
+        port.set('activeRun', streaming());
+        port.set('jobWait', { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' });
+        port.set('activeRun', { ...streaming(), status: 'error' });
+        runs.release('holder', port.sessionId);
+        await flush();
+        // The fill still runs: the chat waits for it.
+        expect(runs.list()).toEqual([expect.objectContaining({ busy: true, jobWait: true })]);
+
+        fill = { state: 'done', result: {} };
+        fillListener!({ job_id: 'job-1', state: 'done' });
+        await flush();
+        expect(runs.list()).toEqual([]);
+        expect(runs.listActivity()).toEqual([]);
+    });
+
+    it('stops waiting on a fill whose result was dismissed before it resumed the run', async () => {
+        let fill: { state: string; result?: object } | null = { state: 'done', result: {} };
+        beaver().tableFills = { getJob: () => fill };
+        onTestFinished(() => { delete beaver().tableFills; });
+        const port = runs.acquire('holder', 'thread-1');
+        // The run is still landing: the resume waits for it.
+        port.set('activeRun', { ...streaming(), status: 'completed' });
+        port.set('jobWait', { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' });
+        runs.release('holder', port.sessionId);
+        await flush();
+        expect(runs.list()).toEqual([expect.objectContaining({ jobWait: true })]);
+
+        fill = null;
+        port.set('activeRun', null);
+        await flush();
+        expect(runs.list()).toEqual([]);
+    });
+
+    it('drops a chat from the running ones once its last connect loop settles, with nothing else changing', async () => {
+        vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+        let finishConnect: (() => void) | null = null;
+        vi.spyOn(AgentService.prototype, 'connect').mockImplementation(() => new Promise((resolve) => {
+            finishConnect = () => resolve(undefined as never);
+        }));
+        const port = runs.acquire('holder', null);
+        void port.withThreadWriter(async (scope) => {
+            scope.set('isWSChatPending', true);
+            await scope.startMessageRun({ prompt: { content: 'Hello' }, threadId: null, userId: 'user-1', model: null, modelOptions: {} } as any);
+        });
+        await vi.waitFor(() => expect(finishConnect).not.toBeNull());
+        runs.release('holder', port.sessionId);
+        // The library scope changes while the connect is still under way.
+        runs.closeAll('Library access changed');
+        await flush();
+        expect(runs.list()).toEqual([expect.objectContaining({ busy: true, pending: false })]);
+
+        finishConnect!();
+        await vi.waitFor(() => expect(runs.list()).toEqual([]));
+        expect(runs.listActivity()).toEqual([]);
+        expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: [] });
+    });
+
+    it('reports a windowless run that could not start, and leaves nothing going', async () => {
+        vi.spyOn(AgentService.prototype, 'cancelHandoff').mockImplementation(() => {
+            throw new Error('transport broke');
+        });
+        const result = await runs.submit({ text: 'Hello', attachments: [null, {}, 5, { type: 'item' }] as any[], origin: { kind: 'api', label: 'test' } });
+        expect(result).toEqual({ error: 'not_started', message: 'transport broke' });
+        // No session stuck pending, holding its writer or a capacity slot.
+        expect(runs.list()).toEqual([]);
+        expect(runs.listActivity()).toEqual([]);
+    });
+
+    it('reports a windowless run the server refused after the socket opened, and leaves nothing going', async () => {
+        vi.spyOn(AgentService.prototype, 'connect').mockImplementation(async (_request: unknown, callbacks: any) => {
+            // Refused in admission: no chat is named.
+            void Promise.resolve().then(() => callbacks.onError({ event: 'error', type: 'invalid_model', message: 'Model not available', is_retryable: false }));
+        });
+        const result = await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } });
+        expect(result).toEqual({ error: 'not_started', message: 'Model not available' });
+        await flush();
+        expect(runs.list()).toEqual([]);
+    });
+
+    it('reports a windowless run the server never admitted, and stops it', async () => {
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        // The socket opens, but the server never names the chat.
+        vi.spyOn(AgentService.prototype, 'connect').mockResolvedValue(undefined as never);
+        // Stopped as Stop stops it, which also reaches a run being reattached.
+        const cancel = vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue();
+        const submitted = runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } });
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(await submitted).toMatchObject({ error: 'not_started' });
+        expect(cancel).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(runs.list()).toEqual([]);
+    });
+
+    it('reports a windowless run whose connection failed, and leaves nothing going', async () => {
+        vi.spyOn(AgentService.prototype, 'connect').mockRejectedValue(Object.assign(new Error('Server refused'), { code: 'not_retryable' }));
+        const result = await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } });
+        expect(result).toMatchObject({ error: 'not_started' });
+        expect(runs.list()).toEqual([]);
+    });
+
+    it('keeps the result of a write that never reached the server when no window shows the chat', async () => {
+        const record = vi.spyOn(runs.unrecorded, 'record').mockResolvedValue();
+        const port = runs.acquire('holder', 'thread-1');
+        const session = (runs as any).sessions.get(port.sessionId).session;
+        const info = { runId: 'run-1', actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }] };
+
+        session.host.recordUndeliveredActions(info, 0);
+
+        expect(record).toHaveBeenCalledExactlyOnceWith(info, 0);
     });
 
     it('keeps the reference mappings of a window that stops showing a running chat', () => {
@@ -400,6 +528,7 @@ describe('the host of a session', () => {
             live: () => true,
             model: () => ({ id: 'session-model' }) as any,
             openChat: options.openChat,
+            unrecorded: () => new UnrecordedResults(),
         });
     }
 

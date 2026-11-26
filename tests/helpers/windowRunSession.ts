@@ -12,6 +12,7 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { RunSession, installRunSession } from '../../src/services/agentRuns/runSession';
 import '../../src/services/agentRuns/sessionPort';
 import { createViewerRunHost } from '../../src/services/agentRuns/runViewer';
+import { unrecordedResults } from '../../src/services/agentRuns/unrecordedResults';
 import { createWindowRunViewer } from '../../react/runtime/windowRunHost';
 import { tryGetWindowRuntime } from '../../react/runtime/windowRuntime';
 
@@ -25,6 +26,7 @@ export function installWindowStoreRunSession(store: ReturnType<typeof createStor
         threadId: () => store.get(currentThreadIdAtom),
         live: () => true,
         model: () => null,
+        unrecorded: () => unrecordedResults(),
     }));
     installRunSession(session);
     return session;

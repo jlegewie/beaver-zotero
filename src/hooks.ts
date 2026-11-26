@@ -163,7 +163,7 @@ function detachFromAgentRuns(win: Window | null | undefined): void {
     }
 }
 
-/** End every run session; nothing starts a run afterwards. */
+/** End every run session; nothing starts a run afterwards. Never throws. */
 function disposeAgentRuns(reason: string): void {
     const runs = addon.agentRuns;
     addon.agentRuns = undefined;
@@ -172,7 +172,28 @@ function disposeAgentRuns(reason: string): void {
     } catch (e) {
         ztoolkit.log(`disposeAgentRuns: ${e}`);
     }
-    stopBusyContextHeartbeat();
+    try {
+        stopBusyContextHeartbeat();
+    } catch (e) {
+        ztoolkit.log(`stopBusyContextHeartbeat: ${e}`);
+    }
+}
+
+/**
+ * Let the writes in flight settle before runs end at a quit or shutdown.
+ * Never throws: whatever fails here, the runs are ended afterwards.
+ */
+async function settleWritesForShutdown(label: string): Promise<void> {
+    try {
+        if (tableFillsPending()) await disposeTableFills();
+    } catch (e) {
+        ztoolkit.log(`${label}: disposeTableFills failed:`, e);
+    }
+    try {
+        await addon.mutations.dispose();
+    } catch (e) {
+        ztoolkit.log(`${label}: mutations.dispose failed:`, e);
+    }
 }
 
 async function cleanupDevTemporaryAnnotations(
@@ -727,15 +748,19 @@ async function onMainWindowUnload(
         // this handler returns. Read quitting and the window count here — the
         // later scope check runs after those awaits.
         const appGoingAway = isAppQuitting || (Services?.startup?.shuttingDown ?? false);
-        if (appGoingAway) {
-            if (tableFillsPending()) await disposeTableFills();
-            await addon.mutations.dispose();
-        }
+        if (appGoingAway) await settleWritesForShutdown("onMainWindowUnload");
         // Runs belong to the instance, not to this window: closing it only
         // stops it viewing its chat. A quit ends them, once writes have
         // settled: parked when they wait only on cards, else closed and
         // recorded so the next start offers to reopen the chat.
-        if (appGoingAway) addon.agentRuns?.shutdown("Zotero quitting");
+        if (appGoingAway) {
+            try {
+                addon.agentRuns?.shutdown("Zotero quitting");
+            } finally {
+                // Ended runs release sync on a timer; Zotero is quitting now.
+                addon.syncPause.resumeSyncNow();
+            }
+        }
         detachFromAgentRuns(win);
 
         // Determine cleanup scope BEFORE unmounting React, so we can set
@@ -1073,12 +1098,13 @@ async function disposeAppServices(): Promise<void> {
             ztoolkit.log(`onAppShutdown: ${label} failed:`, error);
         }
     };
-    if (tableFillsPending()) await disposeTableFills();
-    await addon.mutations.dispose();
+    await settleWritesForShutdown('onAppShutdown');
     // Runs with no window left (the last one closed earlier): a window's
     // unload ends the rest when Zotero quits with windows open.
     await attempt('agentRuns.shutdown', () => addon.agentRuns?.shutdown('Zotero quitting'));
-    addon.syncPause.resumeSyncNow();
+    // Nothing of this instance's goes to the server from here on.
+    await attempt('agentRuns.unrecorded.dispose', () => addon.agentRuns?.unrecorded?.dispose());
+    await attempt('syncPause.resumeSyncNow', () => addon.syncPause.resumeSyncNow());
     addon.transactionWatch.stop();
     await attempt('disposeAccount', disposeAccountServices);
     await attempt('cancelAllActiveTasks', () => cancelAllActiveTasks());
@@ -1106,33 +1132,47 @@ function onShutdown(): Promise<void> {
 }
 
 async function disposePlugin(): Promise<void> {
-    stopLocalIngress();
-    unwatchMainWindows();
-    addon.itemImport.dispose();
-    addon.images.dispose();
-    if (tableFillsPending()) await disposeTableFills();
-    await addon.mutations.dispose();
-    addon.syncPause.resumeSyncNow();
-    addon.transactionWatch.stop();
+    // Each step on its own: run sessions end and sync resumes below whatever
+    // fails here.
+    const attempt = (label: string, cleanup: () => void) => {
+        try {
+            cleanup();
+        } catch (error) {
+            ztoolkit.log(`onShutdown: ${label} failed:`, error);
+        }
+    };
+    attempt("stopLocalIngress", stopLocalIngress);
+    attempt("unwatchMainWindows", unwatchMainWindows);
+    attempt("itemImport.dispose", () => addon.itemImport.dispose());
+    attempt("images.dispose", () => addon.images.dispose());
+    await settleWritesForShutdown("onShutdown");
+    attempt("transactionWatch.stop", () => addon.transactionWatch.stop());
     Zotero.__beaverShuttingDown = true;
     addon.data.alive = false;
-    cancelAllActiveTasks();
+    attempt("cancelAllActiveTasks", cancelAllActiveTasks);
     ztoolkit.log("onShutdown: Running fallback cleanup");
 
     try {
-        BeaverUIFactory.closeBeaverWindow();
-        // Recorded first, so the next start reopens them.
-        cleanupTableWindows();
-        const openWindows = Zotero.getMainWindows?.().filter(w => w && !w.closed) ?? [];
-        for (const win of openWindows) addon.runtime.markClosing(win);
-        for (const win of openWindows) {
-            detachFromAgentRuns(win as Window);
-            BeaverUIFactory.closeWindowsRenderedBy(win);
-            await cleanupDevTemporaryAnnotations(win as Window);
-            BeaverUIFactory.removeChatPanel(win as Window);
-            addon.runtime.detachWindow(win);
+        try {
+            BeaverUIFactory.closeBeaverWindow();
+            // Recorded first, so the next start reopens them.
+            cleanupTableWindows();
+            const openWindows = Zotero.getMainWindows?.().filter(w => w && !w.closed) ?? [];
+            for (const win of openWindows) addon.runtime.markClosing(win);
+            for (const win of openWindows) {
+                detachFromAgentRuns(win as Window);
+                BeaverUIFactory.closeWindowsRenderedBy(win);
+                await cleanupDevTemporaryAnnotations(win as Window);
+                BeaverUIFactory.removeChatPanel(win as Window);
+                addon.runtime.detachWindow(win);
+            }
+        } catch (error) {
+            ztoolkit.log("onShutdown: Error closing windows:", error);
         }
+        // Whatever failed above: no run session outlives the plugin, and
+        // none leaves Zotero sync paused.
         disposeAgentRuns("Beaver plugin shutting down");
+        addon.syncPause.resumeSyncNow();
 
         addon.newItemWatcher?.stop();
         addon.newItemWatcher = undefined;
@@ -1207,6 +1247,14 @@ async function disposePlugin(): Promise<void> {
             await disposeMuPDFWorker(undefined, { force: true });
         } catch (e) {
             ztoolkit.log("onShutdown: disposeMuPDFWorker failed:", e);
+        }
+        // Also when cleanup threw: no run session and no sync pause of
+        // this instance outlives it.
+        disposeAgentRuns("Beaver plugin shutting down");
+        try {
+            addon.syncPause.resumeSyncNow();
+        } catch (e) {
+            ztoolkit.log("onShutdown: resumeSyncNow failed:", e);
         }
         // Cleared even when cleanup threw: a stale flag would short-circuit
         // the next onStartup() after a reload.
