@@ -1201,6 +1201,7 @@ function surfaceAndDiagnoseConnectionFailure(
     reattach?: ReattachOutcome,
 ): void {
     const applyPresentation = (
+        set: Setter,
         diagnostic?: Awaited<ReturnType<typeof reportConnectionFailure>>,
     ) => {
         const presentation = presentConnectionFailure(evidence, diagnostic);
@@ -1243,8 +1244,11 @@ function surfaceAndDiagnoseConnectionFailure(
         );
     };
 
-    applyPresentation();
-    // Refine the error card once the reachability check finishes.
+    applyPresentation(set);
+    // Refine the error card once the reachability check finishes. By then the
+    // failed request has let go of the chat, so its guarded setter refuses:
+    // the refinement writes the session's state itself, only while the run is
+    // still the chat's active run (checked above).
     void reportConnectionFailure({
         evidence,
         run_id: runId,
@@ -1253,7 +1257,9 @@ function surfaceAndDiagnoseConnectionFailure(
         reattach_gap_ms: reattach?.gapMs ?? null,
         reattach_attempts: reattach?.attempts ?? null,
         reattach_losses: reattach?.losses ?? null,
-    }).then((diagnostic) => applyPresentation(diagnostic));
+    }).then((diagnostic) => {
+        if (!session.ended) applyPresentation(session.store.set, diagnostic);
+    }).catch((error) => logger(`WS: refining a connection error failed: ${error}`, 1));
 }
 
 /**

@@ -1,8 +1,8 @@
 import '../../helpers/localRunSession';
 import { reconcileThread, threadAdmissionAtom, threadConflictAtom } from "../../../src/services/agentRuns/threadAdmission";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { REATTACH_FAILED_MESSAGE, type ConnectionFailureEvidence } from "@beaver/agent-core/transport/connectionFailure";
+import { presentConnectionFailure, REATTACH_FAILED_MESSAGE, type ConnectionFailureEvidence } from "@beaver/agent-core/transport/connectionFailure";
 
 const {
     connectMock,
@@ -551,6 +551,29 @@ describe('stopping after streaming finishes with a writer lease', () => {
 });
 
 describe('terminal cleanup before writer revocation', () => {
+    it('refines the error card once the reachability check answers, after the chat was released', async () => {
+        // The check can take seconds: by the time it answers, the failed send
+        // has let go of the chat. Its answer still belongs on that run's card.
+        let answer!: (diagnostic: unknown) => void;
+        reportConnectionFailureMock.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        connectMock.mockImplementation(async () => {
+            throw new TypeError('refused before opening');
+        });
+        const unhandled = vi.fn();
+        process.on('unhandledRejection', unhandled);
+        onTestFinished(() => { process.off('unhandledRejection', unhandled); });
+
+        await store.set(sendWSMessageAtom, 'hello');
+        expect(presence.getSnapshot().claims).toHaveLength(0);
+        const evidence = reportConnectionFailureMock.mock.calls[0][0].evidence;
+        const diagnostic = { apiReachable: false, receivedHttpResponse: false };
+        answer(diagnostic);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(store.get(activeRunAtom)?.error?.user_facing_details).toBe(presentConnectionFailure(evidence, diagnostic as any).details);
+    });
+
     it('clears connection state when an error releases ownership before socket close', async () => {
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });

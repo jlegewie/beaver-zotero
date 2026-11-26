@@ -734,6 +734,7 @@ export class InstanceAgentRuns {
                 this.release(token, entry.session.id);
             },
             viewerAttached: () => entry.holders.has(holder) && this.viewers.has(holder),
+            viewer: () => (entry.holders.has(holder) ? this.viewers.get(holder) ?? null : null),
             onCommand: () => {
                 if (this.viewers.has(holder)) entry.issuerWindowId = holder;
             },

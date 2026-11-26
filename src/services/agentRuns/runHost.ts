@@ -32,6 +32,8 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { FeatureCreditGrant } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
+import type { RunViewer } from './runViewer';
+import type { SeenAgentAction } from './sessionAgentActions';
 
 const runEffectAtom = atom(null, (_get, _set, effect: () => void) => {
     effect();
@@ -125,6 +127,11 @@ export interface RunHost {
     approvalsRemoved(removed: readonly PendingApproval[]): void;
     /** No approval waits any more. */
     approvalsCleared(): void;
+    /**
+     * A window that left the chat closed its note preview of the chat's
+     * pending edits: another window that shows the chat may show it now.
+     */
+    notePreviewReleased(): void;
     dismissDiffPreview(): void;
     /** Reload the chat from the server; resolves once the load has finished. */
     reloadThread(threadId: string, userId: string): Promise<unknown>;
@@ -158,6 +165,16 @@ export interface RunHost {
     replaceAgentActions(set: Setter, actions: AgentAction[], runIds: ReadonlySet<string>): void;
     /** Applied in Zotero, but the result never reached the server: record it. */
     recordUndeliveredActions(info: WSUndeliveredActionsInfo, revocationsAtRunStart: number | null): void;
+    /**
+     * The chat's actions that changed at or after `since` (ms) while the
+     * session lived, for a window that opens the chat (`SessionAgentActions`).
+     */
+    seenAgentActions(since: number): SeenAgentAction[];
+    /**
+     * A window changed these actions (applied, undone, rejected): keep them,
+     * and show them in every other window that shows the chat.
+     */
+    agentActionsChangedInWindow(actions: AgentAction[], source: RunViewer | null): void;
 
     // --- Display enrichment and once-only window effects --------------------
 

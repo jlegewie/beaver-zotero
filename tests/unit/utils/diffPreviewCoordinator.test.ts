@@ -5,7 +5,7 @@
  * edit_note approvals for the note currently being previewed, not on
  * approvals for other notes.
  */
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest';
 import { atom, createStore } from 'jotai';
 
 // ---------------------------------------------------------------------------
@@ -31,6 +31,8 @@ const {
             dismiss: null as (() => void) | null,
             previewNoteKey: null as { libraryId: number; zoteroKey: string } | null,
             refusedDuringWrite: null as { libraryId: number; zoteroKey: string } | null,
+            /** The edits the preview shows; null: all of them. */
+            rendered: null as Set<number> | null,
         },
         mockDismissDiffPreview: vi.fn(),
         mockShowDiffPreview: vi.fn().mockResolvedValue(true),
@@ -48,9 +50,12 @@ vi.mock('../../../react/utils/noteEditorDiffPreview', () => ({
     showDiffPreview: (...args: any[]) => mockShowDiffPreview(...args),
     dismissDiffPreview: (...args: any[]) => mockDismissDiffPreview(...args),
     isDiffPreviewActive: vi.fn().mockReturnValue(false),
+    isDiffPreviewPending: vi.fn().mockReturnValue(false),
+    isDiffPreviewPendingFor: vi.fn().mockReturnValue(false),
     isDiffPreviewSupported: vi.fn().mockReturnValue(true),
     isNoteInSelectedTab: vi.fn().mockReturnValue(true),
     getPreviewNoteKey: () => capturedHandlers.previewNoteKey,
+    getRenderedPreviewEdits: () => capturedHandlers.rendered ?? { has: () => true },
     takePreviewRefusedDuringWrite: () => {
         const refused = capturedHandlers.refusedDuringWrite;
         capturedHandlers.refusedDuringWrite = null;
@@ -100,8 +105,10 @@ vi.mock('../../../react/atoms/agentRunAtoms', () => ({
 
 import { attachDeferredDiffPreview, diffPreviewNoteKeyAtom } from '../../../react/utils/diffPreviewCoordinator';
 import { NotePreviews } from '../../../src/services/notePreviews';
-import { noteLibraryIdFromActionData, updateDiffPreviewForNote } from '../../../react/utils/diffPreviewCoordinator';
+import { noteLibraryIdFromActionData, showDiffPreviewsOfShownChat, updateDiffPreviewForNote } from '../../../react/utils/diffPreviewCoordinator';
+import { isDiffPreviewActive, isDiffPreviewPending } from '../../../react/utils/noteEditorDiffPreview';
 import { installStoreRunSession } from '../../helpers/runSession';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { pendingApprovalsAtom as realPendingApprovalsAtom } from '@beaver/agent-core/run-state/pendingApprovals';
 
 // The session's own approvals atom: the coordinator reaches it by name.
@@ -149,6 +156,24 @@ function seedApprovals(...approvals: ReturnType<typeof makePendingApproval>[]) {
     storeRef.current.set(pendingApprovalsAtom, map);
 }
 
+/** Show the coordinator's preview of a note's pending edits, as an approval arriving does. */
+async function showPreviewOf(libraryId: number, zoteroKey: string) {
+    updateDiffPreviewForNote(libraryId, zoteroKey);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    capturedHandlers.previewNoteKey = { libraryId, zoteroKey };
+}
+
+/** A preview setup still running when the test ends, then given up, so no setup outlives its test. */
+function settledAtTheEnd(): Promise<boolean> {
+    return new Promise((resolve) => onTestFinished(() => resolve(false)));
+}
+
+/** The window opens another chat: its session is the one shown from now on. */
+function showAnotherChat() {
+    storeRef.current = createStore();
+    installStoreRunSession(storeRef.current);
+}
+
 /** Get all approval responses recorded by the mock sendApprovalResponseAtom. */
 function getApprovalResponses(): Array<{ actionId: string; approved: boolean }> {
     return [...approvalResponses];
@@ -164,6 +189,7 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
         storeRef.current = createStore();
         installStoreRunSession(storeRef.current);
         capturedHandlers.previewNoteKey = null;
+        capturedHandlers.rendered = null;
         approvalResponses.length = 0;
     });
 
@@ -230,12 +256,11 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
 
     describe('scopes to previewed note', () => {
         it('approveAll only approves edits for the previewed note', async () => {
-            capturedHandlers.previewNoteKey = { libraryId: 1, zoteroKey: 'NOTE_A' };
-
             seedApprovals(
                 makePendingApproval({ actionId: 'a1', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'b1', library_id: 1, zotero_key: 'NOTE_B' }),
             );
+            await showPreviewOf(1, 'NOTE_A');
             await capturedHandlers.bannerAction!('approveAll');
 
             const responses = getApprovalResponses();
@@ -249,13 +274,12 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
         });
 
         it('rejectAll only rejects edits for the previewed note', async () => {
-            capturedHandlers.previewNoteKey = { libraryId: 1, zoteroKey: 'NOTE_A' };
-
             seedApprovals(
                 makePendingApproval({ actionId: 'a1', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'a2', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'b1', library_id: 1, zotero_key: 'NOTE_B' }),
             );
+            await showPreviewOf(1, 'NOTE_A');
             await capturedHandlers.bannerAction!('rejectAll');
 
             const responses = getApprovalResponses();
@@ -271,12 +295,11 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
         });
 
         it('scopes correctly across different libraries', async () => {
-            capturedHandlers.previewNoteKey = { libraryId: 2, zoteroKey: 'NOTE_A' };
-
             seedApprovals(
                 makePendingApproval({ actionId: 'lib1', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'lib2', library_id: 2, zotero_key: 'NOTE_A' }),
             );
+            await showPreviewOf(2, 'NOTE_A');
             await capturedHandlers.bannerAction!('approveAll');
 
             const responses = getApprovalResponses();
@@ -291,27 +314,190 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
     });
 
     // -----------------------------------------------------------------------
-    // Fallback when no preview key is available
+    // Only what the preview shows, in the chat it shows
     // -----------------------------------------------------------------------
 
-    describe('fallback when previewKey is null', () => {
-        it('approves ALL edit_note approvals when no note is previewed', async () => {
-            capturedHandlers.previewNoteKey = null;
-
+    describe('answers only the approvals on screen, in their chat', () => {
+        it('answers nothing when the coordinator shows no preview', async () => {
+            capturedHandlers.previewNoteKey = { libraryId: 1, zoteroKey: 'NOTE_A' };
             seedApprovals(
                 makePendingApproval({ actionId: 'a1', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'b1', library_id: 1, zotero_key: 'NOTE_B' }),
             );
             await capturedHandlers.bannerAction!('approveAll');
 
-            const responses = getApprovalResponses();
-            expect(responses).toHaveLength(2);
-            expect(responses).toEqual([
-                { actionId: 'a1', approved: true },
-                { actionId: 'b1', approved: true },
-            ]);
+            expect(getApprovalResponses()).toEqual([]);
+            expect(storeRef.current.get(pendingApprovalsAtom).size).toBe(2);
+        });
 
-            expect(storeRef.current.get(pendingApprovalsAtom).size).toBe(0);
+        it('never answers another chat\'s edits of the same note', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            await showPreviewOf(1, 'NOTE_A');
+            // The window shows another chat, whose own edit of the note waits.
+            showAnotherChat();
+            seedApprovals(makePendingApproval({ actionId: 'b1', zotero_key: 'NOTE_A' }));
+
+            await capturedHandlers.bannerAction!('approveAll');
+
+            expect(getApprovalResponses()).toEqual([]);
+            expect(storeRef.current.get(pendingApprovalsAtom).has('b1')).toBe(true);
+        });
+
+        it('answers only the approvals whose edits it renders', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            await showPreviewOf(1, 'NOTE_A');
+            // Arrived without the preview being shown again.
+            storeRef.current.set(pendingApprovalsAtom, (prev: Map<string, any>) =>
+                new Map(prev).set('a2', makePendingApproval({ actionId: 'a2', zotero_key: 'NOTE_A' })));
+
+            await capturedHandlers.bannerAction!('rejectAll');
+
+            expect(getApprovalResponses()).toEqual([{ actionId: 'a1', approved: false }]);
+            expect([...storeRef.current.get(pendingApprovalsAtom).keys()]).toEqual(['a2']);
+        });
+    });
+
+    it('leaves pending an approval whose edits the preview could not all show', async () => {
+        seedApprovals(
+            makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }),
+            makePendingApproval({ actionId: 'a2', zotero_key: 'NOTE_A', old_string: 'not in the note' }),
+        );
+        await showPreviewOf(1, 'NOTE_A');
+        // Only the first approval's edit could be placed in the note.
+        capturedHandlers.rendered = new Set([0]);
+
+        await capturedHandlers.bannerAction!('approveAll');
+
+        expect(getApprovalResponses()).toEqual([{ actionId: 'a1', approved: true }]);
+        expect([...storeRef.current.get(pendingApprovalsAtom).keys()]).toEqual(['a2']);
+    });
+
+    describe('follows the chat the window shows', () => {
+        it('closes the preview of a chat the window leaves, and shows the edits waiting in the chat it opens', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A', new_string: 'from A' }));
+            await showPreviewOf(1, 'NOTE_A');
+            vi.mocked(isDiffPreviewActive).mockReturnValueOnce(true);
+            mockShowDiffPreview.mockClear();
+
+            showAnotherChat();
+            seedApprovals(makePendingApproval({ actionId: 'b1', zotero_key: 'NOTE_A', new_string: 'from B' }));
+            showDiffPreviewsOfShownChat();
+
+            expect(mockDismissDiffPreview).toHaveBeenCalled();
+            expect(mockShowDiffPreview).toHaveBeenCalledExactlyOnceWith(1, 'NOTE_A', [expect.objectContaining({ newString: 'from B' })]);
+        });
+
+        it('lets another window that shows the chat it left show the preview, once it has closed', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            await showPreviewOf(1, 'NOTE_A');
+            const left = getSessionPort();
+            const released = vi.spyOn(left, 'notePreviewReleased').mockImplementation(() => {});
+            vi.mocked(isDiffPreviewActive).mockReturnValue(true);
+            onTestFinished(() => { vi.mocked(isDiffPreviewActive).mockReturnValue(false); });
+            let closed!: () => void;
+            mockDismissDiffPreview.mockReturnValueOnce(new Promise<void>((resolve) => { closed = resolve; }));
+
+            showAnotherChat();
+            showDiffPreviewsOfShownChat(left);
+            expect(released).not.toHaveBeenCalled();
+            closed();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(released).toHaveBeenCalledOnce();
+        });
+
+        it('hands over a preview still being set up when the window left its chat', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            mockShowDiffPreview.mockReturnValueOnce(settledAtTheEnd());
+            updateDiffPreviewForNote(1, 'NOTE_A');
+            const left = getSessionPort();
+            const released = vi.spyOn(left, 'notePreviewReleased').mockImplementation(() => {});
+            vi.mocked(isDiffPreviewPending).mockReturnValueOnce(true);
+            mockDismissDiffPreview.mockResolvedValueOnce(undefined);
+
+            showAnotherChat();
+            showDiffPreviewsOfShownChat(left);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(released).toHaveBeenCalledOnce();
+        });
+
+        it('hands over the later of two overlapping setups when the earlier one finished first', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            let firstDone!: (shown: boolean) => void;
+            mockShowDiffPreview
+                .mockReturnValueOnce(new Promise((resolve) => { firstDone = resolve; }))
+                .mockReturnValueOnce(settledAtTheEnd());
+            updateDiffPreviewForNote(1, 'NOTE_A');
+            updateDiffPreviewForNote(1, 'NOTE_A');
+            firstDone(false);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const left = getSessionPort();
+            const released = vi.spyOn(left, 'notePreviewReleased').mockImplementation(() => {});
+            vi.mocked(isDiffPreviewPending).mockReturnValueOnce(true);
+            mockDismissDiffPreview.mockResolvedValueOnce(undefined);
+
+            showAnotherChat();
+            showDiffPreviewsOfShownChat(left);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(released).toHaveBeenCalledOnce();
+        });
+
+        it('hands over a preview being rendered again (the note changed under it) when the window left its chat', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            await showPreviewOf(1, 'NOTE_A');
+            const left = getSessionPort();
+            const released = vi.spyOn(left, 'notePreviewReleased').mockImplementation(() => {});
+            // The editor re-renders it itself: no setup of the coordinator's.
+            vi.mocked(isDiffPreviewPending).mockReturnValueOnce(true);
+            mockDismissDiffPreview.mockResolvedValueOnce(undefined);
+
+            showAnotherChat();
+            showDiffPreviewsOfShownChat(left);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(released).toHaveBeenCalledOnce();
+        });
+
+        it('hands over a preview whose banner was clicked as the window left its chat, answering nothing', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            await showPreviewOf(1, 'NOTE_A');
+            const left = getSessionPort();
+            const released = vi.spyOn(left, 'notePreviewReleased').mockImplementation(() => {});
+            let closed!: () => void;
+            mockDismissDiffPreview.mockReturnValueOnce(new Promise<void>((resolve) => { closed = resolve; }));
+
+            const answering = capturedHandlers.bannerAction!('approveAll');
+            showAnotherChat();
+            closed();
+            await answering;
+
+            expect(getApprovalResponses()).toEqual([]);
+            expect(released).toHaveBeenCalledOnce();
+        });
+
+        it('shows the preview again when the window opens a chat whose edit still waits', () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+
+            showDiffPreviewsOfShownChat();
+
+            expect(mockDismissDiffPreview).not.toHaveBeenCalled();
+            expect(mockShowDiffPreview).toHaveBeenCalledExactlyOnceWith(1, 'NOTE_A', expect.any(Array));
+        });
+
+        it('closes a preview that was still being set up when the window left its chat', async () => {
+            seedApprovals(makePendingApproval({ actionId: 'a1', zotero_key: 'NOTE_A' }));
+            let finish!: (shown: boolean) => void;
+            mockShowDiffPreview.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+            updateDiffPreviewForNote(1, 'NOTE_A');
+
+            showAnotherChat();
+            finish(true);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(mockDismissDiffPreview).toHaveBeenCalledOnce();
+            expect(storeRef.current.get(diffPreviewNoteKeyAtom)).toBeNull();
         });
     });
 
@@ -321,8 +507,6 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
 
     describe('ignores non-edit_note action types', () => {
         it('does not approve/reject edit_metadata approvals', async () => {
-            capturedHandlers.previewNoteKey = { libraryId: 1, zoteroKey: 'NOTE_A' };
-
             seedApprovals(
                 makePendingApproval({ actionId: 'e1', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({
@@ -332,6 +516,7 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
                     zotero_key: 'NOTE_A',
                 }),
             );
+            await showPreviewOf(1, 'NOTE_A');
             await capturedHandlers.bannerAction!('approveAll');
 
             const responses = getApprovalResponses();
@@ -350,12 +535,12 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
 
     describe('dismissal side effects', () => {
         it('calls dismissDiffPreview and clears diffPreviewNoteKeyAtom', async () => {
-            capturedHandlers.previewNoteKey = { libraryId: 1, zoteroKey: 'NOTE_A' };
             seedApprovals(
                 makePendingApproval({ actionId: 'a1', library_id: 1, zotero_key: 'NOTE_A' }),
             );
 
             storeRef.current.set(diffPreviewNoteKeyAtom, '1-NOTE_A');
+            await showPreviewOf(1, 'NOTE_A');
             await capturedHandlers.bannerAction!('approveAll');
 
             expect(mockDismissDiffPreview).toHaveBeenCalledOnce();
@@ -364,7 +549,6 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
 
         it('captures preview key before dismiss clears it', async () => {
             // Simulate dismiss clearing the preview key (as real code does)
-            capturedHandlers.previewNoteKey = { libraryId: 1, zoteroKey: 'NOTE_A' };
             mockDismissDiffPreview.mockImplementation(() => {
                 capturedHandlers.previewNoteKey = null;
             });
@@ -373,6 +557,7 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
                 makePendingApproval({ actionId: 'a1', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'b1', library_id: 1, zotero_key: 'NOTE_B' }),
             );
+            await showPreviewOf(1, 'NOTE_A');
             await capturedHandlers.bannerAction!('approveAll');
 
             // Should still scope to NOTE_A despite dismiss clearing the key
@@ -412,13 +597,12 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
         });
 
         it('handles multiple edits for the same previewed note', async () => {
-            capturedHandlers.previewNoteKey = { libraryId: 1, zoteroKey: 'NOTE_A' };
-
             seedApprovals(
                 makePendingApproval({ actionId: 'a1', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'a2', library_id: 1, zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'a3', library_id: 1, zotero_key: 'NOTE_A' }),
             );
+            await showPreviewOf(1, 'NOTE_A');
             await capturedHandlers.bannerAction!('approveAll');
 
             const responses = getApprovalResponses();
@@ -507,12 +691,11 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
         });
 
         it('scopes the banner to the previewed note when approvals name it portably', async () => {
-            capturedHandlers.previewNoteKey = { libraryId: 100, zoteroKey: 'NOTE_A' };
-
             seedApprovals(
                 makePendingApproval({ actionId: 'a1', library_id: null, library_ref: 'g555', zotero_key: 'NOTE_A' }),
                 makePendingApproval({ actionId: 'b1', library_id: null, library_ref: 'g555', zotero_key: 'NOTE_B' }),
             );
+            await showPreviewOf(100, 'NOTE_A');
             await capturedHandlers.bannerAction!('approveAll');
 
             expect(getApprovalResponses()).toEqual([{ actionId: 'a1', approved: true }]);

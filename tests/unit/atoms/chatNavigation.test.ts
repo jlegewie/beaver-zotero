@@ -8,6 +8,8 @@ import { createThreadStore as createStore } from '../../helpers/threadRepository
 // =============================================================================
 
 const attachCollectionsMock = vi.hoisted(() => vi.fn());
+const citationSteps = vi.hoisted(() => [] as string[]);
+const undone = vi.hoisted(() => [] as string[]);
 const cancelMock = vi.hoisted(() => vi.fn());
 const leaveRunMock = vi.hoisted(() => vi.fn(() => false));
 const canLeaveReconnectingRunMock = vi.hoisted(() => vi.fn(() => false));
@@ -87,8 +89,8 @@ vi.mock('@beaver/agent-core/citations/atoms', async () => {
     return {
         citationsAtom: atom<unknown[]>([]),
         citationMapAtom: atom(new Map()),
-        processCitationsAtom: atom(null, () => {}),
-        resetCitationMarkersAtom: atom(null, () => {}),
+        processCitationsAtom: atom(null, () => { citationSteps.push('number'); }),
+        resetCitationMarkersAtom: atom(null, () => { citationSteps.push('reset'); }),
         mergePageLabelsByAttachmentIdAtom: atom(null, () => {}),
     };
 });
@@ -120,9 +122,10 @@ vi.mock('../../../react/atoms/externalReferences', async () => {
     };
 });
 
-vi.mock('@beaver/agent-core/citations/externalReferences', async () => {
+vi.mock('@beaver/agent-core/citations/externalReferences', async (importOriginal) => {
     const { atom } = await import('jotai');
     return {
+        ...(await importOriginal<object>()),
         clearExternalReferenceCacheAtom: atom(null, () => {}),
         addExternalReferencesToMappingAtom: atom(null, () => {}),
     };
@@ -154,9 +157,12 @@ vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
     return {
         threadAgentActionsAtom: atom<unknown[]>([]),
+        withUnrecordedResults: vi.fn((actions: unknown[]) => actions),
+        resumeUnrecordedResultsAtom: atom(null, () => {}),
         isCreateItemAgentAction: vi.fn(() => false),
+        isImportItemAgentAction: vi.fn(() => false),
         validateAppliedAgentAction: vi.fn(async () => 'valid' as const),
-        undoAgentActionAtom: atom(null, () => {}),
+        undoAgentActionAtom: atom(null, (_get: unknown, _set: unknown, id: string) => { undone.push(id); }),
         // Session state: the session's own action, which the window reaches by name.
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
@@ -203,7 +209,9 @@ import {
     threadNavigationSeqAtom,
 } from '../../../react/atoms/threads';
 import { isLibraryTabAtom } from '../../../react/atoms/ui';
-import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
+import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { threadAgentActionsAtom, validateAppliedAgentAction, withUnrecordedResults } from '../../../react/agents/agentActions';
+import { processToolReturnResults } from '../../../react/agents/toolResultProcessing';
 import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
@@ -314,6 +322,150 @@ describe('chat navigation', () => {
 
             await store.set(newThreadAtom, { skipAutoPopulate: true });
             expect(takeUnsentMessage).toHaveBeenLastCalledWith('window-1', null);
+        });
+    });
+
+    describe('opening a chat its session already holds', () => {
+        const failed = (id: string) => ({
+            id, status: 'error', model_messages: [], user_prompt: { content: id },
+            error: { type: 'connection_error', message: 'Lost', is_retryable: true },
+        });
+        const saved = { id: 'saved', status: 'completed', model_messages: [], user_prompt: { content: 'saved' } };
+
+        beforeEach(() => {
+            store.set(currentThreadIdAtom, 'thread-1');
+            store.set(threadRunsAtom, [saved, failed('earlier-failure')] as any);
+            store.set(activeRunAtom, failed('failure') as any);
+            getThreadRunsMock.mockResolvedValue({ runs: [saved], agent_actions: [], tail_run_id: 'saved', activity: { state: 'idle', run_id: null } });
+        });
+
+        it.each([
+            ['from another window', { canCommit: () => true }],
+            ['again in the same window', {}],
+        ])('keeps the messages the server never saved, with their Retry, %s', async (_label, options) => {
+            expect(await store.set(loadThreadAtom, { ...loadArgs, ...options })).toBe(true);
+
+            expect(store.get(activeRunAtom)?.id).toBe('failure');
+            expect(store.get(threadRunsAtom).map((kept) => kept.id)).toEqual(['saved', 'earlier-failure']);
+        });
+
+        it('shows only the saved history of a chat it did not hold', async () => {
+            store.set(currentThreadIdAtom, 'thread-0');
+
+            expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
+
+            expect(store.get(activeRunAtom)).toBeNull();
+            expect(store.get(threadRunsAtom).map((kept) => kept.id)).toEqual(['saved']);
+        });
+    });
+
+    describe('opening a chat a run is writing to', () => {
+        const action = (id: string, runId: string, status: string) => ({ id, run_id: runId, action_type: 'create_note', status, proposed_data: {} });
+        const toolReturn = { part_kind: 'tool-return', tool_call_id: 'call-1', tool_name: 'search', content: {} };
+        const saved = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'first' } };
+        const live = {
+            id: 'run-2', status: 'in_progress', user_prompt: { content: 'second' },
+            model_messages: [{ kind: 'request', parts: [toolReturn] }],
+        };
+
+        it('shows the run\'s actions, references and citation numbers as the window that was there all along has them', async () => {
+            // The session saw an action of the saved run applied, and the live
+            // run create one the server had no row for when the load read it.
+            const seen = [action('a1', 'run-1', 'applied'), action('a2', 'run-2', 'applied')];
+            const seenSince = vi.fn(() => seen.map((entry) => ({ action: entry, partial: false })) as any);
+            installStoreRunSession(store, { agentService, host: { seenAgentActions: seenSince } });
+            const loadStarted = Date.now();
+            store.set(currentThreadIdAtom, 'thread-1');
+            store.set(threadRunsAtom, [saved] as any);
+            store.set(activeRunAtom, live as any);
+            getThreadRunsMock.mockResolvedValue({
+                runs: [saved], agent_actions: [action('a1', 'run-1', 'pending')],
+                tail_run_id: 'run-1', activity: { state: 'active', run_id: 'run-2' },
+            });
+            citationSteps.length = 0;
+
+            expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
+
+            expect(store.get(threadAgentActionsAtom)).toEqual(seen);
+            // Changes the read could have missed: those since shortly before it began.
+            expect(seenSince.mock.calls[0][0]).toBeGreaterThanOrEqual(loadStarted - 20_000);
+            expect(seenSince.mock.calls[0][0]).toBeLessThanOrEqual(Date.now() - 20_000);
+            // Validated as the window shows it, not as the read had it.
+            expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen[0]);
+            expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen[1]);
+            // Kept results are weighed against the server's rows, before the session's changes.
+            expect(withUnrecordedResults).toHaveBeenCalledWith([action('a1', 'run-1', 'pending')], expect.any(Set));
+            // The live run is the session's, left as it is.
+            expect(store.get(activeRunAtom)).toBe(live);
+            // Its tool returns from before the window opened the chat.
+            await vi.waitFor(() => expect(processToolReturnResults).toHaveBeenCalledWith(toolReturn, expect.any(Function)));
+            // Citation markers are numbered again after they were reset.
+            expect(citationSteps).toEqual(['reset', 'number']);
+        });
+    });
+
+    it('processes the tool returns a run the load read in progress returned since, once', async () => {
+        const first = { part_kind: 'tool-return', tool_call_id: 'call-1', tool_name: 'search', content: {} };
+        const second = { ...first, tool_call_id: 'call-2' };
+        const read = { id: 'run-2', status: 'in_progress', user_prompt: { content: 'x' }, model_messages: [{ kind: 'request', parts: [first] }] };
+        store.set(currentThreadIdAtom, 'thread-1');
+        store.set(activeRunAtom, { ...read, model_messages: [{ kind: 'request', parts: [first, second] }] } as any);
+        getThreadRunsMock.mockResolvedValue({ runs: [read], agent_actions: [], tail_run_id: null, activity: { state: 'active', run_id: 'run-2' } });
+        vi.mocked(processToolReturnResults).mockClear();
+
+        expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
+
+        await vi.waitFor(() => expect(processToolReturnResults).toHaveBeenCalledWith(second, expect.any(Function)));
+        expect(vi.mocked(processToolReturnResults).mock.calls.filter(([part]) => part.tool_call_id === 'call-1')).toHaveLength(1);
+    });
+
+    it.each([
+        ['undoes an action found reverted in Zotero', false, ['a1']],
+        ['leaves alone an action another window applied again before the load committed', true, []],
+    ])('%s', async (_label, reapplied, expected) => {
+        const applied = (key: string) => ({ action: { id: 'a1', run_id: 'run-1', action_type: 'create_note', status: 'applied', proposed_data: {}, result_data: { zotero_key: key } }, partial: false });
+        let calls = 0;
+        installStoreRunSession(store, { agentService, host: { seenAgentActions: () => [applied(reapplied && ++calls > 1 ? 'NEW00000' : 'OLD00000')] as any } });
+        store.set(currentThreadIdAtom, 'thread-1');
+        const saved = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'x' } };
+        getThreadRunsMock.mockResolvedValue({ runs: [saved], agent_actions: [], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+        vi.mocked(validateAppliedAgentAction).mockResolvedValueOnce('invalid');
+        undone.length = 0;
+
+        expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
+
+        expect(undone).toEqual(expected);
+    });
+
+    describe('the active run a load finds in the session', () => {
+        const saved = { id: 'run-1', status: 'error', model_messages: [], user_prompt: { content: 'first' } };
+
+        it('shows an ended run from the saved history once the server has it, in one place', async () => {
+            store.set(currentThreadIdAtom, 'thread-1');
+            store.set(activeRunAtom, { ...saved, error: { type: 'connection_error' } } as any);
+            getThreadRunsMock.mockResolvedValue({ runs: [saved], agent_actions: [], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+
+            expect(store.get(activeRunAtom)).toBeNull();
+            expect(store.get(threadRunsAtom).map((run) => run.id)).toEqual(['run-1']);
+        });
+
+        it('shows the actions the session saw and the results it keeps for a chat the server has no runs of yet', async () => {
+            const seen = { id: 'a1', run_id: 'run-9', action_type: 'create_note', status: 'applied', proposed_data: {} };
+            installStoreRunSession(store, { agentService, host: { seenAgentActions: () => [{ action: seen, partial: false }] as any } });
+            store.set(currentThreadIdAtom, 'thread-1');
+            store.set(activeRunAtom, { id: 'run-9', status: 'in_progress', model_messages: [], user_prompt: { content: 'x' } } as any);
+            getThreadRunsMock.mockResolvedValue({ runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'active', run_id: 'run-9' } });
+            vi.mocked(withUnrecordedResults).mockClear();
+
+            expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
+
+            expect(store.get(threadAgentActionsAtom)).toEqual([seen]);
+            // Checked against Zotero though the server had no row for it.
+            expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen);
+            // Kept results are weighed against the server's rows (none here).
+            expect(withUnrecordedResults).toHaveBeenCalledWith([], new Set(['run-9']));
         });
     });
 

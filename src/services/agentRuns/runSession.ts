@@ -117,6 +117,13 @@ export class RunSession {
      */
     readonly settlingThreads = new Set<string>();
 
+    /**
+     * The settle of the blocked chat that a window started, while it runs.
+     * Every window that shows a blocked chat polls it; the first to see the
+     * server stop reporting it active settles it for all (`settleBlockedThread`).
+     */
+    blockedSettle: Promise<boolean> | null = null;
+
     /** The session's claim on writing to its chat, while it holds one (`threadWriter.ts`). */
     writerLease: WriterLease | undefined = undefined;
 

@@ -7,7 +7,7 @@
 import type { createStore, Setter } from 'jotai';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { WSMissingZoteroDataEvent } from '@beaver/agent-core/protocol/agentProtocol';
-import { pendingApprovalFromRequest, type PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
+import { pendingApprovalFromRequest } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { extractZoteroReferencesFromToolCall } from '@beaver/agent-core/run-state/toolLabels';
 import type { UndoConfirmResult } from '../../src/services/agentRuns/runHost';
@@ -39,7 +39,7 @@ import { preloadPageLabelsForCitations } from '../utils/pageLabels';
 import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
-import { clearDiffPreviewNoteKey, noteLibraryIdFromActionData, updateDiffPreviewForNote } from '../utils/diffPreviewCoordinator';
+import { clearDiffPreviewNoteKey, refreshNotePreviews, showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import { processToolReturnResults } from '../agents/toolResultProcessing';
 import { upgradeToolReturn } from '../compat/legacyToolResults';
 import { loadItemDataForAgentActions, autoApplyAnnotationAgentActions } from '../utils/agentActionUtils';
@@ -57,6 +57,7 @@ import {
     threadAgentActionsAtom,
     resumeUnrecordedResultsAtom,
     withUnrecordedResults,
+    withAgentActionsReplaced,
     isAnnotationAgentAction,
     isEditAnnotationsAgentAction,
     isEditMetadataAgentAction,
@@ -432,23 +433,6 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
     });
 }
 
-/**
- * Show the session's pending edits of the notes `approvals` target in the note
- * editor, once per note. A target may be named portably only, so its library
- * is resolved rather than read off the numeric id.
- */
-function refreshNotePreviews(approvals: readonly PendingApproval[]): void {
-    const notes = new Map<string, { libraryId: number; zoteroKey: string }>();
-    for (const approval of approvals) {
-        if (approval.actionType !== 'edit_note' && approval.actionType !== 'edit_note_batch') continue;
-        const libraryId = noteLibraryIdFromActionData(approval.actionData);
-        const zoteroKey = approval.actionData?.zotero_key;
-        if (libraryId == null || !zoteroKey) continue;
-        notes.set(`${libraryId}-${zoteroKey}`, { libraryId, zoteroKey });
-    }
-    for (const { libraryId, zoteroKey } of notes.values()) updateDiffPreviewForNote(libraryId, zoteroKey);
-}
-
 /** The renderer whose store is `view`, as the viewer of the sessions it shows. */
 export function createWindowRunViewer(view: Store): RunViewer {
     /**
@@ -498,6 +482,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
             dismissDiffPreview();
             clearDiffPreviewNoteKey();
         },
+        showNotePreviews: () => showDiffPreviewsOfShownChat(),
         dismissDiffPreview: () => dismissDiffPreview(),
         reloadThread: (threadId, userId) =>
             view.set(loadThreadAtom, { user_id: userId, threadId, preserveDraft: true }),
@@ -548,6 +533,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
             view.set(threadAgentActionsAtom, withUnrecordedResults(actions, runIds));
             view.set(resumeUnrecordedResultsAtom);
         }),
+        showAgentActions: (actions) => view.set(threadAgentActionsAtom, (prev) => withAgentActionsReplaced(prev, actions)),
 
         enrichToolCall: (part) => {
             const itemReferences = extractZoteroReferencesFromToolCall(part);

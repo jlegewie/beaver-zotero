@@ -94,6 +94,32 @@ describe('constructMultiDiffHtml', () => {
         expect(result!.indexOf('</div>')).toBeGreaterThan(secondIndex);
     });
 
+    it('says which edits it shows: not one it could not place, nor one that overlaps another', () => {
+        const html = '<div><p>Alpha beta</p><p>Gamma</p></div>';
+        const rendered = new Set<number>();
+        const result = constructMultiDiffHtml(html, [
+            { source: 0, expandedOld: 'Gamma', expandedNew: 'Delta', operation: 'str_replace' },
+            { source: 1, expandedOld: 'Missing', expandedNew: 'Found', operation: 'str_replace' },
+            { source: 2, expandedOld: 'Alpha beta', expandedNew: 'Alpha', operation: 'str_replace' },
+            { source: 3, expandedOld: 'beta', expandedNew: 'zeta', operation: 'str_replace' },
+        ], rendered);
+
+        expect(result).not.toBeNull();
+        // Of two overlapping edits only one is shown.
+        expect([...rendered].sort()).toEqual([0, 3]);
+    });
+
+    it('does not count an edit whose change marks no text, such as a link target', () => {
+        const html = '<div><p>See <a href="https://a.example">the source</a>.</p><p>Gamma</p></div>';
+        const rendered = new Set<number>();
+        constructMultiDiffHtml(html, [
+            { source: 0, expandedOld: '<a href="https://a.example">the source</a>', expandedNew: '<a href="https://b.example">the source</a>', operation: 'str_replace' },
+            { source: 1, expandedOld: 'Gamma', expandedNew: 'Delta', operation: 'str_replace' },
+        ], rendered);
+
+        expect([...rendered]).toEqual([1]);
+    });
+
     it('uses target anchors to preview the disambiguated repeated occurrence', () => {
         const html = '<div><p>Repeat</p><p>Middle</p><p>Repeat</p></div>';
         const secondStart = html.lastIndexOf('Repeat');

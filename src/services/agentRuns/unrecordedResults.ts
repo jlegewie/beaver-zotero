@@ -65,6 +65,15 @@ export interface UnrecordedResult {
     unknownToServer?: boolean;
 }
 
+/** The server's answer for a result it recorded lately (`settledStates`). */
+export interface SettledResult {
+    /** The action as the server now has it. */
+    state: Partial<AgentAction>;
+    runId: string;
+    /** The request that applied it, to show an action the load's copy of the thread did not have. */
+    executed?: ExecutedAction;
+}
+
 /** What windows apply to the actions they show (`UNRECORDED_RESULTS_EVENT`). */
 export type UnrecordedResultsEvent =
     | {
@@ -109,7 +118,7 @@ export class UnrecordedResults {
     /** Wakes each send waiting to be retried. */
     private readonly wakers = new Set<() => void>();
     /** The server's answer for each result recorded lately, by action id. */
-    private readonly settledLately = new Map<string, { state: Partial<AgentAction>; generation: number; until: number }>();
+    private readonly settledLately = new Map<string, SettledResult & { generation: number; until: number }>();
     private disposed = false;
 
     /**
@@ -148,14 +157,14 @@ export class UnrecordedResults {
      * The server's answer for results it recorded lately, as copies for a
      * window: a load that began before then shows the action this way.
      */
-    settledStates(): Map<string, Partial<AgentAction>> {
+    settledStates(): Map<string, SettledResult> {
         const now = Date.now();
         const generation = getCredentialGeneration();
         for (const [id, settled] of this.settledLately) if (settled.until <= now) this.settledLately.delete(id);
         const states = [...this.settledLately]
             .filter(([, settled]) => settled.generation === generation)
-            .map(([id, settled]) => [id, settled.state]);
-        return new Map(JSON.parse(JSON.stringify(states)) as Array<[string, Partial<AgentAction>]>);
+            .map(([id, { state, runId, executed }]) => [id, { state, runId, executed }]);
+        return new Map(JSON.parse(JSON.stringify(states)) as Array<[string, SettledResult]>);
     }
 
     /** The kept result of `actionId`, if any. */
@@ -305,7 +314,9 @@ export class UnrecordedResults {
         const until = Date.now() + SETTLED_KEEP_MS;
         for (const [id, entry] of sent) {
             const state = states.get(id);
-            if (state && untouched.includes(id)) this.settledLately.set(id, { state, generation: entry.generation, until });
+            if (state && untouched.includes(id)) {
+                this.settledLately.set(id, { state, runId: entry.runId, executed: entry.executed, generation: entry.generation, until });
+            }
         }
         for (const id of missing) {
             const entry = this.results.get(id);

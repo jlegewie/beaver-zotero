@@ -7,8 +7,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-const { providerOptions, notify } = vi.hoisted(() => ({
+const { providerOptions, notify, loadThreadRunsMock } = vi.hoisted(() => ({
     providerOptions: [] as Array<{ operationContext?: () => any }>,
+    loadThreadRunsMock: vi.fn(),
     notify: {
         notifyApprovalRequest: vi.fn(),
         notifyBatchApproval: vi.fn(),
@@ -31,10 +32,12 @@ vi.mock('../../../src/services/deferredToolPolicy', async (importOriginal) => ({
     loadPreferences: () => ({ groupPreferences: {}, toolToGroup: {} }),
 }));
 vi.mock('../../../src/services/systemNotifications', () => notify);
+vi.mock('@beaver/agent-core/run-state/loadThreadRuns', () => ({ loadThreadRuns: loadThreadRunsMock }));
 vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     resolveClientIdentity: () => ({ frontendVersion: '0.0.0-test', clientType: 'zotero-plugin', clientFeatures: [], zoteroInstance: {} }),
 }));
 
+import { createStore } from 'jotai/vanilla';
 import { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
@@ -717,6 +720,72 @@ describe('the instance\'s run sessions', () => {
         expect(operation.externalRefs).toEqual({ ext: { library_id: 1, zotero_key: 'KEY' } });
     });
 
+    it('settles a blocked chat once for all the windows that show it, keeping what the server never saved', async () => {
+        runs.attachWindow('window-1', viewer());
+        runs.attachWindow('window-2', viewer());
+        const first = runs.open('window-1', 'thread-1');
+        const second = runs.open('window-2', 'thread-1');
+        const session = (runs as any).sessions.get(first.sessionId).session;
+        const saved = { id: 'saved', status: 'completed', model_messages: [] };
+        const unsaved = { id: 'unsaved', status: 'error', model_messages: [], error: { type: 'connection_error', message: 'Lost', is_retryable: true } };
+        first.set('threadRuns', [saved, unsaved]);
+        first.set('threadAdmission', { threadId: 'thread-1', tailRunId: 'saved', activity: { state: 'unknown', run_id: null } });
+        session.settlingThreads.add('thread-1');
+        let answer!: (history: unknown) => void;
+        const history = new Promise((resolve) => { answer = resolve; });
+        loadThreadRunsMock.mockImplementation(() => history);
+
+        // Both windows' polls find the server done with the chat at once.
+        const settles = [first.reconcileThread(), second.reconcileThread()];
+        answer({ runs: [saved], citations: [], agentActions: [], tailRunId: 'saved', activity: { state: 'idle', run_id: null } });
+        await Promise.all(settles);
+
+        expect(loadThreadRunsMock).toHaveBeenCalledOnce();
+        expect((first.get('threadRuns') as AgentRun[]).map((run) => run.id)).toEqual(['saved', 'unsaved']);
+        // A poll that read the server before the settle finds nothing left to do.
+        expect(await second.reconcileThread()).toBe(false);
+        expect(loadThreadRunsMock).toHaveBeenCalledOnce();
+        expect((second.get('threadRuns') as AgentRun[]).map((run) => run.id)).toEqual(['saved', 'unsaved']);
+    });
+
+    it('leaves a run started while it settled the chat alone', async () => {
+        runs.attachWindow('window-1', viewer());
+        const port = runs.open('window-1', 'thread-1');
+        const session = (runs as any).sessions.get(port.sessionId).session;
+        port.set('threadAdmission', { threadId: 'thread-1', tailRunId: 'saved', activity: { state: 'unknown', run_id: null } });
+        let answer!: (history: unknown) => void;
+        loadThreadRunsMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+
+        const settling = port.reconcileThread();
+        // Another window read the chat idle and started a run.
+        session.writerSeq++;
+        port.set('activeRun', streaming('run-new'));
+        answer({ runs: [], citations: [], agentActions: [], tailRunId: 'saved', activity: { state: 'idle', run_id: null } });
+
+        expect(await settling).toBe(false);
+        expect((port.get('activeRun') as AgentRun).id).toBe('run-new');
+    });
+
+    it('shows a change a window makes to an action in every other window on the chat, and keeps it for one that opens the chat later', () => {
+        const first = viewer();
+        const second = viewer();
+        runs.attachWindow('window-1', first);
+        runs.attachWindow('window-2', second);
+        const port = runs.open('window-1', 'thread-1');
+        runs.open('window-2', 'thread-1');
+        const undone = { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'undone', proposed_data: {} } as any;
+
+        port.agentActionsChanged([undone]);
+
+        expect(second.showAgentActions).toHaveBeenCalledExactlyOnceWith([undone]);
+        // The window that made the change shows it already.
+        expect(first.showAgentActions).not.toHaveBeenCalled();
+        runs.attachWindow('window-3', viewer());
+        expect(runs.open('window-3', 'thread-1').seenAgentActions(0)).toEqual([{ action: undone, partial: false }]);
+        // Another chat's session knows nothing of it.
+        expect(runs.open('window-3', 'thread-2').seenAgentActions(0)).toEqual([]);
+    });
+
     it('reports a session\'s state for diagnostics', () => {
         runs.attachWindow('window-1', viewer());
         const port = runs.open('window-1', 'thread-1');
@@ -848,6 +917,37 @@ describe('the host of a session', () => {
         orphaned.openCreatedTable('u-TABLE001', 'run-1', 'call-1');
         expect(other.prepareAgentActions).toHaveBeenCalledExactlyOnceWith('run-1', [], false);
         expect(other.openCreatedTable).not.toHaveBeenCalled();
+    });
+
+    it('lets the windows that show the chat show a note preview another window closed', () => {
+        const showing = viewer();
+        hostFor([showing]).notePreviewReleased();
+        expect(showing.showNotePreviews).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the chat\'s actions as its runs change them, for a window that opens the chat later', () => {
+        const host = hostFor([]);
+        const { set } = createStore();
+        const pending = { id: 'a1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: { title: 'Notes' } } as any;
+
+        host.addAgentActions(set, [pending]);
+        // A status update without the action's data.
+        host.upsertAgentActions(set, [{ ...pending, status: 'applied', proposed_data: {}, result_data: { zotero_key: 'NOTE1234' } }]);
+        expect(host.seenAgentActions(0)).toEqual([{ action: { ...pending, status: 'applied', result_data: { zotero_key: 'NOTE1234' } }, partial: false }]);
+        // Only changes from when a read could have missed them.
+        expect(host.seenAgentActions(Date.now() + 1)).toEqual([]);
+
+        // A retry removed the run.
+        host.removeRunActions(set, ['run-1']);
+        expect(host.seenAgentActions(0)).toEqual([]);
+
+        // A status update of an action the session never had whole.
+        host.upsertAgentActions(set, [{ ...pending, status: 'applied', proposed_data: {} }]);
+        expect(host.seenAgentActions(0)).toEqual([{ action: { ...pending, status: 'applied', proposed_data: {} }, partial: true }]);
+
+        // Settled against the server: its copies stand.
+        host.replaceAgentActions(set, [pending], new Set(['run-1']));
+        expect(host.seenAgentActions(0)).toEqual([{ action: pending, partial: false }]);
     });
 
     it('undoes a retry\'s applied actions as the session\'s library operations, newest first', async () => {

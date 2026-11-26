@@ -38,6 +38,7 @@ import {
     type NotificationTarget,
 } from '../systemNotifications';
 import { undoAppliedActions } from './undoAppliedActions';
+import { SessionAgentActions } from './sessionAgentActions';
 import { copyIn } from './copyIn';
 import type { UnrecordedResults } from './unrecordedResults';
 import type { UnsentNotice } from './unsentMessages';
@@ -73,6 +74,8 @@ export interface RunViewer extends NotificationTarget {
     approvalRequested(event: WSDeferredApprovalRequest): void;
     approvalsRemoved(removed: readonly PendingApproval[]): void;
     approvalsCleared(): void;
+    /** Show the note previews of the pending edits of the chat the window shows. */
+    showNotePreviews(): void;
     dismissDiffPreview(): void;
     reloadThread(threadId: string, userId: string): Promise<unknown>;
     dropPromptEditDrafts(gate: RunGate, runIds: readonly string[]): void;
@@ -90,6 +93,8 @@ export interface RunViewer extends NotificationTarget {
     upsertAgentActions(gate: RunGate, actions: AgentAction[]): void;
     removeRunActions(gate: RunGate, runIds: readonly string[]): void;
     replaceAgentActions(gate: RunGate, actions: AgentAction[], runIds: ReadonlySet<string>): void;
+    /** Another window that shows the chat changed these actions: show them as it has them. */
+    showAgentActions(actions: AgentAction[]): void;
 
     // --- Display enrichment and once-only window effects --------------------
     enrichToolCall(part: ToolCallPart): Promise<void> | undefined;
@@ -177,6 +182,16 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         if (notificationTarget.hostWindow()) show(notificationTarget);
     };
     const accountUserId = (): string | null => Zotero.Beaver?.account?.getSnapshot().session?.user.id ?? null;
+    /** The chat's actions as they changed while the session lived. */
+    const seen = new SessionAgentActions();
+    /** Keep a run's change of the chat's actions, as long as the run owns the chat. */
+    const see = (set: Setter, change: () => void): void => {
+        try {
+            runEffect(set, change);
+        } catch (error) {
+            logger(`agentRuns: keeping a run's agent actions failed: ${error}`, 1);
+        }
+    };
     return {
         getUserId: () => primary()?.getUserId() ?? accountUserId(),
         // Navigating a window never moves a session to another chat.
@@ -213,6 +228,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         },
         approvalsRemoved: (removed) => each((viewer) => viewer.approvalsRemoved(removed)),
         approvalsCleared: () => each((viewer) => viewer.approvalsCleared()),
+        notePreviewReleased: () => each((viewer) => viewer.showNotePreviews()),
         dismissDiffPreview: () => each((viewer) => viewer.dismissDiffPreview()),
         reloadThread: (threadId, userId) => all((viewer) => viewer.reloadThread(threadId, userId)),
         dropPromptEditDrafts: (set, runIds) => each((viewer) => viewer.dropPromptEditDrafts(gate(set), runIds)),
@@ -252,10 +268,29 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         },
         cleanupTemporaryAnnotations: (logPrefix) => all((viewer) => viewer.cleanupTemporaryAnnotations(logPrefix)),
 
-        addAgentActions: (set, actions) => each((viewer) => viewer.addAgentActions(gate(set), actions)),
-        upsertAgentActions: (set, actions) => each((viewer) => viewer.upsertAgentActions(gate(set), actions)),
-        removeRunActions: (set, runIds) => each((viewer) => viewer.removeRunActions(gate(set), runIds)),
-        replaceAgentActions: (set, actions, runIds) => each((viewer) => viewer.replaceAgentActions(gate(set), actions, runIds)),
+        addAgentActions: (set, actions) => {
+            see(set, () => seen.replace(actions));
+            each((viewer) => viewer.addAgentActions(gate(set), actions));
+        },
+        upsertAgentActions: (set, actions) => {
+            see(set, () => seen.upsert(actions));
+            each((viewer) => viewer.upsertAgentActions(gate(set), actions));
+        },
+        removeRunActions: (set, runIds) => {
+            see(set, () => seen.removeRuns(runIds));
+            each((viewer) => viewer.removeRunActions(gate(set), runIds));
+        },
+        replaceAgentActions: (set, actions, runIds) => {
+            see(set, () => seen.reset(actions));
+            each((viewer) => viewer.replaceAgentActions(gate(set), actions, runIds));
+        },
+        seenAgentActions: (since) => seen.list(since),
+        agentActionsChangedInWindow: (actions, source) => {
+            seen.replace(actions);
+            each((viewer) => {
+                if (viewer !== source) viewer.showAgentActions(actions);
+            });
+        },
         // Kept by the instance, with no window too, and shown in every window.
         recordUndeliveredActions: (info, revocations) => void target.unrecorded().record(info, revocations),
 

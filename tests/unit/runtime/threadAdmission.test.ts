@@ -132,6 +132,17 @@ it("records the busy tail without loading history", async () => {
     });
     expect(state.history).not.toHaveBeenCalled();
 });
+it("does not block a chat again with an active read that another window's settle overtook", async () => {
+    let finish!: (data: any) => void;
+    state.activity.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(500);
+    // Another window that shows the chat settles it while this read is out.
+    state.store.set(threadAdmissionAtom, { threadId: "thread", tailRunId: "new", activity: { state: "idle", run_id: null } });
+    finish(busy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.store.get(serverThreadBlockedAtom)).toBe(false);
+    expect(state.store.get(threadAdmissionAtom).tailRunId).toBe("new");
+});
 it("keeps polling when the history load finds the thread active again", async () => {
     state.activity.mockResolvedValue({ tail_run_id: "old", activity: { state: "idle", run_id: null } });
     state.history
@@ -181,7 +192,7 @@ it.each(["navigation", "account"])(
     },
 );
 it.each(["navigation", "account"])(
-    "rejects a late history response after %s changes",
+    "applies a late history response after %s changes only while the session's chat and account stand",
     async (change) => {
         state.activity.mockResolvedValue({ tail_run_id: "old", activity: { state: "idle", run_id: null } });
         let finish!: (data: any) => void;
@@ -192,6 +203,8 @@ it.each(["navigation", "account"])(
                 }),
         );
         await vi.advanceTimersByTimeAsync(500);
+        // The settle is the session's: the window opening another chat
+        // leaves it to finish for the windows that still show the chat.
         if (change === "navigation")
             state.store.set(threadNavigationSeqAtom, 1);
         else state.generation++;
@@ -203,10 +216,9 @@ it.each(["navigation", "account"])(
             activity: { state: "idle", run_id: null },
         });
         await vi.advanceTimersByTimeAsync(0);
-        expect(state.store.get(threadRunsAtom)).toEqual([]);
-        expect(state.store.get(threadAdmissionAtom)?.tailRunId).not.toBe(
-            "late",
-        );
+        const settled = change === "navigation";
+        expect(state.store.get(threadRunsAtom)).toEqual(settled ? [{ id: "late" }] : []);
+        expect(state.store.get(threadAdmissionAtom)?.tailRunId === "late").toBe(settled);
     },
 );
 

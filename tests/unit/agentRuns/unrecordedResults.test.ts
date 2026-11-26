@@ -124,6 +124,21 @@ describe('results of writes that never reached the server', () => {
         expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('error');
     });
 
+    it('show in a load that read the thread before the server created the action', async () => {
+        vi.spyOn(agentActionsService, 'acknowledgeActions')
+            .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
+        const executed = { toolcallId: 'call-1', actionType: 'create_note', actionData: { title: 'Notes' } };
+        await results.record({ runId: 'run-1', actions: [{ ...info.actions[0], executed }] } as any, 0);
+
+        // The load's copy of the thread has no row for the action yet.
+        const shown = withUnrecordedResults([], new Set(['run-1']));
+        expect(shown).toEqual([expect.objectContaining({
+            id: 'action-1', run_id: 'run-1', toolcall_id: 'call-1', status: 'applied', result_data: { zotero_key: 'NOTE1234' },
+        })]);
+        // Only in the chat of its run.
+        expect(withUnrecordedResults([], new Set(['run-2']))).toEqual([]);
+    });
+
     it('are not sent once the instance shut down while the request waited to go out', async () => {
         let dispatchError: unknown = null;
         vi.spyOn(agentActionsService, 'acknowledgeActions').mockImplementation(async (_runId, _links, options) => {

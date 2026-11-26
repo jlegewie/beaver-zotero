@@ -9,6 +9,7 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import { unrecordedResults, type UnrecordedResult, type UnrecordedResultsEvent } from '../../src/services/agentRuns/unrecordedResults';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
+import type { ExecutedAction } from '@beaver/agent-core/protocol/agentProtocol';
 import {
     AgentAction,
     CreateItemAgentAction,
@@ -30,6 +31,8 @@ import { getPendingApprovalIdsCoveredByFullAccess } from '../../src/services/age
 import { pendingApprovalsAtom } from '../../src/services/agentRuns/pendingApprovals';
 import { findPendingApprovalForToolcall } from '../components/agentRuns/editNoteShared';
 import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
+import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import { mergeAgentActionUpdate } from '../../src/services/agentRuns/sessionAgentActions';
 
 export * from '@beaver/agent-core/agents/agentActionTypes';
 // The approvals are run session state; window code reaches them here.
@@ -151,6 +154,36 @@ export const validateAppliedAgentAction = async (action: AgentAction): Promise<A
  * All agent actions for the current thread/session.
  */
 export const threadAgentActionsAtom = atom<AgentAction[]>([]);
+
+/**
+ * Change the actions this window shows, and pass the ones that changed to the
+ * chat's session: it shows them in the other windows that show the chat, and
+ * keeps them for a window that opens the chat later. For changes the user
+ * makes here (apply, undo, reject); a run's changes reach every window from
+ * the session itself.
+ */
+function changeAgentActions(get: Getter, set: Setter, change: (action: AgentAction) => AgentAction): void {
+    const changed: AgentAction[] = [];
+    const next = get(threadAgentActionsAtom).map((action) => {
+        const updated = change(action);
+        if (updated !== action) changed.push(updated);
+        return updated;
+    });
+    if (changed.length === 0) return;
+    set(threadAgentActionsAtom, next);
+    try {
+        getSessionPort().agentActionsChanged(changed);
+    } catch (error) {
+        logger(`changeAgentActions: the chat's other windows were not told: ${error}`, 1);
+    }
+}
+
+/** `actions` with each one in `changed` replaced by that copy; `actions` itself when none is among them. */
+export function withAgentActionsReplaced(actions: AgentAction[], changed: readonly AgentAction[]): AgentAction[] {
+    const byId = new Map(changed.map((action) => [action.id, action]));
+    if (!actions.some((action) => byId.has(action.id))) return actions;
+    return actions.map((action) => byId.get(action.id) ?? action);
+}
 
 // =============================================================================
 // Derived Atoms - Group by toolcall_id
@@ -361,19 +394,7 @@ export const upsertAgentActionsAtom = atom(
                 const update = newActionsById.get(existing.id);
                 if (update) {
                     newActionsById.delete(existing.id); // Mark as processed
-                    const merged = { ...existing, ...update };
-                    // Preserve existing proposed_data when update has empty proposed_data
-                    // (backend may send status updates without full proposed_data)
-                    if (existing.proposed_data && Object.keys(existing.proposed_data).length > 0 &&
-                        (!update.proposed_data || Object.keys(update.proposed_data).length === 0)) {
-                        merged.proposed_data = existing.proposed_data;
-                    }
-                    // Same for result_data
-                    if (existing.result_data && Object.keys(existing.result_data).length > 0 &&
-                        (!update.result_data || Object.keys(update.result_data).length === 0)) {
-                        merged.result_data = existing.result_data;
-                    }
-                    return merged;
+                    return mergeAgentActionUpdate(existing, update);
                 }
                 return existing;
             });
@@ -404,15 +425,10 @@ export type AgentActionUpdate = Partial<AgentAction> & { id: string };
  */
 export const updateAgentActionsAtom = atom(
     null,
-    (_, set, updates: AgentActionUpdate[]) => {
-        set(threadAgentActionsAtom, (prev: AgentAction[]) => {
-            const updateMap = new Map(updates.map((update) => [update.id, update]));
-            return prev.map((action) => 
-                updateMap.has(action.id) 
-                    ? { ...action, ...updateMap.get(action.id)! } 
-                    : action
-            );
-        });
+    (get, set, updates: AgentActionUpdate[]) => {
+        const updateMap = new Map(updates.map((update) => [update.id, update]));
+        changeAgentActions(get, set, (action) =>
+            updateMap.has(action.id) ? { ...action, ...updateMap.get(action.id)! } : action);
     }
 );
 
@@ -460,23 +476,20 @@ function showServerStates(
  */
 export const ackAgentActionsAtom = atom(
     null,
-    async (_, set, runId: string, actionResultData: AckActionLink[]) => {
+    async (get, set, runId: string, actionResultData: AckActionLink[]) => {
         // Frontend: Update UI state
-        set(threadAgentActionsAtom, (prev: AgentAction[]) => {
-            const actionIds = actionResultData.map((result) => result.action_id);
-            return prev.map((action) =>
-                actionIds.includes(action.id)
-                    ? {
-                        ...action,
-                        status: 'applied' as ActionStatus,
-                        result_data: actionResultData.find((result) => result.action_id === action.id)?.result_data,
-                        // A retried apply leaves the failure behind.
-                        error_message: undefined,
-                        error_details: undefined,
-                    }
-                    : action
-            );
-        });
+        const actionIds = actionResultData.map((result) => result.action_id);
+        changeAgentActions(get, set, (action) =>
+            actionIds.includes(action.id)
+                ? {
+                    ...action,
+                    status: 'applied' as ActionStatus,
+                    result_data: actionResultData.find((result) => result.action_id === action.id)?.result_data,
+                    // A retried apply leaves the failure behind.
+                    error_message: undefined,
+                    error_details: undefined,
+                }
+                : action);
 
         // Backend: Acknowledge actions
         const response = await agentActionsService.acknowledgeActions(
@@ -583,7 +596,7 @@ function overlayUnrecordedResults(
     for (const id of entries.keys()) {
         const entry = current(id);
         if (known.has(id) || !entry || !runIds.has(entry.runId)) continue;
-        const action = actionFromExecute(id, entry);
+        const action = actionFromExecute(id, entry.runId, entry.executed, entry.resultData);
         if (action) added.push(action);
     }
     return [...overlaid, ...added];
@@ -616,17 +629,21 @@ function withServerState(action: AgentAction, state: Partial<AgentAction>): Agen
 }
 
 /** The applied action an execute request describes, for a thread that never received it. */
-function actionFromExecute(actionId: string, entry: UnrecordedResult): AgentAction | null {
-    const executed = entry.executed;
+function actionFromExecute(
+    actionId: string,
+    runId: string,
+    executed: ExecutedAction | undefined,
+    resultData: Record<string, any> | undefined,
+): AgentAction | null {
     if (!executed?.toolcallId) return null;
     return toAgentAction({
         id: actionId,
-        run_id: entry.runId,
+        run_id: runId,
         toolcall_id: executed.toolcallId,
         action_type: executed.actionType,
         status: 'applied',
         proposed_data: executed.actionData,
-        result_data: entry.resultData,
+        result_data: resultData,
     });
 }
 
@@ -643,13 +660,20 @@ export function withUnrecordedResults(
 ): AgentAction[] {
     const results = unrecordedResults();
     const entries = results.entries();
-    // Recorded since this load read the thread: as the server has them now.
+    // Recorded since this load read the thread: as the server has them now,
+    // and added where the server had yet to create the action when it was read.
     const settled = results.settledStates();
     if (settled.size > 0) {
         actions = actions.map((action) => {
-            const state = settled.get(action.id);
+            const state = settled.get(action.id)?.state;
             return state && isAwaitingRecord(action) ? withServerState(action, state) : action;
         });
+        const known = new Set(actions.map((action) => action.id));
+        for (const [id, { state, runId, executed }] of settled) {
+            if (known.has(id) || !runIds.has(runId)) continue;
+            const action = actionFromExecute(id, runId, executed, state.result_data);
+            if (action) actions = [...actions, withServerState(action, state)];
+        }
     }
     if (entries.size === 0) return actions;
     const generation = getCredentialGeneration();
@@ -757,19 +781,16 @@ export const setAgentActionsToErrorAtom = atom(
     (get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>) => {
         const unrecorded = unrecordedResults();
         // Frontend: Update UI state
-        set(threadAgentActionsAtom, (prev: AgentAction[]) => {
-            return prev.map((action) => 
-                actionIds.includes(action.id)
-                    ? {
-                        ...action,
-                        status: 'error' as ActionStatus,
-                        error_message: errorMessage,
-                        // Surfaces read the details (e.g. an import's existing item) before any reload.
-                        ...(errorDetails ? { error_details: errorDetails } : {}),
-                    }
-                    : action
-            );
-        });
+        changeAgentActions(get, set, (action) =>
+            actionIds.includes(action.id)
+                ? {
+                    ...action,
+                    status: 'error' as ActionStatus,
+                    error_message: errorMessage,
+                    // Surfaces read the details (e.g. an import's existing item) before any reload.
+                    ...(errorDetails ? { error_details: errorDetails } : {}),
+                }
+                : action);
         // Backend: Update each action
         for (const actionId of actionIds) {
             // One whose result is still unrecorded (e.g. its undo failed) is
@@ -795,14 +816,11 @@ export const setAgentActionsToErrorAtom = atom(
  */
 export const rejectAgentActionAtom = atom(
     null,
-    (_, set, actionId: string) => {
+    (get, set, actionId: string) => {
         // Frontend: Update UI state
-        set(threadAgentActionsAtom, (prev: AgentAction[]) => {
-            return prev.map((action) => action.id === actionId
-                ? { ...action, status: 'rejected' as ActionStatus, result_data: undefined, error_message: undefined }
-                : action
-            );
-        });
+        changeAgentActions(get, set, (action) => action.id === actionId
+            ? { ...action, status: 'rejected' as ActionStatus, result_data: undefined, error_message: undefined }
+            : action);
         // Backend: Update action state
         agentActionsService.updateAction(actionId, {
             status: 'rejected',
@@ -820,22 +838,20 @@ export const rejectAgentActionAtom = atom(
  */
 export const undoAgentActionAtom = atom(
     null,
-    (_, set, actionId: string) => {
+    (get, set, actionId: string) => {
         // Frontend: Update UI state
-        set(threadAgentActionsAtom, (prev: AgentAction[]) => {
-            return prev.map((action) => {
-                if (action.id !== actionId) return action;
-                // Preserve undo-critical fields from result_data into proposed_data before
-                // clearing, so the preview can show the before/after diff in the "undone" state.
-                let proposed_data = action.proposed_data;
-                if (action.result_data?.old_creators && !proposed_data?.old_creators) {
-                    proposed_data = { ...proposed_data, old_creators: action.result_data.old_creators };
-                }
-                if (typeof action.result_data?.undo_full_html === 'string' && proposed_data?.undo_full_html == null) {
-                    proposed_data = { ...proposed_data, undo_full_html: action.result_data.undo_full_html };
-                }
-                return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined };
-            });
+        changeAgentActions(get, set, (action) => {
+            if (action.id !== actionId) return action;
+            // Preserve undo-critical fields from result_data into proposed_data before
+            // clearing, so the preview can show the before/after diff in the "undone" state.
+            let proposed_data = action.proposed_data;
+            if (action.result_data?.old_creators && !proposed_data?.old_creators) {
+                proposed_data = { ...proposed_data, old_creators: action.result_data.old_creators };
+            }
+            if (typeof action.result_data?.undo_full_html === 'string' && proposed_data?.undo_full_html == null) {
+                proposed_data = { ...proposed_data, undo_full_html: action.result_data.undo_full_html };
+            }
+            return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined };
         });
         // Undone before its result was recorded: the undo is all the server
         // needs to hear.

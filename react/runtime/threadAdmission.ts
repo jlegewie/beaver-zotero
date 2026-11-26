@@ -20,6 +20,7 @@ import { runSessionStore } from "./runSessionStore";
 import {
     admissionUnreachableThreadAtom,
     currentReason,
+    isBlockedSnapshot,
     readAdmission,
     serverThreadBlockedAtom,
     setAdmission,
@@ -132,17 +133,20 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
                     const port = getSessionPort();
                     const chat = runSessionStore();
                     if (current() && !port.hasWriter()) {
-                        if (snapshot.activity.state === "active")
-                            setAdmission(
-                                chat.set,
-                                id,
-                                snapshot.tailRunId,
-                                snapshot.activity,
-                                undefined,
-                                currentReason(chat.get, id),
-                            );
-                        else
-                            await port.reconcileThread(current);
+                        // Only while the chat still waits: another window
+                        // may have settled it while this read was out, and a
+                        // late "active" must not block it again.
+                        if (snapshot.activity.state === "active") {
+                            if (isBlockedSnapshot(chat.get(threadAdmissionAtom), id))
+                                setAdmission(
+                                    chat.set,
+                                    id,
+                                    snapshot.tailRunId,
+                                    snapshot.activity,
+                                    undefined,
+                                    currentReason(chat.get, id),
+                                );
+                        } else await port.reconcileThread();
                     }
                     if (current()) {
                         failures = 0;

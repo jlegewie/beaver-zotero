@@ -17,10 +17,13 @@ import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { attachRunProjection, type RunProjection } from './runProjection';
 import { sessionStateAtoms } from '../../src/services/agentRuns/sessionState';
 import { createWindowRunViewer } from './windowRunHost';
+import { showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import type { WindowRuntime } from '../../src/runtime/instance';
 import { tryGetWindowRuntime } from './windowRuntime';
 
 let projection: RunProjection | null = null;
+/** The port of the session this window shows, once it shows one. */
+let shown: SessionPort | null = null;
 let attached: WindowRuntime | null = null;
 let openSeq = 0;
 
@@ -35,10 +38,16 @@ export function projectRunSession(port: SessionPort): void {
     projection = attachRunProjection(port, store, sessionStateAtoms(), () => (runtime ?? tryGetWindowRuntime())?.hostWindow);
 }
 
-/** Show `port`'s chat in this window: its state replaces the window's copies at once. */
+/**
+ * Show `port`'s chat in this window: its state replaces the window's copies at
+ * once, and the note previews follow it.
+ */
 function show(port: SessionPort): void {
+    const left = shown;
+    shown = port;
     installSessionPort(port);
     projectRunSession(port);
+    showDiffPreviewsOfShownChat(left);
 }
 
 /**

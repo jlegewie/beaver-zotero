@@ -163,7 +163,7 @@ vi.mock('../../../react/agents/agentActions', async () => {
         // Session state: the session's own action, which the window reaches by name.
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
-        withUnrecordedResults: (_get: unknown, _set: unknown, actions: unknown[]) => actions,
+        withUnrecordedResults: (actions: unknown[]) => actions,
         resumeUnrecordedResultsAtom: atom(null, () => {}),
     };
 });
