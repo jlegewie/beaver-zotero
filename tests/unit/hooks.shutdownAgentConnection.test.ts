@@ -128,6 +128,8 @@ function setupGlobals({ appShuttingDown }: { appShuttingDown: boolean }) {
         runtime: new BeaverInstance(),
         agentRuns: {
             detachWindow: vi.fn((windowId: string) => detachers.get(windowId)?.()),
+            viewedSession: vi.fn(() => null),
+            portOf: vi.fn(() => null),
             shutdown: vi.fn(),
             dispose: vi.fn(),
         },
@@ -259,6 +261,42 @@ describe('a chat window unloading', () => {
         for (const later of [mockCloseWindowsRenderedBy, mockRemoveChatPanel]) {
             expect(detach.mock.invocationCallOrder[0]).toBeLessThan(later.mock.invocationCallOrder[0]);
         }
+    });
+
+    it.each([
+        ['main', (hooks: any, win: any) => hooks.onMainWindowUnload(win)],
+        ['separate', (hooks: any, win: any) => hooks.onStandaloneWindowUnload(win)],
+    ])('hands a closing %s window\'s note preview to the windows still on its chat, once its panel is gone', async (_kind, unload) => {
+        setupGlobals({ appShuttingDown: false });
+        const hooks = await loadHooks();
+        const instance = (globalThis as any).addon;
+        const released = vi.fn();
+        instance.agentRuns.viewedSession = vi.fn(() => 'session-1');
+        instance.agentRuns.portOf = vi.fn((id: string) => (id === 'session-1' ? { notePreviewReleased: released } : null));
+        instance.notePreviews.detachOwner = vi.fn().mockResolvedValue(true);
+        const win = makeWindow();
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([win, makeWindow()]);
+
+        await unload(hooks, win);
+        await vi.waitFor(() => expect(released).toHaveBeenCalledOnce());
+        // Removing the panel clears preview banners in every editor.
+        expect(released.mock.invocationCallOrder[0]).toBeGreaterThan(mockRemoveChatPanel.mock.invocationCallOrder[0]);
+    });
+
+    it('hands nothing over when the closing window showed no note preview', async () => {
+        setupGlobals({ appShuttingDown: false });
+        const hooks = await loadHooks();
+        const instance = (globalThis as any).addon;
+        const released = vi.fn();
+        instance.agentRuns.viewedSession = vi.fn(() => 'session-1');
+        instance.agentRuns.portOf = vi.fn(() => ({ notePreviewReleased: released }));
+        instance.notePreviews.detachOwner = vi.fn().mockResolvedValue(false);
+        const win = makeWindow();
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([win, makeWindow()]);
+
+        await hooks.onMainWindowUnload(win);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(released).not.toHaveBeenCalled();
     });
 
     it('carries on when letting go of the window throws', async () => {

@@ -63,6 +63,7 @@ import {
 import {
     abandonActiveRunLocallyAtom,
     buildModelSelectionOptions,
+    closeWSConnectionAtom,
     closeWSConnectionForShutdownAtom,
     endFinishedJobWait,
     isWSChatPendingAtom,
@@ -406,6 +407,11 @@ export class InstanceAgentRuns {
         this.drop(sessionId, holder);
     }
 
+    /** The session window `windowId` views, if any. */
+    viewedSession(windowId: string): string | null {
+        return this.views.get(windowId) ?? null;
+    }
+
     /** The session of `threadId`, if one is in the registry. */
     sessionForThread(threadId: string): SessionPort | null {
         const entry = this.byThread.get(threadId);
@@ -477,6 +483,48 @@ export class InstanceAgentRuns {
             }
             this.refresh(entry);
         }
+        this.publishActivity();
+    }
+
+    /**
+     * The chat is about to be deleted: stop what its session has going as
+     * Stop does (the run is cancelled on the server), and the fills its runs
+     * started, which keep the answers they already wrote. Nothing resumes in
+     * the chat afterwards. Resolves once the cancel is sent, with whether
+     * anything was going.
+     */
+    async stopForDeletion(threadId: string): Promise<boolean> {
+        const entry = this.byThread.get(threadId);
+        const busy = !!entry && sessionBusy(entry.session);
+        let stopping: Promise<void> | undefined;
+        if (entry && busy) {
+            const { store } = entry.session;
+            logger(`agentRuns: stopping session ${entry.session.id}: its chat is being deleted`, 1);
+            // First, so a fill that ends meanwhile resumes nothing.
+            store.set(jobWaitAtom, null);
+            stopping = store.set(closeWSConnectionAtom, null);
+        }
+        const fills = Zotero.Beaver?.tableFills?.stopForChat(threadId) ?? 0;
+        try {
+            await stopping;
+        } catch (error) {
+            logger(`agentRuns: stopping the run of chat ${threadId} failed: ${error}`, 1);
+        }
+        return busy || fills > 0;
+    }
+
+    /**
+     * The chat was deleted: what the instance kept of it goes (its unsent
+     * message, the results of its writes still to be recorded). Its session
+     * ends once nothing views it; every window that shows it opens a new chat.
+     */
+    chatDeleted(threadId: string): void {
+        this.unsent.forgetChat(threadId);
+        this.unrecorded.forgetChat(threadId);
+        const entry = this.byThread.get(threadId);
+        if (!entry) return;
+        entry.session.store.set(jobWaitAtom, null);
+        this.refresh(entry);
         this.publishActivity();
     }
 
@@ -946,6 +994,8 @@ export class InstanceAgentRuns {
     private keepUnsent(entry: SessionEntry, draft: UnsentDraft, windowId: string | null, reason: string | null, notify = true): void {
         const { store } = entry.session;
         const threadId = store.get(currentThreadIdAtom);
+        // A message of a chat deleted meanwhile has nowhere to go.
+        if (threadId && Zotero.Beaver?.presence?.isDeleted(threadId)) return;
         const sender = windowId && this.viewers.has(windowId) ? windowId : null;
         this.unsent.keep({ threadId, windowId: sender, draft });
         logger(`agentRuns: a message of session ${entry.session.id} was not sent; kept for ${threadId ?? 'a new chat'}`, 1);

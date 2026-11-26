@@ -114,6 +114,40 @@ export function selectPinnedThreads(
     }
     return sortThreadsByUpdatedAt(pinned);
 }
+/** Published to every window when a chat was deleted in this instance: `{ threadId }`. */
+export const THREAD_DELETED_EVENT = "threads:deleted";
+
+/** How long a delete waits for a stopped session to give up its claim on the chat. */
+const DELETE_CLAIM_WAIT_MS = 5_000;
+/** How long a delete waits for the server to end a response it stopped. */
+const DELETE_SERVER_WAIT_MS = 30_000;
+const DELETE_RETRY_MIN_MS = 250;
+const DELETE_RETRY_MAX_MS = 3_000;
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Delete the chat on the server. While a response it just stopped is still
+ * ending there (`awaitStop`), the server refuses with `thread_busy`; ask again
+ * until it has ended, while `current()` holds. A chat the server no longer has
+ * is deleted already.
+ */
+async function deleteOnServer(id: string, awaitStop: boolean, current: () => boolean): Promise<void> {
+    const until = Date.now() + (awaitStop ? DELETE_SERVER_WAIT_MS : 0);
+    for (let wait = DELETE_RETRY_MIN_MS; ; wait = Math.min(wait * 2, DELETE_RETRY_MAX_MS)) {
+        try {
+            await threadService.deleteThread(id);
+            return;
+        } catch (error) {
+            const code = (error as { code?: string } | null)?.code;
+            if (code === "thread_not_found") return;
+            if (code !== "thread_busy" || Date.now() + wait > until) throw error;
+        }
+        await delay(wait);
+        if (!current()) throw new Error("Chat is no longer available");
+    }
+}
+
 /** Plugin-owned cache. Network continuations and locks outlive their requesting renderer. */
 export class ThreadRepository {
     private metadataLoads = new Map<
@@ -708,38 +742,63 @@ export class ThreadRepository {
     /**
      * Record that a thread no longer exists on the backend: drop it from the
      * cache and flag it in presence so every viewer in this instance blocks
-     * further operations on it. Used for deletions observed rather than
-     * performed here: a fetch that comes back 404 after another device deleted
-     * the thread.
+     * further operations on it. Also used on its own for a deletion observed
+     * rather than performed here: a fetch that comes back 404 after another
+     * device deleted the thread.
      */
     markThreadDeleted(id: string): void {
         this.removeThread(id);
         Zotero.Beaver.presence.invalidate(id, true);
     }
-    deleteThread(
+    /**
+     * Delete a chat, for window `windowId`. The chat is reserved first, so no
+     * one starts writing to it meanwhile, and the deletion goes on when that
+     * window closes. A chat with a response going is stopped, as Stop stops
+     * it, and so are the fills it waits on: the server deletes a chat only once
+     * no response runs in it. Once deleted, every window that shows the chat
+     * opens a new one (`THREAD_DELETED_EVENT`).
+     */
+    async deleteThread(
         id: string,
         windowId: string,
         generation: number,
     ): Promise<void> {
         const presence = Zotero.Beaver.presence;
-        const claim = presence.claim(windowId, id, generation);
-        if (!claim)
-            return Promise.reject(
-                Object.assign(new Error("Responding in another window"), {
-                    code: "thread_busy",
-                }),
-            );
-        return this.mutate(id, async () => {
-            if (!presence.owns(claim))
-                throw new Error("Chat operation was canceled");
-            const stamp = this.stamp();
-            await threadService.deleteThread(id);
-            // A confirmed instance mutation survives the requesting window.
-            if (stamp.generation !== this.generation) return;
-            this.removeThread(id);
-            presence.invalidate(id, true);
-            this.invalidateViews();
-        }).finally(() => presence.release(claim));
+        const busy = (message: string) => Object.assign(new Error(message), { code: "thread_busy" });
+        const reservation = presence.reserveDeletion(id, generation);
+        if (!reservation) throw busy("This chat is being deleted already");
+        logger(`threads: deleting chat ${id} for window ${windowId}`, 3);
+        try {
+            const stopped = (await Zotero.Beaver.agentRuns?.stopForDeletion(id)) ?? false;
+            // The stopped session gives up its claim on the chat at once,
+            // unless a retry was committing its removal; give that a moment.
+            for (const until = Date.now() + DELETE_CLAIM_WAIT_MS; stopped && presence.isClaimed(id) && Date.now() < until;) {
+                await delay(DELETE_RETRY_MIN_MS);
+            }
+            if (presence.isClaimed(id)) throw busy("Responding in another window");
+            const deleted = () => {
+                this.markThreadDeleted(id);
+                this.invalidateViews();
+                Zotero.Beaver.agentRuns?.chatDeleted(id);
+                Zotero.Beaver.runtime?.publish(THREAD_DELETED_EVENT, { threadId: id });
+            };
+            try {
+                await this.mutate(id, async () => {
+                    if (!presence.holdsDeletion(reservation))
+                        throw new Error("Chat operation was canceled");
+                    const stamp = this.stamp();
+                    await deleteOnServer(id, stopped, () => stamp.generation === this.generation);
+                    if (stamp.generation === this.generation) deleted();
+                });
+            } catch (error) {
+                // A fetch found the chat gone meanwhile (deleted on another
+                // device): it is deleted all the same.
+                if (!this.tombstones.has(id) || !presence.holdsDeletion(reservation)) throw error;
+                deleted();
+            }
+        } finally {
+            presence.endDeletion(reservation);
+        }
     }
     dispose(): void {
         this.disposeSubscription?.();

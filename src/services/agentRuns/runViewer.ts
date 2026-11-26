@@ -292,7 +292,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             });
         },
         // Kept by the instance, with no window too, and shown in every window.
-        recordUndeliveredActions: (info, revocations) => void target.unrecorded().record(info, revocations),
+        recordUndeliveredActions: (info, revocations) => void target.unrecorded().record(info, revocations, target.threadId()),
 
         // Item data is the instance's: loading it once serves every window.
         enrichToolCall: (part) => primary()?.enrichToolCall(part),

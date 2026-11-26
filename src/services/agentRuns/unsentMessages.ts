@@ -135,6 +135,11 @@ export class UnsentMessages {
         }
     }
 
+    /** The chat was deleted: the message kept for it goes. */
+    forgetChat(threadId: string): void {
+        this.messages.delete(threadId);
+    }
+
     list(): UnsentMessage[] {
         return [...this.messages.values()];
     }

@@ -6,7 +6,7 @@ import Spinner from '@beaver/agent-ui/icons/Spinner';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import { isThreadListViewAtom, threadListFilterAtom, showAllThreadInstancesAtom } from '../atoms/ui';
 import { ThreadData } from '../atoms/threads';
-import { threadEntitiesAtom, threadViewsAtom, threadViewKey } from '../atoms/threadList';
+import { threadViewsAtom, threadViewKey } from '../atoms/threadList';
 import { userAtom } from '../atoms/auth';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { formatTimeAgo } from '../utils/formatTimeAgo';
@@ -21,7 +21,7 @@ import { CSSIcon, CSSItemTypeIcon } from './icons/zotero';
 import ThreadFilterMenu from './ui/menus/ThreadFilterMenu';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import ThreadRunIndicator from './ThreadRunIndicator';
-import { listRunningFirst, runActivityAtom, runActivityByThreadAtom, threadRunStatus, threadRunStatusLabel } from '../atoms/runActivity';
+import { runActivityByThreadAtom, threadRunStatus, threadRunStatusLabel } from '../atoms/runActivity';
 
 interface ThreadListViewProps {
     isWindow?: boolean;
@@ -58,32 +58,12 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         instanceRef,
         rows,
         visibleRows,
-        pinnedThreads,
-        groups,
         currentThreadId,
     } = history;
     const fetchError = view.error;
-    const activity = useAtomValue(runActivityAtom);
     const activityByThread = useAtomValue(runActivityByThreadAtom);
-    const entities = useAtomValue(threadEntitiesAtom);
-    /**
-     * Chats with a live session, listed first, above pinned chats, most
-     * recently started first. Each chat is listed once: it leaves its usual
-     * group while its session lives. Searching or filtering lists what
-     * matches, in the usual order.
-     */
-    const { running: runningThreads, pinned: listedPinned, groups: listedGroups } = useMemo(
-        () => listRunningFirst(
-            activeQuery || filter ? [] : activity,
-            entities,
-            pinnedThreads,
-            groups,
-            (thread) => showAllInstances || !isThreadInstanceMismatch(instanceRef, {
-                zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId,
-            }),
-        ),
-        [activity, entities, pinnedThreads, groups, activeQuery, filter, showAllInstances, instanceRef],
-    );
+    // Chats with a run going first, then pinned ones, then the date groups.
+    const { running: runningThreads, pinned: listedPinned, groups: listedGroups } = history.listed;
 
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState('');
@@ -189,7 +169,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         [filter, rows, instanceRef]
     );
 
-    const displayedCount = groups.reduce((n, group) => n + group.threads.length, 0);
+    const displayedCount = listedGroups.reduce((n, group) => n + group.threads.length, 0);
     const hasVisibleRows = visibleRows.length > 0;
 
     // The rendered order, as a value that only changes when a row is added,

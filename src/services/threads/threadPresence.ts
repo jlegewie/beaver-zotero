@@ -10,6 +10,12 @@ export interface ThreadClaim {
     readonly threadId: string;
     readonly token: number;
 }
+/** A chat reserved for its deletion (`reserveDeletion`). */
+export interface DeletionReservation {
+    readonly generation: number;
+    readonly threadId: string;
+    readonly token: number;
+}
 export interface ThreadPresenceSnapshot {
     revision: number;
     claims: ThreadClaim[];
@@ -27,6 +33,8 @@ export class ThreadPresence {
     private viewers = new Map<string, string>();
     private history = new Map<string, number>();
     private deleted = new Set<string>();
+    /** Chats being deleted, by reservation token: no new claim on them. */
+    private deleting = new Map<string, number>();
     private listeners = new Set<(snapshot: ThreadPresenceSnapshot) => void>();
     private closed = new Set<string>();
 
@@ -67,6 +75,7 @@ export class ThreadPresence {
         this.claims.clear();
         this.history.clear();
         this.deleted.clear();
+        this.deleting.clear();
         this.viewers.clear();
         this.publish();
     }
@@ -87,6 +96,7 @@ export class ThreadPresence {
             generation !== this.generation ||
             this.closed.has(windowId) ||
             this.deleted.has(threadId) ||
+            this.deleting.has(threadId) ||
             this.claims.has(threadId)
         )
             return null;
@@ -100,6 +110,35 @@ export class ThreadPresence {
         this.claims.set(threadId, claim);
         this.publish();
         return { ...claim };
+    }
+    /** Whether `threadId` was deleted in this account's session of the instance. */
+    isDeleted(threadId: string): boolean {
+        return this.deleted.has(threadId);
+    }
+    /** Whether someone holds a claim on `threadId`. */
+    isClaimed(threadId: string): boolean {
+        return this.claims.has(threadId);
+    }
+    /**
+     * Reserve `threadId` for its deletion: from now until `endDeletion`, no one
+     * claims it. A claim already held stays until released. Null when it is
+     * being deleted already, or the account changed. Not tied to a window: a
+     * deletion goes on when the window that asked for it closes.
+     */
+    reserveDeletion(threadId: string, generation: number): DeletionReservation | null {
+        if (generation !== this.generation || this.deleting.has(threadId)) return null;
+        const reservation = { generation, threadId, token: ++this.sequence };
+        this.deleting.set(threadId, reservation.token);
+        return reservation;
+    }
+    /** Whether `reservation` still holds its chat for deletion. */
+    holdsDeletion(reservation: DeletionReservation): boolean {
+        return reservation.generation === this.generation
+            && this.deleting.get(reservation.threadId) === reservation.token;
+    }
+    /** The deletion ended, done or not: the chat may be claimed again unless it was deleted. */
+    endDeletion(reservation: DeletionReservation): void {
+        if (this.holdsDeletion(reservation)) this.deleting.delete(reservation.threadId);
     }
     owns(claim: ThreadClaim): boolean {
         return (
@@ -148,6 +187,7 @@ export class ThreadPresence {
         this.viewers.clear();
         this.history.clear();
         this.deleted.clear();
+        this.deleting.clear();
         this.closed.clear();
     }
 }

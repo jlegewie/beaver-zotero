@@ -1,3 +1,4 @@
+import type { WindowRuntime } from "./runtime/instance";
 import { InstanceLocalEndpoints } from './services/instanceLocalEndpoints';
 import { InstanceDocuments } from "./services/instanceDocuments";
 import { InstanceBackground } from "./services/instanceBackground";
@@ -161,6 +162,32 @@ function detachFromAgentRuns(win: Window | null | undefined): void {
     } catch (e) {
         ztoolkit.log(`detachFromAgentRuns: ${e}`);
     }
+}
+
+/**
+ * Restore the note previews a closing window shows. Resolves to the session
+ * of the chat they belong to when it showed any, for `handOverNotePreview`.
+ */
+function restoreClosingNotePreviews(runtime: WindowRuntime): Promise<string | null> {
+    const viewed = addon.agentRuns?.viewedSession(runtime.id) ?? null;
+    return addon.notePreviews.detachOwner(runtime.id).then(
+        (restored) => (restored ? viewed : null),
+        (error) => {
+            ztoolkit.log('Failed to restore closing window note previews', error);
+            return null;
+        },
+    );
+}
+
+/**
+ * Once the closed window's preview is restored and its panel removed, another
+ * window that shows that chat may show the preview, as when a window leaves a
+ * chat. After the panel: its removal clears preview banners in every editor.
+ */
+function handOverNotePreview(restored: Promise<string | null>): void {
+    void restored.then((sessionId) => {
+        if (sessionId) addon.agentRuns?.portOf(sessionId)?.notePreviewReleased();
+    });
 }
 
 /** End every run session; nothing starts a run afterwards. Never throws. */
@@ -583,11 +610,12 @@ function onStandaloneWindowUnload(win: Window): void {
     const runtime = addon.runtime.getWindow(win);
     if (!runtime || !addon.runtime.markClosing(win)) return;
     addon.mutations.cancelOwner(runtime.id);
-    void addon.notePreviews.detachOwner(runtime.id).catch(Zotero.logError);
+    const previews = restoreClosingNotePreviews(runtime);
     detachFromAgentRuns(win);
     addon.syncPause.releaseOwnerRuns(runtime.id);
     BeaverUIFactory.closeWindowsRenderedBy(win);
     BeaverUIFactory.removeChatPanel(win);
+    handOverNotePreview(previews);
     unregisterMainWindowFtl(win);
     addon.runtime.detachWindow(win);
 }
@@ -735,11 +763,10 @@ async function onMainWindowUnload(
     }
     const runtime = addon.runtime.getWindow(win);
     if (!addon.runtime.markClosing(win)) return;
+    let previews: Promise<string | null> | null = null;
     if (runtime) {
         addon.mutations.cancelOwner(runtime.id);
-        void addon.notePreviews.detachOwner(runtime.id).catch(error => {
-            ztoolkit.log('Failed to restore closing window note previews', error);
-        });
+        previews = restoreClosingNotePreviews(runtime);
     }
     ztoolkit.log("onMainWindowUnload: Starting cleanup");
 
@@ -947,6 +974,7 @@ async function onMainWindowUnload(
             BeaverUIFactory.removeChatPanel(win);
             addon.runtime.detachWindow(win);
         }
+        if (previews) handOverNotePreview(previews);
     }
 }
 

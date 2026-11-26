@@ -1192,6 +1192,26 @@ describe("a chat run's fill_plan and fill", () => {
         await fills.wait(answered.job_id!);
     });
 
+    it("stops the running jobs a deleted chat's runs started, and no other", async () => {
+        const { state, fills } = harness([itemRow("a"), itemRow("b")]);
+        const held = deferred<void>();
+        state.respond = async (r) => {
+            await held.promise;
+            return answer(r);
+        };
+        const wire = await plan(fills);
+        const answered = await fills.agent.fill(request("fill", { plan_id: wire.plan_id, tool_call_id: "call-1", wait: false }), context());
+
+        expect(fills.stopForChat("thread-2")).toBe(0);
+        expect(fills.getJob(answered.job_id!)?.state).toBe("running");
+        expect(fills.stopForChat("thread-1")).toBe(1);
+        expect(fills.getJob(answered.job_id!)?.state).toBe("stopping");
+        held.resolve();
+        const done = await fills.wait(answered.job_id!);
+        expect(done?.result).toMatchObject({ stopped_by: "stopped" });
+        expect(fills.stopForChat("thread-1")).toBe(0);
+    });
+
     it("answers running at the safety deadline, counted from the first arrival, and the job goes on", async () => {
         let now = 1_000_000;
         const { state, fills } = harness([itemRow("a")], { agentWaitMs: () => 60_000, now: () => now });

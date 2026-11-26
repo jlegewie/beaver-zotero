@@ -43,6 +43,7 @@ import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { createViewerRunHost, type RunViewer } from '../../../src/services/agentRuns/runViewer';
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
+import { ThreadPresence } from '../../../src/services/threads/threadPresence';
 
 /** A window's viewer whose methods are `vi.fn()`s, except those given. */
 function viewer(overrides: Partial<RunViewer> = {}): RunViewer {
@@ -484,6 +485,93 @@ describe('the instance\'s run sessions', () => {
         expect(resume).toHaveBeenCalledOnce();
     });
 
+    describe('a chat being deleted', () => {
+        /** The chat's fill, still running. */
+        function fills() {
+            const stop = vi.fn(() => 1);
+            beaver().tableFills = { getJob: () => ({ job_id: 'job-1', state: 'running' }), stopForChat: stop };
+            onTestFinished(() => { delete beaver().tableFills; });
+            return stop;
+        }
+        const wait = { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' };
+
+        it('stops its response as Stop does, and the fills it waits on, so nothing resumes', async () => {
+            const resume = vi.spyOn(await import('../../../src/services/agentRuns/runEngine'), 'requestJobResume');
+            const cancel = vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            const stopFill = fills();
+            runs.start(fakeAccount().account);
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            port.set('activeRun', streaming());
+            port.set('jobWait', wait);
+
+            expect(await runs.stopForDeletion('thread-1')).toBe(true);
+
+            // Cancelled on the server, and shown as stopped.
+            expect(cancel).toHaveBeenCalledOnce();
+            expect(port.get('activeRun')).toBeNull();
+            expect((port.get('threadRuns') as AgentRun[]).at(-1)).toMatchObject({ id: 'run-1', status: 'canceled' });
+            // The chat's fills stop; they keep what they wrote.
+            expect(stopFill).toHaveBeenCalledExactlyOnceWith('thread-1');
+            expect(port.get('jobWait')).toBeNull();
+            fillListener!({ job_id: 'job-1', state: 'done' });
+            expect(resume).not.toHaveBeenCalled();
+        });
+
+        it('stops the fill a parked chat waits on, which then resumes nothing and ends', async () => {
+            const resume = vi.spyOn(await import('../../../src/services/agentRuns/runEngine'), 'requestJobResume');
+            const stopFill = fills();
+            runs.start(fakeAccount().account);
+            const port = runs.acquire('holder', 'thread-1');
+            // Parked on the fill: no run going, no socket.
+            port.set('jobWait', wait);
+            runs.release('holder', port.sessionId);
+            await flush();
+            expect(runs.list()).toEqual([expect.objectContaining({ busy: true, jobWait: true })]);
+
+            expect(await runs.stopForDeletion('thread-1')).toBe(true);
+            runs.chatDeleted('thread-1');
+            fillListener!({ job_id: 'job-1', state: 'done' });
+            await flush();
+
+            expect(stopFill).toHaveBeenCalledExactlyOnceWith('thread-1');
+            expect(resume).not.toHaveBeenCalled();
+            expect(runs.list()).toEqual([]);
+            expect(runs.listActivity()).toEqual([]);
+        });
+
+        it('leaves an idle chat as it is', async () => {
+            const cancel = vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            runs.attachWindow('window-1', viewer());
+            runs.open('window-1', 'thread-1');
+
+            expect(await runs.stopForDeletion('thread-1')).toBe(false);
+            expect(await runs.stopForDeletion('thread-unknown')).toBe(false);
+            expect(cancel).not.toHaveBeenCalled();
+        });
+
+        it('drops what the instance kept of it, and keeps nothing for it afterwards', () => {
+            const presence = new ThreadPresence();
+            beaver().presence = presence;
+            const forgetResults = vi.spyOn(runs.unrecorded, 'forgetChat');
+            runs.attachWindow('window-1', viewer());
+            runs.attachWindow('window-2', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            runs.open('window-1', 'thread-2');
+            port.keepUnsentMessage(draftOf('kept'), null);
+            expect(runs.peekUnsentMessage('window-2', 'thread-1')?.content).toBe('kept');
+
+            presence.invalidate('thread-1', true);
+            runs.chatDeleted('thread-1');
+
+            expect(runs.peekUnsentMessage('window-2', 'thread-1')).toBeNull();
+            expect(forgetResults).toHaveBeenCalledWith('thread-1');
+            // A send that fails only now has no chat to go back to.
+            port.keepUnsentMessage(draftOf('late'), null);
+            expect(runs.listUnsentMessages()).toEqual([]);
+        });
+    });
+
     it('stops every session\'s run when a library leaves the scope or the account changes', () => {
         const close = vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
         const { account, publish } = fakeAccount();
@@ -707,7 +795,7 @@ describe('the instance\'s run sessions', () => {
 
         session.host.recordUndeliveredActions(info, 0);
 
-        expect(record).toHaveBeenCalledExactlyOnceWith(info, 0);
+        expect(record).toHaveBeenCalledExactlyOnceWith(info, 0, 'thread-1');
     });
 
     it('keeps the reference mappings of a window that stops showing a running chat', () => {

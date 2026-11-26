@@ -9,7 +9,8 @@ import {
 import type { WindowRuntime } from "../../src/runtime/instance";
 import type { ThreadPresenceSnapshot } from "../../src/services/threads/threadPresence";
 import { store } from "../store";
-import { recentThreadsAtom } from "../atoms/threads";
+import { newThreadAtom, recentThreadsAtom } from "../atoms/threads";
+import { THREAD_DELETED_EVENT } from "../../src/services/threads/threadRepository";
 import { runSessionStore } from './runSessionStore';
 import {
     threadEntitiesAtom,
@@ -85,6 +86,12 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
     };
     const removeView = store.sub(currentThreadIdAtom, view);
     view();
+    // A chat deleted in this Zotero, from any window: this window leaves it
+    // for a new chat, keeping what its message box holds.
+    instance.runtime.subscribeWindow(runtime, THREAD_DELETED_EVENT, (detail: { threadId?: string } | undefined) => {
+        if (!detail?.threadId || store.get(currentThreadIdAtom) !== detail.threadId) return;
+        void store.set(newThreadAtom, { window: runtime.hostWindow, preserveDraft: true });
+    });
     instance.runtime.addWindowCleanup(runtime, () => {
         removeCache();
         removePresence();

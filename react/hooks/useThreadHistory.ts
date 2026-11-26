@@ -26,6 +26,7 @@ import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { groupThreadsByDate, type ThreadDateGroupRows } from '../utils/threadDateGroups';
 import { confirmAndDeleteThread, renameThread as renameThreadAction } from '../utils/threadActions';
+import { listRunningFirst, runActivityAtom } from '../atoms/runActivity';
 import type { ThreadItemFilter, ThreadListViewState } from '../../src/services/threads/types';
 
 /** Stable identity for "no rows", so the memos below are not invalidated per render. */
@@ -67,12 +68,13 @@ export interface ThreadHistory {
     rows: ThreadData[];
     /** The rows on screen: pinned group plus date groups. */
     visibleRows: ThreadData[];
-    /** Whether the Pinned group is shown. Off while searching or filtering by item. */
-    showPinnedGroup: boolean;
-    /** Pinned chats; empty when the group is not shown. */
-    pinnedThreads: ThreadData[];
-    /** The unpinned visible rows, grouped by date. */
-    groups: ThreadDateGroupRows[];
+    /**
+     * The rows as every history list shows them: chats with a run going first
+     * (most recently started first), then the pinned ones, then the date
+     * groups, each chat once. A search or an item filter lists what matches,
+     * in the usual order, with no running group.
+     */
+    listed: { running: ThreadData[]; pinned: ThreadData[]; groups: ThreadDateGroupRows[] };
     currentThreadId: string | null;
     isPinPending: (threadId: string) => boolean;
     /** Opens the chat. Resolves to whether it is now the open chat. */
@@ -106,6 +108,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
     const setThreadPinned = useSetAtom(setThreadPinnedAtom);
     const loadThread = useSetAtom(loadThreadAtom);
+    const activity = useAtomValue(runActivityAtom);
 
     const [searchQuery, setSearchQuery] = useState('');
     const [activeQuery, setActiveQuery] = useState('');
@@ -237,6 +240,18 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         () => groupThreadsByDate(showPinnedGroup ? visibleRows.filter(t => !t.isPinned) : visibleRows),
         [showPinnedGroup, visibleRows]
     );
+    const listed = useMemo(
+        () => listRunningFirst(
+            showPinnedGroup ? activity : [],
+            entities,
+            pinnedThreads,
+            groups,
+            (thread) => showAllInstances || !isThreadInstanceMismatch(instanceRef, {
+                zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId,
+            }),
+        ),
+        [activity, entities, pinnedThreads, groups, showPinnedGroup, showAllInstances, instanceRef]
+    );
 
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
         if (!user) return false;
@@ -287,9 +302,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         scope,
         rows,
         visibleRows,
-        showPinnedGroup,
-        pinnedThreads,
-        groups,
+        listed,
         currentThreadId,
         isPinPending: isPinPendingFor,
         selectThread,

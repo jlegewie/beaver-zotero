@@ -349,6 +349,17 @@ describe('chat navigation', () => {
             expect(store.get(threadRunsAtom).map((kept) => kept.id)).toEqual(['saved', 'earlier-failure']);
         });
 
+        it('does not show a chat deleted while another window\'s load of it ran', async () => {
+            store.set(currentThreadIdAtom, 'thread-0');
+            const beaver = (globalThis as any).Zotero.Beaver;
+            (globalThis as any).Zotero.Beaver = { ...beaver, presence: { isDeleted: (id: string) => id === 'thread-1', getSnapshot: () => ({ history: {} }) } };
+            onTestFinished(() => { (globalThis as any).Zotero.Beaver = beaver; });
+
+            expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(false);
+
+            expect(store.get(currentThreadIdAtom)).toBe('thread-0');
+        });
+
         it('shows only the saved history of a chat it did not hold', async () => {
             store.set(currentThreadIdAtom, 'thread-0');
 

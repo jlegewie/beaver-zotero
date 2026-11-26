@@ -835,7 +835,9 @@ export const loadThreadAtom = atom(
         }
         if (!isCurrent()) return false;
         if (canCommit) {
-            if (!loaded || !canCommit()) return false;
+            // The chat was deleted while it loaded: the window shows another
+            // chat still, so it did not leave the deleted one.
+            if (!loaded || !canCommit() || Zotero.Beaver?.presence?.isDeleted(threadId)) return false;
             committed = true;
             liveSet(threadNavigationSeqAtom, navigation);
             pending?.show();

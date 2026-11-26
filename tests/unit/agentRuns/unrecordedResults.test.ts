@@ -162,6 +162,66 @@ describe('results of writes that never reached the server', () => {
         expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('error');
     });
 
+    it('of a chat that was deleted stop being sent, and others carry on', async () => {
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+        const deleted = results.record(info, 0, 'thread-1');
+        const other = results.record({ runId: 'run-2', actions: [{ actionId: 'action-2', resultData: {} }] }, 0, 'thread-2');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ack).toHaveBeenCalledTimes(2);
+
+        results.forgetChat('thread-1');
+        await vi.advanceTimersByTimeAsync(2_000);
+        await deleted;
+        expect(results.get('action-1')).toBeUndefined();
+        expect(ack.mock.calls.filter(([runId]) => runId === 'run-1')).toHaveLength(1);
+        expect(ack.mock.calls.filter(([runId]) => runId === 'run-2')).toHaveLength(2);
+        results.dispose();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await other;
+    });
+
+    it('of a chat deleted while the request waited to go out are not sent', async () => {
+        let dispatchError: unknown = null;
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockImplementation(async (_runId, _links, options) => {
+            // The request waits on authentication; the chat is deleted meanwhile.
+            results.forgetChat('thread-1');
+            try { options?.assertDispatch?.(); } catch (error) { dispatchError = error; }
+            throw dispatchError;
+        });
+        const recording = results.record(info, 0, 'thread-1');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await recording;
+        expect(dispatchError).toBeInstanceOf(Error);
+        // Nothing is left to send on the next attempt.
+        expect(ack).toHaveBeenCalledOnce();
+    });
+
+    it('reported once their chat was deleted are not kept', async () => {
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions');
+        (globalThis as any).Zotero.Beaver.presence = { isDeleted: (id: string) => id === 'thread-1' };
+        try {
+            await results.record(info, 0, 'thread-1');
+        } finally {
+            delete (globalThis as any).Zotero.Beaver.presence;
+        }
+        expect(results.get('action-1')).toBeUndefined();
+        expect(ack).not.toHaveBeenCalled();
+        expect(published).toEqual([]);
+    });
+
+    it('of a chat deleted after they were sent are left alone by the server, and not sent again', async () => {
+        // The server has no record of the actions any more: it skips them.
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({
+            success: true, run_id: 'run-1', updated: 0, errors: [],
+            skipped: [{ action_id: 'action-1', status: null }],
+        } as any);
+        await results.record(info, 0, 'thread-1');
+        expect(results.get('action-1')).toMatchObject({ unknownToServer: true });
+        results.resume();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(ack).toHaveBeenCalledOnce();
+    });
+
     it('stop being sent when the instance shuts down', async () => {
         const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
         const recording = results.record(info, 0);

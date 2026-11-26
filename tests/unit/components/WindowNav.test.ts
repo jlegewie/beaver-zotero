@@ -47,7 +47,8 @@ vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({ default: ({ children }: 
 
 import WindowNav from '../../../react/components/window/WindowNav';
 
-const makeHistory = (overrides: Record<string, unknown> = {}) => ({
+const makeHistory = (overrides: Record<string, unknown> = {}) => {
+    const history: Record<string, any> = {
     searchQuery: '',
     setSearchQuery: vi.fn(),
     activeQuery: '',
@@ -56,7 +57,6 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => ({
     view: { error: null, hasMore: false },
     reload: vi.fn(),
     visibleRows: [thread],
-    pinnedThreads: [],
     groups: [{ label: 'Today', threads: [thread] }],
     currentThreadId: null,
     isPinPending: () => false,
@@ -65,7 +65,10 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => ({
     renameThread: vi.fn(),
     deleteThread: vi.fn(),
     ...overrides,
-});
+    };
+    history.listed ??= { running: [], pinned: [], groups: history.groups };
+    return history;
+};
 
 const render = () => {
     container = document.createElement('div');
@@ -174,5 +177,21 @@ describe('chat waiting on the user', () => {
 
         expect(row().querySelector('.thread-awaiting-input')).toBeNull();
         expect(rowButton().hasAttribute('aria-label')).toBe(false);
+    });
+});
+
+describe('chats with a run going', () => {
+    it('lists them first, above pinned and recent chats, as the sidebar does', () => {
+        const pinned = { id: 'thread-2', name: 'Pinned chat', isPinned: true };
+        const running = { id: 'thread-3', name: 'Old running chat', isPinned: false };
+        mocks.history = makeHistory({
+            listed: { running: [running], pinned: [pinned], groups: [{ label: 'Today', threads: [thread] }] },
+        });
+        render();
+
+        const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
+        expect(labels).toEqual(['Running', 'Pinned', 'Today']);
+        const ids = Array.from(container.querySelectorAll<HTMLElement>('[data-thread-id]')).map(el => el.dataset.threadId);
+        expect(ids).toEqual(['thread-3', 'thread-2', 'thread-1']);
     });
 });

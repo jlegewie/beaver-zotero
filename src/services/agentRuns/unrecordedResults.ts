@@ -63,6 +63,8 @@ export interface UnrecordedResult {
      * acknowledge; kept so the card stays as Zotero has it.
      */
     unknownToServer?: boolean;
+    /** The chat of its run, when known: deleting the chat drops it (`forgetChat`). */
+    threadId?: string | null;
 }
 
 /** The server's answer for a result it recorded lately (`settledStates`). */
@@ -132,8 +134,10 @@ export class UnrecordedResults {
      * them in every window, and send them until the server has them. Resolves
      * once sent, or given up on for now.
      */
-    async record(info: WSUndeliveredActionsInfo, revocationsAtRunStart: number | null): Promise<void> {
+    async record(info: WSUndeliveredActionsInfo, revocationsAtRunStart: number | null, threadId?: string | null): Promise<void> {
         if (this.disposed) return;
+        // Reported after its chat was deleted: the server has nothing to record it on.
+        if (threadId && Zotero.Beaver?.presence?.isDeleted(threadId)) return;
         // The actions belong to the account that ran them.
         const generation = getCredentialGeneration();
         const entries = info.actions.map((action): [string, UnrecordedResult] => [action.actionId, {
@@ -142,6 +146,7 @@ export class UnrecordedResults {
             executed: action.executed,
             generation,
             revocations: revocationsAtRunStart,
+            threadId,
         }]);
         for (const [id, entry] of entries) this.results.set(id, entry);
         await this.tell({ kind: 'recorded', runId: info.runId, entries });
@@ -178,6 +183,16 @@ export class UnrecordedResults {
             this.results.delete(id);
             this.settledLately.delete(id);
         }
+    }
+
+    /**
+     * The chat was deleted, and its actions with it: its kept results are
+     * not sent any more. An acknowledgement already on its way lands on
+     * nothing (the server skips actions it has no record of).
+     */
+    forgetChat(threadId: string): void {
+        const ids = [...this.results].filter(([, entry]) => entry.threadId === threadId).map(([id]) => id);
+        this.forget(ids);
     }
 
     /**
@@ -253,6 +268,10 @@ export class UnrecordedResults {
                         assertCredentialGeneration(generation);
                         if (!sendable.every(([, entry]) => mayLeaveComputer(entry))) {
                             throw new Error('A library was excluded since the run started');
+                        }
+                        // Undone, or its chat deleted, while the request waited: send what is still kept.
+                        if (!sendable.every(([id, entry]) => this.results.get(id) === entry)) {
+                            throw new Error('A result was forgotten while the request waited');
                         }
                     },
                 });

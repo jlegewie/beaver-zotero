@@ -1222,6 +1222,20 @@ export class InstanceTableFills {
         return true;
     }
 
+    /**
+     * Stops the running jobs that runs of chat `threadId` started (its chat is
+     * being deleted); rows in flight finish. Returns how many it stopped.
+     */
+    stopForChat(threadId: string): number {
+        let stopped = 0;
+        for (const job of this.leases.values()) {
+            if (!job.running || job.snapshot.origin.run?.thread_id !== threadId) continue;
+            job.stop('stopped');
+            stopped++;
+        }
+        return stopped;
+    }
+
     /** Credits the running jobs hold (see `FillJob.committed`); a running job holds its table's lease. */
     committedCredits(): number {
         let committed = 0;

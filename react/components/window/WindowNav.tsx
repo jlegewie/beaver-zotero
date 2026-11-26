@@ -239,8 +239,8 @@ interface WindowNavProps {
 }
 
 /**
- * The separate window's sidebar: new chat, chat search, pinned and recent
- * chats, and the account at the bottom.
+ * The separate window's sidebar: new chat, chat search, running, pinned and
+ * recent chats, and the account at the bottom.
  */
 const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     const surfaceWindow = useSurfaceWindow();
@@ -286,7 +286,9 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
         )
     );
 
-    const hasRows = history.visibleRows.length > 0 || history.pinnedThreads.length > 0;
+    // Chats with a run going first, then pinned ones, then the date groups.
+    const { running, pinned, groups } = history.listed;
+    const hasRows = history.visibleRows.length > 0 || pinned.length > 0 || running.length > 0;
     const showEmpty = !history.isLoading && !hasRows && !history.view.error;
 
     return (
@@ -340,13 +342,19 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
 
             {/* History */}
             <div className="beaver-window-nav-scroll scrollbar" ref={scrollRef}>
-                {history.pinnedThreads.length > 0 && (
-                    <section className="beaver-window-nav-group" aria-label="Pinned chats">
-                        <div className="beaver-window-nav-group-label">Pinned</div>
-                        {history.pinnedThreads.map(renderRow)}
+                {running.length > 0 && (
+                    <section className="beaver-window-nav-group" aria-label="Running chats">
+                        <div className="beaver-window-nav-group-label">Running</div>
+                        {running.map(renderRow)}
                     </section>
                 )}
-                {history.groups.map((group, index) => (
+                {pinned.length > 0 && (
+                    <section className="beaver-window-nav-group" aria-label="Pinned chats">
+                        <div className="beaver-window-nav-group-label">Pinned</div>
+                        {pinned.map(renderRow)}
+                    </section>
+                )}
+                {groups.map((group, index) => (
                     <section key={group.label} className="beaver-window-nav-group" aria-label={`${group.label} chats`}>
                         <div className="beaver-window-nav-group-label">
                             {history.activeQuery && index === 0 ? 'Results' : group.label}
