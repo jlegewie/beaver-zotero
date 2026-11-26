@@ -26,6 +26,8 @@ import SearchMenu from '@beaver/agent-ui/primitives/SearchMenu';
 import { regenerateWithEditedPromptAtom, isWSChatPendingAtom, retryPendingRunIdAtom, isRunReconnectingAtom } from '../../atoms/agentRunAtoms';
 import { RECONNECT_UNAVAILABLE_TOOLTIP } from '@beaver/agent-core/transport/connectionFailure';
 import { selectedModelAtom } from '../../atoms/models';
+import { addPopupMessageAtom } from '../../utils/popupMessageUtils';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { isStreamingAtom } from '@beaver/agent-core/run-state/atoms';
 import { actionsAtom, buildEditedPromptActionsAtom } from '../../atoms/actions';
 import { clearPromptEditDraftAtom, promptEditDraftsAtom, setPromptEditDraftAtom } from '../../atoms/promptEdits';
@@ -161,6 +163,7 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
 
     // Atoms
     const regenerateWithEditedPrompt = useSetAtom(regenerateWithEditedPromptAtom);
+    const addPopupMessage = useSetAtom(addPopupMessageAtom);
     const buildEditedPromptActions = useSetAtom(buildEditedPromptActionsAtom);
     const isPending = useAtomValue(isWSChatPendingAtom);
     const isRunReconnecting = useAtomValue(isRunReconnectingAtom);
@@ -548,6 +551,10 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         // compose (possibly pulling in attachments), and pills whose token
         // the user deleted drop out.
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
+        // The chat the edit was sent in, and the model it was sent with: it is
+        // retried there or not at all.
+        const chat = getSessionPort().sessionId;
+        const model = selectedModel;
         const result = await buildEditedPromptActions({
             pills,
             persistedActions: userPrompt.actions,
@@ -556,6 +563,17 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
             existingAttachments: editedAttachments,
         });
         if (!result) return; // Cannot run right now — a popup explains why
+        if (getSessionPort().sessionId !== chat) {
+            // The window opened another chat while the edit was prepared.
+            stashEdits(content, pills);
+            addPopupMessage({
+                type: 'warning',
+                title: 'Edited message not sent',
+                text: 'You opened another chat before it was sent. Your edit is kept in its message.',
+                expire: true,
+            });
+            return;
+        }
 
         const attachments = mergeMessageAttachments(editedAttachments, result.addedAttachments);
 
@@ -574,10 +592,18 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         closeEditSession();
         setSubmittedPrompt(editedPrompt);
         setIsEditing(false);
-        await regenerateWithEditedPrompt({ runId, editedPrompt, window: surfaceWindow });
+        const outcome = await regenerateWithEditedPrompt({ runId, editedPrompt, window: surfaceWindow, model });
         // Regeneration bailed out and this message is still the thread's. On
         // the committed path this component is already gone.
         setSubmittedPrompt(null);
+        // Refused before anything changed (the chat is busy, or too many
+        // chats are working): the edit goes back in the editor.
+        if (outcome === 'refused') {
+            setEditedContent(content);
+            setEditedPills(pills);
+            openEditSession();
+            setIsEditing(true);
+        }
     }, [
         isPending,
         isStagingSources,
@@ -590,6 +616,10 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         buildEditedPromptActions,
         stashEdits,
         closeEditSession,
+        openEditSession,
+        addPopupMessage,
+        selectedModel,
+        surfaceWindow,
     ]);
 
     /** Cancel is the one close that discards the stash — and with it any pick

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import '../../helpers/localRunSession';
 import { createThreadStore as createStore } from '../../helpers/threadRepository';
 
@@ -211,6 +211,7 @@ import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFill
 import { installStoreRunSession } from '../../helpers/runSession';
 import { agentService } from '@beaver/agent-core/transport/agentService';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
+import { initializeWindowRuntime } from '../../../react/runtime/windowRuntime';
 
 const run = (status: string) => ({ id: 'run-1', status });
 
@@ -298,6 +299,21 @@ describe('chat navigation', () => {
 
             expect(confirmMock).not.toHaveBeenCalled();
             expect(stop).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('a message of the chat that was not sent', () => {
+        it('is asked for when the chat opens, or a new chat starts for one typed in a new chat', async () => {
+            initializeWindowRuntime({ id: 'window-1', status: 'ready', hostWindow: {} } as any);
+            const takeUnsentMessage = vi.fn(() => null);
+            (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, agentRuns: { takeUnsentMessage, peekUnsentMessage: takeUnsentMessage } };
+            onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.agentRuns; });
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+            expect(takeUnsentMessage).toHaveBeenLastCalledWith('window-1', 'thread-1');
+
+            await store.set(newThreadAtom, { skipAutoPopulate: true });
+            expect(takeUnsentMessage).toHaveBeenLastCalledWith('window-1', null);
         });
     });
 

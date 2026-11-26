@@ -65,11 +65,32 @@ export interface RunWarningInput {
 /** `undo` to undo and retry, `skip` to retry without undoing, `cancel` to abort. */
 export type UndoConfirmResult = 'undo' | 'skip' | 'cancel';
 
+/**
+ * What a command needs of the window that issued it, read when it is issued:
+ * the command goes on in its chat when that window shows another chat by
+ * the time it is used.
+ */
+export interface CommandInputs {
+    /** The model selected in that window. */
+    model: ModelConfig | null;
+    userId: string | null;
+    /**
+     * The chat's agent actions: from a window that shows the chat, else, for
+     * a retry, as they were when it was issued.
+     */
+    agentActions(): AgentAction[];
+    /**
+     * Ask whether to undo the applied actions among `actions`, which belong
+     * to the runs a retry removes: in a window that shows the chat, else in
+     * the one that issued the retry while it is open; 'cancel' without one.
+     * Returns 'skip' without asking when none was applied.
+     */
+    confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
+}
+
 export interface RunHost {
     // --- Window inputs -----------------------------------------------------
 
-    /** The model selected in the window. */
-    getModel(): ModelConfig | null;
     /** The signed-in user. */
     getUserId(): string | null;
     /**
@@ -77,10 +98,13 @@ export interface RunHost {
      * runs one chat per session never does).
      */
     navigationSeq(): number;
+    /**
+     * The inputs of the command being issued now, for use after it awaits
+     * (`CommandInputs`); a `retry` keeps the chat's agent actions too.
+     */
+    commandInputs(options?: { retry?: boolean }): CommandInputs;
     /** Choices the user made on a merge-items approval card. */
     actionChanges(actionId: string): MergeItemsChoices | undefined;
-    /** The agent actions of the chat, which the window owns. */
-    agentActions(): AgentAction[];
 
     // --- Notices and dialogs -----------------------------------------------
 
@@ -88,11 +112,6 @@ export interface RunHost {
     addWarning(set: Setter, warning: RunWarningInput): void;
     /** Explain why items the backend asked for are unavailable. */
     reportMissingZoteroData(set: Setter, event: WSMissingZoteroDataEvent): void;
-    /**
-     * Ask whether to undo the applied actions among `actions`, which belong to
-     * the runs a retry removes. Returns 'skip' without asking when none was applied.
-     */
-    confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
     notifyRunComplete(): void;
     notifyCreditConfirmation(event: WSCreditConfirmationRequest): void;
     notifyBatchApproval(event: WSBatchApprovalRequest): void;

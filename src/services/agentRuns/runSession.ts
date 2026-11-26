@@ -31,6 +31,22 @@ type Store = ReturnType<typeof createStore>;
 /** The session a store belongs to: set in each session's own store. */
 const ownSessionAtom = atom<RunSession | null>(null);
 
+/**
+ * Why a session starts writing to its chat. Starting a new response (a
+ * message, a retry, an edited message, a continuation) counts toward the
+ * runs allowed at once and is refused beyond them; an answer to a card or a
+ * fill's result, and what the session starts by itself (an automatic retry or
+ * resume), always continue their run.
+ */
+export type WriterPurpose = 'message' | 'retry' | 'edit' | 'continue' | 'answer' | 'automatic';
+
+/** A window's message whose run is installed, until the server admits it (`pendingMessage`). */
+export interface PendingMessage {
+    /** The send as the registry follows it (`SessionPort.beginSend`). */
+    token: string;
+    runId: string;
+}
+
 /** A retry committing its removal, and whether the user pressed Stop meanwhile. */
 export interface RetryCommit {
     runId: string;
@@ -70,9 +86,6 @@ export class RunSession {
 
     /** Set while a parked-run resume is being started, before its run is installed. */
     parkedResumeStarting = false;
-
-    /** Set while that resume carries the result of a fill the session waited on. */
-    resumingFill = false;
 
     /** Fill resumes the server was not ready for yet, in a row. */
     jobResumeRetries = 0;
@@ -128,7 +141,25 @@ export class RunSession {
      * Why the session may not start writing now (too many runs at once), or
      * null. Asked before the session claims its chat. Set by the registry.
      */
-    capacityRefusal: (() => { title: string; text: string } | null) | null = null;
+    capacityRefusal: ((purpose: WriterPurpose) => { title: string; text: string } | null) | null = null;
+
+    /** Why the session last refused to start writing (`withThreadWriter`), until it next tries. */
+    lastRefusal: { title: string; text: string } | null = null;
+
+    /**
+     * The message whose run is installed but not yet admitted by the server
+     * (past its claim and tail check: the `thread` event). Cleared when the
+     * server admits or refuses it; a run that fails meanwhile leaves it to the
+     * registry, which settles it.
+     */
+    pendingMessage: PendingMessage | null = null;
+
+    /**
+     * Told when the server admits or refuses the pending message (`reason`
+     * says why it refused). Set by the registry; without one, the window that
+     * sent a refused message restores its own message box.
+     */
+    messageOutcome: ((message: PendingMessage, outcome: 'admitted' | 'refused', reason: string | null) => void) | null = null;
 
     constructor(
         /** The session's private store: the authority for its chat state (`sessionStateAtoms`). */

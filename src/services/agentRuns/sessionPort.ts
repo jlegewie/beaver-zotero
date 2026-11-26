@@ -26,12 +26,14 @@ import { copyIn } from './copyIn';
 import { jobWaitAtom } from './jobWait';
 import { runEffect } from './runHost';
 import { setLocalSessionPortFactory, type RunSession } from './runSession';
+import type { UnsentDraft } from './unsentMessages';
 import { sessionAtomByName } from './sessionState';
 import { currentWriter } from './threadWriter';
 import { reconcileThread } from './threadAdmission';
 import {
     isWSChatPendingAtom,
     messageParksResume,
+    refuseAtCapacity,
     retryCommitInFlight,
     retryPendingRunIdAtom,
     startMessageRun,
@@ -90,7 +92,36 @@ export interface SessionPort {
      * Prepare a message under the chat's writer lease: claims the chat and
      * reads admission first, as every send does.
      */
-    withThreadWriter<T>(operation: (scope: WriterScope) => Promise<T>): Promise<T | undefined>;
+    withThreadWriter<T>(operation: (scope: WriterScope) => Promise<T>, options?: { capacityChecked?: boolean }): Promise<T | undefined>;
+    /**
+     * Refuse a message now when too many chats are working, saying why: for
+     * a send that must change the chat on its way (park its resume) and may
+     * only do so once it can go. Returns whether it was refused.
+     */
+    refuseAtCapacity(): boolean;
+    /** Why the chat last refused to start writing, as it told the windows that view it; null when it did not. */
+    lastRefusal(): { title: string; text: string } | null;
+    /**
+     * Keep a message the window sent that never got to the server, for its
+     * chat: the window that sent it is told, and the chat's message box gets
+     * it back when a window opens the chat. Returns false where no instance
+     * keeps messages (the window then keeps the draft itself).
+     */
+    keepUnsentMessage(draft: UnsentDraft, reason: string | null, options?: { silent?: boolean }): boolean;
+    /**
+     * A message of the window is on its way, with what its message box held:
+     * the instance follows it until its outcome is known, and gives it back
+     * to its chat if it is not sent, also once the window has closed. Returns
+     * the send's token for the submission (`sendToken`) and
+     * `sendNotInstalled`, or null where no instance follows sends.
+     */
+    beginSend(draft: UnsentDraft): string | null;
+    /**
+     * The send of `beginSend` ended before its run was installed: its message
+     * is still in the message box of the window that shows its chat
+     * (`inMessageBox`), or goes back to its chat.
+     */
+    sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null): void;
     /** Report a resolved attachment to the backend on the session's socket. */
     emitAttachmentResolved(payload: AttachmentResolvedPayload): void;
 
@@ -145,6 +176,14 @@ export interface SessionPortOptions {
      * go there, and runs the session starts on its own use `model`.
      */
     onSend?: (model: ModelConfig | null) => void;
+    /** Keep a message of the window that never got to the server (`keepUnsentMessage`). */
+    onKeepUnsent?: (draft: UnsentDraft, reason: string | null, silent: boolean) => void;
+    /** A message of the window is on its way (`beginSend`); returns its token. */
+    beginSend?: (draft: UnsentDraft) => string;
+    /** The run of send `token` is installed. */
+    sendInstalled?: (token: string, runId: string) => void;
+    /** The send ended before its run was installed (`sendNotInstalled`). */
+    sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null) => void;
 }
 
 /** The port of `session` for one window. */
@@ -172,7 +211,7 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
 
         reconcileThread: (isCurrent) => reconcileThread(session, store.get, store.set, isCurrent),
         clearSettlingThreads: () => session.settlingThreads.clear(),
-        withThreadWriter: (operation) => {
+        withThreadWriter: (operation, writerOptions) => {
             command();
             return withThreadWriter(store.set, (_guardedSet, guardedSessionSet) => operation({
                 assertCurrent: () => runEffect(guardedSessionSet, () => {}),
@@ -180,15 +219,35 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
                 startMessageRun: (submission, onAccepted) => {
                     const copied = copyIn(submission);
                     options.onSend?.(copied.model);
-                    return startMessageRun(session, store.get, guardedSessionSet, copied, onAccepted && (() => {
-                        const restore = onAccepted();
-                        return restore && (() => {
+                    return startMessageRun(session, store.get, guardedSessionSet, copied, () => {
+                        // The message's run is installed; the server has yet to admit it.
+                        const runId = (store.get(activeRunAtom) as { id?: string } | null)?.id;
+                        if (copied.sendToken && runId) options.sendInstalled?.(copied.sendToken, runId);
+                        const restore = onAccepted?.();
+                        if (!restore) return undefined;
+                        // With a registry the session gives a refused message
+                        // back itself (`pendingMessage`), and the socket keeps
+                        // no window callback.
+                        if (session.messageOutcome) return () => {};
+                        return () => {
                             if (viewerAttached()) restore();
-                        });
-                    }));
+                        };
+                    });
                 },
-            }), session);
+            }), session, 'message', !!writerOptions?.capacityChecked);
         },
+        refuseAtCapacity: () => {
+            command();
+            return refuseAtCapacity(session, 'message');
+        },
+        lastRefusal: () => session.lastRefusal,
+        keepUnsentMessage: (draft, reason, keepOptions) => {
+            if (!options.onKeepUnsent) return false;
+            options.onKeepUnsent(copyIn(draft), reason, !!keepOptions?.silent);
+            return true;
+        },
+        beginSend: (draft) => options.beginSend?.(copyIn(draft)) ?? null,
+        sendNotInstalled: (token, inMessageBox, reason) => options.sendNotInstalled?.(token, inMessageBox, reason),
         emitAttachmentResolved: (payload) => emitAttachmentResolved(session.agentService, copyIn(payload)),
         debugTransport: () => session.agentService,
     };

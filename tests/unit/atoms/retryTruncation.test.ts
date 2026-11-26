@@ -18,7 +18,7 @@ import { isProfileLoadedAtom } from '../../../react/atoms/profile';
  * (`startRegenerateRun` / `startAutoRetryRun` + `truncateThreadOnServer`), so
  * these tests drive the public atoms of each surface.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../../helpers/localRunSession';
 
 const {
@@ -563,6 +563,38 @@ describe('retry via synchronous truncation', () => {
             await store.set(regenerateFromRunAtom, { runId: "b" });
             expect(truncateMock).toHaveBeenCalledOnce();
             expect(connectMock).toHaveBeenCalledOnce();
+        });
+        describe("when too many chats are working", () => {
+            beforeEach(() => {
+                getRunSession().capacityRefusal = (purpose) => ({ title: "Too many responses at once", text: `refused: ${purpose}` });
+            });
+            afterEach(() => {
+                getRunSession().capacityRefusal = null;
+            });
+            it.each([
+                ["a retry", () => store.set(regenerateFromRunAtom, { runId: "b" }), "refused: retry"],
+                ["an edited message", () => store.set(regenerateWithEditedPromptAtom, { runId: "b", editedPrompt: { content: "rewritten" } as any }), "refused: edit"],
+                ["a continuation", () => store.set(resumeFromRunAtom, "b"), "refused: continue"],
+            ])("refuses %s before stopping, removing or sending anything, and says what it refused", async (_name, press, text) => {
+                expect(await press()).toBe("refused");
+                expect(cancelMock).not.toHaveBeenCalled();
+                expect(truncateMock).not.toHaveBeenCalled();
+                expect(connectMock).not.toHaveBeenCalled();
+                expect(threadRunIds()).toEqual(["a", "b"]);
+                expect(store.get(activeRunAtom)).toMatchObject({ id: "live", status: "in_progress" });
+                expect(store.get(popupMessagesAtom)[0]).toMatchObject({ title: "Too many responses at once", text });
+            });
+        });
+        it("retries with the model of the window that pressed Retry when it shows another chat by then", async () => {
+            chatStore().set(activeRunAtom, null);
+            chatStore().set(threadAdmissionAtom, { threadId: "thread-1", tailRunId: "b", activity: { state: "idle", run_id: null } });
+            historyMock.mockResolvedValue({ runs: [makeRun("a"), makeRun("b")], tail_run_id: "b", activity: { state: "idle", run_id: null } });
+            const retry = store.set(regenerateFromRunAtom, { runId: "b" });
+            // The window opens another chat at once: its model is no longer this chat's to use.
+            store.set(selectedModelAtom, null);
+            expect(await retry).toBe("done");
+            expect(sentRequest().user_prompt.content).toBe("prompt for b");
+            expect(truncateMock).toHaveBeenCalledWith("thread-1", ["b"], "a");
         });
         it("keeps the stopped history and draft when settlement cannot be read", async () => {
             historyMock.mockRejectedValue(new Error("offline"));

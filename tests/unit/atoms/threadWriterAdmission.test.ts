@@ -107,7 +107,7 @@ import { sessionAtom } from "../../../react/atoms/auth";
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
 import { initializeWindowRuntime } from "../../../react/runtime/windowRuntime";
 import { releaseWriter } from "../../../src/services/agentRuns/threadWriter";
-import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
+import { getCredentialGeneration, setCredentialAdapter } from "@beaver/agent-core/transport/credentials";
 import {
     currentThreadIdAtom,
     threadRunsAtom,
@@ -117,6 +117,7 @@ import {
     currentMessageItemsAtom,
     currentMessageCollectionsAtom,
     currentMessageExternalFilesAtom,
+    clearComposerAtom,
 } from "../../../react/atoms/messageComposition";
 import { threadPresenceAtom, threadHistoryStaleAtom, threadReadOnlyAtom } from "../../../react/runtime/threadProjection";
 import { viewedHistoryRevisionAtom } from "../../../src/services/agentRuns/threadAdmission";
@@ -126,7 +127,8 @@ import {
     retryPendingRunIdAtom,
 } from "../../../react/atoms/agentRunAtoms";
 import { chatStore } from '../../helpers/runSession';
-import { getRunSession } from '../../../src/services/agentRuns/runSession';
+import { getRunSession, getSessionPort } from '../../../src/services/agentRuns/runSession';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 const runtime = { id: "a", status: "ready", hostWindow: {} } as any;
 initializeWindowRuntime(runtime);
 let presence: ThreadPresence;
@@ -715,5 +717,176 @@ describe('a run whose connection was lost for good', () => {
         callbacks.onReattachFailed({ runId: run.id, reason: 'gave_up', evidence: DROP, gapMs: 120_000 });
 
         expect(store.get(threadAdmissionAtom)).toBe(before);
+    });
+});
+
+describe("a message sent just before the window opens another chat", () => {
+    /** The window opens another chat while the send reads admission: the chat's message box is cleared, then written in. */
+    function openAnotherChatDuring(activity: "idle" | "active") {
+        vi.mocked(agentRunService.getThreadRuns).mockImplementationOnce(async () => {
+            store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+            store.set(clearComposerAtom);
+            store.set(currentMessageContentAtom, "next chat draft");
+            return { runs: [], tail_run_id: null, activity: { state: activity, run_id: null } } as any;
+        });
+    }
+
+    it("still goes out in the chat it was typed in, and leaves the other chat's message box alone", async () => {
+        openAnotherChatDuring("idle");
+        const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage");
+
+        expect(await store.set(sendWSMessageAtom, "my draft")).toBe(true);
+
+        expect(connectMock).toHaveBeenCalledOnce();
+        expect(connectMock.mock.calls[0][0]).toMatchObject({ thread_id: "t", user_prompt: { content: "my draft" } });
+        expect(store.get(currentMessageContentAtom)).toBe("next chat draft");
+        expect(keep).not.toHaveBeenCalled();
+    });
+
+    it("goes back to the chat it was typed in when it cannot go", async () => {
+        openAnotherChatDuring("active");
+        const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage").mockReturnValue(true);
+
+        expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
+
+        expect(connectMock).not.toHaveBeenCalled();
+        expect(keep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "my draft" }), null);
+        expect(store.get(currentMessageContentAtom)).toBe("next chat draft");
+        expect(store.get(isWSChatPendingAtom)).toBe(false);
+    });
+
+    it("hands the server's refusal of a message whose run it installed to the instance, which follows the send", async () => {
+        let callbacks: any;
+        connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
+        const outcome = vi.fn();
+        getRunSession().messageOutcome = outcome;
+        vi.spyOn(getSessionPort(), "beginSend").mockReturnValue("send-1");
+        try {
+            await store.set(sendWSMessageAtom, "my draft");
+            const run = store.get(activeRunAtom)!;
+            expect(getRunSession().pendingMessage).toEqual({ token: "send-1", runId: run.id });
+            // Acknowledged first: the server checks the chat only after.
+            callbacks.onRequestAck({ runId: run.id });
+            callbacks.onError({ event: "error", type: "thread_busy", run_id: run.id, message: "Busy" });
+            expect(outcome).toHaveBeenCalledExactlyOnceWith({ token: "send-1", runId: run.id }, "refused", "This chat is busy");
+            expect(getRunSession().pendingMessage).toBeNull();
+        } finally {
+            getRunSession().messageOutcome = null;
+        }
+    });
+
+    it("tells the instance once the server admitted the message", async () => {
+        let callbacks: any;
+        connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
+        const outcome = vi.fn();
+        getRunSession().messageOutcome = outcome;
+        vi.spyOn(getSessionPort(), "beginSend").mockReturnValue("send-1");
+        try {
+            await store.set(sendWSMessageAtom, "my draft");
+            const run = store.get(activeRunAtom)!;
+            callbacks.onRequestAck({ runId: run.id });
+            expect(outcome).not.toHaveBeenCalled();
+            callbacks.onThread("t");
+            expect(outcome).toHaveBeenCalledExactlyOnceWith({ token: "send-1", runId: run.id }, "admitted", null);
+            expect(getRunSession().pendingMessage).toBeNull();
+        } finally {
+            getRunSession().messageOutcome = null;
+        }
+    });
+
+    it("does not send a message whose library scope changed while it was prepared, and says so", async () => {
+        (Zotero as any).Beaver.libraryRevocations = 0;
+        vi.mocked(agentRunService.getThreadRuns).mockImplementationOnce(async () => {
+            (Zotero as any).Beaver.libraryRevocations = 1;
+            return { runs: [], tail_run_id: null, activity: { state: "idle", run_id: null } } as any;
+        });
+        expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
+        expect(connectMock).not.toHaveBeenCalled();
+        expect(store.get(currentMessageContentAtom)).toBe("my draft");
+        expect(store.get(isWSChatPendingAtom)).toBe(false);
+        expect(store.get(popupMessagesAtom)[0]).toMatchObject({ title: "Message not sent" });
+    });
+
+    it("leaves what the user went on writing while the message was prepared in the message box", async () => {
+        vi.mocked(agentRunService.getThreadRuns).mockImplementationOnce(async () => {
+            store.set(currentMessageContentAtom, "my draft, and more");
+            return { runs: [], tail_run_id: null, activity: { state: "idle", run_id: null } } as any;
+        });
+        expect(await store.set(sendWSMessageAtom, "my draft")).toBe(true);
+        expect(connectMock.mock.calls[0][0]).toMatchObject({ user_prompt: { content: "my draft" } });
+        expect(store.get(currentMessageContentAtom)).toBe("my draft, and more");
+    });
+
+    it("sends one message for a double click, and keeps nothing for the second", async () => {
+        const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage");
+        const first = store.set(sendWSMessageAtom, "my draft");
+        const second = store.set(sendWSMessageAtom, "my draft");
+        expect(await second).toBe(false);
+        expect(await first).toBe(true);
+        expect(connectMock).toHaveBeenCalledOnce();
+        expect(keep).not.toHaveBeenCalled();
+    });
+
+    it("keeps a message refused while its chat was shown for that chat once the window opens another", async () => {
+        presence.claim("b", "t", getCredentialGeneration());
+        const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage").mockReturnValue(true);
+        expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
+        expect(keep).not.toHaveBeenCalled();
+        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        expect(keep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "my draft" }), null, { silent: true });
+        // Only once.
+        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        expect(keep).toHaveBeenCalledOnce();
+    });
+
+    it("keeps one refused message once, and none left from another account", async () => {
+        presence.claim("b", "t", getCredentialGeneration());
+        const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage").mockReturnValue(true);
+        await store.set(sendWSMessageAtom, "my draft");
+        await store.set(sendWSMessageAtom, "my draft");
+        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        expect(keep).toHaveBeenCalledOnce();
+
+        keep.mockClear();
+        let generation = 0;
+        setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
+        try {
+            await store.set(sendWSMessageAtom, "my draft");
+            // Another account signs in; its navigation keeps nothing of the old one.
+            generation = 1;
+            store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+            expect(keep).not.toHaveBeenCalled();
+        } finally {
+            setCredentialAdapter(undefined);
+        }
+    });
+
+    it("keeps nothing of a refused message once it is sent after all", async () => {
+        const owner = presence.claim("b", "t", getCredentialGeneration())!;
+        const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage").mockReturnValue(true);
+        expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
+        presence.release(owner);
+        chatStore().set(viewedHistoryRevisionAtom, presence.getSnapshot().history["t"] ?? 0);
+        // Sent again, and the window opens another chat before the box is cleared.
+        const sending = store.set(sendWSMessageAtom, "my draft");
+        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        expect(await sending).toBe(true);
+        expect(keep).not.toHaveBeenCalled();
+    });
+
+    it("leaves a refused message the user edited since to the message box", async () => {
+        presence.claim("b", "t", getCredentialGeneration());
+        const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage").mockReturnValue(true);
+        await store.set(sendWSMessageAtom, "my draft");
+        store.set(currentMessageContentAtom, "my draft, edited");
+        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        expect(keep).not.toHaveBeenCalled();
+    });
+
+    it("puts a refused message that was not the message box's own (a suggestion) in the empty box", async () => {
+        store.set(currentMessageContentAtom, "");
+        presence.claim("b", "t", getCredentialGeneration());
+        expect(await store.set(sendWSMessageAtom, "Summarize this")).toBe(false);
+        expect(store.get(currentMessageContentAtom)).toBe("Summarize this");
     });
 });

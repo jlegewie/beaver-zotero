@@ -16,13 +16,15 @@ import type { ChargingPermissions } from '@beaver/agent-core/protocol/agentProto
 import { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { ZoteroCollection } from '@beaver/agent-core/types/zotero';
 import { isAnnotationAttachment, isViewAttachment, messageAttachmentKey, zoteroReferenceLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
-import { BeaverAgentPrompt, MessageSearchFilters, PromptAction, PromptOrigin, ToolRequest } from '@beaver/agent-core/agents/types';
+import { AgentRun, BeaverAgentPrompt, MessageSearchFilters, PromptAction, PromptOrigin, ToolRequest } from '@beaver/agent-core/agents/types';
 import {
     threadRunsAtom,
     activeRunAtom,
     currentThreadIdAtom,
     currentThreadNameAtom,
-    allUserAttachmentKeysAtom,
+    allRunsAtom,
+    userAttachmentKeysOf,
+    userAttachmentsOf,
     resetRunSelectorCaches,
 } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom, resetCitationMarkersAtom } from '@beaver/agent-core/citations/atoms';
@@ -47,6 +49,8 @@ import {
     stagedReaderActionContextAtom,
     currentMessageFiltersAtom,
     clearComposerAtom,
+    composerResetTokenAtom,
+    currentMessageContentAtom,
 } from './messageComposition';
 import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllowedAtom } from './ui';
 import { currentNoteItemAtom } from './zoteroContext';
@@ -66,14 +70,14 @@ import { showChatSession } from '../runtime/windowRunSession';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { store as windowStore } from '../store';
 import { threadNavigationSeqAtom } from './threadNavigation';
-import type { WriterScope } from '../../src/services/agentRuns/sessionPort';
+import type { SessionPort, WriterScope } from '../../src/services/agentRuns/sessionPort';
+import { toUnsentDraft } from './unsentMessages';
 import { sessionAtomName } from '../../src/services/agentRuns/sessionState';
 import { runSessionStore } from '../runtime/runSessionStore';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import {
     buildModelSelectionOptions,
     isWSChatPendingAtom,
-    parkResumeForMessageAtom,
     prepareForNewRunAtom,
     resetWSStateAtom,
     wsErrorAtom,
@@ -81,38 +85,199 @@ import {
 
 export * from '../../src/services/agentRuns/runEngine';
 
+type ComposerDraft = ReturnType<typeof readComposerDraft>;
+
 /**
- * Run a window operation under the chat's writer lease, held by the session
- * of the chat the window shows: it claims the chat and reads admission
- * first. `operation` gets the window's setter and the session's, both
- * guarded by the lease, and the lease's scope. The window's setter and the
- * run's start also throw once the window has navigated to another chat; the
- * session's setter does not, so an abandoned preparation can still free the
- * chat it was for.
+ * A message on its way, bound to the chat it was typed in. A message goes
+ * out in its chat also when the window shows another by the time it can go,
+ * so everything the send reads of the window is read when the user sends it
+ * (`captureSend`): the window's state then belongs to the chat it shows.
+ */
+export interface SendTicket {
+    /** The port of the chat's session, as the window viewed it when the message was sent. */
+    port: SessionPort;
+    /** The window's navigation when the message was sent. */
+    navigation: number;
+    generation: number;
+    /** The message box as it was when the message was sent. */
+    composer: ComposerDraft;
+    /** What goes back to the chat if the message is not sent: the box, or the message itself when the box was empty. */
+    draft: ComposerDraft;
+    inputs: SendInputs;
+    /** Set once the message's run is installed: from then on its chat has it. */
+    accepted: boolean;
+    /** The send as the instance follows it (`SessionPort.beginSend`). */
+    sendToken?: string | null;
+    /** The limit let the message through before it parked the chat's resume: it is not refused for it after. */
+    capacityChecked?: boolean;
+    /**
+     * `libraryRevocations` when the message was sent: a library leaving the
+     * searchable scope since makes what was read for it stale, and the
+     * message is not sent.
+     */
+    revocations: number;
+    /** The chat's refusal before this send, to tell a refusal of this send from an earlier one. */
+    refusalBefore: { title: string; text: string } | null;
+}
+
+/** What a send reads of the window, read when the user sends. */
+function readSendInputs(get: Getter) {
+    const applicationState = getApplicationStateProvider()(get);
+    // Attach a rejection handler at once: a refused send never reads it.
+    void applicationState.catch(() => {});
+    return {
+        threadId: get(currentThreadIdAtom),
+        userId: get(userIdAtom),
+        model: get(selectedModelAtom),
+        readerActionContext: get(stagedReaderActionContextAtom),
+        readerAttachment: get(currentReaderAttachmentAtom),
+        noteItem: get(currentNoteItemAtom),
+        validationResults: get(itemValidationResultsAtom),
+        searchableLibraryIds: get(searchableLibraryIdsAtom),
+        items: get(currentMessageItemsAtom),
+        collections: get(currentMessageCollectionsAtom),
+        views: get(currentMessageViewsAtom),
+        externalFiles: get(currentMessageExternalFilesAtom),
+        filters: get(currentMessageFiltersAtom),
+        webSearch: get(isWebSearchEnabledAtom) && get(isWebSearchAllowedAtom),
+        allUserAttachmentKeys: attachmentKeysOf(get(allRunsAtom)),
+        applicationState,
+    };
+}
+
+/** The keys of what the chat's runs attached, worked out when first asked for. */
+function attachmentKeysOf(runs: readonly AgentRun[]): () => Set<string> {
+    let keys: Set<string> | null = null;
+    return () => (keys ??= userAttachmentKeysOf(userAttachmentsOf(runs)));
+}
+
+type SendInputs = ReturnType<typeof readSendInputs>;
+
+/** Bind a message the user sends now (`message`) to the chat the window shows. */
+export function captureSend(get: Getter, message: string): SendTicket {
+    const composer = readComposerDraft(get);
+    const port = getSessionPort();
+    return {
+        port,
+        navigation: windowStore.get(threadNavigationSeqAtom),
+        generation: getCredentialGeneration(),
+        composer,
+        draft: composer.content ? composer : { ...composer, content: message },
+        inputs: readSendInputs(get),
+        accepted: false,
+        revocations: Zotero.Beaver?.libraryRevocations ?? 0,
+        refusalBefore: port.lastRefusal(),
+    };
+}
+
+/** Whether the message box holds the text of `composer` as it was read: not cleared or written in since. */
+function composerUnchanged(get: Getter, composer: ComposerDraft): boolean {
+    const now = readComposerDraft(get);
+    return now.resetToken === composer.resetToken
+        && now.content === composer.content
+        && JSON.stringify(now.pills) === JSON.stringify(composer.pills);
+}
+
+/** Whether the window still shows the chat `ticket`'s message was typed in, with nothing navigated since. */
+function stillShown(ticket: SendTicket): boolean {
+    return windowStore.get(threadNavigationSeqAtom) === ticket.navigation;
+}
+
+/** Chats this window is sending a message in, so a second click while the first is on its way sends nothing. */
+const sendsInFlight = new Set<string>();
+
+/**
+ * Send the message of `ticket` with `send`, then give it back to its chat
+ * when it did not go: to the message box when the window still shows that
+ * chat, else to the instance, which keeps it for the chat and says so.
+ * Returns whether the message went (its run was installed).
+ */
+export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicket, send: () => Promise<unknown>): Promise<boolean> {
+    const chat = ticket.port.sessionId;
+    if (sendsInFlight.has(chat)) {
+        logger('sendWSMessageAtom: Blocked - a message of this chat is already on its way', 1);
+        return false;
+    }
+    sendsInFlight.add(chat);
+    // A message refused earlier and left in the box is sent now, or refused again.
+    stopKeepWhenLeft?.();
+    // The instance follows the message until its outcome is known, also
+    // should this window close meanwhile.
+    ticket.sendToken = ticket.port.beginSend(toUnsentDraft(ticket.draft));
+    try {
+        await send();
+    } catch (error) {
+        logger(`sendWSMessageAtom: the send failed: ${error}`, 1);
+    } finally {
+        sendsInFlight.delete(chat);
+    }
+    if (ticket.accepted || ticket.generation !== getCredentialGeneration()) return ticket.accepted;
+    const inMessageBox = stillShown(ticket);
+    // Why this send was refused, when the chat said so.
+    const refusal = ticket.port.lastRefusal();
+    const reason = refusal && refusal !== ticket.refusalBefore ? refusal : null;
+    if (inMessageBox) {
+        // A message that was not the box's own (a suggestion) goes in an empty box.
+        restoreMissingComposerDraft(get, set, ticket.draft);
+        keepWhenLeft(ticket);
+        if (!reason) set(addPopupMessageAtom, { type: 'warning', title: 'Message not sent', text: 'Your message is still in the message box.', expire: true });
+    }
+    if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, inMessageBox, reason?.title ?? null);
+    else if (!inMessageBox && !ticket.port.keepUnsentMessage(toUnsentDraft(ticket.draft), reason?.title ?? null)) {
+        logger('sendWSMessageAtom: a message that was not sent could not be kept', 1);
+    }
+    return false;
+}
+
+/** Stops following the refused message the message box holds (`keepWhenLeft`). */
+let stopKeepWhenLeft: (() => void) | null = null;
+
+/**
+ * A message refused while the window shows its chat stays in the message
+ * box; when the window opens another chat before the user sends or edits it,
+ * it is kept for its chat, as one refused after the window left it is. One
+ * such message at a time, of the account that sent it.
+ */
+function keepWhenLeft(ticket: SendTicket): void {
+    stopKeepWhenLeft?.();
+    const content = windowStore.get(currentMessageContentAtom);
+    const resetToken = windowStore.get(composerResetTokenAtom);
+    if (!content.trim()) return;
+    const unchanged = () => windowStore.get(currentMessageContentAtom) === content
+        && windowStore.get(composerResetTokenAtom) === resetToken
+        && ticket.generation === getCredentialGeneration();
+    const subscriptions: Array<() => void> = [];
+    const stop = () => {
+        subscriptions.splice(0).forEach((unsubscribe) => unsubscribe());
+        if (stopKeepWhenLeft === stop) stopKeepWhenLeft = null;
+    };
+    stopKeepWhenLeft = stop;
+    subscriptions.push(
+        // A navigation moves its counter before it clears the message box.
+        windowStore.sub(threadNavigationSeqAtom, () => {
+            const leaving = unchanged();
+            stop();
+            // The user saw it refused: kept quietly, put back when the chat opens.
+            if (leaving) ticket.port.keepUnsentMessage(toUnsentDraft(readComposerDraft(windowStore.get)), null, { silent: true });
+        }),
+        windowStore.sub(currentMessageContentAtom, () => { if (!unchanged()) stop(); }),
+        windowStore.sub(composerResetTokenAtom, stop),
+    );
+}
+
+/**
+ * Run a send under the chat's writer lease, held by the session of the chat
+ * the message was typed in (`ticket`): it claims the chat and reads
+ * admission first. `operation` gets the window's setter and the session's,
+ * both guarded by the lease, and the lease's scope. Neither depends on the
+ * chat the window shows: the message goes out in its own.
  */
 export function withThreadWriter<T>(
     set: Setter,
     operation: (set: Setter, sessionSet: Setter, scope: WriterScope) => Promise<T>,
+    ticket: SendTicket,
 ): Promise<T | undefined> {
-    const navigation = windowStore.get(threadNavigationSeqAtom);
-    const assertShown = () => {
-        if (windowStore.get(threadNavigationSeqAtom) !== navigation) {
-            throw Object.assign(new Error('Chat changed'), { code: 'thread_operation_canceled' });
-        }
-    };
-    return getSessionPort().withThreadWriter((sessionScope) => {
-        const scope: WriterScope = {
-            assertCurrent: () => {
-                assertShown();
-                sessionScope.assertCurrent();
-            },
-            // The session's own state, written whichever chat the window shows.
-            set: (name, ...args) => sessionScope.set(name, ...args),
-            startMessageRun: (submission, onAccepted) => {
-                assertShown();
-                return sessionScope.startMessageRun(submission, onAccepted);
-            },
-        };
+    return ticket.port.withThreadWriter((scope) => {
         const guardedSet = ((...args: Parameters<Setter>) => {
             scope.assertCurrent();
             return (set as (...a: unknown[]) => unknown)(...args);
@@ -120,15 +285,21 @@ export function withThreadWriter<T>(
         const sessionSet = ((atom: object, ...args: unknown[]) =>
             scope.set(sessionAtomName(atom), ...args)) as unknown as Setter;
         return operation(guardedSet, sessionSet, scope);
-    });
+    }, { capacityChecked: ticket.capacityChecked });
 }
 
 /**
- * Whether a message sent now must first park the running resume: it carries
- * some of a parked run's answers and waits for the rest of the cards.
+ * Before a message is sent while the chat's resume waits for the cards it
+ * shows again, park the resume (`parkResumeForMessageAtom`), unless the
+ * message cannot go now anyway. Returns whether the message may be sent.
  */
-export function messageParksResume(): boolean {
-    return getSessionPort().messageParksResume();
+export async function parkResumeForMessage(ticket: SendTicket): Promise<boolean> {
+    if (!ticket.port.messageParksResume()) return true;
+    if (ticket.port.refuseAtCapacity()) return false;
+    // Let through now: parking changes the response, so the send is not
+    // refused for the limit after it.
+    ticket.capacityChecked = true;
+    return !!(await ticket.port.set('parkResumeForMessage'));
 }
 
 // =============================================================================
@@ -193,31 +364,44 @@ export interface SendWSMessageOptions {
     actions?: PromptAction[];
     /** The feature-credit task this message was started for, from its setup card. */
     featureTask?: string;
+    /**
+     * The message's ticket, when a caller bound it to its chat already
+     * (`captureSend`) and gives it back itself (`sendFromTicket`).
+     */
+    ticket?: SendTicket;
 }
 
 /**
- * Send a chat message: assemble the prompt from the composer and the window's
- * context, then hand it to the engine, which starts its run. `set` writes the
- * window's state and `sessionSet` the chat's, in the session's store.
+ * Send a chat message: assemble the prompt from what the window held when
+ * the user sent it (`ticket`), then hand it to the engine, which starts its
+ * run in the message's chat. `set` writes the window's state and
+ * `sessionSet` the chat's, in the session's store; the message box is
+ * written only while the window still shows the chat.
  */
 const sendWSMessage = async (
         get: Getter,
         set: Setter,
         sessionSet: Setter,
         scope: WriterScope,
+        ticket: SendTicket,
         message: string,
         options?: SendWSMessageOptions,
     ) => {
-        const port = getSessionPort();
-        const accountGeneration = getCredentialGeneration();
+        const { port, inputs } = ticket;
+        const accountGeneration = ticket.generation;
         const inAccount = (target: Setter): Setter => ((...args: Parameters<Setter>) => {
             assertCredentialGeneration(accountGeneration);
             return target(...args);
         }) as Setter;
         set = inAccount(set);
         sessionSet = inAccount(sessionSet);
+        // The message box and the window's context are the chat's only while
+        // the window shows it.
+        const composerSet = ((...args: Parameters<Setter>) => {
+            if (stillShown(ticket)) return (set as (...a: unknown[]) => unknown)(...args);
+        }) as Setter;
         const { runIdOverride, permissionsOverride, origin, actions, featureTask } = options ?? {};
-        const isPending = get(isWSChatPendingAtom);
+        const isPending = port.get('isWSChatPending') as boolean;
         logger('sendWSMessageAtom: Called at ' + Date.now() + ' with message: ' + message.substring(0, 50) + ' (isPending: ' + isPending + ')', 1);
 
         // Guard: Don't allow concurrent requests. The retry lock is checked
@@ -242,16 +426,13 @@ const sendWSMessage = async (
         sessionSet(isWSChatPendingAtom, true);
 
         try {
-            const applicationStatePromise = getApplicationStateProvider()(get);
-            // Attach a rejection handler immediately while attachment preparation runs.
-            void applicationStatePromise.catch(() => {});
-            const readerActionContext = get(stagedReaderActionContextAtom);
+            const readerActionContext = inputs.readerActionContext;
             // Routed reader actions carry their own document; destination tabs
             // must not add unrelated reader or note attachments.
-            const submissionReaderAttachment = readerActionContext ? null : get(currentReaderAttachmentAtom);
-            const submissionNoteItem = readerActionContext ? null : get(currentNoteItemAtom);
+            const submissionReaderAttachment = readerActionContext ? null : inputs.readerAttachment;
+            const submissionNoteItem = readerActionContext ? null : inputs.noteItem;
             // Get current model and build model selection options for the request
-            const model = get(selectedModelAtom);
+            const model = inputs.model;
             const modelOptions = buildModelSelectionOptions(model);
 
             // Log model and model selection info
@@ -275,9 +456,9 @@ const sendWSMessage = async (
         // Build attachments from current message items. Final send gate: drop
         // anything validation already rejected AND anything in a library the user
         // excluded from Beaver
-        const validationResults = get(itemValidationResultsAtom);
-        const searchableLibraryIds = get(searchableLibraryIdsAtom);
-        const rawSelectedItems = get(currentMessageItemsAtom);
+        const validationResults = inputs.validationResults;
+        const searchableLibraryIds = inputs.searchableLibraryIds;
+        const rawSelectedItems = inputs.items;
         const rejectedSelectedItems = rawSelectedItems.filter((item) =>
             !searchableLibraryIds.includes(item.libraryID) ||
             isRejectedItemValidation(item, validationResults.get(`${item.libraryID}-${item.key}`))
@@ -286,7 +467,7 @@ const sendWSMessage = async (
             ? rawSelectedItems.filter((item) => !rejectedSelectedItems.includes(item))
             : rawSelectedItems;
         if (rejectedSelectedItems.length > 0) {
-            set(currentMessageItemsAtom, selectedItems);
+            composerSet(currentMessageItemsAtom, selectedItems);
             set(addPopupMessageAtom, {
                 type: 'error',
                 title: rejectedSelectedItems.length === 1 ? 'Item Removed' : 'Items Removed',
@@ -331,7 +512,7 @@ const sendWSMessage = async (
         attachments = await processImageAnnotations(attachments);
 
         // Add collection attachments if set
-        const messageCollections = get(currentMessageCollectionsAtom)
+        const messageCollections = inputs.collections
             .filter(col => searchableLibraryIds.includes(col.library_id));
         for (const col of messageCollections) {
             attachments.push({
@@ -347,13 +528,13 @@ const sendWSMessage = async (
         }
 
         // Add saved-search and built-in-view attachments (Unfiled Items, …)
-        attachments.push(...get(currentMessageViewsAtom)
+        attachments.push(...inputs.views
             .filter(view => isTargetInLibraries(view, searchableLibraryIds)));
 
         // Add external file attachments (metadata only; content stays local and
         // is served on demand through the read/view request paths). Files whose
         // managed copy disappeared since attach are dropped with a popup.
-        const externalFiles = get(currentMessageExternalFilesAtom);
+        const externalFiles = inputs.externalFiles;
         for (const file of externalFiles) {
             const exists = await IOUtils.exists(file.storedPath).catch(() => false);
             if (!exists) {
@@ -378,7 +559,7 @@ const sendWSMessage = async (
         // application state stops naming it as the open table.
         let droppedTableContextKey: string | null = null;
         if (readerAttachment && searchableLibraryIds.includes(readerAttachment.libraryID)) {
-            const allUserAttachmentKeys = get(allUserAttachmentKeysAtom);
+            const allUserAttachmentKeys = inputs.allUserAttachmentKeys();
             const existingKeys = new Set([
                 // Saved-search keys share the item key format
                 ...attachments.filter(a => !isViewAttachment(a)).map(messageAttachmentKey),
@@ -427,7 +608,7 @@ const sendWSMessage = async (
         // Send gate: never auto-attach a note in a library the user excluded from
         // Beaver — this path bypasses the currentMessageItems gate above.
         if (currentNoteTabItem && searchableLibraryIds.includes(currentNoteTabItem.libraryID)) {
-            const allUserAttachmentKeys = get(allUserAttachmentKeysAtom);
+            const allUserAttachmentKeys = inputs.allUserAttachmentKeys();
             const existingKeys = new Set([
                 // Saved-search keys share the item key format
                 ...attachments.filter(a => !isViewAttachment(a)).map(messageAttachmentKey),
@@ -447,14 +628,14 @@ const sendWSMessage = async (
         }
 
         // Build filters payload
-        const rawFilterState = get(currentMessageFiltersAtom);
+        const rawFilterState = inputs.filters;
         const sanitizedFilters = sanitizeMessageFiltersForSearchableLibraries(
             rawFilterState,
             searchableLibraryIds,
         );
         const filterState = sanitizedFilters.state;
         if (sanitizedFilters.changed) {
-            set(currentMessageFiltersAtom, filterState);
+            composerSet(currentMessageFiltersAtom, filterState);
         }
         const filterLibraries = filterState.libraryIds.length > 0
             ? filterState.libraryIds
@@ -478,14 +659,14 @@ const sendWSMessage = async (
         };
 
         // Tool requests (web search)
-        const toolRequests = get(isWebSearchEnabledAtom) && get(isWebSearchAllowedAtom)
+        const toolRequests = inputs.webSearch
             ? [{ function: "search_external_references", parameters: {} } as ToolRequest]
             : undefined;
 
         // Application state (current view, reader/note state, library context,
         // indexing status). Built via the injectable provider so a non-Zotero
         // host can supply its own document state through the same slot.
-        let applicationState = await applicationStatePromise;
+        let applicationState = await inputs.applicationState;
         if (droppedTableContextKey && applicationState?.table_state?.zotero_key === droppedTableContextKey) {
             const { table_state: _dropped, ...rest } = applicationState;
             applicationState = rest;
@@ -494,14 +675,6 @@ const sendWSMessage = async (
         const userPrompt: BeaverAgentPrompt = {
             content: message,
             ...(attachments.length > 0 ? { attachments } : {}),
-            // TESTING ATTACHMENTS
-            // attachments: [{library_id: 1, zotero_key: 'VV4QGPZN', type: 'source', include: 'fulltext'}], // TRASH ATTACHMENT
-            // attachments: [{library_id: 1, zotero_key: 'B3ISAGTY', type: 'source', include: 'fulltext'}], // TRASH ITEM
-            // attachments: [{library_id: 3, zotero_key: 'FR35E8GK', type: 'source', include: 'fulltext'}], // UNSYNCED LIBRARY ITEM
-            // attachments: [{library_id: 3, zotero_key: 'V4W5CH8S', type: 'source', include: 'fulltext'}], // UNSYNCED LIBRARY ATTACHMENT
-            // attachments: [{library_id: 1, zotero_key: 'SUEAB6YR', type: 'source', include: 'fulltext'}], // ZOTERO NOTE
-            // attachments: [{library_id: 1, zotero_key: '85JCJJKS', type: 'source', include: 'fulltext'}], // ZOTERO SCREENSHOT
-            // attachments: [{library_id: 1, zotero_key: '6U4SGES3', type: 'source', include: 'fulltext'}], // UNSYNCED ATTACHMENT
             application_state: applicationState,
             filters: filtersPayload,
             ...(toolRequests ? { tool_requests: toolRequests } : {}),
@@ -510,8 +683,8 @@ const sendWSMessage = async (
             ...(featureTask ? { feature_task: featureTask } : {}),
         };
 
-        // Get current thread ID (null for new thread)
-        const threadId = get(currentThreadIdAtom);
+        // The chat's thread ID (null for a new thread)
+        const threadId = inputs.threadId;
 
             // Set temporary thread name for new threads (mirrors backend thread_name_hint[:35])
             if (!threadId && message) {
@@ -519,8 +692,15 @@ const sendWSMessage = async (
             }
 
             assertCredentialGeneration(accountGeneration);
+            // A library left the searchable scope since the message was sent:
+            // what was read for it may name the library, and it does not go.
+            if ((Zotero.Beaver?.libraryRevocations ?? 0) !== ticket.revocations) {
+                logger('sendWSMessageAtom: the library scope changed while the message was prepared; not sent', 1);
+                sessionSet(isWSChatPendingAtom, false);
+                return;
+            }
             // Get user ID for the run
-            const userId = get(userIdAtom);
+            const userId = inputs.userId;
             if (!userId) {
                 logger('User ID not found', 1);
                 sessionSet(isWSChatPendingAtom, false);
@@ -536,23 +716,28 @@ const sendWSMessage = async (
                 customInstructions,
                 runIdOverride,
                 permissionsOverride,
+                sendToken: ticket.sendToken ?? null,
             }, () => {
-                const draft = readComposerDraft(get);
-                if (!draft.content) draft.content = message;
-                // Reset user message input after creating the run
-                set(clearComposerAtom);
-                set(removePopupMessagesByTypeAtom, ['items_summary']);
-                set(currentMessageItemsAtom, []);
-                set(currentMessageCollectionsAtom, []);
-                set(currentMessageViewsAtom, []);
-                set(currentMessageExternalFilesAtom, []);
+                ticket.accepted = true;
+                // Clear the message box of what was sent, unless it changed
+                // since: a chat opened since cleared it (and the user may be
+                // writing the next message there), or the user went on writing.
+                if (composerUnchanged(get, ticket.composer)) {
+                    set(clearComposerAtom);
+                    set(removePopupMessagesByTypeAtom, ['items_summary']);
+                    set(currentMessageItemsAtom, []);
+                    set(currentMessageCollectionsAtom, []);
+                    set(currentMessageViewsAtom, []);
+                    set(currentMessageExternalFilesAtom, []);
+                }
+                const draft = ticket.draft;
                 return () => restoreMissingComposerDraft(get, set, draft);
             });
         } catch (error) {
             if (accountGeneration !== getCredentialGeneration()) return;
             if ((error as { code?: string } | null)?.code === 'thread_operation_canceled') {
-                // The window opened another chat while it prepared the
-                // message: nothing was sent, and the chat it left is free.
+                // The chat stopped being this send's to write (its writer
+                // lease ended): nothing was sent, and the chat is free.
                 sessionSet(isWSChatPendingAtom, false);
                 return;
             }
@@ -569,18 +754,26 @@ const sendWSMessage = async (
         }
     };
 
-export const sendWSMessageAtom = atom(null, (get, set, message: string, options?: SendWSMessageOptions) => {
-    // The message is for the chat shown now: once the window shows another,
-    // it is not sent.
-    const navigation = windowStore.get(threadNavigationSeqAtom);
-    const send = () => windowStore.get(threadNavigationSeqAtom) !== navigation
-        ? Promise.resolve(undefined)
-        : withThreadWriter(set, (guardedSet, guardedSessionSet, scope) =>
-            sendWSMessage(get, guardedSet, guardedSessionSet, scope, message, options));
-    // Claims the writer in the same tick as the click unless a resume must
-    // be parked first, so a second click finds it taken.
-    if (!messageParksResume()) return send();
-    return set(parkResumeForMessageAtom).then((parkedResume) => (parkedResume ? send() : undefined));
+/**
+ * Send a chat message in the chat the window shows. Once sent, it goes out in
+ * that chat whatever the window shows next; if it cannot go, it goes back to
+ * that chat's message box (`sendFromTicket`). Resolves to whether it went.
+ */
+export const sendWSMessageAtom = atom(null, (get, set, message: string, options?: SendWSMessageOptions): Promise<boolean> => {
+    const send = (ticket: SendTicket) => withThreadWriter(set, (guardedSet, guardedSessionSet, scope) =>
+        sendWSMessage(get, guardedSet, guardedSessionSet, scope, ticket, message, options), ticket);
+    // Sent as part of a composed message, which gives it back itself.
+    if (options?.ticket) {
+        const ticket = options.ticket;
+        return send(ticket).then(() => ticket.accepted);
+    }
+    const ticket = captureSend(get, message);
+    return sendFromTicket(get, set, ticket, async () => {
+        // Claims the writer in the same tick as the click unless a resume
+        // must be parked first, so a second click finds it taken.
+        if (!ticket.port.messageParksResume()) return send(ticket);
+        if (await parkResumeForMessage(ticket)) return send(ticket);
+    });
 });
 
 /**

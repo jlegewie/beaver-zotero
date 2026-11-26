@@ -1,6 +1,7 @@
 import { setAdmission, readAdmission, threadConflictAtom } from "../../src/services/agentRuns/threadAdmission";
 import { viewedHistoryRevisionAtom } from '../../src/services/agentRuns/threadAdmission';
 import { atom } from "jotai";
+import { takeUnsentMessageAtom } from "./unsentMessages";
 import { readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
 import {
     isAtBottomAtom,
@@ -15,7 +16,7 @@ import { runSessionStore, sessionStoreOf } from '../runtime/runSessionStore';
 import { prepareChatSession, showChatSession, type PendingChatSession } from '../runtime/windowRunSession';
 import { maybeShowCitationTipAtom } from "./citationTip";
 import { preloadPageLabelsForCitations } from "../utils/pageLabels";
-import { threadNavigationSeqAtom } from './threadNavigation';
+import { threadNavigationSeqAtom, threadNavigationSettledAtom } from './threadNavigation';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { threadService, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { getPref } from "../../src/utils/prefs";
@@ -299,6 +300,9 @@ export const newThreadAtom = atom(
                 }
             }
             if (!isCurrent()) return;
+            set(threadNavigationSettledAtom, navigation);
+            // A message typed in a new chat that was not sent goes back in the box.
+            void set(takeUnsentMessageAtom, null);
             // Reset this renderer’s scroll state. The measured
             // position is reset with the intent: the thread being opened has
             // not been measured yet, and the previous thread's reading would
@@ -738,15 +742,20 @@ export const loadThreadAtom = atom(
             });
         }
         if (loaded && !observing) chatSet(viewedHistoryRevisionAtom, loadedHistoryRevision);
-        if (preserveDraft || !loaded) return loaded;
-        // Clear sources for now
-        set(currentMessageItemsAtom, []);
-        set(readerActionContextAtom, null);
-        set(currentMessageCollectionsAtom, []);
-        set(currentMessageViewsAtom, []);
-        set(currentMessageExternalFilesAtom, []);
-        set(removePopupMessagesByTypeAtom, ['items_summary']);
-        set(clearComposerAtom);
+        if (!loaded) return loaded;
+        if (!preserveDraft) {
+            // Clear sources for now
+            set(currentMessageItemsAtom, []);
+            set(readerActionContextAtom, null);
+            set(currentMessageCollectionsAtom, []);
+            set(currentMessageViewsAtom, []);
+            set(currentMessageExternalFilesAtom, []);
+            set(removePopupMessagesByTypeAtom, ['items_summary']);
+            set(clearComposerAtom);
+        }
+        if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
+        // A message typed in this chat that was not sent goes back in its box.
+        void set(takeUnsentMessageAtom, threadId);
         return loaded;
         };
         try {

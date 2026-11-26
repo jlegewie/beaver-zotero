@@ -40,6 +40,7 @@ import {
 import { undoAppliedActions } from './undoAppliedActions';
 import { copyIn } from './copyIn';
 import type { UnrecordedResults } from './unrecordedResults';
+import type { UnsentNotice } from './unsentMessages';
 import { runEffect, type RunHost, type RunNotice, type RunWarningInput, type UndoConfirmResult } from './runHost';
 import { logger } from '@beaver/agent-core/platform/logger';
 
@@ -60,6 +61,12 @@ export interface RunViewer extends NotificationTarget {
     addWarning(gate: RunGate, warning: RunWarningInput): void;
     reportMissingZoteroData(gate: RunGate, event: WSMissingZoteroDataEvent): void;
     confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
+    /**
+     * A message this window sent was not sent and is kept for its chat
+     * (`InstanceAgentRuns.takeUnsentMessage`): put it back in the message box
+     * if the window shows that chat, else say so.
+     */
+    messageNotSent(notice: UnsentNotice): void;
 
     // --- Window-side effects -----------------------------------------------
     /** Refresh the note diff previews a new approval affects. */
@@ -169,18 +176,31 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
     const notify = (show: (notificationTarget: NotificationTarget) => void): void => {
         if (notificationTarget.hostWindow()) show(notificationTarget);
     };
+    const accountUserId = (): string | null => Zotero.Beaver?.account?.getSnapshot().session?.user.id ?? null;
     return {
-        getModel: () => primary()?.getModel() ?? target.model(),
-        getUserId: () => primary()?.getUserId() ?? Zotero.Beaver?.account?.getSnapshot().session?.user.id ?? null,
+        getUserId: () => primary()?.getUserId() ?? accountUserId(),
         // Navigating a window never moves a session to another chat.
         navigationSeq: () => 0,
+        commandInputs: ({ retry = false } = {}) => {
+            // Read now, while the window that issued the command still shows
+            // the chat: it may show another by the time they are used.
+            const issuer = primary();
+            const agentActions = retry && issuer ? copyIn(issuer.agentActions()) : [];
+            return {
+                model: issuer?.getModel() ?? target.model(),
+                userId: issuer?.getUserId() ?? accountUserId(),
+                agentActions: () => primary()?.agentActions() ?? agentActions,
+                confirmUndo: (actions, removedRuns, win) => {
+                    const asker = primary() ?? (issuer?.hostWindow() ? issuer : null);
+                    return asker?.confirmUndo(actions, removedRuns, win) ?? 'cancel';
+                },
+            };
+        },
         actionChanges: (actionId) => primary()?.actionChanges(actionId),
-        agentActions: () => primary()?.agentActions() ?? [],
 
         notify: (set, notice) => each((viewer) => viewer.notify(gate(set), notice)),
         addWarning: (set, warning) => each((viewer) => viewer.addWarning(gate(set), warning)),
         reportMissingZoteroData: (set, event) => each((viewer) => viewer.reportMissingZoteroData(gate(set), event)),
-        confirmUndo: (actions, removedRuns, win) => primary()?.confirmUndo(actions, removedRuns, win) ?? 'cancel',
         notifyRunComplete: () => notify((t) => notifyRunComplete(t)),
         notifyCreditConfirmation: (event) => notify((t) => notifyCreditConfirmation(t, event)),
         notifyBatchApproval: (event) => notify((t) => notifyBatchApproval(t, event)),

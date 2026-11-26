@@ -440,7 +440,8 @@ export async function handleTestChatSendHttpRequest(request: any) {
     if (!sent) {
         return {
             ok: false,
-            error: 'Send was aborted (e.g. a staged item was rejected)',
+            // The send resolves to whether the message's run was installed.
+            error: 'The message was not sent (refused, e.g. too many responses at once or the chat busy, or a staged item was rejected)',
             unresolvedItems,
             unresolvedCollections,
             unresolvedViews,
@@ -473,7 +474,9 @@ export async function handleTestChatContinueHttpRequest(request: any) {
     const runs = store.get(threadRunsAtom);
     const runId = request?.runId ?? runs.at(-1)?.id;
     if (!runId) return { ok: false, error: 'No run to continue', ...currentIds() };
-    await store.set(resumeFromRunAtom, runId);
+    if (await store.set(resumeFromRunAtom, runId) === 'refused') {
+        return { ok: false, error: 'The continuation was refused (too many responses at once, or the chat busy)', ...currentIds() };
+    }
     let settle: SettleReason | null = null;
     if (request?.waitForDone !== false) {
         await sleep(400);

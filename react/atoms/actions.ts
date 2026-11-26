@@ -23,7 +23,8 @@ import {
     EMPTY_VARIABLE_HINTS,
     type TargetTypeContext,
 } from '../utils/promptVariables';
-import { messageParksResume, parkResumeForMessageAtom, sendWSMessageAtom, withThreadWriter } from './agentRunAtoms';
+import { captureSend, parkResumeForMessage, sendFromTicket, sendWSMessageAtom } from './agentRunAtoms';
+import { threadNavigationSeqAtom } from './threadNavigation';
 import {
     currentMessageItemsAtom,
     addCollectionsToCurrentMessageAtom,
@@ -761,39 +762,42 @@ export const sendComposedMessageAtom = atom(
         // Read while the feature task's setup card is still open: sending
         // resets the chat input, which ends it.
         const setupTask = get(activeFeatureTaskAtom);
-        if (messageParksResume() && !(await set(parkResumeForMessageAtom))) return false;
-        return (await withThreadWriter(set, async set => {
         const { baseText, pills } = payload;
+        // Bound to the chat the message was typed in, as any send is.
+        const ticket = captureSend(get, baseText.trim());
+        return sendFromTicket(get, set, ticket, async () => {
+            // Resolved at once, from the context the user sent the message in.
+            // Only targets the send path keeps count: a library excluded since
+            // the action was picked is dropped from the message.
+            const { searchableLibraryIds } = ticket.inputs;
+            const resolved = await set(resolvePillsToPromptActionsAtom, {
+                pills,
+                hasCollectionTarget: [...ticket.inputs.collections, ...ticket.inputs.views]
+                    .some(target => isTargetInLibraries(target, searchableLibraryIds)),
+            });
+            if (!resolved) return;
+            const { actions: promptActions, items: variableItems, collections: variableCollections } = resolved;
 
-        // Only targets the send path keeps count: a library excluded since
-        // the action was picked is dropped from the message.
-        const searchableLibraryIds = get(searchableLibraryIdsAtom);
-        const resolved = await set(resolvePillsToPromptActionsAtom, {
-            pills,
-            hasCollectionTarget: [...get(currentMessageCollectionsAtom), ...get(currentMessageViewsAtom)]
-                .some(target => isTargetInLibraries(target, searchableLibraryIds)),
-        });
-        if (!resolved) return false;
-        const { actions: promptActions, items: variableItems, collections: variableCollections } = resolved;
-
-        if (variableItems.length > 0) {
-            const currentItems = get(currentMessageItemsAtom);
-            const existingKeys = new Set(currentItems.map(i => `${i.libraryID}-${i.key}`));
+            // The items and collections the actions' variables name go with
+            // the message, not into the message box: a refused message leaves
+            // the box as it was.
+            const existingKeys = new Set(ticket.inputs.items.map(i => `${i.libraryID}-${i.key}`));
             const newItems = variableItems.filter(i => !existingKeys.has(`${i.libraryID}-${i.key}`));
-            if (newItems.length > 0) {
-                set(currentMessageItemsAtom, [...currentItems, ...newItems]);
+            if (newItems.length > 0) ticket.inputs.items = [...ticket.inputs.items, ...newItems];
+            if (variableCollections.length > 0) {
+                const existing = new Set(ticket.inputs.collections.map(collectionReferenceKey));
+                const added = variableCollections.filter(collection => !existing.has(collectionReferenceKey(collection)));
+                if (added.length > 0) ticket.inputs.collections = [...ticket.inputs.collections, ...added];
             }
-        }
 
-        if (variableCollections.length > 0) set(addCollectionsToCurrentMessageAtom, variableCollections);
-
-        const featureTask = featureTaskForMessage(setupTask, promptActions);
-        await set(sendWSMessageAtom, baseText.trim(), {
-            actions: promptActions,
-            ...(featureTask ? { featureTask } : {}),
+            if (!(await parkResumeForMessage(ticket))) return;
+            const featureTask = featureTaskForMessage(setupTask, promptActions);
+            await set(sendWSMessageAtom, baseText.trim(), {
+                actions: promptActions,
+                ...(featureTask ? { featureTask } : {}),
+                ticket,
+            });
         });
-        return true;
-        })) ?? false;
     },
 );
 

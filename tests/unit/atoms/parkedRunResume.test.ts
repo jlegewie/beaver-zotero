@@ -11,7 +11,7 @@
  * The transport is a stand-in that hands back the callbacks each run was
  * started with; the atoms and the store are the real thing.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import '../../helpers/localRunSession';
 
 const { connectMock, closeMock, sendApprovalResponseMock, sendQuestionResponseMock, sendCardAnswerMock, parkRunMock, isConnectedMock, transport } = vi.hoisted(() => ({
@@ -106,6 +106,15 @@ import { sessionAtom } from '../../../react/atoms/auth';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
 import { chatStore } from '../../helpers/runSession';
+import { getRunSession } from '../../../src/services/agentRuns/runSession';
+import { popupMessagesAtom } from '../../../react/atoms/ui';
+import { currentMessageContentAtom } from '../../../react/atoms/messageComposition';
+
+/** Too many other chats are working: the limit refuses what it counts. */
+function atCapacity(): void {
+    getRunSession().capacityRefusal = (purpose) => ({ title: 'Too many responses at once', text: `refused: ${purpose}` });
+    onTestFinished(() => { getRunSession().capacityRefusal = null; });
+}
 
 const THREAD = 'thread-1';
 
@@ -430,6 +439,19 @@ describe('answering the cards of a parked run', () => {
         expect(store.get(pendingQuestionsAtom).size).toBe(0);
     });
 
+    it('resumes the run with an answer however many other chats are working', async () => {
+        const { runId } = await parkRun();
+        atCapacity();
+        const resumed = nextConnection();
+
+        store.set(sendApprovalResponseAtom, { actionId: 'action-call-1', approved: true });
+        chatStore().set(removePendingApprovalAtom, 'action-call-1');
+        const { request } = await resumed;
+
+        expect(request.user_prompt).toMatchObject({ resumes_run_id: runId, deferred_results: { 'call-1': { approved: true } } });
+        expect(store.get(popupMessagesAtom)).toEqual([]);
+    });
+
     it('answers a live card over the socket as before', async () => {
         const connected = nextConnection();
         await store.set(sendWSMessageAtom, 'hello');
@@ -726,7 +748,7 @@ describe('a resume waiting for the cards it shows again', () => {
         expect(store.get(pendingQuestionsAtom).size).toBe(0);
     });
 
-    it('drops a message written instead when the user leaves the chat while the resume parks', async () => {
+    it('still sends a message written instead in its chat when the user leaves the chat while the resume parks', async () => {
         const { callbacks, resumeRunId } = await resume();
         showAgain(callbacks);
         await returnTool(callbacks, resumeRunId, 'call-1');
@@ -735,11 +757,46 @@ describe('a resume waiting for the cards it shows again', () => {
             await finish(callbacks, resumeRunId, parked([approval('call-2'), question('call-3')]));
             return 'ended';
         });
+        const superseding = nextConnection();
 
         await store.set(sendWSMessageAtom, 'something else');
+        const { request } = await superseding;
 
         expect(parkRunMock).toHaveBeenCalledTimes(1);
+        expect(request.user_prompt.content).toBe('something else');
+        expect(request.expected_tail_run_id).toBe(resumeRunId);
+    });
+
+    it('refuses a message when too many chats are working before parking the resume for it', async () => {
+        const { callbacks, resumeRunId } = await resume();
+        showAgain(callbacks);
+        await returnTool(callbacks, resumeRunId, 'call-1');
+        atCapacity();
+        store.set(currentMessageContentAtom, 'something else');
+
+        expect(await store.set(sendWSMessageAtom, 'something else')).toBe(false);
+
+        expect(parkRunMock).not.toHaveBeenCalled();
         expect(connectMock).toHaveBeenCalledTimes(2);
+        expect(store.get(activeRunAtom)).toMatchObject({ id: resumeRunId, status: 'in_progress' });
+        expect(store.get(popupMessagesAtom)[0]).toMatchObject({ title: 'Too many responses at once', text: 'refused: message' });
+        expect(store.get(currentMessageContentAtom)).toBe('something else');
+    });
+
+    it('sends a message the limit let through before parking the resume, though the limit was reached meanwhile', async () => {
+        const { callbacks, resumeRunId } = await resume();
+        showAgain(callbacks);
+        await returnTool(callbacks, resumeRunId, 'call-1');
+        parkRunMock.mockImplementationOnce(async () => {
+            atCapacity();
+            await finish(callbacks, resumeRunId, parked([approval('call-2'), question('call-3')]));
+            return 'ended';
+        });
+        const superseding = nextConnection();
+
+        expect(await store.set(sendWSMessageAtom, 'something else')).toBe(true);
+        const { request } = await superseding;
+        expect(request.user_prompt.content).toBe('something else');
     });
 
     it('does not send a message while the resume still applies its answer', async () => {

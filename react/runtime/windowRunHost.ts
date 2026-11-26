@@ -13,14 +13,19 @@ import { extractZoteroReferencesFromToolCall } from '@beaver/agent-core/run-stat
 import type { UndoConfirmResult } from '../../src/services/agentRuns/runHost';
 import type { RunGate, RunViewer } from '../../src/services/agentRuns/runViewer';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import { isSidebarVisibleAtom } from '../atoms/ui';
+import { isSidebarVisibleAtom, isThreadListViewAtom } from '../atoms/ui';
 import { mergePageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { collectTableArtifacts } from '@beaver/agent-core/run-state/tableResults';
 import { getHostWindow, tryGetWindowRuntime } from './windowRuntime';
 import { selectedModelAtom } from '../atoms/models';
 import { userIdAtom } from '../atoms/auth';
-import { loadThreadAtom } from '../atoms/threads';
+import { isLoadingThreadAtom, loadThreadAtom, newThreadAtom } from '../atoms/threads';
+import { takeUnsentMessageAtom, unsentNoticeId } from '../atoms/unsentMessages';
+import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../atoms/threadNavigation';
+import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import type { UnsentNotice } from '../../src/services/agentRuns/unsentMessages';
 import { mergeItemsChoicesAtom } from '../atoms/mergeItemsChoices';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
 import { addWarningAtom } from '../atoms/warnings';
@@ -376,6 +381,57 @@ async function handleMissingZoteroData(
 
 type Store = ReturnType<typeof createStore>;
 
+/** Whether `view` shows a new chat with nothing in it yet. */
+function showsEmptyNewChat(view: Store): boolean {
+    return !view.get(currentThreadIdAtom) && !view.get(activeRunAtom) && view.get(threadRunsAtom).length === 0;
+}
+
+/**
+ * A message this window sent was not sent, and is kept for its chat. Put it
+ * back in the message box when the window shows that chat, else say so, with
+ * a button that opens the chat (which puts it back there).
+ */
+async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason }: UnsentNotice): Promise<void> {
+    // The window views the chat's session (a new chat's too, once it shows
+    // the failed message), or shows the chat, or an empty new chat for a
+    // message typed in a new chat.
+    const shown = getSessionPort().sessionId === sessionId
+        || (threadId ? view.get(currentThreadIdAtom) === threadId : showsEmptyNewChat(view));
+    const why = reason ? `${reason}. ` : '';
+    // A window opening a chat clears its message box once there, and the
+    // chat it opens takes its message then.
+    const settled = view.get(threadNavigationSeqAtom) === view.get(threadNavigationSettledAtom) && !view.get(isLoadingThreadAtom);
+    if (shown && settled && await view.set(takeUnsentMessageAtom, threadId)) {
+        view.set(addPopupMessageAtom, {
+            type: 'warning',
+            title: 'Message not sent',
+            text: `${why}Your message is back in the message box.`,
+            expire: true,
+        });
+        return;
+    }
+    const name = threadName?.trim() ? `“${threadName.trim()}”` : 'that chat';
+    view.set(addPopupMessageAtom, {
+        // One per chat, closed once its message is back in a message box.
+        id: unsentNoticeId(threadId),
+        type: 'warning',
+        title: 'Message not sent',
+        text: threadId
+            ? `${why}Your message in ${name} is back in that chat's message box.`
+            : `${why}Your message for a new chat is back in the message box of your next new chat.`,
+        expire: false,
+        button: {
+            text: threadId ? 'Open chat' : 'New chat',
+            onClick: () => {
+                view.set(isThreadListViewAtom, false);
+                if (!threadId) void view.set(newThreadAtom, {});
+                else if (view.get(currentThreadIdAtom) === threadId) void view.set(takeUnsentMessageAtom, threadId);
+                else void view.set(loadThreadAtom, { user_id: view.get(userIdAtom) ?? '', threadId });
+            },
+        },
+    });
+}
+
 /**
  * Show the session's pending edits of the notes `approvals` target in the note
  * editor, once per note. A target may be named portably only, so its library
@@ -432,6 +488,9 @@ export function createWindowRunViewer(view: Store): RunViewer {
             );
         },
         confirmUndo: (actions, removedRuns, win) => confirmUndoAppliedActions(actions, removedRuns, win),
+        // After the current task: the window may be switching chats right now.
+        messageNotSent: (notice) => void Promise.resolve().then(() => messageNotSent(view, notice))
+            .catch((error) => logger(`unsentMessages: putting a message back failed: ${error}`, 1)),
 
         approvalRequested: (event) => refreshNotePreviews([pendingApprovalFromRequest(event)]),
         approvalsRemoved: (removed) => refreshNotePreviews(removed),

@@ -428,13 +428,13 @@ export function inspectRuntime(request?: { runId?: string; command?: string; thr
         case 'open-preferences': openPreferencesWindow(); return { ok: true };
         case 'thread-retry':
             if (!request.runId) return { error: 'run_required' };
-            return store.set(regenerateFromRunAtom, { runId: request.runId }).then(() => ({ ok: true }));
+            return store.set(regenerateFromRunAtom, { runId: request.runId }).then((outcome) => ({ ok: outcome !== 'refused', outcome }));
         case 'thread-cache':
             return { entities: [...store.get(threadEntitiesAtom).values()] };
         case 'thread-state':
             return { id: runtime.id, threadId: store.get(currentThreadIdAtom), name: store.get(currentThreadNameAtom), run: store.get(activeRunAtom), draft: store.get(currentMessageContentAtom), presence: Zotero.Beaver.presence.getSnapshot() };
         case 'thread-send':
-            return store.set(sendWSMessageAtom, request.text ?? 'Reply with OK.').then(() => ({ ok: true }));
+            return store.set(sendWSMessageAtom, request.text ?? 'Reply with OK.').then((sent) => ({ ok: sent, sent }));
         case 'thread-stop':
             return store.set(closeWSConnectionAtom).then(() => ({ ok: true }));
         case 'thread-load':

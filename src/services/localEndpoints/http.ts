@@ -1172,7 +1172,7 @@ export function registerEndpoints(): (() => void) | undefined {
             if (!runs) return { error: 'agent_runs_unavailable' };
             if (typeof request?.capacity === 'number') runs.setCapacity(request.capacity);
             if (request?.sessionId) return runs.snapshot(request.sessionId) ?? { error: 'session_not_found' };
-            return { sessions: runs.list(), activity: runs.listActivity() };
+            return { sessions: runs.list(), activity: runs.listActivity(), unsent: runs.listUnsentMessages() };
         });
         // A new chat started with no window, as `addon.agentRuns.submit` does.
         endpoints['/beaver/test/run-submit'] = createEndpoint(async (request: { text?: string; attachments?: unknown[] } | undefined) => {

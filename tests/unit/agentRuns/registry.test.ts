@@ -220,6 +220,225 @@ describe('the instance\'s run sessions', () => {
         expect(notified).toHaveBeenCalledOnce();
     });
 
+    it('counts only chats that are working toward the limit, not those waiting on the user or a fill', async () => {
+        runs.setCapacity(1);
+        const session = (port: { sessionId: string }) => (runs as any).sessions.get(port.sessionId).session;
+        const waiting = ['thread-1', 'thread-2', 'thread-3', 'thread-4'].map((thread, index) => {
+            const port = runs.acquire(`holder-${thread}`, thread);
+            port.set('activeRun', streaming(`run-${index}`));
+            return port;
+        });
+        // Each waits live for the user, on a different card.
+        waiting[0].set('pendingApprovals', new Map([['a1', { actionId: 'a1' }]]));
+        waiting[1].set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+        waiting[2].set('pendingCreditConfirmations', new Map([['c1', { id: 'c1' }]]));
+        waiting[3].set('pendingBatchApprovals', new Map([['b1', { id: 'b1' }]]));
+        const next = runs.acquire('holder-thread-5', 'thread-5');
+        await flush();
+        expect(session(next).capacityRefusal('message')).toBeNull();
+
+        // A run waiting live on the fill it started holds no slot while the fill runs.
+        let fill = { state: 'running' };
+        beaver().tableFills = { getJob: () => fill };
+        onTestFinished(() => { delete beaver().tableFills; });
+        const filling = runs.acquire('holder-thread-6', 'thread-6');
+        filling.set('activeRun', streaming('run-6'));
+        filling.set('jobWait', { threadId: 'thread-6', runId: 'run-6', toolCallId: 'call-1', jobId: 'job-1' });
+        await flush();
+        expect(session(next).capacityRefusal('message')).toBeNull();
+        // Once the fill is done the run works again, and counts.
+        fill = { state: 'done' };
+        expect(session(next).capacityRefusal('message')).toMatchObject({ title: 'Too many responses at once' });
+
+        // An answered card puts its chat back to work.
+        fill = { state: 'running' };
+        waiting[0].set('pendingApprovals', new Map());
+        await flush();
+        expect(session(next).capacityRefusal('message')?.text).toContain('another chat');
+    });
+
+    it('counts a resume that still applies its answers, though the parked run\'s other cards show', async () => {
+        runs.setCapacity(1);
+        const resume = runs.acquire('holder-1', 'thread-1');
+        resume.set('activeRun', { ...streaming('resume-1'), user_prompt: { content: '', deferred_results: { 'call-1': {} } } });
+        resume.set('pendingQuestions', new Map([['call-2', { id: 'call-2' }]]));
+        resume.set('parkedAnswersInFlight', new Set(['call-1']));
+        const next = (runs as any).sessions.get(runs.acquire('holder-2', 'thread-2').sessionId).session;
+        await flush();
+        expect(next.capacityRefusal('message')).toMatchObject({ title: 'Too many responses at once' });
+        // Its answer applied, it waits on the card again: it holds no slot.
+        resume.set('activeRun', {
+            ...streaming('resume-1'),
+            user_prompt: { content: '', deferred_results: { 'call-1': {} } },
+            model_messages: [{ kind: 'request', parts: [{ part_kind: 'tool-return', tool_call_id: 'call-1', tool_name: 'x', content: 'ok' }] }],
+        });
+        await flush();
+        expect(next.capacityRefusal('message')).toBeNull();
+    });
+
+    it('says what the limit refused: a message, a retry, an edited message or a continuation', async () => {
+        runs.setCapacity(1);
+        const working = runs.acquire('holder-1', 'thread-1');
+        working.set('activeRun', streaming());
+        const refused = (runs as any).sessions.get(runs.acquire('holder-2', 'thread-2').sessionId).session;
+        await flush();
+        expect(refused.capacityRefusal('message').text).toContain('Your message is kept.');
+        expect(refused.capacityRefusal('retry').text).toContain('this response was not retried');
+        expect(refused.capacityRefusal('retry').text).not.toContain('message is kept');
+        expect(refused.capacityRefusal('edit').text).toContain('Your edit is kept.');
+        expect(refused.capacityRefusal('continue').text).toContain('this response was not continued');
+    });
+
+    it('keeps a message that was not sent for its chat, tells the window that sent it, and gives it to the window that opens the chat', () => {
+        const sender = viewer();
+        runs.attachWindow('window-1', sender);
+        runs.attachWindow('window-2', viewer());
+        const port = runs.open('window-1', 'thread-1');
+        port.set('currentThreadName', 'Methods');
+        runs.open('window-1', 'thread-2');
+        const draft = { content: 'hello', pills: [], items: [{ libraryId: 1, key: 'ITEM0001' }], automaticItemKeys: [], collections: [], automaticCollections: [], views: [], files: [], readerAction: null };
+
+        expect(port.keepUnsentMessage(draft, null)).toBe(true);
+        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith({ sessionId: port.sessionId, threadId: 'thread-1', threadName: 'Methods', reason: null });
+        // Kept with no window showing the chat; the next window that opens it takes it.
+        expect(runs.takeUnsentMessage('window-2', 'thread-2')).toBeNull();
+        expect(runs.takeUnsentMessage('window-2', 'thread-1')).toEqual(draft);
+        expect(runs.takeUnsentMessage('window-1', 'thread-1')).toBeNull();
+    });
+
+    it('keeps a new chat\'s unsent message for the window that sent it, and for any once that window closed', () => {
+        runs.attachWindow('window-1', viewer());
+        runs.attachWindow('window-2', viewer());
+        const draft = (content: string) => ({ content, pills: [], items: [], automaticItemKeys: [], collections: [], automaticCollections: [], views: [], files: [], readerAction: null });
+        runs.open('window-1', null).keepUnsentMessage(draft('first'), null);
+        expect(runs.takeUnsentMessage('window-2', null)).toBeNull();
+        runs.detachWindow('window-1');
+        expect(runs.takeUnsentMessage('window-2', null)?.content).toBe('first');
+    });
+
+    const draftOf = (content: string) => ({ content, pills: [], items: [], automaticItemKeys: [], collections: [], automaticCollections: [], views: [], files: [], readerAction: null });
+
+    /** A message sent from `windowId` in `thread`, its run installed; returns its port, session and token. */
+    function sentMessage(windowId: string, thread: string, content: string, runId: string) {
+        const port = runs.open(windowId, thread);
+        const session = (runs as any).sessions.get(port.sessionId).session;
+        const token = port.beginSend(draftOf(content))!;
+        port.set('activeRun', streaming(runId));
+        (runs as any).sends.get(token).runId = runId;
+        session.pendingMessage = { token, runId };
+        return { port, session, token };
+    }
+
+    it('gives a message back when its run fails before the server admitted it, unless the server has its run', async () => {
+        const sender = viewer();
+        runs.attachWindow('window-1', sender);
+        const getThreadRuns = vi.spyOn((await import('@beaver/agent-core/transport/agentService')).agentRunService, 'getThreadRuns');
+        getThreadRuns.mockResolvedValueOnce({ runs: [], tail_run_id: null, activity: { state: 'idle', run_id: null } } as any);
+        const lost = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
+        lost.port.set('activeRun', { ...streaming('run-1'), status: 'error' });
+        await flush();
+        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'thread-1' }));
+        expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('lost');
+
+        // The connection dropped after the server took it: nothing is given back.
+        getThreadRuns.mockResolvedValueOnce({ runs: [{ id: 'run-3' }], tail_run_id: 'run-3', activity: { state: 'idle', run_id: null } } as any);
+        const taken = sentMessage('window-1', 'thread-3', 'taken', 'run-3');
+        taken.port.set('activeRun', { ...streaming('run-3'), status: 'error' });
+        await flush();
+        expect(runs.takeUnsentMessage('window-1', 'thread-3')).toBeNull();
+
+        // Stopped by the user before the server admitted it: dropped.
+        const stopped = sentMessage('window-1', 'thread-4', 'stopped', 'run-4');
+        stopped.port.set('activeRun', { ...streaming('run-4'), status: 'canceled' });
+        await flush();
+        expect(runs.takeUnsentMessage('window-1', 'thread-4')).toBeNull();
+        expect((runs as any).sends.size).toBe(0);
+    });
+
+    it('follows a send until the server admits or refuses it', () => {
+        const sender = viewer();
+        runs.attachWindow('window-1', sender);
+        const admitted = sentMessage('window-1', 'thread-1', 'admitted', 'run-1');
+        admitted.session.messageOutcome(admitted.session.pendingMessage, 'admitted', null);
+        expect((runs as any).sends.size).toBe(0);
+
+        const refused = sentMessage('window-1', 'thread-2', 'busy', 'run-2');
+        refused.session.messageOutcome(refused.session.pendingMessage, 'refused', 'This chat is busy');
+        expect(sender.messageNotSent).toHaveBeenCalledWith({ sessionId: refused.port.sessionId, threadId: 'thread-2', threadName: null, reason: 'This chat is busy' });
+        expect(runs.takeUnsentMessage('window-1', 'thread-2')?.content).toBe('busy');
+    });
+
+    it('gives back a message refused before its run started, unless it is still in the window\'s message box', () => {
+        const sender = viewer();
+        runs.attachWindow('window-1', sender);
+        const port = runs.open('window-1', 'thread-1');
+        port.sendNotInstalled(port.beginSend(draftOf('in the box'))!, true, null);
+        expect(runs.listUnsentMessages()).toEqual([]);
+        port.sendNotInstalled(port.beginSend(draftOf('left behind'))!, false, null);
+        expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('left behind');
+    });
+
+    it('keeps the chat of a message being sent while its window opens another chat', async () => {
+        runs.attachWindow('window-1', viewer());
+        const port = runs.open('window-1', 'thread-1');
+        const token = port.beginSend(draftOf('resolving'))!;
+        runs.open('window-1', 'thread-2');
+        await flush();
+        expect(runs.sessionForThread('thread-1')?.sessionId).toBe(port.sessionId);
+        port.sendNotInstalled(token, false, 'Too many responses at once');
+        await flush();
+        expect(runs.sessionForThread('thread-1')).toBeNull();
+        expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('resolving');
+    });
+
+    it('gives back a message the server had yet to admit when a library leaves the scope', () => {
+        const sender = viewer();
+        runs.attachWindow('window-1', sender);
+        sentMessage('window-1', 'thread-1', 'scope changed', 'run-1');
+        runs.closeAll('Library access changed');
+        expect(sender.messageNotSent).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'thread-1', reason: 'Library access changed' }));
+        expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('scope changed');
+    });
+
+    it('frees the chat of a message its window was preparing when it closes, and gives the message back', async () => {
+        runs.attachWindow('window-1', viewer());
+        runs.attachWindow('window-2', viewer());
+        const port = runs.open('window-1', null);
+        const session = (runs as any).sessions.get(port.sessionId).session;
+        port.beginSend(draftOf('closing'));
+        // The preparation holds the chat (pending) and never resumes: its window closed.
+        port.set('isWSChatPending', true);
+        runs.detachWindow('window-1');
+        await flush();
+        expect(session.store.get((await import('../../../src/services/agentRuns/runEngine')).isWSChatPendingAtom)).toBe(false);
+        expect(runs.portOf(port.sessionId)).toBeNull();
+        expect(runs.takeUnsentMessage('window-2', null)?.content).toBe('closing');
+    });
+
+    it('drops kept messages when the account changes', () => {
+        const { account, publish } = fakeAccount();
+        runs.start(account);
+        runs.attachWindow('window-1', viewer());
+        runs.open('window-1', 'thread-1').keepUnsentMessage(draftOf('old account'), null);
+        publish(2);
+        expect(runs.takeUnsentMessage('window-1', 'thread-1')).toBeNull();
+    });
+
+    it('lets a chat waiting on the user start a new response only within the limit, and a working chat go on', async () => {
+        runs.setCapacity(1);
+        const session = (port: { sessionId: string }) => (runs as any).sessions.get(port.sessionId).session;
+        const other = runs.acquire('holder-1', 'thread-1');
+        other.set('activeRun', streaming('run-1'));
+        const waiting = runs.acquire('holder-2', 'thread-2');
+        waiting.set('activeRun', streaming('run-2'));
+        waiting.set('pendingApprovals', new Map([['a1', { actionId: 'a1' }]]));
+        await flush();
+        // A retry or a message in the waiting chat starts a new response: it needs a slot.
+        expect(session(waiting).capacityRefusal('retry')).toMatchObject({ title: 'Too many responses at once' });
+        // The working chat holds its slot already.
+        expect(session(other).capacityRefusal('retry')).toBeNull();
+    });
+
     it('reports the chats with a run going, and what they wait on, to thread lists', async () => {
         runs.attachWindow('window-1', viewer());
         const port = runs.open('window-1', 'thread-1');
@@ -535,12 +754,42 @@ describe('the host of a session', () => {
     it('does without a window: inputs fall back to the session\'s, effects are dropped', async () => {
         const host = hostFor([]);
         expect(host.getUserId()).toBe('account-user');
-        expect(host.getModel()).toEqual({ id: 'session-model' });
-        expect(host.agentActions()).toEqual([]);
+        const inputs = host.commandInputs({ retry: true });
+        expect(inputs.model).toEqual({ id: 'session-model' });
+        expect(inputs.agentActions()).toEqual([]);
         expect(host.navigationSeq()).toBe(0);
-        expect(host.confirmUndo([], [])).toBe('cancel');
+        expect(inputs.confirmUndo([], [])).toBe('cancel');
         const part = { part_kind: 'tool-return' } as any;
         expect(await host.upgradeToolReturn(part, null)).toBe(part);
+    });
+
+    it('keeps what a command needs of the window that issued it, once that window shows another chat', () => {
+        let shown = true;
+        const pressing = viewer({
+            getModel: () => ({ id: 'pressed-model' }) as any,
+            agentActions: () => [{ id: 'action-1' }] as any,
+            hostWindow: () => ({}) as any,
+            confirmUndo: vi.fn(() => 'undo' as const),
+        });
+        const host = createViewerRunHost({
+            viewers: () => (shown ? [pressing] : []),
+            origin: () => null,
+            issuer: () => (shown ? pressing : null),
+            owner: () => 'run:s1',
+            threadId: () => 'thread-1',
+            live: () => true,
+            model: () => null,
+            unrecorded: () => new UnrecordedResults(),
+        });
+        const inputs = host.commandInputs({ retry: true });
+        // The window opens another chat right after pressing Retry.
+        shown = false;
+        expect(host.commandInputs().model).toBeNull();
+        expect(inputs.model).toEqual({ id: 'pressed-model' });
+        expect(inputs.userId).toBe('user-1');
+        expect(inputs.agentActions()).toEqual([{ id: 'action-1' }]);
+        expect(inputs.confirmUndo([], [])).toBe('undo');
+        expect(pressing.confirmUndo).toHaveBeenCalledOnce();
     });
 
     it('notifies once however many windows show the run, for the window that shows it', () => {

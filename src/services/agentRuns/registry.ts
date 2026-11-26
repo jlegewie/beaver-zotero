@@ -20,7 +20,7 @@
 
 import { atom, createStore } from 'jotai/vanilla';
 import { AgentService } from '@beaver/agent-core/transport/agentService';
-import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAtom, toolResultsMapAtom } from '@beaver/agent-core/run-state/atoms';
 import { openParkedRunAtom } from '@beaver/agent-core/run-state/parkedRun';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
@@ -49,6 +49,10 @@ import type { ExternalRefContext } from '../../utils/noteCitationExpand';
 import { libraryRefForLibraryID, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { pendingApprovalsAtom } from './pendingApprovals';
 import { UnrecordedResults } from './unrecordedResults';
+import { UnsentMessages, type UnsentDraft } from './unsentMessages';
+import type { PendingMessage, WriterPurpose } from './runSession';
+import { parkedAnswersInFlightAtom } from './parkedRuns';
+import { readAdmissionHistory } from './threadAdmission';
 import { jobWaitAtom } from './jobWait';
 import {
     grantCreatedNoteEditsForRunAtom,
@@ -181,6 +185,77 @@ function parkedOnJob(session: RunSession): boolean {
         && session.connectLoopsInFlight === 0;
 }
 
+/** A session whose run waits live on the fill it started, while that fill is still running. */
+function waitsOnFill(session: RunSession): boolean {
+    const wait = session.store.get(jobWaitAtom);
+    const fill = wait ? Zotero.Beaver?.tableFills?.getJob(wait.jobId) : null;
+    return !!fill && fill.state !== 'done';
+}
+
+/**
+ * Whether a session is working, which is what the limit on chats at once
+ * counts: it has work going that waits neither on the user (an open card,
+ * live; a parked run has no work going) nor on a fill. Starting a resume
+ * counts again.
+ */
+function working(session: RunSession): boolean {
+    if (!sessionBusy(session) || parkedOnJob(session)) return false;
+    if (session.parkedResumeStarting || applyingAnswers(session)) return true;
+    return !awaitingOf(session) && !waitsOnFill(session);
+}
+
+/**
+ * A resume that still applies the answers it carries (some of their calls
+ * have yet to return): the parked run's other cards stay on screen meanwhile,
+ * but the run does not wait on them yet.
+ */
+function applyingAnswers(session: RunSession): boolean {
+    const { get } = session.store;
+    if (!isRunActive(get(activeRunAtom))) return false;
+    const results = get(toolResultsMapAtom);
+    return [...get(parkedAnswersInFlightAtom)].some((toolCallId) => !results.has(toolCallId));
+}
+
+/** How the run of a session's pending message ended before the server admitted it, if it has. */
+function pendingRunEnd(session: RunSession, pending: PendingMessage): 'error' | 'canceled' | null {
+    const { get } = session.store;
+    const run = [get(activeRunAtom), ...get(threadRunsAtom)].find((candidate) => candidate?.id === pending.runId);
+    if (run?.status === 'error' || run?.status === 'canceled') return run.status;
+    // Removed (a retry replaced it) or never shown: it did not go out as sent.
+    return run ? null : 'canceled';
+}
+
+/**
+ * A message a window sends, from the click until its outcome is known: the
+ * server admitted it, or it was not sent. Only then is it dropped, or given
+ * back to its chat (`giveBack`).
+ */
+interface SendRecord {
+    entry: SessionEntry;
+    /** The window that sent it, while it is open. */
+    windowId: string | null;
+    draft: UnsentDraft;
+    /** Its run, once installed. */
+    runId: string | null;
+}
+
+/** What the limit on chats at once refuses, said for each thing it refuses. */
+function capacityText(running: number, purpose: WriterPurpose | 'submit'): string {
+    const chats = running === 1 ? 'another chat' : `${running} chats`;
+    switch (purpose) {
+        case 'retry':
+            return `Beaver is already working on ${chats}, so this response was not retried. Wait for one to finish, or stop one, then retry.`;
+        case 'edit':
+            return `Beaver is already working on ${chats}, so your edited message was not sent. Wait for one to finish, or stop one, then send it again. Your edit is kept.`;
+        case 'continue':
+            return `Beaver is already working on ${chats}, so this response was not continued. Wait for one to finish, or stop one, then continue.`;
+        case 'submit':
+            return `Beaver is already working on ${chats}. Wait for one to finish, or stop one, then try again.`;
+        default:
+            return `Beaver is already working on ${chats}. Wait for one to finish, or stop one, then send again. Your message is kept.`;
+    }
+}
+
 let openSeq = 0;
 
 /** How long a windowless submit waits for the server to admit its run. */
@@ -232,6 +307,11 @@ function apiAttachments(input: unknown): MessageAttachment[] {
 export class InstanceAgentRuns {
     /** Results of the sessions' writes that never reached the server, kept with no window too. */
     readonly unrecorded = new UnrecordedResults();
+    /** Messages the server never took, kept for their chats with no window too. */
+    private readonly unsent = new UnsentMessages();
+    /** Messages windows are sending, until each one's outcome is known (`SendRecord`). */
+    private readonly sends = new Map<string, SendRecord>();
+    private sendSeq = 0;
     private readonly sessions = new Map<string, SessionEntry>();
     private readonly byThread = new Map<string, SessionEntry>();
     private readonly viewers = new Map<string, RunViewer>();
@@ -254,8 +334,12 @@ export class InstanceAgentRuns {
             // Shutdown disposes the account too; `shutdown` ends the runs then.
             if (Zotero.__beaverShuttingDown) return;
             const nextRevocations = Zotero.Beaver?.libraryRevocations ?? 0;
-            if (generation !== null && generation !== snapshot.generation) this.closeAll('Account changed');
-            else if (nextRevocations !== revocations) this.closeAll('Library access changed');
+            if (generation !== null && generation !== snapshot.generation) {
+                this.closeAll('Account changed');
+                // Another account's chats: its unsent messages go too.
+                this.unsent.clear();
+                this.sends.clear();
+            } else if (nextRevocations !== revocations) this.closeAll('Library access changed');
             revocations = nextRevocations;
             generation = snapshot.generation;
         });
@@ -339,15 +423,49 @@ export class InstanceAgentRuns {
             if (entry.originWindowId === windowId) entry.originWindowId = null;
             if (entry.issuerWindowId === windowId) entry.issuerWindowId = null;
         }
+        // Its sends whose run is installed go on. One it was still preparing
+        // goes with the window, which prepared it: its chat is freed, and its
+        // text given back once the session has nothing left to do
+        // (`settleSends`).
+        for (const send of this.sends.values()) {
+            if (send.windowId !== windowId) continue;
+            send.windowId = null;
+            if (!send.runId) this.abandonPreparation(send.entry);
+        }
         // While the window still has its viewer: the session keeps what it showed.
         if (viewed) this.drop(viewed, windowId);
         this.viewers.delete(windowId);
+        this.unsent.windowClosed(windowId);
+    }
+
+    /** The messages kept because they were not sent, for diagnostics: where each is kept, and its text. */
+    listUnsentMessages(): Array<{ threadId: string | null; windowId: string | null; content: string; items: number }> {
+        return this.unsent.list().map(({ threadId, windowId, draft }) => ({ threadId, windowId, content: draft.content, items: draft.items.length }));
+    }
+
+    /**
+     * The message kept for `threadId` (for a new chat, null) that was never
+     * sent, taken as window `windowId` shows that chat; null when none is.
+     */
+    takeUnsentMessage(windowId: string, threadId: string | null): UnsentDraft | null {
+        return this.unsent.take(threadId, windowId);
+    }
+
+    /** The message `takeUnsentMessage` would take, left kept. */
+    peekUnsentMessage(windowId: string, threadId: string | null): UnsentDraft | null {
+        return this.unsent.peek(threadId, windowId);
     }
 
     /** Stop every session's run (account change, library scope loss). Sessions stay while viewed. */
     closeAll(reason: string): void {
         for (const entry of [...this.sessions.values()]) {
             const { session } = entry;
+            // A message the server has yet to admit was not sent: it goes
+            // back to its chat rather than ending as stopped.
+            const pending = session.pendingMessage;
+            session.pendingMessage = null;
+            const send = pending && this.sends.get(pending.token);
+            if (pending && send) this.giveBack(pending.token, send, reason);
             try {
                 Zotero.Beaver?.mutations?.cancelOwner(sessionOwner(session));
                 session.agentService.close(1000, reason);
@@ -388,6 +506,8 @@ export class InstanceAgentRuns {
         this.cleanups.splice(0).forEach((cleanup) => cleanup());
         this.shutdown(reason);
         this.unrecorded.dispose();
+        this.unsent.clear();
+        this.sends.clear();
         this.viewers.clear();
         this.views.clear();
     }
@@ -469,7 +589,7 @@ export class InstanceAgentRuns {
         const port = this.acquire(holder, null);
         try {
             const entry = this.sessions.get(port.sessionId)!;
-            const refusal = this.capacityRefusal(entry);
+            const refusal = this.capacityRefusal(entry, 'submit');
             if (refusal) return { error: 'capacity', message: refusal.text };
             entry.askEveryWrite = true;
             logger(`agentRuns: session ${port.sessionId} starts a run for ${input.origin.label}`, 3);
@@ -566,7 +686,13 @@ export class InstanceAgentRuns {
         this.sessions.set(session.id, created);
         if (threadId) this.byThread.set(threadId, created);
         session.lifecycleListener = () => this.scheduleRefresh();
-        session.capacityRefusal = () => this.capacityRefusal(created);
+        session.capacityRefusal = (purpose) => this.capacityRefusal(created, purpose);
+        session.messageOutcome = (message, outcome, reason) => {
+            const send = this.sends.get(message.token);
+            if (!send) return;
+            if (outcome === 'admitted') this.sends.delete(message.token);
+            else this.giveBack(message.token, send, reason);
+        };
         for (const atom of WATCHED_ATOMS) created.cleanups.push(session.store.sub(atom, () => this.scheduleRefresh()));
         // The session waits on the fills its runs start.
         created.cleanups.push(session.agentService.onJobWait((wait) => {
@@ -585,6 +711,28 @@ export class InstanceAgentRuns {
     /** The port `holder` uses: commands it issues are attributed to it. */
     private portFor(entry: SessionEntry, holder: string): SessionPort {
         return createSessionPort(entry.session, {
+            onKeepUnsent: (draft, reason, silent) => this.keepUnsent(entry, draft, holder, reason, !silent),
+            beginSend: (draft) => {
+                const token = `send:${++this.sendSeq}`;
+                this.sends.set(token, { entry, windowId: this.viewers.has(holder) ? holder : null, draft, runId: null });
+                // Held until its run is installed or it is not sent: the
+                // window may show another chat meanwhile.
+                entry.holders.add(token);
+                return token;
+            },
+            sendInstalled: (token, runId) => {
+                const send = this.sends.get(token);
+                if (send) send.runId = runId;
+                this.release(token, entry.session.id);
+            },
+            sendNotInstalled: (token, inMessageBox, reason) => {
+                const send = this.sends.get(token);
+                if (send && !send.runId) {
+                    if (inMessageBox) this.sends.delete(token);
+                    else this.giveBack(token, send, reason);
+                }
+                this.release(token, entry.session.id);
+            },
             viewerAttached: () => entry.holders.has(holder) && this.viewers.has(holder),
             onCommand: () => {
                 if (this.viewers.has(holder)) entry.issuerWindowId = holder;
@@ -644,6 +792,7 @@ export class InstanceAgentRuns {
         this.followSyncPause(entry);
         // A fill that ended while its run could not take the result.
         endFinishedJobWait(session);
+        this.settleSends(entry);
         const busy = sessionBusy(session);
         if (busy && !entry.busy) entry.startedAt = Date.now();
         entry.busy = busy;
@@ -679,15 +828,84 @@ export class InstanceAgentRuns {
         else syncPause.scheduleResumeAfterRun(key);
     }
 
+    /**
+     * Settle the sends of `entry` whose outcome is now known without the
+     * server saying so: a run that failed before the server admitted it (its
+     * message is given back unless the server's history has it), a run
+     * stopped meanwhile (the user stopped it: dropped), and a message whose
+     * window closed while preparing it, once the session has nothing left to
+     * do (not sent).
+     */
+    private settleSends(entry: SessionEntry): void {
+        const { session } = entry;
+        const pending = session.pendingMessage;
+        const ended = pending ? pendingRunEnd(session, pending) : null;
+        if (pending && ended) {
+            session.pendingMessage = null;
+            const send = this.sends.get(pending.token);
+            this.sends.delete(pending.token);
+            if (send && ended === 'error') void this.reconcileFailedSend(send);
+        }
+        if (sessionBusy(session)) return;
+        for (const [token, send] of this.sends) {
+            if (send.entry !== entry || send.runId || send.windowId) continue;
+            this.giveBack(token, send, null);
+            entry.holders.delete(token);
+        }
+    }
+
+    /**
+     * A message's run failed before the server admitted it: the connection
+     * may have dropped after the server took it. Give it back unless the
+     * chat's history on the server has its run.
+     */
+    private async reconcileFailedSend(send: SendRecord): Promise<void> {
+        const threadId = send.entry.session.store.get(currentThreadIdAtom);
+        const generation = Zotero.Beaver?.account?.getGeneration();
+        if (threadId && send.runId) {
+            try {
+                const history = await readAdmissionHistory(threadId);
+                if (history.runs.some((run) => run.id === send.runId)) return;
+            } catch (error) {
+                logger(`agentRuns: reading chat ${threadId} to settle an unsent message failed: ${error}`, 1);
+            }
+        }
+        if (this.disposed || generation !== Zotero.Beaver?.account?.getGeneration()) return;
+        this.keepUnsent(send.entry, send.draft, send.windowId, null);
+    }
+
+    /**
+     * A message whose window closed while preparing it: free its chat (the
+     * preparation's writer claim and pending state), unless a run of the
+     * chat is going. A preparation that goes on after all finds its claim gone
+     * and starts nothing.
+     */
+    private abandonPreparation(entry: SessionEntry): void {
+        const { session } = entry;
+        if (isRunActive(session.store.get(activeRunAtom))) return;
+        logger(`agentRuns: a window closed while preparing a message of session ${session.id}; not sent`, 1);
+        session.store.set(isWSChatPendingAtom, false);
+        releaseWriter(session);
+    }
+
+    /** The message of send `token` was not sent: keep it for its chat and say so. */
+    private giveBack(token: string, send: SendRecord, reason: string | null): void {
+        this.sends.delete(token);
+        this.keepUnsent(send.entry, send.draft, send.windowId, reason);
+    }
+
     /** The session leaves the registry: nothing holds it and it has nothing to do, or the instance shuts down. */
     private end(entry: SessionEntry): void {
         const { session } = entry;
         if (session.ended) return;
+        session.pendingMessage = null;
+        for (const [token, send] of this.sends) if (send.entry === entry) this.sends.delete(token);
         const owner = sessionOwner(session);
         releaseWriter(session);
         session.ended = true;
         session.lifecycleListener = null;
         session.capacityRefusal = null;
+        session.messageOutcome = null;
         entry.cleanups.splice(0).forEach((cleanup) => cleanup());
         this.sessions.delete(session.id);
         if (entry.threadId && this.byThread.get(entry.threadId) === entry) this.byThread.delete(entry.threadId);
@@ -703,18 +921,39 @@ export class InstanceAgentRuns {
         logger(`agentRuns: session ${session.id} ended`, 3);
     }
 
-    /** Why `entry` may not start a run now: too many chats already have one going. */
-    private capacityRefusal(entry: SessionEntry): { title: string; text: string } | null {
+    /**
+     * Why `entry` may not start a new response (`purpose`) now: too many
+     * other chats are working (`working`).
+     */
+    private capacityRefusal(entry: SessionEntry, purpose: WriterPurpose | 'submit'): { title: string; text: string } | null {
+        // A chat that is working holds a slot already; one waiting on the
+        // user or a fill takes one again for a new response.
+        if (working(entry.session)) return null;
         let running = 0;
         for (const other of this.sessions.values()) {
-            if (other === entry || !sessionBusy(other.session) || parkedOnJob(other.session)) continue;
-            running++;
+            if (other !== entry && working(other.session)) running++;
         }
         if (running < this.capacity) return null;
-        return {
-            title: 'Too many responses at once',
-            text: `Beaver is already working on ${running === 1 ? 'another chat' : `${running} chats`}. Wait for one to finish, or stop one, then send again. Your message is kept.`,
-        };
+        return { title: 'Too many responses at once', text: capacityText(running, purpose) };
+    }
+
+    /**
+     * Keep a message of `entry`'s chat that never got to the server, and tell
+     * the window that sent it, which may put it straight back in its message
+     * box when it shows the chat.
+     */
+    private keepUnsent(entry: SessionEntry, draft: UnsentDraft, windowId: string | null, reason: string | null, notify = true): void {
+        const { store } = entry.session;
+        const threadId = store.get(currentThreadIdAtom);
+        const sender = windowId && this.viewers.has(windowId) ? windowId : null;
+        this.unsent.keep({ threadId, windowId: sender, draft });
+        logger(`agentRuns: a message of session ${entry.session.id} was not sent; kept for ${threadId ?? 'a new chat'}`, 1);
+        if (!sender || !notify) return;
+        try {
+            this.viewers.get(sender)!.messageNotSent({ sessionId: entry.session.id, threadId, threadName: store.get(currentThreadNameAtom), reason });
+        } catch (error) {
+            logger(`agentRuns: telling a window its message was not sent failed: ${error}`, 1);
+        }
     }
 
     /** A notification of a session no window shows was clicked: open its chat in a main window. */
