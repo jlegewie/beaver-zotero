@@ -41,24 +41,13 @@ import { createStore } from 'jotai/vanilla';
 import { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
+import { fakeViewer } from '../../helpers/runViewer';
 import { createViewerRunHost, type RunViewer } from '../../../src/services/agentRuns/runViewer';
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 import { ThreadPresence } from '../../../src/services/threads/threadPresence';
 
 /** A window's viewer whose methods are `vi.fn()`s, except those given. */
-function viewer(overrides: Partial<RunViewer> = {}): RunViewer {
-    const methods: Record<string, unknown> = {
-        externalReferences: () => ({ externalRefs: { ext: { library_id: 1, zotero_key: 'KEY' } } as any, externalItemMapping: {} }),
-        getUserId: () => 'user-1',
-        getModel: () => null,
-        hostWindow: () => null,
-        sidebarVisible: () => false,
-        ...overrides,
-    };
-    return new Proxy({} as RunViewer, {
-        get: (_target, name) => (typeof name === 'symbol' || name === 'then' ? undefined : (methods[name] ??= vi.fn())),
-    });
-}
+const viewer = fakeViewer;
 
 function fakeAccount() {
     let listener: ((snapshot: { generation: number }) => void) | null = null;
@@ -75,6 +64,11 @@ const flush = async () => {
 };
 
 const streaming = (id = 'run-1') => ({ id, status: 'in_progress', model_messages: [] }) as unknown as AgentRun;
+
+/** The server admitted the run `port`'s session is running (its `thread` event): a response runs. */
+const admitted = (runs: InstanceAgentRuns, port: { sessionId: string }) => {
+    (runs as any).sessions.get(port.sessionId).session.admissions++;
+};
 
 describe('the instance\'s run sessions', () => {
     let runs: InstanceAgentRuns;
@@ -1131,9 +1125,13 @@ describe('the instance\'s run sessions', () => {
         runs.attachWindow('window-2', viewer());
         const port = runs.open('window-1', null);
         const session = (runs as any).sessions.get(port.sessionId).session;
-        port.beginSend(draftOf('closing'));
+        const token = port.beginSend(draftOf('closing'))!;
         // The preparation holds the chat (pending) and never resumes: its window closed.
-        port.set('isWSChatPending', true);
+        void port.withThreadWriter(async (scope) => {
+            scope.beginPending();
+            await new Promise(() => {});
+        }, { sendToken: token });
+        await flush();
         runs.detachWindow('window-1');
         await flush();
         expect(session.store.get((await import('../../../src/services/agentRuns/runEngine')).isWSChatPendingAtom)).toBe(false);
@@ -1197,6 +1195,7 @@ describe('the instance\'s run sessions', () => {
             const port = runs.acquire('holder', 'thread-1');
             port.set('activeRun', streaming('run-1'));
             await flush();
+            admitted(runs, port);
             runs.release('holder', port.sessionId);
             port.set('activeRun', { ...streaming('run-1'), status: 'completed' });
             await flush();
@@ -1340,6 +1339,7 @@ describe('the instance\'s run sessions', () => {
             const port = runs.acquire(`holder-${threadId}`, threadId);
             port.set('activeRun', streaming());
             await flush();
+            admitted(runs, port);
             runs.release(`holder-${threadId}`, port.sessionId);
             await flush();
             return port;
@@ -1431,6 +1431,46 @@ describe('the instance\'s run sessions', () => {
             expect(runs.listUnseen()).toEqual({});
             // The parked chat's list entry needs the user, before the server is asked again.
             expect(threads.setAwaitingInput).toHaveBeenCalledWith('thread-1', { ask_user_question: 1 });
+        });
+
+        it('marks nothing for a message the server refused after its window moved on: no response ran', async () => {
+            await serverHistory();
+            runs.attachWindow('window-1', viewer());
+            const { port, session } = sentMessage('window-1', 'thread-1', 'not sent', 'run-2');
+            // The chat's earlier response finished and was seen.
+            port.set('threadRuns', [{ ...streaming('run-1'), status: 'completed' }]);
+            await flush();
+            runs.open('window-1', 'thread-2');
+            session.messageOutcome(session.pendingMessage, 'refused', 'This chat changed elsewhere');
+            await flush();
+            expect(runs.listUnseen()).toEqual({});
+            expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'not sent' })]);
+        });
+
+        it('marks nothing for a message whose run failed before the server took it, after its window moved on', async () => {
+            await serverHistory();
+            runs.attachWindow('window-1', viewer());
+            const { port } = sentMessage('window-1', 'thread-1', 'not sent', 'run-2');
+            port.set('threadRuns', [{ ...streaming('run-1'), status: 'completed' }]);
+            await flush();
+            runs.open('window-1', 'thread-2');
+            fail(port, 'run-2');
+            await flush();
+            await flush();
+            expect(runs.listUnseen()).toEqual({});
+            expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'not sent' })]);
+        });
+
+        it('marks a chat whose message the server admitted once its response ends unseen', async () => {
+            runs.attachWindow('window-1', viewer());
+            const { port, session } = sentMessage('window-1', 'thread-1', 'sent', 'run-2');
+            await flush();
+            runs.open('window-1', 'thread-2');
+            admitted(runs, port);
+            session.messageOutcome(session.pendingMessage, 'admitted', null);
+            port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
+            await flush();
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
         });
 
         it('marks nothing when the runs stop because the account changed', async () => {
@@ -1551,7 +1591,7 @@ describe('the instance\'s run sessions', () => {
                 expect(runs.listUnseen()).toEqual({});
             });
 
-            it('marks a scope stop of a retry still preparing as cut off, not as the earlier response that finished', async () => {
+            it('marks nothing for a scope stop of a retry still preparing: no response ran, and the earlier one was seen', async () => {
                 const port = await background('thread-1');
                 port.set('activeRun', { ...streaming(), status: 'completed' });
                 await flush();
@@ -1567,7 +1607,7 @@ describe('the instance\'s run sessions', () => {
                 runs.closeAll('Library access changed');
                 held.set('retryPendingRunId', null);
                 await flush();
-                expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted' });
+                expect(runs.listUnseen()).toEqual({});
             });
 
             it('holds no delete of the next account on a Stop the previous account asked for', async () => {
@@ -1639,6 +1679,7 @@ describe('the instance\'s run sessions', () => {
                 runs.detachWindow('window-1');
                 again.set('activeRun', streaming('run-2'));
                 await flush();
+                admitted(runs, again);
                 again.set('activeRun', { ...streaming('run-2'), status: 'completed' });
                 await flush();
                 expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
@@ -2136,7 +2177,7 @@ describe('the instance\'s run sessions', () => {
         }));
         const port = runs.acquire('holder', null);
         void port.withThreadWriter(async (scope) => {
-            scope.set('isWSChatPending', true);
+            scope.beginPending();
             await scope.startMessageRun({ prompt: { content: 'Hello' }, threadId: null, userId: 'user-1', model: null, modelOptions: {} } as any);
         });
         await vi.waitFor(() => expect(finishConnect).not.toBeNull());

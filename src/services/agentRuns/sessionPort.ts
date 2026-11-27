@@ -19,6 +19,7 @@
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
+import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { isRunActive } from '@beaver/agent-core/agents/types';
@@ -31,7 +32,8 @@ import type { UnsentDraft } from './unsentMessages';
 import type { RunViewer } from './runViewer';
 import type { SeenAgentAction } from './sessionAgentActions';
 import { sessionAtomByName } from './sessionState';
-import { currentWriter } from './threadWriter';
+import { currentWriter, ownsWriter } from './threadWriter';
+import { DETACHED, type Detached } from './windowLifetimes';
 import { settleBlockedThread } from './threadAdmission';
 import {
     isWSChatPendingAtom,
@@ -50,6 +52,12 @@ export interface WriterScope {
     assertCurrent(): void;
     /** Write session state or start a named action, guarded by the lease. */
     set(name: string, ...args: unknown[]): unknown;
+    /**
+     * Raise the chat's pending flag as this preparation's own: should the
+     * preparation's window close before it starts its run, the flag is
+     * lowered again, and only while it is still this preparation's.
+     */
+    beginPending(): void;
     /**
      * Start the run of an assembled message. `onAccepted` runs once the run is
      * installed. A session with a registry gives a message the server
@@ -133,12 +141,29 @@ export interface SessionPort {
      */
     beginSend(draft: UnsentDraft): string | null;
     /**
+     * An edited message is sent (`prompt`: its text and chips as the user
+     * left them): the instance follows it from the click, as it follows a
+     * send, so a window closing before it hands the edit to the chat's
+     * session keeps the edit for its chat. The window ends it with
+     * `sendNotInstalled` when the edit stays with it; once the session has
+     * the edit, the session follows it.
+     */
+    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string | null;
+    /**
      * The send of `beginSend` ended before its run was installed: its message
-     * is still in the message box of the window that shows its chat
+     * goes back into the message box of the window that shows its chat
      * (`inMessageBox`), or goes back to its chat; `silent` after the user's
      * own Stop, without telling the window.
      */
     sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null, options?: { silent?: boolean }): void;
+    /**
+     * Whether send `token` may still go on its way: the instance follows it,
+     * the user did not stop it, and its window has not closed before its run
+     * was installed. The window's steps and the engine's ask the same record.
+     */
+    sendGoesOn(token: string | null | undefined): boolean;
+    /** The user stopped send `token` before its run was installed: it goes no further. */
+    cancelSend(token: string): void;
     /** Report a resolved attachment to the backend on the session's socket. */
     emitAttachmentResolved(payload: AttachmentResolvedPayload): void;
     /**
@@ -213,26 +238,41 @@ export interface SessionPortOptions {
     onKeepUnsent?: (draft: UnsentDraft, reason: string | null, silent: boolean) => void;
     /** A message of the window is on its way (`beginSend`); returns its token. */
     beginSend?: (draft: UnsentDraft) => string;
+    /** An edited message of the window is on its way (`beginEdit`); returns its token. */
+    beginEdit?: (prompt: { content?: string; attachments?: MessageAttachment[] }) => string;
     /** The run of send `token` is installed. */
     sendInstalled?: (token: string, runId: string) => void;
     /** The send ended before its run was installed (`sendNotInstalled`). */
     sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null, silent: boolean) => void;
     /**
-     * Whether send `token` is still on its way: not given back meanwhile
-     * (its window closed, the account changed). A send that is not claims no
-     * writer and installs no run.
+     * Whether send `token` may still go on its way (`SessionPort.sendGoesOn`).
+     * A send that may not claims no writer, changes nothing of its chat and
+     * installs no run.
      */
-    sendFollowed?: (token: string) => boolean;
+    sendGoesOn?: (token: string) => boolean;
+    /** The user stopped send `token` (`SessionPort.cancelSend`). */
+    cancelSend?: (token: string) => void;
     /** The window that holds the port, as the viewer it registered: it already shows its own changes. */
     viewer?: () => RunViewer | null;
+    /**
+     * A promise of the window that holds the port, or `DETACHED` once that
+     * window has detached (`WindowLifetimes.race`). Absent for a holder that
+     * is not a window: the plugin realm's own operations are not bounded.
+     */
+    untilDetached?: <T>(promise: Promise<T>) => Promise<T | Detached>;
+    /** Whether the window that holds the port has detached. */
+    detached?: () => boolean;
 }
+
+const canceled = (message: string) => Object.assign(new Error(message), { code: 'thread_operation_canceled' });
 
 /** The port of `session` for one window. */
 export function createSessionPort(session: RunSession, options: SessionPortOptions = {}): SessionPort {
     const { store } = session;
     const viewerAttached = options.viewerAttached ?? (() => true);
     const command = (): void => options.onCommand?.();
-    const givenBack = (token: string | null | undefined): boolean => !!token && !!options.sendFollowed && !options.sendFollowed(token);
+    const goesOn = (token: string | null | undefined): boolean => !token || !options.sendGoesOn || options.sendGoesOn(token);
+    const detached = (): boolean => !!options.detached?.();
     return {
         sessionId: session.id,
         get owner() { return sessionOwner(session); },
@@ -256,33 +296,81 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         clearSettlingThreads: () => session.settlingThreads.clear(),
         withThreadWriter: (operation, writerOptions) => {
             command();
-            // A message given back while it was prepared is not sent after all.
-            if (givenBack(writerOptions?.sendToken)) return Promise.resolve(undefined);
-            return withThreadWriter(store.set, (_guardedSet, guardedSessionSet) => operation({
-                assertCurrent: () => runEffect(guardedSessionSet, () => {}),
-                set: (name, ...args) => (guardedSessionSet as (...a: unknown[]) => unknown)(sessionAtomByName(name), ...copyArgs(args)),
-                startMessageRun: (submission, onAccepted) => {
-                    const copied = copyIn(submission);
-                    if (givenBack(copied.sendToken)) {
-                        throw Object.assign(new Error('The message was given back to its chat'), { code: 'thread_operation_canceled' });
+            // A message given back or stopped while it was prepared is not
+            // sent after all, and a window that has closed prepares nothing.
+            const token = writerOptions?.sendToken;
+            const stillGoing = (): boolean => goesOn(token) && !detached();
+            if (!stillGoing()) return Promise.resolve(undefined);
+            return withThreadWriter(store.set, (_guardedSet, guardedSessionSet) => {
+                // Closed while the chat's admission was read: nothing of the window runs.
+                if (detached()) return Promise.resolve(undefined);
+                // The lease this preparation holds, and its own mark on the
+                // pending flag: what it frees on its window's detach is only
+                // what it holds.
+                const lease = currentWriter(session);
+                const preparation = Symbol('preparation');
+                // The run the window's message started: the session's own
+                // promise, which settles whatever becomes of the window.
+                let started = null as Promise<void> | null;
+                const attached = (): void => {
+                    if (detached()) throw canceled('The window that prepared the message closed');
+                };
+                const prepared = operation({
+                    assertCurrent: () => {
+                        attached();
+                        runEffect(guardedSessionSet, () => {});
+                    },
+                    set: (name, ...args) => {
+                        attached();
+                        return (guardedSessionSet as (...a: unknown[]) => unknown)(sessionAtomByName(name), ...copyArgs(args));
+                    },
+                    beginPending: () => {
+                        attached();
+                        guardedSessionSet(isWSChatPendingAtom, true);
+                        session.pendingPreparation = preparation;
+                    },
+                    startMessageRun: (submission, onAccepted) => {
+                        attached();
+                        const copied = copyIn(submission);
+                        if (!goesOn(copied.sendToken)) throw canceled('The message no longer goes');
+                        options.onSend?.(copied.model);
+                        started = startMessageRun(session, store.get, guardedSessionSet, copied, () => {
+                            // The message's run is installed; the server has yet to admit it.
+                            const runId = (store.get(activeRunAtom) as { id?: string } | null)?.id;
+                            if (copied.sendToken && runId) options.sendInstalled?.(copied.sendToken, runId);
+                            // A window that closed meanwhile has no message box to clear.
+                            const restore = detached() ? undefined : onAccepted?.();
+                            if (!restore) return undefined;
+                            // With a registry the session gives a refused message
+                            // back itself (`pendingMessage`), and the socket keeps
+                            // no window callback.
+                            if (session.messageOutcome) return () => {};
+                            return () => {
+                                if (viewerAttached()) restore();
+                            };
+                        });
+                        return started;
+                    },
+                });
+                const ended = () => {
+                    if (session.pendingPreparation === preparation) session.pendingPreparation = null;
+                };
+                if (!options.untilDetached) return prepared.finally(ended);
+                // The window's preparation ends with its window: what it
+                // started goes on as the session's, and only that is waited for.
+                return options.untilDetached(prepared).then((result) => {
+                    if (result !== DETACHED) return result;
+                    const run = started as Promise<void> | null;
+                    if (!run) {
+                        // Nothing was started: the pending flag goes if this
+                        // preparation raised it, and the lease is released as
+                        // the preparation ends (`withThreadWriter`).
+                        if (session.pendingPreparation === preparation && ownsWriter(session, lease)) store.set(isWSChatPendingAtom, false);
+                        return undefined;
                     }
-                    options.onSend?.(copied.model);
-                    return startMessageRun(session, store.get, guardedSessionSet, copied, () => {
-                        // The message's run is installed; the server has yet to admit it.
-                        const runId = (store.get(activeRunAtom) as { id?: string } | null)?.id;
-                        if (copied.sendToken && runId) options.sendInstalled?.(copied.sendToken, runId);
-                        const restore = onAccepted?.();
-                        if (!restore) return undefined;
-                        // With a registry the session gives a refused message
-                        // back itself (`pendingMessage`), and the socket keeps
-                        // no window callback.
-                        if (session.messageOutcome) return () => {};
-                        return () => {
-                            if (viewerAttached()) restore();
-                        };
-                    });
-                },
-            }), session, 'message', !!writerOptions?.capacityChecked);
+                    return run.then(() => undefined, () => undefined);
+                }).finally(ended);
+            }, session, 'message', !!writerOptions?.capacityChecked, stillGoing);
         },
         refuseAtCapacity: () => {
             command();
@@ -296,7 +384,10 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
             return true;
         },
         beginSend: (draft) => options.beginSend?.(copyIn(draft)) ?? null,
+        beginEdit: (prompt) => options.beginEdit?.(copyIn(prompt)) ?? null,
         sendNotInstalled: (token, inMessageBox, reason, sendOptions) => options.sendNotInstalled?.(token, inMessageBox, reason, !!sendOptions?.silent),
+        sendGoesOn: (token) => goesOn(token),
+        cancelSend: (token) => options.cancelSend?.(token),
         emitAttachmentResolved: (payload) => emitAttachmentResolved(session.agentService, copyIn(payload)),
         notePreviewReleased: () => session.host.notePreviewReleased(),
         agentActionsChanged: (actions) => session.host.agentActionsChangedInWindow(copyIn(actions), options.viewer?.() ?? null),

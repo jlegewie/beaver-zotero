@@ -56,7 +56,8 @@ import { forgetInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { pendingApprovalsAtom } from './pendingApprovals';
 import { UnrecordedResults } from './unrecordedResults';
 import { ACTION_CLAIMS_EVENT, ActionClaims } from './actionClaims';
-import { UnsentMessages, type UnsentDraft } from './unsentMessages';
+import { UNSENT_MESSAGES_EVENT, UnsentMessages, type UnsentDraft } from './unsentMessages';
+import { WindowLifetimes } from './windowLifetimes';
 import type { PendingMessage, WriterPurpose } from './runSession';
 import { parkedAnswersInFlightAtom } from './parkedRuns';
 import { readAdmissionHistory, threadConflictAtom } from './threadAdmission';
@@ -76,6 +77,7 @@ import {
     isWSChatPendingAtom,
     isWSConnectedAtom,
     parkableRunId,
+    releaseApprovalVerdictAtom,
     requestJobResume,
     retryPendingRunIdAtom,
     scheduledAutoResumeRunIdsAtom,
@@ -159,6 +161,8 @@ interface SessionEntry {
     leftReferences: ExternalRefContext | null;
     busy: boolean;
     startedAt: number;
+    /** The session's `admissions` when its current work started: more since means a response ran. */
+    admissionsAtStart: number;
     /** What ended the session's work from outside, if anything did (`EndCause`). */
     endCause: EndCause | null;
     /** A window showed the session's chat when the instance began to shut down (`beginShutdown`). */
@@ -360,6 +364,11 @@ interface SendRecord {
     draft: UnsentDraft;
     /** Its run, once installed. */
     runId: string | null;
+    /**
+     * It goes no further on its way: the user stopped it, or its window
+     * closed, before its run was installed (`SessionPort.sendGoesOn`).
+     */
+    ended?: boolean;
 }
 
 /**
@@ -572,7 +581,7 @@ export class InstanceAgentRuns {
     /** The agent actions a window is applying or undoing, so no other window starts on them. */
     readonly actionClaims = new ActionClaims((actionIds) => Zotero.Beaver?.runtime?.publish(ACTION_CLAIMS_EVENT, actionIds));
     /** Messages the server never took, kept for their chats with no window too. */
-    private readonly unsent = new UnsentMessages();
+    private readonly unsent = new UnsentMessages((kept) => Zotero.Beaver?.runtime?.publish(UNSENT_MESSAGES_EVENT, kept));
     /** Messages windows are sending, until each one's outcome is known (`SendRecord`). */
     private readonly sends = new Map<string, SendRecord>();
     /** Messages that failed or were stopped before the server admitted them, on their run's card, by send token. */
@@ -581,6 +590,10 @@ export class InstanceAgentRuns {
     private readonly sessions = new Map<string, SessionEntry>();
     private readonly byThread = new Map<string, SessionEntry>();
     private readonly viewers = new Map<string, RunViewer>();
+    /** The attached windows: the plugin realm waits on none of their promises beyond their detach. */
+    private readonly lifetimes = new WindowLifetimes();
+    /** The window each viewer belongs to, for waits on its promises. */
+    private readonly windowOfViewer = new WeakMap<RunViewer, string>();
     /** The session each window views. */
     private readonly views = new Map<string, string>();
     /**
@@ -658,6 +671,8 @@ export class InstanceAgentRuns {
     /** Register a chat window's viewer, until the window closes (`detachWindow`). */
     attachWindow(windowId: string, viewer: RunViewer): void {
         if (this.stopped) throw new Error('Agent runs are shut down');
+        this.lifetimes.attach(windowId);
+        this.windowOfViewer.set(viewer, windowId);
         this.viewers.set(windowId, viewer);
     }
 
@@ -721,7 +736,11 @@ export class InstanceAgentRuns {
 
     /**
      * The window closed: it views nothing any more and its viewer is gone.
-     * Its sessions go on; one with nothing to do leaves the registry.
+     * Its sessions go on; one with nothing to do leaves the registry. What
+     * the window held of them goes with it: its holds on sessions (a chat it
+     * was loading), the claim of an approval verdict it was answering, and
+     * every wait on one of its promises (`WindowLifetimes`), so a message it
+     * was preparing ends, and a run it started goes on as the session's.
      */
     detachWindow(windowId: string): void {
         const viewed = this.views.get(windowId);
@@ -730,24 +749,38 @@ export class InstanceAgentRuns {
         // was on screen when its response was cut off (`shutdown`).
         const shown = viewed && this.closing ? this.sessions.get(viewed) : undefined;
         if (shown) shown.shownAtShutdown = true;
-        for (const entry of this.sessions.values()) {
+        const holdPrefix = `${windowId}:`;
+        for (const entry of [...this.sessions.values()]) {
             if (entry.originWindowId === windowId) entry.originWindowId = null;
             if (entry.issuerWindowId === windowId) entry.issuerWindowId = null;
+            if (entry.session.verdictWindow === windowId) entry.session.store.set(releaseApprovalVerdictAtom);
+            for (const holder of [...entry.holders]) {
+                if (holder.startsWith(holdPrefix)) this.drop(entry.session.id, holder);
+            }
         }
         // Its sends whose run is installed go on. One it was still preparing
-        // goes with the window, which prepared it: its chat is freed, and its
-        // text given back once the session has nothing left to do
+        // goes with the window, which prepared it: its preparation ends with
+        // the window (`WindowLifetimes`), which frees what that preparation
+        // held of its chat and nothing another window's send holds, and its
+        // text is given back once the session has nothing left to do
         // (`settleSends`).
+        let disowned = false;
         for (const send of this.sends.values()) {
             if (send.windowId !== windowId) continue;
             send.windowId = null;
-            if (!send.runId) this.abandonPreparation(send.entry);
+            // Its window prepared it: it goes no further unless its run is installed.
+            if (!send.runId) send.ended = true;
+            disowned = true;
         }
+        // Its chat may be one the window no longer showed: every session is
+        // brought up to date, so a send that never went is given back there.
+        if (disowned) this.scheduleRefresh();
         // While the window still has its viewer: the session keeps what it showed.
         if (viewed) this.drop(viewed, windowId);
         this.viewers.delete(windowId);
         this.unsent.windowClosed(windowId);
         this.actionClaims.windowDetached(windowId);
+        this.lifetimes.detach(windowId);
     }
 
     /** The messages kept because they were not sent, for diagnostics: where each is kept, and its text. */
@@ -947,7 +980,7 @@ export class InstanceAgentRuns {
                 // A response cut off with no window showing it is marked for
                 // the next start; one waiting only on cards parked instead.
                 const threadId = entry.session.store.get(currentThreadIdAtom);
-                if (ended === 'interrupted' && threadId && !entry.endCause && !this.shown(entry)) {
+                if (ended === 'interrupted' && threadId && !entry.endCause && !this.shown(entry) && this.responded(entry)) {
                     this.markUnseen(threadId, 'interrupted');
                 }
             } catch (error) {
@@ -987,6 +1020,7 @@ export class InstanceAgentRuns {
         this.onCard.clear();
         this.viewers.clear();
         this.views.clear();
+        this.lifetimes.clear();
     }
 
     /** Change how many chats may have a run going at once; for tests. */
@@ -1098,7 +1132,7 @@ export class InstanceAgentRuns {
                 // As a window's send does: the chat is busy from here on, so a
                 // window that opens it shows the response going, with Stop.
                 scope.set('prepareForNewRun');
-                scope.set('isWSChatPending', true);
+                scope.beginPending();
                 scope.set('currentThreadName', input.text.substring(0, 35));
                 try {
                     await scope.startMessageRun({
@@ -1163,6 +1197,10 @@ export class InstanceAgentRuns {
                 model: () => entry?.model ?? null,
                 openChat: () => this.openInMainWindow(entry),
                 unrecorded: () => this.unrecorded,
+                untilDetached: (viewer, promise) => {
+                    const windowId = this.windowOfViewer.get(viewer);
+                    return windowId ? this.lifetimes.race(windowId, promise) : promise;
+                },
             }),
         );
         entry = {
@@ -1177,6 +1215,7 @@ export class InstanceAgentRuns {
             leftReferences: null,
             busy: false,
             startedAt: Date.now(),
+            admissionsAtStart: 0,
             endCause: null,
             shownAtShutdown: false,
             syncPause: null,
@@ -1202,7 +1241,7 @@ export class InstanceAgentRuns {
             removeRun(session, message.runId);
         };
         session.commandWindow = () => created.issuerWindowId;
-        session.messageRetried = (runId, replacementRunId, retriedBy, editedPrompt) => {
+        session.messageRetried = (runId, replacementRunId, retriedBy, editedPrompt, editToken) => {
             // Told, if the retry is refused, is the window that retried it;
             // what the response does once only (opening a table it creates)
             // happens there too.
@@ -1224,8 +1263,12 @@ export class InstanceAgentRuns {
             // if it fails before the server admits it, it is on its card, and
             // goes back to its chat's message box once that card is gone.
             if (editedPrompt) {
-                const token = `send:${++this.sendSeq}`;
-                this.sends.set(token, { entry: created, windowId: retrier, draft: draftFromPrompt(editedPrompt), runId: replacementRunId });
+                // Followed from the click when its window began it; once the
+                // session took it, its record holds the edit as sent, and its run.
+                const begun = editToken ? this.sends.get(editToken) : undefined;
+                const token = begun ? editToken! : `send:${++this.sendSeq}`;
+                this.sends.set(token, { entry: created, windowId: begun ? begun.windowId : retrier, draft: draftFromPrompt(editedPrompt), runId: replacementRunId });
+                if (begun) this.release(token, created.session.id);
                 session.pendingMessage = { token, runId: replacementRunId };
             }
         };
@@ -1244,18 +1287,32 @@ export class InstanceAgentRuns {
         return created;
     }
 
+    /**
+     * Follow a message of window `holder` from the click (`SessionPort.beginSend`):
+     * held until its run is installed or it is not sent, since the window may
+     * show another chat meanwhile.
+     */
+    private beginSend(entry: SessionEntry, holder: string, draft: UnsentDraft): string {
+        const token = `send:${++this.sendSeq}`;
+        this.sends.set(token, { entry, windowId: this.viewers.has(holder) ? holder : null, draft, runId: null });
+        entry.holders.add(token);
+        return token;
+    }
+
     /** The port `holder` uses: commands it issues are attributed to it. */
     private portFor(entry: SessionEntry, holder: string): SessionPort {
+        // A window's port, or the port of a hold it took (`<window>:load:<n>`):
+        // what the window does through it is bounded by the window's lifetime.
+        const windowId = holder.split(':')[0];
+        const ofWindow = this.lifetimes.isOpen(windowId);
         return createSessionPort(entry.session, {
+            ...(ofWindow ? {
+                untilDetached: <T>(promise: Promise<T>) => this.lifetimes.race(windowId, promise),
+                detached: () => !this.lifetimes.isOpen(windowId),
+            } : {}),
             onKeepUnsent: (draft, reason, silent) => this.keepUnsent(entry, draft, holder, reason, !silent),
-            beginSend: (draft) => {
-                const token = `send:${++this.sendSeq}`;
-                this.sends.set(token, { entry, windowId: this.viewers.has(holder) ? holder : null, draft, runId: null });
-                // Held until its run is installed or it is not sent: the
-                // window may show another chat meanwhile.
-                entry.holders.add(token);
-                return token;
-            },
+            beginSend: (draft) => this.beginSend(entry, holder, draft),
+            beginEdit: (prompt) => this.beginSend(entry, holder, draftFromPrompt(prompt)),
             sendInstalled: (token, runId) => {
                 const send = this.sends.get(token);
                 if (send) send.runId = runId;
@@ -1269,7 +1326,14 @@ export class InstanceAgentRuns {
                 }
                 this.release(token, entry.session.id);
             },
-            sendFollowed: (token) => this.sends.has(token),
+            sendGoesOn: (token) => {
+                const send = this.sends.get(token);
+                return !!send && !send.ended;
+            },
+            cancelSend: (token) => {
+                const send = this.sends.get(token);
+                if (send && !send.runId) send.ended = true;
+            },
             viewerAttached: () => entry.holders.has(holder) && this.viewers.has(holder),
             viewer: () => (entry.holders.has(holder) ? this.viewers.get(holder) ?? null : null),
             onCommand: () => {
@@ -1343,6 +1407,7 @@ export class InstanceAgentRuns {
         const busy = sessionBusy(session);
         if (busy && !entry.busy) {
             entry.startedAt = Date.now();
+            entry.admissionsAtStart = session.admissions;
             // New work: what ended the last is no longer its cause.
             latchEndCause(entry, null);
         }
@@ -1383,29 +1448,40 @@ export class InstanceAgentRuns {
     }
 
     /**
+     * Whether the server admitted a run of the session's current work: a
+     * response ran. Work that only sent a message the server refused, or that
+     * failed or stopped before the server took it, did not respond; that
+     * message's own notice is its news.
+     */
+    private responded(entry: SessionEntry): boolean {
+        return entry.session.admissions > entry.admissionsAtStart;
+    }
+
+    /**
      * The session's work ended. Its chat's list entry learns what the run
      * parked on, if anything. A response no window showed, which did not
      * park on cards and was not stopped from a list, marks the chat unseen
-     * until it is opened. What ended it from outside decides first
-     * (`EndCause`).
+     * until it is opened; work in which no response ran (`responded`) marks
+     * nothing. What ended it from outside decides first (`EndCause`).
      */
     private responseEnded(entry: SessionEntry): void {
         const { session } = entry;
         const threadId = session.store.get(currentThreadIdAtom);
         const cause = entry.endCause;
         if (!threadId || cause?.kind === 'account' || cause?.kind === 'deleted') return;
+        const responded = this.responded(entry);
         if (cause?.kind === 'scope') {
             // Parked on the server as it was stopped: it needs the user.
             const parked = cause.parked ?? parkedCards(session);
             if (parked) Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
             // Otherwise cut off (it may still have parked; the next list
             // load tells), whatever run the session shows last.
-            else if (!this.shown(entry)) this.markUnseen(threadId, 'interrupted');
+            else if (!this.shown(entry) && responded) this.markUnseen(threadId, 'interrupted');
             return;
         }
         const parked = parkedCards(session);
         Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
-        if (parked || cause?.kind === 'list' || this.shown(entry)) return;
+        if (parked || cause?.kind === 'list' || this.shown(entry) || !responded) return;
         this.markUnseen(threadId, outcomeOf(session));
     }
 
@@ -1557,20 +1633,6 @@ export class InstanceAgentRuns {
             this.viewers.get(holder)?.messageNotSent({ sessionId: shown!.session.id, threadId, threadName: null, reason: null, quiet: true });
         }
         return { outcome: 'kept' };
-    }
-
-    /**
-     * A message whose window closed while preparing it: free its chat (the
-     * preparation's writer claim and pending state), unless a run of the
-     * chat is going. A preparation that goes on after all finds its claim gone
-     * and starts nothing.
-     */
-    private abandonPreparation(entry: SessionEntry): void {
-        const { session } = entry;
-        if (isRunActive(session.store.get(activeRunAtom))) return;
-        logger(`agentRuns: a window closed while preparing a message of session ${session.id}; not sent`, 1);
-        session.store.set(isWSChatPendingAtom, false);
-        releaseWriter(session);
     }
 
     /**

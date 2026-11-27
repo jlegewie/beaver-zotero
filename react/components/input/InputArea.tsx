@@ -7,7 +7,7 @@ import { StopIcon, GlobalSearchIcon, ArrowUpLineIcon } from '../icons/icons';
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai';
 import { newThreadAtom, currentThreadIdAtom } from '../../atoms/threads';
 import { currentMessageContentAtom, currentMessagePillsAtom, pendingPillInsertsAtom, composerResetTokenAtom, pendingAttachmentTokensAtom, clearComposerAtom, composerSourceSearchTextAtom } from '../../atoms/messageComposition';
-import { sendWSMessageAtom, isWSChatPendingAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
+import { sendWSMessageAtom, isWSChatPendingAtom, sendingInShownChatAtom, stopMessageOnItsWayAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
 import { pendingApprovalsAtom, agentActionsByRunAtom } from '../../agents/agentActions';
 import { isCoveredByFullAccess, runApprovalPolicyAtom } from '../../../src/services/agentRuns/runApprovalPolicy';
 import RunPermissionButton, { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
@@ -169,8 +169,12 @@ const InputArea: React.FC<InputAreaProps> = ({
     // stops the fill and ends the response.
     const chatJobs = useAtomValue(runningChatJobsAtom);
     const stopChatJobs = useSetAtom(stopChatJobsAtom);
+    const stopMessageOnItsWay = useSetAtom(stopMessageOnItsWayAtom);
     const jobsBusy = isParked && chatJobs.length > 0;
-    const isPending = (useAtomValue(isWSChatPendingAtom) && !isParked) || jobsBusy;
+    // A message this window is sending is on its way from the click, also
+    // while the chat is still checked before its run starts.
+    const isSending = useAtomValue(sendingInShownChatAtom);
+    const isPending = (useAtomValue(isWSChatPendingAtom) && !isParked) || jobsBusy || isSending;
     // The fill was stopped in its table: it winds down, then the response
     // continues with how far it got.
     const isStoppingJobs = chatJobs.length > 0 && chatJobs.every((job) => job.stopping);
@@ -586,11 +590,11 @@ const InputArea: React.FC<InputAreaProps> = ({
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
         if (pills.length > 0) {
             logger(`Sending composed message with ${pills.length} action pill(s)`);
-            sendComposedMessage({ baseText: message, pills });
+            sendComposedMessage({ baseText: message, pills, fromComposer: true });
             return;
         }
         logger(`Sending message: ${message}`);
-        sendWSMessage(message);
+        sendWSMessage(message, { fromComposer: true });
     };
 
     const handleStop = (e?: React.MouseEvent) => {
@@ -599,6 +603,9 @@ const InputArea: React.FC<InputAreaProps> = ({
             e.stopPropagation();
         }
         if (isStoppingJobs) return;
+        // A message this window is sending stops as that message, however
+        // far it got.
+        if (stopMessageOnItsWay()) return;
         // A parked chat stops the fills it waits on; a live run stops as any
         // run does, and its fills with it.
         if (stopChatJobs()) return;

@@ -30,6 +30,7 @@ import type { AgentAction } from './agents/agentActions';
 import { attachWindowRunSession } from './runtime/windowRunSession';
 import { attachRunActivityProjection } from './runtime/runActivityProjection';
 import { attachActionClaimsProjection } from './runtime/actionClaimsProjection';
+import { attachUnsentNoticeProjection } from './runtime/unsentNoticeProjection';
 import { attachUnrecordedResultsProjection } from './runtime/unrecordedResultsProjection';
 import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
 import { buildZoteroApplicationState } from './atoms/applicationState';
@@ -374,6 +375,7 @@ export function initializeRuntime(runtime: WindowRuntime) {
     attachThreadProjection(runtime);
     attachRunActivityProjection(runtime);
     attachActionClaimsProjection(runtime);
+    attachUnsentNoticeProjection(runtime);
     attachUnrecordedResultsProjection(runtime);
     attachDeferredDiffPreview(runtime);
     attachThreadAdmission(runtime);

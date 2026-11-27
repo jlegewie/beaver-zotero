@@ -726,6 +726,14 @@ export class AgentService {
                         this.closeSocket();
                         return;
                     }
+                    // Stopped, or no longer the client's to send, since the
+                    // connect began: the request never leaves.
+                    if (callbacks.shouldSendRequest && callbacks.shouldSendRequest() !== true) {
+                        logger(`AgentService: Run ${request.run_id} is no longer wanted; not sending it`, 1);
+                        finish();
+                        this.closeSocket(1000, 'Request withdrawn', { notifyClose: false });
+                        return;
+                    }
                     logger('AgentService: Server ready, sending agent run request', 1);
                     // Call the original onReady callback first
                     callbacks.onReady(data);

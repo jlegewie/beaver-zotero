@@ -348,6 +348,13 @@ scheduled from a closed window never fires — and the reference pins the dead w
   See [document and background runtime](docs/document-runtime.md).
 - Same rule for callbacks handed to app-lifetime Zotero registries (`Zotero.Notifier` observers,
   `Zotero.Prefs` observers): unregister them on their window's unload.
+- **The plugin realm never waits without bound on a window's promise.** A closed window's
+  async function never continues, so its promise never settles. Every plugin-realm wait on a
+  window's promise also ends when the window detaches from `addon.agentRuns`
+  (`WindowLifetimes.race`: the session host's calls into viewers in `runViewer.ts`, a port's
+  `withThreadWriter` by the port's window), and whatever the window held of a session (a
+  writer lease, a claim, a hold) is released on detach. A new wait on a window must go through
+  the same helper.
 
 ## Zotero API conventions
 

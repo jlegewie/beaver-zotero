@@ -363,12 +363,12 @@ describe('retry via synchronous truncation', () => {
                 await retry();
                 const replacement = store.get(activeRunAtom)!;
                 expect(replacement.id).not.toBe("local");
-                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy, null);
+                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy, null, null);
             });
             it("is replaced by an edited message, which the session is given to follow", async () => {
                 await store.set(regenerateWithEditedPromptAtom, { runId: "local", editedPrompt: { content: "rewritten" } as any });
                 expect(sentRequest().user_prompt.content).toBe("rewritten");
-                expect(retried).toHaveBeenCalledExactlyOnceWith("local", store.get(activeRunAtom)!.id, "window-1", expect.objectContaining({ content: "rewritten" }));
+                expect(retried).toHaveBeenCalledExactlyOnceWith("local", store.get(activeRunAtom)!.id, "window-1", expect.objectContaining({ content: "rewritten" }), null);
             });
         });
         it("auto-retry resends the feature task the failed run was sent for", async () => {
@@ -571,7 +571,7 @@ describe('retry via synchronous truncation', () => {
             expect(cancelMock).toHaveBeenCalledOnce();
             expect(truncateMock).not.toHaveBeenCalled();
             expect(store.get(retryPendingRunIdAtom)).toBe("b");
-            await store.set(sendWSMessageAtom, "competing send");
+            await store.set(sendWSMessageAtom, "competing send", { fromComposer: true });
             expect(connectMock).not.toHaveBeenCalled();
             settle({
                 tail_run_id: "live",
@@ -833,7 +833,7 @@ describe('retry via synchronous truncation', () => {
 
     it("restores only the normal send that receives an admission conflict", async () => {
         store.set(currentMessageContentAtom, "original draft");
-        await store.set(sendWSMessageAtom, "expanded prompt");
+        await store.set(sendWSMessageAtom, "expanded prompt", { fromComposer: true });
         const callbacks = connectMock.mock.calls.at(-1)![1];
         expect(store.get(currentMessageContentAtom)).toBe("");
         callbacks.onError({ type: "thread_tail_mismatch", run_id: store.get(activeRunAtom)!.id, error: "Changed" });
@@ -1498,6 +1498,8 @@ describe('retry via synchronous truncation', () => {
             store.set(localZoteroLibrariesAtom, [{ library_id: 1 }] as any);
             store.set(currentReaderAttachmentAtom, destinationReader);
             store.set(currentNoteItemAtom, destinationNote);
+            // A reader action starts a new chat, whose message box is empty.
+            store.set(currentMessageContentAtom, '');
             store.set(currentMessageItemsAtom, [source]);
             store.set(readerActionContextAtom, { item: source, selection: null });
             try {

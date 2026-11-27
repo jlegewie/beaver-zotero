@@ -76,6 +76,7 @@ import { pendingTableCardsAtom, tableCardDraftsAtom } from '@beaver/agent-core/r
 import { store } from '../../../react/store';
 import {
     abandonActiveRunLocallyAtom,
+    closeWSConnectionAtom,
     requestJobResume,
     isWSChatPendingAtom,
     isWSReadyAtom,
@@ -304,6 +305,28 @@ describe('answering the cards of a parked run', () => {
         // The same entry, not a rebuilt one: its panel and draft stay as they were.
         expect(store.get(pendingQuestionsAtom).get('call-3')).toBe(questionCard);
         expect([...store.get(pendingParkedAnswerIdsAtom)]).toEqual(['call-1']);
+    });
+
+    it.each([
+        ['Stop', () => store.set(closeWSConnectionAtom)],
+        ['a library leaving the searchable scope', () => { (Zotero as any).Beaver.libraryRevocations = ((Zotero as any).Beaver.libraryRevocations ?? 0) + 1; }],
+    ])('sends no resume once %s comes while it connects, before the server is ready', async (_name, interrupt) => {
+        await parkRun();
+        (Zotero as any).Beaver = { ...((Zotero as any).Beaver ?? {}), libraryRevocations: 0 };
+        let ready!: () => void;
+        let wanted: boolean | undefined;
+        connectMock.mockImplementationOnce(async (_request: any, callbacks: WSCallbacks) => {
+            await new Promise<void>((resolve) => { ready = resolve; });
+            wanted = callbacks.shouldSendRequest?.();
+        });
+        store.set(sendApprovalResponseAtom, { actionId: 'action-call-1', approved: true });
+        chatStore().set(removePendingApprovalAtom, 'action-call-1');
+        await vi.waitFor(() => expect(ready).toBeDefined());
+        await interrupt();
+        ready();
+        await vi.waitFor(() => expect(wanted).toBe(false));
+        expect(store.get(isWSChatPendingAtom)).toBe(false);
+        expect(store.get(activeRunAtom)?.status ?? null).not.toBe('in_progress');
     });
 
     it('sends answers given while a resume runs together, once it parks again', async () => {

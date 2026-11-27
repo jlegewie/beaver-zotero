@@ -22,6 +22,7 @@ import type { WindowRuntime } from '../../src/runtime/instance';
 import { tryGetWindowRuntime } from './windowRuntime';
 import { shownSessionIdAtom } from '../atoms/runActivity';
 import { keepFollowedMessageBox } from '../atoms/unsentMessages';
+import { messagesOnTheirWayAtom } from '../atoms/messagesOnTheirWay';
 
 let projection: RunProjection | null = null;
 /** The port of the session this window shows, once it shows one. */
@@ -74,9 +75,13 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
     });
 }
 
-/** Whether `port` is an empty new chat with nothing going, which a new chat can reuse. */
+/**
+ * Whether `port` is an empty new chat with nothing going, which a new chat can
+ * reuse: not one a message of this window is still on its way in.
+ */
 function isIdleNewChat(port: SessionPort): boolean {
-    return !port.get('currentThreadId') && !port.isBusy() && (port.get('threadRuns') as unknown[]).length === 0;
+    return !port.get('currentThreadId') && !port.isBusy() && (port.get('threadRuns') as unknown[]).length === 0
+        && !store.get(messagesOnTheirWayAtom).has(port.sessionId);
 }
 
 /**

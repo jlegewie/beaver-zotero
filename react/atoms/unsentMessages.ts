@@ -19,7 +19,7 @@ import type { UnsentDraft, UnsentItemRef } from '../../src/services/agentRuns/un
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { tryGetWindowRuntime } from '../runtime/windowRuntime';
-import { removePopupMessageAtom } from '../utils/popupMessageUtils';
+import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
 import { store } from '../store';
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from './threadNavigation';
 import {
@@ -67,9 +67,21 @@ async function lookupItem(ref: UnsentItemRef): Promise<Zotero.Item | null> {
     }
 }
 
+export const UNSENT_NOTICE_PREFIX = 'unsent-message:';
+
 /** The id of the "Message not sent" notice of a chat's kept message (null: a new chat's). */
 export function unsentNoticeId(threadId: string | null): string {
-    return `unsent-message:${threadId ?? 'new'}`;
+    return `${UNSENT_NOTICE_PREFIX}${threadId ?? 'new'}`;
+}
+
+/**
+ * Whether the notice `noticeId` of window `windowId` is about the message
+ * kept as `kept`: the message kept for its chat, or for a new chat the
+ * window's own or one whose window has closed (which the window would take).
+ */
+export function isUnsentNoticeOf(noticeId: string, kept: { threadId: string | null; windowId: string | null }, windowId: string): boolean {
+    if (noticeId !== unsentNoticeId(kept.threadId)) return false;
+    return kept.threadId !== null || kept.windowId === null || kept.windowId === windowId;
 }
 
 async function lookupFile(extKey: string): Promise<ExternalFileRecord | null> {
@@ -102,15 +114,33 @@ export async function hydrateDraft(draft: UnsentDraft): Promise<HydratedDraft> {
 }
 
 /**
- * Put a draft in the message box, after what it holds: text after its text
- * (unless the box holds that text already), attachments beside its own.
+ * The id of the notice that a message that was not sent is back in the
+ * message box: one at a time, whichever path put it back.
  */
-export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft) => {
+export const MESSAGE_BACK_NOTICE_ID = 'message-back-in-box';
+
+/** The notice that a message that was not sent is back in the message box (`why`: its reason, if said). */
+export function messageBackNotice(why = '') {
+    return { id: MESSAGE_BACK_NOTICE_ID, type: 'warning' as const, title: 'Message not sent', text: `${why}Your message is back in the message box.`, expire: true };
+}
+
+/**
+ * Put a draft that was not sent back in the message box, after what it
+ * holds: text after its text (unless the box holds that text already),
+ * attachments beside its own. Every path that gives a message back to a
+ * message box comes through here. When the box then holds more than one
+ * message's text (the draft joined text already there, or it was merged from
+ * several while kept), the user is told, whatever the path; returns whether
+ * it did.
+ */
+export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft): boolean => {
     const content = get(currentMessageContentAtom);
+    const joined = !!draft.content.trim() && (!!draft.merged || (!!content.trim() && content.trim() !== draft.content.trim()));
     if (content.trim() !== draft.content.trim()) {
         set(currentMessageContentAtom, [content, draft.content].filter((text) => text.trim()).join('\n\n'));
         set(currentMessagePillsAtom, [...get(currentMessagePillsAtom), ...(draft.pills as SlashCommandDescriptor[])]);
     }
+    if (joined) set(addPopupMessageAtom, messageBackNotice());
 
     const items = get(currentMessageItemsAtom);
     const present = new Set(items.map((item) => itemKey(itemRef(item))));
@@ -151,6 +181,7 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
             ...(readerAction.location ? { location: readerAction.location as never } : {}),
         });
     }
+    return joined;
 });
 
 /**

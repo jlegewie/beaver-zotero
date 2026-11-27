@@ -41,7 +41,7 @@ import { addPopupMessageAtom } from '../utils/popupMessageUtils';
 import { completeCreditsFirstRunAtom } from './firstRun';
 import {
     readComposerDraft,
-    restoreMissingComposerDraft,
+    createDefaultMessageFilters,
     currentMessageItemsAtom,
     currentMessageCollectionsAtom, currentMessageViewsAtom,
     currentMessageExternalFilesAtom,
@@ -69,7 +69,8 @@ import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { store as windowStore } from '../store';
 import { threadNavigationSeqAtom } from './threadNavigation';
 import type { SessionPort, WriterScope } from '../../src/services/agentRuns/sessionPort';
-import { followMessageBox, stopFollowingMessageBox, toUnsentDraft } from './unsentMessages';
+import { followMessageBox, messageBackNotice, restoreUnsentDraftAtom, stopFollowingMessageBox, toUnsentDraft } from './unsentMessages';
+import { messagesOnTheirWayAtom, withMessageOnItsWay } from './messagesOnTheirWay';
 import { sessionAtomName } from '../../src/services/agentRuns/sessionState';
 import { runSessionStore } from '../runtime/runSessionStore';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
@@ -97,10 +98,14 @@ export interface SendTicket {
     /** The window's navigation when the message was sent. */
     navigation: number;
     generation: number;
-    /** The message box as it was when the message was sent. */
-    composer: ComposerDraft;
-    /** What goes back to the chat if the message is not sent: the box, or the message itself when the box was empty. */
+    /**
+     * What goes back to the chat if the message is not sent: the box, when the
+     * message is what the box held; else the message itself, with the
+     * attachments it takes from the box.
+     */
     draft: ComposerDraft;
+    /** Whether the message is the message box's own, and takes the box (`captureSend`). */
+    fromComposer: boolean;
     inputs: SendInputs;
     /** Set once the message's run is installed: from then on its chat has it. */
     accepted: boolean;
@@ -120,27 +125,36 @@ export interface SendTicket {
     refusalBefore: { title: string; text: string } | null;
     /** The chat's Stops before this send, to tell that the user stopped it. */
     stopsBefore: number;
+    /** The user pressed Stop for this message while it was on its way (`stopMessageOnItsWayAtom`). */
+    canceled: boolean;
 }
 
-/** What a send reads of the window, read when the user sends. */
-function readSendInputs(get: Getter) {
-    const applicationState = getApplicationStateProvider()(get);
+/**
+ * What a send reads of the window, read when the user sends. A message that
+ * is not the message box's own (`ownsBox` false) takes nothing of the box:
+ * no attachments, filters or staged reader selection, also not in the
+ * application state it reports.
+ */
+function readSendInputs(get: Getter, ownsBox: boolean) {
+    const readState: Getter = ownsBox ? get : (((atom: Parameters<Getter>[0]) =>
+        (atom === stagedReaderActionContextAtom ? null : get(atom))) as Getter);
+    const applicationState = getApplicationStateProvider()(readState);
     // Attach a rejection handler at once: a refused send never reads it.
     void applicationState.catch(() => {});
     return {
         threadId: get(currentThreadIdAtom),
         userId: get(userIdAtom),
         model: get(selectedModelAtom),
-        readerActionContext: get(stagedReaderActionContextAtom),
+        readerActionContext: ownsBox ? get(stagedReaderActionContextAtom) : null,
         readerAttachment: get(currentReaderAttachmentAtom),
         noteItem: get(currentNoteItemAtom),
         validationResults: get(itemValidationResultsAtom),
         searchableLibraryIds: get(searchableLibraryIdsAtom),
-        items: get(currentMessageItemsAtom),
-        collections: get(currentMessageCollectionsAtom),
-        views: get(currentMessageViewsAtom),
-        externalFiles: get(currentMessageExternalFilesAtom),
-        filters: get(currentMessageFiltersAtom),
+        items: ownsBox ? get(currentMessageItemsAtom) : [],
+        collections: ownsBox ? get(currentMessageCollectionsAtom) : [],
+        views: ownsBox ? get(currentMessageViewsAtom) : [],
+        externalFiles: ownsBox ? get(currentMessageExternalFilesAtom) : [],
+        filters: ownsBox ? get(currentMessageFiltersAtom) : createDefaultMessageFilters(),
         webSearch: get(isWebSearchEnabledAtom) && get(isWebSearchAllowedAtom),
         allUserAttachmentKeys: attachmentKeysOf(get(allRunsAtom)),
         applicationState,
@@ -155,30 +169,69 @@ function attachmentKeysOf(runs: readonly AgentRun[]): () => Set<string> {
 
 type SendInputs = ReturnType<typeof readSendInputs>;
 
-/** Bind a message the user sends now (`message`) to the chat the window shows. */
-export function captureSend(get: Getter, message: string): SendTicket {
+/**
+ * The attached items a send leaves out, as read when the user sent it: those
+ * validation rejected, and those in a library excluded from Beaver.
+ */
+function rejectedItemsOf(inputs: SendInputs): Zotero.Item[] {
+    return inputs.items.filter((item) =>
+        !inputs.searchableLibraryIds.includes(item.libraryID) ||
+        isRejectedItemValidation(item, inputs.validationResults.get(`${item.libraryID}-${item.key}`)));
+}
+
+/**
+ * Bind a message the user sends now (`message`) to the chat the window shows.
+ *
+ * Whether the message is the message box's own is decided here, once, and
+ * everything else follows from it. It is when its caller says so
+ * (`fromComposer`: the composer's Send), or when the box holds no text or
+ * that very text (a reader action or a starter stages its attachments in an
+ * empty box). Such a message takes the box: its attachments, filters and
+ * staged reader selection go with it, the box is emptied, and the box is what
+ * goes back if it is not sent. A message from elsewhere (a suggestion) next
+ * to text of the user's own takes nothing of the box, leaves it as it is, and
+ * only its own text goes back.
+ */
+export function captureSend(get: Getter, message: string, fromComposer?: boolean): SendTicket {
     const composer = readComposerDraft(get);
+    const blank = !composer.content.trim();
+    const ownsBox = fromComposer ?? (blank || composer.content.trim() === message.trim());
     const port = getSessionPort();
+    const inputs = readSendInputs(get, ownsBox);
+    // What goes back if the message is not sent leaves out the items the send
+    // leaves out, wherever it goes back to.
+    const rejected = rejectedItemsOf(inputs);
+    const kept = rejected.length ? { ...composer, items: composer.items.filter((item) => !rejected.includes(item)) } : composer;
     return {
         port,
         navigation: windowStore.get(threadNavigationSeqAtom),
         generation: getCredentialGeneration(),
-        composer,
-        draft: composer.content ? composer : { ...composer, content: message },
-        inputs: readSendInputs(get),
+        draft: ownsBox ? (blank ? { ...kept, content: message } : kept) : messageOnly(composer, message),
+        fromComposer: ownsBox,
+        inputs,
         accepted: false,
         revocations: Zotero.Beaver?.libraryRevocations ?? 0,
         refusalBefore: port.lastRefusal(),
         stopsBefore: port.stops(),
+        canceled: false,
     };
 }
 
-/** Whether the message box holds the text of `composer` as it was read: not cleared or written in since. */
-function composerUnchanged(get: Getter, composer: ComposerDraft): boolean {
-    const now = readComposerDraft(get);
-    return now.resetToken === composer.resetToken
-        && now.content === composer.content
-        && JSON.stringify(now.pills) === JSON.stringify(composer.pills);
+/** A draft of `message` alone, of a message that takes nothing of the box `composer`. */
+function messageOnly(composer: ComposerDraft, message: string): ComposerDraft {
+    return {
+        ...composer,
+        content: message,
+        pills: [],
+        pendingPills: [],
+        readerAction: null,
+        items: [],
+        collections: [],
+        views: [],
+        files: [],
+        automaticItemKeys: new Set(),
+        automaticCollections: [],
+    };
 }
 
 /** Whether the window still shows the chat `ticket`'s message was typed in, with nothing navigated since. */
@@ -186,33 +239,76 @@ function stillShown(ticket: SendTicket): boolean {
     return windowStore.get(threadNavigationSeqAtom) === ticket.navigation;
 }
 
-/** Chats this window is sending a message in, so a second click while the first is on its way sends nothing. */
-const sendsInFlight = new Set<string>();
+export { sendingInShownChatAtom, stopMessageOnItsWayAtom } from './messagesOnTheirWay';
+
+/** Whether the user stopped the message of `ticket`: its own Stop, or a Stop of its chat. */
+function stoppedSince(ticket: SendTicket): boolean {
+    return ticket.canceled || ticket.port.stops() !== ticket.stopsBefore;
+}
+
+/**
+ * The one check of a send's way out, on the window's side. A send waits
+ * several times (its slash actions resolve, a parked resume is set aside, the
+ * chat is checked, the message is assembled); every step the window runs asks
+ * this after its wait and before it changes anything of the chat, and the
+ * engine asks the same record before it applies the chat's check
+ * (`SessionPort.sendGoesOn`). Once the user stopped the message, its window
+ * closed or another account signed in, it throws `thread_operation_canceled`:
+ * the send ends there, and `sendFromTicket` gives the message back. Its chat
+ * is still the one it was sent in: the ticket holds that chat's port.
+ */
+export function assertSendGoesOn(ticket: SendTicket): void {
+    if (!sendGoesOn(ticket)) {
+        throw Object.assign(new Error('The message is no longer on its way'), { code: 'thread_operation_canceled' });
+    }
+}
+
+/** Whether the message of `ticket` may still go on its way (`assertSendGoesOn`). */
+function sendGoesOn(ticket: SendTicket): boolean {
+    return !stoppedSince(ticket) && ticket.generation === getCredentialGeneration() && ticket.port.sendGoesOn(ticket.sendToken);
+}
+
+/** The message box, emptied: the message it held is on its way. */
+function emptyMessageBox(set: Setter): void {
+    set(clearComposerAtom);
+    set(removePopupMessagesByTypeAtom, ['items_summary']);
+    set(currentMessageItemsAtom, []);
+    set(currentMessageCollectionsAtom, []);
+    set(currentMessageViewsAtom, []);
+    set(currentMessageExternalFilesAtom, []);
+}
 
 /**
  * Send the message of `ticket` with `send`, then give it back to its chat
  * when it did not go: to the message box when the window still shows that
  * chat, else to the instance, which keeps it for the chat and says so.
  * Returns whether the message went (its run was installed).
+ *
+ * The message leaves the message box at the click: it is on its way, and
+ * what the user types meanwhile is a message of its own. One that does not
+ * go comes back after what the box holds by then.
  */
 export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicket, send: () => Promise<unknown>): Promise<boolean> {
     const chat = ticket.port.sessionId;
-    if (sendsInFlight.has(chat)) {
+    if (get(messagesOnTheirWayAtom).has(chat)) {
         logger('sendWSMessageAtom: Blocked - a message of this chat is already on its way', 1);
         return false;
     }
-    sendsInFlight.add(chat);
-    // A message refused earlier and left in the box is sent now, or refused again.
-    stopFollowingMessageBox();
+    set(messagesOnTheirWayAtom, withMessageOnItsWay(chat, ticket));
+    // A message refused earlier and left in the box is sent now, or refused
+    // again; a message from elsewhere leaves it, and its following, as it is.
+    if (ticket.fromComposer) stopFollowingMessageBox();
     // The instance follows the message until its outcome is known, also
     // should this window close meanwhile.
     ticket.sendToken = ticket.port.beginSend(toUnsentDraft(ticket.draft));
+    // A message of the box's own takes it along; any other leaves it as it is.
+    if (ticket.fromComposer) emptyMessageBox(set);
     try {
         await send();
     } catch (error) {
         logger(`sendWSMessageAtom: the send failed: ${error}`, 1);
     } finally {
-        sendsInFlight.delete(chat);
+        set(messagesOnTheirWayAtom, withMessageOnItsWay(chat, null));
     }
     if (ticket.accepted) return true;
     if (ticket.generation !== getCredentialGeneration()) {
@@ -225,13 +321,15 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     const refusal = ticket.port.lastRefusal();
     const reason = refusal && refusal !== ticket.refusalBefore ? refusal : null;
     // A Stop is the user's own doing: the message is kept without a word.
-    const stopped = ticket.port.stops() !== ticket.stopsBefore;
+    const stopped = stoppedSince(ticket);
     if (inMessageBox) {
-        // A message that was not the box's own (a suggestion) goes in an empty box.
-        restoreMissingComposerDraft(get, set, ticket.draft);
+        // Back after whatever the box holds by now, which is kept too; the
+        // restore says so when the two joined.
+        const draft = ticket.draft;
+        const joined = set(restoreUnsentDraftAtom, { draft: toUnsentDraft(draft), items: draft.items, readerItem: draft.readerAction?.item ?? null });
         followMessageBox(ticket.port, ticket.generation);
-        // A refusal said why already.
-        if (!reason && !stopped) set(addPopupMessageAtom, { type: 'warning', title: 'Message not sent', text: 'Your message is still in the message box.', expire: true });
+        // Otherwise a refusal said why already, and a Stop is the user's own doing.
+        if (!joined && !reason && !stopped) set(addPopupMessageAtom, messageBackNotice());
     }
     if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, inMessageBox, reason?.title ?? null, { silent: stopped });
     else if (!inMessageBox && !ticket.port.keepUnsentMessage(toUnsentDraft(ticket.draft), reason?.title ?? null, { silent: stopped })) {
@@ -252,6 +350,7 @@ function withThreadWriter<T>(
     operation: (set: Setter, sessionSet: Setter, scope: WriterScope) => Promise<T>,
     ticket: SendTicket,
 ): Promise<T | undefined> {
+    assertSendGoesOn(ticket);
     return ticket.port.withThreadWriter((scope) => {
         const guardedSet = ((...args: Parameters<Setter>) => {
             scope.assertCurrent();
@@ -270,6 +369,7 @@ function withThreadWriter<T>(
  */
 export async function parkResumeForMessage(ticket: SendTicket): Promise<boolean> {
     if (!ticket.port.messageParksResume()) return true;
+    assertSendGoesOn(ticket);
     if (ticket.port.refuseAtCapacity()) return false;
     // Let through now: parking changes the response, so the send is not
     // refused for the limit after it.
@@ -339,6 +439,8 @@ export interface SendWSMessageOptions {
     actions?: PromptAction[];
     /** The feature-credit task this message was started for, from its setup card. */
     featureTask?: string;
+    /** The message is the message box's text (`captureSend`). */
+    fromComposer?: boolean;
     /**
      * The message's ticket, when a caller bound it to its chat already
      * (`captureSend`) and gives it back itself (`sendFromTicket`).
@@ -362,6 +464,8 @@ const sendWSMessage = async (
         message: string,
         options?: SendWSMessageOptions,
     ) => {
+        // The chat was checked meanwhile.
+        assertSendGoesOn(ticket);
         const { port, inputs } = ticket;
         const accountGeneration = ticket.generation;
         const inAccount = (target: Setter): Setter => ((...args: Parameters<Setter>) => {
@@ -398,7 +502,7 @@ const sendWSMessage = async (
         // Reset state
         sessionSet(prepareForNewRunAtom);
         prewarmMuPDFWorker();
-        sessionSet(isWSChatPendingAtom, true);
+        scope.beginPending();
 
         try {
             const readerActionContext = inputs.readerActionContext;
@@ -431,18 +535,13 @@ const sendWSMessage = async (
         // Build attachments from current message items. Final send gate: drop
         // anything validation already rejected AND anything in a library the user
         // excluded from Beaver
-        const validationResults = inputs.validationResults;
         const searchableLibraryIds = inputs.searchableLibraryIds;
         const rawSelectedItems = inputs.items;
-        const rejectedSelectedItems = rawSelectedItems.filter((item) =>
-            !searchableLibraryIds.includes(item.libraryID) ||
-            isRejectedItemValidation(item, validationResults.get(`${item.libraryID}-${item.key}`))
-        );
+        const rejectedSelectedItems = rejectedItemsOf(inputs);
         const selectedItems = rejectedSelectedItems.length > 0
             ? rawSelectedItems.filter((item) => !rejectedSelectedItems.includes(item))
             : rawSelectedItems;
         if (rejectedSelectedItems.length > 0) {
-            composerSet(currentMessageItemsAtom, selectedItems);
             set(addPopupMessageAtom, {
                 type: 'error',
                 title: rejectedSelectedItems.length === 1 ? 'Item Removed' : 'Items Removed',
@@ -463,14 +562,19 @@ const sendWSMessage = async (
         if (allNoteItems.length > 0) {
             await Promise.all(allNoteItems.map(item => item.loadDataType('note')));
         }
+        // After every wait below, before anything is written: the message may
+        // have been stopped, or its window closed, meanwhile.
+        assertSendGoesOn(ticket);
         const regularItems = selectedItems.filter(item => item.isRegularItem());
         if (regularItems.length > 0) {
             await Zotero.Items.loadDataTypes(regularItems, ['itemData', 'creators']);
         }
+        assertSendGoesOn(ticket);
         const attachmentItems = selectedItems.filter(item => item.isAttachment());
         if (attachmentItems.length > 0) {
             await Zotero.Items.loadDataTypes(attachmentItems, ['itemData']);
         }
+        assertSendGoesOn(ticket);
         const attachmentParentItemsById = new Map<number, Zotero.Item>();
         for (const attachment of attachmentItems) {
             const parent = attachment.parentItem;
@@ -480,11 +584,13 @@ const sendWSMessage = async (
         if (attachmentParentItems.length > 0) {
             await Zotero.Items.loadDataTypes(attachmentParentItems, ['itemData', 'creators']);
         }
+        assertSendGoesOn(ticket);
 
         let attachments: MessageAttachment[] =
             (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item))))
                 .filter((attachment): attachment is MessageAttachment => attachment !== null);
         attachments = await processImageAnnotations(attachments);
+        assertSendGoesOn(ticket);
 
         // Add collection attachments if set
         const messageCollections = inputs.collections
@@ -512,6 +618,7 @@ const sendWSMessage = async (
         const externalFiles = inputs.externalFiles;
         for (const file of externalFiles) {
             const exists = await IOUtils.exists(file.storedPath).catch(() => false);
+            assertSendGoesOn(ticket);
             if (!exists) {
                 logger(`sendWSMessageAtom: External file copy missing, dropping: ext-${file.extKey} ('${file.filename}')`, 1);
                 set(addPopupMessageAtom, {
@@ -552,14 +659,17 @@ const sendWSMessage = async (
                 if (readerAttachment.parentItem) {
                     await Zotero.Items.loadDataTypes([readerAttachment.parentItem], ['itemData', 'creators']);
                 }
+                assertSendGoesOn(ticket);
                 // The tab context is attached automatically, so a table that
                 // stopped being sendable since it became the context (corrupt,
                 // write pending, newly cites an excluded library) is dropped
                 // with a notice instead of failing the whole send.
                 try {
                     const readerMessageAttachment = await toValidatedMessageAttachment(readerAttachment);
+                    assertSendGoesOn(ticket);
                     if (readerMessageAttachment) attachments.push(readerMessageAttachment);
                 } catch (error: any) {
+                    assertSendGoesOn(ticket);
                     droppedTableContextKey = readerAttachment.key;
                     logger(`sendWSMessageAtom: Dropping unavailable tab context ${readerKeys[0]}: ${error?.message ?? error}`, 1);
                     // Stop offering it as context, so the next send does not
@@ -624,6 +734,7 @@ const sendWSMessage = async (
                 return collection ? serializeCollection(collection) : null;
             }))).filter((collection): collection is ZoteroCollection => collection !== null)
             : null;
+        assertSendGoesOn(ticket);
         const filterTags = filterState.tagSelections.length > 0
             ? filterState.tagSelections.map(tag => ({ ...tag }))
             : null;
@@ -642,6 +753,7 @@ const sendWSMessage = async (
         // indexing status). Built via the injectable provider so a non-Zotero
         // host can supply its own document state through the same slot.
         let applicationState = await inputs.applicationState;
+        assertSendGoesOn(ticket);
         if (droppedTableContextKey && applicationState?.table_state?.zotero_key === droppedTableContextKey) {
             const { table_state: _dropped, ...rest } = applicationState;
             applicationState = rest;
@@ -682,6 +794,7 @@ const sendWSMessage = async (
                 return;
             }
 
+            assertSendGoesOn(ticket);
             await scope.startMessageRun({
                 prompt: userPrompt,
                 threadId,
@@ -695,19 +808,8 @@ const sendWSMessage = async (
             }, () => {
                 ticket.accepted = true;
                 ticket.runId = (port.get('activeRun') as AgentRun | null)?.id;
-                // Clear the message box of what was sent, unless it changed
-                // since: a chat opened since cleared it (and the user may be
-                // writing the next message there), or the user went on writing.
-                if (composerUnchanged(get, ticket.composer)) {
-                    set(clearComposerAtom);
-                    set(removePopupMessagesByTypeAtom, ['items_summary']);
-                    set(currentMessageItemsAtom, []);
-                    set(currentMessageCollectionsAtom, []);
-                    set(currentMessageViewsAtom, []);
-                    set(currentMessageExternalFilesAtom, []);
-                }
                 const draft = ticket.draft;
-                return () => restoreMissingComposerDraft(get, set, draft);
+                return () => { set(restoreUnsentDraftAtom, { draft: toUnsentDraft(draft), items: draft.items, readerItem: draft.readerAction?.item ?? null }); };
             });
         } catch (error) {
             if (accountGeneration !== getCredentialGeneration()) return;
@@ -719,6 +821,11 @@ const sendWSMessage = async (
             }
             // Catch any unexpected errors during message preparation
             logger('sendWSMessageAtom: Unexpected error:', error, 1);
+            // A message that no longer goes shows nothing of its failure.
+            if (!sendGoesOn(ticket)) {
+                sessionSet(isWSChatPendingAtom, false);
+                return;
+            }
             sessionSet(wsErrorAtom, {
                 event: 'error',
                 type: 'preparation_error',
@@ -745,7 +852,7 @@ export const sendWSMessageAtom = atom(null, (get, set, message: string, options?
         const ticket = options.ticket;
         return send(ticket).then(() => ticket.accepted);
     }
-    const ticket = captureSend(get, message);
+    const ticket = captureSend(get, message, options?.fromComposer);
     return sendFromTicket(get, set, ticket, async () => {
         // Claims the writer in the same tick as the click unless a resume
         // must be parked first, so a second click finds it taken.

@@ -23,7 +23,7 @@ import {
     EMPTY_VARIABLE_HINTS,
     type TargetTypeContext,
 } from '../utils/promptVariables';
-import { captureSend, parkResumeForMessage, sendFromTicket, sendWSMessageAtom } from './agentRunAtoms';
+import { assertSendGoesOn, captureSend, parkResumeForMessage, sendFromTicket, sendWSMessageAtom } from './agentRunAtoms';
 import { threadNavigationSeqAtom } from './threadNavigation';
 import {
     currentMessageItemsAtom,
@@ -757,6 +757,8 @@ export const sendComposedMessageAtom = atom(
         payload: {
             baseText: string;
             pills: SlashCommandDescriptor[];
+            /** The message is the message box's text (`captureSend`). */
+            fromComposer?: boolean;
         },
     ): Promise<boolean> => {
         // Read while the feature task's setup card is still open: sending
@@ -764,7 +766,7 @@ export const sendComposedMessageAtom = atom(
         const setupTask = get(activeFeatureTaskAtom);
         const { baseText, pills } = payload;
         // Bound to the chat the message was typed in, as any send is.
-        const ticket = captureSend(get, baseText.trim());
+        const ticket = captureSend(get, baseText.trim(), payload.fromComposer);
         return sendFromTicket(get, set, ticket, async () => {
             // Resolved at once, from the context the user sent the message in.
             // Only targets the send path keeps count: a library excluded since
@@ -776,6 +778,7 @@ export const sendComposedMessageAtom = atom(
                     .some(target => isTargetInLibraries(target, searchableLibraryIds)),
             });
             if (!resolved) return;
+            assertSendGoesOn(ticket);
             const { actions: promptActions, items: variableItems, collections: variableCollections } = resolved;
 
             // The items and collections the actions' variables name go with

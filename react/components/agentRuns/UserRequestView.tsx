@@ -553,8 +553,14 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
         // The chat the edit was sent in, and the model it was sent with: it is
         // retried there or not at all.
-        const chat = getSessionPort().sessionId;
+        const port = getSessionPort();
+        const chat = port.sessionId;
         const model = selectedModel;
+        // The instance follows the edit from the click, as it follows a send:
+        // should this window close before it goes, the edit is kept for its chat.
+        const editToken = port.beginEdit({ content, attachments: editedAttachments });
+        // It did not go and stays in this window's message (in the editor, or stashed).
+        const keptHere = () => { if (editToken) port.sendNotInstalled(editToken, true, null, { silent: true }); };
         const result = await buildEditedPromptActions({
             pills,
             persistedActions: userPrompt.actions,
@@ -562,8 +568,9 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
             // a kept chip is not duplicated and a removed chip is not restored.
             existingAttachments: editedAttachments,
         });
-        if (!result) return; // Cannot run right now — a popup explains why
+        if (!result) { keptHere(); return; } // Cannot run right now — a popup explains why
         if (getSessionPort().sessionId !== chat) {
+            keptHere();
             // The window opened another chat while the edit was prepared.
             stashEdits(content, pills);
             addPopupMessage({
@@ -592,7 +599,9 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         closeEditSession();
         setSubmittedPrompt(editedPrompt);
         setIsEditing(false);
-        const outcome = await regenerateWithEditedPrompt({ runId, editedPrompt, window: surfaceWindow, model });
+        const outcome = await regenerateWithEditedPrompt({ runId, editedPrompt, window: surfaceWindow, model, editToken });
+        // Unless the chat's session took it: the instance follows it from there.
+        keptHere();
         // Regeneration bailed out and this message is still the thread's. On
         // the committed path this component is already gone.
         setSubmittedPrompt(null);

@@ -177,9 +177,10 @@ export class RunSession {
      * Told when a retry replaces run `runId` with `replacementRunId`, which
      * asks the same message again (an automatic retry or the Retry button),
      * or the edit of it the user sent (`editedPrompt`); `retriedBy` is the
-     * window that pressed the button. Set by the registry.
+     * window that pressed the button; `editToken` is the edit's send as the
+     * window began it (`SessionPort.beginEdit`). Set by the registry.
      */
-    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null, editedPrompt: BeaverAgentPrompt | null) => void) | null = null;
+    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null, editedPrompt: BeaverAgentPrompt | null, editToken?: string | null) => void) | null = null;
 
     /** The window whose command the session is handling now, if a window issued one. Set by the registry. */
     commandWindow: (() => string | null) | null = null;
@@ -192,6 +193,26 @@ export class RunSession {
      * no writer and no scheduled replacement, or when it ends.
      */
     chatGoneOnServer: { threadId: string; generation: number; error: unknown } | null = null;
+
+    /**
+     * The window that claimed the chat's approval verdict
+     * (`beginApprovalVerdictAtom`), while it holds the claim: the claim goes
+     * when that window closes.
+     */
+    verdictWindow: string | null = null;
+
+    /**
+     * Counts the runs the server admitted in the session (its `thread`
+     * event): a response ran. A message refused, or never admitted, adds
+     * nothing.
+     */
+    admissions = 0;
+
+    /**
+     * The window preparation that raised the chat's pending flag while it
+     * prepares a message (`WriterScope.beginPending`), until it ends.
+     */
+    pendingPreparation: symbol | null = null;
 
     /** Counts the Stops asked of the session (`closeWSConnectionAtom`). */
     stops = 0;

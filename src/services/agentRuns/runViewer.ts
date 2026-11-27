@@ -43,6 +43,7 @@ import { copyIn } from './copyIn';
 import type { UnrecordedResults } from './unrecordedResults';
 import type { UnsentNotice } from './unsentMessages';
 import { runEffect, type RunHost, type RunNotice, type RunWarningInput, type UndoConfirmResult } from './runHost';
+import { DETACHED, type Detached } from './windowLifetimes';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 /** Runs `effect` only while the run that asks still owns the chat. */
@@ -125,6 +126,12 @@ export interface ViewerTarget {
     openChat?(): void;
     /** Where results of the session's writes that never reached the server are kept. */
     unrecorded(): UnrecordedResults;
+    /**
+     * `promise`, which `viewer` returned, or `DETACHED` once that viewer's
+     * window has closed (`WindowLifetimes.race`). Absent: viewers that never
+     * close (tests, a host without windows).
+     */
+    untilDetached?<T>(viewer: RunViewer, promise: Promise<T>): Promise<T | Detached>;
 }
 
 /**
@@ -147,10 +154,21 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             }
         }
     };
+    /**
+     * What `viewer` returned, or `absent` once its window closed first: a
+     * closed window's promise never settles, and the session goes on without it.
+     */
+    const fromViewer = async <T>(viewer: RunViewer, result: Promise<T> | T, absent: T): Promise<T> => {
+        // Duck-typed: the promise is the window's, not this realm's `Promise`.
+        const thenable = !!result && typeof (result as { then?: unknown }).then === 'function';
+        if (!target.untilDetached || !thenable) return result;
+        const settled = await target.untilDetached(viewer, result as Promise<T>);
+        return settled === DETACHED ? absent : settled;
+    };
     const all = async (effect: (viewer: RunViewer) => Promise<unknown> | undefined): Promise<void> => {
         await Promise.all(target.viewers().map(async (viewer) => {
             try {
-                await effect(viewer);
+                await fromViewer(viewer, effect(viewer), undefined);
             } catch (error) {
                 logger(`agentRuns: a window failed to apply a run effect: ${error}`, 1);
             }
@@ -241,7 +259,10 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         recordFeatureCredit: (set, grant) => each((viewer) => viewer.recordFeatureCredit(gate(set), grant)),
         markHighTokenUsage: (set, runId) => each((viewer) => viewer.markHighTokenUsage(gate(set), runId)),
         citationsChanged: (set) => each((viewer) => viewer.citationsChanged(gate(set))),
-        preloadPageLabels: async (citations) => (await primary()?.preloadPageLabels(citations)) ?? {},
+        preloadPageLabels: async (citations) => {
+            const viewer = primary();
+            return (viewer && await fromViewer(viewer, viewer.preloadPageLabels(citations), {})) ?? {};
+        },
         mergePageLabels: (labels) => each((viewer) => viewer.mergePageLabels(labels)),
         markExternalReferenceImported: (set, externalId, ref) =>
             each((viewer) => viewer.markExternalReferenceImported(gate(set), externalId, ref)),
@@ -296,15 +317,21 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         recordUndeliveredActions: (info, runScope) => void target.unrecorded().record(info, runScope, target.threadId()),
 
         // Item data is the instance's: loading it once serves every window.
-        enrichToolCall: (part) => primary()?.enrichToolCall(part),
+        enrichToolCall: (part) => {
+            const viewer = primary();
+            const loading = viewer?.enrichToolCall(part);
+            // Nothing to load is said at once, with no promise.
+            return viewer && loading ? fromViewer(viewer, loading, undefined) : undefined;
+        },
         processToolReturn: (part, set) => all((viewer) => viewer.processToolReturn(part, gate(set))),
         upgradeToolReturn: async (part, toolCallArgs) => {
             const viewer = primary();
-            return viewer ? copyIn(await viewer.upgradeToolReturn(part, toolCallArgs)) : part;
+            return viewer ? copyIn(await fromViewer(viewer, viewer.upgradeToolReturn(part, toolCallArgs), part)) : part;
         },
         // Item data is the instance's: loading it once serves every window.
         prepareAgentActions: async (actions) => {
-            await primary()?.prepareAgentActions(actions);
+            const viewer = primary();
+            if (viewer) await fromViewer(viewer, viewer.prepareAgentActions(actions), undefined);
         },
         // Opens a tab in the window that started the run only, never in another.
         openCreatedTable: (tableKey, runId, toolCallId) => target.origin()?.openCreatedTable(tableKey, runId, toolCallId),

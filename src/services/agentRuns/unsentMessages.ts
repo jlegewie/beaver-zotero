@@ -18,6 +18,19 @@
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
 import type { ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 
+/**
+ * The event windows subscribe to for where messages are kept
+ * (`KeptUnsentMessage[]`): a window's "Message not sent" notice lasts while
+ * the message it is about is kept.
+ */
+export const UNSENT_MESSAGES_EVENT = 'agent-runs:unsent';
+
+/** Where a message is kept, as windows are told it. */
+export interface KeptUnsentMessage {
+    threadId: string | null;
+    windowId: string | null;
+}
+
 /** A Zotero item a draft carries, by reference. */
 export interface UnsentItemRef {
     libraryId: number;
@@ -42,6 +55,12 @@ export interface UnsentDraft {
     /** External files by key, for a draft rebuilt from a sent message (its window looks them up). */
     fileKeys?: string[];
     readerAction: { item: UnsentItemRef; selection: unknown; location?: unknown } | null;
+    /**
+     * Its text joins the texts of more than one message (`mergeUnsentDrafts`,
+     * or a message put back next to text already in a box): whoever restores
+     * it tells the user.
+     */
+    merged?: boolean;
 }
 
 /** An unsent message: its draft, and the chat and window it came from. */
@@ -92,17 +111,27 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
         files: union(earlier.files, later.files, json),
         fileKeys: union(earlier.fileKeys ?? [], later.fileKeys ?? [], String),
         readerAction: later.readerAction ?? earlier.readerAction,
+        merged: !!earlier.merged || !!later.merged
+            || (!!earlier.content.trim() && !!later.content.trim() && earlier.content.trim() !== later.content.trim()),
     };
 }
 
 export class UnsentMessages {
     private readonly messages = new Map<string, UnsentMessage>();
 
+    /** `changed` is told where messages are kept whenever that changes. */
+    constructor(private readonly changed: (kept: KeptUnsentMessage[]) => void = () => {}) {}
+
+    private publish(): void {
+        this.changed(this.list().map(({ threadId, windowId }) => ({ threadId, windowId })));
+    }
+
     /** Keep `message` for its chat; one already kept there gets this one's text after its own. */
     keep(message: UnsentMessage): void {
         const key = keyOf(message.threadId, message.windowId);
         const kept = this.messages.get(key);
         this.messages.set(key, kept ? { ...message, draft: mergeUnsentDrafts(kept.draft, message.draft) } : message);
+        this.publish();
     }
 
     /**
@@ -114,6 +143,7 @@ export class UnsentMessages {
         if (!key) return null;
         const draft = this.messages.get(key)!.draft;
         this.messages.delete(key);
+        this.publish();
         return draft;
     }
 
@@ -135,14 +165,18 @@ export class UnsentMessages {
             this.messages.delete(keyOf(null, windowId));
             this.keep({ ...own, windowId: null });
         }
+        let changed = false;
         for (const [key, message] of this.messages) {
-            if (message.windowId === windowId) this.messages.set(key, { ...message, windowId: null });
+            if (message.windowId !== windowId) continue;
+            this.messages.set(key, { ...message, windowId: null });
+            changed = true;
         }
+        if (changed) this.publish();
     }
 
     /** The chat was deleted: the message kept for it goes. */
     forgetChat(threadId: string): void {
-        this.messages.delete(threadId);
+        if (this.messages.delete(threadId)) this.publish();
     }
 
     list(): UnsentMessage[] {
@@ -150,6 +184,8 @@ export class UnsentMessages {
     }
 
     clear(): void {
+        if (!this.messages.size) return;
         this.messages.clear();
+        this.publish();
     }
 }

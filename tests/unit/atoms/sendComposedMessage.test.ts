@@ -13,6 +13,8 @@ vi.mock('../../../react/atoms/agentRunAtoms', async () => {
     const { searchableLibraryIdsAtom } = await import('../../../react/atoms/profile');
     const sendWSMessageMock = vi.fn();
     return {
+        // The send goes on at every step.
+        assertSendGoesOn: () => {},
         // A sent message is accepted, as the engine accepts it.
         sendWSMessageAtom: atom(null, (_get, _set, message: string, options?: { ticket?: { accepted: boolean } }) => {
             sendWSMessageMock(message, options);

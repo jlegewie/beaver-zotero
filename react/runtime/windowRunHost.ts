@@ -22,7 +22,7 @@ import { getHostWindow, tryGetWindowRuntime } from './windowRuntime';
 import { selectedModelAtom } from '../atoms/models';
 import { userIdAtom } from '../atoms/auth';
 import { isLoadingThreadAtom, loadThreadAtom, newThreadAtom } from '../atoms/threads';
-import { takeUnsentMessageAtom, unsentNoticeId } from '../atoms/unsentMessages';
+import { messageBackNotice, takeUnsentMessageAtom, unsentNoticeId } from '../atoms/unsentMessages';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../atoms/threadNavigation';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
@@ -413,17 +413,17 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
     const taken = shown && settled && await view.set(takeUnsentMessageAtom, threadId);
     if (!sameAccount()) return;
     if (taken) {
-        view.set(addPopupMessageAtom, {
-            type: 'warning',
-            title: 'Message not sent',
-            text: `${why}Your message is back in the message box.`,
-            expire: true,
-        });
+        // The one notice of a message back in the box, with why.
+        view.set(addPopupMessageAtom, messageBackNotice(why));
         return;
     }
+    // Taken meanwhile by another window, or dropped: there is nothing to say.
+    const runtime = tryGetWindowRuntime(true);
+    if (runtime && !Zotero.Beaver?.agentRuns?.peekUnsentMessage(runtime.id, threadId)) return;
     const name = threadName?.trim() ? `“${threadName.trim()}”` : 'that chat';
     view.set(addPopupMessageAtom, {
-        // One per chat, closed once its message is back in a message box.
+        // One per chat, closed once its message is back in a message box,
+        // in this window or another (`attachUnsentNoticeProjection`).
         id: unsentNoticeId(threadId),
         type: 'warning',
         title: 'Message not sent',
