@@ -680,8 +680,8 @@ window and becomes empty when none remain. Rebinding replaces context observers,
 its chat and explicit attachments. Preferences borrows the actual initiating renderer and
 closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`; commands pass
 persisted thread ids, never stores or atoms.
-Ordinary window opening only focuses it. Explicit chat opening works for a chat with a
-response going (the destination views its session), preserves a same-chat draft, and
+Ordinary window opening only focuses it. Explicit chat opening (`open-chat`, and `show-chat`
+from a notification click) works for a chat with a response going (the destination views its session), preserves a same-chat draft, and
 confirms replacement of user-authored drafts. It never stops a response in the destination;
 guarded loads commit only while the destination and draft are unchanged. Automatic selection attachments retain their origin and do not count
 as user drafts.
@@ -691,7 +691,10 @@ including an explicit null for empty history. History retains the server tail an
 activity independently of rendered run status. Busy/unknown activity blocks writes and is
 polled with bounded backoff. A message that fails before the server admits it lives in one
 place: its failed run's card (with Retry) while the chat shows that run, else the message box
-of its chat, never both. An admission conflict takes the refused run out of the chat and puts
+of its chat, never both. A message the server may have admitted goes back only if the
+server has no record of its run; an account change drops the previous account's messages
+without a word. Text that went back into a message box is kept for its chat when the window
+leaves the chat or closes. An admission conflict takes the refused run out of the chat and puts
 the message back in the box; sending it again requires an explicit refresh, never automatic
 resubmission. Stop-and-retry retains its lock through settlement,
 reconciles saved history before truncation, and refuses unseen successors. Canceling the undo

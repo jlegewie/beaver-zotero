@@ -17,6 +17,7 @@
 
 import { atom, type createStore, type Getter } from 'jotai/vanilla';
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
+import type { BeaverAgentPrompt } from '@beaver/agent-core/agents/types';
 import {
     createStreamActivityTracker,
     streamQuietAtom,
@@ -172,10 +173,10 @@ export class RunSession {
     /**
      * Told when a retry replaces run `runId` with `replacementRunId`, which
      * asks the same message again (an automatic retry or the Retry button),
-     * or an edit of it (`edited`); `retriedBy` is the window that pressed the
-     * button. Set by the registry.
+     * or the edit of it the user sent (`editedPrompt`); `retriedBy` is the
+     * window that pressed the button. Set by the registry.
      */
-    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null, edited: boolean) => void) | null = null;
+    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null, editedPrompt: BeaverAgentPrompt | null) => void) | null = null;
 
     /** The window whose command the session is handling now, if a window issued one. Set by the registry. */
     commandWindow: (() => string | null) | null = null;

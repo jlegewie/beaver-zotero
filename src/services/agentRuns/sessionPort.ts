@@ -104,7 +104,7 @@ export interface SessionPort {
      * Prepare a message under the chat's writer lease: claims the chat and
      * reads admission first, as every send does.
      */
-    withThreadWriter<T>(operation: (scope: WriterScope) => Promise<T>, options?: { capacityChecked?: boolean }): Promise<T | undefined>;
+    withThreadWriter<T>(operation: (scope: WriterScope) => Promise<T>, options?: { capacityChecked?: boolean; sendToken?: string | null }): Promise<T | undefined>;
     /**
      * Refuse a message now when too many chats are working, saying why: for
      * a send that must change the chat on its way (park its resume) and may
@@ -215,6 +215,12 @@ export interface SessionPortOptions {
     sendInstalled?: (token: string, runId: string) => void;
     /** The send ended before its run was installed (`sendNotInstalled`). */
     sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null, silent: boolean) => void;
+    /**
+     * Whether send `token` is still on its way: not given back meanwhile
+     * (its window closed, the account changed). A send that is not claims no
+     * writer and installs no run.
+     */
+    sendFollowed?: (token: string) => boolean;
     /** The window that holds the port, as the viewer it registered: it already shows its own changes. */
     viewer?: () => RunViewer | null;
 }
@@ -224,6 +230,7 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
     const { store } = session;
     const viewerAttached = options.viewerAttached ?? (() => true);
     const command = (): void => options.onCommand?.();
+    const givenBack = (token: string | null | undefined): boolean => !!token && !!options.sendFollowed && !options.sendFollowed(token);
     return {
         sessionId: session.id,
         get owner() { return sessionOwner(session); },
@@ -247,11 +254,16 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         clearSettlingThreads: () => session.settlingThreads.clear(),
         withThreadWriter: (operation, writerOptions) => {
             command();
+            // A message given back while it was prepared is not sent after all.
+            if (givenBack(writerOptions?.sendToken)) return Promise.resolve(undefined);
             return withThreadWriter(store.set, (_guardedSet, guardedSessionSet) => operation({
                 assertCurrent: () => runEffect(guardedSessionSet, () => {}),
                 set: (name, ...args) => (guardedSessionSet as (...a: unknown[]) => unknown)(sessionAtomByName(name), ...copyArgs(args)),
                 startMessageRun: (submission, onAccepted) => {
                     const copied = copyIn(submission);
+                    if (givenBack(copied.sendToken)) {
+                        throw Object.assign(new Error('The message was given back to its chat'), { code: 'thread_operation_canceled' });
+                    }
                     options.onSend?.(copied.model);
                     return startMessageRun(session, store.get, guardedSessionSet, copied, () => {
                         // The message's run is installed; the server has yet to admit it.

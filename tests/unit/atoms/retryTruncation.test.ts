@@ -361,12 +361,12 @@ describe('retry via synchronous truncation', () => {
                 await retry();
                 const replacement = store.get(activeRunAtom)!;
                 expect(replacement.id).not.toBe("local");
-                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy, false);
+                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy, null);
             });
-            it("is replaced by an edited message, which is not the same message", async () => {
+            it("is replaced by an edited message, which the session is given to follow", async () => {
                 await store.set(regenerateWithEditedPromptAtom, { runId: "local", editedPrompt: { content: "rewritten" } as any });
                 expect(sentRequest().user_prompt.content).toBe("rewritten");
-                expect(retried).toHaveBeenCalledExactlyOnceWith("local", store.get(activeRunAtom)!.id, "window-1", true);
+                expect(retried).toHaveBeenCalledExactlyOnceWith("local", store.get(activeRunAtom)!.id, "window-1", expect.objectContaining({ content: "rewritten" }));
             });
         });
         it("auto-retry resends the feature task the failed run was sent for", async () => {

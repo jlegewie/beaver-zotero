@@ -4,10 +4,18 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { isLibraryReferencePortable, resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { checkLibraryExcluded } from '../../src/services/agentDataProvider/utils';
 import { agentActionsService, AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
-import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
-import { unrecordedResults, type UnrecordedResult, type UnrecordedResultsEvent } from '../../src/services/agentRuns/unrecordedResults';
+import {
+    awaitsRecord as isAwaitingRecord,
+    signedInUserId,
+    unrecordedResults,
+    withKeptResult,
+    withServerState,
+    type UnrecordedResult,
+    type UnrecordedResultsEvent,
+} from '../../src/services/agentRuns/unrecordedResults';
+import { withSeenAgentActions, type SeenAgentAction } from '../../src/services/agentRuns/sessionAgentActions';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { ExecutedAction } from '@beaver/agent-core/protocol/agentProtocol';
 import {
@@ -518,21 +526,36 @@ export const ackAgentActionsAtom = atom(
  * The actions still free to apply, by the server's current record. One that
  * was applied elsewhere since this window loaded it (another window or
  * device) is left out and shown the way the server has it, so applying from a
- * stale view does not write the change a second time.
+ * stale view does not write the change a second time. One whose result the
+ * instance keeps (`unrecordedResults`) is applied in Zotero already: it is
+ * left out too, and shown applied.
  *
  * A failed read keeps every action: the acknowledgement's own guard still
  * keeps the server's record intact.
  */
 export const withoutActionsAppliedElsewhereAtom = atom(
     null,
-    async (_, set, runId: string, actions: AgentAction[]): Promise<AgentAction[]> => {
+    async (get, set, runId: string, actions: AgentAction[]): Promise<AgentAction[]> => {
+        // Those the instance knows a newer state of (`UnrecordedResults.latest`):
+        // Zotero applied them already, whatever copy of the action this window
+        // shows. They show so, and are not written again. Checked again after
+        // the read, which a result kept meanwhile may have overtaken.
+        const withoutKnown = (list: AgentAction[]): AgentAction[] => {
+            const results = unrecordedResults();
+            const known = list.filter((action) => results.latest(action) !== action);
+            if (known.length === 0) return list;
+            for (const action of known) logger(`withoutActionsAppliedElsewhereAtom: action ${action.id} is applied in Zotero already; not applying it again`, 1);
+            changeAgentActions(get, set, (action) => results.latest(action));
+            return list.filter((action) => !known.includes(action));
+        };
+        actions = withoutKnown(actions);
         if (actions.length === 0) return actions;
         let serverActions: Awaited<ReturnType<typeof agentActionsService.getActionsForRun>>;
         try {
             serverActions = await agentActionsService.getActionsForRun(runId);
         } catch (error) {
             logger(`withoutActionsAppliedElsewhereAtom: could not read run ${runId}: ${error}`, 1);
-            return actions;
+            return withoutKnown(actions);
         }
         const byId = new Map(serverActions.map((serverAction) => [String(serverAction.id), serverAction]));
         const appliedElsewhere = actions.flatMap((action) => {
@@ -540,7 +563,7 @@ export const withoutActionsAppliedElsewhereAtom = atom(
             if (!serverAction || !hasLiveResult(serverAction as Pick<AgentAction, 'status' | 'result_data' | 'error_details'>)) return [];
             return [{ action, serverAction }];
         });
-        if (appliedElsewhere.length === 0) return actions;
+        if (appliedElsewhere.length === 0) return withoutKnown(actions);
         for (const { action, serverAction } of appliedElsewhere) {
             logger(`withoutActionsAppliedElsewhereAtom: action ${action.id} is already ${serverAction.status} on the server; not applying it again`, 1);
         }
@@ -565,7 +588,50 @@ export const withoutActionsAppliedElsewhereAtom = atom(
             }
         }
         const skippedIds = new Set(appliedElsewhere.map(({ action }) => action.id));
-        return actions.filter((action) => !skippedIds.has(action.id));
+        return withoutKnown(actions.filter((action) => !skippedIds.has(action.id)));
+    }
+);
+
+/**
+ * The actions still to undo, by the server's current record. One the server
+ * has without a live result (undone, rejected: changed in another window or
+ * on another device since this window read it) is left out and shown the way
+ * the server has it, so a stale Undo does not undo the change again. One the
+ * server still has waiting for its record (a result the instance keeps) is
+ * undone: Zotero has the write. A failed read keeps every action, as Apply's
+ * does.
+ */
+export const withoutActionsUndoneElsewhereAtom = atom(
+    null,
+    async (_get, set, actions: AgentAction[]): Promise<AgentAction[]> => {
+        const runIds = [...new Set(actions.map((action) => action.run_id))];
+        const changed: AgentAction[] = [];
+        const states: Parameters<typeof showServerStates>[1] = [];
+        for (const runId of runIds) {
+            let serverActions: Awaited<ReturnType<typeof agentActionsService.getActionsForRun>>;
+            try {
+                serverActions = await agentActionsService.getActionsForRun(runId);
+            } catch (error) {
+                logger(`withoutActionsUndoneElsewhereAtom: could not read run ${runId}: ${error}`, 1);
+                continue;
+            }
+            const byId = new Map(serverActions.map((serverAction) => [String(serverAction.id), serverAction]));
+            for (const action of actions.filter((candidate) => candidate.run_id === runId)) {
+                const serverAction = byId.get(action.id) as Pick<AgentAction, 'status' | 'result_data' | 'error_message' | 'error_details'> | undefined;
+                if (!serverAction || isAwaitingRecord(serverAction as AgentAction) || hasLiveResult(serverAction)) continue;
+                logger(`withoutActionsUndoneElsewhereAtom: action ${action.id} is ${serverAction.status} on the server; not undoing it again`, 1);
+                changed.push(action);
+                states.push({
+                    action_id: action.id,
+                    status: serverAction.status,
+                    result_data: serverAction.result_data,
+                    error_message: serverAction.error_message,
+                    error_details: serverAction.error_details,
+                });
+            }
+        }
+        showServerStates(set, states);
+        return actions.filter((action) => !changed.includes(action));
     }
 );
 
@@ -582,15 +648,13 @@ function overlayUnrecordedResults(
     entries: ReadonlyMap<string, UnrecordedResult>,
     runIds: ReadonlySet<string>,
 ): AgentAction[] {
-    const generation = getCredentialGeneration();
+    // Only the signed-in account's results: another account's stay unseen.
+    const userId = signedInUserId();
     const current = (id: string) => {
         const entry = entries.get(id);
-        return entry && entry.generation === generation ? entry : null;
+        return entry && entry.userId === userId ? entry : null;
     };
-    const overlaid = actions.map((action) => {
-        const entry = current(action.id);
-        return entry && isAwaitingRecord(action) ? withUnrecordedResult(action, entry) : action;
-    });
+    const overlaid = actions.map((action) => withKeptResult(action, current(action.id)));
     const known = new Set(actions.map((action) => action.id));
     const added: AgentAction[] = [];
     for (const id of entries.keys()) {
@@ -600,32 +664,6 @@ function overlayUnrecordedResults(
         if (action) added.push(action);
     }
     return [...overlaid, ...added];
-}
-
-/** Whether nothing has settled `action` since it was sent to Zotero. */
-function isAwaitingRecord(action: AgentAction): boolean {
-    return action.status === 'pending' || isUnconfirmedAction(action);
-}
-
-function withUnrecordedResult(action: AgentAction, entry: UnrecordedResult): AgentAction {
-    return {
-        ...action,
-        status: 'applied',
-        result_data: entry.resultData,
-        error_message: undefined,
-        error_details: undefined,
-    };
-}
-
-/** `action` as the server has it: each field set, since a copied state omits empty ones. */
-function withServerState(action: AgentAction, state: Partial<AgentAction>): AgentAction {
-    return {
-        ...action,
-        status: state.status ?? action.status,
-        result_data: state.result_data ?? undefined,
-        error_message: state.error_message ?? undefined,
-        error_details: state.error_details ?? undefined,
-    };
 }
 
 /** The applied action an execute request describes, for a thread that never received it. */
@@ -650,7 +688,8 @@ function actionFromExecute(
 /**
  * The thread's actions as loaded from the server, with the results the
  * instance keeps for them in place (see `overlayUnrecordedResults`). A result
- * the server has settled since, or one of another account, is forgotten.
+ * the server has settled since is forgotten; another account's are left kept,
+ * unseen.
  * `runIds` are the loaded thread's runs. Follow with
  * `resumeUnrecordedResultsAtom`.
  */
@@ -660,30 +699,36 @@ export function withUnrecordedResults(
 ): AgentAction[] {
     const results = unrecordedResults();
     const entries = results.entries();
-    // Recorded since this load read the thread: as the server has them now,
-    // and added where the server had yet to create the action when it was read.
-    const settled = results.settledStates();
-    if (settled.size > 0) {
-        actions = actions.map((action) => {
-            const state = settled.get(action.id)?.state;
-            return state && isAwaitingRecord(action) ? withServerState(action, state) : action;
-        });
-        const known = new Set(actions.map((action) => action.id));
-        for (const [id, { state, runId, executed }] of settled) {
-            if (known.has(id) || !runIds.has(runId)) continue;
-            const action = actionFromExecute(id, runId, executed, state.result_data);
-            if (action) actions = [...actions, withServerState(action, state)];
-        }
-    }
-    if (entries.size === 0) return actions;
-    const generation = getCredentialGeneration();
+    // Decided on the server since (undone, rejected elsewhere): its record stands.
     const decided = actions.filter((action) => entries.has(action.id) && !isAwaitingRecord(action)).map((action) => action.id);
-    const stale = [...entries].filter(([, entry]) => entry.generation !== generation).map(([id]) => id);
-    if (decided.length > 0 || stale.length > 0) {
-        results.forget([...decided, ...stale]);
-        for (const id of [...decided, ...stale]) entries.delete(id);
+    if (decided.length > 0) {
+        results.forget(decided);
+        for (const id of decided) entries.delete(id);
     }
-    return overlayUnrecordedResults(actions, entries, runIds);
+    // Each action as the instance knows it now.
+    actions = actions.map((action) => results.latest(action));
+    // Recorded since this load read the thread, where the server had yet to
+    // create the action when it was read.
+    const known = new Set(actions.map((action) => action.id));
+    for (const [id, { state, runId, executed }] of results.settledStates()) {
+        if (known.has(id) || !runIds.has(runId)) continue;
+        const action = actionFromExecute(id, runId, executed, state.result_data);
+        if (action) actions = [...actions, withServerState(action, state)];
+    }
+    return entries.size > 0 ? overlayUnrecordedResults(actions, entries, runIds) : actions;
+}
+
+/**
+ * The chat's actions as a window shows them: the one place the copies of an
+ * action meet. `loaded` is the window's read of the chat, `seen` what the
+ * session saw change around it (`SessionAgentActions`), and the instance's
+ * knowledge of Zotero's writes (`UnrecordedResults.latest`) is applied to
+ * both; `withSeenAgentActions` says which copy wins. `runIds` are the chat's
+ * runs.
+ */
+export function chatActionsAsShown(loaded: AgentAction[], seen: readonly SeenAgentAction[], runIds: ReadonlySet<string>): AgentAction[] {
+    const results = unrecordedResults();
+    return withSeenAgentActions(withUnrecordedResults(loaded, runIds), seen, runIds, (action) => results.latest(action));
 }
 
 /**
@@ -797,8 +842,7 @@ export const setAgentActionsToErrorAtom = atom(
             // left to its acknowledgement, which records it as applied with
             // the result to retry the undo by. An error recorded first would
             // leave the server without that result.
-            const entry = unrecorded.get(actionId);
-            if (entry && entry.generation === getCredentialGeneration()) continue;
+            if (unrecorded.get(actionId)) continue;
             agentActionsService.updateAction(actionId, {
                 status: 'error',
                 error_message: errorMessage,

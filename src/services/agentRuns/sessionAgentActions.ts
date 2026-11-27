@@ -14,6 +14,7 @@
  */
 
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { awaitsRecord } from './unrecordedResults';
 
 /**
  * How long before a read of the chat a change may still have been on its way
@@ -95,25 +96,42 @@ export class SessionAgentActions {
 
 /**
  * `loaded`, the chat's actions as a load read them, with the changes the
- * session saw around the read in their place (a run's partial update merged
- * over the loaded copy), and with the actions of the chat's runs (`runIds`)
- * the load did not have: the server had not created them when it was read.
+ * session saw around the read in their place, and with the actions of the
+ * chat's runs (`runIds`) the load did not have: the server had not created
+ * them when it was read. Which copy wins:
+ *
+ * 1. A copy that still waits for its record (`awaitsRecord`: pending, or
+ *    unconfirmed) never replaces a settled one (applied, undone, rejected,
+ *    failed).
+ * 2. Between two settled copies, the session's wins: it saw the change
+ *    around the read, which may lack it. A run's partial update is merged
+ *    over the loaded copy. The copies carry no revision both sides write,
+ *    and the two clocks cannot be compared, so this holds in either order:
+ *    a row changed on another device after the session's change, within
+ *    `CHANGE_IN_FLIGHT_MS` before the read, shows as the session had it
+ *    until the chat is loaded again. Apply and Undo read the server's row
+ *    before they act (`withoutActionsAppliedElsewhereAtom`,
+ *    `withoutActionsUndoneElsewhereAtom`), so such a stale copy does not
+ *    write the change twice.
+ * 3. Each copy shown is then as the instance knows it (`latest`, which is
+ *    `UnrecordedResults.latest` in a window): Zotero's applied write wins
+ *    over any copy still waiting for its record.
  */
 export function withSeenAgentActions(
     loaded: AgentAction[],
     seen: readonly SeenAgentAction[],
     runIds: ReadonlySet<string>,
+    latest: (action: AgentAction) => AgentAction = (action) => action,
 ): AgentAction[] {
-    if (seen.length === 0) return loaded;
     const seenById = new Map(seen.map((entry) => [entry.action.id, entry]));
     const shown = loaded.map((action) => {
         const entry = seenById.get(action.id);
-        if (!entry) return action;
-        return entry.partial ? mergeAgentActionUpdate(action, entry.action) : entry.action;
+        if (!entry || (!awaitsRecord(action) && awaitsRecord(entry.action))) return latest(action);
+        return latest(entry.partial ? mergeAgentActionUpdate(action, entry.action) : entry.action);
     });
     const known = new Set(loaded.map((action) => action.id));
-    const added = seen
-        .filter((entry) => !known.has(entry.action.id) && runIds.has(entry.action.run_id))
-        .map((entry) => entry.action);
-    return added.length > 0 ? [...shown, ...added] : shown;
+    for (const entry of seen) {
+        if (!known.has(entry.action.id) && runIds.has(entry.action.run_id)) shown.push(latest(entry.action));
+    }
+    return shown;
 }

@@ -202,16 +202,19 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             const issuer = primary();
             const agentActions = retry && issuer ? copyIn(issuer.agentActions()) : [];
             return {
-                model: issuer?.getModel() ?? target.model(),
+                model: copyIn(issuer?.getModel()) ?? target.model(),
                 userId: issuer?.getUserId() ?? accountUserId(),
-                agentActions: () => primary()?.agentActions() ?? agentActions,
+                agentActions: () => {
+                    const viewer = primary();
+                    return viewer ? copyIn(viewer.agentActions()) : agentActions;
+                },
                 confirmUndo: (actions, removedRuns, win) => {
                     const asker = primary() ?? (issuer?.hostWindow() ? issuer : null);
                     return asker?.confirmUndo(actions, removedRuns, win) ?? 'cancel';
                 },
             };
         },
-        actionChanges: (actionId) => primary()?.actionChanges(actionId),
+        actionChanges: (actionId) => copyIn(primary()?.actionChanges(actionId)),
 
         notify: (set, notice) => each((viewer) => viewer.notify(gate(set), notice)),
         addWarning: (set, warning) => each((viewer) => viewer.addWarning(gate(set), warning)),
@@ -257,7 +260,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
                     },
                 },
                 noteContext: () => {
-                    const references = primary()?.externalReferences();
+                    const references = copyIn(primary()?.externalReferences());
                     return {
                         threadId: target.threadId(),
                         externalRefs: { ...(references?.externalRefs ?? {}) },
@@ -292,7 +295,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             });
         },
         // Kept by the instance, with no window too, and shown in every window.
-        recordUndeliveredActions: (info, revocations) => void target.unrecorded().record(info, revocations, target.threadId()),
+        recordUndeliveredActions: (info, runScope) => void target.unrecorded().record(info, runScope, target.threadId()),
 
         // Item data is the instance's: loading it once serves every window.
         enrichToolCall: (part) => primary()?.enrichToolCall(part),

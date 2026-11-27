@@ -64,6 +64,7 @@ import {
     dismissActiveEditNotePreview,
     showEditNotePreviewForEdits,
 } from './useEditNoteActions';
+import { setPermissionModeAtClick } from '../../../agents/approvalVerdict';
 import { buildPreviewableEditOperations } from '../../../utils/editNotePreviewOperations';
 import { getEditNoteRetryOrder } from './editNoteRetryOrder';
 import { isStaleNoteEdit, STALE_NOTE_EDIT_MESSAGE } from './editNoteErrors';
@@ -465,10 +466,10 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         const shouldWaitForExternalProcessing = hasPendingApprovals && isRunPending;
         let approvedCount = 0;
         try {
-            await dismissActiveEditNotePreview();
-            // Refused when the run ended while the preview was being torn down.
-            // Nothing was sent, so there is no reply to wait for.
-            approvedCount = setRunPermissionMode({ runId, fullAccess: true });
+            // Granted in the chat shown at the click. Refused when the run
+            // ended while the preview was being torn down: nothing was sent,
+            // so there is no reply to wait for.
+            approvedCount = await setPermissionModeAtClick(runId, true);
             if (shouldWaitForExternalProcessing && approvedCount > 0) {
                 setIsExternallyProcessing(true);
             }

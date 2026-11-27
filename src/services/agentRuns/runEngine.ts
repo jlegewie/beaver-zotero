@@ -31,7 +31,7 @@ import { reattachResolutionAtom } from "@beaver/agent-core/run-state/runResoluti
 import { acquireWriter, assertWriter, bindWriter, currentWriter, ownsWriter, releaseWriter, sessionClaimHolder, type WriterLease } from './threadWriter';
 import { viewedHistoryRevisionAtom } from './threadAdmission';
 import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
-import { getLibraryRevocations } from '../agentDataProvider/utils';
+import { currentRunScope } from './unrecordedResults';
 import { getSearchIndexState } from '../searchIndexState';
 import { atom, Getter, Setter, type WritableAtom } from 'jotai/vanilla';
 import { CONNECT_MAX_ATTEMPTS, connectWithRetry, reattachWithRetry } from '@beaver/agent-core/transport/connectWithRetry';
@@ -931,7 +931,7 @@ async function startAutoRetryRunOwned(
 
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
-        session.messageRetried?.(rootRun.id, newRun.id, null, false);
+        session.messageRetried?.(rootRun.id, newRun.id, null, null);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -1463,10 +1463,11 @@ export function createWSCallbacks(
 
     // Applied in Zotero, but the result never reached the server: record it,
     // whether or not this window still owns the run.
-    const revocationsAtRunStart = getLibraryRevocations();
+    // Whose the run's writes are, and what they may touch, as it starts.
+    const runScope = currentRunScope();
     const recordUndeliveredActions = (info: WSUndeliveredActionsInfo) => {
         logger(`WS onUndeliveredActions: run ${info.runId}: ${info.actions.map((action) => action.actionId).join(', ')}`, 1);
-        session.host.recordUndeliveredActions(info, revocationsAtRunStart);
+        session.host.recordUndeliveredActions(info, runScope);
     };
 
     const callbacks: WSCallbacks = {
@@ -2238,6 +2239,9 @@ export function createWSCallbacks(
     for (const [name, callback] of Object.entries(callbacks)) {
         if (typeof callback !== 'function') continue;
         guarded[name] = (...args: unknown[]) => {
+            // The results of writes Zotero applied are kept whoever is signed
+            // in now: they are filed under the user who ran them (`runScope`).
+            if (name === 'onUndeliveredActions') return recordUndeliveredActions(args[0] as WSUndeliveredActionsInfo);
             if (generation !== getCredentialGeneration()) return;
             if (!ownsWriter(session, writer) || callbackEpoch !== session.writerCallbackEpoch) {
                 const left = forLeftRun[name as keyof WSCallbacks] as ((...leftArgs: unknown[]) => unknown) | undefined;
@@ -2919,7 +2923,7 @@ async function startRegenerateRunOwned(
         set(activeRunAtom, newRun);
         // The same message asked again is followed as the message it
         // replaces was; an edited one replaces it.
-        session.messageRetried?.(targetRun.id, newRun.id, options.retriedBy ?? null, !!editedPrompt);
+        session.messageRetried?.(targetRun.id, newRun.id, options.retriedBy ?? null, editedPrompt ?? null);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();

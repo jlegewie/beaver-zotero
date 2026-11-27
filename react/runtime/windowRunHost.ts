@@ -6,6 +6,7 @@
 
 import type { createStore, Setter } from 'jotai';
 import { logger } from '@beaver/agent-core/platform/logger';
+import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import type { WSMissingZoteroDataEvent } from '@beaver/agent-core/protocol/agentProtocol';
 import { pendingApprovalFromRequest } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -392,12 +393,15 @@ function showsEmptyNewChat(view: Store): boolean {
  * back in the message box when the window shows that chat, else say so, with
  * a button that opens the chat (which puts it back there).
  */
-async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason, quiet }: UnsentNotice): Promise<void> {
-    // The window views the chat's session (a new chat's too, once it shows
-    // the failed message), or shows the chat, or an empty new chat for a
-    // message typed in a new chat.
-    const shown = getSessionPort().sessionId === sessionId
-        || (threadId ? view.get(currentThreadIdAtom) === threadId : showsEmptyNewChat(view));
+async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason, quiet }: UnsentNotice, generation: number): Promise<void> {
+    // Nothing of an account is said once another signed in.
+    const sameAccount = () => generation === getCredentialGeneration();
+    // The window shows the message's chat: that chat, or for a message typed
+    // in a new chat, the new chat it shows its failed message in (its
+    // session, still unnamed), or an empty new chat.
+    const shown = threadId
+        ? view.get(currentThreadIdAtom) === threadId
+        : (getSessionPort().sessionId === sessionId && !view.get(currentThreadIdAtom)) || showsEmptyNewChat(view);
     const why = reason ? `${reason}. ` : '';
     // A window opening a chat clears its message box once there, and the
     // chat it opens takes its message then.
@@ -406,7 +410,9 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
         if (shown && settled) await view.set(takeUnsentMessageAtom, threadId);
         return;
     }
-    if (shown && settled && await view.set(takeUnsentMessageAtom, threadId)) {
+    const taken = shown && settled && await view.set(takeUnsentMessageAtom, threadId);
+    if (!sameAccount()) return;
+    if (taken) {
         view.set(addPopupMessageAtom, {
             type: 'warning',
             title: 'Message not sent',
@@ -476,9 +482,14 @@ export function createWindowRunViewer(view: Store): RunViewer {
             );
         },
         confirmUndo: (actions, removedRuns, win) => confirmUndoAppliedActions(actions, removedRuns, win),
-        // After the current task: the window may be switching chats right now.
-        messageNotSent: (notice) => void Promise.resolve().then(() => messageNotSent(view, notice))
-            .catch((error) => logger(`unsentMessages: putting a message back failed: ${error}`, 1)),
+        messageNotSent: (notice) => {
+            // After the current task: the window may be switching chats right
+            // now. Not once another account signed in: its chat is not theirs.
+            const generation = getCredentialGeneration();
+            void Promise.resolve().then(() => {
+                if (generation === getCredentialGeneration()) return messageNotSent(view, notice, generation);
+            }).catch((error) => logger(`unsentMessages: putting a message back failed: ${error}`, 1));
+        },
 
         approvalRequested: (event) => refreshNotePreviews([pendingApprovalFromRequest(event)]),
         approvalsRemoved: (removed) => refreshNotePreviews(removed),

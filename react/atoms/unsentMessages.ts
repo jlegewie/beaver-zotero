@@ -11,15 +11,21 @@
 import { atom } from 'jotai';
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
+import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
+import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import type { SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { ExternalFileRecord } from '../../src/services/database';
 import type { UnsentDraft, UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
+import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
+import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { tryGetWindowRuntime } from '../runtime/windowRuntime';
 import { removePopupMessageAtom } from '../utils/popupMessageUtils';
+import { store } from '../store';
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from './threadNavigation';
 import {
     automaticMessageCollectionsAtom,
     automaticMessageItemKeysAtom,
+    composerResetTokenAtom,
     currentMessageCollectionsAtom,
     currentMessageContentAtom,
     currentMessageExternalFilesAtom,
@@ -66,7 +72,15 @@ export function unsentNoticeId(threadId: string | null): string {
     return `unsent-message:${threadId ?? 'new'}`;
 }
 
-/** A draft with its Zotero items looked up: items deleted meanwhile are left out. */
+async function lookupFile(extKey: string): Promise<ExternalFileRecord | null> {
+    try {
+        return (await Zotero.Beaver?.db?.getExternalFileByKey(extKey)) ?? null;
+    } catch {
+        return null;
+    }
+}
+
+/** A draft with its Zotero items and external files looked up: those deleted meanwhile are left out. */
 export interface HydratedDraft {
     draft: UnsentDraft;
     items: Zotero.Item[];
@@ -74,11 +88,17 @@ export interface HydratedDraft {
 }
 
 export async function hydrateDraft(draft: UnsentDraft): Promise<HydratedDraft> {
-    const [items, readerItem] = await Promise.all([
+    const [items, readerItem, files] = await Promise.all([
         Promise.all(draft.items.map(lookupItem)),
         draft.readerAction ? lookupItem(draft.readerAction.item) : Promise.resolve(null),
+        Promise.all((draft.fileKeys ?? []).map(lookupFile)),
     ]);
-    return { draft, items: items.filter((item): item is Zotero.Item => !!item), readerItem };
+    const found = files.filter((file): file is ExternalFileRecord => !!file);
+    return {
+        draft: found.length ? { ...draft, files: [...draft.files, ...found] } : draft,
+        items: items.filter((item): item is Zotero.Item => !!item),
+        readerItem,
+    };
 }
 
 /**
@@ -151,13 +171,93 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
         const draft = registry.peekUnsentMessage(runtime.id, threadId);
         if (!draft) return false;
         const hydrated = await hydrateDraft(draft);
-        if (get(threadNavigationSeqAtom) !== navigation) return false;
+        // A window closing meanwhile leaves it kept, for the next window that
+        // opens the chat; so does a window that shows another chat by now (a
+        // new chat a later message started is named without a navigation).
+        if (runtime.status === 'closing' || get(threadNavigationSeqAtom) !== navigation) return false;
+        if (get(currentThreadIdAtom) !== threadId) return false;
         if (registry.peekUnsentMessage(runtime.id, threadId) !== draft) continue;
         registry.takeUnsentMessage(runtime.id, threadId);
         logger(`unsentMessages: restoring a message that was not sent in ${threadId ?? 'a new chat'}`, 1);
         set(restoreUnsentDraftAtom, hydrated);
         set(removePopupMessageAtom, unsentNoticeId(threadId));
+        followMessageBox(getSessionPort(), getCredentialGeneration());
         return true;
     }
     return false;
 });
+
+/** The text the message box is followed for (`followMessageBox`): stop following it, or keep it for its chat. */
+let followed: { stop: () => void; keep: () => void } | null = null;
+
+/** Stop following the message box: the user sends what it holds. */
+export function stopFollowingMessageBox(): void {
+    followed?.stop();
+}
+
+/** The window closes: the followed text, if still unchanged, is kept for its chat. */
+export function keepFollowedMessageBox(): void {
+    followed?.keep();
+}
+
+/**
+ * Text that went back to the message box of the chat this window shows (a
+ * message refused there, or one the instance kept and the window took back)
+ * is the chat's. When the box lets it go before the user sends or edits it
+ * (a navigation empties it, or the window closes), it is kept for that chat
+ * (`port`), quietly, as a message refused after the window left its chat is.
+ * A navigation that leaves it in the box (a refresh of the same chat) keeps
+ * following it; one that takes it along to another chat leaves it there.
+ * One such text at a time, of the account that gave it back (`generation`).
+ */
+export function followMessageBox(port: SessionPort, generation: number): void {
+    followed?.stop();
+    const content = store.get(currentMessageContentAtom);
+    let resetToken = store.get(composerResetTokenAtom);
+    if (!content.trim()) return;
+    const inBox = () => store.get(currentMessageContentAtom) === content && store.get(composerResetTokenAtom) === resetToken;
+    /** The box as it was when a navigation began, until that navigation settles. */
+    let leaving: UnsentDraft | null = null;
+    const subscriptions: Array<() => void> = [];
+    const stop = () => {
+        subscriptions.splice(0).forEach((unsubscribe) => unsubscribe());
+        if (followed === record) followed = null;
+    };
+    const keepFor = (draft: UnsentDraft) => {
+        stop();
+        if (generation === getCredentialGeneration()) port.keepUnsentMessage(draft, null, { silent: true });
+    };
+    /** A navigation settled: the box either let the text go, or still holds it. */
+    const settle = () => {
+        if (!leaving || store.get(threadNavigationSettledAtom) !== store.get(threadNavigationSeqAtom)) return;
+        const draft = leaving;
+        leaving = null;
+        if (store.get(currentMessageContentAtom) !== content) return keepFor(draft);
+        if (getSessionPort().sessionId !== port.sessionId) return stop();
+        resetToken = store.get(composerResetTokenAtom);
+    };
+    const record = {
+        stop,
+        keep: () => {
+            if (leaving) keepFor(leaving);
+            else if (inBox()) keepFor(toUnsentDraft(readComposerDraft(store.get)));
+            else stop();
+        },
+    };
+    followed = record;
+    subscriptions.push(
+        // A navigation moves its counter before it touches the message box.
+        store.sub(threadNavigationSeqAtom, () => {
+            if (!leaving) {
+                if (!inBox()) return stop();
+                leaving = toUnsentDraft(readComposerDraft(store.get));
+            }
+            settle();
+        }),
+        store.sub(threadNavigationSettledAtom, settle),
+        // The user edits or sends it: it is theirs again. A navigation on its
+        // way empties the box itself.
+        store.sub(currentMessageContentAtom, () => { if (!leaving && !inBox()) stop(); }),
+        store.sub(composerResetTokenAtom, () => { if (!leaving) stop(); }),
+    );
+}

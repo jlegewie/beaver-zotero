@@ -129,7 +129,7 @@ import {
 } from "../../../react/atoms/agentRunAtoms";
 import { chatStore } from '../../helpers/runSession';
 import { getRunSession, getSessionPort } from '../../../src/services/agentRuns/runSession';
-import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
+import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
 const runtime = { id: "a", status: "ready", hostWindow: {} } as any;
 initializeWindowRuntime(runtime);
 let presence: ThreadPresence;
@@ -950,15 +950,22 @@ describe("a message sent just before the window opens another chat", () => {
         expect(keep).not.toHaveBeenCalled();
     });
 
+    /** The window opens another chat: its navigation moves on, empties the message box, and settles. */
+    function leaveChat() {
+        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        store.set(currentMessageContentAtom, "");
+        store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
+    }
+
     it("keeps a message refused while its chat was shown for that chat once the window opens another", async () => {
         presence.claim("b", "t", getCredentialGeneration());
         const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage").mockReturnValue(true);
         expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
         expect(keep).not.toHaveBeenCalled();
-        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        leaveChat();
         expect(keep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "my draft" }), null, { silent: true });
         // Only once.
-        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        leaveChat();
         expect(keep).toHaveBeenCalledOnce();
     });
 
@@ -967,7 +974,7 @@ describe("a message sent just before the window opens another chat", () => {
         const keep = vi.spyOn(getSessionPort(), "keepUnsentMessage").mockReturnValue(true);
         await store.set(sendWSMessageAtom, "my draft");
         await store.set(sendWSMessageAtom, "my draft");
-        store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+        leaveChat();
         expect(keep).toHaveBeenCalledOnce();
 
         keep.mockClear();
@@ -977,7 +984,7 @@ describe("a message sent just before the window opens another chat", () => {
             await store.set(sendWSMessageAtom, "my draft");
             // Another account signs in; its navigation keeps nothing of the old one.
             generation = 1;
-            store.set(threadNavigationSeqAtom, (seq) => seq + 1);
+            leaveChat();
             expect(keep).not.toHaveBeenCalled();
         } finally {
             setCredentialAdapter(undefined);

@@ -11,6 +11,7 @@ import {
     undoAgentActionAtom,
     updateAgentActionsAtom,
     withoutActionsAppliedElsewhereAtom,
+    withoutActionsUndoneElsewhereAtom,
 } from '../../agents/agentActions';
 import { markExternalReferenceImportedAtom, markExternalReferenceDeletedAtom } from '../../atoms/externalReferences';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
@@ -379,7 +380,9 @@ export const undoAgentActionsAtom = atom(
             return { undone: [], failed: [] };
         }
         try {
-            return await undoClaimedActions(set, claimed, window);
+            const current = await set(withoutActionsUndoneElsewhereAtom, claimed);
+            if (current.length === 0) return { undone: [], failed: [] };
+            return await undoClaimedActions(set, current, window);
         } finally {
             releaseActions(get, set, claimed);
         }

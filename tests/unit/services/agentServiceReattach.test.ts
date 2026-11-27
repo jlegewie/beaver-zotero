@@ -821,22 +821,26 @@ describe('AgentService run reattach', () => {
             });
         });
 
-        it('does not report an applied action when the client closes on purpose', async () => {
+        it.each([
+            ['while the run reconnects', true],
+            ['while the run is connected', false],
+        ])('reports an applied action whose result the server never confirmed when the client closes on purpose %s', async (_name, dropFirst) => {
             const { finishes, provider } = serializedExecute();
             const service = new AgentService('https://api.example.com', provider);
             const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
             const first = await startRun(service, callbacks);
             first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
             await flush();
-            first.emitClose(1006);
+            if (dropFirst) first.emitClose(1006);
+            // E.g. Stop, sign-out or a library exclusion, while the write is still being applied.
+            service.close();
             finishes[0](applied('req-1'));
             await flush();
 
-            // E.g. sign-out or a library exclusion.
-            service.close();
-            await flush();
-
-            expect(callbacks.onUndeliveredActions).not.toHaveBeenCalled();
+            expect(callbacks.onUndeliveredActions).toHaveBeenCalledExactlyOnceWith({
+                runId: RUN_ID,
+                actions: [expect.objectContaining({ actionId: 'a1' })],
+            });
         });
 
         it('does not report an action whose result the server confirmed', async () => {
@@ -863,7 +867,21 @@ describe('AgentService run reattach', () => {
             expect(callbacks.onUndeliveredActions).not.toHaveBeenCalled();
         });
 
-        it('does not report an action that failed or a run that finished', async () => {
+        /** How a run can end, as the transport sees it. */
+        const endings: Array<[string, (service: AgentService, socket: any) => void]> = [
+            ['done', (service, socket) => { socket.emitMessage({ event: 'done', seq: 3 }); service.close(); }],
+            ['an error, then done (a Stop)', (service, socket) => {
+                socket.emitMessage({ event: 'error', type: 'canceled', message: 'Stopped', seq: 3 });
+                socket.emitMessage({ event: 'done', seq: 4 });
+                service.close();
+            }],
+            ['a deliberate close (Stop, sign-out, a library exclusion, the session ending)', (service) => service.close()],
+        ];
+
+        it.each(endings.flatMap(([name, end]) => [
+            [name, 'before', end] as const,
+            [name, 'after', end] as const,
+        ]))('reports an applied write whose result the server never confirmed when the run ends with %s, the write settling %s', async (_name, settles, end) => {
             const { finishes, provider } = serializedExecute();
             const service = new AgentService('https://api.example.com', provider);
             const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
@@ -871,17 +889,19 @@ describe('AgentService run reattach', () => {
             first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
             first.emitMessage({ event: 'agent_action_execute', request_id: 'req-2', action_id: 'a2' });
             await flush();
+            // One write fails; it changed nothing, so it is never reported.
             finishes[0]({ type: 'agent_action_execute_response', request_id: 'req-1', success: false });
             await flush();
-            finishes[1](applied('req-2'));
-            first.emitMessage({ event: 'done', seq: 2 });
+            if (settles === 'before') finishes[1](applied('req-2'));
+            await flush();
+            end(service, first);
+            if (settles === 'after') finishes[1](applied('req-2'));
             await flush();
 
-            service.close();
-            await flush();
-
-            expect(callbacks.onDone).toHaveBeenCalled();
-            expect(callbacks.onUndeliveredActions).not.toHaveBeenCalled();
+            expect(callbacks.onUndeliveredActions).toHaveBeenCalledExactlyOnceWith({
+                runId: RUN_ID,
+                actions: [expect.objectContaining({ actionId: 'a2' })],
+            });
         });
     });
 

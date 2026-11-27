@@ -12,7 +12,7 @@ import {
 } from "./ui";
 
 import { citationsAtom, citationMapAtom, resetCitationMarkersAtom, mergePageLabelsByAttachmentIdAtom, processCitationsAtom } from "@beaver/agent-core/citations/atoms";
-import { CHANGE_IN_FLIGHT_MS, withSeenAgentActions } from '../../src/services/agentRuns/sessionAgentActions';
+import { CHANGE_IN_FLIGHT_MS } from '../../src/services/agentRuns/sessionAgentActions';
 import { runSessionStore, sessionStoreOf } from '../runtime/runSessionStore';
 import { prepareChatSession, showChatSession, type PendingChatSession } from '../runtime/windowRunSession';
 import { maybeShowCitationTipAtom } from "./citationTip";
@@ -37,7 +37,7 @@ import { clearParkedAnswersAtom, syncParkedCardsAtom } from "../../src/services/
 import { AgentRun, isRunActive } from "@beaver/agent-core/agents/types";
 import { 
     threadAgentActionsAtom,
-    withUnrecordedResults,
+    chatActionsAsShown,
     resumeUnrecordedResultsAtom,
     isCreateItemAgentAction, 
     isImportItemAgentAction,
@@ -557,17 +557,14 @@ export const loadThreadAtom = atom(
         let changesSince = 0;
         /** The chat's actions as the window shows them: those loaded, with what the read may have missed. */
         const effectiveActions = (loadedActions: AgentAction[], runs: AgentRun[]): AgentAction[] =>
-            withSeenAgentActions(loadedActions, port.seenAgentActions(changesSince), shownRunIds(runs));
+            chatActionsAsShown(loadedActions, port.seenAgentActions(changesSince), shownRunIds(runs));
         /**
          * Set the chat's actions once the load commits (a staged load does
          * that later, and a result may be recorded or an action changed
          * meanwhile), with the results the server had yet to record.
          */
         const setLoadedActions = (loadedActions: AgentAction[], runs: AgentRun[]) => {
-            // Kept results are weighed against the server's rows, not
-            // against a change the session saw: a failed undo shows as an
-            // error here while its result still waits to be recorded.
-            set(threadAgentActionsAtom, () => effectiveActions(withUnrecordedResults(loadedActions, shownRunIds(runs)), runs));
+            set(threadAgentActionsAtom, () => effectiveActions(loadedActions, runs));
             set(resumeUnrecordedResultsAtom);
         };
 
@@ -849,7 +846,11 @@ export const loadThreadAtom = atom(
             });
         }
         if (loaded && !observing) chatSet(viewedHistoryRevisionAtom, loadedHistoryRevision);
-        if (!loaded) return loaded;
+        if (!loaded) {
+            // Over, with the message box as it was.
+            if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
+            return loaded;
+        }
         if (!preserveDraft) {
             // Clear sources for now
             set(currentMessageItemsAtom, []);

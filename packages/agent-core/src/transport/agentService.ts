@@ -383,20 +383,24 @@ export class AgentService {
         this.stopAllKeepalives();
     }
 
-    /** Stop carrying the current run; nothing will reattach it. */
     /**
-     * Stop carrying the current run. `reportUndelivered` is for a run the
-     * server keeps after the client let go of it (a failed reattach): actions
-     * it applied whose results never reached the server are reported to its
-     * owner. A deliberate close (Stop, sign-out, a library exclusion) reports
-     * nothing.
+     * Stop carrying the current run; nothing will reattach it.
+     *
+     * Every write Zotero applied for the run whose result the server is not
+     * known to have read is reported to the run's owner, however the run
+     * ends (`done`, an error, Stop, a failed reattach, sign-out, a library
+     * exclusion, the session ending) and whether the write settles before
+     * or after that moment. The owner keeps those results so the writes are
+     * never applied a second time; acknowledging one the server already
+     * holds changes nothing there. The owner also decides what of them may
+     * leave the computer.
      */
-    private dropRun(reportUndelivered = false): void {
+    private dropRun(): void {
         const run = this.run;
         if (!run) return;
         run.end();
         this.run = null;
-        if (reportUndelivered) this.reportUndeliveredActions(run);
+        this.reportUndeliveredActions(run);
     }
 
     /**
@@ -1137,9 +1141,9 @@ export class AgentService {
         const run = this.run;
         if (!run || run.runId !== runId || run.cancelRequested || run.hasHeld || run.terminal || !run.token || !run.reattachable) return false;
         logger(`AgentService: Leaving run ${runId} (${run.state}); the server keeps it`, 1);
+        // The server keeps the run, still waiting on results it never got;
+        // closing reports them (`dropRun`).
         this.close(LEFT_RUN_CLOSE_CODE, 'Run left after a lost connection', { notifyClose: false });
-        // The server keeps the run, still waiting on results it never got.
-        this.reportUndeliveredActions(run);
         return true;
     }
 
@@ -1251,7 +1255,7 @@ export class AgentService {
         this.noteRunEvent(runId, 'reattach_failed', reason);
         // An expired run was ended by the server, which settles a stop too.
         if (reason === 'expired') run.stopSettled = true;
-        this.dropRun(true);
+        this.dropRun();
         this.closeSocket(1000, 'Reattach failed', { notifyClose: false });
         run.callbacks.onReattachFailed?.({
             runId,
@@ -1750,7 +1754,7 @@ export class AgentService {
                         // An error on a socket opened to reattach (an auth
                         // failure, say) is reported here; nothing is left
                         // to reattach.
-                        if (this.run.state === 'reattaching') this.dropRun(true);
+                        if (this.run.state === 'reattaching') this.dropRun();
                     }
                     // Call onError callback
                     this.callbacks.onError(event);

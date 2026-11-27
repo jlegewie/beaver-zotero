@@ -33,6 +33,7 @@ import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atom
 import type { WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
 import type { RunViewer } from './runViewer';
 import type { SeenAgentAction } from './sessionAgentActions';
+import type { RunScope } from './unrecordedResults';
 
 const runEffectAtom = atom(null, (_get, _set, effect: () => void) => {
     effect();
@@ -163,7 +164,7 @@ export interface RunHost {
     /** Replace the chat's actions with saved ones, keeping results not yet recorded. */
     replaceAgentActions(set: Setter, actions: AgentAction[], runIds: ReadonlySet<string>): void;
     /** Applied in Zotero, but the result never reached the server: record it. */
-    recordUndeliveredActions(info: WSUndeliveredActionsInfo, revocationsAtRunStart: number | null): void;
+    recordUndeliveredActions(info: WSUndeliveredActionsInfo, runScope: RunScope): void;
     /**
      * The chat's actions that changed at or after `since` (ms) while the
      * session lived, for a window that opens the chat (`SessionAgentActions`).

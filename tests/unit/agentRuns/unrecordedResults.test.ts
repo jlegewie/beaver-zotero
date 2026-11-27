@@ -15,7 +15,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', async (importOriginal) 
 
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
-import { applyUnrecordedResultsEvent, threadAgentActionsAtom, withUnrecordedResults } from '../../../react/agents/agentActions';
+import { applyUnrecordedResultsEvent, chatActionsAsShown, threadAgentActionsAtom, withoutActionsAppliedElsewhereAtom, withUnrecordedResults } from '../../../react/agents/agentActions';
 import { store } from '../../../react/store';
 
 const info = {
@@ -42,7 +42,12 @@ describe('results of writes that never reached the server', () => {
         published = [];
         // No window: what the instance publishes reaches no one.
         results = new UnrecordedResults((event) => { published.push(event); });
-        (globalThis as any).Zotero.Beaver = { ...((globalThis as any).Zotero.Beaver ?? {}), agentRuns: { unrecorded: results } };
+        (globalThis as any).Zotero.Beaver = {
+            ...((globalThis as any).Zotero.Beaver ?? {}),
+            agentRuns: { unrecorded: results },
+            libraryScopeInitialized: true,
+            searchableLibraryIds: [1],
+        };
     });
 
     afterEach(() => {
@@ -57,7 +62,7 @@ describe('results of writes that never reached the server', () => {
             .mockRejectedValueOnce(new Error('offline'))
             .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
 
-        const recording = results.record(info, 0);
+        const recording = results.record(info, { userId: null, libraries: [] });
         await vi.advanceTimersByTimeAsync(0);
         expect(results.get('action-1')).toMatchObject({ runId: 'run-1', resultData: { zotero_key: 'NOTE1234' } });
 
@@ -75,7 +80,7 @@ describe('results of writes that never reached the server', () => {
 
     it('show as applied in a window that opens the chat later, while the server lacks them', async () => {
         vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-        void results.record(info, 0);
+        void results.record(info, { userId: null, libraries: [] });
         await vi.advanceTimersByTimeAsync(0);
 
         // The window loads the chat from the server, which kept the action unconfirmed.
@@ -100,7 +105,7 @@ describe('results of writes that never reached the server', () => {
         await results.record({ runId: 'run-1', actions: [
             { actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } },
             { actionId: 'action-2', resultData: { zotero_key: 'NOTE5678' } },
-        ] }, 0);
+        ] }, { userId: null, libraries: [] });
 
         const [recorded, undone] = store.get(threadAgentActionsAtom);
         expect(recorded).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
@@ -113,7 +118,7 @@ describe('results of writes that never reached the server', () => {
     it('show as recorded in a load that read the thread before the server had them', async () => {
         vi.spyOn(agentActionsService, 'acknowledgeActions')
             .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
-        await results.record(info, 0);
+        await results.record(info, { userId: null, libraries: [] });
 
         // The load's copy of the thread is from before the acknowledgement.
         const [shown] = withUnrecordedResults([{ ...unconfirmed, status: 'pending', error_details: undefined }], new Set(['run-1']));
@@ -128,7 +133,7 @@ describe('results of writes that never reached the server', () => {
         vi.spyOn(agentActionsService, 'acknowledgeActions')
             .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
         const executed = { toolcallId: 'call-1', actionType: 'create_note', actionData: { title: 'Notes' } };
-        await results.record({ runId: 'run-1', actions: [{ ...info.actions[0], executed }] } as any, 0);
+        await results.record({ runId: 'run-1', actions: [{ ...info.actions[0], executed }] } as any, { userId: null, libraries: [] });
 
         // The load's copy of the thread has no row for the action yet.
         const shown = withUnrecordedResults([], new Set(['run-1']));
@@ -146,13 +151,13 @@ describe('results of writes that never reached the server', () => {
             try { options?.assertDispatch?.(); } catch (error) { dispatchError = error; }
             throw dispatchError;
         });
-        await results.record(info, 0);
+        await results.record(info, { userId: null, libraries: [] });
         expect(dispatchError).toBeInstanceOf(Error);
     });
 
     it('are not recorded once the action was undone', async () => {
         const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-        const recording = results.record(info, 0);
+        const recording = results.record(info, { userId: null, libraries: [] });
         await vi.advanceTimersByTimeAsync(0);
 
         results.forget(['action-1']);
@@ -164,8 +169,8 @@ describe('results of writes that never reached the server', () => {
 
     it('of a chat that was deleted stop being sent, and others carry on', async () => {
         const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-        const deleted = results.record(info, 0, 'thread-1');
-        const other = results.record({ runId: 'run-2', actions: [{ actionId: 'action-2', resultData: {} }] }, 0, 'thread-2');
+        const deleted = results.record(info, { userId: null, libraries: [] }, 'thread-1');
+        const other = results.record({ runId: 'run-2', actions: [{ actionId: 'action-2', resultData: {} }] }, { userId: null, libraries: [] }, 'thread-2');
         await vi.advanceTimersByTimeAsync(0);
         expect(ack).toHaveBeenCalledTimes(2);
 
@@ -188,7 +193,7 @@ describe('results of writes that never reached the server', () => {
             try { options?.assertDispatch?.(); } catch (error) { dispatchError = error; }
             throw dispatchError;
         });
-        const recording = results.record(info, 0, 'thread-1');
+        const recording = results.record(info, { userId: null, libraries: [] }, 'thread-1');
         await vi.advanceTimersByTimeAsync(60_000);
         await recording;
         expect(dispatchError).toBeInstanceOf(Error);
@@ -200,7 +205,7 @@ describe('results of writes that never reached the server', () => {
         const ack = vi.spyOn(agentActionsService, 'acknowledgeActions');
         (globalThis as any).Zotero.Beaver.presence = { isDeleted: (id: string) => id === 'thread-1' };
         try {
-            await results.record(info, 0, 'thread-1');
+            await results.record(info, { userId: null, libraries: [] }, 'thread-1');
         } finally {
             delete (globalThis as any).Zotero.Beaver.presence;
         }
@@ -215,7 +220,7 @@ describe('results of writes that never reached the server', () => {
             success: true, run_id: 'run-1', updated: 0, errors: [],
             skipped: [{ action_id: 'action-1', status: null }],
         } as any);
-        await results.record(info, 0, 'thread-1');
+        await results.record(info, { userId: null, libraries: [] }, 'thread-1');
         expect(results.get('action-1')).toMatchObject({ unknownToServer: true });
         results.resume();
         await vi.advanceTimersByTimeAsync(60_000);
@@ -224,12 +229,107 @@ describe('results of writes that never reached the server', () => {
 
     it('stop being sent when the instance shuts down', async () => {
         const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-        const recording = results.record(info, 0);
+        const recording = results.record(info, { userId: null, libraries: [] });
         await vi.advanceTimersByTimeAsync(0);
 
         results.dispose();
         await vi.advanceTimersByTimeAsync(60_000);
         await recording;
         expect(ack).toHaveBeenCalledTimes(1);
+    });
+
+    it('are never applied a second time, whatever copy of the action a window shows', async () => {
+        vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+        const read = vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([{ ...unconfirmed, status: 'pending', error_details: null }] as any);
+        void results.record(info, { userId: null, libraries: [] });
+        await vi.advanceTimersByTimeAsync(0);
+        // A window shows the action pending (a copy older than the result), and the user presses Apply.
+        const pending = { ...unconfirmed, status: 'pending', error_details: undefined };
+        store.set(threadAgentActionsAtom, [pending]);
+        const free = await store.set(withoutActionsAppliedElsewhereAtom, 'run-1', [pending]);
+        expect(free).toEqual([]);
+        expect(read).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
+        store.set(threadAgentActionsAtom, []);
+    });
+
+    it('of another account are neither shown nor sent, and stay kept for when it signs in again', async () => {
+        let userId = 'user-a';
+        (globalThis as any).Zotero.Beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
+        try {
+            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const recording = results.record(info, { userId: 'user-a', libraries: [] });
+            await vi.advanceTimersByTimeAsync(0);
+            userId = 'user-b';
+            await vi.advanceTimersByTimeAsync(60_000);
+            await recording;
+            expect(ack).toHaveBeenCalledTimes(1);
+            expect(results.get('action-1')).toBeUndefined();
+            expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('error');
+            // A load under the other account does not forget it.
+            userId = 'user-a';
+            expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('applied');
+            ack.mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
+            results.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(ack).toHaveBeenCalledTimes(2);
+            expect(results.get('action-1')).toBeUndefined();
+        } finally {
+            delete (globalThis as any).Zotero.Beaver.account;
+        }
+    });
+
+    it('belong to the account that ran them, also when another signed in before they were reported', async () => {
+        let userId = 'user-b';
+        (globalThis as any).Zotero.Beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
+        try {
+            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            // The run started under user A; the report arrives once user B signed in.
+            await results.record(info, { userId: 'user-a', libraries: [] });
+            expect(ack).not.toHaveBeenCalled();
+            expect(results.get('action-1')).toBeUndefined();
+            expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('error');
+            userId = 'user-a';
+            expect(results.get('action-1')).toMatchObject({ userId: 'user-a' });
+        } finally {
+            delete (globalThis as any).Zotero.Beaver.account;
+        }
+    });
+
+    describe('which copy of an applied action a window shows, whatever order things happen in', () => {
+        const pending = { ...unconfirmed, status: 'pending', error_details: undefined };
+
+        it.each([
+            ['before', 'resolves'],
+            ['while', 'resolves'],
+            ['while', 'fails'],
+        ])('leaves out of an Apply an action whose result was kept %s the server was read (the read %s)', async (when, read) => {
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const record = () => results.record(info, { userId: null, libraries: [] });
+            if (when === 'before') { void record(); await vi.advanceTimersByTimeAsync(0); }
+            vi.spyOn(agentActionsService, 'getActionsForRun').mockImplementation(async () => {
+                if (when === 'while') { void record(); await vi.advanceTimersByTimeAsync(0); }
+                if (read === 'fails') throw new Error('offline');
+                // A copy from before the result: still pending.
+                return [{ ...unconfirmed, status: 'pending', error_details: null }] as any;
+            });
+            store.set(threadAgentActionsAtom, [pending]);
+            expect(await store.set(withoutActionsAppliedElsewhereAtom, 'run-1', [pending])).toEqual([]);
+            expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
+            store.set(threadAgentActionsAtom, []);
+        });
+
+        it('shows the server\'s record over an older pending copy once the result was recorded, and an undo made since over both', async () => {
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
+            await results.record(info, { userId: null, libraries: [] });
+            expect(results.get('action-1')).toBeUndefined();
+            // A window joins with a pending copy (its read, or what the session saw): applied.
+            expect(results.latest(pending)).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
+            expect(chatActionsAsShown([pending], [{ action: pending, partial: true }], new Set(['run-1']))[0].status).toBe('applied');
+            // Undone in a window since: the undo stands.
+            const undone = { ...pending, status: 'undone' };
+            expect(results.latest(undone)).toBe(undone);
+            expect(chatActionsAsShown([pending], [{ action: undone, partial: false }], new Set(['run-1']))[0].status).toBe('undone');
+        });
     });
 });

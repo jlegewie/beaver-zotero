@@ -57,7 +57,7 @@ import { UnrecordedResults } from './unrecordedResults';
 import { UnsentMessages, type UnsentDraft } from './unsentMessages';
 import type { PendingMessage, WriterPurpose } from './runSession';
 import { parkedAnswersInFlightAtom } from './parkedRuns';
-import { readAdmissionHistory } from './threadAdmission';
+import { readAdmissionHistory, threadConflictAtom } from './threadAdmission';
 import { jobWaitAtom } from './jobWait';
 import {
     grantCreatedNoteEditsForRunAtom,
@@ -316,6 +316,126 @@ interface MessageOnCard {
     seen: boolean;
 }
 
+/** A message on its way back to its chat (`InstanceAgentRuns.giveBack`). */
+interface ReturnedMessage {
+    entry: SessionEntry;
+    /** The window that sent it (or retried it), while that window is open. */
+    windowId: string | null;
+    draft: UnsentDraft;
+    /** Its run, when one was installed: the server may have admitted it. */
+    runId: string | null;
+    /** What the notice says the cause was, if anything. */
+    reason?: string | null;
+}
+
+/**
+ * How `giveBack` returns a message to its chat. Every way a message fails
+ * (a refusal, the limit, a failure or Stop before the server admitted it, a
+ * card that left the chat, a scope change, its window closing) comes down to
+ * one of these:
+ *
+ * - `tell`: kept for its chat, and the window that sent it says so (the
+ *   "Message not sent" notice).
+ * - `quiet`: kept, nothing said: the user stopped it, or saw it fail on its
+ *   card.
+ * - `refused`: the server said it refused it, so it certainly was not saved;
+ *   kept, with the notice.
+ *
+ * Unless refused, a message whose run was installed may have reached the
+ * server: the server is asked for the run first, and a run it saved is not
+ * given back. An account change gives nothing back: the previous account's
+ * messages are dropped before its runs are stopped (`forgetMessages`), and
+ * one whose server lookup is still out is dropped when the answer comes.
+ */
+type GiveBackMode = 'tell' | 'quiet' | 'refused';
+
+/**
+ * The message box content an edited message stands for: its text, and the
+ * items, collections and views it attaches. Used to follow an edited retry
+ * like a fresh send.
+ */
+function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttachment[] }): UnsentDraft {
+    const items: UnsentDraft['items'] = [];
+    const collections: UnsentDraft['collections'] = [];
+    const views: UnsentDraft['views'] = [];
+    const fileKeys: string[] = [];
+    const addItem = (ref: { library_ref?: string | null; library_id?: number | null }, key: string) => {
+        const libraryId = resolveLibraryRef(ref);
+        if (libraryId != null) items.push({ libraryId, key });
+    };
+    for (const attachment of prompt.attachments ?? []) {
+        if (attachment.type === 'collection') collections.push(copyIn(attachment));
+        else if (attachment.type === 'saved_search' || attachment.type === 'special_collection') views.push(copyIn(attachment));
+        else if (attachment.type === 'external_file') fileKeys.push(attachment.ext_key);
+        else if (attachment.type === 'table') {
+            // A table is the Zotero item its key names: `<library ref>-<item key>`.
+            const split = attachment.reference.key.lastIndexOf('-');
+            if (split > 0) addItem({ library_ref: attachment.reference.key.slice(0, split) }, attachment.reference.key.slice(split + 1));
+        } else addItem(attachment, attachment.zotero_key);
+    }
+    return {
+        content: prompt.content ?? '',
+        pills: [],
+        items,
+        automaticItemKeys: [],
+        collections,
+        automaticCollections: [],
+        views,
+        files: [],
+        fileKeys,
+        readerAction: null,
+    };
+}
+
+/** How often, and how far apart, the server is asked whether it saved a message's run before it is given back. */
+const ADMISSION_LOOKUPS = 3;
+const ADMISSION_LOOKUP_DELAY_MS = 2_000;
+
+/**
+ * Whether the server saved run `runId`: in its chat's history, or for a new
+ * chat the server may have named without the client hearing, by the run's id.
+ * `unknown` when the lookup failed or the chat's history still reserves the
+ * run without holding it.
+ */
+async function runOnServer(threadId: string | null, runId: string): Promise<{ found: 'saved' | 'absent' | 'unknown'; threadId?: string | null }> {
+    try {
+        if (!threadId) {
+            const { run } = await agentRunService.getRun(runId);
+            return run ? { found: 'saved', threadId: run.thread_id ?? null } : { found: 'absent' };
+        }
+        const history = await readAdmissionHistory(threadId);
+        if (history.runs.some((run) => run.id === runId)) return { found: 'saved', threadId };
+        const { activity } = history;
+        return { found: activity.state === 'active' && (!activity.run_id || activity.run_id === runId) ? 'unknown' : 'absent' };
+    } catch (error) {
+        if (!threadId && (error as { status?: number } | null)?.status === 404) return { found: 'absent' };
+        logger(`agentRuns: reading run ${runId} to settle an unsent message failed: ${error}`, 1);
+        return { found: 'unknown' };
+    }
+}
+
+/**
+ * The server saved run `runId`, which the session took out of its chat (chat
+ * `threadId`): the chat offers the user a refresh, as when the server has
+ * newer messages, which loads it with the run. Only for the chat the session
+ * still is, while it has nothing going (a message on its way would meet the
+ * same difference at the server), and unless a load since shows the run
+ * already. A new chat the server named without the session hearing it is
+ * found in the chat lists.
+ */
+function markSavedElsewhere(session: RunSession, threadId: string | null | undefined, runId: string): void {
+    if (!threadId || session.ended || session.store.get(currentThreadIdAtom) !== threadId || sessionBusy(session)) return;
+    if (shownRun(session, runId)) return;
+    session.store.set(threadConflictAtom, 'thread_tail_mismatch');
+}
+
+/** What became of a message given back (`InstanceAgentRuns.giveBack`). */
+interface GiveBackOutcome {
+    /** Kept for its chat; `saved`: the server has its run (in chat `threadId`); `dropped`: the account changed. */
+    outcome: 'kept' | 'saved' | 'dropped';
+    threadId?: string | null;
+}
+
 /** What the limit on chats at once refuses, said for each thing it refuses. */
 function capacityText(running: number, purpose: WriterPurpose | 'submit'): string {
     const chats = running === 1 ? 'another chat' : `${running} chats`;
@@ -423,10 +543,8 @@ export class InstanceAgentRuns {
             const nextRevocations = Zotero.Beaver?.libraryRevocations ?? 0;
             if (generation !== null && generation !== snapshot.generation) {
                 // Another account's chats: its unsent messages go, not back to a box.
-                this.onCard.clear();
+                this.forgetMessages();
                 this.closeAll('Account changed', 'account');
-                this.unsent.clear();
-                this.sends.clear();
             } else if (nextRevocations !== revocations) this.closeAll('Library access changed');
             revocations = nextRevocations;
             generation = snapshot.generation;
@@ -579,19 +697,29 @@ export class InstanceAgentRuns {
     closeAll(reason: string, cause: StopCause = 'scope'): void {
         for (const entry of [...this.sessions.values()]) {
             const { session } = entry;
-            // A message the server has yet to admit was not sent, nor one on
-            // a failed run's card: each goes back to its chat, and its run
-            // leaves the chat, whose Retry would resend what was read for it.
+            // A message the server has yet to admit, and one on a failed
+            // run's card, go back to their chat unless the server has their
+            // run. Their runs leave the chat at once: a Retry would resend
+            // what was read for them, and the message may be on its way back
+            // to the box. A run the server turns out to have saved is shown
+            // once the user refreshes the chat (`markSavedElsewhere`):
+            // nothing here moves a window or reloads a chat.
             const pending = session.pendingMessage;
             session.pendingMessage = null;
             const send = pending && this.sends.get(pending.token);
-            if (pending && send) this.giveBack(pending.token, send, reason);
+            const returned: ReturnedMessage[] = [];
+            if (pending && send) {
+                this.sends.delete(pending.token);
+                returned.push({ ...send, runId: pending.runId, reason });
+            }
             const onCard = [...this.onCard].filter(([, message]) => message.entry === entry);
             onCard.forEach(([token]) => this.onCard.delete(token));
-            const released = onCard.filter(([, message]) => stillUnsent(message));
-            // Unless the server saved it after all (the connection dropped after it took it).
-            for (const [, message] of released) {
-                void this.giveBackUnlessSaved(entry, message.draft, message.windowId, message.runId, reason, true);
+            for (const [, message] of onCard) if (stillUnsent(message)) returned.push({ ...message, reason });
+            for (const message of returned) {
+                removeRun(session, message.runId!);
+                void this.giveBack(message, 'tell').then((result) => {
+                    if (result.outcome === 'saved') markSavedElsewhere(session, result.threadId, message.runId!);
+                });
             }
             try {
                 // What the stopped runs queued or captured never writes; the
@@ -600,8 +728,6 @@ export class InstanceAgentRuns {
                 session.ownerGeneration++;
                 session.agentService.close(1000, reason);
                 session.store.set(abandonActiveRunLocallyAtom);
-                if (pending && send) removeRun(session, pending.runId);
-                for (const [, message] of released) removeRun(session, message.runId);
                 session.store.set(jobWaitAtom, null);
                 releaseWriter(session);
             } catch (error) {
@@ -939,21 +1065,30 @@ export class InstanceAgentRuns {
             }
             // Not also on the refused run's card: its Retry would be refused
             // too until the chat is refreshed.
-            this.giveBack(message.token, send, reason);
+            this.sends.delete(message.token);
+            this.giveBack({ ...send, reason }, 'refused');
             removeRun(session, message.runId);
         };
         session.commandWindow = () => created.issuerWindowId;
-        session.messageRetried = (runId, replacementRunId, retriedBy, edited) => {
+        session.messageRetried = (runId, replacementRunId, retriedBy, editedPrompt) => {
+            // Told, if the retry is refused, is the window that retried it.
+            const retrier = retriedBy && this.viewers.has(retriedBy) ? retriedBy : null;
             for (const [token, message] of this.onCard) {
                 if (message.entry !== created || message.runId !== runId) continue;
                 this.onCard.delete(token);
-                // The user rewrote it and sent the edit: nothing to give back.
-                if (edited) continue;
+                // The user rewrote it: the edit is followed instead (below).
+                if (editedPrompt) continue;
                 // On its way again: followed until the server admits it, or
                 // it fails again and is on the replacement's card.
-                // Told, if the retry is refused, is the window that retried it.
-                const windowId = retriedBy && this.viewers.has(retriedBy) ? retriedBy : message.windowId;
-                this.sends.set(token, { entry: created, windowId, draft: message.draft, runId: replacementRunId });
+                this.sends.set(token, { entry: created, windowId: retrier ?? message.windowId, draft: message.draft, runId: replacementRunId });
+                session.pendingMessage = { token, runId: replacementRunId };
+            }
+            // An edited message is a message of its own, followed as a send is:
+            // if it fails before the server admits it, it is on its card, and
+            // goes back to its chat's message box once that card is gone.
+            if (editedPrompt) {
+                const token = `send:${++this.sendSeq}`;
+                this.sends.set(token, { entry: created, windowId: retrier, draft: draftFromPrompt(editedPrompt), runId: replacementRunId });
                 session.pendingMessage = { token, runId: replacementRunId };
             }
         };
@@ -992,11 +1127,12 @@ export class InstanceAgentRuns {
             sendNotInstalled: (token, inMessageBox, reason, silent) => {
                 const send = this.sends.get(token);
                 if (send && !send.runId) {
-                    if (inMessageBox) this.sends.delete(token);
-                    else this.giveBack(token, send, reason, !silent);
+                    this.sends.delete(token);
+                    if (!inMessageBox) this.giveBack({ ...send, reason }, silent ? 'quiet' : 'tell');
                 }
                 this.release(token, entry.session.id);
             },
+            sendFollowed: (token) => this.sends.has(token),
             viewerAttached: () => entry.holders.has(holder) && this.viewers.has(holder),
             viewer: () => (entry.holders.has(holder) ? this.viewers.get(holder) ?? null : null),
             onCommand: () => {
@@ -1157,8 +1293,8 @@ export class InstanceAgentRuns {
             this.sends.delete(pending.token);
         }
         if (pending && send) {
-            if (ended === 'removed') this.giveBack(pending.token, send, null);
-            else this.failedBeforeAdmission(pending.token, send, null, ended === 'canceled');
+            if (ended === 'removed') this.giveBack({ ...send, reason: null }, 'tell');
+            else this.failedBeforeAdmission(pending.token, send, ended === 'canceled');
         }
         if (sessionBusy(session)) return;
         // A card whose run left the chat with no retry of it (the chat's
@@ -1166,11 +1302,12 @@ export class InstanceAgentRuns {
         for (const [token, message] of this.onCard) {
             if (message.entry !== entry || shownRun(session, message.runId)) continue;
             this.onCard.delete(token);
-            void this.giveBackUnlessSaved(entry, message.draft, message.windowId, message.runId, message.reason, true);
+            this.giveBack(message, 'tell');
         }
         for (const [token, send] of this.sends) {
             if (send.entry !== entry || send.runId || send.windowId) continue;
-            this.giveBack(token, send, null);
+            this.sends.delete(token);
+            this.giveBack({ ...send, reason: null }, 'tell');
             entry.holders.delete(token);
         }
     }
@@ -1182,15 +1319,15 @@ export class InstanceAgentRuns {
      * message box and nothing is said. A session that no longer shows it
      * gives the message back to its chat; quietly after a Stop.
      */
-    private failedBeforeAdmission(token: string, send: SendRecord, reason: string | null, stopped: boolean): void {
+    private failedBeforeAdmission(token: string, send: SendRecord, stopped: boolean): void {
         this.sends.delete(token);
         const { entry, runId } = send;
         if (!runId || entry.session.ended || !shownRun(entry.session, runId)) {
-            void this.giveBackUnlessSaved(entry, send.draft, send.windowId, runId, reason, !stopped);
+            this.giveBack({ ...send, reason: null }, stopped ? 'quiet' : 'tell');
             return;
         }
         const seen = stopped || [...entry.holders].some((holder) => this.viewers.has(holder));
-        this.onCard.set(token, { entry, windowId: send.windowId, draft: send.draft, runId, reason, seen });
+        this.onCard.set(token, { entry, windowId: send.windowId, draft: send.draft, runId, reason: null, seen });
         logger(`agentRuns: a message of session ${entry.session.id} failed before the server took it; its card keeps it`, 1);
     }
 
@@ -1203,45 +1340,68 @@ export class InstanceAgentRuns {
         for (const [token, message] of this.onCard) {
             if (message.entry !== entry) continue;
             this.onCard.delete(token);
-            if (!stillUnsent(message)) continue;
-            void this.giveBackUnlessSaved(entry, message.draft, message.windowId, message.runId, message.reason, !message.seen);
+            if (stillUnsent(message)) this.giveBack(message, message.seen ? 'quiet' : 'tell');
         }
     }
 
     /**
-     * Give back a message whose run failed before the server admitted it,
-     * unless the chat's history on the server has its run: the connection
-     * may have dropped after the server took it.
+     * Give a message that was not sent back to its chat (`GiveBackMode`).
+     * The caller has already stopped following it (`sends`, `onCard`).
+     * Resolves to what became of it (`GiveBackOutcome`). Its chat is the
+     * one the session is when it goes back, kept for the message whatever
+     * the session becomes meanwhile.
      */
-    private async giveBackUnlessSaved(
+    private giveBack(message: ReturnedMessage, mode: GiveBackMode): Promise<GiveBackOutcome> {
+        const notify = mode !== 'quiet';
+        const reason = message.reason ?? null;
+        if (!message.runId || mode === 'refused') {
+            this.keepUnsent(message.entry, message.draft, message.windowId, reason, notify);
+            return Promise.resolve({ outcome: 'kept' });
+        }
+        return this.keepUnlessSaved(message.entry, message.draft, message.windowId, message.runId, reason, notify);
+    }
+
+    /**
+     * Keep a message whose run may have reached the server, unless the
+     * server has that run: the connection may have dropped after the server
+     * took it, before the client heard. A new chat's run is looked up by its
+     * id, since the server may have saved it before naming the chat here.
+     */
+    private async keepUnlessSaved(
         entry: SessionEntry,
         draft: UnsentDraft,
         windowId: string | null,
-        runId: string | null,
+        runId: string,
         reason: string | null,
         notify: boolean,
-    ): Promise<void> {
+    ): Promise<GiveBackOutcome> {
+        // Where the message goes, decided now: the session may be named
+        // another chat by a later message while the server is asked.
         const threadId = entry.session.store.get(currentThreadIdAtom);
         const generation = Zotero.Beaver?.account?.getGeneration();
-        if (runId) {
-            try {
-                const saved = threadId
-                    ? (await readAdmissionHistory(threadId)).runs.some((run) => run.id === runId)
-                    // A new chat's first run the server may have saved before it named the chat here.
-                    : !!(await agentRunService.getRun(runId)).run;
-                if (saved) return;
-            } catch (error) {
-                logger(`agentRuns: reading run ${runId} to settle an unsent message failed: ${error}`, 1);
-            }
+        const current = () => !this.disposed && generation === Zotero.Beaver?.account?.getGeneration();
+        // A lookup that fails, or a history that still holds the run's
+        // reservation (its insert may be on its way), is no answer yet: the
+        // server is asked again, a bounded number of times. With no answer
+        // by then the message is given back anyway: losing what the user
+        // typed is worse than the chance of it existing twice.
+        for (let attempt = 0; attempt < ADMISSION_LOOKUPS; attempt++) {
+            if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, ADMISSION_LOOKUP_DELAY_MS));
+            if (!current()) return { outcome: 'dropped' };
+            const answer = await runOnServer(threadId, runId);
+            if (answer.found === 'saved') return { outcome: 'saved', threadId: answer.threadId ?? threadId };
+            if (answer.found === 'absent') break;
         }
-        if (this.disposed || generation !== Zotero.Beaver?.account?.getGeneration()) return;
-        this.keepUnsent(entry, draft, windowId, reason, notify);
+        // Another account signed in meanwhile: the message is dropped.
+        if (!current()) return { outcome: 'dropped' };
+        this.keepUnsent(entry, draft, windowId, reason, notify, threadId);
         // The user saw it fail, left, and may have opened the chat again
         // while the server was asked: a window that shows it takes it now.
         const shown = !notify && threadId ? this.byThread.get(threadId) : undefined;
         for (const holder of shown?.holders ?? []) {
             this.viewers.get(holder)?.messageNotSent({ sessionId: shown!.session.id, threadId, threadName: null, reason: null, quiet: true });
         }
+        return { outcome: 'kept' };
     }
 
     /**
@@ -1258,10 +1418,24 @@ export class InstanceAgentRuns {
         releaseWriter(session);
     }
 
-    /** The message of send `token` was not sent: keep it for its chat and, with `notify`, say so. */
-    private giveBack(token: string, send: SendRecord, reason: string | null, notify = true): void {
-        this.sends.delete(token);
-        this.keepUnsent(send.entry, send.draft, send.windowId, reason, notify);
+    /**
+     * The account changed: every message of the previous account goes, kept
+     * or followed, with nothing said. A send still being prepared no longer
+     * holds its session, which ends once nothing else does.
+     */
+    private forgetMessages(): void {
+        for (const [token, send] of this.sends) {
+            send.entry.holders.delete(token);
+            // Its run, installed but not admitted, leaves the chat too.
+            if (send.runId && !send.entry.session.ended) removeRun(send.entry.session, send.runId);
+        }
+        for (const message of this.onCard.values()) {
+            if (stillUnsent(message) && !message.entry.session.ended) removeRun(message.entry.session, message.runId);
+        }
+        this.sends.clear();
+        this.onCard.clear();
+        this.unsent.clear();
+        for (const { session } of this.sessions.values()) session.pendingMessage = null;
     }
 
     /** The session leaves the registry: nothing holds it and it has nothing to do, or the instance shuts down. */
@@ -1316,9 +1490,15 @@ export class InstanceAgentRuns {
      * the window that sent it, which may put it straight back in its message
      * box when it shows the chat.
      */
-    private keepUnsent(entry: SessionEntry, draft: UnsentDraft, windowId: string | null, reason: string | null, notify = true): void {
+    private keepUnsent(
+        entry: SessionEntry,
+        draft: UnsentDraft,
+        windowId: string | null,
+        reason: string | null,
+        notify = true,
+        threadId: string | null = entry.session.store.get(currentThreadIdAtom),
+    ): void {
         const { store } = entry.session;
-        const threadId = store.get(currentThreadIdAtom);
         // A message of a chat deleted meanwhile has nowhere to go.
         if (threadId && Zotero.Beaver?.presence?.isDeleted(threadId)) return;
         const sender = windowId && this.viewers.has(windowId) ? windowId : null;
@@ -1326,7 +1506,9 @@ export class InstanceAgentRuns {
         logger(`agentRuns: a message of session ${entry.session.id} was not sent; kept for ${threadId ?? 'a new chat'}`, 1);
         if (!sender || !notify) return;
         try {
-            this.viewers.get(sender)!.messageNotSent({ sessionId: entry.session.id, threadId, threadName: store.get(currentThreadNameAtom), reason });
+            // The chat's name, while the session still is that chat.
+            const threadName = store.get(currentThreadIdAtom) === threadId ? store.get(currentThreadNameAtom) : null;
+            this.viewers.get(sender)!.messageNotSent({ sessionId: entry.session.id, threadId, threadName, reason });
         } catch (error) {
             logger(`agentRuns: telling a window its message was not sent failed: ${error}`, 1);
         }
@@ -1392,7 +1574,7 @@ export class InstanceAgentRuns {
     private referencesOf(entry: SessionEntry): ExternalRefContext {
         const holder = [entry.issuerWindowId, entry.originWindowId, ...entry.holders]
             .find((id) => !!id && entry.holders.has(id) && this.viewers.has(id));
-        const shown = holder ? this.viewers.get(holder)!.externalReferences() : entry.leftReferences;
+        const shown = holder ? copyIn(this.viewers.get(holder)!.externalReferences()) : entry.leftReferences;
         const { get } = entry.session.store;
         return {
             externalRefs: { ...(shown?.externalRefs ?? {}), ...get(externalReferenceMappingAtom) },

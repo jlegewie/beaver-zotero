@@ -504,20 +504,75 @@ describe('the instance\'s run sessions', () => {
             expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('lost');
         });
 
-        it('is dropped once an edited retry replaced it', async () => {
-            runs.attachWindow('window-1', viewer());
-            await serverHistory();
-            const { port, session } = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
-            fail(port, 'run-1');
-            await flush();
-            port.set('activeRun', streaming('run-2'));
-            session.messageRetried('run-1', 'run-2', 'window-1', true);
-            expect(session.pendingMessage).toBeNull();
-            port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
-            runs.open('window-1', 'thread-2');
-            await flush();
-            expect(runs.listMessagesOnCards()).toEqual([]);
-            expect(runs.listUnsentMessages()).toEqual([]);
+        describe('replaced by an edited retry', () => {
+            const edit = { content: 'rewritten', attachments: [
+                { type: 'item', library_id: 1, zotero_key: 'ITEM0001' },
+                { type: 'collection', library_id: 1, zotero_key: 'COLL0001', name: 'Methods', parent_key: null },
+                { type: 'table', reference: { kind: 'table', key: 'u-TABLE001', title: 'Results' } },
+                { type: 'external_file', ext_key: 'EXTFILE1', filename: 'notes.pdf', content_kind: 'pdf', mime_type: 'application/pdf', file_size: 10 },
+            ] } as any;
+
+            it('follows the edit instead: nothing kept once the server admits it', async () => {
+                runs.attachWindow('window-1', viewer());
+                await serverHistory();
+                const { port, session } = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
+                fail(port, 'run-1');
+                await flush();
+                port.set('activeRun', streaming('run-2'));
+                session.messageRetried('run-1', 'run-2', 'window-1', edit);
+                expect(session.pendingMessage).toEqual({ token: expect.any(String), runId: 'run-2' });
+                session.messageOutcome(session.pendingMessage, 'admitted', null);
+                port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
+                runs.open('window-1', 'thread-2');
+                await flush();
+                expect(runs.listMessagesOnCards()).toEqual([]);
+                expect(runs.listUnsentMessages()).toEqual([]);
+            });
+
+            it('keeps the edit on its card when it fails too, and gives the edit back, with its sources, once the user leaves', async () => {
+                const libraries = (globalThis as any).Zotero.Libraries;
+                (globalThis as any).Zotero.Libraries = { ...libraries, userLibraryID: 1 };
+                onTestFinished(() => { (globalThis as any).Zotero.Libraries = libraries; });
+                const sender = viewer();
+                runs.attachWindow('window-1', sender);
+                await serverHistory();
+                const { port, session } = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
+                fail(port, 'run-1');
+                await flush();
+                port.set('threadRuns', []);
+                port.set('activeRun', streaming('run-2'));
+                session.messageRetried('run-1', 'run-2', 'window-1', edit);
+                fail(port, 'run-2');
+                await flush();
+                expect(runs.listMessagesOnCards()).toEqual([expect.objectContaining({ runId: 'run-2', content: 'rewritten' })]);
+                runs.open('window-1', 'thread-2');
+                await flush();
+                expect(sender.messageNotSent).not.toHaveBeenCalled();
+                const kept = runs.takeUnsentMessage('window-1', 'thread-1');
+                expect(kept).toMatchObject({
+                    content: 'rewritten',
+                    items: [{ libraryId: 1, key: 'ITEM0001' }, { libraryId: 1, key: 'TABLE001' }],
+                    collections: [expect.objectContaining({ zotero_key: 'COLL0001', name: 'Methods' })],
+                    fileKeys: ['EXTFILE1'],
+                });
+            });
+
+            it('follows an edit of a message that was not on a card, should it fail before the server admits it', async () => {
+                const sender = viewer();
+                runs.attachWindow('window-1', sender);
+                await serverHistory();
+                const port = runs.open('window-1', 'thread-1');
+                const session = (runs as any).sessions.get(port.sessionId).session;
+                port.set('threadRuns', [{ ...streaming('run-0'), status: 'completed' }]);
+                port.set('activeRun', streaming('run-2'));
+                session.messageRetried('run-0', 'run-2', 'window-1', edit);
+                // The window had moved on when it failed.
+                runs.open('window-1', 'thread-2');
+                fail(port, 'run-2');
+                await flush();
+                expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'thread-1' }));
+                expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('rewritten');
+            });
         });
 
         it('goes back to the message box at once when the chat\'s saved history replaces its card, with no retry of it', async () => {
@@ -702,16 +757,282 @@ describe('the instance\'s run sessions', () => {
         expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('resolving');
     });
 
-    it('gives back a message the server had yet to admit when a library leaves the scope, and takes its run out of the chat', () => {
-        const sender = viewer();
-        runs.attachWindow('window-1', sender);
-        const { port } = sentMessage('window-1', 'thread-1', 'scope changed', 'run-1');
-        runs.closeAll('Library access changed');
-        expect(sender.messageNotSent).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'thread-1', reason: 'Library access changed' }));
-        expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('scope changed');
-        // Not also on a stopped run's card.
-        expect(port.get('activeRun')).toBeNull();
-        expect(port.get('threadRuns')).toEqual([]);
+    describe('a message the server had yet to admit when a library leaves the scope', () => {
+        it('goes back to its chat when the server does not have its run, and its run leaves the chat', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            const history = await serverHistory();
+            const { port } = sentMessage('window-1', 'thread-1', 'scope changed', 'run-1');
+            runs.closeAll('Library access changed');
+            // Not also on a stopped run's card, whose Retry would send it again.
+            expect(port.get('activeRun')).toBeNull();
+            await flush();
+            expect(port.get('threadRuns')).toEqual([]);
+            expect(history).toHaveBeenCalledWith('thread-1', false);
+            expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'thread-1', reason: 'Library access changed' }));
+            expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('scope changed');
+        });
+
+        it('is not given back when the server admitted it and only its confirmation was lost', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            await serverHistory('run-1');
+            const { port } = sentMessage('window-1', 'thread-1', 'admitted after all', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            expect(runs.listUnsentMessages()).toEqual([]);
+            // Out of the chat at once, so no Retry can resend it meanwhile. The
+            // chat offers a refresh, which shows the run the server has; no
+            // window moves by itself.
+            expect(port.get('activeRun')).toBeNull();
+            expect(port.get('threadConflict')).toBe('thread_tail_mismatch');
+            expect(sender.reloadThread).not.toHaveBeenCalled();
+        });
+
+        it('in a new chat, is looked up by its run, and not given back when the server saved it', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            const lookup = await serverRun('run-1', true);
+            sentMessage('window-1', null, 'first question', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            expect(lookup).toHaveBeenCalledWith('run-1');
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            expect(runs.listUnsentMessages()).toEqual([]);
+        });
+
+        it('in a new chat the server saved and named, moves no window and offers nothing: the chat is in the lists', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+            vi.spyOn(service, 'getRun').mockResolvedValue({ run: { id: 'run-1', thread_id: 'thread-new' } as any, agent_actions: null });
+            const { port } = sentMessage('window-1', null, 'first question', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            expect(runs.listUnsentMessages()).toEqual([]);
+            expect(sender.reloadThread).not.toHaveBeenCalled();
+            expect(port.get('threadConflict')).toBeNull();
+        });
+
+        it('offers no refresh to a chat a load since already shows the saved run in', async () => {
+            runs.attachWindow('window-1', viewer());
+            let answer!: (value: unknown) => void;
+            const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+            vi.spyOn(service, 'getThreadRuns').mockReturnValue(new Promise((resolve) => { answer = resolve; }) as any);
+            const { port } = sentMessage('window-1', 'thread-1', 'saved after all', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            // A window refreshed the chat meanwhile, and the load brought the run in.
+            port.set('threadRuns', [{ ...streaming('run-1'), status: 'canceled' }]);
+            answer({ runs: [{ id: 'run-1' }], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+            await flush();
+            expect(port.get('threadConflict')).toBeNull();
+        });
+
+        it('offers no refresh to a chat that has a new message going by the time the server answers', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            let answer!: (value: unknown) => void;
+            const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+            vi.spyOn(service, 'getThreadRuns').mockReturnValue(new Promise((resolve) => { answer = resolve; }) as any);
+            const { port } = sentMessage('window-1', 'thread-1', 'saved after all', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            port.set('activeRun', streaming('run-2'));
+            answer({ runs: [{ id: 'run-1' }], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+            await flush();
+            expect(port.get('threadConflict')).toBeNull();
+            expect(runs.listUnsentMessages()).toEqual([]);
+        });
+
+        it('goes back to the chat it was typed in, though a later message named the session meanwhile', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            let answer!: (value: unknown) => void;
+            const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+            vi.spyOn(service, 'getRun').mockReturnValue(new Promise((resolve) => { answer = resolve; }) as any);
+            const { port } = sentMessage('window-1', null, 'first question', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            // Another message in the same window starts the chat, and the server names it.
+            port.set('currentThreadId', 'thread-2');
+            port.set('currentThreadName', 'Second question');
+            await flush();
+            answer({ run: null, agent_actions: null });
+            await flush();
+            expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: null, content: 'first question' })]);
+            expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: null, threadName: null }));
+            expect(runs.takeUnsentMessage('window-1', 'thread-2')).toBeNull();
+        });
+
+        it('in a new chat the server never saved, goes back to the next new chat', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            await serverRun('run-1', false);
+            sentMessage('window-1', null, 'first question', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            expect(sender.messageNotSent).toHaveBeenCalledOnce();
+            expect(runs.takeUnsentMessage('window-1', null)?.content).toBe('first question');
+        });
+
+        it('is given back when the server cannot be asked after a few tries, rather than lost', async () => {
+            vi.useFakeTimers();
+            onTestFinished(() => { vi.useRealTimers(); });
+            runs.attachWindow('window-1', viewer());
+            const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+            const history = vi.spyOn(service, 'getThreadRuns').mockRejectedValue(new Error('offline'));
+            sentMessage('window-1', 'thread-1', 'scope changed', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            expect(runs.listUnsentMessages()).toEqual([]);
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(history).toHaveBeenCalledTimes(3);
+            expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('scope changed');
+        });
+
+        it('asks again while the server still reserves its run, and keeps nothing once the run shows as saved', async () => {
+            vi.useFakeTimers();
+            onTestFinished(() => { vi.useRealTimers(); });
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+            const history = vi.spyOn(service, 'getThreadRuns')
+                .mockResolvedValueOnce({ runs: [], tail_run_id: null, activity: { state: 'active', run_id: 'run-1' } } as any)
+                .mockResolvedValue({ runs: [{ id: 'run-1' }], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } } as any);
+            const { port } = sentMessage('window-1', 'thread-1', 'saved late', 'run-1');
+            runs.closeAll('Library access changed');
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(history).toHaveBeenCalledTimes(2);
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            expect(runs.listUnsentMessages()).toEqual([]);
+            expect(port.get('activeRun')).toBeNull();
+            expect(port.get('threadConflict')).toBe('thread_tail_mismatch');
+        });
+
+        it('is admitted once when the server confirms it before the scope change, and nothing is kept', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            const history = await serverHistory();
+            const { session } = sentMessage('window-1', 'thread-1', 'admitted first', 'run-1');
+            session.messageOutcome(session.pendingMessage, 'admitted', null);
+            session.pendingMessage = null;
+            runs.closeAll('Library access changed');
+            await flush();
+            expect(history).not.toHaveBeenCalled();
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            expect(runs.listUnsentMessages()).toEqual([]);
+        });
+    });
+
+    describe('when the account changes', () => {
+        it('drops a message the server had yet to admit, saying nothing of the previous account', async () => {
+            const { account, publish } = fakeAccount();
+            runs.start(account);
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            const history = await serverHistory();
+            const { port } = sentMessage('window-1', 'thread-1', 'old account', 'run-1');
+            port.set('currentThreadName', 'Old account chat');
+            publish(2);
+            await flush();
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            expect(history).not.toHaveBeenCalled();
+            expect(runs.listUnsentMessages()).toEqual([]);
+            expect(runs.listMessagesOnCards()).toEqual([]);
+        });
+
+        it('drops a message given back for a scope change while the server was still being asked', async () => {
+            const { account, publish } = fakeAccount();
+            runs.start(account);
+            let generation = 1;
+            beaver().account.getGeneration = () => generation;
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            let answer!: (value: unknown) => void;
+            const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+            vi.spyOn(service, 'getThreadRuns').mockReturnValue(new Promise((resolve) => { answer = resolve; }) as any);
+            sentMessage('window-1', 'thread-1', 'old account', 'run-1');
+            runs.closeAll('Library access changed');
+            await flush();
+            generation = 2;
+            publish(2);
+            answer({ runs: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
+            await flush();
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            expect(runs.listUnsentMessages()).toEqual([]);
+        });
+
+        it('ends the session of a message still being prepared, which the window had left', async () => {
+            const { account, publish } = fakeAccount();
+            runs.start(account);
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            const port = runs.open('window-1', 'thread-1');
+            port.beginSend(draftOf('preparing'));
+            runs.open('window-1', 'thread-2');
+            await flush();
+            expect(runs.sessionForThread('thread-1')?.sessionId).toBe(port.sessionId);
+            publish(2);
+            await flush();
+            expect(runs.portOf(port.sessionId)).toBeNull();
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            expect(runs.listUnsentMessages()).toEqual([]);
+        });
+    });
+
+    describe('a message given back while it was still being prepared', () => {
+        /** A send from window 1 in a chat window 2 also shows, before its writer is claimed. */
+        function preparing() {
+            runs.attachWindow('window-1', viewer());
+            runs.attachWindow('window-2', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            runs.open('window-2', 'thread-1');
+            const token = port.beginSend(draftOf('/summarize'))!;
+            return { port, token };
+        }
+
+        it('claims no writer once its window closed and it went back to its chat', async () => {
+            const { port, token } = preparing();
+            runs.detachWindow('window-1');
+            await flush();
+            expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: '/summarize' })]);
+            const operation = vi.fn(async () => 'sent');
+            expect(await port.withThreadWriter(operation, { sendToken: token })).toBeUndefined();
+            expect(operation).not.toHaveBeenCalled();
+            expect(port.hasWriter()).toBe(false);
+        });
+
+        it('installs no run when it went back to its chat after the writer was claimed', async () => {
+            const { port, token } = preparing();
+            let refusal: unknown = null;
+            const outcome = await port.withThreadWriter(async (scope) => {
+                // The message goes back (the account changed) while it is prepared.
+                (runs as any).sends.delete(token);
+                try {
+                    await scope.startMessageRun({ prompt: { content: '/summarize' }, threadId: 'thread-1', userId: 'user-1', model: null, modelOptions: {}, sendToken: token } as any);
+                } catch (error) {
+                    refusal = error;
+                    throw error;
+                }
+                return 'sent';
+            }, { sendToken: token });
+            expect(refusal).toMatchObject({ code: 'thread_operation_canceled' });
+            expect(outcome).toBeUndefined();
+            expect(port.get('activeRun')).toBeNull();
+        });
+
+        it('goes on as sent when its window closes once its run is installed, and is not kept', async () => {
+            const { port, token } = preparing();
+            port.set('activeRun', streaming('run-1'));
+            (runs as any).sends.get(token).runId = 'run-1';
+            runs.release(token, port.sessionId);
+            runs.detachWindow('window-1');
+            await flush();
+            expect(runs.listUnsentMessages()).toEqual([]);
+            expect((runs as any).sends.has(token)).toBe(true);
+        });
     });
 
     it('gives back a message on a failed run\'s card when a library leaves the scope, and takes the run out of the chat', async () => {
@@ -724,8 +1045,8 @@ describe('the instance\'s run sessions', () => {
         expect(runs.listMessagesOnCards()).toHaveLength(1);
         runs.closeAll('Library access changed');
         expect(runs.listMessagesOnCards()).toEqual([]);
-        expect(port.get('activeRun')).toBeNull();
         await flush();
+        expect(port.get('activeRun')).toBeNull();
         expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'thread-1', reason: 'Library access changed' }));
         expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('on its card');
     });
@@ -751,12 +1072,15 @@ describe('the instance\'s run sessions', () => {
         await flush();
         expect(runs.listMessagesOnCards()).toHaveLength(2);
         // A Retry found the response saved on the server; an edit replaced the other.
+        await serverHistory();
         saved.port.set('activeRun', { ...streaming('run-1'), status: 'completed' });
-        edited.port.set('activeRun', { ...streaming('run-3'), status: 'error' });
-        edited.session.messageRetried('run-2', 'run-3', 'window-2', true);
+        edited.port.set('activeRun', streaming('run-3'));
+        edited.session.messageRetried('run-2', 'run-3', 'window-2', { content: 'the edit' });
         runs.closeAll('Library access changed');
         expect(runs.listMessagesOnCards()).toEqual([]);
-        expect(runs.listUnsentMessages()).toEqual([]);
+        await flush();
+        // The edit, which the server had yet to admit, goes back; the message it replaced does not.
+        expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-2', content: 'the edit' })]);
         // The saved response stays in the chat.
         expect(saved.port.get('threadRuns')).toEqual([expect.objectContaining({ id: 'run-1', status: 'completed' })]);
     });
@@ -1457,9 +1781,9 @@ describe('the instance\'s run sessions', () => {
         const session = (runs as any).sessions.get(port.sessionId).session;
         const info = { runId: 'run-1', actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }] };
 
-        session.host.recordUndeliveredActions(info, 0);
+        session.host.recordUndeliveredActions(info, { userId: null, libraries: [] });
 
-        expect(record).toHaveBeenCalledExactlyOnceWith(info, 0, 'thread-1');
+        expect(record).toHaveBeenCalledExactlyOnceWith(info, { userId: null, libraries: [] }, 'thread-1');
     });
 
     it('keeps the reference mappings of a window that stops showing a running chat', () => {
@@ -1611,6 +1935,81 @@ describe('the host of a session', () => {
         expect(inputs.agentActions()).toEqual([{ id: 'action-1' }]);
         expect(inputs.confirmUndo([], [])).toBe('undo');
         expect(pressing.confirmUndo).toHaveBeenCalledOnce();
+    });
+
+    it('copies what a window hands it into the instance: the model, the actions and the merge choices', async () => {
+        const { runInNewContext } = await import('node:vm');
+        const foreign = <T>(source: string): T => runInNewContext(`(${source})`) as T;
+        const pressing = viewer({
+            getModel: () => foreign<any>(`{ id: 'pressed-model' }`),
+            agentActions: () => foreign<any>(`[{ id: 'action-1' }]`),
+            actionChanges: () => foreign<any>(`{ keep: 'ITEM0001' }`),
+        });
+        const host = hostFor([pressing]);
+        const inputs = host.commandInputs({ retry: true });
+        for (const value of [inputs.model, inputs.agentActions(), inputs.agentActions()[0], host.actionChanges('action-1')]) {
+            expect([Object.prototype, Array.prototype]).toContain(Object.getPrototypeOf(value));
+        }
+        expect(inputs.model).toEqual({ id: 'pressed-model' });
+        expect(host.actionChanges('action-1')).toEqual({ keep: 'ITEM0001' });
+    });
+
+    describe('an action Zotero applied whose result the server has yet to record', () => {
+        const pending = { id: 'action-1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'create_note', status: 'pending', proposed_data: { title: 'Notes' } } as any;
+        /** A run's setter whose effects run now: the run still owns the chat. */
+        const runNow = ((_atom: unknown, effect: () => void) => effect()) as any;
+
+        /** A host whose session saw `seen` change, with `unrecorded` keeping results. */
+        function seenBy(unrecorded: UnrecordedResults, seen: (host: ReturnType<typeof createViewerRunHost>) => void) {
+            const host = createViewerRunHost({
+                viewers: () => [],
+                origin: () => null,
+                issuer: () => null,
+                owner: () => 'run:s1',
+                threadId: () => 'thread-1',
+                live: () => true,
+                model: () => null,
+                unrecorded: () => unrecorded,
+            });
+            seen(host);
+            return host;
+        }
+
+        async function keptResult() {
+            const { agentActionsService } = await import('@beaver/agent-core/transport/clients/agentActionsService');
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const unrecorded = new UnrecordedResults(() => {});
+            onTestFinished(() => unrecorded.dispose());
+            void unrecorded.record({ runId: 'run-1', actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }] }, { userId: 'account-user', libraries: [] });
+            await flush();
+            return unrecorded;
+        }
+
+        /** As a window that opens the chat shows the action: its read (`loaded`), with what the session saw. */
+        async function shownBy(unrecorded: UnrecordedResults, host: ReturnType<typeof createViewerRunHost>, loaded: any[]) {
+            (globalThis as any).Zotero.Beaver.agentRuns = { unrecorded };
+            onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.agentRuns; });
+            const { chatActionsAsShown } = await import('../../../react/agents/agentActions');
+            return chatActionsAsShown(loaded, host.seenAgentActions(0), new Set(['run-1']));
+        }
+
+        it.each([
+            ['the run\'s update before the result was lost', (host: any) => host.upsertAgentActions(runNow, [pending])],
+            ['a whole copy the run completed with', (host: any) => host.addAgentActions(runNow, [pending])],
+            ['a copy another window showed', (host: any) => host.agentActionsChangedInWindow([pending], null)],
+        ])('shows as applied to a window that opens the chat, over %s', async (_name, see) => {
+            const unrecorded = await keptResult();
+            const shown = await shownBy(unrecorded, seenBy(unrecorded, see), [pending]);
+            expect(shown).toEqual([expect.objectContaining({ id: 'action-1', status: 'applied', result_data: { zotero_key: 'NOTE1234' } })]);
+        });
+
+        it('leaves a copy that settled since (undone in a window) as it is', async () => {
+            const unrecorded = await keptResult();
+            const host = seenBy(unrecorded, (h: any) => h.agentActionsChangedInWindow([{ ...pending, status: 'undone' }], null));
+            expect((await shownBy(unrecorded, host, [pending]))[0].status).toBe('undone');
+        });
+
+
     });
 
     it('notifies once however many windows show the run, for the window that shows it', () => {

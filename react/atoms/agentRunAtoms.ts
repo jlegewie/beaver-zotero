@@ -49,8 +49,6 @@ import {
     stagedReaderActionContextAtom,
     currentMessageFiltersAtom,
     clearComposerAtom,
-    composerResetTokenAtom,
-    currentMessageContentAtom,
 } from './messageComposition';
 import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllowedAtom } from './ui';
 import { currentNoteItemAtom } from './zoteroContext';
@@ -71,7 +69,7 @@ import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { store as windowStore } from '../store';
 import { threadNavigationSeqAtom } from './threadNavigation';
 import type { SessionPort, WriterScope } from '../../src/services/agentRuns/sessionPort';
-import { toUnsentDraft } from './unsentMessages';
+import { followMessageBox, stopFollowingMessageBox, toUnsentDraft } from './unsentMessages';
 import { sessionAtomName } from '../../src/services/agentRuns/sessionState';
 import { runSessionStore } from '../runtime/runSessionStore';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
@@ -205,7 +203,7 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     }
     sendsInFlight.add(chat);
     // A message refused earlier and left in the box is sent now, or refused again.
-    stopKeepWhenLeft?.();
+    stopFollowingMessageBox();
     // The instance follows the message until its outcome is known, also
     // should this window close meanwhile.
     ticket.sendToken = ticket.port.beginSend(toUnsentDraft(ticket.draft));
@@ -216,7 +214,12 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     } finally {
         sendsInFlight.delete(chat);
     }
-    if (ticket.accepted || ticket.generation !== getCredentialGeneration()) return ticket.accepted;
+    if (ticket.accepted) return true;
+    if (ticket.generation !== getCredentialGeneration()) {
+        // Another account's message: dropped, nothing put back or kept.
+        if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, true, null, { silent: true });
+        return false;
+    }
     const inMessageBox = stillShown(ticket);
     // Why this send was refused, when the chat said so.
     const refusal = ticket.port.lastRefusal();
@@ -226,7 +229,7 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     if (inMessageBox) {
         // A message that was not the box's own (a suggestion) goes in an empty box.
         restoreMissingComposerDraft(get, set, ticket.draft);
-        keepWhenLeft(ticket);
+        followMessageBox(ticket.port, ticket.generation);
         // A refusal said why already.
         if (!reason && !stopped) set(addPopupMessageAtom, { type: 'warning', title: 'Message not sent', text: 'Your message is still in the message box.', expire: true });
     }
@@ -235,42 +238,6 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         logger('sendWSMessageAtom: a message that was not sent could not be kept', 1);
     }
     return false;
-}
-
-/** Stops following the refused message the message box holds (`keepWhenLeft`). */
-let stopKeepWhenLeft: (() => void) | null = null;
-
-/**
- * A message refused while the window shows its chat stays in the message
- * box; when the window opens another chat before the user sends or edits it,
- * it is kept for its chat, as one refused after the window left it is. One
- * such message at a time, of the account that sent it.
- */
-function keepWhenLeft(ticket: SendTicket): void {
-    stopKeepWhenLeft?.();
-    const content = windowStore.get(currentMessageContentAtom);
-    const resetToken = windowStore.get(composerResetTokenAtom);
-    if (!content.trim()) return;
-    const unchanged = () => windowStore.get(currentMessageContentAtom) === content
-        && windowStore.get(composerResetTokenAtom) === resetToken
-        && ticket.generation === getCredentialGeneration();
-    const subscriptions: Array<() => void> = [];
-    const stop = () => {
-        subscriptions.splice(0).forEach((unsubscribe) => unsubscribe());
-        if (stopKeepWhenLeft === stop) stopKeepWhenLeft = null;
-    };
-    stopKeepWhenLeft = stop;
-    subscriptions.push(
-        // A navigation moves its counter before it clears the message box.
-        windowStore.sub(threadNavigationSeqAtom, () => {
-            const leaving = unchanged();
-            stop();
-            // The user saw it refused: kept quietly, put back when the chat opens.
-            if (leaving) ticket.port.keepUnsentMessage(toUnsentDraft(readComposerDraft(windowStore.get)), null, { silent: true });
-        }),
-        windowStore.sub(currentMessageContentAtom, () => { if (!unchanged()) stop(); }),
-        windowStore.sub(composerResetTokenAtom, stop),
-    );
 }
 
 /**
@@ -293,7 +260,7 @@ export function withThreadWriter<T>(
         const sessionSet = ((atom: object, ...args: unknown[]) =>
             scope.set(sessionAtomName(atom), ...args)) as unknown as Setter;
         return operation(guardedSet, sessionSet, scope);
-    }, { capacityChecked: ticket.capacityChecked });
+    }, { capacityChecked: ticket.capacityChecked, sendToken: ticket.sendToken });
 }
 
 /**

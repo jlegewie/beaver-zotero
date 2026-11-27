@@ -7,7 +7,7 @@ import { StopIcon, GlobalSearchIcon, ArrowUpLineIcon } from '../icons/icons';
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai';
 import { newThreadAtom, currentThreadIdAtom } from '../../atoms/threads';
 import { currentMessageContentAtom, currentMessagePillsAtom, pendingPillInsertsAtom, composerResetTokenAtom, pendingAttachmentTokensAtom, clearComposerAtom, composerSourceSearchTextAtom } from '../../atoms/messageComposition';
-import { sendWSMessageAtom, isWSChatPendingAtom, answerPendingApprovalsAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, beginApprovalVerdictAtom, releaseApprovalVerdictAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
+import { sendWSMessageAtom, isWSChatPendingAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
 import { pendingApprovalsAtom, agentActionsByRunAtom } from '../../agents/agentActions';
 import { isCoveredByFullAccess, runApprovalPolicyAtom } from '../../../src/services/agentRuns/runApprovalPolicy';
 import RunPermissionButton, { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
@@ -50,7 +50,7 @@ import { useActionPopupResolver } from '../../hooks/useActionPopupResolver';
 import { useStopRun } from '../../hooks/useStopRun';
 import { sendComposedMessageAtom } from '../../atoms/actions';
 import { composerSendBlockAtom } from '../../atoms/featureCredits';
-import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
+import { answerApprovalsAtClick } from '../../agents/approvalVerdict';
 
 const HIGH_INPUT_TOKEN_WARNING_THRESHOLD = 100_000;
 
@@ -186,7 +186,6 @@ const InputArea: React.FC<InputAreaProps> = ({
     // Pending approval state (for deferred tools)
     // With parallel tool calls, there can be multiple pending approvals
     const pendingApprovalsMap = useAtomValue(pendingApprovalsAtom);
-    const answerPendingApprovals = useSetAtom(answerPendingApprovalsAtom);
     const clearComposer = useSetAtom(clearComposerAtom);
     const hasPendingApprovals = pendingApprovalsMap.size > 0;
     const isAwaitingApproval = hasPendingApprovals && !isParked;
@@ -242,8 +241,6 @@ const InputArea: React.FC<InputAreaProps> = ({
     // A new message waiting for a stopped response to end says so in the
     // presence bar.
     const stoppingPreviousRun = useAtomValue(stoppingPreviousRunAtom);
-    const beginApprovalVerdict = useSetAtom(beginApprovalVerdictAtom);
-    const releaseApprovalVerdict = useSetAtom(releaseApprovalVerdictAtom);
     // Note: while an ask_user_question request is pending (and no approval is),
     // Sidebar renders AskUserQuestionPanel INSTEAD of this component, so no
     // question-mode handling is needed here.
@@ -618,28 +615,27 @@ const InputArea: React.FC<InputAreaProps> = ({
      */
     const handleApprovalVerdict = (approved: boolean, withInstructions: boolean) => {
         if (pendingApprovalsMap.size === 0) return;
-        // Claimed before the wait below, and synchronously, so the first of two
-        // quick clicks is the one that decides.
-        if (!beginApprovalVerdict()) return;
         // As in sendMessage: pick up a composition the user has just committed.
         const content = editorHandleRef.current?.flushPendingText() ?? messageContent;
         const instructions = withInstructions && content.trim().length > 0 ? content : null;
         // The cards the user was actually answering, taken now. Tearing down a
-        // note preview below can take over a second, and a parallel approval
+        // note preview first can take over a second, and a parallel approval
         // arriving in that window was neither counted on the button they
         // pressed nor on screen for them to read.
         const actionIds = [...pendingApprovalsMap.keys()];
-        logger(`${approved ? 'Approving' : 'Rejecting'} ${actionIds.length} pending approval(s)${instructions ? ' with instructions' : ''}`);
-        void (async () => {
-            try {
-                // Runs in this tick — the body before the first await does.
-                if (instructions) clearComposer();
-                await dismissActiveEditNotePreview();
-                answerPendingApprovals({ actionIds, approved, userInstructions: instructions });
-            } finally {
-                releaseApprovalVerdict();
+        const box = { text: store.get(currentMessageContentAtom), resetToken: store.get(composerResetTokenAtom) };
+        // Bound to this chat at the click, also should the window show another by the time it is answered.
+        const claimed = answerApprovalsAtClick({ actionIds, approved, userInstructions: instructions }, (answered) => {
+            // The instructions went out with the answer: they leave the message
+            // box, unless it holds something else by now (another chat, more text).
+            if (instructions && answered > 0
+                && store.get(currentMessageContentAtom) === box.text
+                && store.get(composerResetTokenAtom) === box.resetToken) {
+                clearComposer();
             }
-        })();
+        });
+        if (!claimed) return;
+        logger(`${approved ? 'Approving' : 'Rejecting'} ${actionIds.length} pending approval(s)${instructions ? ' with instructions' : ''}`);
     };
 
     const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {

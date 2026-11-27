@@ -21,6 +21,7 @@ import { showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import type { WindowRuntime } from '../../src/runtime/instance';
 import { tryGetWindowRuntime } from './windowRuntime';
 import { shownSessionIdAtom } from '../atoms/runActivity';
+import { keepFollowedMessageBox } from '../atoms/unsentMessages';
 
 let projection: RunProjection | null = null;
 /** The port of the session this window shows, once it shows one. */
@@ -63,8 +64,10 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
     attached = runtime;
     show(registry.open(runtime.id, null));
     // Stop applying session state as soon as the window starts closing; the
-    // registry stops counting the window as a viewer itself.
+    // registry stops counting the window as a viewer itself. Text that went
+    // back into the message box is kept for its chat first.
     Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
+        keepFollowedMessageBox();
         projection?.detach();
         projection = null;
         attached = null;

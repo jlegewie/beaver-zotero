@@ -153,9 +153,12 @@ vi.mock('../../../src/services/agentRuns/parkedRuns', async (importOriginal) => 
 
 vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
+    const { withSeenAgentActions } = await import('../../../src/services/agentRuns/sessionAgentActions');
     return {
         threadAgentActionsAtom: atom<unknown[]>([]),
         withUnrecordedResults: vi.fn((actions: unknown[]) => actions),
+        // The window's composition, with no kept results.
+        chatActionsAsShown: vi.fn((loaded: any[], seen: any[], runIds: Set<string>) => withSeenAgentActions(loaded, seen, runIds)),
         resumeUnrecordedResultsAtom: atom(null, () => {}),
         isCreateItemAgentAction: vi.fn(() => false),
         isImportItemAgentAction: vi.fn(() => false),
@@ -208,7 +211,7 @@ import {
 } from '../../../react/atoms/threads';
 import { isLibraryTabAtom } from '../../../react/atoms/ui';
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
-import { threadAgentActionsAtom, validateAppliedAgentAction, withUnrecordedResults } from '../../../react/agents/agentActions';
+import { chatActionsAsShown, threadAgentActionsAtom, validateAppliedAgentAction } from '../../../react/agents/agentActions';
 import { processToolReturnResults } from '../../../react/agents/toolResultProcessing';
 import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
@@ -402,8 +405,8 @@ describe('chat navigation', () => {
             // Validated as the window shows it, not as the read had it.
             expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen[0]);
             expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen[1]);
-            // Kept results are weighed against the server's rows, before the session's changes.
-            expect(withUnrecordedResults).toHaveBeenCalledWith([action('a1', 'run-1', 'pending')], expect.any(Set));
+            // The read and the session's changes meet in one place.
+            expect(chatActionsAsShown).toHaveBeenCalledWith([action('a1', 'run-1', 'pending')], expect.any(Array), expect.any(Set));
             // The live run is the session's, left as it is.
             expect(store.get(activeRunAtom)).toBe(live);
             // Its tool returns from before the window opened the chat.
@@ -466,15 +469,15 @@ describe('chat navigation', () => {
             store.set(currentThreadIdAtom, 'thread-1');
             store.set(activeRunAtom, { id: 'run-9', status: 'in_progress', model_messages: [], user_prompt: { content: 'x' } } as any);
             getThreadRunsMock.mockResolvedValue({ runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'active', run_id: 'run-9' } });
-            vi.mocked(withUnrecordedResults).mockClear();
+            vi.mocked(chatActionsAsShown).mockClear();
 
             expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
 
             expect(store.get(threadAgentActionsAtom)).toEqual([seen]);
             // Checked against Zotero though the server had no row for it.
             expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen);
-            // Kept results are weighed against the server's rows (none here).
-            expect(withUnrecordedResults).toHaveBeenCalledWith([], new Set(['run-9']));
+            // The server had no row for it (none read).
+            expect(chatActionsAsShown).toHaveBeenCalledWith([], expect.any(Array), new Set(['run-9']));
         });
     });
 
@@ -487,6 +490,17 @@ describe('chat navigation', () => {
 
             expect(store.get(currentThreadIdAtom)).toBeNull();
             expect(store.get(threadNavigationSeqAtom)).toBe(before + 1);
+        });
+
+        it('settles a load that failed: it is over, and left the message box as it was', async () => {
+            const { threadNavigationSettledAtom } = await import('../../../react/atoms/threadNavigation');
+            getThreadRunsMock.mockRejectedValue(new Error('offline'));
+            const before = store.get(threadNavigationSeqAtom);
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(false);
+
+            expect(store.get(threadNavigationSeqAtom)).toBe(before + 1);
+            expect(store.get(threadNavigationSettledAtom)).toBe(before + 1);
         });
 
         it('counts a load', async () => {

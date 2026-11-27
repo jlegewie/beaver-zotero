@@ -33,13 +33,10 @@ import { useVisibleReconnect } from '../../hooks/useVisibleReconnect';
 import { useReattachResolutionView } from '../agentRuns/RunResolutionNotices';
 import { REATTACH_CHECKING_SHORT, REATTACH_STILL_RUNNING_SHORT } from '@beaver/agent-core/transport/connectionFailure';
 import {
-    answerPendingApprovalsAtom,
     approvalVerdictInFlightAtom,
     autoReplacementPendingRunIdsAtom,
-    beginApprovalVerdictAtom,
     findToolCallName,
     isRunReconnectingAtom,
-    releaseApprovalVerdictAtom,
     sendAskUserQuestionResponseAtom,
     sendCreditConfirmationResponseAtom,
     setRunPermissionModeAtom,
@@ -74,7 +71,7 @@ import { resolveToolCallLabelEnrich } from '../../utils/toolCallLabelEnrich';
 import { openNoteByKey } from '../../utils/sourceUtils';
 import { resolveItemReference, resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { shortItemTitle } from '../../../src/utils/zoteroUtils';
-import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
+import { answerApprovalsAtClick, setPermissionModeAtClick } from '../../agents/approvalVerdict';
 import { getActionLabel, getActionTitle } from '../../host/zotero/components/agentActionViewHelpers';
 import {
     getChangesCardHeading,
@@ -243,9 +240,6 @@ function useApprovalControls(runId: string | null, approvals: readonly PendingAp
     const policy = useAtomValue(runApprovalPolicyAtom);
     const isVerdictInFlight = useAtomValue(approvalVerdictInFlightAtom);
     const isReconnecting = useAtomValue(isRunReconnectingAtom);
-    const beginVerdict = useSetAtom(beginApprovalVerdictAtom);
-    const releaseVerdict = useSetAtom(releaseApprovalVerdictAtom);
-    const answerPendingApprovals = useSetAtom(answerPendingApprovalsAtom);
     const setRunPermissionMode = useSetAtom(setRunPermissionModeAtom);
 
     const mode: RunPermissionMode = isFullAccessGrantedForRun(policy, runId) ? 'full_access' : 'ask';
@@ -256,19 +250,11 @@ function useApprovalControls(runId: string | null, approvals: readonly PendingAp
 
     const onDecide = useCallback((approved: boolean) => {
         if (approvals.length === 0 || isReconnecting) return;
-        if (!beginVerdict()) return;
         // Taken now: an approval arriving while the preview is torn down was
-        // not on the card the user answered.
-        const actionIds = approvals.map((approval) => approval.actionId);
-        void (async () => {
-            try {
-                await dismissActiveEditNotePreview();
-                answerPendingApprovals({ actionIds, approved });
-            } finally {
-                releaseVerdict();
-            }
-        })();
-    }, [approvals, isReconnecting, beginVerdict, releaseVerdict, answerPendingApprovals]);
+        // not on the card the user answered. Answered in the chat shown at
+        // the click.
+        answerApprovalsAtClick({ actionIds: approvals.map((approval) => approval.actionId), approved });
+    }, [approvals, isReconnecting]);
 
     const onPermissionChange = useCallback(async (next: RunPermissionMode) => {
         if (!runId) return;
@@ -276,13 +262,9 @@ function useApprovalControls(runId: string | null, approvals: readonly PendingAp
             setRunPermissionMode({ runId, fullAccess: false });
             return;
         }
-        // The grant is applied even when the teardown fails, as on the
-        // in-stream card: the user has decided.
-        try {
-            await dismissActiveEditNotePreview();
-        } finally {
-            setRunPermissionMode({ runId, fullAccess: true });
-        }
+        // As on the in-stream card: applied once the note preview is gone,
+        // in the chat shown at the click.
+        await setPermissionModeAtClick(runId, true);
     }, [runId, setRunPermissionMode]);
 
     return {

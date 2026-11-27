@@ -95,7 +95,7 @@ import {
     isFullAccessGrantedForRun,
     runApprovalPolicyAtom,
 } from '../../../../src/services/agentRuns/runApprovalPolicy';
-import { dismissActiveEditNotePreview } from '../editNotePreviewLifecycle';
+import { setPermissionModeAtClick } from '../../../agents/approvalVerdict';
 import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
 
@@ -497,13 +497,9 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         // editor, even from a card of another tool, so tear it down first — as
         // every other surface that applies or rejects an action does. The grant
         // is applied either way: a teardown that fails must not strand the card
-        // on a decision the user has already made.
-        let approvedCount = 0;
-        try {
-            await dismissActiveEditNotePreview();
-        } finally {
-            approvedCount = setRunPermissionMode({ runId, fullAccess: true });
-        }
+        // on a decision the user has already made. Granted in the chat shown
+        // at the click.
+        const approvedCount = await setPermissionModeAtClick(runId, true);
         // Refused when the run ended while the preview was being torn down.
         // Nothing was sent, so release the card rather than leaving it waiting
         // for a reply that cannot come.

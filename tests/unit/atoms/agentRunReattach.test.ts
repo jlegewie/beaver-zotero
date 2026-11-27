@@ -445,11 +445,42 @@ describe('a run reattaching after its connection dropped', () => {
         let unrecorded: UnrecordedResults;
         beforeEach(() => {
             unrecorded = new UnrecordedResults((event) => applyUnrecordedResultsEvent(store.get, store.set, event));
-            (globalThis as any).Zotero.Beaver = { ...((globalThis as any).Zotero.Beaver ?? {}), agentRuns: { unrecorded } };
+            (globalThis as any).Zotero.Beaver = {
+                ...((globalThis as any).Zotero.Beaver ?? {}),
+                agentRuns: { unrecorded },
+                libraryScopeInitialized: true,
+                searchableLibraryIds: [1],
+            };
             onTestFinished(() => {
                 unrecorded.dispose();
                 delete (globalThis as any).Zotero.Beaver.agentRuns;
             });
+        });
+
+        it('is kept for the user who ran it when the report comes after another account signed in', async () => {
+            let generation = 1;
+            let userId = 'user-a';
+            setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
+            const beaver = (globalThis as any).Zotero.Beaver;
+            beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
+            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            try {
+                const callbacks = await startRun();
+                const runId = store.get(activeRunAtom)!.id;
+                // The account changes while the write settles; its report comes after.
+                generation = 2;
+                userId = 'user-b';
+                callbacks.onUndeliveredActions?.({ runId, actions: [{ actionId: 'action-1', resultData: { collection_key: 'ABCD1234' } }] });
+                await vi.waitFor(() => expect([...(unrecorded as any).results.values()]).toHaveLength(1));
+                expect(unrecorded.get('action-1')).toBeUndefined();
+                expect(ack).not.toHaveBeenCalled();
+                userId = 'user-a';
+                expect(unrecorded.get('action-1')).toMatchObject({ userId: 'user-a', runId });
+            } finally {
+                ack.mockRestore();
+                delete beaver.account;
+                setCredentialAdapter(undefined);
+            }
         });
 
         it('is recorded as applied, on the card and with the backend', async () => {
@@ -511,7 +542,7 @@ describe('a run reattaching after its connection dropped', () => {
                 actions: ['action-1', 'action-2', 'action-3', 'action-4', 'action-5'].map((actionId) => (
                     { actionId, resultData: { collection_key: 'LOCAL' } }
                 )),
-            }, 0);
+            }, { userId: null, libraries: [] });
 
             // One the server does not have was still applied in Zotero, so it
             // stays applied as Zotero has it.
@@ -540,7 +571,7 @@ describe('a run reattaching after its connection dropped', () => {
             await unrecorded.record({
                 runId: 'run-1',
                 actions: [{ actionId: 'action-1', resultData: {} }],
-            }, 0);
+            }, { userId: null, libraries: [] });
 
             expect(load).toHaveBeenCalledWith('run-1');
             expect(store.get(threadAgentActionsAtom).map((action) => [action.id, action.status]))
@@ -560,7 +591,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
-                }, 0);
+                }, { userId: null, libraries: [] });
 
                 // Zotero has the change, so the card offers Undo, not Apply.
                 const expected = { status: 'applied', result_data: { zotero_key: 'NOTE1234' }, error_details: undefined };
@@ -597,7 +628,7 @@ describe('a run reattaching after its connection dropped', () => {
                         resultData: { zotero_key: 'NOTE1234' },
                         executed: { actionId: 'action-1', actionType: 'create_note', actionData: { title: 'Sent' }, toolcallId: 'call-1' },
                     }],
-                }, 0);
+                }, { userId: null, libraries: [] });
 
                 expect(store.get(threadAgentActionsAtom)).toEqual([expect.objectContaining({
                     id: 'action-1',
@@ -636,7 +667,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
-                }, 0);
+                }, { userId: null, libraries: [] });
                 await vi.advanceTimersByTimeAsync(0);
                 expect(ack).toHaveBeenCalledTimes(1);
 
@@ -677,7 +708,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
-                }, 0);
+                }, { userId: null, libraries: [] });
                 await vi.advanceTimersByTimeAsync(0);
 
                 store.set(undoAgentActionAtom, 'action-1');
@@ -708,7 +739,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
-                }, 0);
+                }, { userId: null, libraries: [] });
                 await vi.advanceTimersByTimeAsync(0);
 
                 store.set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed', { stage: 'undo' });
@@ -749,7 +780,7 @@ describe('a run reattaching after its connection dropped', () => {
                     resultData: { zotero_key: 'OLD12345' },
                     executed: { actionId: 'action-1', actionType: 'create_note', actionData: {}, toolcallId: 'call-1' },
                 }],
-            }, 0);
+            }, { userId: null, libraries: [] });
             await vi.waitFor(() => expect(load).toHaveBeenCalled());
 
             // Undone and applied again, creating a new note.
@@ -772,18 +803,17 @@ describe('a run reattaching after its connection dropped', () => {
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
             const update = vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
-            libraryRevocationsMock.mockReturnValue(1);
             try {
+                // Library 42 was searchable when the run started, and no longer is.
                 await unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
-                }, 0);
+                }, { userId: null, libraries: [42] });
                 store.set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed');
 
                 expect(ack).not.toHaveBeenCalled();
                 expect(update).not.toHaveBeenCalled();
             } finally {
-                libraryRevocationsMock.mockReturnValue(0);
                 ack.mockRestore();
                 update.mockRestore();
             }
@@ -806,7 +836,7 @@ describe('a run reattaching after its connection dropped', () => {
                     resultData: { zotero_key: 'NOTE1234' },
                     executed: { actionId: 'action-1', actionType: 'create_note', actionData: {}, toolcallId: 'call-1' },
                 }],
-            }, 0);
+            }, { userId: null, libraries: [] });
             await vi.waitFor(() => expect(ack).toHaveBeenCalled());
 
             store.set(undoAgentActionAtom, 'action-1');
@@ -834,7 +864,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
-                }, 0);
+                }, { userId: null, libraries: [] });
                 await vi.advanceTimersByTimeAsync(31 * 60_000);
                 await recording;
                 const attempts = ack.mock.calls.length;
@@ -873,7 +903,7 @@ describe('a run reattaching after its connection dropped', () => {
                     resultData: { zotero_key: 'NOTE1234' },
                     executed: { actionId: 'action-1', actionType: 'create_note', actionData: {}, toolcallId: 'call-1' },
                 }],
-            }, 0);
+            }, { userId: null, libraries: [] });
 
             store.set(loadThread, []);
             await vi.waitFor(() => expect(store.get(threadAgentActionsAtom)).toHaveLength(1));
@@ -902,7 +932,7 @@ describe('a run reattaching after its connection dropped', () => {
                     resultData: { zotero_key: 'NOTE1234' },
                     executed: { actionId: 'action-1', actionType: 'create_note', actionData: {}, toolcallId: 'call-1' },
                 }],
-            }, 0);
+            }, { userId: null, libraries: [] });
             await vi.waitFor(() => expect(ack).toHaveBeenCalled());
 
             store.set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed');
@@ -926,7 +956,7 @@ describe('a run reattaching after its connection dropped', () => {
             const recording = unrecorded.record({
                 runId: 'run-1',
                 actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
-            }, 0);
+            }, { userId: null, libraries: [] });
             await vi.waitFor(() => expect(ack).toHaveBeenCalled());
 
             store.set(undoAgentActionAtom, 'action-1');
@@ -941,12 +971,16 @@ describe('a run reattaching after its connection dropped', () => {
         it('does not dispatch for an account that changed while the request waited', async () => {
             store.set(threadAgentActionsAtom, []);
             let generation = 1;
+            let userId = 'user-a';
             setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
+            const beaver = (globalThis as any).Zotero.Beaver;
+            beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
             try {
                 let dispatchError: unknown = null;
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                     .mockImplementation(async (_runId, _links, options) => {
                         generation = 2;
+                        userId = 'user-b';
                         try { options?.assertDispatch?.(); } catch (error) { dispatchError = error; }
                         throw dispatchError;
                     });
@@ -954,12 +988,13 @@ describe('a run reattaching after its connection dropped', () => {
                 await unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: {} }],
-                }, 0);
+                }, { userId: 'user-a', libraries: [] });
 
                 expect(dispatchError).toMatchObject({ code: 'ACCOUNT_CHANGED' });
                 expect(ack).toHaveBeenCalledTimes(1);
                 ack.mockRestore();
             } finally {
+                delete beaver.account;
                 setCredentialAdapter(undefined);
             }
         });
@@ -968,22 +1003,24 @@ describe('a run reattaching after its connection dropped', () => {
             store.set(threadAgentActionsAtom, []);
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockResolvedValue({ success: true, run_id: 'run', updated: 1, errors: [] } as any);
-            libraryRevocationsMock.mockReturnValue(1);
 
+            // Library 42 was searchable when the run started, and no longer is.
             await unrecorded.record({
                 runId: 'run-1',
                 actions: [{ actionId: 'action-1', resultData: {} }],
-            }, 0);
+            }, { userId: null, libraries: [42] });
 
             expect(ack).not.toHaveBeenCalled();
             ack.mockRestore();
-            libraryRevocationsMock.mockReturnValue(0);
         });
 
-        it('stops retrying once the account changes', async () => {
+        it('stops retrying once another account signs in', async () => {
             store.set(threadAgentActionsAtom, []);
             let generation = 1;
+            let userId = 'user-a';
             setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
+            const beaver = (globalThis as any).Zotero.Beaver;
+            beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
             vi.useFakeTimers();
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
@@ -992,15 +1029,17 @@ describe('a run reattaching after its connection dropped', () => {
                 const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: {} }],
-                }, 0);
+                }, { userId: 'user-a', libraries: [] });
                 await vi.advanceTimersByTimeAsync(0);
                 generation = 2;
+                userId = 'user-b';
                 await vi.advanceTimersByTimeAsync(60_000);
                 await recording;
 
                 expect(ack).toHaveBeenCalledTimes(1);
                 ack.mockRestore();
             } finally {
+                delete beaver.account;
                 setCredentialAdapter(undefined);
                 vi.useRealTimers();
             }
@@ -1042,7 +1081,7 @@ describe('a run reattaching after its connection dropped', () => {
                 const recording = unrecorded.record({
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: {} }],
-                }, 0);
+                }, { userId: null, libraries: [] });
                 await vi.advanceTimersByTimeAsync(2_000);
                 await recording;
 

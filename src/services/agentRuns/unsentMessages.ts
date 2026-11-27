@@ -39,6 +39,8 @@ export interface UnsentDraft {
     automaticCollections: CollectionReference[];
     views: ViewAttachment[];
     files: unknown[];
+    /** External files by key, for a draft rebuilt from a sent message (its window looks them up). */
+    fileKeys?: string[];
     readerAction: { item: UnsentItemRef; selection: unknown; location?: unknown } | null;
 }
 
@@ -88,6 +90,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
         automaticCollections: union(earlier.automaticCollections, later.automaticCollections, json),
         views: union(earlier.views, later.views, json),
         files: union(earlier.files, later.files, json),
+        fileKeys: union(earlier.fileKeys ?? [], later.fileKeys ?? [], String),
         readerAction: later.readerAction ?? earlier.readerAction,
     };
 }

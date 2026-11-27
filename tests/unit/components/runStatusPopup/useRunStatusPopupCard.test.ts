@@ -67,6 +67,20 @@ vi.mock('../../../../react/host/zotero/editNotePreviewLifecycle', () => ({
     dismissActiveEditNotePreview: mocks.dismissPreview,
 }));
 vi.mock('../../../../react/utils/sourceUtils', () => ({ openNoteByKey: mocks.openNoteByKey }));
+// The chat's session as the popup reaches it at a click: a verdict claims, answers and releases there.
+vi.mock('../../../../src/services/agentRuns/runSession', async (importOriginal) => {
+    let claimed = false;
+    const port = {
+        sessionId: 'session-1',
+        set: (name: string, args: unknown) => {
+            if (name === 'beginApprovalVerdict') return claimed ? false : (claimed = true);
+            if (name === 'releaseApprovalVerdict') return void (claimed = false);
+            if (name === 'answerPendingApprovals') return mocks.answerPendingApprovals(args);
+            if (name === 'setRunPermissionMode') return mocks.setRunPermissionMode(args);
+        },
+    };
+    return { ...(await importOriginal<object>()), getSessionPort: () => port };
+});
 vi.mock('../../../../react/utils/toolCallLabelEnrich', () => ({
     resolveToolCallLabelEnrich: vi.fn(async () => null),
 }));

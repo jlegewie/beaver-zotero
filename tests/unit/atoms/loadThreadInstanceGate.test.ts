@@ -164,6 +164,7 @@ vi.mock('../../../react/agents/agentActions', async () => {
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
         withUnrecordedResults: (actions: unknown[]) => actions,
+        chatActionsAsShown: (actions: unknown[]) => actions,
         resumeUnrecordedResultsAtom: atom(null, () => {}),
     };
 });
