@@ -48,3 +48,14 @@ export async function renameThread(threadId: string, name: string): Promise<void
         console.error('Error renaming thread:', error);
     }
 }
+
+/**
+ * Stops the chat's response from a chat list, as the Stop button inside that
+ * chat would, without opening it. The instance stops it by its id, in
+ * whichever window it shows, or none.
+ */
+export function stopChatFromList(threadId: string): void {
+    void Zotero.Beaver?.agentRuns?.stopChat(threadId).catch((error: unknown) => {
+        console.error('Error stopping chat:', error);
+    });
+}

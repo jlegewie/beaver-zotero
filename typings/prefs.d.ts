@@ -74,6 +74,7 @@ declare namespace _ZoteroTypes {
       "onboardingSignInTextShown": boolean;
       "tableNoCreditsNoticeDismissed": boolean;
       "interruptedThread": string;
+      "unseenChats": string;
       "beaverTabsToRestore": string;
       "tableWindowsToRestore": string;
       "threadsClaimKey": string;

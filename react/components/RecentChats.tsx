@@ -11,8 +11,9 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { convertUTCToLocal } from '../utils/dateUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
-import ThreadRunIndicator from './ThreadRunIndicator';
-import { runActivityAtom, threadRunStatusLabel, useThreadRunStatus } from '../atoms/runActivity';
+import ThreadRunIndicator, { UnseenMark } from './ThreadRunIndicator';
+import { threadRunStatusLabel, unseenChatsAtom, unseenLabel, useThreadRunStatus } from '../atoms/runActivity';
+import { useChatAttention } from '../hooks/useChatAttention';
 import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { getReaderOrNoteContextItem } from '../utils/zoteroTabContext';
@@ -47,12 +48,13 @@ function formatCompactTime(utcDateString: string): string {
 const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadData) => void }> = ({ thread, onSelect }) => {
     const status = useThreadRunStatus(thread.id, thread.awaitingInput);
     const statusLabel = threadRunStatusLabel(status);
+    const unseen = useAtomValue(unseenChatsAtom)[thread.id];
     return (
         <div
             className="recent-chats-item"
             role="button"
             tabIndex={0}
-            aria-label={`${thread.name || 'Unnamed conversation'}, ${formatCompactTime(thread.updatedAt)}${statusLabel ? `, ${statusLabel}` : ''}`}
+            aria-label={`${thread.name || 'Unnamed conversation'}, ${formatCompactTime(thread.updatedAt)}${statusLabel ? `, ${statusLabel}` : ''}${unseen ? `, ${unseenLabel(unseen).toLowerCase()}` : ''}`}
             onClick={() => onSelect(thread)}
             onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -62,9 +64,10 @@ const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadDat
             }}
         >
             <span className="recent-chats-item-title">
-                <span className="recent-chats-item-name truncate" dir="auto">
+                <span className={`recent-chats-item-name truncate${unseen ? ' thread-name-unseen' : ''}`} dir="auto">
                     {thread.name || 'Unnamed conversation'}
                 </span>
+                {unseen && <UnseenMark outcome={unseen} />}
                 <ThreadRunIndicator status={status} />
             </span>
             <span className="recent-chats-item-time">
@@ -89,7 +92,7 @@ const RecentChats: React.FC = () => {
     const views = useAtomValue(threadViewsAtom);
     const loadPage = useSetAtom(loadThreadPageAtom);
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
-    const activity = useAtomValue(runActivityAtom);
+    const attention = useChatAttention();
     const { ctx, filter } = useMemo(() => {
         const ctx = !isLibraryTab && selectedTabId ? getReaderOrNoteContextItem(selectedTabId) : null;
         const lookup = ctx ? buildRecentChatsItemLookup(ctx.libraryId, ctx.keys, searchableLibraryIds) : null;
@@ -109,15 +112,14 @@ const RecentChats: React.FC = () => {
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
     const recent = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
     const contextType: ContextType = useItems ? ctx?.source === 'reader' ? 'file' : 'note' : 'recent';
-    // Chats with a response going stay findable when older than the recent
-    // ones: listed first, the open chat aside.
-    const busy = contextType === 'recent'
-        ? activity
-            .map((entry) => (entry.threadId ? entities.get(entry.threadId) : undefined))
-            .filter((thread): thread is ThreadData => !!thread && thread.id !== currentThreadId
-                && !recent.some((row) => row.id === thread.id) && !isThreadInstanceMismatch(scope ?? null, thread))
+    // Chats that need the user, then those responding, come first, older ones
+    // too, as in the history: the open chat aside, each chat once. A list of
+    // the chats about a file or note shows only those.
+    const first = contextType === 'recent'
+        ? [...attention.needsInput, ...attention.responding]
+            .filter((thread) => thread.id !== currentThreadId && !isThreadInstanceMismatch(scope ?? null, thread))
         : [];
-    const threads = [...busy, ...recent];
+    const threads = [...first, ...recent.filter((row) => !first.some((thread) => thread.id === row.id))];
     const fetchError = activeView.error;
     const isLoaded = activeView.status === 'ready' || activeView.status === 'error';
     const isFetching = activeView.status === 'loading';

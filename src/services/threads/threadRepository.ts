@@ -14,6 +14,7 @@ import {
 } from "./threadMatches";
 import { isTransientNetworkError } from "./isTransientNetworkError";
 import { classifyChatLoadError } from "./chatLoadError";
+import { currentZoteroInstanceRef } from "../../utils/zoteroInstanceIdentity";
 import type {
     ThreadData,
     ThreadItemFilter,
@@ -163,6 +164,17 @@ export class ThreadRepository {
     private changedAt = new Map<string, number>();
     private mutationTails = new Map<string, Promise<unknown>>();
     private disposeSubscription?: () => void;
+    /** The account generation and user the default list was loaded for at sign-in. */
+    private preloadedFor: string | null = null;
+    /**
+     * New chats this instance listed itself (`rememberNewChat`). Every
+     * unfiltered list (no search, no item filter) contains them, whatever a
+     * page load answers and in whatever order the answers come: a load never
+     * removes one. Only the chat's deletion (here, or found on the server)
+     * and an account change drop it. Rows are ordered by their own update
+     * time, so the server's copy of the chat takes its usual place.
+     */
+    private listedHere = new Set<string>();
     private entities = new Map<string, ThreadData>();
     private views = new Map<string, ThreadListViewState>();
     private generation = 0;
@@ -269,6 +281,7 @@ export class ThreadRepository {
     }
     removeThread(id: string) {
         this.tombstones.add(id);
+        this.listedHere.delete(id);
         this.changedAt.set(id, ++this.revision);
         const entities = this.entities;
         if (!entities.has(id)) return;
@@ -382,9 +395,10 @@ export class ThreadRepository {
                       );
                 const rows = response.data.map(threadModelToThreadData);
                 this.upsertThreads({ threads: rows, stamp });
+                const ids = rows.map((t) => t.id);
                 return (v) => ({
                     ...v,
-                    ids: rows.map((t) => t.id),
+                    ids: query ? ids : mergeIds(ids, [...this.listedHere]),
                     cursor: response.next_cursor,
                     hasMore: response.has_more,
                     otherInstanceCount:
@@ -623,6 +637,7 @@ export class ThreadRepository {
     }
     resetThreadStore() {
         this.metadataLoads.clear();
+        this.listedHere.clear();
         this.revision++;
         this.tombstones.clear();
         this.changedAt.clear();
@@ -642,11 +657,74 @@ export class ThreadRepository {
         if (this.disposeSubscription) return;
         setThreadAgentName(ZOTERO_AGENT_NAME);
         this.disposeSubscription = account.subscribe((snapshot) => {
-            if (snapshot.generation === this.accountGeneration) return;
-            this.accountGeneration = snapshot.generation;
-            this.resetThreadStore();
-            Zotero.Beaver.presence.reset(snapshot.generation);
+            if (snapshot.generation !== this.accountGeneration) {
+                this.accountGeneration = snapshot.generation;
+                this.resetThreadStore();
+                Zotero.Beaver.presence.reset(snapshot.generation);
+            }
+            const userId = snapshot.session?.user?.id;
+            const preload = userId ? `${snapshot.generation}:${userId}` : null;
+            if (preload && preload !== this.preloadedFor) {
+                this.preloadedFor = preload;
+                this.preloadDefaultView(userId!);
+            }
         });
+    }
+    /**
+     * Load the list every history surface starts from (this profile's chats,
+     * and the pinned ones), once per sign-in, so what the chat-history button
+     * shows about parked chats is known before any list opens.
+     */
+    private preloadDefaultView(userId: string): void {
+        const scope = currentZoteroInstanceRef() ?? undefined;
+        const key = threadViewKey({ userId, showAll: false, scope });
+        void this.loadThreadPage({ key, query: "", scope, includeOtherCount: scope !== undefined });
+        void this.loadPinnedThreads({ key, scope });
+    }
+    /**
+     * A new chat this instance started was named by the server: list it now,
+     * from what the instance knows, in the entities and in every unfiltered
+     * list (no search, no item filter), so every window finds it while it
+     * responds and after, whether or not a list load has brought it yet. The
+     * next load of a list replaces the entry with the server's.
+     */
+    rememberNewChat(id: string, name: string | null): void {
+        if (this.entities.has(id) || this.tombstones.has(id)) return;
+        this.listedHere.add(id);
+        const now = new Date().toISOString();
+        const instance = currentZoteroInstanceRef();
+        this.upsertThreads({
+            threads: [{
+                id,
+                name: name ?? "",
+                createdAt: now,
+                updatedAt: now,
+                zoteroUserId: instance?.zoteroUserId ?? null,
+                zoteroLocalId: instance?.zoteroLocalId ?? null,
+                isPinned: false,
+                agentName: ZOTERO_AGENT_NAME,
+                awaitingInput: null,
+            }],
+            stamp: this.stamp(),
+        });
+        const views = new Map(this.views);
+        for (const [key, view] of this.views) {
+            // `threadViewKey` of a list with no search and no item filter.
+            const [, filter, query, scope] = key.split("|");
+            if (filter === "" && query === "" && scope !== undefined) views.set(key, { ...view, ids: mergeIds(view.ids, [id]) });
+        }
+        this.change({ views });
+    }
+    /**
+     * What a chat's run waits on now that it ended in this instance: the open
+     * cards of the run it parked, or nothing. Saves waiting for the next list
+     * load to learn it from the server.
+     */
+    setAwaitingInput(id: string, awaitingInput: Readonly<Record<string, number>> | null): void {
+        const current = this.entities.get(id);
+        if (!current) return;
+        if (JSON.stringify(current.awaitingInput ?? null) === JSON.stringify(awaitingInput)) return;
+        this.patchThread(id, { awaitingInput });
     }
     invalidateViews(): void {
         this.revision++;
@@ -749,6 +827,7 @@ export class ThreadRepository {
     markThreadDeleted(id: string): void {
         this.removeThread(id);
         Zotero.Beaver.presence.invalidate(id, true);
+        Zotero.Beaver.agentRuns?.chatSeen?.(id);
     }
     /**
      * Delete a chat, for window `windowId`. The chat is reserved first, so no

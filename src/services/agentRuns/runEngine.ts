@@ -3178,11 +3178,11 @@ export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnection
         set,
         reason: string,
         options?: { rememberInterruptedThread?: boolean },
-    ) => {
+    ): 'parked' | 'interrupted' | null => {
         const session = sessionOf(get);
         // Latch first: a send still preparing has nothing to close or abandon.
         session.clientShutDown = true;
-        if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) { releaseWriter(session); return; }
+        if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) { releaseWriter(session); return null; }
         // A run waiting only on cards parks rather than ending with the
         // client, so they can be answered next time. Best effort: the server
         // also parks such a run when its socket closes.
@@ -3193,7 +3193,9 @@ export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnection
         session.agentService.close(1000, reason);
         // A parked run was not interrupted: its card is waiting in the chat.
         if (options?.rememberInterruptedThread && !parked) rememberInterruptedThread(session, get);
+        const interrupted = !parked && isRunActive(get(activeRunAtom));
         set(abandonActiveRunLocallyAtom);
+        return parked ? 'parked' : interrupted ? 'interrupted' : null;
     },
 );
 

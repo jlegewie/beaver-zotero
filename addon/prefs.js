@@ -144,6 +144,11 @@ pref("tableNoCreditsNoticeDismissed", false);
 // cleared by the "chat interrupted" popup on the next start.
 pref("interruptedThread", "");
 
+// Chats whose response ended while no window showed them, marked in the chat
+// lists until opened (JSON: threadId/userId/outcome/endedAt; bounded). Records
+// of another Beaver account are dropped once a different account signs in.
+pref("unseenChats", "");
+
 // Beaver tabs open when Beaver last closed them for a restart, a plugin
 // reload or the last main window closing (JSON). Reopened and cleared when a
 // main window that can host them next loads; never written to Zotero's

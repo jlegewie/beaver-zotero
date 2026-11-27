@@ -1490,6 +1490,11 @@
     background-color: var(--beaver-fill-bar);
 }
 
+/* The limit on chats responding at once holds Send. */
+[id^="beaver-pane-"] .capacity-bar {
+    background-color: var(--beaver-fill-bar);
+}
+
 /* High token usage warning. */
 [id^="beaver-pane-"] .high-token-usage-warning-bar {
     background-color: var(--tag-yellow-senary);
@@ -4010,6 +4015,66 @@
     border-radius: 4px;
 }
 
+/* ───── Other chats' state on the chat-history button ─────
+   (`ChatActivityButton`: the sidebar's history button, the separate window's
+   sidebar toggle while the sidebar is hidden.) Quiet on purpose: noticed when
+   looked for, not while reading. Nothing here changes the button's size. */
+[id^="beaver-pane-"] .chat-activity-button {
+    position: relative;
+}
+
+/* Another chat waits for the user: the list's awaiting-input dot, in the
+   glyph's free top-right corner. */
+[id^="beaver-pane-"] .chat-activity-needs-input::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 1.5px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+    pointer-events: none;
+}
+
+/* Another chat is responding: the two bubbles of the history glyph take
+   turns fading, like a conversation going on. Stops at once with the class. */
+[id^="beaver-pane-"] .chat-activity-working svg path {
+    animation: chat-activity-turns 2.4s ease-in-out infinite;
+}
+[id^="beaver-pane-"] .chat-activity-working svg path:nth-child(2) {
+    animation-delay: -1.2s;
+}
+
+/* The sidebar toggle's glyph keeps its frame still; its panel (the divider
+   and the two lines) fades instead. */
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(1) {
+    animation: none;
+}
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(2) {
+    animation-delay: 0s;
+}
+
+@keyframes chat-activity-turns {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+/* Reduced motion: no animation, but a still mark that tells working from
+   idle: the smaller bubble filled, or the panel's lines drawn heavier. */
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .chat-activity-working svg path {
+        animation: none !important;
+    }
+    [id^="beaver-pane-"] .chat-activity-working:not(.chat-activity-panel) svg path:last-child {
+        fill: currentColor;
+        fill-opacity: 0.6;
+    }
+    [id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:last-child {
+        stroke-width: 2.5;
+    }
+}
+
 /* ───── Recent Chats (Home View) ───── */
 
 [id^="beaver-pane-"] .recent-chats-header {
@@ -4090,6 +4155,39 @@
     width: 10px;
     height: 12px;
     flex-shrink: 0;
+}
+
+/* A chat whose response ended while no window showed it, until opened: its
+   title in the primary weight of the list's emphasis. */
+[id^="beaver-pane-"] .thread-name-unseen {
+    font-weight: 600;
+    color: var(--fill-primary);
+}
+
+/* ...and when that response failed or was stopped before it finished, a small
+   alert after the title, in the list's quiet grey. */
+[id^="beaver-pane-"] .thread-unseen-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--fill-tertiary);
+}
+
+/* Stop on a responding row: the filled square reads larger than the line
+   icons beside it, so it is drawn smaller. */
+[id^="beaver-pane-"] .thread-row-stop svg {
+    transform: scale(0.8);
+}
+
+/* While a responding row shows Stop, its spinner gives way, keeping its
+   place so the title does not move. */
+[id^="beaver-pane-"] .thread-list-item-hovered .thread-run-indicator,
+[id^="beaver-pane-"] .thread-list-item:focus-within .thread-run-indicator {
+    visibility: hidden;
 }
 
 [id^="beaver-pane-"] .recent-chats {
@@ -4500,6 +4598,24 @@
 #beaver-pane-window .beaver-window-nav-row-menu-open .thread-run-indicator,
 #beaver-pane-window .beaver-window-nav-row:focus-within .thread-run-indicator {
     margin-right: 30px;
+}
+
+#beaver-pane-window .beaver-window-nav-row .thread-unseen-mark {
+    margin-right: 8px;
+}
+
+/* A responding row shows Stop beside its menu button: its spinner gives way
+   to Stop, and the name fades out under both. */
+#beaver-pane-window .beaver-window-nav-row-responding:hover .thread-run-indicator,
+#beaver-pane-window .beaver-window-nav-row-responding.beaver-window-nav-row-menu-open .thread-run-indicator,
+#beaver-pane-window .beaver-window-nav-row-responding:focus-within .thread-run-indicator {
+    visibility: hidden;
+}
+
+#beaver-pane-window .beaver-window-nav-row-responding:hover .beaver-window-nav-row-name,
+#beaver-pane-window .beaver-window-nav-row-responding.beaver-window-nav-row-menu-open .beaver-window-nav-row-name,
+#beaver-pane-window .beaver-window-nav-row-responding:focus-within .beaver-window-nav-row-name {
+    mask-image: linear-gradient(to right, #000 calc(100% - 52px), transparent calc(100% - 26px));
 }
 
 #beaver-pane-window .beaver-window-nav-row-menu {

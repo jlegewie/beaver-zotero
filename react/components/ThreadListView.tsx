@@ -20,8 +20,8 @@ import { ChipButton } from './agentRuns/requestChips/ChipButton';
 import { CSSIcon, CSSItemTypeIcon } from './icons/zotero';
 import ThreadFilterMenu from './ui/menus/ThreadFilterMenu';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import ThreadRunIndicator from './ThreadRunIndicator';
-import { runActivityByThreadAtom, threadRunStatus, threadRunStatusLabel } from '../atoms/runActivity';
+import ThreadRunIndicator, { StopChatButton, UnseenMark } from './ThreadRunIndicator';
+import { runActivityByThreadAtom, threadRunStatus, threadRunStatusLabel, unseenChatsAtom, unseenLabel } from '../atoms/runActivity';
 
 interface ThreadListViewProps {
     isWindow?: boolean;
@@ -62,8 +62,10 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     } = history;
     const fetchError = view.error;
     const activityByThread = useAtomValue(runActivityByThreadAtom);
-    // Chats with a run going first, then pinned ones, then the date groups.
-    const { running: runningThreads, pinned: listedPinned, groups: listedGroups } = history.listed;
+    const unseenChats = useAtomValue(unseenChatsAtom);
+    // Chats that need the user, then those responding, then pinned ones,
+    // then the date groups.
+    const { needsInput: needsInputThreads, responding: respondingThreads, pinned: listedPinned, groups: listedGroups } = history.listed;
 
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState('');
@@ -175,8 +177,9 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     // The rendered order, as a value that only changes when a row is added,
     // removed or moved — the moments a stationary pointer lands on a new row.
     const rowOrderKey = useMemo(
-        () => `${runningThreads.map(t => t.id).join(',')}|${listedPinned.map(t => t.id).join(',')}|${listedGroups.map(g => g.threads.map(t => t.id).join(',')).join(',')}`,
-        [runningThreads, listedPinned, listedGroups]
+        () => [needsInputThreads, respondingThreads, listedPinned, ...listedGroups.map(g => g.threads)]
+            .map(threads => threads.map(t => t.id).join(',')).join('|'),
+        [needsInputThreads, respondingThreads, listedPinned, listedGroups]
     );
     useLayoutEffect(() => {
         syncHoverToPointer();
@@ -226,6 +229,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         const pinPending = history.isPinPending(thread.id);
         const status = threadRunStatus(activityByThread.get(thread.id), thread.awaitingInput);
         const statusLabel = threadRunStatusLabel(status);
+        const unseen = unseenChats[thread.id];
 
         return (
             <div
@@ -234,7 +238,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 className={`thread-list-item ${isEditing ? 'thread-list-item-editing' : ''} ${isHovered ? 'thread-list-item-hovered' : ''}`}
                 role={isEditing ? undefined : 'button'}
                 tabIndex={isEditing ? undefined : 0}
-                aria-label={isEditing ? undefined : `${threadName}, ${formatTimeAgo(thread.updatedAt)}${isCurrent ? ', current chat' : ''}${thread.isPinned ? ', pinned' : ''}${statusLabel ? `, ${statusLabel}` : ''}${isForeign ? `, ${FOREIGN_THREAD_TITLE}` : ''}`}
+                aria-label={isEditing ? undefined : `${threadName}, ${formatTimeAgo(thread.updatedAt)}${isCurrent ? ', current chat' : ''}${thread.isPinned ? ', pinned' : ''}${statusLabel ? `, ${statusLabel}` : ''}${unseen ? `, ${unseenLabel(unseen).toLowerCase()}` : ''}${isForeign ? `, ${FOREIGN_THREAD_TITLE}` : ''}`}
                 onClick={() => {
                     if (!isEditing) {
                         handleSelectThread(thread);
@@ -266,9 +270,10 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                         />
                     ) : (
                         <div className="thread-list-item-title">
-                            <div className="thread-list-item-name truncate" dir="auto">
+                            <div className={`thread-list-item-name truncate${unseen ? ' thread-name-unseen' : ''}`} dir="auto">
                                 {highlightMatch(threadName, activeQuery)}
                             </div>
+                            {unseen && <UnseenMark outcome={unseen} />}
                             <ThreadRunIndicator status={status} />
                         </div>
                     )}
@@ -308,6 +313,9 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                         </div>
                     ) : (
                         <div className="display-flex gap-3">
+                            {status?.kind === 'running' && (
+                                <StopChatButton threadId={thread.id} name={threadName} className="scale-11" />
+                            )}
                             <IconButton
                                 icon={thread.isPinned ? PinOffIcon : PinIcon}
                                 variant="ghost-secondary"
@@ -444,10 +452,16 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
 
             {/* Thread list */}
             <div className="flex-1 min-h-0 overflow-y-auto px-1" ref={scrollRef}>
-                {runningThreads.length > 0 && (
+                {needsInputThreads.length > 0 && (
                     <div>
-                        <div className="thread-group-header">Running</div>
-                        {runningThreads.map(renderThreadRow)}
+                        <div className="thread-group-header">Needs your input</div>
+                        {needsInputThreads.map(renderThreadRow)}
+                    </div>
+                )}
+                {respondingThreads.length > 0 && (
+                    <div>
+                        <div className="thread-group-header">Responding</div>
+                        {respondingThreads.map(renderThreadRow)}
                     </div>
                 )}
                 {listedPinned.length > 0 && (

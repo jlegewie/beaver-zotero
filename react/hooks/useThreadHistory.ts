@@ -22,11 +22,11 @@ import {
     isPinPending,
     EMPTY_THREAD_VIEW,
 } from '../atoms/threadList';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { groupThreadsByDate, type ThreadDateGroupRows } from '../utils/threadDateGroups';
 import { confirmAndDeleteThread, renameThread as renameThreadAction } from '../utils/threadActions';
-import { listRunningFirst, runActivityAtom } from '../atoms/runActivity';
+import { withoutAttentionChats } from '../atoms/runActivity';
+import { useChatAttention, useZoteroInstanceRef } from './useChatAttention';
 import type { ThreadItemFilter, ThreadListViewState } from '../../src/services/threads/types';
 
 /** Stable identity for "no rows", so the memos below are not invalidated per render. */
@@ -69,12 +69,13 @@ export interface ThreadHistory {
     /** The rows on screen: pinned group plus date groups. */
     visibleRows: ThreadData[];
     /**
-     * The rows as every history list shows them: chats with a run going first
-     * (most recently started first), then the pinned ones, then the date
-     * groups, each chat once. A search or an item filter lists what matches,
-     * in the usual order, with no running group.
+     * The rows as every history list shows them: the chats that need the
+     * user's input, then those responding (`useChatAttention`), then the
+     * pinned ones, then the date groups, each chat once. A search or an item
+     * filter lists what matches, in the usual order, with neither of the
+     * first two groups.
      */
-    listed: { running: ThreadData[]; pinned: ThreadData[]; groups: ThreadDateGroupRows[] };
+    listed: { needsInput: ThreadData[]; responding: ThreadData[]; pinned: ThreadData[]; groups: ThreadDateGroupRows[] };
     currentThreadId: string | null;
     isPinPending: (threadId: string) => boolean;
     /** Opens the chat. Resolves to whether it is now the open chat. */
@@ -108,24 +109,13 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
     const setThreadPinned = useSetAtom(setThreadPinnedAtom);
     const loadThread = useSetAtom(loadThreadAtom);
-    const activity = useAtomValue(runActivityAtom);
+    const attention = useChatAttention();
 
     const [searchQuery, setSearchQuery] = useState('');
     const [activeQuery, setActiveQuery] = useState('');
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // Read live — the Zotero account id can appear or disappear when the user
-    // logs in or out without this hook's host remounting. Memoized on its
-    // values because the helper returns a fresh object each call.
-    const liveInstance = currentZoteroInstanceRef();
-    const instanceUserId = liveInstance?.zoteroUserId ?? null;
-    const instanceLocalId = liveInstance?.zoteroLocalId ?? null;
-    const instanceRef = useMemo<ThreadInstanceRef | null>(
-        () => (instanceUserId === null && instanceLocalId === null
-            ? null
-            : { zoteroUserId: instanceUserId, zoteroLocalId: instanceLocalId }),
-        [instanceUserId, instanceLocalId]
-    );
+    const instanceRef: ThreadInstanceRef | null = useZoteroInstanceRef();
     const scope = showAllInstances ? undefined : (instanceRef ?? undefined);
 
     // Which view this render is showing. Search, item filter and instance scope
@@ -240,18 +230,14 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         () => groupThreadsByDate(showPinnedGroup ? visibleRows.filter(t => !t.isPinned) : visibleRows),
         [showPinnedGroup, visibleRows]
     );
-    const listed = useMemo(
-        () => listRunningFirst(
-            showPinnedGroup ? activity : [],
-            entities,
-            pinnedThreads,
-            groups,
-            (thread) => showAllInstances || !isThreadInstanceMismatch(instanceRef, {
-                zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId,
-            }),
-        ),
-        [activity, entities, pinnedThreads, groups, showPinnedGroup, showAllInstances, instanceRef]
-    );
+    const listed = useMemo(() => {
+        const shownGroups = showPinnedGroup ? attention : { needsInput: [], responding: [] };
+        return {
+            needsInput: shownGroups.needsInput,
+            responding: shownGroups.responding,
+            ...withoutAttentionChats(shownGroups, pinnedThreads, groups),
+        };
+    }, [attention, pinnedThreads, groups, showPinnedGroup]);
 
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
         if (!user) return false;

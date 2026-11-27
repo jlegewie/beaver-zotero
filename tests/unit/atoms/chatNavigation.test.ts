@@ -12,8 +12,6 @@ const citationSteps = vi.hoisted(() => [] as string[]);
 const undone = vi.hoisted(() => [] as string[]);
 const cancelMock = vi.hoisted(() => vi.fn());
 const leaveRunMock = vi.hoisted(() => vi.fn(() => false));
-const canLeaveReconnectingRunMock = vi.hoisted(() => vi.fn(() => false));
-const parkableRunIdMock = vi.hoisted(() => vi.fn((): string | null => null));
 const parkRunMock = vi.hoisted(() => vi.fn(async () => 'ended'));
 const getThreadRunsMock = vi.hoisted(() => vi.fn());
 const getThreadMock = vi.hoisted(() => vi.fn());

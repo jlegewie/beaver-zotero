@@ -14,18 +14,31 @@ const thread = { id: 'thread-1', name: 'Reading list', isPinned: false };
 
 const mocks = vi.hoisted(() => ({
     history: null as any,
+    /** Chats with a response going. */
+    running: new Set<string>(),
+    /** Chats not seen since their response ended. */
+    unseen: {} as Record<string, string>,
+    unseenAtom: { unseen: true },
+    stopChat: vi.fn(),
 }));
 
-vi.mock('jotai', () => ({ useAtomValue: () => null, useSetAtom: () => vi.fn() }));
+vi.mock('jotai', () => ({
+    useAtomValue: (atom: unknown) => (atom === mocks.unseenAtom ? mocks.unseen : null),
+    useSetAtom: () => vi.fn(),
+}));
 vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
 vi.mock('../../../react/atoms/runActivity', async () => {
     const { awaitingInputLabel } = await import('../../../src/services/threads/awaitingInput');
-    // No chat has a live session here: rows show what the backend reports.
     return {
-        useThreadRunStatus: (_id: string, awaiting?: any) => (awaiting ? { kind: 'awaiting', awaiting } : null),
-        threadRunStatusLabel: (status: any) => (status ? awaitingInputLabel(status.awaiting).toLowerCase() : ''),
+        useThreadRunStatus: (id: string, awaiting?: any) => (mocks.running.has(id)
+            ? { kind: 'running' }
+            : awaiting ? { kind: 'awaiting', awaiting } : null),
+        threadRunStatusLabel: (status: any) => (!status ? '' : status.kind === 'running' ? 'responding' : awaitingInputLabel(status.awaiting).toLowerCase()),
+        unseenChatsAtom: mocks.unseenAtom,
+        unseenLabel: (outcome: string) => (outcome === 'failed' ? "Couldn't finish" : outcome === 'interrupted' ? 'Stopped before it finished' : 'New response'),
     };
 });
+vi.mock('../../../react/utils/threadActions', () => ({ stopChatFromList: mocks.stopChat }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
 vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {} }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
@@ -39,7 +52,7 @@ vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => nul
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
     return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
-        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
+        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, StopIcon: NullIcon, AlertIcon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({ default: () => null }));
@@ -66,7 +79,7 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => {
     deleteThread: vi.fn(),
     ...overrides,
     };
-    history.listed ??= { running: [], pinned: [], groups: history.groups };
+    history.listed ??= { needsInput: [], responding: [], pinned: [], groups: history.groups };
     return history;
 };
 
@@ -96,7 +109,11 @@ const placeMenuButton = () => {
     });
 };
 
-beforeEach(() => { mocks.history = makeHistory(); });
+beforeEach(() => {
+    mocks.history = makeHistory();
+    mocks.running = new Set();
+    mocks.unseen = {};
+});
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
 
 describe('thread row menu', () => {
@@ -180,18 +197,56 @@ describe('chat waiting on the user', () => {
     });
 });
 
-describe('chats with a run going', () => {
-    it('lists them first, above pinned and recent chats, as the sidebar does', () => {
-        const pinned = { id: 'thread-2', name: 'Pinned chat', isPinned: true };
-        const running = { id: 'thread-3', name: 'Old running chat', isPinned: false };
+describe('chats that need the user, and chats responding', () => {
+    const pinned = { id: 'thread-2', name: 'Pinned chat', isPinned: true };
+    const responding = { id: 'thread-3', name: 'Old running chat', isPinned: false };
+    const waiting = { id: 'thread-4', name: 'Pick a colour', isPinned: false, awaitingInput: { ask_user_question: 1 } };
+
+    it('lists them first, waiting chats above responding ones, above pinned and recent chats, as the sidebar does', () => {
+        mocks.running.add('thread-3');
         mocks.history = makeHistory({
-            listed: { running: [running], pinned: [pinned], groups: [{ label: 'Today', threads: [thread] }] },
+            listed: { needsInput: [waiting], responding: [responding], pinned: [pinned], groups: [{ label: 'Today', threads: [thread] }] },
         });
         render();
 
         const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
-        expect(labels).toEqual(['Running', 'Pinned', 'Today']);
+        expect(labels).toEqual(['Needs your input', 'Responding', 'Pinned', 'Today']);
         const ids = Array.from(container.querySelectorAll<HTMLElement>('[data-thread-id]')).map(el => el.dataset.threadId);
-        expect(ids).toEqual(['thread-3', 'thread-2', 'thread-1']);
+        expect(ids).toEqual(['thread-4', 'thread-3', 'thread-2', 'thread-1']);
+    });
+
+    it('offers Stop on a responding row only, which stops that chat without opening it', () => {
+        mocks.running.add('thread-3');
+        mocks.history = makeHistory({
+            listed: { needsInput: [waiting], responding: [responding], pinned: [], groups: [] },
+        });
+        render();
+
+        const stop = container.querySelector<HTMLButtonElement>('[data-thread-id="thread-3"] .thread-row-stop')!;
+        expect(stop.getAttribute('aria-label')).toBe('Stop response in Old running chat');
+        expect(container.querySelector('[data-thread-id="thread-4"] .thread-row-stop')).toBeNull();
+        act(() => stop.click());
+        expect(mocks.stopChat).toHaveBeenCalledExactlyOnceWith('thread-3');
+        expect(mocks.history.selectThread).not.toHaveBeenCalled();
+    });
+});
+
+describe('a chat whose response ended while no window showed it', () => {
+    it('is bold until opened, and its label says how the response ended', () => {
+        mocks.unseen = { 'thread-1': 'failed' };
+        render();
+
+        expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
+        expect(row().querySelector('.thread-unseen-mark')).not.toBeNull();
+        expect(rowButton().getAttribute('aria-label')).toBe("Reading list, couldn't finish");
+    });
+
+    it('carries no other mark when it finished', () => {
+        mocks.unseen = { 'thread-1': 'finished' };
+        render();
+
+        expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
+        expect(row().querySelector('.thread-unseen-mark')).toBeNull();
+        expect(rowButton().getAttribute('aria-label')).toBe('Reading list, new response');
     });
 });

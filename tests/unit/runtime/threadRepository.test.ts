@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
     getPaginatedThreads: vi.fn(),
+    getStarredThreads: vi.fn(),
     renameThread: vi.fn(),
     deleteThread: vi.fn(),
     starThread: vi.fn(),
@@ -10,7 +11,7 @@ vi.mock("@beaver/agent-core/transport/threadService", async (importOriginal) => 
     threadService: api,
     PIN_RECONCILE_TIMEOUT_MS: 100,
 }));
-import { ThreadRepository } from "../../../src/services/threads/threadRepository";
+import { ThreadRepository, resolveThreadView } from "../../../src/services/threads/threadRepository";
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
 const row = (name = "old") => ({
     id: "t",
@@ -291,6 +292,154 @@ describe("shared thread cache", () => {
         expect(repo.getSnapshot().entities.size).toBe(0);
         expect(Zotero.Beaver.presence.getSnapshot().claims).toEqual([]);
         expect(subscribe).not.toHaveBeenCalled();
+    });
+
+    it('loads the list every history surface starts from once per sign-in, before any list opens', async () => {
+        api.getPaginatedThreads.mockResolvedValue({ data: [{ ...row(), awaiting_input: { ask_user_question: 1 } }], next_cursor: null, has_more: false });
+        api.getStarredThreads.mockResolvedValue([]);
+        let notify!: (snapshot: any) => void;
+        repo.start({ subscribe: (listener: typeof notify) => { notify = listener; listener({ generation: 0, session: null }); return vi.fn(); } } as any);
+        expect(api.getPaginatedThreads).not.toHaveBeenCalled();
+        notify({ generation: 1, session: { user: { id: 'u' } } });
+        await vi.waitFor(() => expect(repo.getSnapshot().entities.get('t')?.awaitingInput).toEqual({ ask_user_question: 1 }));
+        expect(api.getStarredThreads).toHaveBeenCalledOnce();
+        // A token refresh is the same sign-in.
+        notify({ generation: 1, session: { user: { id: 'u' }, access_token: 'refreshed' } });
+        expect(api.getPaginatedThreads).toHaveBeenCalledOnce();
+        notify({ generation: 2, session: { user: { id: 'u' } } });
+        expect(api.getPaginatedThreads).toHaveBeenCalledTimes(2);
+    });
+
+    it('lists a new chat from what the instance knows, until a list load brings the server\'s row', async () => {
+        api.getPaginatedThreads.mockResolvedValue({ data: [], next_cursor: null, has_more: false });
+        await repo.loadThreadPage({ ...params, key: 'u|||scoped:1:L' });
+        await repo.loadThreadPage({ ...params, key: 'u||alpha|scoped:1:L', query: 'alpha' });
+        repo.rememberNewChat('t', 'Count to ten');
+        // In the unfiltered list too, so it stays listed once it stops responding.
+        expect(repo.getSnapshot().views.get('u|||scoped:1:L')?.ids).toEqual(['t']);
+        expect(repo.getSnapshot().views.get('u||alpha|scoped:1:L')?.ids).toEqual([]);
+        expect(repo.getSnapshot().entities.get('t')).toMatchObject({ id: 't', name: 'Count to ten', isPinned: false, awaitingInput: null });
+        // Never over a chat the cache knows, or one deleted.
+        repo.rememberNewChat('t', 'other');
+        expect(repo.getSnapshot().entities.get('t')?.name).toBe('Count to ten');
+        repo.removeThread('gone');
+        repo.rememberNewChat('gone', 'x');
+        expect(repo.getSnapshot().entities.has('gone')).toBe(false);
+
+        api.getPaginatedThreads.mockResolvedValue({ data: [row('Server name')], next_cursor: null, has_more: false });
+        await repo.loadThreadPage({ ...params, force: true });
+        expect(repo.getSnapshot().entities.get('t')?.name).toBe('Server name');
+    });
+
+    describe('a new chat this instance listed itself', () => {
+        const scoped = 'u|||scoped:1:L';
+        const all = 'u|||all';
+        const page = (...ids: string[]) => ({ data: ids.map((id) => ({ ...row(), id })), next_cursor: null, has_more: false });
+        const rowsOf = (key: string) => {
+            const snapshot = repo.getSnapshot();
+            return resolveThreadView(snapshot.views.get(key)!, snapshot.entities).map((t) => t.id).sort();
+        };
+        /** Page loads of both lists, started now and answered when the test says. */
+        function pending() {
+            const answers = { [scoped]: deferred<any>(), [all]: deferred<any>() };
+            api.getPaginatedThreads.mockImplementation((_limit: number, _after: unknown, scope: unknown) =>
+                (scope ? answers[scoped] : answers[all]).promise);
+            const loads = {
+                [scoped]: repo.loadThreadPage({ ...params, key: scoped, scope: { zoteroUserId: '1', zoteroLocalId: 'L' }, force: true }),
+                [all]: repo.loadThreadPage({ ...params, key: all, force: true }),
+            };
+            return async (key: string, ...ids: string[]) => {
+                answers[key].resolve(page(...ids));
+                await loads[key];
+            };
+        }
+
+        it('stays in every unfiltered list whatever the page loads answer, in either order', async () => {
+            for (const order of [[scoped, all], [all, scoped]]) {
+                repo = new ThreadRepository();
+                (Zotero as any).Beaver = { threads: repo, presence: new ThreadPresence() };
+                // Requested before the chat was listed: neither answer has it.
+                const before = pending();
+                repo.rememberNewChat('new', 'Count to ten');
+                for (const key of order) await before(key, 'old');
+                expect(rowsOf(scoped)).toEqual(['new', 'old']);
+                expect(rowsOf(all)).toEqual(['new', 'old']);
+                // One requested after, which has it, then one requested before, which has not.
+                const after = pending();
+                await after(order[1], 'new', 'old');
+                await after(order[0], 'old');
+                expect(rowsOf(scoped)).toEqual(['new', 'old']);
+                expect(rowsOf(all)).toEqual(['new', 'old']);
+            }
+        });
+
+        it('stays when one list\'s load, requested after it was listed, answers before another list\'s older load', async () => {
+            for (const [older, newer] of [[scoped, all], [all, scoped]]) {
+                repo = new ThreadRepository();
+                (Zotero as any).Beaver = { threads: repo, presence: new ThreadPresence() };
+                const start = (key: string) => {
+                    const answer = deferred<any>();
+                    api.getPaginatedThreads.mockReturnValueOnce(answer.promise);
+                    const load = repo.loadThreadPage({ ...params, key, scope: key === scoped ? { zoteroUserId: '1', zoteroLocalId: 'L' } : undefined, force: true });
+                    return async (...ids: string[]) => { answer.resolve(page(...ids)); await load; };
+                };
+                const olderLoad = start(older);
+                repo.rememberNewChat('new', 'Count to ten');
+                const newerLoad = start(newer);
+                await newerLoad('new', 'old');
+                await olderLoad('old');
+                expect(rowsOf(scoped)).toEqual(['new', 'old']);
+                expect(rowsOf(all)).toEqual(['new', 'old']);
+            }
+        });
+
+        it('is gone once deleted, also when a page load answers with it afterwards', async () => {
+            repo.rememberNewChat('new', 'Count to ten');
+            const loads = pending();
+            repo.removeThread('new');
+            await loads(scoped, 'old');
+            await loads(all, 'new', 'old');
+            expect(rowsOf(scoped)).toEqual(['old']);
+            expect(rowsOf(all)).toEqual(['old']);
+            expect(repo.getSnapshot().views.get(scoped)?.ids).toEqual(['old']);
+        });
+
+        it('is forgotten when the account changes', async () => {
+            repo.rememberNewChat('new', 'Count to ten');
+            repo.resetThreadStore();
+            const loads = pending();
+            await loads(scoped, 'old');
+            expect(repo.getSnapshot().views.get(scoped)?.ids).toEqual(['old']);
+        });
+
+        it('leaves searches alone', async () => {
+            repo.rememberNewChat('new', 'Count to ten');
+            api.getPaginatedThreads.mockResolvedValue(page('old'));
+            (api as any).searchThreads = vi.fn(async () => page('old'));
+            await repo.loadThreadPage({ ...params, key: 'u||alpha|all', query: 'alpha', force: true });
+            expect(repo.getSnapshot().views.get('u||alpha|all')?.ids).toEqual(['old']);
+        });
+    });
+
+    it('records what a chat\'s run parked on when it ends here, and leaves a chat it does not know alone', () => {
+        repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+        const seen: unknown[] = [];
+        repo.subscribe((snapshot) => { seen.push(snapshot.entities.get('t')?.awaitingInput ?? null); });
+        seen.length = 0;
+        repo.setAwaitingInput('t', { agent_action_approval: 2 });
+        repo.setAwaitingInput('t', { agent_action_approval: 2 });
+        repo.setAwaitingInput('t', null);
+        expect(seen).toEqual([{ agent_action_approval: 2 }, null]);
+        repo.setAwaitingInput('unknown', { agent_action_approval: 1 });
+        expect(repo.getSnapshot().entities.has('unknown')).toBe(false);
+    });
+
+    it('drops the unseen mark of a chat found deleted on the server', () => {
+        const chatSeen = vi.fn();
+        (Zotero as any).Beaver.agentRuns = { chatSeen };
+        repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+        repo.markThreadDeleted('t');
+        expect(chatSeen).toHaveBeenCalledWith('t');
     });
 
     it('copies metadata supplied by a renderer rather than retaining its realm object', () => {

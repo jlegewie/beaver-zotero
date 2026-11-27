@@ -1166,13 +1166,16 @@ export function registerEndpoints(): (() => void) | undefined {
         endpoints['/beaver/test/run-snapshot'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/run-snapshot', request));
         // The instance's run sessions (plugin realm); with `sessionId`, one
         // session's state.
-        // `capacity` changes how many chats may run at once.
-        endpoints['/beaver/test/runs'] = createEndpoint(async (request: { sessionId?: string; capacity?: number } | undefined) => {
+        // `capacity` changes how many chats may run at once; `stopThreadId`
+        // stops that chat as Stop on its row in a chat list does.
+        endpoints['/beaver/test/runs'] = createEndpoint(async (request: { sessionId?: string; capacity?: number; stopThreadId?: string } | undefined) => {
             const runs = Zotero.Beaver.agentRuns;
             if (!runs) return { error: 'agent_runs_unavailable' };
             if (typeof request?.capacity === 'number') runs.setCapacity(request.capacity);
+            if (typeof request?.stopThreadId === 'string') return { stopped: await runs.stopChat(request.stopThreadId) };
             if (request?.sessionId) return runs.snapshot(request.sessionId) ?? { error: 'session_not_found' };
-            return { sessions: runs.list(), activity: runs.listActivity(), unsent: runs.listUnsentMessages(), onCard: runs.listMessagesOnCards() };
+            const { entries, atCapacity } = runs.activitySnapshot();
+            return { sessions: runs.list(), activity: entries, atCapacity, unseen: runs.listUnseen(), unsent: runs.listUnsentMessages(), onCard: runs.listMessagesOnCards() };
         });
         // A new chat started with no window, as `addon.agentRuns.submit` does.
         endpoints['/beaver/test/run-submit'] = createEndpoint(async (request: { text?: string; attachments?: unknown[] } | undefined) => {

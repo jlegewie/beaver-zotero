@@ -1,14 +1,28 @@
 /**
  * Thread lists mark a chat by its run (a spinner while it runs, the dot while
- * it waits for the user, the backend's parked dot otherwise), and the thread
- * menu lists running chats first.
+ * it waits for the user, the backend's parked dot otherwise). Every chat list
+ * and the chat-history button take the chats that need the user and the
+ * chats responding from one derivation; the composer reads the limit on chats
+ * working at once from the instance.
  */
 import { describe, expect, it } from 'vitest';
-import { listRunningFirst, threadRunStatus, threadRunStatusLabel } from '../../../react/atoms/runActivity';
+import { createStore } from 'jotai/vanilla';
+import {
+    chatAttentionSummary,
+    deriveChatAttention,
+    runActivityAtom,
+    runAtCapacityAtom,
+    sendAtCapacityAtom,
+    shownSessionIdAtom,
+    threadRunStatus,
+    threadRunStatusLabel,
+    unseenLabel,
+    withoutAttentionChats,
+} from '../../../react/atoms/runActivity';
 import type { RunActivity } from '../../../src/services/agentRuns/runActivity';
 
-const activity = (threadId: string, startedAt: number, awaiting: RunActivity['awaiting'] = null): RunActivity =>
-    ({ threadId, sessionId: `s-${threadId}`, awaiting, startedAt });
+const activity = (threadId: string | null, startedAt: number, awaiting: RunActivity['awaiting'] = null, working = !awaiting): RunActivity =>
+    ({ threadId, sessionId: `s-${threadId}`, awaiting, startedAt, working });
 
 describe('a chat\'s mark in a thread list', () => {
     it('spins while the chat\'s session runs, and shows the dot while it waits for the user', () => {
@@ -23,32 +37,109 @@ describe('a chat\'s mark in a thread list', () => {
         expect(threadRunStatusLabel(threadRunStatus(undefined, { agent_action_approval: 1 }))).toBe('waiting for your approval');
         expect(threadRunStatus(undefined, null)).toBeNull();
     });
+
+    it('says how a response no window showed ended', () => {
+        expect(unseenLabel('finished')).toBe('New response');
+        expect(unseenLabel('failed')).toBe("Couldn't finish");
+        expect(unseenLabel('interrupted')).toBe('Stopped before it finished');
+    });
 });
 
-describe('the thread menu with chats running', () => {
-    const thread = (id: string) => ({ id });
-    const entities = new Map(['a', 'b', 'c', 'p'].map((id) => [id, thread(id)]));
-    const pinned = [thread('p'), thread('x')];
-    const groups = [{ label: 'Today', threads: [thread('a'), thread('b')] }, { label: 'Older', threads: [thread('c')] }];
+describe('the chats that need the user and the chats responding', () => {
+    const thread = (id: string, updatedAt = '2026-11-01T00:00:00Z', extra: object = {}) => ({ id, updatedAt, awaitingInput: null, ...extra });
+    const entities = new Map([
+        thread('a'),
+        thread('b'),
+        thread('q'),
+        thread('parked-old', '2026-10-01T00:00:00Z', { awaitingInput: { agent_action_approval: 1 } }),
+        thread('parked-new', '2026-11-20T00:00:00Z', { awaitingInput: { ask_user_question: 2 } }),
+        thread('foreign', '2026-11-25T00:00:00Z', { awaitingInput: { ask_user_question: 1 }, foreign: true }),
+        thread('foreign-running', '2026-11-25T00:00:00Z', { foreign: true }),
+    ].map((t) => [t.id, t]));
+    const listed = (t: { foreign?: boolean }) => !t.foreign;
+    const nothingShown = { threadId: null, sessionId: null };
 
-    it('lists running chats first, most recently started first, each once', () => {
-        const listed = listRunningFirst([activity('a', 1), activity('p', 3)], entities, pinned, groups);
-        expect(listed.running.map((t) => t.id)).toEqual(['p', 'a']);
-        // A pinned chat moves up while it runs.
-        expect(listed.pinned.map((t) => t.id)).toEqual(['x']);
-        expect(listed.groups.map((g) => [g.label, g.threads.map((t) => t.id)])).toEqual([['Today', ['b']], ['Older', ['c']]]);
+    it('lists waiting chats first (live, then parked by recency) and responding chats newest first', () => {
+        const attention = deriveChatAttention({
+            activity: [activity('a', 1), activity('q', 2, { ask_user_question: 1 }), activity('b', 3)],
+            entities,
+            listed,
+            shown: nothingShown,
+        });
+        expect(attention.needsInput.map((t) => t.id)).toEqual(['q', 'parked-new', 'parked-old']);
+        expect(attention.responding.map((t) => t.id)).toEqual(['b', 'a']);
+        expect(attention.counts).toEqual({ needsInput: 3, responding: 2 });
     });
 
-    it('drops a group the running chats empty, and keeps the list as it is with nothing running', () => {
-        expect(listRunningFirst([activity('c', 1)], entities, pinned, groups).groups.map((g) => g.label)).toEqual(['Today']);
-        const idle = listRunningFirst([], entities, pinned, groups);
-        expect(idle.running).toEqual([]);
-        expect(idle.pinned).toEqual(pinned);
-        expect(idle.groups).toEqual(groups);
+    it('takes a live run over a stale parked mark: the chat is listed once, by what its session does', () => {
+        const attention = deriveChatAttention({ activity: [activity('parked-new', 1)], entities, listed, shown: nothingShown });
+        expect(attention.responding.map((t) => t.id)).toEqual(['parked-new']);
+        expect(attention.needsInput.map((t) => t.id)).toEqual(['parked-old']);
     });
 
-    it('leaves out a running chat the list does not know or does not show', () => {
-        const listed = listRunningFirst([activity('unknown', 2), activity('b', 1), { ...activity('a', 3), threadId: null }], entities, pinned, groups, (t) => t.id !== 'b');
-        expect(listed.running).toEqual([]);
+    it('lists the shown chat but never counts it, by its session or by its thread', () => {
+        const attention = deriveChatAttention({
+            activity: [activity('a', 1), activity(null, 2)],
+            entities,
+            listed,
+            shown: { threadId: 'parked-new', sessionId: 's-null' },
+        });
+        expect(attention.responding.map((t) => t.id)).toEqual(['a']);
+        expect(attention.needsInput.map((t) => t.id)).toEqual(['parked-new', 'parked-old']);
+        expect(attention.counts).toEqual({ needsInput: 1, responding: 1 });
+    });
+
+    it('counts a new chat the server has not named, and a running chat no list knows yet, without a row', () => {
+        const attention = deriveChatAttention({ activity: [activity(null, 1), activity('unknown', 2)], entities: new Map(), listed, shown: nothingShown });
+        expect(attention.responding).toEqual([]);
+        expect(attention.counts.responding).toBe(2);
+    });
+
+    it('neither lists nor counts the chats of another Zotero profile the list hides', () => {
+        const attention = deriveChatAttention({ activity: [activity('foreign-running', 1)], entities, listed, shown: nothingShown });
+        expect(attention.responding).toEqual([]);
+        expect(attention.needsInput.map((t) => t.id)).not.toContain('foreign');
+        expect(attention.counts).toEqual({ needsInput: 2, responding: 0 });
+    });
+
+    it('takes the listed chats out of the pinned chats and the date groups, dropping a group it empties', () => {
+        const pinned = [{ id: 'a' }, { id: 'x' }];
+        const groups = [{ label: 'Today', threads: [{ id: 'b' }, { id: 'c' }] }, { label: 'Older', threads: [{ id: 'q' }] }];
+        const rest = withoutAttentionChats({ needsInput: [{ id: 'q' }], responding: [{ id: 'a' }, { id: 'b' }] }, pinned, groups);
+        expect(rest.pinned.map((t) => t.id)).toEqual(['x']);
+        expect(rest.groups.map((g) => [g.label, g.threads.map((t) => t.id)])).toEqual([['Today', ['c']]]);
+        expect(withoutAttentionChats({ needsInput: [], responding: [] }, pinned, groups)).toEqual({ pinned, groups });
+    });
+
+    it('gives the button the numbers, leaving out a group with none', () => {
+        expect(chatAttentionSummary({ responding: 2, needsInput: 1 })).toBe('2 responding · 1 needs your input');
+        expect(chatAttentionSummary({ responding: 0, needsInput: 3 })).toBe('3 need your input');
+        expect(chatAttentionSummary({ responding: 1, needsInput: 0 })).toBe('1 responding');
+        expect(chatAttentionSummary({ responding: 0, needsInput: 0 })).toBe('');
+    });
+});
+
+describe('the composer at the limit on chats working at once', () => {
+    function storeWith(entries: RunActivity[], atCapacity: boolean, shown: string | null) {
+        const store = createStore();
+        store.set(runActivityAtom, entries);
+        store.set(runAtCapacityAtom, atCapacity);
+        store.set(shownSessionIdAtom, shown);
+        return store;
+    }
+
+    it('holds Send in a chat that is not working once the instance reports the limit reached', () => {
+        const store = storeWith([activity('a', 1), activity('b', 2), activity('c', 3, { ask_user_question: 1 })], true, 's-mine');
+        expect(store.get(sendAtCapacityAtom)).toEqual({ working: 2 });
+    });
+
+    it('does not hold it below the limit, or in a chat that is working itself', () => {
+        expect(storeWith([activity('a', 1)], false, 's-mine').get(sendAtCapacityAtom)).toBeNull();
+        expect(storeWith([activity('a', 1), activity('b', 2)], true, 's-a').get(sendAtCapacityAtom)).toBeNull();
+    });
+
+    it('holds it in a chat that waits on the user, whose message would start a new response', () => {
+        const store = storeWith([activity('a', 1), activity('mine', 2, { agent_action_approval: 1 })], true, 's-mine');
+        expect(store.get(sendAtCapacityAtom)).toEqual({ working: 1 });
     });
 });

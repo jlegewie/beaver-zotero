@@ -13,9 +13,12 @@
  * library leaving the searchable scope (`closeAll`), and the instance shutting
  * down (`shutdown`).
  *
- * Thread lists read the sessions' activity (`listActivity`, published as
- * `agent-runs:activity`): which chats have a run going, and which of those
- * wait for the user.
+ * Thread lists and the chat-history button read the sessions' activity
+ * (`activitySnapshot`, published as `agent-runs:activity`): which chats have
+ * a run going, which of those wait for the user, and whether the limit on
+ * chats working at once is reached. They also read the chats whose response
+ * ended while no window showed them (`listUnseen`, published as
+ * `agent-runs:unseen`), kept on the device until the user opens each one.
  */
 
 import { atom, createStore } from 'jotai/vanilla';
@@ -29,6 +32,7 @@ import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pen
 import { TABLE_FILL_CHANGED_EVENT } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { isRunActive, type AgentRun } from '@beaver/agent-core/agents/types';
+import { isJobDeferral } from '@beaver/agent-core/protocol/jobCallProtocol';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { createZoteroDataProvider } from '../zoteroDataProvider';
@@ -36,7 +40,8 @@ import { getDeferredToolPreference, getSearchableLibraryIds } from '../agentData
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
-import { RUN_ACTIVITY_EVENT, type RunActivity } from './runActivity';
+import { RUN_ACTIVITY_EVENT, UNSEEN_CHATS_EVENT, type RunActivity, type RunActivitySnapshot, type UnseenChats, type UnseenOutcome } from './runActivity';
+import { UnseenChatRecords, type UnseenRecordStorage } from './unseenChatRecords';
 import { RunSession } from './runSession';
 import { createSessionPort, sessionBusy, sessionOwner, type SessionPort } from './sessionPort';
 import { createViewerRunHost, type RunViewer } from './runViewer';
@@ -71,6 +76,9 @@ import {
     requestJobResume,
     retryPendingRunIdAtom,
 } from './runEngine';
+
+/** Why `closeAll` stops every run: the account changed, or a library left the searchable scope. */
+type StopCause = 'account' | 'scope';
 
 /** Chats that may have a run going at once (`setCapacity` changes it, for tests). */
 export const DEFAULT_RUN_CAPACITY = 4;
@@ -111,6 +119,8 @@ interface SessionEntry {
     leftReferences: ExternalRefContext | null;
     busy: boolean;
     startedAt: number;
+    /** The user stopped the current work from a chat list (`stopChat`): its end is not "unseen". */
+    stoppedFromList: boolean;
     /** The sync pause of the session's run, and whether that run is still pending. */
     syncPause: { key: string; pending: boolean } | null;
     readonly cleanups: Array<() => void>;
@@ -147,8 +157,10 @@ const WATCHED_ATOMS = [
     currentThreadIdAtom,
     activeRunStateAtom,
     isWSChatPendingAtom,
+    isWSConnectedAtom,
     retryPendingRunIdAtom,
     jobWaitAtom,
+    parkedAnswersInFlightAtom,
     pendingApprovalsAtom,
     pendingQuestionsAtom,
     pendingBatchApprovalsAtom,
@@ -170,6 +182,28 @@ function awaitingOf(session: RunSession): AwaitingInput | null {
     add('table_card', get(pendingTableCardsAtom).size);
     add('credit_confirmation', get(pendingCreditConfirmationsAtom).size);
     return Object.keys(counts).length ? counts : null;
+}
+
+/**
+ * The open cards of the run a session parked, counted by kind as
+ * `awaiting_input` counts them; null when it parked on none (or did not park).
+ */
+function parkedCards(session: RunSession): AwaitingInput | null {
+    const open = session.store.get(openParkedRunAtom);
+    if (!open) return null;
+    const counts: Record<string, number> = {};
+    for (const deferral of open.deferrals) {
+        if (!isJobDeferral(deferral)) counts[deferral.kind] = (counts[deferral.kind] ?? 0) + 1;
+    }
+    return Object.keys(counts).length ? counts : null;
+}
+
+/** How the last response of a session ended, for a chat no window showed. */
+function outcomeOf(session: RunSession): UnseenOutcome {
+    const { get } = session.store;
+    const run = get(activeRunAtom) ?? get(threadRunsAtom).at(-1);
+    if (run?.status === 'completed' || run?.status === 'parked') return 'finished';
+    return run?.status === 'error' ? 'failed' : 'interrupted';
 }
 
 /**
@@ -212,9 +246,10 @@ function working(session: RunSession): boolean {
  */
 function applyingAnswers(session: RunSession): boolean {
     const { get } = session.store;
-    if (!isRunActive(get(activeRunAtom))) return false;
+    const inFlight = get(parkedAnswersInFlightAtom);
+    if (inFlight.size === 0 || !isRunActive(get(activeRunAtom))) return false;
     const results = get(toolResultsMapAtom);
-    return [...get(parkedAnswersInFlightAtom)].some((toolCallId) => !results.has(toolCallId));
+    return [...inFlight].some((toolCallId) => !results.has(toolCallId));
 }
 
 /** The run `runId` as the session shows it, if it does. */
@@ -367,11 +402,19 @@ export class InstanceAgentRuns {
     private unsubscribeAccount: (() => void) | null = null;
     private refreshScheduled = false;
     private publishedActivity = '';
+    /** Chats whose response ended while no window showed them, kept on the device. */
+    private readonly unseen: UnseenChatRecords;
+
+    /** `unseenStorage` keeps the unseen marks somewhere other than their preference (tests). */
+    constructor(options: { unseenStorage?: UnseenRecordStorage } = {}) {
+        this.unseen = new UnseenChatRecords(options.unseenStorage);
+    }
 
     /** Follow the account: runs end when it changes or a library leaves the searchable scope. */
     start(account: InstanceAccount): void {
         this.unsubscribeAccount?.();
         let generation: number | null = null;
+        let userId: string | null | undefined;
         // Increased by the account whenever a library leaves the searchable scope.
         let revocations = Zotero.Beaver?.libraryRevocations ?? 0;
         this.unsubscribeAccount = account.subscribe((snapshot) => {
@@ -381,18 +424,30 @@ export class InstanceAgentRuns {
             if (generation !== null && generation !== snapshot.generation) {
                 // Another account's chats: its unsent messages go, not back to a box.
                 this.onCard.clear();
-                this.closeAll('Account changed');
+                this.closeAll('Account changed', 'account');
                 this.unsent.clear();
                 this.sends.clear();
             } else if (nextRevocations !== revocations) this.closeAll('Library access changed');
             revocations = nextRevocations;
             generation = snapshot.generation;
+            // The marks of chats not seen belong to the account that ran them.
+            // A restored session also starts a new generation, so the account
+            // is told apart by its user, not by the generation.
+            const nextUserId = snapshot.session?.user?.id ?? null;
+            if (nextUserId !== userId) {
+                userId = nextUserId;
+                if (userId) this.unseen.keepOnly(userId);
+                this.publishUnseen();
+            }
         });
         // A fill a session waits on may have ended: its parked run resumes,
         // or, when its run can no longer take the result, the wait ends.
         const runtime = Zotero.Beaver?.runtime;
         if (runtime) {
             this.cleanups.push(runtime.subscribe(TABLE_FILL_CHANGED_EVENT, (snapshot: { job_id?: string; state?: string }) => {
+                // Whether a run waiting on its fill counts toward the limit
+                // follows the fill's state.
+                this.scheduleRefresh();
                 if (snapshot?.state !== 'done') return;
                 for (const { session } of this.sessions.values()) {
                     if (session.store.get(jobWaitAtom)?.jobId === snapshot.job_id) requestJobResume(session);
@@ -432,6 +487,9 @@ export class InstanceAgentRuns {
         this.views.set(windowId, sessionId);
         entry.holders.add(windowId);
         if (previous && previous !== sessionId) this.drop(previous, windowId);
+        // Opened in a window: the chat is seen, in every window.
+        const threadId = entry.session.store.get(currentThreadIdAtom);
+        if (threadId && this.unseen.clear(threadId)) this.publishUnseen();
         return this.portFor(entry, windowId);
     }
 
@@ -518,7 +576,7 @@ export class InstanceAgentRuns {
     }
 
     /** Stop every session's run (account change, library scope loss). Sessions stay while viewed. */
-    closeAll(reason: string): void {
+    closeAll(reason: string, cause: StopCause = 'scope'): void {
         for (const entry of [...this.sessions.values()]) {
             const { session } = entry;
             // A message the server has yet to admit was not sent, nor one on
@@ -549,9 +607,36 @@ export class InstanceAgentRuns {
             } catch (error) {
                 logger(`agentRuns: stopping session ${session.id} failed: ${error}`, 1);
             }
-            this.refresh(entry);
+            this.refresh(entry, cause);
         }
         this.publishActivity();
+    }
+
+    /**
+     * Stop the response of `threadId` from a chat list, as the Stop button in
+     * that chat would in its state: a chat parked on a fill stops the fill
+     * and waits no more; any other stops its run (and the fill the run
+     * waits on). The chat is not opened, and its end is not marked unseen.
+     * Resolves with whether there was anything to stop.
+     */
+    async stopChat(threadId: string): Promise<boolean> {
+        const entry = this.byThread.get(threadId);
+        if (!entry || !sessionBusy(entry.session)) return false;
+        const { session } = entry;
+        entry.stoppedFromList = true;
+        logger(`agentRuns: stopping session ${session.id} from a chat list`, 3);
+        if (parkedOnJob(session)) {
+            const wait = session.store.get(jobWaitAtom);
+            if (wait) Zotero.Beaver?.tableFills?.stop(wait.jobId);
+            session.store.set(jobWaitAtom, null);
+            return true;
+        }
+        try {
+            await session.store.set(closeWSConnectionAtom, null);
+        } catch (error) {
+            logger(`agentRuns: stopping the run of chat ${threadId} failed: ${error}`, 1);
+        }
+        return true;
     }
 
     /**
@@ -567,6 +652,8 @@ export class InstanceAgentRuns {
         let stopping: Promise<void> | undefined;
         if (entry && busy) {
             const { store } = entry.session;
+            // The chat goes: its end is no news to mark.
+            entry.stoppedFromList = true;
             logger(`agentRuns: stopping session ${entry.session.id}: its chat is being deleted`, 1);
             // First, so a fill that ends meanwhile resumes nothing.
             store.set(jobWaitAtom, null);
@@ -587,6 +674,7 @@ export class InstanceAgentRuns {
      * ends once nothing views it; every window that shows it opens a new chat.
      */
     chatDeleted(threadId: string): void {
+        this.chatSeen(threadId);
         this.unsent.forgetChat(threadId);
         for (const [token, message] of this.onCard) {
             if (message.entry.threadId === threadId) this.onCard.delete(token);
@@ -599,6 +687,11 @@ export class InstanceAgentRuns {
         this.publishActivity();
     }
 
+    /** The chat is gone (deleted here or found deleted on the server): its unseen mark goes. */
+    chatSeen(threadId: string): void {
+        if (this.unseen.clear(threadId)) this.publishUnseen();
+    }
+
     /**
      * Zotero quits or Beaver shuts down: park each run that waits only on
      * cards, close any other with 1000 and record its chat as interrupted,
@@ -607,7 +700,13 @@ export class InstanceAgentRuns {
     shutdown(reason: string): void {
         for (const entry of [...this.sessions.values()]) {
             try {
-                entry.session.store.set(closeWSConnectionForShutdownAtom, reason, { rememberInterruptedThread: true });
+                const ended = entry.session.store.set(closeWSConnectionForShutdownAtom, reason, { rememberInterruptedThread: true });
+                // A response cut off with no window showing it is marked for
+                // the next start; one waiting only on cards parked instead.
+                const threadId = entry.session.store.get(currentThreadIdAtom);
+                if (ended === 'interrupted' && threadId && !entry.stoppedFromList && !this.viewed(entry)) {
+                    this.markUnseen(threadId, 'interrupted');
+                }
             } catch (error) {
                 logger(`agentRuns: closing session ${entry.session.id} failed: ${error}`, 1);
             }
@@ -635,18 +734,41 @@ export class InstanceAgentRuns {
     /** Change how many chats may have a run going at once; for tests. */
     setCapacity(capacity: number): void {
         this.capacity = Math.max(1, Math.floor(capacity));
+        this.publishActivity();
     }
 
     /** The chats with a run going. */
     listActivity(): RunActivity[] {
-        return [...this.sessions.values()]
-            .filter((entry) => entry.busy)
-            .map((entry) => ({
+        return this.activitySnapshot().entries;
+    }
+
+    /**
+     * The chats with a run going, and whether the limit on chats working at
+     * once is reached: the same rule `capacityRefusal` applies to a chat that
+     * is not working itself.
+     */
+    activitySnapshot(): RunActivitySnapshot {
+        const entries: RunActivity[] = [];
+        let workingCount = 0;
+        for (const entry of this.sessions.values()) {
+            const isWorking = working(entry.session);
+            if (isWorking) workingCount++;
+            if (!entry.busy) continue;
+            entries.push({
                 threadId: entry.session.store.get(currentThreadIdAtom),
                 sessionId: entry.session.id,
-                awaiting: awaitingOf(entry.session),
+                // Parked on a fill, the run may also have parked on cards.
+                awaiting: awaitingOf(entry.session) ?? (parkedOnJob(entry.session) ? parkedCards(entry.session) : null),
                 startedAt: entry.startedAt,
-            }));
+                working: isWorking,
+            });
+        }
+        return { entries, atCapacity: workingCount >= this.capacity };
+    }
+
+    /** The chats of the signed-in account whose response ended while no window showed them. */
+    listUnseen(): UnseenChats {
+        return this.unseen.forUser(Zotero.Beaver?.account?.getSnapshot().session?.user?.id);
     }
 
     list(): RunSessionSummary[] {
@@ -798,6 +920,7 @@ export class InstanceAgentRuns {
             leftReferences: null,
             busy: false,
             startedAt: Date.now(),
+            stoppedFromList: false,
             syncPause: null,
             cleanups: [],
         };
@@ -918,11 +1041,13 @@ export class InstanceAgentRuns {
      * indexed under and whether it is busy. A session nothing holds and with
      * nothing to do leaves the registry.
      */
-    private refresh(entry: SessionEntry): void {
+    private refresh(entry: SessionEntry, stoppedFor?: StopCause): void {
         if (entry.session.ended) return;
         const { session } = entry;
         const threadId = session.store.get(currentThreadIdAtom);
         if (threadId !== entry.threadId) {
+            // The server named a new chat: every window lists it from now on.
+            if (threadId && !entry.threadId) Zotero.Beaver?.threads?.rememberNewChat(threadId, session.store.get(currentThreadNameAtom));
             if (entry.threadId && this.byThread.get(entry.threadId) === entry) this.byThread.delete(entry.threadId);
             entry.threadId = threadId;
             if (threadId) {
@@ -936,8 +1061,13 @@ export class InstanceAgentRuns {
         endFinishedJobWait(session);
         this.settleSends(entry);
         const busy = sessionBusy(session);
-        if (busy && !entry.busy) entry.startedAt = Date.now();
+        if (busy && !entry.busy) {
+            entry.startedAt = Date.now();
+            entry.stoppedFromList = false;
+        }
+        const ended = !busy && entry.busy;
         entry.busy = busy;
+        if (ended) this.responseEnded(entry, stoppedFor);
         if (!busy && entry.holders.size === 0) {
             this.releaseMessagesOnCards(entry);
             this.end(entry);
@@ -945,11 +1075,47 @@ export class InstanceAgentRuns {
     }
 
     private publishActivity(): void {
-        const activity = this.listActivity();
-        const key = JSON.stringify(activity.map((entry) => [entry.sessionId, entry.threadId, entry.awaiting]));
+        const snapshot = this.activitySnapshot();
+        const key = JSON.stringify([
+            snapshot.atCapacity,
+            snapshot.entries.map((entry) => [entry.sessionId, entry.threadId, entry.awaiting, entry.working]),
+        ]);
         if (key === this.publishedActivity) return;
         this.publishedActivity = key;
-        Zotero.Beaver?.runtime?.publish(RUN_ACTIVITY_EVENT, activity);
+        Zotero.Beaver?.runtime?.publish(RUN_ACTIVITY_EVENT, snapshot);
+    }
+
+    private publishUnseen(): void {
+        Zotero.Beaver?.runtime?.publish(UNSEEN_CHATS_EVENT, this.listUnseen());
+    }
+
+    /** Whether a window shows the session's chat. */
+    private viewed(entry: SessionEntry): boolean {
+        return [...entry.holders].some((holder) => this.viewers.has(holder));
+    }
+
+    private markUnseen(threadId: string, outcome: UnseenOutcome): void {
+        const userId = Zotero.Beaver?.account?.getSnapshot().session?.user?.id;
+        if (userId && this.unseen.mark(userId, threadId, outcome)) this.publishUnseen();
+    }
+
+    /**
+     * The session's work ended. Its chat's list entry learns what the run
+     * parked on, if anything. A response no window showed, which did not
+     * park on cards and which the user did not stop from a list, marks the
+     * chat unseen until it is opened.
+     */
+    private responseEnded(entry: SessionEntry, stoppedFor?: StopCause): void {
+        const { session } = entry;
+        const threadId = session.store.get(currentThreadIdAtom);
+        // Stopped for another account: nothing of it is this account's.
+        if (!threadId || stoppedFor === 'account') return;
+        const parked = parkedCards(session);
+        // A run stopped for a scope change may still park on the server; the
+        // next list load tells.
+        if (!stoppedFor) Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
+        if (parked || entry.stoppedFromList || this.viewed(entry)) return;
+        this.markUnseen(threadId, outcomeOf(session));
     }
 
     /**

@@ -12,7 +12,7 @@ import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { Icon, AlertIcon, DeleteIcon, SyncIcon } from '../icons/icons';
 
 /** Compact button sizing shared by the composer's docked bars. */
-const BAR_BUTTON_STYLE: React.CSSProperties = { padding: '2px 8px', fontSize: '0.875rem' };
+export const BAR_BUTTON_STYLE: React.CSSProperties = { padding: '2px 8px', fontSize: '0.875rem' };
 
 /**
  * What the bar says when the server refused a write to the chat: what

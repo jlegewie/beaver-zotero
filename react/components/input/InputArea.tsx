@@ -24,6 +24,8 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import PendingActionsBar from './PendingActionsBar';
 import ThreadPresenceBar from './ThreadPresenceBar';
+import CapacityBar from './CapacityBar';
+import { sendAtCapacityAtom } from '../../atoms/runActivity';
 import BatchProgressPanel from './BatchProgressPanel';
 import HighTokenUsageWarningBar from './HighTokenUsageWarningBar';
 import TablePlusToolsNotice from './TablePlusToolsNotice';
@@ -63,6 +65,10 @@ interface InputAreaProps {
     /** Leave out the table Plus Tools notice: home places it under the
      *  input itself, and the quick prompt has no room for it. */
     hideTablePlusToolsNotice?: boolean;
+    /** Leave the "Show chats" link out of the notice of the limit on chats
+     *  responding at once: the quick prompt cannot open the history without
+     *  starting its message over. */
+    hideShowChatsLink?: boolean;
 }
 
 const InputArea: React.FC<InputAreaProps> = ({
@@ -72,6 +78,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     hideModelSelector = false,
     hideAttachmentMenu = false,
     hideTablePlusToolsNotice = false,
+    hideShowChatsLink = false,
 }) => {
     const surfaceWindow = useSurfaceWindow();
     // This window cannot write to the chat: another window is responding in
@@ -107,6 +114,11 @@ const InputArea: React.FC<InputAreaProps> = ({
     // task's setup card has a required step open or a /command pill's action
     // needs text after it that the message lacks.
     const sendBlock = useAtomValue(composerSendBlockAtom);
+    // As many other chats respond as the limit allows: a message sent here
+    // would be refused, so Send waits and a band says why. Never while this
+    // chat responds (Stop shows) or a decision is pending (answering one is
+    // never refused).
+    const sendAtCapacity = useAtomValue(sendAtCapacityAtom);
     const store = useStore();
     const webSearchDescriptionId = useId();
     const requirementHintId = useId();
@@ -312,13 +324,15 @@ const InputArea: React.FC<InputAreaProps> = ({
     // Priority: the chat being closed to this window (nothing below can be
     // acted on until that clears), then a blocked decision, then the standing
     // grant that stops decisions being asked for at all, then the offer to
-    // finish an unfinished response, then what the message being written
-    // cannot do (a table Beaver can only read), then first-run guidance, then
-    // the cost warning.
+    // finish an unfinished response (its Continue says at the click if the
+    // limit refuses it), then the limit holding Send, then what the message
+    // being written cannot do (a table Beaver can only read), then first-run
+    // guidance, then the cost warning.
     // One ordered list (not a suppression clause in each predicate) so a new
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
-    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'table-plus-tools' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
+    const atCapacity = !!sendAtCapacity && !isPending && !isAwaitingApproval;
+    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
         threadReadOnly || stoppingPreviousRun
             ? 'thread-presence'
             : hasPendingApprovals
@@ -327,6 +341,8 @@ const InputArea: React.FC<InputAreaProps> = ({
                     ? 'full-access'
                     : continuation
                         ? 'continue'
+                        : atCapacity
+                            ? 'capacity'
                         : showTableNotice
                             ? 'table-plus-tools'
                             : canShowNextSteps
@@ -553,7 +569,7 @@ const InputArea: React.FC<InputAreaProps> = ({
             logger('handleSubmit: Blocked - request already in progress');
             return;
         }
-        if (isAttachingFiles) return;
+        if (isAttachingFiles || atCapacity) return;
         sendMessage(messageContent);
     };
 
@@ -652,9 +668,9 @@ const InputArea: React.FC<InputAreaProps> = ({
         if (isSlashMenuOpen) return;
         // Enter belongs to the open Add Sources menu (it picks the focused row).
         if (isAddSourcesMenuOpen) return;
-        if (isAttachingFiles) return;
+        if (isAttachingFiles || atCapacity) return;
         sendMessage(messageContent);
-    }, [isPending, isAwaitingApproval, isSlashMenuOpen, isAddSourcesMenuOpen, isAttachingFiles, messageContent]);
+    }, [isPending, isAwaitingApproval, isSlashMenuOpen, isAddSourcesMenuOpen, isAttachingFiles, atCapacity, messageContent]);
 
     const handleDismissHighTokenWarning = (e: React.MouseEvent) => {
         e.preventDefault();
@@ -729,6 +745,12 @@ const InputArea: React.FC<InputAreaProps> = ({
             {/* The attached research table can only be read: filling and
                 editing it need Plus Tools. */}
             {composerBand === 'table-plus-tools' && <TablePlusToolsNotice placement="band" />}
+
+            {/* Too many other chats are responding to send now. Stacked
+                above the bands whose actions stay open meanwhile (answering
+                cards, and Continue, which says at the click if the limit
+                refuses it), since Send is held under them too. */}
+            {(composerBand === 'capacity' || (atCapacity && (composerBand === 'approvals' || composerBand === 'continue'))) && <CapacityBar showChatsLink={!hideShowChatsLink} />}
 
             {/* Offer to carry on from a run that ended unfinished. Above the
                 first-run bands: an answer that stopped short is the thread's
@@ -965,8 +987,8 @@ const InputArea: React.FC<InputAreaProps> = ({
                         </Tooltip>
                     ) : (
                         <Tooltip
-                            content={sendBlock?.hint ?? ''}
-                            disabled={!sendBlock}
+                            content={sendBlock?.hint ?? (atCapacity ? 'Too many chats are responding' : '')}
+                            disabled={!sendBlock && !atCapacity}
                             showArrow
                             singleLine
                         >
@@ -977,7 +999,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 ariaLabel="Send message"
                                 ariaDescribedBy={sendBlock ? requirementHintId : undefined}
                                 onClick={handleSubmit}
-                                disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null}
+                                disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null || atCapacity}
                             />
                         </Tooltip>
                     )}

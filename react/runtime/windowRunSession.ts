@@ -20,6 +20,7 @@ import { createWindowRunViewer } from './windowRunHost';
 import { showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import type { WindowRuntime } from '../../src/runtime/instance';
 import { tryGetWindowRuntime } from './windowRuntime';
+import { shownSessionIdAtom } from '../atoms/runActivity';
 
 let projection: RunProjection | null = null;
 /** The port of the session this window shows, once it shows one. */
@@ -45,6 +46,7 @@ export function projectRunSession(port: SessionPort): void {
 function show(port: SessionPort): void {
     const left = shown;
     shown = port;
+    store.set(shownSessionIdAtom, port.sessionId);
     installSessionPort(port);
     projectRunSession(port);
     showDiffPreviewsOfShownChat(left);

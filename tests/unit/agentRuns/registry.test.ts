@@ -80,6 +80,7 @@ describe('the instance\'s run sessions', () => {
     let runs: InstanceAgentRuns;
     let published: Array<{ name: string; detail: unknown }>;
     let fillListener: ((snapshot: unknown) => void) | null;
+    let unseenStorage: string;
 
     beforeEach(() => {
         providerOptions.length = 0;
@@ -104,7 +105,8 @@ describe('the instance\'s run sessions', () => {
                 },
             },
         };
-        runs = new InstanceAgentRuns();
+        unseenStorage = '';
+        runs = new InstanceAgentRuns({ unseenStorage: { read: () => unseenStorage, write: (value) => { unseenStorage = value; } } });
     });
 
     afterEach(() => vi.restoreAllMocks());
@@ -832,7 +834,7 @@ describe('the instance\'s run sessions', () => {
         port.set('activeRun', { ...streaming(), status: 'completed' });
         await flush();
         expect(runs.listActivity()).toEqual([]);
-        expect(published.at(-1)?.detail).toEqual([]);
+        expect(published.at(-1)?.detail).toEqual({ entries: [], atCapacity: false });
     });
 
     it('waits on the fills its runs start, and resumes when one ends, with no window', async () => {
@@ -856,6 +858,209 @@ describe('the instance\'s run sessions', () => {
         fill = { state: 'done', result: {} };
         fillListener!({ job_id: 'job-1', state: 'done' });
         expect(resume).toHaveBeenCalledOnce();
+    });
+
+    describe('what the chat lists and the chat-history button are told', () => {
+        const parkedRun = (kind = 'ask_user_question') => ({
+            id: 'run-1',
+            status: 'parked',
+            thread_id: 'thread-1',
+            model_messages: [],
+            parked: { version: 1, requests: [{ kind, tool_call_id: 'call-1', tool_name: 'tool', correlation_id: 'c-1', request: {} }] },
+        }) as unknown as AgentRun;
+        let threads: { rememberNewChat: ReturnType<typeof vi.fn>; setAwaitingInput: ReturnType<typeof vi.fn> };
+
+        beforeEach(() => {
+            threads = { rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() };
+            beaver().threads = threads;
+            onTestFinished(() => { delete beaver().threads; });
+        });
+
+        /** A chat no window shows, responding. */
+        async function background(threadId = 'thread-1') {
+            const port = runs.acquire(`holder-${threadId}`, threadId);
+            port.set('activeRun', streaming());
+            await flush();
+            runs.release(`holder-${threadId}`, port.sessionId);
+            await flush();
+            return port;
+        }
+
+        it('says which chats count toward the limit, and when the limit is reached, by the rule that refuses a send', async () => {
+            runs.setCapacity(2);
+            const first = runs.acquire('holder-1', 'thread-1');
+            first.set('activeRun', streaming('run-1'));
+            const waiting = runs.acquire('holder-2', 'thread-2');
+            waiting.set('activeRun', streaming('run-2'));
+            waiting.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+            await flush();
+            expect(runs.activitySnapshot()).toEqual({
+                entries: expect.arrayContaining([
+                    expect.objectContaining({ threadId: 'thread-1', working: true }),
+                    expect.objectContaining({ threadId: 'thread-2', working: false, awaiting: { ask_user_question: 1 } }),
+                ]),
+                atCapacity: false,
+            });
+
+            const second = runs.acquire('holder-3', 'thread-3');
+            second.set('activeRun', streaming('run-3'));
+            await flush();
+            expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: { atCapacity: true } });
+            const idle = (runs as any).sessions.get(runs.acquire('holder-4', 'thread-4').sessionId).session;
+            expect(idle.capacityRefusal('message')).not.toBeNull();
+
+            // A change of the limit is told at once.
+            runs.setCapacity(3);
+            expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: { atCapacity: false } });
+        });
+
+        it('lists a new chat as soon as the server names it', async () => {
+            const port = runs.acquire('holder', null);
+            port.set('activeRun', streaming());
+            port.set('currentThreadName', 'Count to ten');
+            await flush();
+            expect(threads.rememberNewChat).not.toHaveBeenCalled();
+            port.set('currentThreadId', 'thread-new');
+            await flush();
+            expect(threads.rememberNewChat).toHaveBeenCalledExactlyOnceWith('thread-new', 'Count to ten');
+        });
+
+        it('marks a chat whose response ended with no window showing it, until a window opens it', async () => {
+            const port = await background();
+            port.set('activeRun', { ...streaming(), status: 'completed' });
+            await flush();
+            const unseenEvents = () => published.filter((event) => event.name === 'agent-runs:unseen');
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            expect(unseenEvents().at(-1)?.detail).toEqual({ 'thread-1': 'finished' });
+            // What the run waits on now is told to the lists: nothing.
+            expect(threads.setAwaitingInput).toHaveBeenCalledWith('thread-1', null);
+
+            runs.attachWindow('window-1', viewer());
+            runs.open('window-1', 'thread-1');
+            expect(runs.listUnseen()).toEqual({});
+            expect(unseenEvents().at(-1)?.detail).toEqual({});
+        });
+
+        it('says how a background response ended: failed, or stopped for a change of library access', async () => {
+            const failed = await background('thread-1');
+            failed.set('activeRun', { ...streaming(), status: 'error' });
+            await flush();
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            await background('thread-2');
+            runs.closeAll('Library access changed');
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'failed', 'thread-2': 'interrupted' });
+            // The server may still park it; the next list load tells.
+            expect(threads.setAwaitingInput).not.toHaveBeenCalledWith('thread-2', expect.anything());
+        });
+
+        it('does not mark a chat a window shows, one that parked on a card, or one stopped from a list', async () => {
+            vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            runs.attachWindow('window-1', viewer());
+            const shown = runs.open('window-1', 'thread-shown');
+            shown.set('activeRun', streaming());
+            await flush();
+            shown.set('activeRun', { ...streaming(), status: 'completed' });
+
+            const parked = await background('thread-1');
+            parked.set('activeRun', null);
+            parked.set('threadRuns', [parkedRun()]);
+
+            await background('thread-stopped');
+            expect(await runs.stopChat('thread-stopped')).toBe(true);
+            await flush();
+
+            expect(runs.listUnseen()).toEqual({});
+            // The parked chat's list entry needs the user, before the server is asked again.
+            expect(threads.setAwaitingInput).toHaveBeenCalledWith('thread-1', { ask_user_question: 1 });
+        });
+
+        it('marks nothing when the runs stop because the account changed', async () => {
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            const { account, publish } = fakeAccount();
+            runs.start(account);
+            await background();
+            publish(2);
+            expect(runs.listUnseen()).toEqual({});
+        });
+
+        it('forgets the mark of a deleted chat, and the marks of another account once one signs in', async () => {
+            const port = await background('thread-1');
+            port.set('activeRun', { ...streaming(), status: 'completed' });
+            await flush();
+            runs.chatDeleted('thread-1');
+            expect(runs.listUnseen()).toEqual({});
+
+            const other = await background('thread-2');
+            other.set('activeRun', { ...streaming(), status: 'completed' });
+            await flush();
+            expect(runs.listUnseen()).toEqual({ 'thread-2': 'finished' });
+            let listener: ((snapshot: unknown) => void) | null = null;
+            runs.start({ subscribe: (next: (snapshot: unknown) => void) => { listener = next; return () => {}; } } as any);
+            beaver().account = { getGeneration: () => 2, getSnapshot: () => ({ session: { user: { id: 'user-2' } } }) };
+            listener!({ generation: 2, session: { user: { id: 'user-2' } } });
+            expect(runs.listUnseen()).toEqual({});
+            beaver().account = { getGeneration: () => 3, getSnapshot: () => ({ session: { user: { id: 'user-1' } } }) };
+            expect(runs.listUnseen()).toEqual({});
+        });
+
+        it('marks a chat cut off by shutdown with no window showing it, not one that parks on its card', async () => {
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            vi.spyOn(AgentService.prototype, 'isConnected').mockReturnValue(true);
+            vi.spyOn(AgentService.prototype, 'sendPark').mockReturnValue(true);
+            await background('thread-1');
+            const waiting = await background('thread-2');
+            waiting.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+            // A credit confirmation cannot park: its run is cut off like any other.
+            const confirming = await background('thread-4');
+            confirming.set('pendingCreditConfirmations', new Map([['c1', { id: 'c1' }]]));
+            vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            await background('thread-5');
+            (runs as any).byThread.get('thread-5').stoppedFromList = true;
+            runs.attachWindow('window-1', viewer());
+            const shown = runs.open('window-1', 'thread-3');
+            shown.set('activeRun', streaming());
+            await flush();
+            runs.shutdown('Zotero is quitting');
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted', 'thread-4': 'interrupted' });
+        });
+
+        it('lists a chat parked on a fill and on a card with the chats that need the user', async () => {
+            beaver().tableFills = { getJob: () => ({ state: 'running' }) };
+            onTestFinished(() => { delete beaver().tableFills; });
+            const port = runs.acquire('holder', 'thread-1');
+            port.set('threadRuns', [parkedRun()]);
+            port.set('jobWait', { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-job', jobId: 'job-1' });
+            runs.release('holder', port.sessionId);
+            await flush();
+            expect(runs.listActivity()).toEqual([expect.objectContaining({ threadId: 'thread-1', awaiting: { ask_user_question: 1 }, working: false })]);
+        });
+
+        it('stops a chat from a list as its Stop would: a run is cancelled, a chat parked on a fill stops the fill', async () => {
+            const cancel = vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            const stopFill = vi.fn();
+            beaver().tableFills = { getJob: () => ({ state: 'running' }), stop: stopFill };
+            onTestFinished(() => { delete beaver().tableFills; });
+            const live = await background('thread-1');
+            const parked = runs.acquire('holder-parked', 'thread-2');
+            parked.set('jobWait', { threadId: 'thread-2', runId: 'run-2', toolCallId: 'call-1', jobId: 'job-1' });
+            runs.release('holder-parked', parked.sessionId);
+            await flush();
+
+            expect(await runs.stopChat('thread-2')).toBe(true);
+            expect(stopFill).toHaveBeenCalledExactlyOnceWith('job-1');
+            expect(parked.get('jobWait')).toBeNull();
+            expect(cancel).not.toHaveBeenCalled();
+            // The other chat is untouched until it is stopped itself.
+            expect(live.get('activeRun')).toMatchObject({ status: 'in_progress' });
+
+            expect(await runs.stopChat('thread-1')).toBe(true);
+            expect(cancel).toHaveBeenCalledOnce();
+            expect((live.get('threadRuns') as AgentRun[]).at(-1)).toMatchObject({ status: 'canceled' });
+            await flush();
+            expect(await runs.stopChat('thread-1')).toBe(false);
+            expect(await runs.stopChat('thread-unknown')).toBe(false);
+            expect(runs.listUnseen()).toEqual({});
+        });
     });
 
     describe('a chat being deleted', () => {
@@ -1199,7 +1404,7 @@ describe('the instance\'s run sessions', () => {
         finishConnect!();
         await vi.waitFor(() => expect(runs.list()).toEqual([]));
         expect(runs.listActivity()).toEqual([]);
-        expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: [] });
+        expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: { entries: [], atCapacity: false } });
     });
 
     it('reports a windowless run that could not start, and leaves nothing going', async () => {

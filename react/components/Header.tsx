@@ -15,6 +15,7 @@ import HeaderTrailingActions, { useShowHeaderStatus } from './HeaderTrailingActi
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
 import { getWindowFromElement } from '@beaver/agent-ui/utils/windowContext';
 import { getPref } from '../../src/utils/prefs';
+import ChatActivityButton from './ChatActivityButton';
 
 
 interface HeaderProps {
@@ -81,14 +82,13 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
                 {/* Chat history and new chat */}
                 {isAuthenticated && showStatus && (
                     <>
-                    <Tooltip content="Chat history" showArrow singleLine>
-                        <IconButton
-                            icon={ChattingIcon}
-                            onClick={() => setIsThreadListView(!isThreadListView)}
-                            className={`scale-14 ${isThreadListView ? 'thread-list-toggle-active' : ''}`}
-                            ariaLabel="Show chat history"
-                        />
-                    </Tooltip>
+                    <ChatActivityButton
+                        icon={ChattingIcon}
+                        label="Chat history"
+                        ariaLabel="Show chat history"
+                        onClick={() => setIsThreadListView(!isThreadListView)}
+                        className={`scale-14 ${isThreadListView ? 'thread-list-toggle-active' : ''}`}
+                    />
                     <Tooltip content="New chat" secondaryContent={newChatShortcut} showArrow singleLine>
                         <IconButton
                             icon={PlusSignIcon}
