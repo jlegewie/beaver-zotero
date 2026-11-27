@@ -60,7 +60,7 @@ export interface WriterScope {
 
 export interface SessionPort {
     readonly sessionId: string;
-    /** Owner of the session's library operations and sync pauses (`run:<sessionId>`). */
+    /** Owner of the session's library operations and sync pauses (`sessionOwner`). */
     readonly owner: string;
 
     // --- Session state, by name ------------------------------------------
@@ -155,9 +155,15 @@ export interface SessionPort {
     debugTransport(): AgentService;
 }
 
-/** The owner of a session's library operations and sync pauses. */
+/**
+ * The owner of a session's library operations and sync pauses: `run:<id>`,
+ * then `run:<id>:<n>` once its runs were stopped `n` times while its chat
+ * stayed open (`RunSession.ownerGeneration`). Releasing the sync pauses of
+ * `run:<id>` (`releaseOwnerRuns`) also releases those of the later owners,
+ * whose keys share its prefix.
+ */
 export function sessionOwner(session: RunSession): string {
-    return `run:${session.id}`;
+    return session.ownerGeneration ? `run:${session.id}:${session.ownerGeneration}` : `run:${session.id}`;
 }
 
 /**
@@ -220,7 +226,7 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
     const command = (): void => options.onCommand?.();
     return {
         sessionId: session.id,
-        owner: sessionOwner(session),
+        get owner() { return sessionOwner(session); },
         get: (name) => store.get(sessionAtomByName(name)),
         set: (name, ...args) => {
             command();

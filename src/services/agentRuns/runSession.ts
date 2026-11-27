@@ -171,17 +171,25 @@ export class RunSession {
 
     /**
      * Told when a retry replaces run `runId` with `replacementRunId`, which
-     * asks the same message again (an automatic retry or the Retry button;
-     * not an edited message); `retriedBy` is the window that pressed the
+     * asks the same message again (an automatic retry or the Retry button),
+     * or an edit of it (`edited`); `retriedBy` is the window that pressed the
      * button. Set by the registry.
      */
-    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null) => void) | null = null;
+    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null, edited: boolean) => void) | null = null;
 
     /** The window whose command the session is handling now, if a window issued one. Set by the registry. */
     commandWindow: (() => string | null) | null = null;
 
     /** Counts the Stops asked of the session (`closeWSConnectionAtom`). */
     stops = 0;
+
+    /**
+     * Counts the times the registry stopped the session's runs while its chat
+     * stayed open (`closeAll`). Each time gives its library operations a new
+     * owner (`sessionOwner`), so a write queued or captured for a stopped run
+     * stays refused while the chat's next runs write.
+     */
+    ownerGeneration = 0;
 
     constructor(
         /** The session's private store: the authority for its chat state (`sessionStateAtoms`). */

@@ -19,7 +19,7 @@
  */
 
 import { atom, createStore } from 'jotai/vanilla';
-import { AgentService } from '@beaver/agent-core/transport/agentService';
+import { AgentService, agentRunService } from '@beaver/agent-core/transport/agentService';
 import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAtom, toolResultsMapAtom } from '@beaver/agent-core/run-state/atoms';
 import { openParkedRunAtom } from '@beaver/agent-core/run-state/parkedRun';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
@@ -224,13 +224,13 @@ function shownRun(session: RunSession, runId: string): AgentRun | null {
 }
 
 /**
- * Whether a message is still on its run's card: the session shows the run
- * as failed or stopped. A run the server turned out to have saved (it shows
- * as finished), or that an edited message replaced, no longer holds it.
+ * Whether a card's message is still unsent: the session shows its run as
+ * failed or stopped, or no longer at all (the chat's saved history replaced
+ * it). A run the server turned out to have saved shows as finished.
  */
-function stillOnCard(message: MessageOnCard): boolean {
+function stillUnsent(message: MessageOnCard): boolean {
     const run = shownRun(message.entry.session, message.runId);
-    return run?.status === 'error' || run?.status === 'canceled';
+    return !run || run.status === 'error' || run.status === 'canceled';
 }
 
 /** Take a run the server never admitted out of the session's chat. */
@@ -266,8 +266,8 @@ interface SendRecord {
 }
 
 /**
- * A message whose run failed before the server admitted it, while its
- * session shows that run: the run's error card, with Retry, is where the
+ * A message whose run failed, or was stopped, before the server admitted it,
+ * while its session shows that run: the run's card, with Retry, is where the
  * message is (`InstanceAgentRuns.failedBeforeAdmission`).
  */
 interface MessageOnCard {
@@ -277,7 +277,7 @@ interface MessageOnCard {
     runId: string;
     /** Why the server refused it, when it said so. */
     reason: string | null;
-    /** Whether a window showed the chat when it failed: the user saw the card. */
+    /** Whether a window showed the chat when it failed, or the user stopped it: the user saw the card. */
     seen: boolean;
 }
 
@@ -353,7 +353,7 @@ export class InstanceAgentRuns {
     private readonly unsent = new UnsentMessages();
     /** Messages windows are sending, until each one's outcome is known (`SendRecord`). */
     private readonly sends = new Map<string, SendRecord>();
-    /** Messages that failed before the server admitted them, on their failed run's card, by send token. */
+    /** Messages that failed or were stopped before the server admitted them, on their run's card, by send token. */
     private readonly onCard = new Map<string, MessageOnCard>();
     private sendSeq = 0;
     private readonly sessions = new Map<string, SessionEntry>();
@@ -530,13 +530,16 @@ export class InstanceAgentRuns {
             if (pending && send) this.giveBack(pending.token, send, reason);
             const onCard = [...this.onCard].filter(([, message]) => message.entry === entry);
             onCard.forEach(([token]) => this.onCard.delete(token));
-            const released = onCard.filter(([, message]) => stillOnCard(message));
+            const released = onCard.filter(([, message]) => stillUnsent(message));
             // Unless the server saved it after all (the connection dropped after it took it).
             for (const [, message] of released) {
                 void this.giveBackUnlessSaved(entry, message.draft, message.windowId, message.runId, reason, true);
             }
             try {
+                // What the stopped runs queued or captured never writes; the
+                // chat stays open, and its next runs write as a new owner.
                 Zotero.Beaver?.mutations?.cancelOwner(sessionOwner(session));
+                session.ownerGeneration++;
                 session.agentService.close(1000, reason);
                 session.store.set(abandonActiveRunLocallyAtom);
                 if (pending && send) removeRun(session, pending.runId);
@@ -817,12 +820,14 @@ export class InstanceAgentRuns {
             removeRun(session, message.runId);
         };
         session.commandWindow = () => created.issuerWindowId;
-        session.messageRetried = (runId, replacementRunId, retriedBy) => {
+        session.messageRetried = (runId, replacementRunId, retriedBy, edited) => {
             for (const [token, message] of this.onCard) {
                 if (message.entry !== created || message.runId !== runId) continue;
+                this.onCard.delete(token);
+                // The user rewrote it and sent the edit: nothing to give back.
+                if (edited) continue;
                 // On its way again: followed until the server admits it, or
                 // it fails again and is on the replacement's card.
-                this.onCard.delete(token);
                 // Told, if the retry is refused, is the window that retried it.
                 const windowId = retriedBy && this.viewers.has(retriedBy) ? retriedBy : message.windowId;
                 this.sends.set(token, { entry: created, windowId, draft: message.draft, runId: replacementRunId });
@@ -972,7 +977,7 @@ export class InstanceAgentRuns {
      * Settle the sends of `entry` whose outcome is now known without the
      * server saying so: a run that failed before the server admitted it (its
      * message is on the run's card unless the server's history has it), a run
-     * stopped meanwhile (the user stopped it: dropped), a run taken out of the
+     * the user stopped meanwhile (likewise), a run taken out of the
      * chat (not sent), and a message whose window closed while preparing it,
      * once the session has nothing left to do (not sent).
      */
@@ -986,10 +991,17 @@ export class InstanceAgentRuns {
             this.sends.delete(pending.token);
         }
         if (pending && send) {
-            if (ended === 'error') this.failedBeforeAdmission(pending.token, send, null);
-            else if (ended === 'removed') this.giveBack(pending.token, send, null);
+            if (ended === 'removed') this.giveBack(pending.token, send, null);
+            else this.failedBeforeAdmission(pending.token, send, null, ended === 'canceled');
         }
         if (sessionBusy(session)) return;
+        // A card whose run left the chat with no retry of it (the chat's
+        // saved history replaced what it showed): its message goes back.
+        for (const [token, message] of this.onCard) {
+            if (message.entry !== entry || shownRun(session, message.runId)) continue;
+            this.onCard.delete(token);
+            void this.giveBackUnlessSaved(entry, message.draft, message.windowId, message.runId, message.reason, true);
+        }
         for (const [token, send] of this.sends) {
             if (send.entry !== entry || send.runId || send.windowId) continue;
             this.giveBack(token, send, null);
@@ -998,19 +1010,20 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * The run of send `token` failed before the server admitted it. While
-     * its session shows that run, the run's error card, with Retry, is where
-     * the message is: nothing goes back to a message box and nothing is said.
-     * A session that no longer shows it gives the message back to its chat.
+     * The run of send `token` failed, or the user stopped it (`stopped`),
+     * before the server admitted it. While its session shows that run, the
+     * run's card, with Retry, is where the message is: nothing goes back to a
+     * message box and nothing is said. A session that no longer shows it
+     * gives the message back to its chat; quietly after a Stop.
      */
-    private failedBeforeAdmission(token: string, send: SendRecord, reason: string | null): void {
+    private failedBeforeAdmission(token: string, send: SendRecord, reason: string | null, stopped: boolean): void {
         this.sends.delete(token);
         const { entry, runId } = send;
         if (!runId || entry.session.ended || !shownRun(entry.session, runId)) {
-            void this.giveBackUnlessSaved(entry, send.draft, send.windowId, runId, reason, true);
+            void this.giveBackUnlessSaved(entry, send.draft, send.windowId, runId, reason, !stopped);
             return;
         }
-        const seen = [...entry.holders].some((holder) => this.viewers.has(holder));
+        const seen = stopped || [...entry.holders].some((holder) => this.viewers.has(holder));
         this.onCard.set(token, { entry, windowId: send.windowId, draft: send.draft, runId, reason, seen });
         logger(`agentRuns: a message of session ${entry.session.id} failed before the server took it; its card keeps it`, 1);
     }
@@ -1024,7 +1037,7 @@ export class InstanceAgentRuns {
         for (const [token, message] of this.onCard) {
             if (message.entry !== entry) continue;
             this.onCard.delete(token);
-            if (!stillOnCard(message)) continue;
+            if (!stillUnsent(message)) continue;
             void this.giveBackUnlessSaved(entry, message.draft, message.windowId, message.runId, message.reason, !message.seen);
         }
     }
@@ -1044,12 +1057,15 @@ export class InstanceAgentRuns {
     ): Promise<void> {
         const threadId = entry.session.store.get(currentThreadIdAtom);
         const generation = Zotero.Beaver?.account?.getGeneration();
-        if (threadId && runId) {
+        if (runId) {
             try {
-                const history = await readAdmissionHistory(threadId);
-                if (history.runs.some((run) => run.id === runId)) return;
+                const saved = threadId
+                    ? (await readAdmissionHistory(threadId)).runs.some((run) => run.id === runId)
+                    // A new chat's first run the server may have saved before it named the chat here.
+                    : !!(await agentRunService.getRun(runId)).run;
+                if (saved) return;
             } catch (error) {
-                logger(`agentRuns: reading chat ${threadId} to settle an unsent message failed: ${error}`, 1);
+                logger(`agentRuns: reading run ${runId} to settle an unsent message failed: ${error}`, 1);
             }
         }
         if (this.disposed || generation !== Zotero.Beaver?.account?.getGeneration()) return;
@@ -1107,7 +1123,8 @@ export class InstanceAgentRuns {
             logger(`agentRuns: closing the socket of session ${session.id} failed: ${error}`, 1);
         }
         Zotero.Beaver?.mutations?.cancelOwner(owner);
-        Zotero.Beaver?.syncPause?.releaseOwnerRuns(owner);
+        // Under every owner the session had (`sessionOwner`).
+        Zotero.Beaver?.syncPause?.releaseOwnerRuns(`run:${session.id}`);
         Zotero.Beaver?.presence?.detach(sessionClaimHolder(session));
         logger(`agentRuns: session ${session.id} ended`, 3);
     }

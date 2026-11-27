@@ -931,7 +931,7 @@ async function startAutoRetryRunOwned(
 
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
-        session.messageRetried?.(rootRun.id, newRun.id, null);
+        session.messageRetried?.(rootRun.id, newRun.id, null, false);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -2917,8 +2917,9 @@ async function startRegenerateRunOwned(
         // over from the retry control's own loading state.
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
-        // The same message asked again: it is followed as the message it replaces was.
-        if (!editedPrompt) session.messageRetried?.(targetRun.id, newRun.id, options.retriedBy ?? null);
+        // The same message asked again is followed as the message it
+        // replaces was; an edited one replaces it.
+        session.messageRetried?.(targetRun.id, newRun.id, options.retriedBy ?? null, !!editedPrompt);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();

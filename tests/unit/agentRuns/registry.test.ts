@@ -343,6 +343,15 @@ describe('the instance\'s run sessions', () => {
         } as any);
     }
 
+    /** The server's copy of run `runId`, looked up by its id: saved, or not found. */
+    async function serverRun(runId: string, saved: boolean) {
+        const service = (await import('@beaver/agent-core/transport/agentService')).agentRunService;
+        return vi.spyOn(service, 'getRun').mockImplementation(async (id: string) => {
+            if (saved && id === runId) return { run: { id } as AgentRun, agent_actions: null };
+            throw Object.assign(new Error('Not found'), { status: 404 });
+        });
+    }
+
     const fail = (port: { set(name: string, ...args: unknown[]): unknown }, runId: string) =>
         port.set('activeRun', { ...streaming(runId), status: 'error' });
 
@@ -411,12 +420,14 @@ describe('the instance\'s run sessions', () => {
 
         it('in a new chat, goes to the message box of the next new chat once the user leaves it', async () => {
             runs.attachWindow('window-1', viewer());
+            const lookup = await serverRun('run-1', false);
             const { port } = sentMessage('window-1', null, 'first question', 'run-1');
             fail(port, 'run-1');
             await flush();
             expect(runs.listMessagesOnCards()).toHaveLength(1);
             runs.open('window-1', null);
             await flush();
+            expect(lookup).toHaveBeenCalledWith('run-1');
             expect(runs.takeUnsentMessage('window-1', null)?.content).toBe('first question');
         });
 
@@ -491,16 +502,36 @@ describe('the instance\'s run sessions', () => {
             expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('lost');
         });
 
-        it('is dropped once its failed run left the chat another way (an edited retry replaced it)', async () => {
+        it('is dropped once an edited retry replaced it', async () => {
             runs.attachWindow('window-1', viewer());
             await serverHistory();
-            const { port } = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
+            const { port, session } = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
             fail(port, 'run-1');
             await flush();
+            port.set('activeRun', streaming('run-2'));
+            session.messageRetried('run-1', 'run-2', 'window-1', true);
+            expect(session.pendingMessage).toBeNull();
             port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
             runs.open('window-1', 'thread-2');
             await flush();
+            expect(runs.listMessagesOnCards()).toEqual([]);
             expect(runs.listUnsentMessages()).toEqual([]);
+        });
+
+        it('goes back to the message box at once when the chat\'s saved history replaces its card, with no retry of it', async () => {
+            const sender = viewer();
+            runs.attachWindow('window-1', sender);
+            await serverHistory('run-0', 'run-other');
+            const { port } = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
+            fail(port, 'run-1');
+            await flush();
+            // A Retry found a turn saved elsewhere and loaded the saved history, which lacks the card.
+            port.set('activeRun', null);
+            port.set('threadRuns', [{ ...streaming('run-0'), status: 'completed' }, { ...streaming('run-other'), status: 'completed' }]);
+            await flush();
+            expect(runs.listMessagesOnCards()).toEqual([]);
+            expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'thread-1' }));
+            expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('lost');
         });
 
         it('is not given back when the server has its run after all (the connection dropped after it took it)', async () => {
@@ -524,14 +555,88 @@ describe('the instance\'s run sessions', () => {
             expect(runs.listUnsentMessages()).toEqual([]);
         });
 
-        it('is dropped when the user stopped it before the server admitted it', async () => {
-            runs.attachWindow('window-1', viewer());
-            const stopped = sentMessage('window-1', 'thread-4', 'stopped', 'run-4');
-            stopped.port.set('activeRun', { ...streaming('run-4'), status: 'canceled' });
-            await flush();
-            expect(runs.listMessagesOnCards()).toEqual([]);
-            expect(runs.takeUnsentMessage('window-1', 'thread-4')).toBeNull();
-            expect((runs as any).sends.size).toBe(0);
+        describe('when the user stopped it', () => {
+            const stop = (port: { set(name: string, ...args: unknown[]): unknown }, runId: string) =>
+                port.set('activeRun', { ...streaming(runId), status: 'canceled' });
+
+            it('stays on the stopped run\'s card while its chat is shown: no notice, nothing in a message box', async () => {
+                const sender = viewer();
+                runs.attachWindow('window-1', sender);
+                await serverHistory();
+                const { port } = sentMessage('window-1', 'thread-4', 'stopped', 'run-4');
+                stop(port, 'run-4');
+                await flush();
+                expect(sender.messageNotSent).not.toHaveBeenCalled();
+                expect(runs.listUnsentMessages()).toEqual([]);
+                expect(runs.listMessagesOnCards()).toEqual([
+                    { threadId: 'thread-4', sessionId: port.sessionId, runId: 'run-4', content: 'stopped', seen: true },
+                ]);
+                expect((runs as any).sends.size).toBe(0);
+            });
+
+            it('goes back to its chat\'s message box quietly once the session ends without a retry', async () => {
+                const sender = viewer();
+                runs.attachWindow('window-1', sender);
+                await serverHistory();
+                const { port } = sentMessage('window-1', 'thread-4', 'stopped', 'run-4');
+                stop(port, 'run-4');
+                await flush();
+                runs.open('window-1', 'thread-5');
+                await flush();
+                expect(runs.sessionForThread('thread-4')).toBeNull();
+                expect(sender.messageNotSent).not.toHaveBeenCalled();
+                expect(runs.listMessagesOnCards()).toEqual([]);
+                expect(runs.takeUnsentMessage('window-1', 'thread-4')?.content).toBe('stopped');
+
+                // Quietly too when no window showed the chat as it was stopped.
+                const left = sentMessage('window-1', 'thread-6', 'stopped unseen', 'run-6');
+                runs.open('window-1', 'thread-5');
+                stop(left.port, 'run-6');
+                await flush();
+                expect(sender.messageNotSent).not.toHaveBeenCalled();
+                expect(runs.takeUnsentMessage('window-1', 'thread-6')?.content).toBe('stopped unseen');
+            });
+
+            it('is not given back when the server saved its run after all', async () => {
+                runs.attachWindow('window-1', viewer());
+                await serverHistory('run-4');
+                const { port } = sentMessage('window-1', 'thread-4', 'stopped', 'run-4');
+                stop(port, 'run-4');
+                await flush();
+                runs.open('window-1', 'thread-5');
+                await flush();
+                expect(runs.listUnsentMessages()).toEqual([]);
+            });
+
+            it('in a new chat, is not given back when the server saved its run before naming the chat here', async () => {
+                runs.attachWindow('window-1', viewer());
+                const lookup = await serverRun('run-7', true);
+                const { port } = sentMessage('window-1', null, 'stopped first question', 'run-7');
+                stop(port, 'run-7');
+                await flush();
+                runs.open('window-1', null);
+                await flush();
+                expect(lookup).toHaveBeenCalledWith('run-7');
+                expect(runs.listUnsentMessages()).toEqual([]);
+            });
+
+            it('is sent once when its card is retried, and nothing is kept once the server admits the retry', async () => {
+                runs.attachWindow('window-1', viewer());
+                await serverHistory();
+                const { port, session, token } = sentMessage('window-1', 'thread-4', 'stopped', 'run-4');
+                stop(port, 'run-4');
+                await flush();
+                port.set('activeRun', streaming('run-5'));
+                session.messageRetried('run-4', 'run-5', 'window-1');
+                expect(session.pendingMessage).toEqual({ token, runId: 'run-5' });
+                expect(runs.listMessagesOnCards()).toEqual([]);
+                session.messageOutcome(session.pendingMessage, 'admitted', null);
+                port.set('activeRun', { ...streaming('run-5'), status: 'completed' });
+                runs.open('window-1', 'thread-5');
+                await flush();
+                expect(runs.listMessagesOnCards()).toEqual([]);
+                expect(runs.listUnsentMessages()).toEqual([]);
+            });
         });
 
         it('is dropped with the other account\'s messages when the account changes', async () => {
@@ -646,6 +751,7 @@ describe('the instance\'s run sessions', () => {
         // A Retry found the response saved on the server; an edit replaced the other.
         saved.port.set('activeRun', { ...streaming('run-1'), status: 'completed' });
         edited.port.set('activeRun', { ...streaming('run-3'), status: 'error' });
+        edited.session.messageRetried('run-2', 'run-3', 'window-2', true);
         runs.closeAll('Library access changed');
         expect(runs.listMessagesOnCards()).toEqual([]);
         expect(runs.listUnsentMessages()).toEqual([]);
@@ -859,6 +965,92 @@ describe('the instance\'s run sessions', () => {
         expect(close).toHaveBeenCalledWith(1000, 'Account changed');
         // The window still views its chat; only the run ended.
         expect(runs.list()).toHaveLength(1);
+    });
+
+    describe('a chat kept open while its runs are stopped for a scope or account change', () => {
+        async function openChatWithWrites() {
+            const { LibraryMutations } = await import('../../../src/services/libraryMutations');
+            const mutations = new LibraryMutations();
+            beaver().mutations = mutations;
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            port.set('activeRun', streaming('run-1'));
+            const owner = () => providerOptions[0].operationContext!().owner as string;
+            return { mutations, port, owner };
+        }
+
+        it.each([
+            ['a library leaves the scope', (publish: (generation: number) => void) => { beaver().libraryRevocations = 1; publish(1); }],
+            ['the account changes', (publish: (generation: number) => void) => publish(2)],
+        ])('writes again with its next response once %s, never applying what was queued or captured before', async (_name, change) => {
+            const { account, publish } = fakeAccount();
+            runs.start(account);
+            const { mutations, port, owner } = await openChatWithWrites();
+            const before = owner();
+            // A write running when the change comes, and one queued behind it.
+            let finish!: () => void;
+            const running = mutations.run(() => new Promise<string>((resolve) => { finish = () => resolve('kept'); }), { owner: before });
+            const queuedWork = vi.fn(async () => 'applied');
+            const queued = mutations.run(queuedWork, { owner: before });
+
+            change(publish);
+            await expect(queued).rejects.toMatchObject({ code: 'operation_cancelled' });
+            // The running write keeps the queue until it settles.
+            expect(mutations.getSnapshot().active).not.toBeNull();
+            finish();
+            await expect(running).resolves.toBe('kept');
+            // A write captured before the change, arriving late, is refused too.
+            await expect(mutations.run(queuedWork, { owner: before })).rejects.toMatchObject({ code: 'operation_cancelled' });
+            expect(queuedWork).not.toHaveBeenCalled();
+
+            // The next response in the same open chat writes.
+            port.set('activeRun', streaming('run-2'));
+            expect(runs.list()).toHaveLength(1);
+            await expect(mutations.run(async () => 'written', { owner: owner() })).resolves.toBe('written');
+        });
+
+        it('stops a connected run on an account change through the real close, and ends the session once its window leaves', async () => {
+            const { setCredentialAdapter } = await import('@beaver/agent-core/transport/credentials');
+            const { createWSCallbacks } = await import('../../../src/services/agentRuns/runEngine');
+            let generation = 1;
+            beaver().account.getGeneration = () => generation;
+            setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
+            onTestFinished(() => setCredentialAdapter(undefined));
+            const { account, publish } = fakeAccount();
+            runs.start(account);
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            const session = (runs as any).sessions.get(port.sessionId).session;
+            port.set('activeRun', streaming('run-1'));
+            port.set('isWSChatPending', true);
+            // The run's socket is open, with its callbacks.
+            const service = session.agentService as any;
+            service.ws = { readyState: 1, close: vi.fn() };
+            service.callbacks = createWSCallbacks(session.store.set, undefined, undefined, session);
+            expect(runs.list()[0].busy).toBe(true);
+
+            generation = 2;
+            publish(2);
+            expect(port.get('activeRun')).toBeNull();
+            expect(port.get('isWSChatPending')).toBe(false);
+            runs.open('window-1', 'thread-2');
+            await flush();
+            expect(runs.portOf(port.sessionId)).toBeNull();
+        });
+
+        it('still cancels its writes for good once the session ends', async () => {
+            const { mutations, port, owner } = await openChatWithWrites();
+            runs.closeAll('Library access changed');
+            const current = owner();
+            port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
+            runs.open('window-1', 'thread-2');
+            await flush();
+            expect(runs.portOf(port.sessionId)).toBeNull();
+            await expect(mutations.run(async () => 'late', { owner: current })).rejects.toMatchObject({ code: 'operation_cancelled' });
+            // Its sync pauses, from before and after the change, are released.
+            expect(beaver().syncPause.releaseOwnerRuns).toHaveBeenCalledWith(`run:${port.sessionId}`);
+        });
     });
 
     it('leaves runs to shutdown once it has begun', () => {

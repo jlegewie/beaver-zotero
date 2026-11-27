@@ -29,7 +29,10 @@ identities; completion can outlive a run but cannot cross account replacement or
 
 Closing a window cancels that window's waiting jobs. A chat run's operations are owned
 by its session (`run:<sessionId>`), not by a window: they go on when windows close, and
-stop, account revocation and shutdown cancel them. An executing job retains the
+stop, account revocation and shutdown cancel them. When an account or library-scope
+change stops a session's runs while its chat stays open, the session takes a new owner
+(`run:<sessionId>:<n>`): what was queued or captured for the stopped runs stays
+cancelled, and the chat's next runs write as before. An executing job retains the
 queue and its sync-pause token until its actual work settles. Timeouts and cancellation
 must not race a still-running save and release the lock early. Plugin disposal closes
 admission and awaits active work before disposing shared resources.
