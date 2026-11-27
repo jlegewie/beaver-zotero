@@ -28,7 +28,7 @@
  */
 
 import { getContextWindow, getHostWindow } from '../../runtime/windowRuntime';
-import { SIDEBAR_MOUNT_ID } from '../../../src/ui/libraryPane';
+import { isLibraryTabType, SIDEBAR_MOUNT_ID } from '../../../src/ui/libraryPane';
 import { isStackedLayout, widthAttribute } from '../../utils/zoteroLayout';
 
 import { BeaverUIFactory } from '../../../src/ui/ui';
@@ -272,7 +272,11 @@ export async function handleTestSelectTabHttpRequest(request: any): Promise<any>
     }
 
     if (tab === 'library') {
-        tabs.select('zotero-pane');
+        // Found by type: on Zotero 11 a library tab closed and opened again
+        // has a new id.
+        const library = (tabs._tabs as Array<{ id: string; type: string }>).find((candidate) => isLibraryTabType(candidate.type));
+        if (!library) return { ok: false, error: 'no_library_tab' };
+        tabs.select(library.id);
     } else if (library_id != null && zotero_key != null) {
         const item = await Zotero.Items.getByLibraryAndKeyAsync(library_id, zotero_key);
         if (!item) return { ok: false, error: 'not_found' };
