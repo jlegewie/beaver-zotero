@@ -47,7 +47,6 @@ pref("accessRemoteFiles", true);
 pref("dataProviderEnabled", false);
 
 // Agent actions
-pref("autoApplyAnnotations", true);
 pref("autoImportItems", false);
 pref("confirmExtractionCosts", true);
 pref("confirmExternalSearchCosts", true);

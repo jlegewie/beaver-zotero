@@ -931,6 +931,7 @@ async function startAutoRetryRunOwned(
 
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
+        session.messageRetried?.(rootRun.id, newRun.id, null);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -1665,8 +1666,7 @@ export function createWSCallbacks(
                 logger(`WS onRunComplete: Processing ${event.agent_actions.length} agent actions`, 1);
                 const actions = event.agent_actions.map(toAgentAction);
                 session.host.addAgentActions(set, actions);
-                // Load item data for the actions, then auto-apply annotations if enabled
-                await session.host.prepareAgentActions(event.run_id, actions);
+                await session.host.prepareAgentActions(actions);
             }
 
             // Surface an OS-native notification if the user can't currently see
@@ -1782,14 +1782,19 @@ export function createWSCallbacks(
                 isThreadConflict(event) ||
                 event.type === "thread_admission_unavailable"
             ) {
-                set(threadConflictAtom, event.type);
                 const id = session.store.get(currentThreadIdAtom);
+                // A chat the server never named has nothing to refresh.
+                if (id) set(threadConflictAtom, event.type);
                 if (id && event.type === "thread_busy")
                     setAdmission(set, id, session.store.get(threadAdmissionAtom)?.tailRunId ?? null, 'unknown');
-                if (restore && navigation === session.host.navigationSeq()
-                    && composerRunId === session.store.get(activeRunAtom)?.id
-                    && (!event.run_id || event.run_id === composerRunId)) {
-                    returnPendingMessage(session, restore, event.type === 'thread_busy' ? 'This chat is busy' : 'This chat changed elsewhere');
+                // The message the server refused goes back to its chat's
+                // message box, to be sent again once the chat is refreshed: a
+                // pending message (also a retried one), or the composer's.
+                const shownRunId = session.store.get(activeRunAtom)?.id;
+                const refusedRunId = session.pendingMessage?.runId
+                    ?? (restore && navigation === session.host.navigationSeq() ? composerRunId : undefined);
+                if (refusedRunId && refusedRunId === shownRunId && (!event.run_id || event.run_id === refusedRunId)) {
+                    returnPendingMessage(session, restore, refusalReason(event));
                 }
             }
             const errorRunId = resolveErrorRunId(event, session.store.get(activeRunAtom));
@@ -1961,8 +1966,7 @@ export function createWSCallbacks(
                 }
             }
 
-            // Load item data for the actions, then auto-apply annotations if enabled
-            await session.host.prepareAgentActions(event.run_id, actions);
+            await session.host.prepareAgentActions(actions);
         },
 
         onMissingZoteroData: (event: WSMissingZoteroDataEvent) => {
@@ -2280,6 +2284,8 @@ async function executeWSRequest(
     assertWriter(session, currentWriter(session));
     const admission = get(threadAdmissionAtom);
     if (request.thread_id && admission?.threadId !== request.thread_id) {
+        // The chat's Refresh reads its admission again.
+        set(threadConflictAtom, 'thread_admission_unavailable');
         returnPendingMessage(session, restoreComposer, 'Refresh the chat before sending again');
         throw new Error("Refresh the chat before sending again.");
     }
@@ -2433,10 +2439,18 @@ export interface MessageSubmission {
     sendToken?: string | null;
 }
 
+/** Why the server refused a message, as the "Message not sent" notice says it. */
+function refusalReason(event: WSErrorEvent): string {
+    if (event.type === 'thread_busy') return 'This chat is busy';
+    // The server cannot admit messages safely: its own message says what to do.
+    if (event.type === 'thread_admission_unavailable' && event.message) return event.message.replace(/\.$/, '');
+    return 'This chat changed elsewhere';
+}
+
 /**
  * The server refused the message before admitting it: give it back to its
- * chat, through the registry (which follows the send), or without one to the
- * sending window's message box.
+ * chat, through the registry (which follows the send and takes the refused
+ * run out of the chat), or without one to the sending window's message box.
  */
 function returnPendingMessage(session: RunSession, restoreComposer: (() => void) | undefined, reason: string | null): void {
     const pending = session.pendingMessage;
@@ -2512,6 +2526,8 @@ interface RegenerateRunOptions {
     failureMessage: string;
     /** The model of the window that pressed the button, when it read it before preparing the command. */
     model?: ModelConfig | null;
+    /** The window that pressed the button (`RunSession.commandWindow`). */
+    retriedBy?: string | null;
 }
 
 /**
@@ -2901,6 +2917,8 @@ async function startRegenerateRunOwned(
         // over from the retry control's own loading state.
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
+        // The same message asked again: it is followed as the message it replaces was.
+        if (!editedPrompt) session.messageRetried?.(targetRun.id, newRun.id, options.retriedBy ?? null);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -3122,6 +3140,7 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
         logger(`closeWSConnectionAtom: Stop was for run ${runId}, not the running ${shown}; ignoring it`, 1);
         return;
     }
+    session.stops++;
     // A run stopped while it reconnects is stopped once the server has it
     // back. Until the server confirms, the chat waits for it.
     const activeRun = get(activeRunAtom);
@@ -3980,8 +3999,10 @@ async function startAutoRetryRun(session: RunSession, get: Getter, set: Setter, 
 
 async function startRegenerateRun(session: RunSession, get: Getter, set: Setter, runId: string, options: RegenerateRunOptions): Promise<RunCommandOutcome> {
     const inputs = { ...session.host.commandInputs({ retry: true }), ...(options.model !== undefined ? { model: options.model } : {}) };
+    // Read as the command starts: the window that pressed the button.
+    const retriedBy = session.commandWindow?.() ?? null;
     const done = await withThreadWriter(set, async guardedSet => {
-        await startRegenerateRunOwned(session, get, guardedSet, runId, options, inputs);
+        await startRegenerateRunOwned(session, get, guardedSet, runId, { ...options, retriedBy }, inputs);
         return true;
     }, session, options.editedPrompt ? 'edit' : 'retry');
     return done ? 'done' : 'refused';

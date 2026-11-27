@@ -340,6 +340,35 @@ describe('retry via synchronous truncation', () => {
             expect(sentRequest().expected_tail_run_id).toBe("a");
             expect(threadRunIds()).toEqual(["a"]);
         });
+        describe("a message that failed before the server took it", () => {
+            const retried = vi.fn();
+            beforeEach(() => {
+                chatStore().set(threadRunsAtom, [makeRun("a")]);
+                chatStore().set(activeRunAtom, makeRun("local", { status: "error" }));
+                chatStore().set(threadAdmissionAtom, { threadId: "thread-1", tailRunId: "a", activity: { state: "idle", run_id: null } });
+                historyMock.mockResolvedValue({ runs: [makeRun("a")], tail_run_id: "a", activity: { state: "idle", run_id: null } });
+                getRunSession().messageRetried = retried;
+                getRunSession().commandWindow = () => "window-1";
+            });
+            afterEach(() => {
+                getRunSession().messageRetried = null;
+                getRunSession().commandWindow = null;
+            });
+            it.each([
+                ["Retry", () => store.set(regenerateFromRunAtom, { runId: "local" }), "window-1"],
+                ["an automatic retry", () => store.set(autoRetryErroredRunAtom, "local"), null],
+            ])("is asked again by %s, which tells the session the run it replaces and who pressed it", async (_name, retry, retriedBy) => {
+                await retry();
+                const replacement = store.get(activeRunAtom)!;
+                expect(replacement.id).not.toBe("local");
+                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy);
+            });
+            it("is replaced by an edited message, which is not the same message", async () => {
+                await store.set(regenerateWithEditedPromptAtom, { runId: "local", editedPrompt: { content: "rewritten" } as any });
+                expect(sentRequest().user_prompt.content).toBe("rewritten");
+                expect(retried).not.toHaveBeenCalled();
+            });
+        });
         it("auto-retry resends the feature task the failed run was sent for", async () => {
             chatStore().set(threadRunsAtom, [makeRun("a")]);
             chatStore().set(activeRunAtom, makeRun("local", {

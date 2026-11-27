@@ -219,8 +219,7 @@ session's state onto its own atoms by name (`react/runtime/runProjection.ts`), w
 through `runSessionStore()` and starts engine actions by name; what it passes in is copied
 into the plugin realm (`copyIn`). Never hand a session a window atom or store; window-side
 effects of a run go through the viewers (`RunViewer`), to every window that shows the chat,
-and once-only effects (annotation auto-apply, opening a created table) to the window that
-sent the message only. Engine code under `src/services/agentRuns/` must stay free of
+and once-only effects (opening a created table) to the window that sent the message only. Engine code under `src/services/agentRuns/` must stay free of
 `react/` and agent-ui (`providerClosure.test.ts`).
 
 **Never use bare `window`** in plugin code. Use the `win` parameter threaded through UI methods, `useSurfaceWindow()` for the
@@ -686,7 +685,10 @@ as user drafts.
 Chat execution requires server admission v1. Every request carries `expected_tail_run_id`,
 including an explicit null for empty history. History retains the server tail and reservation
 activity independently of rendered run status. Busy/unknown activity blocks writes and is
-polled with bounded backoff. Admission conflicts preserve drafts and require explicit refresh
-and retry, never automatic resubmission. Stop-and-retry retains its lock through settlement,
+polled with bounded backoff. A message that fails before the server admits it lives in one
+place: its failed run's card (with Retry) while the chat shows that run, else the message box
+of its chat, never both. An admission conflict takes the refused run out of the chat and puts
+the message back in the box; sending it again requires an explicit refresh, never automatic
+resubmission. Stop-and-retry retains its lock through settlement,
 reconciles saved history before truncation, and refuses unseen successors. Canceling the undo
 confirmation leaves the stopped response stopped.

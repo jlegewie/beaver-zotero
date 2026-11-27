@@ -106,6 +106,8 @@ export interface SendTicket {
     inputs: SendInputs;
     /** Set once the message's run is installed: from then on its chat has it. */
     accepted: boolean;
+    /** The message's run, once installed. */
+    runId?: string;
     /** The send as the instance follows it (`SessionPort.beginSend`). */
     sendToken?: string | null;
     /** The limit let the message through before it parked the chat's resume: it is not refused for it after. */
@@ -118,6 +120,8 @@ export interface SendTicket {
     revocations: number;
     /** The chat's refusal before this send, to tell a refusal of this send from an earlier one. */
     refusalBefore: { title: string; text: string } | null;
+    /** The chat's Stops before this send, to tell that the user stopped it. */
+    stopsBefore: number;
 }
 
 /** What a send reads of the window, read when the user sends. */
@@ -167,6 +171,7 @@ export function captureSend(get: Getter, message: string): SendTicket {
         accepted: false,
         revocations: Zotero.Beaver?.libraryRevocations ?? 0,
         refusalBefore: port.lastRefusal(),
+        stopsBefore: port.stops(),
     };
 }
 
@@ -216,14 +221,17 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     // Why this send was refused, when the chat said so.
     const refusal = ticket.port.lastRefusal();
     const reason = refusal && refusal !== ticket.refusalBefore ? refusal : null;
+    // A Stop is the user's own doing: the message is kept without a word.
+    const stopped = ticket.port.stops() !== ticket.stopsBefore;
     if (inMessageBox) {
         // A message that was not the box's own (a suggestion) goes in an empty box.
         restoreMissingComposerDraft(get, set, ticket.draft);
         keepWhenLeft(ticket);
-        if (!reason) set(addPopupMessageAtom, { type: 'warning', title: 'Message not sent', text: 'Your message is still in the message box.', expire: true });
+        // A refusal said why already.
+        if (!reason && !stopped) set(addPopupMessageAtom, { type: 'warning', title: 'Message not sent', text: 'Your message is still in the message box.', expire: true });
     }
-    if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, inMessageBox, reason?.title ?? null);
-    else if (!inMessageBox && !ticket.port.keepUnsentMessage(toUnsentDraft(ticket.draft), reason?.title ?? null)) {
+    if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, inMessageBox, reason?.title ?? null, { silent: stopped });
+    else if (!inMessageBox && !ticket.port.keepUnsentMessage(toUnsentDraft(ticket.draft), reason?.title ?? null, { silent: stopped })) {
         logger('sendWSMessageAtom: a message that was not sent could not be kept', 1);
     }
     return false;
@@ -719,6 +727,7 @@ const sendWSMessage = async (
                 sendToken: ticket.sendToken ?? null,
             }, () => {
                 ticket.accepted = true;
+                ticket.runId = (port.get('activeRun') as AgentRun | null)?.id;
                 // Clear the message box of what was sent, unless it changed
                 // since: a chat opened since cleared it (and the user may be
                 // writing the next message there), or the user went on writing.
@@ -749,7 +758,9 @@ const sendWSMessage = async (
                 message: error instanceof Error ? error.message : 'Failed to prepare message',
                 is_retryable: true,
             });
-            sessionSet(activeRunAtom, null);
+            // Only this message's run: one the chat shows from before (a
+            // failed message's card) stays.
+            if (ticket.runId) sessionSet(activeRunAtom, (prev: AgentRun | null) => (prev?.id === ticket.runId ? null : prev));
             sessionSet(isWSChatPendingAtom, false);
         }
     };

@@ -425,6 +425,7 @@ async function onStartup() {
     // Retired preferences: nothing reads them, so a value left by an earlier
     // version is dropped rather than carried in the profile indefinitely.
     clearPref("backgroundProcessingContinuous");
+    clearPref("autoApplyAnnotations");
 
     // -------- Configure the PDF package (esbuild bundle copy) --------
     // Idempotent. Must run before any PDF op. The webpack bundle calls the

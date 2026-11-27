@@ -113,6 +113,8 @@ export interface SessionPort {
     refuseAtCapacity(): boolean;
     /** Why the chat last refused to start writing, as it told the windows that view it; null when it did not. */
     lastRefusal(): { title: string; text: string } | null;
+    /** How many Stops the session was asked for: one asked while a message is prepared is the user's, and stops it quietly. */
+    stops(): number;
     /**
      * Keep a message the window sent that never got to the server, for its
      * chat: the window that sent it is told, and the chat's message box gets
@@ -131,9 +133,10 @@ export interface SessionPort {
     /**
      * The send of `beginSend` ended before its run was installed: its message
      * is still in the message box of the window that shows its chat
-     * (`inMessageBox`), or goes back to its chat.
+     * (`inMessageBox`), or goes back to its chat; `silent` after the user's
+     * own Stop, without telling the window.
      */
-    sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null): void;
+    sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null, options?: { silent?: boolean }): void;
     /** Report a resolved attachment to the backend on the session's socket. */
     emitAttachmentResolved(payload: AttachmentResolvedPayload): void;
     /**
@@ -205,7 +208,7 @@ export interface SessionPortOptions {
     /** The run of send `token` is installed. */
     sendInstalled?: (token: string, runId: string) => void;
     /** The send ended before its run was installed (`sendNotInstalled`). */
-    sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null) => void;
+    sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null, silent: boolean) => void;
     /** The window that holds the port, as the viewer it registered: it already shows its own changes. */
     viewer?: () => RunViewer | null;
 }
@@ -266,13 +269,14 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
             return refuseAtCapacity(session, 'message');
         },
         lastRefusal: () => session.lastRefusal,
+        stops: () => session.stops,
         keepUnsentMessage: (draft, reason, keepOptions) => {
             if (!options.onKeepUnsent) return false;
             options.onKeepUnsent(copyIn(draft), reason, !!keepOptions?.silent);
             return true;
         },
         beginSend: (draft) => options.beginSend?.(copyIn(draft)) ?? null,
-        sendNotInstalled: (token, inMessageBox, reason) => options.sendNotInstalled?.(token, inMessageBox, reason),
+        sendNotInstalled: (token, inMessageBox, reason, sendOptions) => options.sendNotInstalled?.(token, inMessageBox, reason, !!sendOptions?.silent),
         emitAttachmentResolved: (payload) => emitAttachmentResolved(session.agentService, copyIn(payload)),
         notePreviewReleased: () => session.host.notePreviewReleased(),
         agentActionsChanged: (actions) => session.host.agentActionsChangedInWindow(copyIn(actions), options.viewer?.() ?? null),

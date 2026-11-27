@@ -5,8 +5,7 @@
  * resumes and settlement. Everything that belongs to a window rather than to
  * the run reaches it through this interface: what the user has selected, the
  * window's notices and dialogs, and the window-side work that follows stream
- * events (loading item data for display, opening a created table, applying
- * annotations in the open reader).
+ * events (loading item data for display, opening a created table).
  *
  * The engine writes only its session's store. Methods that take a `Setter`
  * receive the run's guarded setter for that store and make their window write
@@ -187,8 +186,8 @@ export interface RunHost {
      * result; the same part when there is nothing to build. Never changes `part`.
      */
     upgradeToolReturn(part: ToolReturnPart, toolCallArgs: string | Record<string, any> | null): Promise<ToolReturnPart>;
-    /** Load item data for new agent actions, then auto-apply annotations. */
-    prepareAgentActions(runId: string, actions: AgentAction[]): Promise<void>;
+    /** Load the item data of new agent actions. */
+    prepareAgentActions(actions: AgentAction[]): Promise<void>;
     /** Open the tab of a table the run created. */
     openCreatedTable(tableKey: string, runId: string, toolCallId: string): void;
 }

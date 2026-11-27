@@ -163,10 +163,25 @@ export class RunSession {
 
     /**
      * Told when the server admits or refuses the pending message (`reason`
-     * says why it refused). Set by the registry; without one, the window that
-     * sent a refused message restores its own message box.
+     * says why it refused). Set by the registry, which takes a refused
+     * message's run out of the chat; without one, the window that sent a
+     * refused message restores its own message box.
      */
     messageOutcome: ((message: PendingMessage, outcome: 'admitted' | 'refused', reason: string | null) => void) | null = null;
+
+    /**
+     * Told when a retry replaces run `runId` with `replacementRunId`, which
+     * asks the same message again (an automatic retry or the Retry button;
+     * not an edited message); `retriedBy` is the window that pressed the
+     * button. Set by the registry.
+     */
+    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null) => void) | null = null;
+
+    /** The window whose command the session is handling now, if a window issued one. Set by the registry. */
+    commandWindow: (() => string | null) | null = null;
+
+    /** Counts the Stops asked of the session (`closeWSConnectionAtom`). */
+    stops = 0;
 
     constructor(
         /** The session's private store: the authority for its chat state (`sessionStateAtoms`). */

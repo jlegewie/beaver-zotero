@@ -29,7 +29,6 @@ declare namespace _ZoteroTypes {
       "debugImeTrace": boolean;
       "accessRemoteFiles": boolean;
       "dataProviderEnabled": boolean;
-      "autoApplyAnnotations": boolean;
       "autoImportItems": boolean;
       "confirmExtractionCosts": boolean;
       "confirmExternalSearchCosts": boolean;

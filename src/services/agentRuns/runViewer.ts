@@ -100,8 +100,8 @@ export interface RunViewer extends NotificationTarget {
     enrichToolCall(part: ToolCallPart): Promise<void> | undefined;
     processToolReturn(part: ToolReturnPart, gate: RunGate): Promise<void>;
     upgradeToolReturn(part: ToolReturnPart, toolCallArgs: string | Record<string, any> | null): Promise<ToolReturnPart>;
-    /** Load item data for new agent actions; `autoApply` also applies annotations in the open reader. */
-    prepareAgentActions(runId: string, actions: AgentAction[], autoApply: boolean): Promise<void>;
+    /** Load the item data of new agent actions. */
+    prepareAgentActions(actions: AgentAction[]): Promise<void>;
     openCreatedTable(tableKey: string, runId: string, toolCallId: string): void;
 }
 
@@ -301,12 +301,9 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             const viewer = primary();
             return viewer ? copyIn(await viewer.upgradeToolReturn(part, toolCallArgs)) : part;
         },
-        // Item data is the instance's, loaded once; annotations apply only in
-        // the window that started the run.
-        prepareAgentActions: async (runId, actions) => {
-            const origin = target.origin();
-            const viewer = origin ?? primary();
-            await viewer?.prepareAgentActions(runId, actions, !!origin && viewer === origin);
+        // Item data is the instance's: loading it once serves every window.
+        prepareAgentActions: async (actions) => {
+            await primary()?.prepareAgentActions(actions);
         },
         // Opens a tab in the window that started the run only, never in another.
         openCreatedTable: (tableKey, runId, toolCallId) => target.origin()?.openCreatedTable(tableKey, runId, toolCallId),

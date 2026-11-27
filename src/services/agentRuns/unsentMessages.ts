@@ -59,6 +59,8 @@ export interface UnsentNotice {
     threadName: string | null;
     /** Why, when known (the refusal's title). */
     reason: string | null;
+    /** Put it back only if the window shows its chat, saying nothing: the user saw it fail. */
+    quiet?: boolean;
 }
 
 /** Where a message is kept: under its chat, or for a new chat under the window that sent it. */

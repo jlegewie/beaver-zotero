@@ -42,7 +42,7 @@ import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import { clearDiffPreviewNoteKey, refreshNotePreviews, showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import { processToolReturnResults } from '../agents/toolResultProcessing';
 import { upgradeToolReturn } from '../compat/legacyToolResults';
-import { loadItemDataForAgentActions, autoApplyAnnotationAgentActions } from '../utils/agentActionUtils';
+import { loadItemDataForAgentActions } from '../utils/agentActionUtils';
 import { openCreatedTable } from '../host/zotero/tables';
 import { loadFullItemDataWithAllTypes, safeIsInTrash } from '../../src/utils/zoteroUtils';
 import { resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
@@ -392,7 +392,7 @@ function showsEmptyNewChat(view: Store): boolean {
  * back in the message box when the window shows that chat, else say so, with
  * a button that opens the chat (which puts it back there).
  */
-async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason }: UnsentNotice): Promise<void> {
+async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason, quiet }: UnsentNotice): Promise<void> {
     // The window views the chat's session (a new chat's too, once it shows
     // the failed message), or shows the chat, or an empty new chat for a
     // message typed in a new chat.
@@ -402,6 +402,10 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
     // A window opening a chat clears its message box once there, and the
     // chat it opens takes its message then.
     const settled = view.get(threadNavigationSeqAtom) === view.get(threadNavigationSettledAtom) && !view.get(isLoadingThreadAtom);
+    if (quiet) {
+        if (shown && settled) await view.set(takeUnsentMessageAtom, threadId);
+        return;
+    }
     if (shown && settled && await view.set(takeUnsentMessageAtom, threadId)) {
         view.set(addPopupMessageAtom, {
             type: 'warning',
@@ -554,12 +558,10 @@ export function createWindowRunViewer(view: Store): RunViewer {
         },
         processToolReturn: (part, gate) => processToolReturnResults(part, windowSet(gate)),
         upgradeToolReturn: (part, toolCallArgs) => upgradeToolReturn(part, toolCallArgs),
-        prepareAgentActions: async (runId, actions, autoApply) => {
+        prepareAgentActions: async (actions) => {
             await loadItemDataForAgentActions(actions).catch(err =>
                 logger(`WS agent actions: Failed to load item data for agent actions: ${err}`, 1)
             );
-            // Auto-apply annotations if enabled, in the window that started the run
-            if (autoApply) autoApplyAnnotationAgentActions(runId, actions);
         },
         openCreatedTable: (tableKey, runId, toolCallId) => {
             void openCreatedTable(tableKey, getHostWindow(), runId, toolCallId);
