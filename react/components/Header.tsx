@@ -3,7 +3,7 @@ import React, { useRef, useCallback } from 'react';
 import { CancelIcon, PlusSignIcon, PictureInPictureIcon, ChattingIcon } from './icons/icons';
 import { triggerToggleChat } from '../../src/ui/toggleChat';
 import { openBeaverWindow } from '../ui/openBeaverWindow';
-import { newThreadAtom } from '../atoms/threads';
+import { newThreadAtom, shownThreadLoadFailureAtom } from '../atoms/threads';
 import { currentThreadIdAtom, runsCountAtom } from '@beaver/agent-core/run-state/atoms';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
@@ -26,6 +26,8 @@ interface HeaderProps {
 const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
     const surfaceWindow = useSurfaceWindow();
     const runsCount = useAtomValue(runsCountAtom);
+    // A chat that could not be loaded shows its failure: a new chat is the other way out.
+    const loadFailed = !!useAtomValue(shownThreadLoadFailureAtom);
     const newThread = useSetAtom(newThreadAtom);
     const isAuthenticated = useAtomValue(isAuthenticatedAtom);
     const showStatus = useShowHeaderStatus();
@@ -95,7 +97,7 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
                             onClick={handleNewThread}
                             className="scale-14"
                             ariaLabel="New chat"
-                            disabled={runsCount === 0}
+                            disabled={runsCount === 0 && !loadFailed}
                         />
                     </Tooltip>
                     </>

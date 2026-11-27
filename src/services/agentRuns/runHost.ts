@@ -96,11 +96,6 @@ export interface RunHost {
     /** The signed-in user. */
     getUserId(): string | null;
     /**
-     * Increases when the session's chat is replaced in place (a host that
-     * runs one chat per session never does).
-     */
-    navigationSeq(): number;
-    /**
      * The inputs of the command being issued now, for use after it awaits
      * (`CommandInputs`); a `retry` keeps the chat's agent actions too.
      */

@@ -247,7 +247,7 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
  * both guarded by the lease, and the lease's scope. Neither depends on the
  * chat the window shows: the message goes out in its own.
  */
-export function withThreadWriter<T>(
+function withThreadWriter<T>(
     set: Setter,
     operation: (set: Setter, sessionSet: Setter, scope: WriterScope) => Promise<T>,
     ticket: SendTicket,
@@ -287,7 +287,7 @@ export async function parkResumeForMessage(ticket: SendTicket): Promise<boolean>
  * @param attachments - Array of MessageAttachment objects to process
  * @returns Array of MessageAttachment objects with base64 data
  */
-export async function processImageAnnotations(attachments: MessageAttachment[]): Promise<MessageAttachment[]> {
+async function processImageAnnotations(attachments: MessageAttachment[]): Promise<MessageAttachment[]> {
     // Process image annotations to add base64 data
     const processedAttachments = await Promise.all(
         attachments.map(async (attachment) => {

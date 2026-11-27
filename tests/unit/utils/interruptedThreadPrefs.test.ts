@@ -7,6 +7,7 @@ import {
     getInterruptedThreads,
     takeInterruptedThread,
     saveInterruptedThread,
+    forgetInterruptedThread,
 } from '../../../src/utils/interruptedThreadPrefs';
 
 const PREF_KEY = 'extensions.zotero.beaver.interruptedThread';
@@ -33,6 +34,15 @@ afterEach(() => {
 });
 
 describe('interrupted thread record', () => {
+    it('offers nothing for a chat deleted since', () => {
+        saveInterruptedThread({ threadId: 'thread-1', userId: 'user-1', threadName: 'Gone' });
+        saveInterruptedThread({ threadId: 'thread-2', userId: 'user-1', threadName: 'Kept' });
+
+        forgetInterruptedThread('thread-1');
+
+        expect(getInterruptedThreads().map((record) => record.threadId)).toEqual(['thread-2']);
+    });
+
     it('round-trips the thread it was given', () => {
         saveInterruptedThread({
             threadId: 'thread-1',

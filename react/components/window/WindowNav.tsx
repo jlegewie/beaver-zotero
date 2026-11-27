@@ -17,27 +17,49 @@ import Spinner from '@beaver/agent-ui/icons/Spinner';
 import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import ContextMenu, { MenuItem, MenuPosition } from '@beaver/agent-ui/primitives/ContextMenu';
+import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 
 const UNNAMED_CHAT = 'Unnamed conversation';
 
+/**
+ * A rename in progress, kept by the list rather than by its field: a row that
+ * moves between groups while it is renamed (its response finished, or it
+ * started) is mounted again in its new group, and keeps what was typed.
+ */
+interface RenameState {
+    threadId: string;
+    draft: string;
+}
+
 interface RenameInputProps {
     name: string;
+    rename: RenameState;
+    /** Where the caret was; null until the field was first shown, which selects the whole name. */
+    selection: React.MutableRefObject<[number, number] | null>;
+    onChange: (rename: RenameState) => void;
     onCommit: (name: string) => void;
     onCancel: () => void;
 }
 
 /** The inline rename field. Mounted only while a row is being renamed. */
-const RenameInput: React.FC<RenameInputProps> = ({ name, onCommit, onCancel }) => {
-    const [draft, setDraft] = useState(name);
+const RenameInput: React.FC<RenameInputProps> = ({ name, rename, selection, onChange, onCommit, onCancel }) => {
     const inputRef = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
+        const input = inputRef.current;
+        if (!input) return;
+        input.focus();
+        // Mounted again in another group: the caret goes back where it was.
+        if (selection.current) input.setSelectionRange(...selection.current);
+        else input.select();
     }, []);
 
+    const follow = (input: HTMLInputElement) => {
+        selection.current = [input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length];
+    };
+
     const commit = () => {
-        const next = draft.trim();
+        const next = rename.draft.trim();
         if (next && next !== name) onCommit(next);
         else onCancel();
     };
@@ -48,12 +70,24 @@ const RenameInput: React.FC<RenameInputProps> = ({ name, onCommit, onCancel }) =
                 ref={inputRef}
                 type="text"
                 className="beaver-window-nav-rename"
-                value={draft}
+                value={rename.draft}
                 aria-label="Chat name"
-                onChange={e => setDraft(e.target.value)}
-                onBlur={commit}
+                onChange={e => {
+                    follow(e.currentTarget);
+                    onChange({ threadId: rename.threadId, draft: e.currentTarget.value });
+                }}
+                onSelect={e => follow(e.currentTarget)}
+                onBlur={e => {
+                    // A field removed because its row moved to another group
+                    // is not a blur: the field mounted there keeps renaming.
+                    const input = e.currentTarget;
+                    input.ownerDocument.defaultView?.setTimeout(() => {
+                        if (input.isConnected) commit();
+                    }, 0);
+                }}
                 onKeyDown={e => {
                     e.stopPropagation();
+                    if (isImeKeyEvent(e.nativeEvent)) return;
                     if (e.key === 'Enter') { e.preventDefault(); commit(); }
                     if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
                 }}
@@ -253,7 +287,8 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     const newThread = useSetAtom(newThreadAtom);
     const history = useThreadHistory();
     const { scrollRef, sentinelRef } = useThreadHistoryScroll(history, !collapsed);
-    const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
+    const [rename, setRename] = useState<RenameState | null>(null);
+    const renameSelection = useRef<[number, number] | null>(null);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
 
     const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -270,12 +305,15 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     const newChatShortcut = Zotero.isMac ? '⌘N' : 'Ctrl+N';
 
     const renderRow = (thread: ThreadData) => (
-        editingThreadId === thread.id ? (
+        rename?.threadId === thread.id ? (
             <RenameInput
                 key={thread.id}
                 name={thread.name || UNNAMED_CHAT}
-                onCommit={name => { setEditingThreadId(null); void history.renameThread(thread.id, name); }}
-                onCancel={() => setEditingThreadId(null)}
+                rename={rename}
+                selection={renameSelection}
+                onChange={setRename}
+                onCommit={name => { setRename(null); void history.renameThread(thread.id, name); }}
+                onCancel={() => setRename(null)}
             />
         ) : (
             <ThreadRow
@@ -286,7 +324,10 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
                 pinPending={history.isPinPending(thread.id)}
                 onSelect={t => { void history.selectThread(t); }}
                 onTogglePin={history.togglePin}
-                onStartRename={t => setEditingThreadId(t.id)}
+                onStartRename={t => {
+                    renameSelection.current = null;
+                    setRename({ threadId: t.id, draft: t.name || UNNAMED_CHAT });
+                }}
                 onDelete={t => { void history.deleteThread(t.id); }}
             />
         )

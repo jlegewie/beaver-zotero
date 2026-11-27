@@ -11,9 +11,6 @@ const { stopMock, releaseMock } = vi.hoisted(() => ({
     releaseMock: vi.fn(),
 }));
 
-vi.mock('../../../react/atoms/tableChatFills', () => ({ watchChatFills: vi.fn() }));
-vi.mock('../../../react/runtime/windowRuntime', () => ({ tryGetWindowRuntime: () => ({ id: 'window-1' }) }));
-
 import type { AgentRun, ParkedDeferral } from '@beaver/agent-core/agents/types';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';

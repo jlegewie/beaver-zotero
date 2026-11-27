@@ -33,6 +33,8 @@ const committedNow = () => Zotero.Beaver.tableFills?.committedCredits() ?? 0;
 /**
  * Subscribe this renderer to job snapshots, once. The runtime revokes the
  * subscription when the window closes, together with the store it writes.
+ * A table window has no chat: it opens no table for a chat's fill (only the
+ * window that sent the message does).
  */
 export function watchChatFills(): void {
     if (subscribed) return;
@@ -43,7 +45,7 @@ export function watchChatFills(): void {
             const seen = store.get(chatFillsAtom).has(snapshot?.job_id);
             store.set(recordChatFillAtom, snapshot);
             store.set(committedFillCreditsAtom, committedNow());
-            if (!seen) openTableForCreationFill(snapshot);
+            if (!seen && runtime.kind !== 'table') openTableForCreationFill(snapshot);
         });
         subscribed = true;
         for (const snapshot of Zotero.Beaver.tableFills?.listJobs() ?? []) store.set(recordChatFillAtom, snapshot);

@@ -257,6 +257,8 @@ const quitObserver = {
             stopLocalIngress();
             isAppQuitting = true;
             Zotero.__beaverShuttingDown = true;
+            // Windows close before the runs end: what they show stays seen.
+            addon.agentRuns?.beginShutdown();
         }
         // Close beaver.sqlite on quit-application, BEFORE the
         // profile-before-change barrier where Sqlite.sys.mjs waits for all
@@ -829,13 +831,12 @@ async function onMainWindowUnload(
             ztoolkit.log(`stopBusyHeartbeat: ${e}`);
         }
 
-        // Resume Zotero sync suppression held by a mutating agent run before
-        // this window's timers and React cleanup are torn down.
+        // Release the sync pauses this window's own library writes hold
+        // (a run's are its session's, released when the run ends).
         try {
-            const rescheduleSync = !(isAppQuitting || isAppShuttingDown);
             if (runtime) addon.syncPause.releaseOwnerRuns(runtime.id);
         } catch (e) {
-            ztoolkit.log(`resumeSyncAfterRun: ${e}`);
+            ztoolkit.log(`releaseOwnerRuns: ${e}`);
         }
 
         // Preferences borrows this renderer and must unmount before its owner.
@@ -1119,6 +1120,7 @@ function onAppShutdown(): Promise<void> {
 async function disposeAppServices(): Promise<void> {
     stopLocalIngress();
     Zotero.__beaverShuttingDown = true;
+    addon.agentRuns?.beginShutdown();
     addon.data.alive = false;
     const attempt = async (label: string, cleanup: () => void | Promise<unknown>) => {
         try {
@@ -1171,6 +1173,9 @@ async function disposePlugin(): Promise<void> {
         }
     };
     attempt("stopLocalIngress", stopLocalIngress);
+    // The windows close before the runs end: a chat one shows is not marked
+    // as cut off unseen.
+    attempt("agentRuns.beginShutdown", () => addon.agentRuns?.beginShutdown());
     attempt("unwatchMainWindows", unwatchMainWindows);
     attempt("itemImport.dispose", () => addon.itemImport.dispose());
     attempt("images.dispose", () => addon.images.dispose());

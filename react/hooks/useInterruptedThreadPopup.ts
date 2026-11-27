@@ -1,6 +1,7 @@
 import { preferencesRevisionAtom } from '../atoms/preferences';
 /**
- * Offers to reopen chats interrupted by a renderer closing.
+ * Offers to reopen chats whose response Zotero quitting, or Beaver shutting
+ * down, cut off.
  *
  * The shutdown path records the thread in a preference
  * (`src/utils/interruptedThreadPrefs.ts`); this hook consumes each pending record once

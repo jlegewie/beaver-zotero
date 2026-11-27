@@ -44,6 +44,13 @@ function isRecord(value: unknown): value is UnseenRecord {
 }
 
 export class UnseenChatRecords {
+    /**
+     * The records as this instance holds them: read from storage once, then
+     * kept here, so a mark set or cleared holds for this run of Zotero even
+     * when storing it failed.
+     */
+    private records: UnseenRecord[] | null = null;
+
     constructor(private readonly storage: UnseenRecordStorage = prefStorage) {}
 
     /** The chats of `userId` not seen since their response ended. */
@@ -59,11 +66,10 @@ export class UnseenChatRecords {
         const records = this.read();
         const previous = records.find((record) => record.threadId === threadId && record.userId === userId);
         if (previous?.outcome === outcome) return false;
-        const next = [
+        this.write([
             { threadId, userId, outcome, endedAt: Date.now() },
             ...records.filter((record) => record !== previous),
-        ].slice(0, MAX_RECORDS);
-        this.write(next);
+        ].slice(0, MAX_RECORDS));
         return true;
     }
 
@@ -85,18 +91,24 @@ export class UnseenChatRecords {
         return true;
     }
 
+    /** The records still current: at most `MAX_RECORDS`, none older than `MAX_AGE_MS`. */
     private read(): UnseenRecord[] {
+        const oldest = Date.now() - MAX_AGE_MS;
+        this.records ??= this.load();
+        return this.records.filter((record) => record.endedAt >= oldest).slice(0, MAX_RECORDS);
+    }
+
+    private load(): UnseenRecord[] {
         try {
             const value: unknown = JSON.parse(this.storage.read() || '[]');
-            if (!Array.isArray(value)) return [];
-            const oldest = Date.now() - MAX_AGE_MS;
-            return value.filter(isRecord).filter((record) => record.endedAt >= oldest).slice(0, MAX_RECORDS);
+            return Array.isArray(value) ? value.filter(isRecord) : [];
         } catch {
             return [];
         }
     }
 
     private write(records: UnseenRecord[]): void {
+        this.records = records;
         try {
             this.storage.write(records.length ? JSON.stringify(records) : '');
         } catch (error) {

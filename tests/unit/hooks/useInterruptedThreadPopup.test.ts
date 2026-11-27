@@ -40,10 +40,6 @@ vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
 vi.mock('../../../react/atoms/applicationState', () => ({
     getApplicationStateProvider: vi.fn(() => async () => ({})),
 }));
-vi.mock('../../../src/services/systemNotifications', () => ({
-    notifyRunComplete: vi.fn(),
-    notifyUserQuestion: vi.fn(),
-}));
 vi.mock('../../../src/beaver-extract', () => ({ prewarmMuPDFWorker: vi.fn() }));
 
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';

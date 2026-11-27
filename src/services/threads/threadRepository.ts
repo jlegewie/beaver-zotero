@@ -7,6 +7,7 @@ import {
 } from "@beaver/agent-core/transport/threadService";
 import type { ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { logger } from "@beaver/agent-core/platform/logger";
+import { isApiError } from "@beaver/agent-core/types/apiErrors";
 import {
     deduplicateByThread,
     threadModelToThreadData,
@@ -118,23 +119,32 @@ export function selectPinnedThreads(
 /** Published to every window when a chat was deleted in this instance: `{ threadId }`. */
 export const THREAD_DELETED_EVENT = "threads:deleted";
 
-/** How long a delete waits for a stopped session to give up its claim on the chat. */
-const DELETE_CLAIM_WAIT_MS = 5_000;
-/** How long a delete waits for the server to end a response it stopped. */
-const DELETE_SERVER_WAIT_MS = 30_000;
+/**
+ * How long a delete waits for a response it stopped to end: for the stopped
+ * session to give up its claim on the chat (a retry may still be committing),
+ * then for the server to end the response.
+ */
+const DELETE_STOP_WAIT_MS = 30_000;
 const DELETE_RETRY_MIN_MS = 250;
 const DELETE_RETRY_MAX_MS = 3_000;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Delete the chat on the server. While a response it just stopped is still
- * ending there (`awaitStop`), the server refuses with `thread_busy`; ask again
- * until it has ended, while `current()` holds. A chat the server no longer has
- * is deleted already.
+ * How long a chat's parked cards set by this instance (`setAwaitingInput`)
+ * hold against a list load that reports none: a run stopped while it waited
+ * on cards parks on the server only after its socket closed, and a list
+ * loaded in between reads the chat as waiting on nothing.
  */
-async function deleteOnServer(id: string, awaitStop: boolean, current: () => boolean): Promise<void> {
-    const until = Date.now() + (awaitStop ? DELETE_SERVER_WAIT_MS : 0);
+const AWAITING_HOLD_MS = 15_000;
+
+/**
+ * Delete the chat on the server. While a response stopped for it is still
+ * ending there, the server refuses with `thread_busy`; ask again until it has
+ * ended or `until` passed (ms since epoch; 0 asks once), while `current()`
+ * holds. A chat the server no longer has is deleted already.
+ */
+async function deleteOnServer(id: string, until: number, current: () => boolean): Promise<void> {
     for (let wait = DELETE_RETRY_MIN_MS; ; wait = Math.min(wait * 2, DELETE_RETRY_MAX_MS)) {
         try {
             await threadService.deleteThread(id);
@@ -175,6 +185,8 @@ export class ThreadRepository {
      * time, so the server's copy of the chat takes its usual place.
      */
     private listedHere = new Set<string>();
+    /** Chats whose parked cards this instance set, until when they hold (`AWAITING_HOLD_MS`). */
+    private awaitingSetHere = new Map<string, number>();
     private entities = new Map<string, ThreadData>();
     private views = new Map<string, ThreadListViewState>();
     private generation = 0;
@@ -255,12 +267,13 @@ export class ThreadRepository {
             const existing = pinsMovedSince
                 ? entities.get(thread.id)
                 : undefined;
-            next.set(
-                thread.id,
-                existing
-                    ? { ...thread, isPinned: existing.isPinned }
-                    : { ...thread },
-            );
+            const entry = existing
+                ? { ...thread, isPinned: existing.isPinned }
+                : { ...thread };
+            if (!entry.awaitingInput && (this.awaitingSetHere.get(thread.id) ?? 0) > Date.now()) {
+                entry.awaitingInput = entities.get(thread.id)?.awaitingInput ?? null;
+            }
+            next.set(thread.id, entry);
         }
         this.change({ entities: next });
     }
@@ -282,6 +295,7 @@ export class ThreadRepository {
     removeThread(id: string) {
         this.tombstones.add(id);
         this.listedHere.delete(id);
+        this.awaitingSetHere.delete(id);
         this.changedAt.set(id, ++this.revision);
         const entities = this.entities;
         if (!entities.has(id)) return;
@@ -609,6 +623,7 @@ export class ThreadRepository {
             return confirmedPinned === pinned;
         } catch (error) {
             logger(`setThreadPinnedAtom: ${error}`, 1);
+            this.recordNotFound(threadId, generation, error);
             if (isTransientNetworkError(error) && canApply()) {
                 try {
                     const thread = await threadService.getThread(threadId, {
@@ -620,6 +635,7 @@ export class ThreadRepository {
                     applyConfirmedState(confirmedPinned);
                     return confirmedPinned === pinned;
                 } catch (reconcileError) {
+                    this.recordNotFound(threadId, generation, reconcileError);
                     logger(
                         `setThreadPinnedAtom reconciliation: ${reconcileError}`,
                         1,
@@ -638,6 +654,7 @@ export class ThreadRepository {
     resetThreadStore() {
         this.metadataLoads.clear();
         this.listedHere.clear();
+        this.awaitingSetHere.clear();
         this.revision++;
         this.tombstones.clear();
         this.changedAt.clear();
@@ -689,11 +706,12 @@ export class ThreadRepository {
      * next load of a list replaces the entry with the server's.
      */
     rememberNewChat(id: string, name: string | null): void {
-        if (this.entities.has(id) || this.tombstones.has(id)) return;
+        if (this.tombstones.has(id)) return;
         this.listedHere.add(id);
         const now = new Date().toISOString();
         const instance = currentZoteroInstanceRef();
-        this.upsertThreads({
+        // A list load may have brought the server's entry already.
+        if (!this.entities.has(id)) this.upsertThreads({
             threads: [{
                 id,
                 name: name ?? "",
@@ -723,6 +741,8 @@ export class ThreadRepository {
     setAwaitingInput(id: string, awaitingInput: Readonly<Record<string, number>> | null): void {
         const current = this.entities.get(id);
         if (!current) return;
+        if (awaitingInput) this.awaitingSetHere.set(id, Date.now() + AWAITING_HOLD_MS);
+        else this.awaitingSetHere.delete(id);
         if (JSON.stringify(current.awaitingInput ?? null) === JSON.stringify(awaitingInput)) return;
         this.patchThread(id, { awaitingInput });
     }
@@ -797,6 +817,9 @@ export class ThreadRepository {
                     starred: current?.isPinned ?? row.starred,
                 };
             })
+            .catch((error) => {
+                throw this.recordNotFound(id, stamp.generation, error);
+            })
             .finally(() => {
                 if (this.metadataLoads.get(id) === request)
                     this.metadataLoads.delete(id);
@@ -807,7 +830,9 @@ export class ThreadRepository {
     renameThread(id: string, name: string): Promise<void> {
         return this.mutate(id, async () => {
             const stamp = this.stamp();
-            const row = await threadService.renameThread(id, name);
+            const row = await threadService.renameThread(id, name).catch((error) => {
+                throw this.recordNotFound(id, stamp.generation, error);
+            });
             if (stamp.generation !== this.generation) return;
             this.upsertThreads({
                 threads: [threadModelToThreadData(row)],
@@ -818,16 +843,32 @@ export class ThreadRepository {
         });
     }
     /**
-     * Record that a thread no longer exists on the backend: drop it from the
-     * cache and flag it in presence so every viewer in this instance blocks
-     * further operations on it. Also used on its own for a deletion observed
-     * rather than performed here: a fetch that comes back 404 after another
-     * device deleted the thread.
+     * The chat no longer exists on the backend: deleted here, or found
+     * deleted on the server (a request about it came back 404 after another
+     * device deleted it). One path for both, safe to take again: the chat
+     * leaves the cache and every list, presence flags it so every viewer in
+     * this instance blocks further operations on it, the run registry drops
+     * what it kept of it (`InstanceAgentRuns.chatDeleted`), and every window
+     * that shows it opens a new chat (`THREAD_DELETED_EVENT`). Done once per
+     * chat: a deletion already recorded is not recorded again.
      */
     markThreadDeleted(id: string): void {
+        if (Zotero.Beaver.presence.isDeleted(id)) return;
         this.removeThread(id);
         Zotero.Beaver.presence.invalidate(id, true);
-        Zotero.Beaver.agentRuns?.chatSeen?.(id);
+        Zotero.Beaver.agentRuns?.chatDeleted(id);
+        this.invalidateViews();
+        Zotero.Beaver.runtime?.publish(THREAD_DELETED_EVENT, { threadId: id });
+    }
+    /**
+     * A request about chat `id`, sent under the repository's generation
+     * `generation` (`stamp()`), failed with `error`: a 404 under the same
+     * account means the chat is gone (`markThreadDeleted`). Returns `error`,
+     * to throw on.
+     */
+    recordNotFound(id: string, generation: number, error: unknown): unknown {
+        if (generation === this.generation && isApiError(error) && error.status === 404) this.markThreadDeleted(id);
+        return error;
     }
     /**
      * Delete a chat, for window `windowId`. The chat is reserved first, so no
@@ -849,31 +890,27 @@ export class ThreadRepository {
         logger(`threads: deleting chat ${id} for window ${windowId}`, 3);
         try {
             const stopped = (await Zotero.Beaver.agentRuns?.stopForDeletion(id)) ?? false;
-            // The stopped session gives up its claim on the chat at once,
-            // unless a retry was committing its removal; give that a moment.
-            for (const until = Date.now() + DELETE_CLAIM_WAIT_MS; stopped && presence.isClaimed(id) && Date.now() < until;) {
+            // A response stopped for it (here, or by a Stop just before, in
+            // any window) may still be ending: its session gives up its claim
+            // once it settles (a retry may be committing its removal), then
+            // the server ends the response. The delete waits for both.
+            const until = stopped ? Date.now() + DELETE_STOP_WAIT_MS : 0;
+            while (stopped && presence.isClaimed(id) && Date.now() < until) {
                 await delay(DELETE_RETRY_MIN_MS);
             }
-            if (presence.isClaimed(id)) throw busy("Responding in another window");
-            const deleted = () => {
-                this.markThreadDeleted(id);
-                this.invalidateViews();
-                Zotero.Beaver.agentRuns?.chatDeleted(id);
-                Zotero.Beaver.runtime?.publish(THREAD_DELETED_EVENT, { threadId: id });
-            };
+            if (presence.isClaimed(id)) throw busy("This chat is still responding");
             try {
                 await this.mutate(id, async () => {
                     if (!presence.holdsDeletion(reservation))
                         throw new Error("Chat operation was canceled");
                     const stamp = this.stamp();
-                    await deleteOnServer(id, stopped, () => stamp.generation === this.generation);
-                    if (stamp.generation === this.generation) deleted();
+                    await deleteOnServer(id, until, () => stamp.generation === this.generation);
+                    if (stamp.generation === this.generation) this.markThreadDeleted(id);
                 });
             } catch (error) {
                 // A fetch found the chat gone meanwhile (deleted on another
-                // device): it is deleted all the same.
+                // device), and recorded the deletion: it is deleted all the same.
                 if (!this.tombstones.has(id) || !presence.holdsDeletion(reservation)) throw error;
-                deleted();
             }
         } finally {
             presence.endDeletion(reservation);

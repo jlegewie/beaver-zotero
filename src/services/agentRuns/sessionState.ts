@@ -49,7 +49,7 @@ import {
 import { clearRunApprovalPolicyAtom, grantCreatedNoteEditsForRunAtom, runApprovalPolicyAtom } from './runApprovalPolicy';
 import { registeredSessionActions } from './sessionActions';
 import { jobWaitAtom } from './jobWait';
-import { admissionUnreachableThreadAtom, threadAdmissionAtom, threadConflictAtom } from './threadAdmission';
+import { admissionUnreachableThreadAtom, historyLoadedAtom, historyLoadFailureAtom, threadAdmissionAtom, threadConflictAtom } from './threadAdmission';
 import { viewedHistoryRevisionAtom } from './threadAdmission';
 import {
     approvalResponseIntentsAtom,
@@ -104,6 +104,8 @@ export function sessionStateAtoms(): ReadonlyArray<readonly [string, SessionStat
         // Server admission and settlement.
         threadAdmission: threadAdmissionAtom,
         threadConflict: threadConflictAtom,
+        historyLoadFailure: historyLoadFailureAtom,
+        historyLoaded: historyLoadedAtom,
         admissionUnreachableThread: admissionUnreachableThreadAtom,
         reattachResolution: reattachResolutionAtom,
         runReplacementNotes: runReplacementNotesAtom,

@@ -5,6 +5,7 @@ const api = vi.hoisted(() => ({
     renameThread: vi.fn(),
     deleteThread: vi.fn(),
     starThread: vi.fn(),
+    getThread: vi.fn(),
 }));
 vi.mock("@beaver/agent-core/transport/threadService", async (importOriginal) => ({
     ...await importOriginal<typeof import("@beaver/agent-core/transport/threadService")>(),
@@ -195,6 +196,44 @@ describe("shared thread cache", () => {
             } finally {
                 vi.useRealTimers();
             }
+        });
+
+        it("waits for a retry still committing its removal to let go of the chat, then deletes it", async () => {
+            vi.useFakeTimers();
+            try {
+                const presence = Zotero.Beaver.presence;
+                const sessionClaim = presence.claim("session:s1", "t", 0, "session:s1")!;
+                // The Stop is held until the retry's removal has committed.
+                const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn() };
+                Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
+                repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+                api.deleteThread.mockResolvedValue(undefined);
+
+                const operation = repo.deleteThread("t", "a", 0);
+                await vi.advanceTimersByTimeAsync(8_000);
+                expect(api.deleteThread).not.toHaveBeenCalled();
+                presence.release(sessionClaim);
+                await vi.advanceTimersByTimeAsync(500);
+                await operation;
+
+                expect(api.deleteThread).toHaveBeenCalledOnce();
+                expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it("waits for the server to end a response a Stop just ended, though nothing runs here any more", async () => {
+            // The registry reports the Stop asked of the chat's session just before.
+            const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn() };
+            Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
+            repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+            api.deleteThread.mockRejectedValueOnce(busy).mockResolvedValueOnce(undefined);
+
+            await repo.deleteThread("t", "a", 0);
+
+            expect(api.deleteThread).toHaveBeenCalledTimes(2);
+            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
         });
 
         it("does not wait on a chat that responds on another device", async () => {
@@ -393,6 +432,16 @@ describe("shared thread cache", () => {
             }
         });
 
+        it('stays in another list when one list\'s load brought the chat before the server named it here', async () => {
+            const loads = pending();
+            // One list's load already has the chat; the other's does not.
+            await loads(all, 'new', 'old');
+            repo.rememberNewChat('new', 'Count to ten');
+            await loads(scoped, 'old');
+            expect(rowsOf(scoped)).toEqual(['new', 'old']);
+            expect(rowsOf(all)).toEqual(['new', 'old']);
+        });
+
         it('is gone once deleted, also when a page load answers with it afterwards', async () => {
             repo.rememberNewChat('new', 'Count to ten');
             const loads = pending();
@@ -434,12 +483,60 @@ describe("shared thread cache", () => {
         expect(repo.getSnapshot().entities.has('unknown')).toBe(false);
     });
 
-    it('drops the unseen mark of a chat found deleted on the server', () => {
-        const chatSeen = vi.fn();
-        (Zotero as any).Beaver.agentRuns = { chatSeen };
+    it.each([
+        ['its metadata is read', (r: any) => r.getThread('t')],
+        ['it is renamed', (r: any) => r.renameThread('t', 'new')],
+        ['it is pinned', (r: any) => r.setThreadPinned({ threadId: 't', pinned: true })],
+    ])('records a chat the server answers 404 for when %s as deleted', async (_case, request) => {
+        const gone = Object.assign(new Error('Not Found'), { status: 404, statusText: 'Not Found' });
+        api.getThread.mockRejectedValue(gone);
+        api.renameThread.mockRejectedValue(gone);
+        api.starThread.mockRejectedValue(gone);
         repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
-        repo.markThreadDeleted('t');
-        expect(chatSeen).toHaveBeenCalledWith('t');
+
+        await Promise.resolve(request(repo)).catch(() => {});
+
+        expect(repo.getSnapshot().entities.has('t')).toBe(false);
+        expect(Zotero.Beaver.presence.isDeleted('t')).toBe(true);
+    });
+
+    it('keeps the cards a chat parked on, set here, over a list load that read the chat before it parked', () => {
+        vi.useFakeTimers();
+        try {
+            repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+            repo.setAwaitingInput('t', { ask_user_question: 1 });
+            // A load answered before the server parked the run.
+            repo.upsertThreads({ threads: [{ ...entity, awaitingInput: null }], stamp: repo.stamp() });
+            expect(repo.getSnapshot().entities.get('t')?.awaitingInput).toEqual({ ask_user_question: 1 });
+
+            // Once the hold is over, the server's answer wins.
+            vi.advanceTimersByTime(16_000);
+            repo.upsertThreads({ threads: [{ ...entity, awaitingInput: null }], stamp: repo.stamp() });
+            expect(repo.getSnapshot().entities.get('t')?.awaitingInput).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('takes a chat found deleted on the server down the path of a local delete, once', () => {
+        const chatDeleted = vi.fn();
+        const publish = vi.fn();
+        const beaver = (Zotero as any).Beaver;
+        const { agentRuns, runtime } = beaver;
+        beaver.agentRuns = { chatDeleted };
+        beaver.runtime = { ...runtime, publish };
+        try {
+            repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+            repo.markThreadDeleted('t');
+            repo.markThreadDeleted('t');
+            expect(repo.getSnapshot().entities.has('t')).toBe(false);
+            expect(beaver.presence.isDeleted('t')).toBe(true);
+            expect(chatDeleted).toHaveBeenCalledExactlyOnceWith('t');
+            // Every window that shows the chat leaves it, once.
+            expect(publish).toHaveBeenCalledExactlyOnceWith('threads:deleted', { threadId: 't' });
+        } finally {
+            Object.assign(beaver, { agentRuns, runtime });
+        }
     });
 
     it('copies metadata supplied by a renderer rather than retaining its realm object', () => {

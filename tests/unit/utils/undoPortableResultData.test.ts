@@ -18,9 +18,6 @@ vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
 const mocks = vi.hoisted(() => ({
     cancelTasksForItem: vi.fn(),
 }));
-vi.mock('../../../react/utils/backgroundTaskCancellation', () => ({
-    cancelTasksForItem: mocks.cancelTasksForItem,
-}));
 
 import { undoCreateNoteAction } from '../../../react/utils/createNoteActions';
 

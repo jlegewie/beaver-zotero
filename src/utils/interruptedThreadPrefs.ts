@@ -89,3 +89,9 @@ export function takeInterruptedThread(
     }
     return record;
 }
+/** The chat was deleted: nothing offers to reopen it. */
+export function forgetInterruptedThread(threadId: string): void {
+    const records = getInterruptedThreads();
+    const next = records.filter((record) => record.threadId !== threadId);
+    if (next.length !== records.length) writeRecords(next);
+}

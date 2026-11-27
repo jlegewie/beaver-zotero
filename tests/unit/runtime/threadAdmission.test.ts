@@ -24,9 +24,6 @@ vi.mock("../../../react/atoms/profile", async () => ({
 vi.mock("../../../src/services/agentRuns/threadWriter", () => ({
     currentWriter: () => state.writer,
 }));
-vi.mock("../../../react/agents/agentActions", async () => ({
-    threadAgentActionsAtom: (await import("jotai")).atom([]),
-}));
 vi.mock("../../../react/agents/toolResultProcessing", () => ({
     processToolReturnResults: vi.fn(),
 }));

@@ -219,11 +219,13 @@ session's state onto its own atoms by name (`react/runtime/runProjection.ts`), w
 through `runSessionStore()` and starts engine actions by name; what it passes in is copied
 into the plugin realm (`copyIn`). Never hand a session a window atom or store; window-side
 effects of a run go through the viewers (`RunViewer`), to every window that shows the chat,
-and once-only effects (opening a created table) to the window that sent the message only. The
-chat lists, the chat-history button and the composer's limit notice read the instance's
-activity and its "finished, not seen" marks (`agent-runs:activity`, `agent-runs:unseen`, kept
-in a preference), each window projecting them; a window stops a chat it does not show with
-`addon.agentRuns.stopChat(threadId)`. Engine code under `src/services/agentRuns/` must stay free of
+and once-only effects (opening a created table) to the window that sent the message, or
+pressed Retry, only. The chat lists, the chat-history button and the composer's limit notice
+read the instance's activity and its "finished, not seen" marks (`agent-runs:activity`,
+`agent-runs:unseen`, kept in a preference), each window projecting them: a chat that counts
+toward the limit is "Responding", one waiting on the user "Needs your input". A window stops a
+chat it does not show with `addon.agentRuns.stopChat(threadId)`. A chat deleted here or found
+deleted on the server goes down one path (`threads.markThreadDeleted`). Engine code under `src/services/agentRuns/` must stay free of
 `react/` and agent-ui (`providerClosure.test.ts`).
 
 **Never use bare `window`** in plugin code. Use the `win` parameter threaded through UI methods, `useSurfaceWindow()` for the

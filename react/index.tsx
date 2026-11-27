@@ -160,8 +160,6 @@ const GlobalContextInitializer = () => {
     // Handle plugin upgrade tasks
     useUpgradeHandler();
 
-    // Suppress Zotero auto-sync while mutating agent runs are active.
-
     // Realtime listener for user profile
     useProfileSync();
 

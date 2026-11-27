@@ -84,10 +84,6 @@ vi.mock('../../src/services/backgroundExtractor', () => ({
     },
 }));
 
-vi.mock('../../react/eventBus', () => ({
-    default: {},
-}));
-
 vi.mock('../../src/utils/prefs', () => ({
     getPref: vi.fn(),
     setPref: vi.fn(),

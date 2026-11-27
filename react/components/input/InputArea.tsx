@@ -976,7 +976,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 icon={StopIcon}
                                 variant="surface"
                                 className="composer-send composer-send-stop"
-                                ariaLabel={isStoppingJobs ? 'Stopping' : waitsOnJob ? 'Stop' : 'Stop generating'}
+                                ariaLabel={isStoppingJobs ? 'Stopping' : waitsOnJob ? 'Stop' : 'Stop response'}
                                 disabled={isStoppingJobs}
                                 onClick={handleStop}
                             />

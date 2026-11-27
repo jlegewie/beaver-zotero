@@ -194,8 +194,6 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
     };
     return {
         getUserId: () => primary()?.getUserId() ?? accountUserId(),
-        // Navigating a window never moves a session to another chat.
-        navigationSeq: () => 0,
         commandInputs: ({ retry = false } = {}) => {
             // Read now, while the window that issued the command still shows
             // the chat: it may show another by the time they are used.

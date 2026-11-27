@@ -1,11 +1,11 @@
 import ChatLoadFailure from './ChatLoadFailure';
 import React, { useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { SearchIcon, EditIcon, DeleteIcon, TickIcon, CancelIcon, PinIcon, PinOffIcon } from './icons/icons';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import { isThreadListViewAtom, threadListFilterAtom, showAllThreadInstancesAtom } from '../atoms/ui';
-import { ThreadData } from '../atoms/threads';
+import { ThreadData, shownThreadLoadFailureAtom } from '../atoms/threads';
 import { threadViewsAtom, threadViewKey } from '../atoms/threadList';
 import { userAtom } from '../atoms/auth';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
@@ -36,6 +36,7 @@ const FOREIGN_THREAD_TITLE = 'Created in a different Zotero account or profile';
 
 const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) => {
     const setIsThreadListView = useSetAtom(isThreadListViewAtom);
+    const jotaiStore = useStore();
     const user = useAtomValue(userAtom);
     const filter = useAtomValue(threadListFilterAtom);
     const setFilter = useSetAtom(threadListFilterAtom);
@@ -69,6 +70,10 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
 
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState('');
+    // Where the caret was in the rename field: a row that moves to another
+    // group while it is renamed is mounted again there, caret and all.
+    const renameSelection = useRef<[number, number] | null>(null);
+    const renameInput = useRef<HTMLInputElement | null>(null);
     const [isSavingRename, setIsSavingRename] = useState(false);
     const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
 
@@ -125,11 +130,14 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     // Thread actions
     const handleSelectThread = async (thread: ThreadData) => {
         // Keep the list open when the load was aborted (e.g. the user
-        // canceled the other-instance confirm) or failed.
-        if (await history.selectThread(thread)) setIsThreadListView(false);
+        // canceled the other-instance confirm). One whose history failed to
+        // load shows the chat's failure, with Try again: the list closes.
+        const loaded = await history.selectThread(thread);
+        if (loaded || jotaiStore.get(shownThreadLoadFailureAtom)?.threadId === thread.id) setIsThreadListView(false);
     };
 
     const handleStartRename = (threadId: string, currentName: string) => {
+        renameSelection.current = null;
         setEditingThreadId(threadId);
         setEditingName(currentName || 'Unnamed conversation');
     };
@@ -172,7 +180,9 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     );
 
     const displayedCount = listedGroups.reduce((n, group) => n + group.threads.length, 0);
-    const hasVisibleRows = visibleRows.length > 0;
+    // Any row on screen, in the groups above the paginated view too: the
+    // empty states must not show beneath them.
+    const hasAnyRows = visibleRows.length > 0 || needsInputThreads.length > 0 || respondingThreads.length > 0 || listedPinned.length > 0;
 
     // The rendered order, as a value that only changes when a row is added,
     // removed or moved — the moments a stationary pointer lands on a new row.
@@ -263,6 +273,14 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                             type="text"
                             className="thread-rename-input"
                             value={editingName}
+                            ref={(input) => {
+                                // Mounted again in another group: the caret goes back.
+                                if (input && input !== renameInput.current && renameSelection.current) {
+                                    input.setSelectionRange(...renameSelection.current);
+                                }
+                                renameInput.current = input;
+                            }}
+                            onSelect={e => { renameSelection.current = [e.currentTarget.selectionStart ?? 0, e.currentTarget.selectionEnd ?? 0]; }}
                             onChange={e => setEditingName(e.target.value)}
                             onKeyDown={e => handleRenameKeyDown(e, thread.id)}
                             onClick={e => e.stopPropagation()}
@@ -483,7 +501,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 {/* Empty state — prominent variant. With nothing else on screen
                     the hidden chats are the whole story, so they get the full
                     explanation plus the escape hatch instead of a footer note. */}
-                {!isLoading && !hasVisibleRows && !fetchError && canShowHidden && (
+                {!isLoading && !hasAnyRows && !fetchError && canShowHidden && (
                     <div className="display-flex flex-col items-center justify-center gap-3 py-6 text-center px-3 mt-2">
                         <span className="font-color-primary font-semibold text-base">
                             {activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats on this Zotero profile'}
@@ -503,7 +521,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 )}
 
                 {/* Empty state */}
-                {!isLoading && !hasVisibleRows && !fetchError && !canShowHidden && (
+                {!isLoading && !hasAnyRows && !fetchError && !canShowHidden && (
                     <div className="display-flex items-center justify-center py-6">
                         <span className="font-color-tertiary text-sm">
                             {activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats yet'}
@@ -512,14 +530,14 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 )}
 
                 {/* Loading spinner */}
-                {isLoading && !hasVisibleRows && (
+                {isLoading && !hasAnyRows && (
                     <div className="display-flex items-center justify-center py-6">
                         <Spinner size={18} />
                     </div>
                 )}
 
                 <div ref={sentinelRef} style={{ minHeight: view.hasMore ? 32 : 1 }}>
-                    {isLoading && hasVisibleRows && (
+                    {isLoading && hasAnyRows && (
                         <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
                             <Spinner size={16} />
                         </div>
@@ -530,7 +548,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
             {/* Footer: instance-scoping escape hatch. Outside the scroll area so
                 it stays visible, and only while the list has rows — an empty
                 list gets the prominent variant above instead. */}
-            {canShowHidden && hasVisibleRows && (
+            {canShowHidden && hasAnyRows && (
                 <div className="thread-filter-footer-note">
                     {hiddenCountSummary}
                     {' · '}

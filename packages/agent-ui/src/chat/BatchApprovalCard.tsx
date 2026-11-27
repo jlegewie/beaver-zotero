@@ -365,7 +365,7 @@ export const BatchApprovalCard: React.FC<BatchApprovalCardProps> = ({
                             <Button
                                 variant="outline"
                                 rightIcon={StopStrokeIcon}
-                                ariaLabel="Stop generating"
+                                ariaLabel="Stop response"
                                 style={{ padding: '2px 5px' }}
                                 onClick={onStop}
                                 className="flex-none"

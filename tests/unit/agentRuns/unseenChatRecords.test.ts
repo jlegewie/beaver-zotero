@@ -61,9 +61,30 @@ describe('the chats not seen since their response ended', () => {
         expect(kept).not.toContain('old');
         expect(kept).toContain('thread-59');
 
-        storage.value = '{not json';
-        expect(records.forUser('user-1')).toEqual({});
-        storage.value = JSON.stringify([{ threadId: 'x', userId: 'user-1', outcome: 'exploded', endedAt: Date.now() }]);
-        expect(records.forUser('user-1')).toEqual({});
+        // As read at the next start.
+        expect(new UnseenChatRecords(memoryStorage('{not json')).forUser('user-1')).toEqual({});
+        const malformed = JSON.stringify([{ threadId: 'x', userId: 'user-1', outcome: 'exploded', endedAt: Date.now() }]);
+        expect(new UnseenChatRecords(memoryStorage(malformed)).forUser('user-1')).toEqual({});
+    });
+
+    it('holds a mark set or cleared for this run of Zotero when storing it fails', () => {
+        const storage = memoryStorage();
+        const records = new UnseenChatRecords(storage);
+        records.mark('user-1', 'thread-1', 'finished');
+        const logError = vi.fn();
+        const zotero = (globalThis as any).Zotero;
+        (globalThis as any).Zotero = { ...zotero, logError };
+        storage.write = () => { throw new Error('preference write failed'); };
+        try {
+            expect(records.clear('thread-1')).toBe(true);
+            // The chat stays seen, though the stored value still has the mark.
+            expect(records.forUser('user-1')).toEqual({});
+            expect(records.clear('thread-1')).toBe(false);
+            expect(records.mark('user-1', 'thread-2', 'failed')).toBe(true);
+            expect(records.forUser('user-1')).toEqual({ 'thread-2': 'failed' });
+            expect(logError).toHaveBeenCalled();
+        } finally {
+            (globalThis as any).Zotero = zotero;
+        }
     });
 });

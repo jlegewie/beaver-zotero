@@ -250,3 +250,53 @@ describe('a chat whose response ended while no window showed it', () => {
         expect(rowButton().getAttribute('aria-label')).toBe('Reading list, new response');
     });
 });
+
+describe('renaming a chat', () => {
+    const renameInput = () => container.querySelector<HTMLInputElement>('.beaver-window-nav-rename');
+    /** Types into the field as a user does, through React's change handling. */
+    const type = (input: HTMLInputElement, value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        act(() => {
+            setter.call(input, value);
+            input.setSelectionRange(value.length, value.length);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    };
+    const rerender = () => act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
+
+    it('keeps what was typed when the row moves to another group while it is renamed', async () => {
+        mocks.running.add('thread-1');
+        mocks.history = makeHistory({ listed: { needsInput: [], responding: [thread], pinned: [], groups: [] } });
+        render();
+        act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+        type(renameInput()!, 'Reading list, drafts');
+
+        // Its response finished: the row leaves Responding for its date group.
+        mocks.running.delete('thread-1');
+        mocks.history = makeHistory({ listed: { needsInput: [], responding: [], pinned: [], groups: [{ label: 'Today', threads: [thread] }] } });
+        rerender();
+        await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+        const input = renameInput()!;
+        expect(input.closest('.beaver-window-nav-group')!.querySelector('.beaver-window-nav-group-label')!.textContent).toBe('Today');
+        expect(input.value).toBe('Reading list, drafts');
+        expect(input.ownerDocument.activeElement).toBe(input);
+        expect(mocks.history.renameThread).not.toHaveBeenCalled();
+
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+        expect(mocks.history.renameThread).toHaveBeenCalledExactlyOnceWith('thread-1', 'Reading list, drafts');
+    });
+
+    it('leaves Enter and Escape to an input method composing text', () => {
+        render();
+        act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+        const input = renameInput()!;
+        type(input, '読書');
+
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })); });
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true })); });
+
+        expect(mocks.history.renameThread).not.toHaveBeenCalled();
+        expect(renameInput()).not.toBeNull();
+    });
+});

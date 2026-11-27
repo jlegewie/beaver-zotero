@@ -28,6 +28,8 @@ import FreeOnboardingPage from './pages/FreeOnboardingPage';
 import DragDropWrapper from './input/DragDropWrapper';
 import DialogContainer from './dialog/DialogContainer';
 import ThreadListView from './ThreadListView';
+import ChatHistoryLoadFailure from './ChatHistoryLoadFailure';
+import { shownThreadLoadFailureAtom } from '../atoms/threads';
 import CreditInfoBar from './input/CreditInfoBar';
 import DowngradeAcknowledgmentPage from './pages/DowngradeAcknowledgmentPage';
 import { store } from '../store';
@@ -254,6 +256,8 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
 
     // Determine if we're in the run view (has runs) or home view (no runs)
     const isThreadView = runsCount > 0;
+    // The chat shown could not be loaded: its failure stands in for it.
+    const chatLoadFailed = !!useAtomValue(shownThreadLoadFailureAtom);
 
     const handleScrollToBottom = () => {
         if (messagesContainerRef.current) {
@@ -427,6 +431,8 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                         <FindQueryProvider query={find.activeQuery}>
                             <ThreadView ref={setMessagesContainerRef} />
                         </FindQueryProvider>
+                    ) : chatLoadFailed ? (
+                        <ChatHistoryLoadFailure />
                     ) : (
                         <HomePage isWindow={isWindow} inputRef={inputRef} />
                     )}

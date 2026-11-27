@@ -18,7 +18,7 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
             return { tail_run_id: history.tail_run_id, activity: history.activity };
         },
     },
-    agentService: { cancel: vi.fn(), cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
+    agentService: { cancel: vi.fn(), cancelHandoff: () => null, isReattaching: () => false },
 }));
 
 const getThreadMock = vi.hoisted(() => vi.fn());
@@ -234,6 +234,8 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
         confirmMock.mockReturnValue(true);
         getThreadRunsMock.mockResolvedValue({ runs: [], agent_actions: [] });
+        // The server still has the chats these tests open with an empty history.
+        getThreadMock.mockResolvedValue({ name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId });
     });
 
     it('cancel on the mismatch confirm aborts with false and mutates nothing', async () => {
@@ -436,6 +438,7 @@ describe('finished-chat staged loading', () => {
         vi.clearAllMocks();
         getPrefMock.mockReturnValue(true);
         currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
+        getThreadMock.mockResolvedValue({ name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId });
     });
     const history = { runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'idle', run_id: null } };
     const request = () => ({ user_id: 'u1', threadId: nextThreadId(), threadIdentity: CURRENT, canCommit: () => true });

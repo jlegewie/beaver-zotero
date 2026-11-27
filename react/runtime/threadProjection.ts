@@ -9,7 +9,7 @@ import {
 import type { WindowRuntime } from "../../src/runtime/instance";
 import type { ThreadPresenceSnapshot } from "../../src/services/threads/threadPresence";
 import { store } from "../store";
-import { newThreadAtom, recentThreadsAtom } from "../atoms/threads";
+import { newThreadAtom, recentThreadsAtom, shownThreadLoadFailureAtom } from "../atoms/threads";
 import { THREAD_DELETED_EVENT } from "../../src/services/threads/threadRepository";
 import { runSessionStore } from './runSessionStore';
 import {
@@ -104,5 +104,6 @@ export const threadReadOnlyAtom = atom(
         get(serverThreadBlockedAtom) ||
         !!get(threadConflictAtom) ||
         get(threadDeletedAtom) ||
-        get(threadHistoryStaleAtom),
+        get(threadHistoryStaleAtom) ||
+        !!get(shownThreadLoadFailureAtom),
 );

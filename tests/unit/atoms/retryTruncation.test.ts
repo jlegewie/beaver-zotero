@@ -1,5 +1,7 @@
 import { viewedHistoryRevisionAtom } from "../../../src/services/agentRuns/threadAdmission";
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
+import { ThreadRepository } from "../../../src/services/threads/threadRepository";
+import { sessionBusy } from "../../../src/services/agentRuns/sessionPort";
 import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
 import { initializeWindowRuntime } from "../../../react/runtime/windowRuntime";
 import { currentWriter, releaseWriter } from "../../../src/services/agentRuns/threadWriter";
@@ -57,7 +59,7 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
             return { tail_run_id: history.tail_run_id, activity: history.activity };
         },
     },
-    agentService: { connect: connectMock, close: vi.fn(), cancel: cancelMock, cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
+    agentService: { connect: connectMock, close: vi.fn(), cancel: cancelMock, cancelHandoff: () => null, isReattaching: () => false },
     AgentConnectionError: class AgentConnectionError extends Error {},
 }));
 vi.mock('@beaver/agent-core/transport/threadService', () => ({
@@ -644,6 +646,33 @@ describe('retry via synchronous truncation', () => {
             expect(store.get(threadConflictAtom)).toBe("thread_busy");
             expect(threadRunIds()).toEqual(["a", "b", "live"]);
             expect(loadThreadRunsMock).toHaveBeenCalledTimes(1);
+        });
+        it("records a chat the server no longer has and unwinds the retry, reporting nothing itself", async () => {
+            const beaver = (globalThis as any).Zotero.Beaver;
+            const saved = { threads: beaver.threads, agentRuns: beaver.agentRuns, runtime: beaver.runtime };
+            const threads = new ThreadRepository();
+            const recordNotFound = vi.spyOn(threads, "recordNotFound");
+            const session = getRunSession();
+            Object.assign(beaver, { threads, agentRuns: { chatDeleted: vi.fn() }, runtime: { publish: vi.fn() } });
+            const gone = new ApiError(404, "Not Found", "Thread not found");
+            truncateMock.mockRejectedValue(gone);
+            try {
+                await store.set(regenerateFromRunAtom, { runId: "b" });
+            } finally {
+                Object.assign(beaver, saved);
+            }
+
+            expect(truncateMock).toHaveBeenCalled();
+            // The registry takes the chat down the deletion path (`chatGone.test.ts`).
+            expect(session.chatGoneOnServer).toEqual({ threadId: "thread-1", generation: threads.stamp().generation, error: gone });
+            expect(recordNotFound).not.toHaveBeenCalled();
+            expect(sessionBusy(session)).toBe(false);
+            expect(session.retryCommit).toBeNull();
+            expect(store.get(retryPendingRunIdAtom)).toBeNull();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(popupTitles()).not.toContain("Chat changed elsewhere");
+            expect(popupTitles()).not.toContain("Retry failed");
+            session.chatGoneOnServer = null;
         });
         it("refuses to delete a successor discovered after stopping", async () => {
             loadThreadRunsMock.mockResolvedValueOnce({

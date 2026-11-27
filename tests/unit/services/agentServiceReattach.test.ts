@@ -757,26 +757,6 @@ describe('AgentService run reattach', () => {
             });
         });
 
-        it('reports an applied action of a run the user left while it reconnected', async () => {
-            const { finishes, provider } = serializedExecute();
-            const service = new AgentService('https://api.example.com', provider);
-            const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
-            const first = await startRun(service, callbacks);
-            first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
-            await flush();
-            first.emitClose(1006);
-            finishes[0](applied('req-1'));
-            await flush();
-
-            expect(service.leaveRun(RUN_ID)).toBe(true);
-            await flush();
-
-            expect(callbacks.onUndeliveredActions).toHaveBeenCalledWith({
-                runId: RUN_ID,
-                actions: [{ actionId: 'a1', resultData: {}, executed: expect.objectContaining({ actionId: 'a1' }) }],
-            });
-        });
-
         it('reports the applied action without waiting on one queued behind it that never ran', async () => {
             const { execute, finishes, provider } = serializedExecute();
             const service = new AgentService('https://api.example.com', provider);
@@ -1060,64 +1040,6 @@ describe('AgentService run reattach', () => {
         expect(service.isConnected()).toBe(false);
     });
 
-    it('leaves a reconnecting run to the server without cancelling it', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        expect(service.canLeaveRun(RUN_ID)).toBe(true);
-
-        // A reattach socket is already open when the user leaves the chat.
-        const loop = reattachWithRetry({
-            service,
-            runId: RUN_ID,
-            isStillWanted: () => true,
-            sleep: () => Promise.resolve(),
-        });
-        const second = await acceptNextSocket(READY_WITH_REATTACH);
-
-        expect(service.leaveRun(RUN_ID)).toBe(true);
-        await loop;
-
-        // Closed as a lost connection, so the server holds the run instead of
-        // ending it, and no cancel is sent.
-        expect(second.close).toHaveBeenCalledWith(4000, expect.any(String));
-        expect(second.sentOfType('cancel')).toHaveLength(0);
-        expect(service.isReattaching(RUN_ID)).toBe(false);
-        expect(callbacks.onReattachFailed).not.toHaveBeenCalled();
-        // Nothing is waited for by the next chat.
-        expect(service.cancelHandoff()).toBeNull();
-        await vi.advanceTimersByTimeAsync(120_000);
-        expect(callbacks.onReattachFailed).not.toHaveBeenCalled();
-    });
-
-    it('does not leave a run the user stopped while it reconnects', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        await service.cancel();
-
-        expect(service.canLeaveRun(RUN_ID)).toBe(false);
-        expect(service.leaveRun(RUN_ID)).toBe(false);
-        expect(service.isReattaching(RUN_ID)).toBe(true);
-    });
-
-    it('lets go of a run reattached after the user chose to leave it', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        const { socket: second } = await reattach(service);
-        second.emitMessage({ event: 'reattached', run_id: RUN_ID, last_seq: 1, replayed: 0 });
-        await flush();
-        expect(service.canLeaveRun(RUN_ID)).toBe(false);
-
-        expect(service.leaveRun(RUN_ID)).toBe(true);
-        expect(second.close).toHaveBeenCalledWith(4000, expect.any(String));
-        expect(second.sentOfType('cancel')).toHaveLength(0);
-    });
-
     it('waits a bounded time for a stopped run, then warns the run that replaced it', async () => {
         const service = new AgentService('https://api.example.com', {});
         const callbacks = createCallbacks();
@@ -1204,18 +1126,6 @@ describe('AgentService run reattach', () => {
         await next;
         expect(nextCallbacks.onPreviousRunNotStopped).not.toHaveBeenCalled();
         // The stopped run is still being reached to deliver its cancel.
-        expect(service.isReattaching(RUN_ID)).toBe(true);
-    });
-
-    it('does not leave a run holding an answer the user gave while it reconnects', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        expect(service.sendApprovalResponse('action-1', true)).toBe(true);
-
-        expect(service.canLeaveRun(RUN_ID)).toBe(false);
-        expect(service.leaveRun(RUN_ID)).toBe(false);
         expect(service.isReattaching(RUN_ID)).toBe(true);
     });
 

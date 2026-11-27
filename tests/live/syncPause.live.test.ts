@@ -77,7 +77,7 @@ describe('sync suppression — Zotero.Sync.Runner contract', () => {
     it('reports the documented debounce and safety-idle timings', async () => {
         const res = await syncPause('status');
         expect(res.releaseDebounceMs).toBe(1000);
-        expect(res.safetyIdleMs).toBe(600_000);
+        expect(res.safetyIdleMs).toBe(300_000);
     });
 });
 

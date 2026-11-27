@@ -35,8 +35,6 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
         failReattach: vi.fn(),
         isReattaching: () => false,
         reattachAttempt: () => null,
-        canLeaveRun: () => false,
-        leaveRun: () => false,
         isConnected: isConnectedMock,
         sendApprovalResponse: sendApprovalResponseMock,
         sendAskUserQuestionResponse: sendQuestionResponseMock,
@@ -997,6 +995,49 @@ describe('resuming with a fill result', () => {
             const { request } = await resumed;
             expect(request.user_prompt).toMatchObject({ resumes_run_id: runId, deferred_results: { 'call-1': answer } });
         } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([
+        ['the session stopped waiting on the fill', () => chatStore().set(jobWaitAtom, null)],
+        ['the session ended', () => { getRunSession().ended = true; }],
+    ])('does not try the resume again once %s', async (_case, end) => {
+        const runId = await parkOnJob();
+        waitOnFill(runId);
+        vi.useFakeTimers();
+        try {
+            chatStore().set(threadConflictAtom, 'thread_busy');
+            requestJobResume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(connectMock).toHaveBeenCalledTimes(1);
+            chatStore().set(threadConflictAtom, null);
+            end();
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(connectMock).toHaveBeenCalledTimes(1);
+        } finally {
+            getRunSession().ended = false;
+            getRunSession().jobResumeRetries = 0;
+            chatStore().set(jobWaitAtom, null);
+            vi.useRealTimers();
+        }
+    });
+
+    it('schedules no new try for a resume that settles once its session has ended', async () => {
+        const runId = await parkOnJob();
+        waitOnFill(runId);
+        vi.useFakeTimers();
+        try {
+            chatStore().set(threadConflictAtom, 'thread_busy');
+            getRunSession().ended = true;
+            requestJobResume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(getRunSession().jobResumeTimer).toBeNull();
+        } finally {
+            getRunSession().ended = false;
+            getRunSession().jobResumeRetries = 0;
+            chatStore().set(threadConflictAtom, null);
+            chatStore().set(jobWaitAtom, null);
             vi.useRealTimers();
         }
     });

@@ -78,6 +78,7 @@ import {
     ChargingPermissions,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { threadService } from '@beaver/agent-core/transport/threadService';
+import { isApiError } from '@beaver/agent-core/types/apiErrors';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { getPref } from '../../utils/prefs';
@@ -395,11 +396,13 @@ function reportTruncateConflict(
  * not reach the backend.
  */
 async function truncateThreadOnServer(
+    session: RunSession,
     threadId: string,
     removedRunIds: string[],
     expectedTailRunId: string | null,
     logPrefix: string,
-): Promise<'ok' | 'refused' | "busy" | 'failed'> {
+): Promise<'ok' | 'refused' | "busy" | 'failed' | 'gone'> {
+    const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
     try {
         const report = await threadService.truncateThread(
             threadId,
@@ -422,66 +425,37 @@ async function truncateThreadOnServer(
         return 'ok';
     } catch (error) {
         if ((error as { code?: string })?.code === "thread_busy") return "busy";
+        // The chat is gone (deleted on another device): recorded on the
+        // session, and the retry ends as for any refusal. The registry takes
+        // the chat down the deletion path once the session has unwound.
+        if (isApiError(error) && error.status === 404 && threadsGeneration !== undefined) {
+            logger(`${logPrefix}: the chat is gone; not retried`, 1);
+            session.chatGoneOnServer = { threadId, generation: threadsGeneration, error };
+            return 'gone';
+        }
         if (isThreadConflict(error)) return "refused";
         logger(`${logPrefix}: truncation failed: ${error}`, 1);
         return 'failed';
     }
 }
 
-/** What an abandoned automatic retry tells the user. */
-const AUTO_RETRY_ABANDONED_TEXT =
-    'Beaver was retrying a failed response when you switched chats, so the retry was not sent. '
-    + 'Reopen that chat to see where it stands.';
-
-/** What an abandoned user-initiated retry tells the user. */
-const USER_RETRY_ABANDONED_TEXT =
-    'You switched chats while the retry was starting, so it was not sent. '
-    + 'Reopen that chat to see where it stands and retry from there.';
-
 /**
- * Give up a replacement whose chat the user has left, and say so.
- *
- * Returns true when the caller must stop.
+ * The server answered the history of `threadId` as empty while the chat shows
+ * runs: it reads a chat it no longer has that way. Ask for the chat itself; a
+ * 404 is recorded on the session (`RunSession.chatGoneOnServer`), for the
+ * registry to take the chat down the deletion path once the caller unwound.
+ * Returns whether the chat is gone.
  */
-function abandonReplacementIfThreadChanged(
-    session: RunSession,
-    get: Getter,
-    set: Setter,
-    options: {
-        navSeqBeforeAwait: number;
-        pendingRetryRunId: string;
-        logPrefix: string;
-        popupText: string;
-    },
-): boolean {
-    const current = session.host.navigationSeq();
-    if (current === options.navSeqBeforeAwait) return false;
-    logger(
-        `${options.logPrefix}: chat changed while the replacement was in flight ` +
-            `(navigation ${options.navSeqBeforeAwait} -> ${current}) — abandoning it`,
-        1,
-    );
-    // Release only what this replacement still owns, and the retry lock is the
-    // proof of ownership: `retryCommitInFlight` blocks every send while it is
-    // held, so nothing newer can have taken the composer's pending flag out
-    // from under it.
-    //
-    // Before the lock is taken — the check that runs as soon as the replaced
-    // run is cancelled — neither belongs to this replacement. The pending flag
-    // there is the cancelled run's, and the navigation doing the abandoning
-    // clears that itself on its way out of the chat. Clearing it here instead
-    // would re-enable the composer over a run the user has since started in the
-    // chat they moved to, and let them send a second one on top of it.
-    if (get(retryPendingRunIdAtom) === options.pendingRetryRunId) {
-        set(retryPendingRunIdAtom, null);
+async function emptyHistoryMeansGone(session: RunSession, threadId: string): Promise<boolean> {
+    const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
+    try {
+        await threadService.getThread(threadId);
+        return false;
+    } catch (error) {
+        if (!isApiError(error) || error.status !== 404 || threadsGeneration === undefined) return false;
+        session.chatGoneOnServer = { threadId, generation: threadsGeneration, error };
+        return true;
     }
-    session.host.notify(set, {
-        type: 'warning',
-        title: 'Retry not sent',
-        text: options.popupText,
-        expire: true,
-    });
-    return true;
 }
 
 /**
@@ -773,10 +747,6 @@ async function startAutoRetryRunOwned(
     let commit: RetryCommit | undefined;
 
     try {
-        // Which chat this replacement belongs to, captured before every await
-        // in the function. See `abandonReplacementIfThreadChanged`.
-        const navSeqBeforeAwait = session.host.navigationSeq();
-
         const { model, userId } = inputs;
         if (!model) {
             logger(`${logPrefix}: No model selected`, 1);
@@ -838,12 +808,12 @@ async function startAutoRetryRunOwned(
                     const history = await readAdmissionHistory(threadId);
                     assertCredentialGeneration(generation);
                     assertWriter(session, writer);
-                    if (abandonReplacementIfThreadChanged(session, get, set, {
-                        navSeqBeforeAwait,
-                        pendingRetryRunId: failedRunId,
-                        logPrefix,
-                        popupText: AUTO_RETRY_ABANDONED_TEXT,
-                    })) return;
+                    if (history.runs?.length === 0 && history.tail_run_id === null && threadRuns.length > 0
+                        && await emptyHistoryMeansGone(session, threadId)) {
+                        set(retryPendingRunIdAtom, null);
+                        set(isWSChatPendingAtom, false);
+                        return;
+                    }
                     persistedRunIds = new Set(history.runs.map(run => run.id));
                     const localPersisted = threadRuns.filter(run =>
                         persistedRunIds!.has(run.id) ||
@@ -868,17 +838,15 @@ async function startAutoRetryRunOwned(
                 const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
                 commit = beginRetryCommit(session, failedRunId);
                 const outcome = persistedRemovals.length ? await truncateThreadOnServer(
+                    session,
                     threadId,
                     persistedRemovals,
                     expectedTailRunId,
                     logPrefix,
                 ) : 'ok';
-                if (abandonReplacementIfThreadChanged(session, get, set, {
-                    navSeqBeforeAwait,
-                    pendingRetryRunId: failedRunId,
-                    logPrefix,
-                    popupText: AUTO_RETRY_ABANDONED_TEXT,
-                })) {
+                if (outcome === 'gone') {
+                    set(retryPendingRunIdAtom, null);
+                    set(isWSChatPendingAtom, false);
                     return;
                 }
                 if (outcome === 'refused' || outcome === "busy") {
@@ -892,18 +860,6 @@ async function startAutoRetryRunOwned(
             }
 
             await session.host.cleanupTemporaryAnnotations(logPrefix);
-
-            // Re-checked after the cleanup, which is the last await before the
-            // writes — and the only one on the path where the thread was never
-            // named and no POST was made.
-            if (abandonReplacementIfThreadChanged(session, get, set, {
-                navSeqBeforeAwait,
-                pendingRetryRunId: failedRunId,
-                logPrefix,
-                popupText: AUTO_RETRY_ABANDONED_TEXT,
-            })) {
-                return;
-            }
 
             set(threadRunsAtom, prev => prev.filter(r => !runIdsToRemove.includes(r.id)));
             session.host.removeRunActions(set, runIdsToRemove);
@@ -995,15 +951,6 @@ export const isRunReconnectingAtom = atom(
  * was reconnecting (see `session.agentService.cancelHandoff`).
  */
 export const stoppingPreviousRunAtom = atom(false);
-
-/**
- * Whether the open chat's run is reconnecting and can be left without being
- * stopped: switching chats then leaves it to the server rather than stopping it.
- */
-export function canLeaveReconnectingRun(get: Getter, session: RunSession = getRunSession()): boolean {
-    const run = get(activeRunAtom);
-    return !!run && isRunActive(run) && session.agentService.canLeaveRun(run.id);
-}
 
 /**
  * Runs whose automatic replacement — an auto-resume or an auto-retry — has been
@@ -1322,7 +1269,6 @@ export function createWSCallbacks(
     restoreComposer?: () => void,
     session: RunSession = getRunSession(),
 ): WSCallbacks {
-    const navigation = session.host.navigationSeq();
     const composerRunId = session.store.get(activeRunAtom)?.id;
     const generation = getCredentialGeneration();
     const writer = currentWriter(session);
@@ -1793,7 +1739,7 @@ export function createWSCallbacks(
                 // pending message (also a retried one), or the composer's.
                 const shownRunId = session.store.get(activeRunAtom)?.id;
                 const refusedRunId = session.pendingMessage?.runId
-                    ?? (restore && navigation === session.host.navigationSeq() ? composerRunId : undefined);
+                    ?? (restore ? composerRunId : undefined);
                 if (refusedRunId && refusedRunId === shownRunId && (!event.run_id || event.run_id === refusedRunId)) {
                     returnPendingMessage(session, restore, refusalReason(event));
                 }
@@ -1847,7 +1793,7 @@ export function createWSCallbacks(
                 // still open there stay answerable.
                 const threadId = session.store.get(currentThreadIdAtom);
                 const userId = session.host.getUserId();
-                if (threadId && userId && navigation === session.host.navigationSeq()) {
+                if (threadId && userId) {
                     session.host.notify(set, {
                         type: 'warning',
                         title: 'Answer not sent',
@@ -2192,7 +2138,7 @@ export function createWSCallbacks(
             set(wsReconnectingAtom, null);
             endRunOnLostConnection(info.evidence, true, reattachFailureOutcome(info));
             // The server may still finish the run, or has saved it already.
-            if (navigation === session.host.navigationSeq()) awaitServerSettlement(session, set, 'reattach_failed');
+            awaitServerSettlement(session, set, 'reattach_failed');
         },
 
         onUndeliveredActions: (info: WSUndeliveredActionsInfo) => recordUndeliveredActions(info),
@@ -2208,7 +2154,6 @@ export function createWSCallbacks(
         const settledAfterHeldStop = session.heldStopRunIds.delete(runId)
             && session.store.get(threadAdmissionAtom)?.activity.state === 'idle';
         if (
-            navigation !== session.host.navigationSeq() ||
             currentWriter(session) ||
             isRunActive(session.store.get(activeRunAtom)) ||
             !session.store.get(threadRunsAtom).some((run) => run.id === runId) ||
@@ -2576,13 +2521,6 @@ async function startRegenerateRunOwned(
     let commit: RetryCommit | undefined;
 
     try {
-        // Which chat this replacement belongs to. Must precede every await in
-        // the function — retrying a still-live run cancels it first, and a
-        // sequence captured after that flush would already carry a switch made
-        // during it, blinding every later check. See
-        // `abandonReplacementIfThreadChanged`.
-        const navSeqBeforeAwait = session.host.navigationSeq();
-
         // The model and user of the window that pressed the button.
         const { model, userId } = inputs;
         if (!model) {
@@ -2647,14 +2585,6 @@ async function startRegenerateRunOwned(
             // after the POST would let a switch made during this flush put
             // that dialog in front of the new chat and aim the removal at it.
             // Ahead of the clear below, which abandoning does for itself.
-            if (abandonReplacementIfThreadChanged(session, get, set, {
-                navSeqBeforeAwait,
-                pendingRetryRunId: runId,
-                logPrefix,
-                popupText: USER_RETRY_ABANDONED_TEXT,
-            })) {
-                return;
-            }
             set(isWSChatPendingAtom, false);
         }
 
@@ -2673,7 +2603,6 @@ async function startRegenerateRunOwned(
                 undefined, waitReason);
             const generation = getCredentialGeneration();
             const current = () =>
-                navSeqBeforeAwait === session.host.navigationSeq() &&
                 generation === getCredentialGeneration() &&
                 ownsWriter(session, currentWriter(session));
             const deadline = Date.now() + 130000;
@@ -2695,6 +2624,9 @@ async function startRegenerateRunOwned(
                 if (!current()) return;
                 delay = Math.min(delay * 2, 3000);
             }
+            if (settledHistory.runs?.length === 0 && settledHistory.tail_run_id === null && localHistory.length > 0
+                && await emptyHistoryMeansGone(session, settlementThreadId)) return;
+            if (!current()) return;
             if (!(await reconcileThread(session, get, set, current, settledHistory))) return;
             threadRuns = get(threadRunsAtom);
             const persisted = new Set(threadRuns.map(run => run.id));
@@ -2820,17 +2752,15 @@ async function startRegenerateRunOwned(
             const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
             const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
             const outcome = persistedRemovals.length ? await truncateThreadOnServer(
+                session,
                 threadId,
                 persistedRemovals,
                 expectedTailRunId,
                 logPrefix,
             ) : "ok";
-            if (abandonReplacementIfThreadChanged(session, get, set, {
-                navSeqBeforeAwait,
-                pendingRetryRunId: runId,
-                logPrefix,
-                popupText: USER_RETRY_ABANDONED_TEXT,
-            })) {
+            if (outcome === 'gone') {
+                set(retryPendingRunIdAtom, null);
+                set(isWSChatPendingAtom, false);
                 return;
             }
             if (outcome === 'failed') {
@@ -2861,18 +2791,6 @@ async function startRegenerateRunOwned(
         }
 
         await session.host.cleanupTemporaryAnnotations(logPrefix);
-
-        // Re-checked after the undo and the cleanup: the undo awaits one Zotero
-        // operation per applied action, so it is the longest window in this
-        // function and the easiest one to switch chats in.
-        if (abandonReplacementIfThreadChanged(session, get, set, {
-            navSeqBeforeAwait,
-            pendingRetryRunId: runId,
-            logPrefix,
-            popupText: USER_RETRY_ABANDONED_TEXT,
-        })) {
-            return;
-        }
 
         // Truncate runs - keep only runs before the target
         set(threadRunsAtom, (prev) =>
@@ -3007,14 +2925,24 @@ export const autoResumeErroredRunAtom = sessionAction('autoResumeErroredRun',
                 failureMessage: 'Failed to automatically resume run',
             });
         } finally {
-            set(scheduledAutoResumeRunIdsAtom, (prev: Set<string>) => {
-                const next = new Set(prev);
-                next.delete(failedRunId);
-                return next;
-            });
+            endScheduledReplacement(session, get, set, failedRunId);
         }
     }
 );
+
+/**
+ * The automatic replacement of `failedRunId` has started or given up: it no
+ * longer holds the chat. Its writer, kept while the replacement was
+ * scheduled, is released unless a run took it over.
+ */
+function endScheduledReplacement(session: RunSession, get: Getter, set: Setter, failedRunId: string): void {
+    set(scheduledAutoResumeRunIdsAtom, (prev: Set<string>) => {
+        const next = new Set(prev);
+        next.delete(failedRunId);
+        return next;
+    });
+    settleWriter(session, get, currentWriter(session));
+}
 
 /**
  * Auto-retry a failed run from the original user prompt.
@@ -3029,11 +2957,7 @@ export const autoRetryErroredRunAtom = sessionAction('autoRetryErroredRun',
         try {
             await startAutoRetryRun(session, get, set, failedRunId);
         } finally {
-            set(scheduledAutoResumeRunIdsAtom, (prev: Set<string>) => {
-                const next = new Set(prev);
-                next.delete(failedRunId);
-                return next;
-            });
+            endScheduledReplacement(session, get, set, failedRunId);
         }
     }
 );
@@ -3131,6 +3055,7 @@ export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocall
  */
 export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (get, set, runId?: string | null) => {
     const session = sessionOf(get);
+    session.lastStopAt = Date.now();
     // A retry whose removal is committing cannot be called off any more; the
     // Stop is applied to its replacement once that is in place (see
     // `beginRetryCommit`).
@@ -3174,14 +3099,14 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
  * session owns neither a socket nor a loop there is no live run of its own to
  * abandon, so skip.
  *
- * `reason` is logged server-side as the disconnect path.
+ * `reason` is logged server-side as the disconnect path. A run cut off is
+ * recorded, so the next start offers to reopen its chat.
  */
 export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnectionForShutdown',
     (
         get,
         set,
         reason: string,
-        options?: { rememberInterruptedThread?: boolean },
     ): 'parked' | 'interrupted' | null => {
         const session = sessionOf(get);
         // Latch first: a send still preparing has nothing to close or abandon.
@@ -3196,7 +3121,7 @@ export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnection
         })();
         session.agentService.close(1000, reason);
         // A parked run was not interrupted: its card is waiting in the chat.
-        if (options?.rememberInterruptedThread && !parked) rememberInterruptedThread(session, get);
+        if (!parked) rememberInterruptedThread(session, get);
         const interrupted = !parked && isRunActive(get(activeRunAtom));
         set(abandonActiveRunLocallyAtom);
         return parked ? 'parked' : interrupted ? 'interrupted' : null;
@@ -3738,13 +3663,22 @@ const JOB_RESUME_RETRIES = 4;
  * the run that just parked. Try again shortly, a few times; then the session
  * stops waiting, and the next message closes the fill's call instead.
  */
-function retryJobResume(session: RunSession, set: Setter): void {
+function retryJobResume(session: RunSession, get: Getter, set: Setter): void {
     if (session.jobResumeRetries >= JOB_RESUME_RETRIES) {
         session.jobResumeRetries = 0;
         set(jobWaitAtom, null);
         return;
     }
-    setTimeout(() => scheduleParkedAnswerFlush(session), 1000 * 2 ** session.jobResumeRetries++);
+    const jobId = get(jobWaitAtom)?.jobId;
+    // A resume that settled after the session ended, or the wait did.
+    if (session.ended || !jobId) return;
+    if (session.jobResumeTimer) clearTimeout(session.jobResumeTimer);
+    session.jobResumeTimer = setTimeout(() => {
+        session.jobResumeTimer = null;
+        // Only for the wait it was scheduled for, while the session lives.
+        if (session.ended || session.store.get(jobWaitAtom)?.jobId !== jobId) return;
+        scheduleParkedAnswerFlush(session);
+    }, 1000 * 2 ** session.jobResumeRetries++);
 }
 
 /**
@@ -3812,7 +3746,7 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
             // Nothing was sent: the cards are still open, and answerable again.
             set(parkedAnswersInFlightAtom, new Set<string>());
             set(syncParkedCardsAtom);
-            if (jobCallId) retryJobResume(session, set);
+            if (jobCallId) retryJobResume(session, get, set);
         } else {
             session.jobResumeRetries = 0;
         }
@@ -3901,12 +3835,13 @@ async function startParkedResumeOwned(
 }
 
 /**
- * The open chat's run, when leaving it can park it rather than stop it: it is
- * waiting on cards the user can answer later (an approval, a question, a batch
- * or a table card), on nothing that must be answered live (a credit
- * confirmation), and no answer the user gave is still on its way. The server
- * has the last word: it refuses the park when the run also waits on something
- * else, and the run is then stopped as before.
+ * The session's run, when closing its socket parks it rather than ends it
+ * (at shutdown, before a message written instead of an answer, and when a
+ * scope change stops the run): it is waiting on cards the user can answer
+ * later (an approval, a question, a batch or a table card), on nothing that
+ * must be answered live (a credit confirmation), and no answer the user gave
+ * is still on its way. The server has the last word: it refuses the park
+ * when the run also waits on something else, and the run then ends.
  */
 export function parkableRunId(get: Getter, session: RunSession = getRunSession()): string | null {
     const activeRun = get(activeRunAtom);
@@ -3959,11 +3894,8 @@ export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',asy
         return false;
     }
     session.parkingResumeForMessage = true;
-    const navigation = session.host.navigationSeq();
     try {
         const outcome = await session.agentService.parkRun(runId, PARK_FOR_MESSAGE_WAIT_MS);
-        // The message was written for the chat the user has since left.
-        if (navigation !== session.host.navigationSeq()) return false;
         if (outcome === 'ended') return true;
         // The run ended without telling this client how, or was stopped:
         // show the chat as the server has it.
@@ -4096,10 +4028,8 @@ export async function withThreadWriter<T>(
         return refuseWriter(session, set, { type: 'info', title: 'This chat is busy', text: 'Wait a moment and try again.', expire: true });
     }
     if (writer) writer.preparing++;
-    const nav = session.host.navigationSeq();
     const guard = (target: Setter): Setter => ((...args: any[]) => {
         assertWriter(session, writer);
-        if (writer && nav !== session.host.navigationSeq()) throw Object.assign(new Error('Chat changed'), { code: 'thread_operation_canceled' });
         return (target as any)(...args);
     }) as Setter;
     const guardedSet = guard(set);
@@ -4123,8 +4053,11 @@ export async function withThreadWriter<T>(
                 const snapshot = await readAdmission(id);
                 assertCredentialGeneration(generation);
                 assertWriter(session, writer);
-                if (nav !== session.host.navigationSeq()) return false;
                 const previous = get(threadAdmissionAtom);
+                // The server reads a chat it no longer has as an empty one.
+                if (snapshot.activity.state !== "active" && snapshot.tailRunId === null
+                    && previous?.threadId === id && previous.tailRunId
+                    && await emptyHistoryMeansGone(session, id)) return false;
                 guardedSessionSet(threadAdmissionAtom, snapshot);
                 if (
                     snapshot.activity.state === "active" ||
@@ -4148,7 +4081,7 @@ export async function withThreadWriter<T>(
         return await operation(guardedSet, guardedSessionSet);
     } catch (error) {
         if ((error as { code?: string })?.code !== 'thread_operation_canceled') {
-            if (ownsWriter(session, writer) && nav === session.host.navigationSeq())
+            if (ownsWriter(session, writer))
                 session.host.notify(set, {
                     type: "error",
                     title: "Chat could not be checked",

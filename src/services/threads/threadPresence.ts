@@ -1,11 +1,8 @@
 export interface ThreadClaim {
     readonly generation: number;
-    /**
-     * Who holds the claim: a chat window's run session (`session:<id>`), or a
-     * window itself (deleting a thread).
-     */
+    /** Who holds the claim: a run session (`session:<id>`). */
     readonly ownerId: string;
-    /** The window the claim acts for; it ends when that window closes. */
+    /** What the claim acts for: the same run session. Its claims end when it ends (`detach`). */
     readonly windowId: string;
     readonly threadId: string;
     readonly token: number;

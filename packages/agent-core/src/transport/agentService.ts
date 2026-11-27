@@ -172,13 +172,6 @@ export const HEARTBEAT_TIMEOUT_REASON = 'heartbeat_timeout';
  * any other code is recorded as a lost connection.
  */
 export const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
-/**
- * Close code for the socket of a run the user has left after it lost its
- * connection. The server holds a run whose socket closes with it, as after
- * any lost connection, instead of ending it as a deliberate close.
- */
-const LEFT_RUN_CLOSE_CODE = HEARTBEAT_TIMEOUT_CLOSE_CODE;
-
 /** How long `parkRun` waits for the server to settle a parked run. */
 const PARK_SETTLE_WAIT_MS = 1500;
 
@@ -1116,35 +1109,6 @@ export class AgentService {
     /** Whether `runId` lost its socket and is waiting to be reattached. */
     isReattaching(runId: string): boolean {
         return this.run?.runId === runId && this.run.state === 'reattaching';
-    }
-
-    /**
-     * Whether `runId` is reconnecting and can be left without stopping it (see
-     * `leaveRun`): it was not stopped, and holds no decision the user made
-     * meanwhile, which leaving would drop.
-     */
-    canLeaveRun(runId: string): boolean {
-        return this.isReattaching(runId) && !this.run!.cancelRequested && !this.run!.hasHeld;
-    }
-
-    /**
-     * Let go of `runId` without cancelling it. The server keeps the run as it
-     * keeps any run whose connection was lost: it finishes and saves it if it
-     * can, or ends it as interrupted once its grace period is over.
-     *
-     * Meant for a run that is reconnecting (`canLeaveRun`). One that has been
-     * picked up again since the user chose to leave is let go the same way.
-     * Returns false, and changes nothing, when the run is not this service's,
-     * was stopped, holds a decision, or cannot be held by the server.
-     */
-    leaveRun(runId: string): boolean {
-        const run = this.run;
-        if (!run || run.runId !== runId || run.cancelRequested || run.hasHeld || run.terminal || !run.token || !run.reattachable) return false;
-        logger(`AgentService: Leaving run ${runId} (${run.state}); the server keeps it`, 1);
-        // The server keeps the run, still waiting on results it never got;
-        // closing reports them (`dropRun`).
-        this.close(LEFT_RUN_CLOSE_CODE, 'Run left after a lost connection', { notifyClose: false });
-        return true;
     }
 
     /**

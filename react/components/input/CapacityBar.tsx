@@ -9,7 +9,7 @@ import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
 import { BAR_BUTTON_STYLE } from './ThreadPresenceBar';
 
 /** What the composer says while the limit on chats responding at once holds Send. */
-export function capacityText(working: number): string {
+function capacityText(working: number): string {
     return `${working} other ${working === 1 ? 'chat is' : 'chats are'} responding. Send once one finishes.`;
 }
 

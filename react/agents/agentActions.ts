@@ -367,12 +367,6 @@ export function resetAgentActionSelectorCaches(): void {
     runsLiveApprovalAtoms.clear();
 }
 
-export const getAgentActionByIdAtom = atom(
-    (get) => (actionId: string): AgentAction | null => {
-        return get(threadAgentActionsAtom).find((action) => action.id === actionId) ?? null;
-    }
-);
-
 // =============================================================================
 // Mutation Atoms
 // =============================================================================
@@ -411,18 +405,6 @@ export const upsertAgentActionsAtom = atom(
             const additions = Array.from(newActionsById.values());
             return [...updated, ...additions];
         });
-    }
-);
-
-/**
- * Delete agent actions by IDs
- */
-export const deleteAgentActionsAtom = atom(
-    null,
-    (_, set, actionIds: string[]) => {
-        set(threadAgentActionsAtom, (prev: AgentAction[]) => 
-            prev.filter((action) => !actionIds.includes(action.id))
-        );
     }
 );
 

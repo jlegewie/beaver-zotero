@@ -84,9 +84,9 @@ const NoticeCard: React.FC<{
 );
 
 /**
- * Shown instead of the composer while the open thread's run is live: one chat
- * runs at a time, so a message typed now would either join that chat or have
- * to stop it. The run status popup below reports the run itself.
+ * Shown instead of the composer while the open chat is responding: the quick
+ * prompt sends into that chat, which takes no new message until its response
+ * ends. The run status popup below reports the run itself.
  */
 const BusyNotice: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const threadName = useAtomValue(currentThreadNameAtom);

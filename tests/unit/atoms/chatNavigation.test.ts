@@ -11,7 +11,6 @@ const attachCollectionsMock = vi.hoisted(() => vi.fn());
 const citationSteps = vi.hoisted(() => [] as string[]);
 const undone = vi.hoisted(() => [] as string[]);
 const cancelMock = vi.hoisted(() => vi.fn());
-const leaveRunMock = vi.hoisted(() => vi.fn(() => false));
 const parkRunMock = vi.hoisted(() => vi.fn(async () => 'ended'));
 const getThreadRunsMock = vi.hoisted(() => vi.fn());
 const getThreadMock = vi.hoisted(() => vi.fn());
@@ -28,8 +27,6 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
     agentService: {
         cancel: (...args: unknown[]) => cancelMock(...args),
         cancelHandoff: () => null,
-        canLeaveRun: () => false,
-        leaveRun: (...args: unknown[]) => leaveRunMock(...(args as [])),
         isReattaching: () => false,
         parkRun: (...args: unknown[]) => parkRunMock(...(args as [])),
     },
@@ -124,7 +121,7 @@ vi.mock('@beaver/agent-core/citations/externalReferences', async (importOriginal
     const { atom } = await import('jotai');
     return {
         ...(await importOriginal<object>()),
-        clearExternalReferenceCacheAtom: atom(null, () => {}),
+        clearExternalReferenceCacheAtom: atom(null, () => { citationSteps.push('clear-references'); }),
         addExternalReferencesToMappingAtom: atom(null, () => {}),
     };
 });
@@ -208,8 +205,11 @@ import {
     loadThreadAtom,
     currentThreadIdAtom,
     threadNavigationSeqAtom,
+    shownThreadLoadFailureAtom,
 } from '../../../react/atoms/threads';
-import { isLibraryTabAtom } from '../../../react/atoms/ui';
+import { ApiError } from '@beaver/agent-core/types/apiErrors';
+import { historyLoadedAtom } from '../../../src/services/agentRuns/threadAdmission';
+import { isLibraryTabAtom, isWebSearchEnabledAtom } from '../../../react/atoms/ui';
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { chatActionsAsShown, threadAgentActionsAtom, validateAppliedAgentAction } from '../../../react/agents/agentActions';
 import { processToolReturnResults } from '../../../react/agents/toolResultProcessing';
@@ -284,7 +284,6 @@ describe('chat navigation', () => {
             expect(confirmMock).not.toHaveBeenCalled();
             expect(cancelMock).not.toHaveBeenCalled();
             expect(parkRunMock).not.toHaveBeenCalled();
-            expect(leaveRunMock).not.toHaveBeenCalled();
         });
 
         it('opens another chat without asking or stopping the run', async () => {
@@ -412,7 +411,7 @@ describe('chat navigation', () => {
             // Its tool returns from before the window opened the chat.
             await vi.waitFor(() => expect(processToolReturnResults).toHaveBeenCalledWith(toolReturn, expect.any(Function)));
             // Citation markers are numbered again after they were reset.
-            expect(citationSteps).toEqual(['reset', 'number']);
+            expect(citationSteps.filter((step) => step !== 'clear-references')).toEqual(['reset', 'number']);
         });
     });
 
@@ -481,6 +480,160 @@ describe('chat navigation', () => {
         });
     });
 
+    describe('a chat whose history could not be loaded', () => {
+        it('stands in for the chat with the failure, which a load that succeeds or a new chat clears', async () => {
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(false);
+
+            // The window shows the chat it could not load, not an empty chat.
+            expect(store.get(currentThreadIdAtom)).toBe('thread-1');
+            expect(store.get(shownThreadLoadFailureAtom)).toEqual({ threadId: 'thread-1', error: { kind: 'generic' }, request: { ...loadArgs, preserveDraft: false } });
+
+            const saved = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'first' } };
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [saved], agent_actions: [], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+            expect(store.get(threadRunsAtom).map((loaded) => loaded.id)).toEqual(['run-1']);
+
+            // This test's one store stands for thread-2's own session too.
+            store.set(threadRunsAtom, []);
+            store.set(historyLoadedAtom, false);
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+            await store.set(loadThreadAtom, { ...loadArgs, threadId: 'thread-2' });
+            expect(store.get(shownThreadLoadFailureAtom)).toMatchObject({ threadId: 'thread-2' });
+            await store.set(newThreadAtom, { skipAutoPopulate: true });
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+        });
+
+        it('shows the chat\'s runs as its session has them when a window loaded them already', async () => {
+            const shown = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'first' } };
+            store.set(currentThreadIdAtom, 'thread-1');
+            store.set(threadRunsAtom, [shown] as any);
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(false);
+
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+            expect(store.get(threadRunsAtom).map((loaded) => loaded.id)).toEqual(['run-1']);
+        });
+
+        it('clears the failure for every window once any load of the chat succeeds, with an empty history too', async () => {
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(false);
+            expect(store.get(shownThreadLoadFailureAtom)).not.toBeNull();
+
+            // Another window loads the chat: the server has no runs of it.
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+        });
+
+        it('leaves a chat another window loaded meanwhile as it is shown when this window\'s earlier read fails late', async () => {
+            let fail!: (error: Error) => void;
+            getThreadRunsMock.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+            const loading = store.set(loadThreadAtom, loadArgs);
+            await vi.waitFor(() => expect(getThreadRunsMock).toHaveBeenCalled());
+            // Another window's load of the chat succeeded: an empty history.
+            store.set(historyLoadedAtom, true);
+            fail(new Error('offline'));
+
+            expect(await loading).toBe(false);
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+        });
+
+        it('leaves a loaded chat as it is shown when a later refresh of it fails', async () => {
+            const saved = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'first' } };
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [saved], agent_actions: [], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+            expect(await store.set(loadThreadAtom, { ...loadArgs, preserveDraft: true })).toBe(false);
+
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+            expect(store.get(threadRunsAtom).map((run) => run.id)).toEqual(['run-1']);
+        });
+
+        it('repeats the failed load exactly as it was asked for: the same chat, identity, name and draft option, and the same requests', async () => {
+            getPrefMock.mockImplementation((name: string) => name === 'statefulChat');
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+            await store.set(loadThreadAtom, { ...loadArgs, preserveDraft: true });
+            const failure = store.get(shownThreadLoadFailureAtom)!;
+            expect(failure.request).toEqual({ ...loadArgs, preserveDraft: true });
+            const firstRequests = { history: getThreadRunsMock.mock.calls.map((call) => call[0]), metadata: getThreadMock.mock.calls.length };
+
+            getThreadRunsMock.mockClear();
+            getThreadMock.mockClear();
+            const saved = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'first' } };
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [saved], agent_actions: [], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+            // What Try again does.
+            expect(await store.set(loadThreadAtom, { ...failure.request })).toBe(true);
+
+            // The row's identity spared the metadata request, then and now.
+            expect({ history: getThreadRunsMock.mock.calls.map((call) => call[0]), metadata: getThreadMock.mock.calls.length }).toEqual(firstRequests);
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+        });
+
+        it('leaves a chat, its references and the composer as they were when a refresh of it fails', async () => {
+            const saved = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'first' } };
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [saved], agent_actions: [], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+            store.set(isWebSearchEnabledAtom, true);
+            citationSteps.length = 0;
+
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(false);
+
+            expect(citationSteps).toEqual([]);
+            expect(store.get(isWebSearchEnabledAtom)).toBe(true);
+            expect(store.get(threadRunsAtom).map((run) => run.id)).toEqual(['run-1']);
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+        });
+
+        it('starts another chat over before its history arrives, so nothing of the previous chat shows in it', async () => {
+            citationSteps.length = 0;
+            getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+            await store.set(loadThreadAtom, { ...loadArgs, threadId: 'thread-9' });
+            expect(citationSteps).toContain('clear-references');
+        });
+
+        it('takes a chat whose history is empty because the server no longer has it for deleted', async () => {
+            getPrefMock.mockImplementation((name: string) => name === 'statefulChat');
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
+            getThreadMock.mockRejectedValue(new ApiError(404, 'Not Found', 'Thread not found'));
+            const markThreadDeleted = vi.spyOn((Zotero as any).Beaver.threads, 'markThreadDeleted');
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(false);
+
+            expect(markThreadDeleted).toHaveBeenCalledWith('thread-1');
+            expect((Zotero as any).Beaver.presence.isDeleted('thread-1')).toBe(true);
+            expect(store.get(currentThreadIdAtom)).toBeNull();
+            expect(store.get(shownThreadLoadFailureAtom)).toBeNull();
+        });
+
+        it('shows the failure for a chat whose history is empty when the server cannot say whether it exists', async () => {
+            getPrefMock.mockImplementation((name: string) => name === 'statefulChat');
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
+            getThreadMock.mockRejectedValue(new ApiError(503, 'Service Unavailable', 'unavailable'));
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(false);
+
+            expect(store.get(shownThreadLoadFailureAtom)).toMatchObject({ threadId: 'thread-1' });
+            expect((Zotero as any).Beaver.presence.isDeleted('thread-1')).toBe(false);
+        });
+
+        it('opens an empty chat the server still has', async () => {
+            getPrefMock.mockImplementation((name: string) => name === 'statefulChat');
+            getThreadRunsMock.mockResolvedValueOnce({ runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
+
+            expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
+
+            expect(getThreadMock).toHaveBeenCalledWith('thread-1');
+            expect(store.get(currentThreadIdAtom)).toBe('thread-1');
+        });
+    });
+
     describe('threadNavigationSeqAtom', () => {
         it('counts a new chat even when the thread id does not change', async () => {
             store.set(currentThreadIdAtom, null);
@@ -518,7 +671,8 @@ describe('chat navigation', () => {
             const before = store.get(threadNavigationSeqAtom);
             let seqAtFetch: number | null = null;
             getThreadMock.mockImplementation(async () => {
-                seqAtFetch = store.get(threadNavigationSeqAtom);
+                // The preflight's request; an empty history asks again.
+                seqAtFetch ??= store.get(threadNavigationSeqAtom);
                 return { name: 'Thread', zotero_user_id: '111', zotero_local_id: 'CURKEY' };
             });
 

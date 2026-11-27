@@ -52,8 +52,10 @@ export interface WriterScope {
     set(name: string, ...args: unknown[]): unknown;
     /**
      * Start the run of an assembled message. `onAccepted` runs once the run is
-     * installed, and returns how to put the composer back if the server
-     * refuses the run.
+     * installed. A session with a registry gives a message the server
+     * refuses back to its chat itself (`RunSession.messageOutcome`); only a
+     * session installed in the window's own realm (unit tests) uses what
+     * `onAccepted` returns to put the composer back.
      */
     startMessageRun(submission: MessageSubmission, onAccepted?: () => (() => void) | undefined): Promise<void>;
 }
@@ -196,7 +198,7 @@ function copyArgs(args: unknown[]): unknown[] {
 
 /** How a window's port reports to the registry. */
 export interface SessionPortOptions {
-    /** Whether the window that holds the port still views the session; a composer restore is dropped once it does not. */
+    /** Whether the window that holds the port still views the session; a composer restore without a registry is dropped once it does not. */
     viewerAttached?: () => boolean;
     /** Whether the window that holds the port sent the session's latest message. */
     isOrigin?: () => boolean;

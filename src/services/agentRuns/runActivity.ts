@@ -18,7 +18,13 @@ export interface RunActivity {
     /** Null until the server names a new chat. */
     threadId: string | null;
     sessionId: string;
-    /** Open cards by kind, in the shape of the backend's `awaiting_input`; null when none. */
+    /**
+     * Open cards by kind, in the shape of the backend's `awaiting_input`;
+     * null when none, and always null for a working chat (one applying an
+     * answer shows the other cards of its parked run, but is responding).
+     * Every surface lists a chat with cards here as needing the user and any
+     * other as responding.
+     */
     awaiting: AwaitingInput | null;
     /** When the session's current work started (ms since epoch). */
     startedAt: number;

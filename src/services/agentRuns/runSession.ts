@@ -91,6 +91,9 @@ export class RunSession {
     /** Fill resumes the server was not ready for yet, in a row. */
     jobResumeRetries = 0;
 
+    /** The next try of a fill resume the server was not ready for, while one is due. Cleared when the session ends. */
+    jobResumeTimer: ReturnType<typeof setTimeout> | null = null;
+
     /** Set while a message waits for the resume it replaces to park. */
     parkingResumeForMessage = false;
 
@@ -181,8 +184,24 @@ export class RunSession {
     /** The window whose command the session is handling now, if a window issued one. Set by the registry. */
     commandWindow: (() => string | null) | null = null;
 
+    /**
+     * The chat turned out to be gone on the server in the middle of an
+     * operation (a retry's truncation answered 404). The operation only
+     * records it and fails as for any other failure of that step; the
+     * registry takes the chat down the deletion path once the session holds
+     * no writer and no scheduled replacement, or when it ends.
+     */
+    chatGoneOnServer: { threadId: string; generation: number; error: unknown } | null = null;
+
     /** Counts the Stops asked of the session (`closeWSConnectionAtom`). */
     stops = 0;
+
+    /**
+     * When a Stop was last asked of the session (ms since epoch; 0 for
+     * never). The server may still be ending that response for a while: a
+     * delete of the chat waits for it (`InstanceAgentRuns.stopForDeletion`).
+     */
+    lastStopAt = 0;
 
     /**
      * Counts the times the registry stopped the session's runs while its chat

@@ -30,6 +30,7 @@ import {
 } from "@beaver/agent-core/run-state/runResolution";
 import { syncParkedCardsAtom } from "./parkedRuns";
 import type { RunSession } from "./runSession";
+import type { ChatLoadError } from "../threads/chatLoadError";
 import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
 
 /**
@@ -58,6 +59,32 @@ export interface AdmissionSnapshot {
 }
 export const threadAdmissionAtom = atom<AdmissionSnapshot | null>(null);
 export const threadConflictAtom = atom<string | null>(null);
+
+/**
+ * The session's chat whose history could not be loaded, why, and the request
+ * of the load that failed (what Try again repeats, unchanged). Set by a
+ * failed load only while the session never loaded the chat's history
+ * (`historyLoadedAtom`); cleared by any load that succeeds, an empty history
+ * too, in any window. Every window that shows the chat shows the failure in
+ * its place, and can send nothing there while it is set.
+ */
+export const historyLoadFailureAtom = atom<{ threadId: string; error: ChatLoadError; request: HistoryLoadRequest } | null>(null);
+
+/** A chat's load as it was asked for, less the asking window (`loadThreadAtom`). */
+export interface HistoryLoadRequest {
+    user_id: string;
+    threadId: string;
+    threadName?: string;
+    threadIdentity?: { zoteroUserId?: string | null; zoteroLocalId?: string | null };
+    skipInstanceMismatchConfirm?: boolean;
+    preserveDraft?: boolean;
+}
+
+/**
+ * Whether a load of the session's chat succeeded once: a later read that
+ * fails, or one that began earlier and fails late, leaves the history shown.
+ */
+export const historyLoadedAtom = atom(false);
 /** Whether `snapshot` holds `threadId` waiting for the server: a run still active there, or not known to have ended. */
 export function isBlockedSnapshot(snapshot: AdmissionSnapshot | null, threadId: string | null): boolean {
     return (

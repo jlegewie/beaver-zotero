@@ -254,13 +254,13 @@ describe('the instance\'s run sessions', () => {
         expect(session(next).capacityRefusal('message')).toBeNull();
         // Once the fill is done the run works again, and counts.
         fill = { state: 'done' };
-        expect(session(next).capacityRefusal('message')).toMatchObject({ title: 'Too many responses at once' });
+        expect(session(next).capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
 
         // An answered card puts its chat back to work.
         fill = { state: 'running' };
         waiting[0].set('pendingApprovals', new Map());
         await flush();
-        expect(session(next).capacityRefusal('message')?.text).toContain('another chat');
+        expect(session(next).capacityRefusal('message')?.text).toContain('Another chat is responding');
     });
 
     it('counts a resume that still applies its answers, though the parked run\'s other cards show', async () => {
@@ -271,7 +271,7 @@ describe('the instance\'s run sessions', () => {
         resume.set('parkedAnswersInFlight', new Set(['call-1']));
         const next = (runs as any).sessions.get(runs.acquire('holder-2', 'thread-2').sessionId).session;
         await flush();
-        expect(next.capacityRefusal('message')).toMatchObject({ title: 'Too many responses at once' });
+        expect(next.capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
         // Its answer applied, it waits on the card again: it holds no slot.
         resume.set('activeRun', {
             ...streaming('resume-1'),
@@ -751,7 +751,7 @@ describe('the instance\'s run sessions', () => {
         runs.open('window-1', 'thread-2');
         await flush();
         expect(runs.sessionForThread('thread-1')?.sessionId).toBe(port.sessionId);
-        port.sendNotInstalled(token, false, 'Too many responses at once');
+        port.sendNotInstalled(token, false, 'Too many chats are responding');
         await flush();
         expect(runs.sessionForThread('thread-1')).toBeNull();
         expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('resolving');
@@ -1137,9 +1137,121 @@ describe('the instance\'s run sessions', () => {
         waiting.set('pendingApprovals', new Map([['a1', { actionId: 'a1' }]]));
         await flush();
         // A retry or a message in the waiting chat starts a new response: it needs a slot.
-        expect(session(waiting).capacityRefusal('retry')).toMatchObject({ title: 'Too many responses at once' });
+        expect(session(waiting).capacityRefusal('retry')).toMatchObject({ title: 'Too many chats are responding' });
         // The working chat holds its slot already.
         expect(session(other).capacityRefusal('retry')).toBeNull();
+    });
+
+    it('lists a chat that counts toward the limit as responding, though cards of its parked run still show', async () => {
+        const resume = runs.acquire('holder-1', 'thread-1');
+        resume.set('activeRun', { ...streaming('resume-1'), user_prompt: { content: '', deferred_results: { 'call-1': {} } } });
+        resume.set('pendingQuestions', new Map([['call-2', { id: 'call-2' }]]));
+        resume.set('parkedAnswersInFlight', new Set(['call-1']));
+        await flush();
+        expect(runs.activitySnapshot().entries).toEqual([expect.objectContaining({ threadId: 'thread-1', working: true, awaiting: null })]);
+
+        // Its answer applied, it waits on the card again.
+        resume.set('activeRun', {
+            ...streaming('resume-1'),
+            user_prompt: { content: '', deferred_results: { 'call-1': {} } },
+            model_messages: [{ kind: 'request', parts: [{ part_kind: 'tool-return', tool_call_id: 'call-1', tool_name: 'x', content: 'ok' }] }],
+        });
+        await flush();
+        expect(runs.activitySnapshot().entries).toEqual([expect.objectContaining({ working: false, awaiting: { ask_user_question: 1 } })]);
+    });
+
+    describe('a chat deleted, here or on another device', () => {
+        it('drops what the instance kept of it, stops its work and its fill, and lists, counts or marks it no more', async () => {
+            const presence = new ThreadPresence();
+            beaver().presence = presence;
+            const stopForChat = vi.fn(() => 1);
+            beaver().tableFills = { getJob: () => ({ state: 'running' }), stopForChat };
+            onTestFinished(() => { delete beaver().tableFills; });
+            const cancel = vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            const forgetResults = vi.spyOn(runs.unrecorded, 'forgetChat');
+            // Its response ended unseen once, and it runs again with no window.
+            const port = runs.acquire('holder', 'thread-1');
+            port.set('activeRun', streaming('run-1'));
+            await flush();
+            runs.release('holder', port.sessionId);
+            port.set('activeRun', { ...streaming('run-1'), status: 'completed' });
+            await flush();
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            const again = runs.acquire('holder-2', 'thread-1');
+            again.keepUnsentMessage(draftOf('kept'), null);
+            again.set('activeRun', streaming('run-2'));
+            again.set('jobWait', { threadId: 'thread-1', runId: 'run-2', toolCallId: 'call-1', jobId: 'job-1' });
+            runs.release('holder-2', again.sessionId);
+            await flush();
+
+            presence.invalidate('thread-1', true);
+            runs.chatDeleted('thread-1');
+            await flush();
+
+            expect(runs.listUnseen()).toEqual({});
+            expect(runs.listUnsentMessages()).toEqual([]);
+            expect(forgetResults).toHaveBeenCalledWith('thread-1');
+            expect(stopForChat).toHaveBeenCalledWith('thread-1');
+            expect(again.get('jobWait')).toBeNull();
+            expect(cancel).toHaveBeenCalledOnce();
+            expect(runs.activitySnapshot().entries).toEqual([]);
+            expect(runs.list()).toEqual([]);
+
+            // Told again (a second window found it gone too): nothing changes.
+            runs.chatDeleted('thread-1');
+            expect(runs.listUnseen()).toEqual({});
+        });
+
+        it('marks nothing for a deleted chat whose session ends only afterwards', async () => {
+            const presence = new ThreadPresence();
+            beaver().presence = presence;
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            const port = runs.acquire('holder', 'thread-1');
+            port.set('activeRun', streaming('run-1'));
+            const session = (runs as any).sessions.get(port.sessionId).session;
+            session.connectLoopsInFlight = 1;
+            runs.release('holder', port.sessionId);
+            await flush();
+
+            presence.invalidate('thread-1', true);
+            runs.chatDeleted('thread-1');
+            await flush();
+            expect(runs.activitySnapshot().entries).toEqual([]);
+            session.connectLoopsInFlight = 0;
+            session.lifecycleListener();
+            await flush();
+
+            expect(runs.listUnseen()).toEqual({});
+            expect(unseenStorage).toBe('');
+        });
+    });
+
+    it('opens a table a retried response creates in the window that pressed Retry', () => {
+        const sender = viewer();
+        const retrier = viewer();
+        runs.attachWindow('window-1', sender);
+        runs.attachWindow('window-2', retrier);
+        const port = runs.open('window-1', 'thread-1');
+        runs.open('window-2', 'thread-1');
+        const entry = (runs as any).sessions.get(port.sessionId);
+        entry.originWindowId = 'window-1';
+
+        entry.session.messageRetried('run-1', 'run-2', 'window-2', null);
+        entry.session.host.openCreatedTable('u-TABLE001', 'run-2', 'call-1');
+
+        expect(retrier.openCreatedTable).toHaveBeenCalledOnce();
+        expect(sender.openCreatedTable).not.toHaveBeenCalled();
+        // An automatic retry has no window of its own: the sender's stays.
+        entry.session.messageRetried('run-2', 'run-3', null, null);
+        expect(entry.originWindowId).toBe('window-2');
+        // A window that pressed Retry and closed before the retry was in place gets nothing.
+        runs.detachWindow('window-2');
+        entry.originWindowId = 'window-1';
+        entry.session.messageRetried('run-3', 'run-4', 'window-2', null);
+        entry.session.host.openCreatedTable('u-TABLE002', 'run-4', 'call-2');
+        expect(sender.openCreatedTable).not.toHaveBeenCalled();
     });
 
     it('reports the chats with a run going, and what they wait on, to thread lists', async () => {
@@ -1147,17 +1259,17 @@ describe('the instance\'s run sessions', () => {
         const port = runs.open('window-1', 'thread-1');
         port.set('activeRun', streaming());
         await flush();
-        expect(runs.listActivity()).toEqual([expect.objectContaining({ threadId: 'thread-1', sessionId: port.sessionId, awaiting: null })]);
+        expect(runs.activitySnapshot().entries).toEqual([expect.objectContaining({ threadId: 'thread-1', sessionId: port.sessionId, awaiting: null })]);
         expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity' });
 
         port.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
         await flush();
-        expect(runs.listActivity()[0].awaiting).toEqual({ ask_user_question: 1 });
+        expect(runs.activitySnapshot().entries[0].awaiting).toEqual({ ask_user_question: 1 });
 
         port.set('pendingQuestions', new Map());
         port.set('activeRun', { ...streaming(), status: 'completed' });
         await flush();
-        expect(runs.listActivity()).toEqual([]);
+        expect(runs.activitySnapshot().entries).toEqual([]);
         expect(published.at(-1)?.detail).toEqual({ entries: [], atCapacity: false });
     });
 
@@ -1339,13 +1451,223 @@ describe('the instance\'s run sessions', () => {
             confirming.set('pendingCreditConfirmations', new Map([['c1', { id: 'c1' }]]));
             vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
             await background('thread-5');
-            (runs as any).byThread.get('thread-5').stoppedFromList = true;
+            (runs as any).byThread.get('thread-5').endCause = { kind: 'list' };
             runs.attachWindow('window-1', viewer());
             const shown = runs.open('window-1', 'thread-3');
             shown.set('activeRun', streaming());
             await flush();
             runs.shutdown('Zotero is quitting');
             expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted', 'thread-4': 'interrupted' });
+        });
+
+        describe('a stop from outside, whenever the stopped session ends', () => {
+            /** The session of `port`, as the registry keeps it. */
+            const sessionOf = (port: { sessionId: string }) => (runs as any).sessions.get(port.sessionId).session;
+            /** A background chat whose session still settles after a stop: a connect loop winds down. */
+            async function settling(threadId: string) {
+                const port = await background(threadId);
+                sessionOf(port).connectLoopsInFlight = 1;
+                return port;
+            }
+            function settle(port: { sessionId: string }) {
+                const session = sessionOf(port);
+                session.connectLoopsInFlight = 0;
+                session.lifecycleListener();
+            }
+            beforeEach(() => { vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {}); });
+
+            it('neither marks, lists nor counts a previous account\'s chat that ends only after the account changed', async () => {
+                const { account, publish } = fakeAccount();
+                runs.start(account);
+                runs.setCapacity(1);
+                const port = await settling('thread-1');
+                publish(2);
+                beaver().account = { getGeneration: () => 2, getSnapshot: () => ({ session: { user: { id: 'user-2' } } }) };
+                await flush();
+                // Still settling, but nothing of it shows under the new account.
+                expect(runs.list()).toEqual([expect.objectContaining({ threadId: 'thread-1', busy: true })]);
+                expect(runs.activitySnapshot()).toEqual({ entries: [], atCapacity: false });
+
+                settle(port);
+                await flush();
+                expect(runs.listUnseen()).toEqual({});
+                expect(unseenStorage).toBe('');
+                expect(threads.setAwaitingInput).not.toHaveBeenCalled();
+            });
+
+            it('marks a chat a scope change cut off when it ends only afterwards, and leaves its list entry to the server', async () => {
+                const port = await settling('thread-1');
+                runs.closeAll('Library access changed');
+                await flush();
+                expect(runs.listUnseen()).toEqual({});
+                settle(port);
+                await flush();
+                expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted' });
+                expect(threads.setAwaitingInput).not.toHaveBeenCalled();
+            });
+
+            it('lists a chat a scope change stopped while it waited live on a question as needing the user, and does not mark it', async () => {
+                vi.spyOn(AgentService.prototype, 'isConnected').mockReturnValue(true);
+                const port = await background('thread-1');
+                port.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+                await flush();
+                runs.closeAll('Library access changed');
+                await flush();
+                // Its socket closed while it waited only on the card: the server parked it.
+                expect(runs.listUnseen()).toEqual({});
+                expect(threads.setAwaitingInput).toHaveBeenCalledExactlyOnceWith('thread-1', { ask_user_question: 1 });
+            });
+
+            it('does not mark a chat stopped from a list that ends only afterwards', async () => {
+                vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+                const port = await settling('thread-1');
+                expect(await runs.stopChat('thread-1')).toBe(true);
+                await flush();
+                settle(port);
+                await flush();
+                expect(runs.listUnseen()).toEqual({});
+            });
+
+            it('marks a scope stop of a retry still preparing as cut off, not as the earlier response that finished', async () => {
+                const port = await background('thread-1');
+                port.set('activeRun', { ...streaming(), status: 'completed' });
+                await flush();
+                runs.attachWindow('window-1', viewer());
+                runs.open('window-1', 'thread-1');
+                runs.detachWindow('window-1');
+                await flush();
+                const held = runs.acquire('holder-retry', 'thread-1');
+                // A retry of it is preparing: nothing new is installed yet.
+                held.set('retryPendingRunId', 'run-1');
+                runs.release('holder-retry', held.sessionId);
+                await flush();
+                runs.closeAll('Library access changed');
+                held.set('retryPendingRunId', null);
+                await flush();
+                expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted' });
+            });
+
+            it('holds no delete of the next account on a Stop the previous account asked for', async () => {
+                vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+                const { account, publish } = fakeAccount();
+                runs.start(account);
+                const port = await settling('thread-1');
+                await port.set('closeWSConnection', null);
+                publish(2);
+                settle(port);
+                await flush();
+                expect(runs.list()).toEqual([]);
+                expect(await runs.stopForDeletion('thread-1')).toBe(false);
+            });
+
+            describe('two causes, the second arriving while the first still settles', () => {
+                type Cause = 'deleted' | 'account' | 'scope' | 'list';
+                const causes: Cause[] = ['deleted', 'account', 'scope', 'list'];
+                const rank: Record<Cause, number> = { list: 1, scope: 1, account: 2, deleted: 3 };
+                const pairs = causes.flatMap((first) => causes.map((second) => [first, second] as [Cause, Cause]));
+
+                it.each(pairs)('%s, then %s: the higher-ranked cause decides, the first of two equal ones', async (first, second) => {
+                    vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+                    const presence = new ThreadPresence();
+                    beaver().presence = presence;
+                    const { account, publish } = fakeAccount();
+                    runs.start(account);
+                    const port = await settling('thread-1');
+                    let generation = 1;
+                    const apply = async (cause: Cause) => {
+                        if (cause === 'deleted') {
+                            presence.invalidate('thread-1', true);
+                            runs.chatDeleted('thread-1');
+                        } else if (cause === 'account') {
+                            generation++;
+                            beaver().account = { getGeneration: () => generation, getSnapshot: () => ({ session: { user: { id: `user-${generation}` } } }) };
+                            publish(generation);
+                        } else if (cause === 'scope') {
+                            runs.closeAll('Library access changed');
+                        } else {
+                            await runs.stopChat('thread-1');
+                        }
+                        await flush();
+                    };
+                    await apply(first);
+                    await apply(second);
+                    const winner = rank[second] > rank[first] ? second : first;
+
+                    // While it settles: only this account's chats are listed.
+                    const listed = runs.activitySnapshot().entries.some((entry) => entry.threadId === 'thread-1');
+                    expect(listed).toBe(winner === 'scope' || winner === 'list');
+
+                    settle(port);
+                    await flush();
+                    expect(runs.listUnseen()).toEqual(winner === 'scope' ? { 'thread-1': 'interrupted' } : {});
+                    if (winner === 'list') expect(threads.setAwaitingInput).toHaveBeenCalledWith('thread-1', null);
+                    else expect(threads.setAwaitingInput).not.toHaveBeenCalled();
+                });
+            });
+
+            it('forgets the cause once the chat works again: its next response is marked as usual', async () => {
+                const port = await settling('thread-1');
+                runs.closeAll('Library access changed');
+                settle(port);
+                await flush();
+                runs.attachWindow('window-1', viewer());
+                runs.open('window-1', 'thread-1');
+                const again = runs.acquire('holder-again', 'thread-1');
+                runs.detachWindow('window-1');
+                again.set('activeRun', streaming('run-2'));
+                await flush();
+                again.set('activeRun', { ...streaming('run-2'), status: 'completed' });
+                await flush();
+                expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            });
+        });
+
+        it('does not mark the chats windows showed when Beaver shuts down after they closed, only those no window showed', async () => {
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            vi.spyOn(AgentService.prototype, 'isConnected').mockReturnValue(true);
+            runs.attachWindow('window-1', viewer());
+            runs.attachWindow('window-2', viewer());
+            runs.open('window-1', 'thread-main').set('activeRun', streaming('run-main'));
+            runs.open('window-2', 'thread-separate').set('activeRun', streaming('run-separate'));
+            await background('thread-background');
+            await flush();
+
+            // Disabling or updating Beaver: its windows let go of their chats first.
+            runs.beginShutdown();
+            runs.detachWindow('window-2');
+            runs.detachWindow('window-1');
+            runs.dispose('Beaver plugin shutting down');
+
+            expect(runs.listUnseen()).toEqual({ 'thread-background': 'interrupted' });
+        });
+
+        it('does not mark a chat a window showed when the shutdown began, though the window moved to another chat before it closed', async () => {
+            vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+            vi.spyOn(AgentService.prototype, 'isConnected').mockReturnValue(true);
+            runs.attachWindow('window-1', viewer());
+            runs.open('window-1', 'thread-shown').set('activeRun', streaming('run-shown'));
+            await flush();
+
+            runs.beginShutdown();
+            runs.open('window-1', 'thread-later');
+            runs.detachWindow('window-1');
+            runs.shutdown('Zotero quitting');
+
+            expect(runs.listUnseen()).toEqual({});
+        });
+
+        it('ends every session at shutdown though ending one fails, and starts none afterwards', async () => {
+            runs.acquire('holder-1', 'thread-1').set('activeRun', streaming('run-1'));
+            runs.acquire('holder-2', 'thread-2').set('activeRun', streaming('run-2'));
+            const [first] = (runs as any).sessions.values();
+            first.cleanups.push(() => { throw new Error('cleanup broke'); });
+
+            runs.shutdown('Zotero quitting');
+
+            expect(runs.list()).toEqual([]);
+            // A quit ends the runs before every window is gone: none starts again.
+            expect(() => runs.acquire('holder-3', 'thread-3')).toThrow(/shut down/);
+            expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'shut_down' });
         });
 
         it('lists a chat parked on a fill and on a card with the chats that need the user', async () => {
@@ -1356,7 +1678,7 @@ describe('the instance\'s run sessions', () => {
             port.set('jobWait', { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-job', jobId: 'job-1' });
             runs.release('holder', port.sessionId);
             await flush();
-            expect(runs.listActivity()).toEqual([expect.objectContaining({ threadId: 'thread-1', awaiting: { ask_user_question: 1 }, working: false })]);
+            expect(runs.activitySnapshot().entries).toEqual([expect.objectContaining({ threadId: 'thread-1', awaiting: { ask_user_question: 1 }, working: false })]);
         });
 
         it('stops a chat from a list as its Stop would: a run is cancelled, a chat parked on a fill stops the fill', async () => {
@@ -1436,10 +1758,57 @@ describe('the instance\'s run sessions', () => {
             fillListener!({ job_id: 'job-1', state: 'done' });
             await flush();
 
-            expect(stopFill).toHaveBeenCalledExactlyOnceWith('thread-1');
+            // Stopped for the delete, and asked again (to no effect) as the chat goes.
+            expect(stopFill).toHaveBeenCalledWith('thread-1');
             expect(resume).not.toHaveBeenCalled();
             expect(runs.list()).toEqual([]);
-            expect(runs.listActivity()).toEqual([]);
+            expect(runs.activitySnapshot().entries).toEqual([]);
+        });
+
+        it('tells the delete to wait for a response a Stop in any window just ended', async () => {
+            vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            port.set('activeRun', streaming());
+            await port.set('closeWSConnection', null);
+            await flush();
+            expect(port.isBusy()).toBe(false);
+
+            expect(await runs.stopForDeletion('thread-1')).toBe(true);
+        });
+
+        it('lists and counts a chat again when its delete failed and it works again', async () => {
+            vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            runs.setCapacity(1);
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            port.set('activeRun', streaming('run-1'));
+            await flush();
+            expect(await runs.stopForDeletion('thread-1')).toBe(true);
+            await flush();
+            // The server refused the delete: the chat stays, and the user sends again.
+            port.set('activeRun', streaming('run-2'));
+            await flush();
+
+            expect(runs.activitySnapshot()).toEqual({
+                entries: [expect.objectContaining({ threadId: 'thread-1', working: true })],
+                atCapacity: true,
+            });
+        });
+
+        it('tells the delete to wait for a response stopped from a list, after its session ended', async () => {
+            vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            const port = runs.acquire('holder', 'thread-1');
+            port.set('activeRun', streaming());
+            runs.release('holder', port.sessionId);
+            await flush();
+            expect(await runs.stopChat('thread-1')).toBe(true);
+            await flush();
+            expect(runs.list()).toEqual([]);
+
+            expect(await runs.stopForDeletion('thread-1')).toBe(true);
+            // Not for another chat, nor once the account changed.
+            expect(await runs.stopForDeletion('thread-2')).toBe(false);
         });
 
         it('leaves an idle chat as it is', async () => {
@@ -1611,6 +1980,35 @@ describe('the instance\'s run sessions', () => {
         expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'shut_down' });
     });
 
+    it('ends sessions with messages on their way, on a card and kept at a quit, telling no window and returning nothing', async () => {
+        vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+        const sender = viewer();
+        runs.attachWindow('window-1', sender);
+        const port = runs.open('window-1', 'thread-1');
+        port.set('activeRun', streaming('run-1'));
+        const token = port.beginSend(draftOf('on its way'))!;
+        port.keepUnsentMessage(draftOf('kept'), null);
+        const entry = (runs as any).sessions.get(port.sessionId);
+        (runs as any).onCard.set('send:card', { entry, windowId: 'window-1', draft: draftOf('on a card'), runId: 'run-0', reason: null, seen: true });
+        await flush();
+        vi.mocked(sender.messageNotSent).mockClear();
+
+        runs.shutdown('Zotero quitting');
+        await flush();
+
+        expect(runs.list()).toEqual([]);
+        expect(runs.listMessagesOnCards()).toEqual([]);
+        expect((runs as any).sends.size).toBe(0);
+        // The message kept stays kept for the chat; nothing else went back to a box.
+        expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'kept' })]);
+        expect(sender.messageNotSent).not.toHaveBeenCalled();
+        // The window's send, settling late, finds nothing to give back.
+        port.sendNotInstalled(token, false, null);
+        await flush();
+        expect(sender.messageNotSent).not.toHaveBeenCalled();
+        expect(runs.listUnsentMessages()).toHaveLength(1);
+    });
+
     it('starts a run with no window, refusing one it may not start', async () => {
         beaver().account.getSnapshot = () => ({ session: null });
         expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'not_signed_in' });
@@ -1686,7 +2084,7 @@ describe('the instance\'s run sessions', () => {
         fillListener!({ job_id: 'job-1', state: 'done' });
         await flush();
         expect(runs.list()).toEqual([]);
-        expect(runs.listActivity()).toEqual([]);
+        expect(runs.activitySnapshot().entries).toEqual([]);
     });
 
     it('stops waiting on a fill whose result was dismissed before it resumed the run', async () => {
@@ -1727,7 +2125,7 @@ describe('the instance\'s run sessions', () => {
 
         finishConnect!();
         await vi.waitFor(() => expect(runs.list()).toEqual([]));
-        expect(runs.listActivity()).toEqual([]);
+        expect(runs.activitySnapshot().entries).toEqual([]);
         expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: { entries: [], atCapacity: false } });
     });
 
@@ -1739,7 +2137,7 @@ describe('the instance\'s run sessions', () => {
         expect(result).toEqual({ error: 'not_started', message: 'transport broke' });
         // No session stuck pending, holding its writer or a capacity slot.
         expect(runs.list()).toEqual([]);
-        expect(runs.listActivity()).toEqual([]);
+        expect(runs.activitySnapshot().entries).toEqual([]);
     });
 
     it('reports a windowless run the server refused after the socket opened, and leaves nothing going', async () => {
@@ -1902,7 +2300,6 @@ describe('the host of a session', () => {
         const inputs = host.commandInputs({ retry: true });
         expect(inputs.model).toEqual({ id: 'session-model' });
         expect(inputs.agentActions()).toEqual([]);
-        expect(host.navigationSeq()).toBe(0);
         expect(inputs.confirmUndo([], [])).toBe('cancel');
         const part = { part_kind: 'tool-return' } as any;
         expect(await host.upgradeToolReturn(part, null)).toBe(part);
