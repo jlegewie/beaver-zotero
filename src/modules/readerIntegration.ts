@@ -117,7 +117,7 @@ function onRenderTextSelectionPopup(event: any): void {
     explainBtn.style.cssText = 'flex: 1;';
     explainBtn.textContent = 'Explain';
     explainBtn.addEventListener('click', () => {
-        void dispatchReaderAction('explain', annotationText, page, readerItemID, reader).catch(Zotero.logError);
+        void dispatchReaderAction('explain', annotationText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
     });
 
     const askBtn = doc.createElement('button');
@@ -125,7 +125,7 @@ function onRenderTextSelectionPopup(event: any): void {
     askBtn.style.cssText = 'flex: 1;';
     askBtn.textContent = 'Ask...';
     askBtn.addEventListener('click', () => {
-        void dispatchReaderAction('ask', annotationText, page, readerItemID, reader).catch(Zotero.logError);
+        void dispatchReaderAction('ask', annotationText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
     });
 
     row.appendChild(explainBtn);
@@ -173,7 +173,7 @@ function onCreateViewContextMenu(event: any): void {
             persistent: true,
             onCommand: () => {
                 if (selectedText && readerItemID) {
-                    void dispatchReaderAction('explain', selectedText, page, readerItemID, reader).catch(Zotero.logError);
+                    void dispatchReaderAction('explain', selectedText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
                 }
             },
         },
@@ -183,7 +183,7 @@ function onCreateViewContextMenu(event: any): void {
             persistent: true,
             onCommand: () => {
                 if (selectedText && readerItemID) {
-                    void dispatchReaderAction('ask', selectedText, page, readerItemID, reader).catch(Zotero.logError);
+                    void dispatchReaderAction('ask', selectedText, page, readerItemID, reader).catch((error) => Zotero.logError(error));
                 }
             },
         },
@@ -228,14 +228,14 @@ function onCreateAnnotationContextMenu(event: any): void {
             label: 'Explain with Beaver...',
             persistent: true,
             onCommand: () => {
-                void dispatchAnnotationAction('explain', annotationIds, readerItemID, reader).catch(Zotero.logError);
+                void dispatchAnnotationAction('explain', annotationIds, readerItemID, reader).catch((error) => Zotero.logError(error));
             },
         },
         {
             label: 'Ask Beaver...',
             persistent: true,
             onCommand: () => {
-                void dispatchAnnotationAction('ask', annotationIds, readerItemID, reader).catch(Zotero.logError);
+                void dispatchAnnotationAction('ask', annotationIds, readerItemID, reader).catch((error) => Zotero.logError(error));
             },
         },
     );

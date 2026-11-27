@@ -118,11 +118,14 @@ export interface SessionPort {
     /**
      * Refuse a message now when too many chats are working, saying why: for
      * a send that must change the chat on its way (park its resume) and may
-     * only do so once it can go. Returns whether it was refused.
+     * only do so once it can go (`sendToken`: the send it refuses). Returns
+     * whether it was refused.
      */
-    refuseAtCapacity(): boolean;
+    refuseAtCapacity(sendToken?: string | null): boolean;
     /** Why the chat last refused to start writing, as it told the windows that view it; null when it did not. */
     lastRefusal(): { title: string; text: string } | null;
+    /** Why the chat refused send `token`, when it did (`RunSession.messageRefused`). */
+    sendRefusal(token: string): { title: string; text: string } | null;
     /** How many Stops the session was asked for: one asked while a message is prepared is the user's, and stops it quietly. */
     stops(): number;
     /**
@@ -150,12 +153,15 @@ export interface SessionPort {
      */
     beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string | null;
     /**
-     * The send of `beginSend` ended before its run was installed: its message
-     * goes back into the message box of the window that shows its chat
-     * (`inMessageBox`), or goes back to its chat; `silent` after the user's
-     * own Stop, without telling the window.
+     * The send of `beginSend` ended before its run was installed. Returns
+     * whether its message is the window's to put back in its message box:
+     * the window shows its chat (`inMessageBox`), the instance still follows
+     * the send, and its chat is not gone or being deleted. Otherwise the
+     * instance gives it back itself (to its chat, or for a new chat once its
+     * chat is gone); `silent` after the user's own Stop, without telling the
+     * window. Without an instance, returns `inMessageBox`.
      */
-    sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null, options?: { silent?: boolean }): void;
+    sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null, options?: { silent?: boolean }): boolean;
     /**
      * Whether send `token` may still go on its way: the instance follows it,
      * the user did not stop it, and its window has not closed before its run
@@ -242,8 +248,8 @@ export interface SessionPortOptions {
     beginEdit?: (prompt: { content?: string; attachments?: MessageAttachment[] }) => string;
     /** The run of send `token` is installed. */
     sendInstalled?: (token: string, runId: string) => void;
-    /** The send ended before its run was installed (`sendNotInstalled`). */
-    sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null, silent: boolean) => void;
+    /** The send ended before its run was installed (`sendNotInstalled`); returns whether the message is the window's to put back. */
+    sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null, silent: boolean) => boolean;
     /**
      * Whether send `token` may still go on its way (`SessionPort.sendGoesOn`).
      * A send that may not claims no writer, changes nothing of its chat and
@@ -262,6 +268,8 @@ export interface SessionPortOptions {
     untilDetached?: <T>(promise: Promise<T>) => Promise<T | Detached>;
     /** Whether the window that holds the port has detached. */
     detached?: () => boolean;
+    /** Why the chat refused send `token` (`SessionPort.sendRefusal`). */
+    sendRefusal?: (token: string) => { title: string; text: string } | null;
 }
 
 const canceled = (message: string) => Object.assign(new Error(message), { code: 'thread_operation_canceled' });
@@ -370,13 +378,14 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
                     }
                     return run.then(() => undefined, () => undefined);
                 }).finally(ended);
-            }, session, 'message', !!writerOptions?.capacityChecked, stillGoing);
+            }, session, 'message', !!writerOptions?.capacityChecked, stillGoing, token ?? null);
         },
-        refuseAtCapacity: () => {
+        refuseAtCapacity: (sendToken) => {
             command();
-            return refuseAtCapacity(session, 'message');
+            return refuseAtCapacity(session, 'message', sendToken ?? null);
         },
         lastRefusal: () => session.lastRefusal,
+        sendRefusal: (token) => options.sendRefusal?.(token) ?? null,
         stops: () => session.stops,
         keepUnsentMessage: (draft, reason, keepOptions) => {
             if (!options.onKeepUnsent) return false;
@@ -385,7 +394,8 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         },
         beginSend: (draft) => options.beginSend?.(copyIn(draft)) ?? null,
         beginEdit: (prompt) => options.beginEdit?.(copyIn(prompt)) ?? null,
-        sendNotInstalled: (token, inMessageBox, reason, sendOptions) => options.sendNotInstalled?.(token, inMessageBox, reason, !!sendOptions?.silent),
+        sendNotInstalled: (token, inMessageBox, reason, sendOptions) =>
+            options.sendNotInstalled ? options.sendNotInstalled(token, inMessageBox, reason, !!sendOptions?.silent) : inMessageBox,
         sendGoesOn: (token) => goesOn(token),
         cancelSend: (token) => options.cancelSend?.(token),
         emitAttachmentResolved: (payload) => emitAttachmentResolved(session.agentService, copyIn(payload)),

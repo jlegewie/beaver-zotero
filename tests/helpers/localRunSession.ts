@@ -29,6 +29,7 @@ export function installLocalRunSession(): RunSession {
             viewers: () => [viewer],
             origin: () => viewer,
             issuer: () => viewer,
+            viewer: () => viewer,
             owner: () => tryGetWindowRuntime()?.id,
             threadId: () => sessionStore.get(currentThreadIdAtom),
             live: () => true,

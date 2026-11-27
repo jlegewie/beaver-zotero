@@ -388,12 +388,19 @@ function showsEmptyNewChat(view: Store): boolean {
     return !view.get(currentThreadIdAtom) && !view.get(activeRunAtom) && view.get(threadRunsAtom).length === 0;
 }
 
+/** Why a message is kept for a new chat: the chat it was typed in was deleted. */
+function deletedChatReason({ name, deletedHere }: NonNullable<UnsentNotice['deletedChat']>): string {
+    const chat = name?.trim() ? `“${name.trim()}”` : 'The chat';
+    return `${chat} was deleted${deletedHere === false ? ' on another device' : ''}.`;
+}
+
 /**
- * A message this window sent was not sent, and is kept for its chat. Put it
- * back in the message box when the window shows that chat, else say so, with
- * a button that opens the chat (which puts it back there).
+ * A message this window sent was not sent, and is kept for its chat (for a
+ * new chat when its chat was deleted). Put it back in the message box when
+ * the window shows that chat, else say so, with a button that opens the chat
+ * (which puts it back there).
  */
-async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason, quiet }: UnsentNotice, generation: number): Promise<void> {
+async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason, quiet, deletedChat }: UnsentNotice, generation: number): Promise<void> {
     // Nothing of an account is said once another signed in.
     const sameAccount = () => generation === getCredentialGeneration();
     // The window shows the message's chat: that chat, or for a message typed
@@ -402,7 +409,7 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
     const shown = threadId
         ? view.get(currentThreadIdAtom) === threadId
         : (getSessionPort().sessionId === sessionId && !view.get(currentThreadIdAtom)) || showsEmptyNewChat(view);
-    const why = reason ? `${reason}. ` : '';
+    const why = deletedChat ? `${deletedChatReason(deletedChat)} ` : reason ? `${reason}. ` : '';
     // A window opening a chat clears its message box once there, and the
     // chat it opens takes its message then.
     const settled = view.get(threadNavigationSeqAtom) === view.get(threadNavigationSettledAtom) && !view.get(isLoadingThreadAtom);
@@ -429,7 +436,9 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
         title: 'Message not sent',
         text: threadId
             ? `${why}Your message in ${name} is back in that chat's message box.`
-            : `${why}Your message for a new chat is back in the message box of your next new chat.`,
+            : deletedChat
+                ? `${why}Your message is in the message box of your next new chat.`
+                : `${why}Your message for a new chat is back in the message box of your next new chat.`,
         expire: false,
         button: {
             text: threadId ? 'Open chat' : 'New chat',

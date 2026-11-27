@@ -105,7 +105,12 @@ export interface RunHost {
 
     // --- Notices and dialogs -----------------------------------------------
 
-    notify(set: Setter, notice: RunNotice): void;
+    /**
+     * Show `notice` in every window that shows the chat; with `windowId`, only
+     * in that window, while it is open: a notice about something that window
+     * pressed (a refused message, Retry or edit), which only it holds.
+     */
+    notify(set: Setter, notice: RunNotice, windowId?: string): void;
     addWarning(set: Setter, warning: RunWarningInput): void;
     /** Explain why items the backend asked for are unavailable. */
     reportMissingZoteroData(set: Setter, event: WSMissingZoteroDataEvent): void;

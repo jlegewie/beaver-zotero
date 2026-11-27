@@ -364,7 +364,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                     if (threadId)
                         void BeaverUIFactory.commandBeaverWindow("open-chat", {
                             threadId,
-                        }).then(result => { if (result?.message) surfaceWindow.alert(result.message); }).catch(Zotero.logError);
+                        }).then(result => { if (result?.message) surfaceWindow.alert(result.message); }).catch((error) => Zotero.logError(error));
                 },
             }] : []),
             menuDivider('clipboard-divider'),

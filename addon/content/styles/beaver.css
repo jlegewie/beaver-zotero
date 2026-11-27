@@ -4165,7 +4165,7 @@
 }
 
 /* ...and when that response failed or was stopped before it finished, a small
-   alert after the title, in the list's quiet grey. */
+   alert after the title, in the grey of the list's secondary icons. */
 [id^="beaver-pane-"] .thread-unseen-mark {
     display: inline-flex;
     align-items: center;
@@ -4174,7 +4174,7 @@
     height: 12px;
     flex-shrink: 0;
     font-size: 11px;
-    color: var(--fill-tertiary);
+    color: var(--fill-secondary);
 }
 
 /* Stop on a responding row: the filled square reads larger than the line

@@ -363,6 +363,8 @@ function reportTruncateConflict(
     session: RunSession,
     set: Setter, threadId: string, tailRunId: string | null,
     outcome: 'refused' | 'busy', automatic: boolean,
+    /** The window that pressed Retry: only it is told (`RunHost.notify`). */
+    retriedBy?: string | null,
 ): void {
     set(retryPendingRunIdAtom, null);
     set(isWSChatPendingAtom, false);
@@ -375,7 +377,7 @@ function reportTruncateConflict(
             ? 'The response was not retried automatically. Refresh the chat and retry explicitly. Your draft and attachments are preserved.'
             : 'The retry was not sent. Your draft and attachments are preserved. Refresh the chat and retry explicitly.',
         expire: false,
-    });
+    }, retriedBy ?? undefined);
 }
 
 /**
@@ -2732,7 +2734,7 @@ async function startRegenerateRunOwned(
                     title: 'Response finished',
                     text: 'Beaver finished this response after all, so it was not retried.',
                     expire: true,
-                });
+                }, options.retriedBy ?? undefined);
                 return;
             }
         }
@@ -2785,6 +2787,9 @@ async function startRegenerateRunOwned(
         if (confirmResult === 'cancel') {
             return;
         }
+        // An edited message the instance no longer follows (its chat gave it
+        // up while the user confirmed) changes nothing of the chat.
+        if (options.editToken && !session.messageGoesOn?.(options.editToken)) return;
 
         // Commit the removal on the backend before anything local changes.
         // The retry control's spinner and the composer's pending flag cover
@@ -2823,11 +2828,11 @@ async function startRegenerateRunOwned(
                     title: 'Retry failed',
                     text: 'Beaver could not be reached to start the retry. Nothing was changed — please try again.',
                     expire: true,
-                });
+                }, options.retriedBy ?? undefined);
                 return;
             }
             if (outcome === 'refused' || outcome === "busy") {
-                reportTruncateConflict(session, set, threadId, expectedTailRunId, outcome, false);
+                reportTruncateConflict(session, set, threadId, expectedTailRunId, outcome, false, options.retriedBy);
                 return;
             }
             setAdmission(set, threadId, expectedTailRunId, "idle");
@@ -3935,10 +3940,12 @@ export function messageParksResume(get: Getter): boolean {
  * any message written past a parked run does. Returns whether the message
  * may be sent.
  */
-export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',async (get, set): Promise<boolean> => {
+export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',async (get, set, sendToken: string | null = null): Promise<boolean> => {
     const session = sessionOf(get);
     session.lastRefusal = null;
     if (!messageParksResume(get)) return true;
+    // The window whose message this is: only it is told why it was not sent.
+    const sender = session.commandWindow?.() ?? null;
     if (session.parkingResumeForMessage) return false;
     const runId = parkableRunId(get, session);
     if (!runId) {
@@ -3947,7 +3954,7 @@ export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',asy
             title: 'Applying your answer',
             text: 'Send your message again once Beaver has applied it.',
             expire: true,
-        });
+        }, sender, sendToken);
         return false;
     }
     session.parkingResumeForMessage = true;
@@ -3965,7 +3972,7 @@ export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',asy
             title: 'Message not sent',
             text: 'Send it again once the chat has reloaded.',
             expire: true,
-        });
+        }, sender, sendToken);
         return false;
     } finally {
         session.parkingResumeForMessage = false;
@@ -3997,10 +4004,13 @@ async function startRegenerateRun(session: RunSession, get: Getter, set: Setter,
     const inputs = { ...session.host.commandInputs({ retry: true }), ...(options.model !== undefined ? { model: options.model } : {}) };
     // Read as the command starts: the window that pressed the button.
     const retriedBy = session.commandWindow?.() ?? null;
+    // An edited message goes on only while the instance still follows it.
+    const editToken = options.editToken;
+    const goesOn = editToken ? () => session.messageGoesOn?.(editToken) ?? true : undefined;
     const done = await withThreadWriter(set, async guardedSet => {
         await startRegenerateRunOwned(session, get, guardedSet, runId, { ...options, retriedBy }, inputs);
         return true;
-    }, session, options.editedPrompt ? 'edit' : 'retry');
+    }, session, options.editedPrompt ? 'edit' : 'retry', false, goesOn);
     return done ? 'done' : 'refused';
 }
 
@@ -4024,11 +4034,24 @@ export function capacityRefusalFor(session: RunSession, purpose: WriterPurpose):
 
 const COUNTED_PURPOSES = new Set<WriterPurpose>(['message', 'retry', 'edit', 'continue']);
 
-/** Refuse to start writing: say why, and remember it for a message that is kept (`lastRefusal`). */
-function refuseWriter(session: RunSession, set: Setter, notice: RunNotice): undefined {
+/**
+ * Refuse to start writing: say why, and remember it for the message it
+ * refuses (`sendToken`, `RunSession.messageRefused`; `lastRefusal` without a
+ * registry). Only the window whose command is refused (`issuer`) says why:
+ * it holds the message, edit or retry the notice is about. A command of the
+ * session's own (`issuer` null) is explained in every window that shows the
+ * chat.
+ */
+function refuseWriter(session: RunSession, set: Setter, notice: RunNotice, issuer: string | null, sendToken: string | null = null): undefined {
     session.lastRefusal = { title: notice.title, text: notice.text };
-    session.host.notify(set, notice);
+    if (sendToken) session.messageRefused?.(sendToken, { title: notice.title, text: notice.text });
+    session.host.notify(set, notice, issuer ?? undefined);
     return undefined;
+}
+
+/** The window that issued the command now starting `purpose`, or null for a command of the session's own. */
+function issuerOf(session: RunSession, purpose: WriterPurpose): string | null {
+    return purpose === 'automatic' ? null : session.commandWindow?.() ?? null;
 }
 
 /**
@@ -4036,10 +4059,10 @@ function refuseWriter(session: RunSession, set: Setter, notice: RunNotice): unde
  * working: for a check made before anything changes on the way to it (a
  * message that first parks the chat's resume). Returns whether it refused.
  */
-export function refuseAtCapacity(session: RunSession, purpose: WriterPurpose): boolean {
+export function refuseAtCapacity(session: RunSession, purpose: WriterPurpose, sendToken: string | null = null): boolean {
     session.lastRefusal = null;
     const notice = capacityRefusalFor(session, purpose);
-    if (notice) refuseWriter(session, session.store.set, notice);
+    if (notice) refuseWriter(session, session.store.set, notice, issuerOf(session, purpose), sendToken);
     return !!notice;
 }
 
@@ -4065,11 +4088,15 @@ export async function withThreadWriter<T>(
      * closed, changes nothing more.
      */
     goesOn: () => boolean = () => true,
+    /** The window's send this prepares, whose record keeps why it was refused (`refuseWriter`). */
+    sendToken: string | null = null,
 ): Promise<T | undefined> {
     const get = session.store.get;
     const id = get(currentThreadIdAtom);
     const presence = Zotero.Beaver?.presence;
     session.lastRefusal = null;
+    // Read now: another window may issue a command while this one waits.
+    const issuer = issuerOf(session, purpose);
     if (
         get(threadConflictAtom) ||
         (get(serverThreadBlockedAtom) && !ownsWriter(session, currentWriter(session)))
@@ -4079,17 +4106,17 @@ export async function withThreadWriter<T>(
         const snapshot = presence.getSnapshot();
         const owner = snapshot.claims.find(claim => claim.threadId === id);
         if (owner && owner.ownerId !== sessionClaimHolder(session)) {
-            return refuseWriter(session, set, { type: 'info', title: 'This chat is busy', text: 'Wait a moment and try again.', expire: true });
+            return refuseWriter(session, set, { type: 'info', title: 'This chat is busy', text: 'Wait a moment and try again.', expire: true }, issuer, sendToken);
         }
         if (snapshot.deleted.includes(id) || (!ownsWriter(session, currentWriter(session)) && (snapshot.history[id] ?? 0) !== get(viewedHistoryRevisionAtom))) {
-            return refuseWriter(session, set, { type: 'warning', title: 'This chat was updated in another window', text: 'Refresh the chat before continuing. Your draft and attachments are preserved.', expire: false });
+            return refuseWriter(session, set, { type: 'warning', title: 'This chat was updated in another window', text: 'Refresh the chat before continuing. Your draft and attachments are preserved.', expire: false }, issuer, sendToken);
         }
     }
     const capacity = capacityChecked ? null : capacityRefusalFor(session, purpose);
-    if (capacity) return refuseWriter(session, set, capacity);
+    if (capacity) return refuseWriter(session, set, capacity, issuer, sendToken);
     const writer = acquireWriter(session, id, getCredentialGeneration());
     if (writer === null) {
-        return refuseWriter(session, set, { type: 'info', title: 'This chat is busy', text: 'Wait a moment and try again.', expire: true });
+        return refuseWriter(session, set, { type: 'info', title: 'This chat is busy', text: 'Wait a moment and try again.', expire: true }, issuer, sendToken);
     }
     if (writer) writer.preparing++;
     const guard = (target: Setter): Setter => ((...args: any[]) => {
@@ -4161,7 +4188,7 @@ export async function withThreadWriter<T>(
                     // this realm's `Error`.
                     text: (error as { message?: string } | null)?.message ?? String(error),
                     expire: false,
-                });
+                }, issuer ?? undefined);
         }
     } finally {
         if (writer) writer.preparing--;

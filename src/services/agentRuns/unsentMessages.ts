@@ -10,7 +10,8 @@
  * (`InstanceAgentRuns.beginSend`). A window that still shows the chat puts
  * them back at once. Otherwise the instance keeps them here, with no window
  * too, until a window opens the chat (`take`), and tells the window that sent
- * the message.
+ * the message. A message whose chat is deleted is kept for a new chat
+ * instead, as a message typed in a new chat is.
  *
  * Kept in memory for the instance's lifetime; an account change drops them.
  */
@@ -61,6 +62,11 @@ export interface UnsentDraft {
      * it tells the user.
      */
     merged?: boolean;
+    /**
+     * It was typed in a chat that was deleted since: it goes only into the
+     * box of a new chat with nothing in it, never into another chat's.
+     */
+    fromDeletedChat?: boolean;
 }
 
 /** An unsent message: its draft, and the chat and window it came from. */
@@ -82,6 +88,12 @@ export interface UnsentNotice {
     reason: string | null;
     /** Put it back only if the window shows its chat, saying nothing: the user saw it fail. */
     quiet?: boolean;
+    /**
+     * The chat it was typed in was deleted, so it is kept for a new chat
+     * (`threadId` null): that chat's name, and whether it was deleted in this
+     * Zotero (null when not known).
+     */
+    deletedChat?: { name: string | null; deletedHere: boolean | null };
 }
 
 /** Where a message is kept: under its chat, or for a new chat under the window that sent it. */
@@ -113,6 +125,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
         readerAction: later.readerAction ?? earlier.readerAction,
         merged: !!earlier.merged || !!later.merged
             || (!!earlier.content.trim() && !!later.content.trim() && earlier.content.trim() !== later.content.trim()),
+        fromDeletedChat: !!earlier.fromDeletedChat || !!later.fromDeletedChat,
     };
 }
 
@@ -126,8 +139,13 @@ export class UnsentMessages {
         this.changed(this.list().map(({ threadId, windowId }) => ({ threadId, windowId })));
     }
 
-    /** Keep `message` for its chat; one already kept there gets this one's text after its own. */
-    keep(message: UnsentMessage): void {
+    /**
+     * Keep `message` for its chat; one already kept there gets this one's
+     * text after its own. `from`: where it was kept until now (a chat that
+     * was deleted), which it leaves in the same change.
+     */
+    keep(message: UnsentMessage, from?: string): void {
+        if (from !== undefined) this.messages.delete(from);
         const key = keyOf(message.threadId, message.windowId);
         const kept = this.messages.get(key);
         this.messages.set(key, kept ? { ...message, draft: mergeUnsentDrafts(kept.draft, message.draft) } : message);
@@ -174,9 +192,9 @@ export class UnsentMessages {
         if (changed) this.publish();
     }
 
-    /** The chat was deleted: the message kept for it goes. */
-    forgetChat(threadId: string): void {
-        if (this.messages.delete(threadId)) this.publish();
+    /** The message kept for chat `threadId`, left in place. */
+    peekChat(threadId: string): UnsentMessage | null {
+        return this.messages.get(threadId) ?? null;
     }
 
     list(): UnsentMessage[] {

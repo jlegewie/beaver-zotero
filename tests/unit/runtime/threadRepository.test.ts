@@ -101,6 +101,16 @@ describe("shared thread cache", () => {
         await operation;
         expect(repo.getSnapshot().entities.size).toBe(0);
     });
+    it("gives up a delete the server never answers, and lets the chat be deleted again", async () => {
+        repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+        const timeout = Object.assign(new Error("Request timed out"), { name: "RequestTimeoutError" });
+        // The request's deadline ends it (`ThreadService`); the stand-in fails as it would.
+        api.deleteThread.mockRejectedValueOnce(timeout);
+        await expect(repo.deleteThread("t", "a", 0)).rejects.toBe(timeout);
+        // Nothing holds the chat: no reservation, no queued metadata write.
+        expect(Zotero.Beaver.presence.reserveDeletion("t", 0)).not.toBeNull();
+        expect((repo as any).mutationTails.size).toBe(0);
+    });
     it("rejects a deletion while another window owns the writer claim", async () => {
         Zotero.Beaver.presence.claim("a", "t", 0);
         await expect(repo.deleteThread("t", "b", 0)).rejects.toMatchObject({
@@ -137,6 +147,7 @@ describe("shared thread cache", () => {
                     return true;
                 }),
                 chatDeleted: vi.fn(),
+                giveUpMessages: vi.fn(),
             };
             const publish = vi.fn();
             Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish } });
@@ -157,7 +168,7 @@ describe("shared thread cache", () => {
             expect(repo.getSnapshot().entities.has("t")).toBe(false);
             expect(Zotero.Beaver.presence.getSnapshot().deleted).toEqual(["t"]);
             // What the instance kept of the chat goes, and every window leaves it.
-            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t", expect.objectContaining({ deletedHere: expect.any(Boolean) }));
             expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t", deletedHere: true });
         });
 
@@ -176,7 +187,7 @@ describe("shared thread cache", () => {
 
             pending.resolve();
             await operation;
-            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t", expect.objectContaining({ deletedHere: expect.any(Boolean) }));
             expect(repo.getSnapshot().entities.has("t")).toBe(false);
         });
 
@@ -204,7 +215,7 @@ describe("shared thread cache", () => {
                 const presence = Zotero.Beaver.presence;
                 const sessionClaim = presence.claim("session:s1", "t", 0, "session:s1")!;
                 // The Stop is held until the retry's removal has committed.
-                const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn() };
+                const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn(), giveUpMessages: vi.fn() };
                 Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
                 repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
                 api.deleteThread.mockResolvedValue(undefined);
@@ -217,7 +228,7 @@ describe("shared thread cache", () => {
                 await operation;
 
                 expect(api.deleteThread).toHaveBeenCalledOnce();
-                expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+                expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t", expect.objectContaining({ deletedHere: expect.any(Boolean) }));
             } finally {
                 vi.useRealTimers();
             }
@@ -225,7 +236,7 @@ describe("shared thread cache", () => {
 
         it("waits for the server to end a response a Stop just ended, though nothing runs here any more", async () => {
             // The registry reports the Stop asked of the chat's session just before.
-            const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn() };
+            const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn(), giveUpMessages: vi.fn() };
             Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
             repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
             api.deleteThread.mockRejectedValueOnce(busy).mockResolvedValueOnce(undefined);
@@ -233,11 +244,11 @@ describe("shared thread cache", () => {
             await repo.deleteThread("t", "a", 0);
 
             expect(api.deleteThread).toHaveBeenCalledTimes(2);
-            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t", expect.objectContaining({ deletedHere: expect.any(Boolean) }));
         });
 
         it("does not wait on a chat that responds on another device", async () => {
-            const agentRuns = { stopForDeletion: vi.fn(async () => false), chatDeleted: vi.fn() };
+            const agentRuns = { stopForDeletion: vi.fn(async () => false), chatDeleted: vi.fn(), giveUpMessages: vi.fn() };
             Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
             api.deleteThread.mockRejectedValue(busy);
 
@@ -260,7 +271,7 @@ describe("shared thread cache", () => {
 
             await operation;
             expect(api.deleteThread).not.toHaveBeenCalled();
-            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t", expect.objectContaining({ deletedHere: expect.any(Boolean) }));
             expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t", deletedHere: false });
         });
 
@@ -271,7 +282,7 @@ describe("shared thread cache", () => {
             await repo.deleteThread("t", "a", 0);
 
             expect(repo.getSnapshot().entities.has("t")).toBe(false);
-            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+            expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t", expect.objectContaining({ deletedHere: expect.any(Boolean) }));
             // Another device deleted it first: a window's message box hears so.
             expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t", deletedHere: false });
         });
@@ -533,7 +544,7 @@ describe("shared thread cache", () => {
             repo.markThreadDeleted('t');
             expect(repo.getSnapshot().entities.has('t')).toBe(false);
             expect(beaver.presence.isDeleted('t')).toBe(true);
-            expect(chatDeleted).toHaveBeenCalledExactlyOnceWith('t');
+            expect(chatDeleted).toHaveBeenCalledExactlyOnceWith('t', { deletedHere: false, name: 'old' });
             // Every window that shows the chat leaves it, once.
             expect(publish).toHaveBeenCalledExactlyOnceWith('threads:deleted', { threadId: 't', deletedHere: false });
         } finally {

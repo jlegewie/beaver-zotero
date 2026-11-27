@@ -114,6 +114,8 @@ export interface ViewerTarget {
     origin(): RunViewer | null;
     /** The window whose command the session handles, while it views the session; its dialogs show there. */
     issuer(): RunViewer | null;
+    /** Window `windowId`, while it is open. */
+    viewer(windowId: string): RunViewer | null;
     /** Owner of the session's library operations. */
     owner(): string | undefined;
     /** The session's chat. */
@@ -145,8 +147,9 @@ export interface ViewerTarget {
 export function createViewerRunHost(target: ViewerTarget): RunHost {
     const gate = (set: Setter): RunGate => (effect) => runEffect(set, effect);
     const primary = (): RunViewer | null => target.issuer() ?? target.origin() ?? target.viewers()[0] ?? null;
-    const each = (effect: (viewer: RunViewer) => void): void => {
-        for (const viewer of target.viewers()) {
+    const each = (effect: (viewer: RunViewer) => void, viewers: readonly (RunViewer | null)[] = target.viewers()): void => {
+        for (const viewer of viewers) {
+            if (!viewer) continue;
             try {
                 effect(viewer);
             } catch (error) {
@@ -232,7 +235,10 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         },
         actionChanges: (actionId) => copyIn(primary()?.actionChanges(actionId)),
 
-        notify: (set, notice) => each((viewer) => viewer.notify(gate(set), notice)),
+        notify: (set, notice, windowId) => each(
+            (viewer) => viewer.notify(gate(set), notice),
+            windowId === undefined ? target.viewers() : [target.viewer(windowId)],
+        ),
         addWarning: (set, warning) => each((viewer) => viewer.addWarning(gate(set), warning)),
         reportMissingZoteroData: (set, event) => each((viewer) => viewer.reportMissingZoteroData(gate(set), event)),
         notifyRunComplete: () => notify((t) => notifyRunComplete(t)),

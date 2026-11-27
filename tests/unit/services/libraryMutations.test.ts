@@ -77,4 +77,20 @@ describe('instance library mutations', () => {
             vi.useRealTimers();
         }
     });
+
+    it('keeps no record of an owner whose end its creator knows, and still refuses its late work', async () => {
+        const ended = new Set<string>();
+        const queue = new LibraryMutations(undefined, undefined, (owner) => ended.has(owner));
+        for (let i = 0; i < 200; i++) {
+            ended.add(`run:s${i}`);
+            queue.cancelOwner(`run:s${i}`);
+        }
+        queue.cancelOwner('window-1');
+        expect((queue as any).closedOwners.size).toBe(1);
+        const work = vi.fn(async () => {});
+        await expect(queue.run(work, { owner: 'run:s7' })).rejects.toMatchObject({ code: 'operation_cancelled' });
+        await expect(queue.run(work, { owner: 'window-1' })).rejects.toMatchObject({ code: 'operation_cancelled' });
+        await queue.run(work, { owner: 'run:s999' });
+        expect(work).toHaveBeenCalledOnce();
+    });
 });

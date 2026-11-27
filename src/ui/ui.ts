@@ -517,7 +517,7 @@ export class BeaverUIFactory {
                 if (isMacShortcut || isWindowsShortcut) {
                     ev.preventDefault();
                     const origin = (ev.target as HTMLElement)?.ownerDocument?.defaultView;
-                    void resolveChatWindow(origin).then(win => this.openBeaverWindow(win)).catch(Zotero.logError);
+                    void resolveChatWindow(origin).then(win => this.openBeaverWindow(win)).catch((error) => Zotero.logError(error));
                 }
             }
         );

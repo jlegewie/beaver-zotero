@@ -6,13 +6,19 @@ interface QueuedMutation {
 
 /** Serializes complete library read/modify/write operations across renderer realms. */
 export class LibraryMutations {
+    /**
+     * `ownerEnded` tells whether an owner ended without a record here: its
+     * creator knows (a run session's owners), so they add nothing that lasts.
+     */
     constructor(
         private readonly pause: (token: string) => void = () => {},
         private readonly release: (token: string) => void = () => {},
+        private readonly ownerEnded: (owner: string) => boolean = () => false,
     ) {}
 
     private queue: QueuedMutation[] = [];
     private closing = false;
+    /** Owners whose operations are refused from now on: their queued work was cancelled, and work of theirs still settling may not start. */
     private closedOwners = new Set<string>();
     private sequence = 0;
     private active: string | null = null;
@@ -24,7 +30,7 @@ export class LibraryMutations {
     }
 
     cancelOwner(owner: string): void {
-        this.closedOwners.add(owner);
+        if (!this.ownerEnded(owner)) this.closedOwners.add(owner);
         for (const job of [...this.queue]) if (job.owner === owner) job.cancel();
     }
 
@@ -32,7 +38,7 @@ export class LibraryMutations {
         const token = `mutation:${++this.sequence}`;
         const cancelled = () => Object.assign(new Error('Library operation cancelled'), { code: 'operation_cancelled' });
         const assertAvailable = () => {
-            if (this.closing || options.signal?.aborted || (options.owner && this.closedOwners.has(options.owner))) throw cancelled();
+            if (this.closing || options.signal?.aborted || (options.owner && (this.closedOwners.has(options.owner) || this.ownerEnded(options.owner)))) throw cancelled();
             options.assertCurrent?.();
         };
         try { assertAvailable(); } catch (error) { return Promise.reject(error); }

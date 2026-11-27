@@ -35,6 +35,15 @@ const firefox153SyntaxBans = [
         message: "Inline event handlers are blocked by the chrome CSP on Firefox 153: use addEventListener().",
     },
 ];
+/**
+ * `Zotero.logError` reads `this`: passed by reference (`.catch(Zotero.logError)`)
+ * it throws "this.log is not a function" instead of logging.
+ */
+const unboundZoteroLogErrorBan = {
+    selector:
+        "MemberExpression[object.name='Zotero'][property.name='logError']:not(CallExpression > MemberExpression.callee, UnaryExpression[operator='typeof'] > MemberExpression, AssignmentExpression > MemberExpression.left)",
+    message: "Call Zotero.logError instead of passing it: unbound, it throws. Use `(error) => Zotero.logError(error)`.",
+};
 const firefox153PropertyBans = [
     {
         property: "ownerGlobal",
@@ -273,7 +282,7 @@ export default tseslint.config(
         },
         rules: {
             "no-restricted-globals": ["error", ...restrictedGlobals],
-            "no-restricted-syntax": ["error", ...firefox153SyntaxBans],
+            "no-restricted-syntax": ["error", ...firefox153SyntaxBans, unboundZoteroLogErrorBan],
             "no-restricted-properties": ["error", ...firefox153PropertyBans],
 
             "@typescript-eslint/ban-ts-comment": [

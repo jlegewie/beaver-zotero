@@ -158,6 +158,18 @@ export class RunSession {
     lastRefusal: { title: string; text: string } | null = null;
 
     /**
+     * Told why the chat refused a window's message (`sendToken`), as its
+     * notice says: the reason belongs to that message. Set by the registry.
+     */
+    messageRefused: ((sendToken: string, refusal: { title: string; text: string }) => void) | null = null;
+
+    /**
+     * Whether the instance still follows a window's message or edit
+     * (`sendToken`): one its chat gave up goes no further. Set by the registry.
+     */
+    messageGoesOn: ((sendToken: string) => boolean) | null = null;
+
+    /**
      * The message whose run is installed but not yet admitted by the server
      * (past its claim and tail check: the `thread` event). Cleared when the
      * server admits or refuses it; a run that fails meanwhile leaves it to the

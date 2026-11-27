@@ -19,6 +19,7 @@ vi.mock('../../../react/atoms/threads', async (importOriginal) => {
 vi.mock('../../../react/runtime/windowRuntime', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     getWindowRuntime: () => ({ id: 'window-1' }),
+    tryGetWindowRuntime: () => ({ id: 'window-1', status: 'ready' }),
 }));
 
 import '../../helpers/localRunSession';
@@ -30,6 +31,8 @@ import { confirmAndDeleteThread } from '../../../react/utils/threadActions';
 import { attachThreadProjection, DELETED_ELSEWHERE_NOTICE } from '../../../react/runtime/threadProjection';
 import { currentMessageContentAtom } from '../../../react/atoms/messageComposition';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
+import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
+import { UnsentMessages, type UnsentDraft } from '../../../src/services/agentRuns/unsentMessages';
 
 const win = { closed: false } as unknown as Window;
 const zotero = () => (globalThis as any).Zotero;
@@ -126,19 +129,35 @@ describe('a window showing a chat deleted in this Zotero', () => {
         expect(newThread).not.toHaveBeenCalled();
 
         listeners.get('threads:deleted')!({ threadId: 'thread-1' });
-        expect(newThread).toHaveBeenCalledExactlyOnceWith({ window: hostWindow, preserveDraft: true });
+        // The new chat leaves a message kept for it to the deletion, which takes it itself.
+        expect(newThread).toHaveBeenCalledExactlyOnceWith({ window: hostWindow, preserveDraft: true, leaveUnsent: true });
     });
 });
 
+const draftOf = (content: string, fromDeletedChat = true): UnsentDraft => ({ content, pills: [], items: [], automaticItemKeys: [], collections: [], automaticCollections: [], views: [], files: [], fileKeys: [], readerAction: null, fromDeletedChat });
+
 describe('a message box in a chat another device deleted', () => {
     let listeners: Map<string, (detail: unknown) => void>;
+    let kept: UnsentMessages;
 
     beforeEach(() => {
         newThread.mockReset();
-        newThread.mockResolvedValue(1);
+        // The window shows a new chat once the navigation is done.
+        newThread.mockImplementation(async () => {
+            const navigation = store.get(threadNavigationSeqAtom) + 1;
+            store.set(threadNavigationSeqAtom, navigation);
+            runSessionStore().set(currentThreadIdAtom, null);
+            store.set(threadNavigationSettledAtom, navigation);
+            return navigation;
+        });
         listeners = new Map();
+        kept = new UnsentMessages();
         zotero().Beaver = {
             ...(zotero().Beaver ?? {}),
+            agentRuns: {
+                peekUnsentMessage: (windowId: string, threadId: string | null) => kept.peek(threadId, windowId),
+                takeUnsentMessage: (windowId: string, threadId: string | null) => kept.take(threadId, windowId),
+            },
             threads: { subscribe: () => () => {} },
             presence: {
                 subscribe: () => () => {},
@@ -181,6 +200,7 @@ describe('a message box in a chat another device deleted', () => {
     });
 
     it('says nothing when another navigation overtook the new chat', async () => {
+        newThread.mockReset();
         newThread.mockResolvedValue(undefined);
         store.set(currentMessageContentAtom, 'Summarize this');
         listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
@@ -195,5 +215,57 @@ describe('a message box in a chat another device deleted', () => {
         await vi.waitFor(() => expect(newThread).toHaveBeenCalled());
         await Promise.resolve();
         expect(notices()).toHaveLength(0);
+    });
+
+    describe('with a message on its way into the chat, or kept for it, which the instance kept for a new chat', () => {
+        it('puts it in the new chat\'s message box and says so', async () => {
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draftOf('Sent just before the deletion') });
+            listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+            await vi.waitFor(() => expect(notices()).toHaveLength(1));
+            expect(store.get(currentMessageContentAtom)).toBe('Sent just before the deletion');
+            expect(kept.list()).toEqual([]);
+        });
+
+        it('puts it after what the box held, with one notice', async () => {
+            store.set(currentMessageContentAtom, 'Typed meanwhile');
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draftOf('Sent just before the deletion') });
+            listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+            await vi.waitFor(() => expect(kept.list()).toEqual([]));
+            await vi.waitFor(() => expect(notices()).toHaveLength(1));
+            expect(store.get(currentMessageContentAtom)).toBe('Typed meanwhile\n\nSent just before the deletion');
+            expect(store.get(popupMessagesAtom)).toHaveLength(1);
+        });
+
+        it('takes one whose window closed, for the next new chat', async () => {
+            kept.keep({ threadId: null, windowId: null, draft: draftOf('From a closed window') });
+            listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+            await vi.waitFor(() => expect(store.get(currentMessageContentAtom)).toBe('From a closed window'));
+        });
+
+        it('leaves another window\'s message kept', async () => {
+            kept.keep({ threadId: null, windowId: 'window-2', draft: draftOf('Theirs') });
+            listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+            await vi.waitFor(() => expect(newThread).toHaveBeenCalled());
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(store.get(currentMessageContentAtom)).toBe('');
+            expect(notices()).toHaveLength(0);
+            expect(kept.list()).toHaveLength(1);
+        });
+
+        it('takes a message the window kept for a new chat before, saying nothing of the deletion', async () => {
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draftOf('An earlier new chat\'s message', false) });
+            listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+            await vi.waitFor(() => expect(store.get(currentMessageContentAtom)).toBe('An earlier new chat\'s message'));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(notices()).toHaveLength(0);
+        });
+
+        it('says the message was not sent when the chat was deleted in this Zotero', async () => {
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draftOf('Sent just before the deletion') });
+            listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: true });
+            await vi.waitFor(() => expect(store.get(popupMessagesAtom).map((message) => message.text)).toContain('This chat was deleted. Your message is back in the message box.'));
+            expect(store.get(currentMessageContentAtom)).toBe('Sent just before the deletion');
+            expect(notices()).toHaveLength(0);
+        });
     });
 });

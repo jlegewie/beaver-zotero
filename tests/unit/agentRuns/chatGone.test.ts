@@ -136,7 +136,7 @@ describe('a chat found gone on the server', () => {
     afterEach(() => vi.restoreAllMocks());
 
     describe.each(requests)('by %s', (_request, request) => {
-        it.each(states)('drops everything of it while its session is %s', async (_state, enter) => {
+        it.each(states)('drops everything of it but its message, which a new chat gets, while its session is %s', async (_state, enter) => {
             const forgetResults = vi.spyOn(runs.unrecorded, 'forgetChat');
             const port = runs.acquire('window-1', THREAD);
             const session = (runs as any).sessions.get(port.sessionId).session;
@@ -154,7 +154,9 @@ describe('a chat found gone on the server', () => {
             expect(repo.getSnapshot().entities.has(THREAD)).toBe(false);
             expect(runs.list()).toEqual([]);
             expect(runs.activitySnapshot().entries).toEqual([]);
-            expect(runs.listUnsentMessages()).toEqual([]);
+            // The message kept for it is kept for a new chat instead: its
+            // window had none open, so the next new chat in any window takes it.
+            expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: null, content: 'kept', items: 0 }]);
             expect(runs.listMessagesOnCards()).toEqual([]);
             expect(forgetResults).toHaveBeenCalledWith(THREAD);
             expect(runs.listUnseen()).toEqual({});

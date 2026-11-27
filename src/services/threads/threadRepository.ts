@@ -856,9 +856,10 @@ export class ThreadRepository {
      */
     markThreadDeleted(id: string, { deletedHere = false }: { deletedHere?: boolean } = {}): void {
         if (Zotero.Beaver.presence.isDeleted(id)) return;
+        const name = this.entities.get(id)?.name || null;
         this.removeThread(id);
         Zotero.Beaver.presence.invalidate(id, true);
-        Zotero.Beaver.agentRuns?.chatDeleted(id);
+        Zotero.Beaver.agentRuns?.chatDeleted(id, { deletedHere, name });
         this.invalidateViews();
         Zotero.Beaver.runtime?.publish(THREAD_DELETED_EVENT, { threadId: id, deletedHere });
     }
@@ -892,6 +893,9 @@ export class ThreadRepository {
         logger(`threads: deleting chat ${id} for window ${windowId}`, 3);
         try {
             const stopped = (await Zotero.Beaver.agentRuns?.stopForDeletion(id)) ?? false;
+            // Nothing more is sent into it: once its response is stopped, its
+            // messages are kept for a new chat, whatever the delete's outcome.
+            Zotero.Beaver.agentRuns?.giveUpMessages(id, { name: this.entities.get(id)?.name || null });
             // A response stopped for it (here, or by a Stop just before, in
             // any window) may still be ending: its session gives up its claim
             // once it settles (a retry may be committing its removal), then

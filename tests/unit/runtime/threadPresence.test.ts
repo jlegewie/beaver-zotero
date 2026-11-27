@@ -99,4 +99,27 @@ describe("instance thread admission", () => {
         presence.detach("session:b");
         expect(writer.ownsWriter(b, successor)).toBe(false);
     });
+
+    it("keeps no record of a holder whose end its creator knows, and still refuses its late claims and views", () => {
+        const ended = new Set<string>();
+        const bounded = new ThreadPresence((holder) => ended.has(holder));
+        bounded.reset(3);
+        const claims: Array<ReturnType<ThreadPresence["claim"]>> = [];
+        for (let i = 0; i < 200; i++) {
+            const holder = `session:s${i}`;
+            claims.push(bounded.claim(holder, `t${i}`, 3, holder));
+            ended.add(holder);
+            bounded.detach(holder);
+        }
+        bounded.detach("window-a");
+        // One record, the window's: a session's end is known without one.
+        expect((bounded as any).closed.size).toBe(1);
+        expect(bounded.getSnapshot().claims).toEqual([]);
+        // A late claim of an ended session is refused, and so is one it held.
+        expect(bounded.claim("session:s0", "t0", 3, "session:s0")).toBeNull();
+        expect(bounded.owns(claims[199]!)).toBe(false);
+        bounded.view("session:s5", "t5");
+        bounded.view("window-a", "t5");
+        expect(bounded.getSnapshot().viewers).toEqual([]);
+    });
 });

@@ -33,7 +33,20 @@ export class ThreadPresence {
     /** Chats being deleted, by reservation token: no new claim on them. */
     private deleting = new Map<string, number>();
     private listeners = new Set<(snapshot: ThreadPresenceSnapshot) => void>();
+    /**
+     * Windows and claim holders that detached: a late view or claim of theirs
+     * (from work of theirs still settling) is refused. A holder whose end
+     * `holderEnded` reports is not recorded here: its creator refuses for it,
+     * so a run session that ended adds nothing that lasts.
+     */
     private closed = new Set<string>();
+
+    /** `holderEnded` tells whether a holder ended without a record here (a run session's). */
+    constructor(private readonly holderEnded: (holder: string) => boolean = () => false) {}
+
+    private isClosed(holder: string): boolean {
+        return this.closed.has(holder) || this.holderEnded(holder);
+    }
 
     getSnapshot(): ThreadPresenceSnapshot {
         return {
@@ -77,7 +90,7 @@ export class ThreadPresence {
         this.publish();
     }
     view(windowId: string, threadId: string | null): void {
-        if (this.closed.has(windowId)) return;
+        if (this.isClosed(windowId)) return;
         if (threadId === (this.viewers.get(windowId) ?? null)) return;
         if (threadId) this.viewers.set(windowId, threadId);
         else this.viewers.delete(windowId);
@@ -91,7 +104,7 @@ export class ThreadPresence {
     ): ThreadClaim | null {
         if (
             generation !== this.generation ||
-            this.closed.has(windowId) ||
+            this.isClosed(windowId) ||
             this.deleted.has(threadId) ||
             this.deleting.has(threadId) ||
             this.claims.has(threadId)
@@ -111,6 +124,10 @@ export class ThreadPresence {
     /** Whether `threadId` was deleted in this account's session of the instance. */
     isDeleted(threadId: string): boolean {
         return this.deleted.has(threadId);
+    }
+    /** Whether a delete of `threadId` is under way (`reserveDeletion`). */
+    isBeingDeleted(threadId: string): boolean {
+        return this.deleting.has(threadId);
     }
     /** Whether someone holds a claim on `threadId`. */
     isClaimed(threadId: string): boolean {
@@ -140,7 +157,7 @@ export class ThreadPresence {
     owns(claim: ThreadClaim): boolean {
         return (
             claim.generation === this.generation &&
-            !this.closed.has(claim.windowId) &&
+            !this.isClosed(claim.windowId) &&
             this.claims.get(claim.threadId)?.token === claim.token
         );
     }
@@ -169,7 +186,7 @@ export class ThreadPresence {
         this.publish();
     }
     detach(windowId: string): void {
-        this.closed.add(windowId);
+        if (!this.holderEnded(windowId)) this.closed.add(windowId);
         this.viewers.delete(windowId);
         for (const [id, claim] of this.claims) {
             if (claim.windowId !== windowId) continue;

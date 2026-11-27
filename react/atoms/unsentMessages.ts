@@ -12,7 +12,8 @@ import { atom } from 'jotai';
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
-import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
+import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { messagesOnTheirWayAtom } from './messagesOnTheirWay';
 import type { SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { ExternalFileRecord } from '../../src/services/database';
 import type { UnsentDraft, UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
@@ -188,7 +189,9 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
  * Put the message kept for `threadId` (null: a new chat) back in this
  * window's message box, as the window shows that chat. Its items are looked
  * up first; it is taken only if the window still shows the chat by then, and
- * stays kept otherwise. Resolves to whether one was put back.
+ * stays kept otherwise. A message of a deleted chat goes only into a new
+ * chat with nothing in it and no message of its own on its way. Resolves to
+ * whether one was put back.
  */
 export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: string | null): Promise<boolean> => {
     const runtime = tryGetWindowRuntime();
@@ -207,6 +210,7 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
         // new chat a later message started is named without a navigation).
         if (runtime.status === 'closing' || get(threadNavigationSeqAtom) !== navigation) return false;
         if (get(currentThreadIdAtom) !== threadId) return false;
+        if (draft.fromDeletedChat && (get(activeRunAtom) || get(threadRunsAtom).length > 0 || get(messagesOnTheirWayAtom).has(getSessionPort().sessionId))) return false;
         if (registry.peekUnsentMessage(runtime.id, threadId) !== draft) continue;
         registry.takeUnsentMessage(runtime.id, threadId);
         logger(`unsentMessages: restoring a message that was not sent in ${threadId ?? 'a new chat'}`, 1);

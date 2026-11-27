@@ -316,12 +316,20 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, true, null, { silent: true });
         return false;
     }
-    const inMessageBox = stillShown(ticket);
-    // Why this send was refused, when the chat said so.
-    const refusal = ticket.port.lastRefusal();
-    const reason = refusal && refusal !== ticket.refusalBefore ? refusal : null;
+    // Why this send was refused, when the chat said so: kept with the send
+    // itself where an instance follows it.
+    const lastRefusal = ticket.port.lastRefusal();
+    const reason = ticket.sendToken
+        ? ticket.port.sendRefusal(ticket.sendToken)
+        : lastRefusal && lastRefusal !== ticket.refusalBefore ? lastRefusal : null;
     // A Stop is the user's own doing: the message is kept without a word.
     const stopped = stoppedSince(ticket);
+    // The instance decides whether it is the box's again: not once it gave
+    // the message up (its chat is gone or being deleted), when it keeps it
+    // for a new chat itself.
+    const inMessageBox = ticket.sendToken
+        ? ticket.port.sendNotInstalled(ticket.sendToken, stillShown(ticket), reason?.title ?? null, { silent: stopped })
+        : stillShown(ticket);
     if (inMessageBox) {
         // Back after whatever the box holds by now, which is kept too; the
         // restore says so when the two joined.
@@ -331,8 +339,7 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         // Otherwise a refusal said why already, and a Stop is the user's own doing.
         if (!joined && !reason && !stopped) set(addPopupMessageAtom, messageBackNotice());
     }
-    if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, inMessageBox, reason?.title ?? null, { silent: stopped });
-    else if (!inMessageBox && !ticket.port.keepUnsentMessage(toUnsentDraft(ticket.draft), reason?.title ?? null, { silent: stopped })) {
+    if (!ticket.sendToken && !inMessageBox && !ticket.port.keepUnsentMessage(toUnsentDraft(ticket.draft), reason?.title ?? null, { silent: stopped })) {
         logger('sendWSMessageAtom: a message that was not sent could not be kept', 1);
     }
     return false;
@@ -370,11 +377,11 @@ function withThreadWriter<T>(
 export async function parkResumeForMessage(ticket: SendTicket): Promise<boolean> {
     if (!ticket.port.messageParksResume()) return true;
     assertSendGoesOn(ticket);
-    if (ticket.port.refuseAtCapacity()) return false;
+    if (ticket.port.refuseAtCapacity(ticket.sendToken)) return false;
     // Let through now: parking changes the response, so the send is not
     // refused for the limit after it.
     ticket.capacityChecked = true;
-    return !!(await ticket.port.set('parkResumeForMessage'));
+    return !!(await ticket.port.set('parkResumeForMessage', ticket.sendToken ?? null));
 }
 
 // =============================================================================

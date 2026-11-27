@@ -56,11 +56,11 @@ import { forgetInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { pendingApprovalsAtom } from './pendingApprovals';
 import { UnrecordedResults } from './unrecordedResults';
 import { ACTION_CLAIMS_EVENT, ActionClaims } from './actionClaims';
-import { UNSENT_MESSAGES_EVENT, UnsentMessages, type UnsentDraft } from './unsentMessages';
+import { UNSENT_MESSAGES_EVENT, UnsentMessages, type UnsentDraft, type UnsentMessage, type UnsentNotice } from './unsentMessages';
 import { WindowLifetimes } from './windowLifetimes';
 import type { PendingMessage, WriterPurpose } from './runSession';
 import { parkedAnswersInFlightAtom } from './parkedRuns';
-import { readAdmissionHistory, threadConflictAtom } from './threadAdmission';
+import { historyLoadedAtom, readAdmissionHistory, threadConflictAtom } from './threadAdmission';
 import { jobWaitAtom } from './jobWait';
 import {
     grantCreatedNoteEditsForRunAtom,
@@ -353,6 +353,19 @@ function pendingRunEnd(session: RunSession, pending: PendingMessage): 'error' | 
 }
 
 /**
+ * Whether chat `threadId` of `session` is gone or going: being deleted in
+ * this Zotero (`here`), found gone on the server by an operation of the
+ * session (`elsewhere`), or recorded deleted (`deleted`); null otherwise.
+ */
+function chatGoing(session: RunSession, threadId: string): 'here' | 'elsewhere' | 'deleted' | null {
+    if (!threadId) return null;
+    const presence = Zotero.Beaver?.presence;
+    if (presence?.isBeingDeleted(threadId)) return 'here';
+    if (session.chatGoneOnServer?.threadId === threadId) return 'elsewhere';
+    return presence?.isDeleted(threadId) ? 'deleted' : null;
+}
+
+/**
  * A message a window sends, from the click until its outcome is known: the
  * server admitted it, or it was not sent. Only then is it dropped, or given
  * back to its chat (`giveBack`).
@@ -369,6 +382,8 @@ interface SendRecord {
      * closed, before its run was installed (`SessionPort.sendGoesOn`).
      */
     ended?: boolean;
+    /** Why the chat refused it, as its notice said (`RunSession.messageRefused`). */
+    refusal?: { title: string; text: string };
 }
 
 /**
@@ -586,6 +601,8 @@ export class InstanceAgentRuns {
     private readonly sends = new Map<string, SendRecord>();
     /** Messages that failed or were stopped before the server admitted them, on their run's card, by send token. */
     private readonly onCard = new Map<string, MessageOnCard>();
+    /** Messages on their way back to their chat while the server is asked whether it saved their run (`keepUnlessSaved`). */
+    private readonly returning = new Set<{ threadId: string | null; windowId: string | null; draft: UnsentDraft }>();
     private sendSeq = 0;
     private readonly sessions = new Map<string, SessionEntry>();
     private readonly byThread = new Map<string, SessionEntry>();
@@ -701,9 +718,7 @@ export class InstanceAgentRuns {
         this.views.set(windowId, sessionId);
         entry.holders.add(windowId);
         if (previous && previous !== sessionId) this.drop(previous, windowId);
-        // Opened in a window: the chat is seen, in every window.
-        const threadId = entry.session.store.get(currentThreadIdAtom);
-        if (threadId && this.unseen.clear(threadId)) this.publishUnseen();
+        this.markSeenIfShown(entry);
         return this.portFor(entry, windowId);
     }
 
@@ -848,8 +863,9 @@ export class InstanceAgentRuns {
             try {
                 // What the stopped runs queued or captured never writes; the
                 // chat stays open, and its next runs write as a new owner.
-                Zotero.Beaver?.mutations?.cancelOwner(sessionOwner(session));
+                const owner = sessionOwner(session);
                 session.ownerGeneration++;
+                Zotero.Beaver?.mutations?.cancelOwner(owner);
                 session.agentService.close(1000, reason);
                 session.store.set(abandonActiveRunLocallyAtom);
                 session.store.set(jobWaitAtom, null);
@@ -925,43 +941,76 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * The chat is gone: deleted here, or found deleted on the server. What
-     * the instance kept of it goes (its unseen mark, its record as
-     * interrupted, its unsent message and the messages followed on their
-     * way, the results of its writes still to be recorded), the fills it
-     * started stop, and its session stops what it
-     * still has going and waits on nothing. The session ends once nothing
-     * views it; nothing of the chat is listed, counted or marked afterwards.
-     * Safe to call again for the same chat.
+     * The chat is gone: deleted here (`deletedHere`), or found deleted on the
+     * server. What the instance kept of it goes (its unseen mark, its record
+     * as interrupted, the results of its writes still to be recorded), the
+     * fills it started stop, and its session stops what it still has going
+     * and waits on nothing. Its messages are given up (`giveUpMessages`).
+     * The session ends once nothing views it; nothing of the chat is listed,
+     * counted or marked afterwards. Safe to call again for the same chat.
      */
-    chatDeleted(threadId: string): void {
+    chatDeleted(threadId: string, { deletedHere = false, name = null }: { deletedHere?: boolean; name?: string | null } = {}): void {
         if (this.unseen.clear(threadId)) this.publishUnseen();
-        this.unsent.forgetChat(threadId);
+        this.unrecorded.forgetChat(threadId);
+        forgetInterruptedThread(threadId);
+        Zotero.Beaver?.tableFills?.stopForChat(threadId);
+        const entry = this.byThread.get(threadId);
+        if (entry) {
+            const { session } = entry;
+            latchEndCause(entry, { kind: 'deleted' });
+            session.store.set(jobWaitAtom, null);
+            // Stopped before its messages are given up, which takes their runs out of the chat.
+            if (sessionBusy(session)) {
+                logger(`agentRuns: stopping session ${session.id}: its chat was deleted`, 1);
+                void Promise.resolve(session.store.set(closeWSConnectionAtom, null)).catch((error: unknown) => {
+                    logger(`agentRuns: stopping the run of deleted chat ${threadId} failed: ${error}`, 1);
+                });
+            }
+        }
+        this.giveUpMessages(threadId, { name, deletedHere });
+        if (!entry) return;
+        this.refresh(entry);
+        this.publishActivity();
+    }
+
+    /**
+     * A chat is deleted in this Zotero, or found deleted: it gives up its
+     * messages that no message box holds (on their way, installed and not
+     * admitted, on a failed run's card, kept for it, an edit not yet sent, one
+     * whose saved-run lookup is still out), and they are kept for a new chat
+     * at once (`keepForNewChat`). Everything of such a message in the chat
+     * ends then: its record goes, so whatever still works on it goes no
+     * further (`sendGoesOn`, `messageGoesOn`) and a late answer about it does
+     * nothing; its run the server never admitted leaves the chat, so no Retry
+     * of it remains. A delete in this Zotero gives them up as it starts,
+     * whatever its outcome. A message that comes back later goes to a new
+     * chat too (`keepUnsent`).
+     */
+    giveUpMessages(threadId: string, { name = null, deletedHere = true }: { name?: string | null; deletedHere?: boolean } = {}): void {
+        const gone = { threadId, name: name ?? this.byThread.get(threadId)?.session.store.get(currentThreadNameAtom) ?? null, deletedHere };
+        const kept = this.unsent.peekChat(threadId);
+        if (kept) this.keepForNewChat(kept.draft, kept.windowId, gone, threadId);
         for (const [token, message] of this.onCard) {
-            if (message.entry.threadId === threadId) this.onCard.delete(token);
+            if (message.entry.threadId !== threadId) continue;
+            this.onCard.delete(token);
+            if (!stillUnsent(message)) continue;
+            removeRun(message.entry.session, message.runId);
+            this.keepForNewChat(message.draft, message.windowId, gone);
         }
         for (const [token, send] of this.sends) {
             if (send.entry.threadId !== threadId) continue;
             this.sends.delete(token);
             send.entry.holders.delete(token);
+            const { session } = send.entry;
+            if (session.pendingMessage?.token === token) session.pendingMessage = null;
+            if (send.runId) removeRun(session, send.runId);
+            this.keepForNewChat(send.draft, send.windowId, gone);
         }
-        this.unrecorded.forgetChat(threadId);
-        forgetInterruptedThread(threadId);
-        Zotero.Beaver?.tableFills?.stopForChat(threadId);
-        const entry = this.byThread.get(threadId);
-        if (!entry) return;
-        const { session } = entry;
-        latchEndCause(entry, { kind: 'deleted' });
-        session.pendingMessage = null;
-        session.store.set(jobWaitAtom, null);
-        if (sessionBusy(session)) {
-            logger(`agentRuns: stopping session ${session.id}: its chat was deleted`, 1);
-            void Promise.resolve(session.store.set(closeWSConnectionAtom, null)).catch((error: unknown) => {
-                logger(`agentRuns: stopping the run of deleted chat ${threadId} failed: ${error}`, 1);
-            });
+        for (const message of this.returning) {
+            if (message.threadId !== threadId) continue;
+            this.returning.delete(message);
+            this.keepForNewChat(message.draft, message.windowId, gone);
         }
-        this.refresh(entry);
-        this.publishActivity();
     }
 
     /**
@@ -1055,6 +1104,22 @@ export class InstanceAgentRuns {
             });
         }
         return { entries, atCapacity: workingCount >= this.capacity };
+    }
+
+    /**
+     * Whether `owner` is a run session's presence holder (`session:<id>`) or
+     * library-operation owner (`run:<id>`, `run:<id>:<n>`) that can no longer
+     * act: its session ended (session ids are never reused), or a stop gave
+     * the session a newer owner since. False for any other owner. The
+     * presence and the mutation queue ask this instead of keeping a record
+     * of every ended session.
+     */
+    ownerEnded(owner: string): boolean {
+        const match = /^(session|run):([^:]+)(?::\d+)?$/.exec(owner);
+        if (!match) return false;
+        const entry = this.sessions.get(match[2]);
+        if (!entry || entry.session.ended) return true;
+        return match[1] === 'run' ? owner !== sessionOwner(entry.session) : owner !== sessionClaimHolder(entry.session);
     }
 
     /** The chats of the signed-in account whose response ended while no window showed them. */
@@ -1191,6 +1256,9 @@ export class InstanceAgentRuns {
                 viewers: () => (entry ? [...entry.holders].flatMap((holder) => this.viewers.get(holder) ?? []) : []),
                 origin: () => viewerOf(entry?.originWindowId ?? null),
                 issuer: () => viewerOf(entry?.issuerWindowId ?? null),
+                // A notice for the window that issued a command reaches it
+                // also once it shows another chat.
+                viewer: (windowId) => this.viewers.get(windowId) ?? null,
                 owner: () => (entry ? sessionOwner(entry.session) : undefined),
                 threadId: () => entry?.session.store.get(currentThreadIdAtom) ?? null,
                 live: () => !!entry && !entry.session.ended,
@@ -1227,6 +1295,14 @@ export class InstanceAgentRuns {
         if (threadId) this.byThread.set(threadId, created);
         session.lifecycleListener = () => this.scheduleRefresh();
         session.capacityRefusal = (purpose) => this.capacityRefusal(created, purpose);
+        session.messageGoesOn = (token) => {
+            const send = this.sends.get(token);
+            return !!send && !send.ended;
+        };
+        session.messageRefused = (token, refusal) => {
+            const send = this.sends.get(token);
+            if (send) send.refusal = refusal;
+        };
         session.messageOutcome = (message, outcome, reason) => {
             const send = this.sends.get(message.token);
             if (!send) return;
@@ -1273,6 +1349,7 @@ export class InstanceAgentRuns {
             }
         };
         for (const atom of WATCHED_ATOMS) created.cleanups.push(session.store.sub(atom, () => this.scheduleRefresh()));
+        created.cleanups.push(session.store.sub(historyLoadedAtom, () => this.markSeenIfShown(created)));
         // The session waits on the fills its runs start.
         created.cleanups.push(session.agentService.onJobWait((wait) => {
             const waitThread = wait.threadId ?? session.store.get(currentThreadIdAtom);
@@ -1320,12 +1397,17 @@ export class InstanceAgentRuns {
             },
             sendNotInstalled: (token, inMessageBox, reason, silent) => {
                 const send = this.sends.get(token);
+                // The window's own to put back only while the instance still
+                // follows it, and while its chat is not gone or going.
+                const mine = !!send && !send.runId && inMessageBox && !chatGoing(entry.session, send.entry.threadId ?? '');
                 if (send && !send.runId) {
                     this.sends.delete(token);
-                    if (!inMessageBox) this.giveBack({ ...send, reason }, silent ? 'quiet' : 'tell');
+                    if (!mine) this.giveBack({ ...send, reason: reason ?? send.refusal?.title ?? null }, silent ? 'quiet' : 'tell');
                 }
                 this.release(token, entry.session.id);
+                return mine;
             },
+            sendRefusal: (token) => this.sends.get(token)?.refusal ?? null,
             sendGoesOn: (token) => {
                 const send = this.sends.get(token);
                 return !!send && !send.ended;
@@ -1438,6 +1520,18 @@ export class InstanceAgentRuns {
     /** Whether a window shows the session's chat, or showed it when the instance began to shut down. */
     private shown(entry: SessionEntry): boolean {
         return entry.shownAtShutdown || [...entry.holders].some((holder) => this.viewers.has(holder));
+    }
+
+    /**
+     * A window shows the chat's history (it views the session, and a load of
+     * the chat's history succeeded, in this window or before): the response
+     * is seen, in every window. A window whose load failed has not seen it.
+     */
+    private markSeenIfShown(entry: SessionEntry): void {
+        const { store } = entry.session;
+        const threadId = store.get(currentThreadIdAtom);
+        if (!threadId || !store.get(historyLoadedAtom) || !this.shown(entry)) return;
+        if (this.unseen.clear(threadId)) this.publishUnseen();
     }
 
     private markUnseen(threadId: string, outcome: UnseenOutcome): void {
@@ -1610,25 +1704,34 @@ export class InstanceAgentRuns {
         // another chat by a later message while the server is asked.
         const threadId = entry.session.store.get(currentThreadIdAtom);
         const generation = Zotero.Beaver?.account?.getGeneration();
-        const current = () => !this.disposed && generation === Zotero.Beaver?.account?.getGeneration();
+        // Followed while the server is asked: its chat may give it up meanwhile
+        // (`giveUpMessages`), and the answer then has no say about it.
+        const returning = { threadId, windowId, draft };
+        this.returning.add(returning);
+        const current = () => !this.disposed && generation === Zotero.Beaver?.account?.getGeneration() && this.returning.has(returning);
         // A lookup that fails, or a history that still holds the run's
         // reservation (its insert may be on its way), is no answer yet: the
         // server is asked again, a bounded number of times. With no answer
         // by then the message is given back anyway: losing what the user
         // typed is worse than the chance of it existing twice.
-        for (let attempt = 0; attempt < ADMISSION_LOOKUPS; attempt++) {
-            if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, ADMISSION_LOOKUP_DELAY_MS));
-            if (!current()) return { outcome: 'dropped' };
-            const answer = await runOnServer(threadId, runId);
-            if (answer.found === 'saved') return { outcome: 'saved', threadId: answer.threadId ?? threadId };
-            if (answer.found === 'absent') break;
+        try {
+            for (let attempt = 0; attempt < ADMISSION_LOOKUPS; attempt++) {
+                if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, ADMISSION_LOOKUP_DELAY_MS));
+                if (!current()) return { outcome: 'dropped' };
+                const answer = await runOnServer(threadId, runId);
+                if (!current()) return { outcome: 'dropped' };
+                if (answer.found === 'saved') return { outcome: 'saved', threadId: answer.threadId ?? threadId };
+                if (answer.found === 'absent') break;
+            }
+        } finally {
+            this.returning.delete(returning);
         }
-        // Another account signed in meanwhile: the message is dropped.
-        if (!current()) return { outcome: 'dropped' };
+        // Another account signed in, or its chat gave it up, meanwhile.
+        if (generation !== Zotero.Beaver?.account?.getGeneration() || this.disposed) return { outcome: 'dropped' };
         this.keepUnsent(entry, draft, windowId, reason, notify, threadId);
         // The user saw it fail, left, and may have opened the chat again
         // while the server was asked: a window that shows it takes it now.
-        const shown = !notify && threadId ? this.byThread.get(threadId) : undefined;
+        const shown = !notify && threadId && !chatGoing(entry.session, threadId) ? this.byThread.get(threadId) : undefined;
         for (const holder of shown?.holders ?? []) {
             this.viewers.get(holder)?.messageNotSent({ sessionId: shown!.session.id, threadId, threadName: null, reason: null, quiet: true });
         }
@@ -1686,6 +1789,8 @@ export class InstanceAgentRuns {
         session.lifecycleListener = null;
         session.capacityRefusal = null;
         session.messageOutcome = null;
+        session.messageRefused = null;
+        session.messageGoesOn = null;
         session.messageRetried = null;
         session.commandWindow = null;
         if (session.jobResumeTimer) clearTimeout(session.jobResumeTimer);
@@ -1731,7 +1836,8 @@ export class InstanceAgentRuns {
     /**
      * Keep a message of `entry`'s chat that never got to the server, and tell
      * the window that sent it, which may put it straight back in its message
-     * box when it shows the chat.
+     * box when it shows the chat. A message of a chat deleted, being deleted
+     * or found gone by the operation that gives it back goes to a new chat.
      */
     private keepUnsent(
         entry: SessionEntry,
@@ -1742,16 +1848,52 @@ export class InstanceAgentRuns {
         threadId: string | null = entry.session.store.get(currentThreadIdAtom),
     ): void {
         const { store } = entry.session;
-        // A message of a chat deleted meanwhile has nowhere to go.
-        if (threadId && Zotero.Beaver?.presence?.isDeleted(threadId)) return;
-        const sender = windowId && this.viewers.has(windowId) ? windowId : null;
-        this.unsent.keep({ threadId, windowId: sender, draft });
+        // The chat's name, while the session still is that chat.
+        const threadName = store.get(currentThreadIdAtom) === threadId ? store.get(currentThreadNameAtom) : null;
+        const gone = threadId ? chatGoing(entry.session, threadId) : null;
+        if (threadId && gone) {
+            this.keepForNewChat(draft, windowId, { threadId, name: threadName, deletedHere: gone === 'here' ? true : gone === 'elsewhere' ? false : null });
+            return;
+        }
         logger(`agentRuns: a message of session ${entry.session.id} was not sent; kept for ${threadId ?? 'a new chat'}`, 1);
-        if (!sender || !notify) return;
+        this.keepAndTell({ threadId, windowId, draft }, notify ? { sessionId: entry.session.id, threadId, threadName, reason } : null);
+    }
+
+    /**
+     * Keep a message whose chat was deleted (`gone`) for a new chat, as a
+     * message typed in a new chat is kept: for the window that sent it while
+     * that window is open, else for the next window that starts a new chat.
+     * Its window is always told where it is: a window that moves to a new
+     * chat because of the deletion takes it there, which closes the notice.
+     * `from` is where the instance kept it until now.
+     */
+    private keepForNewChat(
+        draft: UnsentDraft,
+        windowId: string | null,
+        gone: { threadId: string; name: string | null; deletedHere: boolean | null },
+        from?: string,
+    ): void {
+        logger(`agentRuns: a message of deleted chat ${gone.threadId} was not sent; kept for a new chat`, 1);
+        this.keepAndTell({ threadId: null, windowId, draft: { ...draft, fromDeletedChat: true } }, {
+            // Taken at once only into an empty new chat, never another chat's box.
+            sessionId: '',
+            threadId: null,
+            threadName: null,
+            reason: null,
+            deletedChat: { name: gone.name, deletedHere: gone.deletedHere },
+        }, from);
+    }
+
+    /**
+     * Keep `message` for its chat (`UnsentMessages.keep`), for the window that
+     * sent it while that window is open, and tell that window `notice`.
+     */
+    private keepAndTell(message: UnsentMessage, notice: UnsentNotice | null, from?: string): void {
+        const sender = message.windowId && this.viewers.has(message.windowId) ? message.windowId : null;
+        this.unsent.keep({ ...message, windowId: sender }, from);
+        if (!sender || !notice) return;
         try {
-            // The chat's name, while the session still is that chat.
-            const threadName = store.get(currentThreadIdAtom) === threadId ? store.get(currentThreadNameAtom) : null;
-            this.viewers.get(sender)!.messageNotSent({ sessionId: entry.session.id, threadId, threadName, reason });
+            this.viewers.get(sender)!.messageNotSent(notice);
         } catch (error) {
             logger(`agentRuns: telling a window its message was not sent failed: ${error}`, 1);
         }

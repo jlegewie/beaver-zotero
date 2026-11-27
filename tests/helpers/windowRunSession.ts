@@ -22,6 +22,7 @@ export function installWindowStoreRunSession(store: ReturnType<typeof createStor
         viewers: () => [viewer],
         origin: () => viewer,
         issuer: () => viewer,
+        viewer: () => viewer,
         owner: () => tryGetWindowRuntime()?.id,
         threadId: () => store.get(currentThreadIdAtom),
         live: () => true,

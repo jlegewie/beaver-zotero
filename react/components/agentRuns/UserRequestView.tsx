@@ -559,8 +559,11 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         // The instance follows the edit from the click, as it follows a send:
         // should this window close before it goes, the edit is kept for its chat.
         const editToken = port.beginEdit({ content, attachments: editedAttachments });
-        // It did not go and stays in this window's message (in the editor, or stashed).
-        const keptHere = () => { if (editToken) port.sendNotInstalled(editToken, true, null, { silent: true }); };
+        // It did not go and stays in this window's message (in the editor, or
+        // stashed). Returns false once the instance has it instead: the
+        // session took it, or its chat is gone or being deleted and the
+        // instance keeps it for a new chat.
+        const keptHere = () => (editToken ? port.sendNotInstalled(editToken, true, null, { silent: true }) : true);
         const result = await buildEditedPromptActions({
             pills,
             persistedActions: userPrompt.actions,
@@ -568,9 +571,10 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
             // a kept chip is not duplicated and a removed chip is not restored.
             existingAttachments: editedAttachments,
         });
-        if (!result) { keptHere(); return; } // Cannot run right now — a popup explains why
+        // The instance has the edit: nothing of it stays here.
+        if (!result) { if (!keptHere()) clearPromptEditDraft(runId); return; } // Cannot run right now — a popup explains why
         if (getSessionPort().sessionId !== chat) {
-            keptHere();
+            if (!keptHere()) { clearPromptEditDraft(runId); return; }
             // The window opened another chat while the edit was prepared.
             stashEdits(content, pills);
             addPopupMessage({
@@ -600,14 +604,16 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         setSubmittedPrompt(editedPrompt);
         setIsEditing(false);
         const outcome = await regenerateWithEditedPrompt({ runId, editedPrompt, window: surfaceWindow, model, editToken });
-        // Unless the chat's session took it: the instance follows it from there.
-        keptHere();
+        // Unless the chat's session took it: the instance follows it from
+        // there. One the instance has holds no stash here either.
+        const stays = keptHere();
+        if (!stays) clearPromptEditDraft(runId);
         // Regeneration bailed out and this message is still the thread's. On
         // the committed path this component is already gone.
         setSubmittedPrompt(null);
         // Refused before anything changed (the chat is busy, or too many
         // chats are working): the edit goes back in the editor.
-        if (outcome === 'refused') {
+        if (outcome === 'refused' && stays) {
             setEditedContent(content);
             setEditedPills(pills);
             openEditSession();
@@ -624,6 +630,7 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         regenerateWithEditedPrompt,
         buildEditedPromptActions,
         stashEdits,
+        clearPromptEditDraft,
         closeEditSession,
         openEditSession,
         addPopupMessage,

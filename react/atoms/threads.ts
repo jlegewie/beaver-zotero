@@ -262,6 +262,8 @@ export const newThreadAtom = atom(
             skipAutoPopulate?: boolean;
             /** Keep the composer's text and pills; attachments are still reset. */
             preserveDraft?: boolean;
+            /** Leave a message kept for a new chat to the caller, which takes it itself. */
+            leaveUnsent?: boolean;
         },
     ): Promise<number | undefined> => {
         // A run going in the chat being left goes on in its session.
@@ -322,7 +324,7 @@ export const newThreadAtom = atom(
             if (!isCurrent()) return;
             set(threadNavigationSettledAtom, navigation);
             // A message typed in a new chat that was not sent goes back in the box.
-            void set(takeUnsentMessageAtom, null);
+            if (!options?.leaveUnsent) void set(takeUnsentMessageAtom, null);
             // Reset this renderer’s scroll state. The measured
             // position is reset with the intent: the thread being opened has
             // not been measured yet, and the previous thread's reading would

@@ -312,6 +312,104 @@ describe('the instance\'s run sessions', () => {
         expect(refused.capacityRefusal('continue').text).toContain('this response was not continued');
     });
 
+    it('says which run-session owners can no longer act: an ended session\'s, and those a stop replaced', () => {
+        const close = vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+        const port = runs.acquire('holder', 'thread-1');
+        const id = port.sessionId;
+        expect(runs.ownerEnded(`run:${id}`)).toBe(false);
+        expect(runs.ownerEnded(`session:${id}`)).toBe(false);
+        // A stop gives the session a new owner: the old one is done.
+        runs.closeAll('Library access changed');
+        expect(beaver().mutations.cancelOwner).toHaveBeenCalledWith(`run:${id}`);
+        expect(runs.ownerEnded(`run:${id}`)).toBe(true);
+        expect(runs.ownerEnded(`run:${id}:1`)).toBe(false);
+        expect(runs.ownerEnded(`session:${id}`)).toBe(false);
+        runs.release('holder', id);
+        expect(runs.ownerEnded(`run:${id}:1`)).toBe(true);
+        expect(runs.ownerEnded(`session:${id}`)).toBe(true);
+        // Not a session's owner: not the registry's to say.
+        expect(runs.ownerEnded('main-window-1')).toBe(false);
+        close.mockRestore();
+    });
+
+    it('tells a refusal only to the window that pressed the button, which holds what it is about', async () => {
+        runs.setCapacity(1);
+        const working = runs.acquire('holder-1', 'thread-1');
+        working.set('activeRun', streaming());
+        const windows = ['window-1', 'window-2', 'window-3'].map((id) => {
+            const shown = viewer();
+            runs.attachWindow(id, shown);
+            return { id, shown, port: runs.open(id, 'thread-2') };
+        });
+        await flush();
+        const told = () => windows.map(({ shown }) => (shown.notify as ReturnType<typeof vi.fn>).mock.calls.map(([, notice]) => notice.title));
+
+        // A message, a Retry, an edit, a Continue: refused for the limit.
+        await windows[0].port.withThreadWriter(async () => undefined);
+        expect(told()).toEqual([['Too many chats are responding'], [], []]);
+        expect(windows[1].port.refuseAtCapacity()).toBe(true);
+        expect(told()).toEqual([['Too many chats are responding'], ['Too many chats are responding'], []]);
+        await windows[2].port.set('regenerateFromRun', { runId: 'run-0' });
+        expect(told()[2]).toEqual(['Too many chats are responding']);
+        expect(told()[0]).toHaveLength(1);
+        expect(told()[1]).toHaveLength(1);
+    });
+
+    it('keeps a refusal with the message it refused, and tells that window also once it shows another chat', async () => {
+        runs.setCapacity(1);
+        const working = runs.acquire('holder-1', 'thread-1');
+        working.set('activeRun', streaming());
+        const first = viewer();
+        const second = viewer();
+        runs.attachWindow('window-1', first);
+        runs.attachWindow('window-2', second);
+        const firstPort = runs.open('window-1', 'thread-2');
+        const secondPort = runs.open('window-2', 'thread-2');
+        await flush();
+        // The first window's message is on its way when the second's is refused.
+        const firstToken = firstPort.beginSend(draftOf('first'))!;
+        const secondToken = secondPort.beginSend(draftOf('second'))!;
+        await secondPort.withThreadWriter(async () => undefined, { sendToken: secondToken });
+        expect(secondPort.sendRefusal(secondToken)).toMatchObject({ title: 'Too many chats are responding' });
+        // Not the first window's reason, whatever command comes next.
+        expect(firstPort.sendRefusal(firstToken)).toBeNull();
+        await firstPort.withThreadWriter(async () => undefined);
+        expect(secondPort.sendRefusal(secondToken)).toMatchObject({ title: 'Too many chats are responding' });
+
+        // A notice for the window that pressed Retry reaches it after it left the chat.
+        runs.open('window-2', 'thread-3');
+        const session = (runs as any).sessions.get(firstPort.sessionId).session;
+        session.host.notify(session.store.set, { type: 'error', title: 'Retry failed', text: 'x', expire: true }, 'window-2');
+        expect((second.notify as ReturnType<typeof vi.fn>).mock.calls.map(([, notice]) => notice.title)).toEqual(['Too many chats are responding', 'Retry failed']);
+        // Only its own refusal.
+        expect(first.notify).toHaveBeenCalledOnce();
+    });
+
+    it('tells a refusal of the session\'s own command (an automatic retry) to every window that shows the chat', async () => {
+        const presence = new ThreadPresence();
+        beaver().presence = presence;
+        const { withThreadWriter } = await import('../../../src/services/agentRuns/runEngine');
+        const windows = ['window-1', 'window-2'].map((id) => {
+            const shown = viewer();
+            runs.attachWindow(id, shown);
+            return { shown, port: runs.open(id, 'thread-2') };
+        });
+        // A window pressed something earlier; the automatic retry is not its command.
+        windows[0].port.set('currentThreadName', 'Methods');
+        presence.claim('session:elsewhere', 'thread-2', 0, 'session:elsewhere');
+        const session = (runs as any).sessions.get(windows[0].port.sessionId).session;
+
+        await withThreadWriter(session.store.set, async () => undefined, session, 'automatic');
+        for (const { shown } of windows) {
+            expect(shown.notify).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ title: 'This chat is busy' }));
+        }
+
+        // The same refusal of a window's message: only there.
+        await windows[1].port.withThreadWriter(async () => undefined);
+        expect(windows[0].shown.notify).toHaveBeenCalledOnce();
+        expect(windows[1].shown.notify).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps a message that was not sent for its chat, tells the window that sent it, and gives it to the window that opens the chat', () => {
         const sender = viewer();
         runs.attachWindow('window-1', sender);
@@ -1212,7 +1310,8 @@ describe('the instance\'s run sessions', () => {
             await flush();
 
             expect(runs.listUnseen()).toEqual({});
-            expect(runs.listUnsentMessages()).toEqual([]);
+            // Its kept message is kept for a new chat (no window sent it).
+            expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: null, content: 'kept', items: 0 }]);
             expect(forgetResults).toHaveBeenCalledWith('thread-1');
             expect(stopForChat).toHaveBeenCalledWith('thread-1');
             expect(again.get('jobWait')).toBeNull();
@@ -1384,7 +1483,7 @@ describe('the instance\'s run sessions', () => {
             expect(threads.rememberNewChat).toHaveBeenCalledExactlyOnceWith('thread-new', 'Count to ten');
         });
 
-        it('marks a chat whose response ended with no window showing it, until a window opens it', async () => {
+        it('marks a chat whose response ended with no window showing it, until a window shows its history', async () => {
             const port = await background();
             port.set('activeRun', { ...streaming(), status: 'completed' });
             await flush();
@@ -1395,9 +1494,31 @@ describe('the instance\'s run sessions', () => {
             expect(threads.setAwaitingInput).toHaveBeenCalledWith('thread-1', null);
 
             runs.attachWindow('window-1', viewer());
-            runs.open('window-1', 'thread-1');
+            const opened = runs.open('window-1', 'thread-1');
+            // Opened, its history not loaded yet: not seen.
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            opened.set('historyLoaded', true);
             expect(runs.listUnseen()).toEqual({});
             expect(unseenEvents().at(-1)?.detail).toEqual({});
+        });
+
+        it('keeps the mark through a failed load, and clears it once a window shows history the session already loaded', async () => {
+            // Loaded once while no window showed it (a staged load that never committed).
+            const port = await background();
+            // Something other than a window holds the session (a staged load, a send).
+            runs.acquire('keeper', 'thread-1');
+            port.set('historyLoaded', true);
+            port.set('activeRun', { ...streaming(), status: 'completed' });
+            await flush();
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            // A load that only failed sets nothing: a window that opens a chat it cannot show has not seen it.
+            const failing = runs.acquire('holder-failing', 'thread-1');
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            runs.release('holder-failing', failing.sessionId);
+            // A window views the session, whose history is loaded: shown at once.
+            runs.attachWindow('window-1', viewer());
+            runs.view('window-1', port.sessionId);
+            expect(runs.listUnseen()).toEqual({});
         });
 
         it('says how a background response ended: failed, or stopped for a change of library access', async () => {
@@ -1596,7 +1717,7 @@ describe('the instance\'s run sessions', () => {
                 port.set('activeRun', { ...streaming(), status: 'completed' });
                 await flush();
                 runs.attachWindow('window-1', viewer());
-                runs.open('window-1', 'thread-1');
+                runs.open('window-1', 'thread-1').set('historyLoaded', true);
                 runs.detachWindow('window-1');
                 await flush();
                 const held = runs.acquire('holder-retry', 'thread-1');
@@ -1885,7 +2006,7 @@ describe('the instance\'s run sessions', () => {
             expect(cancel).not.toHaveBeenCalled();
         });
 
-        it('drops what the instance kept of it, and keeps nothing for it afterwards', () => {
+        it('keeps nothing for it afterwards: its messages, kept or failing only now, are kept for a new chat', () => {
             const presence = new ThreadPresence();
             beaver().presence = presence;
             const forgetResults = vi.spyOn(runs.unrecorded, 'forgetChat');
@@ -1901,9 +2022,10 @@ describe('the instance\'s run sessions', () => {
 
             expect(runs.peekUnsentMessage('window-2', 'thread-1')).toBeNull();
             expect(forgetResults).toHaveBeenCalledWith('thread-1');
-            // A send that fails only now has no chat to go back to.
+            expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: 'kept', items: 0 }]);
+            // A send that fails only now goes to a new chat too.
             port.keepUnsentMessage(draftOf('late'), null);
-            expect(runs.listUnsentMessages()).toEqual([]);
+            expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: 'kept\n\nlate', items: 0 }]);
         });
     });
 

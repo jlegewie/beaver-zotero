@@ -139,6 +139,57 @@ describe('a message that was not sent', () => {
         expect(kept.list()).toMatchObject([{ threadId: 'thread-2' }]);
     });
 
+    describe('of a chat deleted since, kept for a new chat', () => {
+        it('names the deleted chat in a notice of a window that shows another chat, whose button starts a new chat', async () => {
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draft() });
+            createWindowRunViewer(store).messageNotSent({ sessionId: 'another-session', threadId: null, threadName: null, reason: null, deletedChat: { name: 'Methods', deletedHere: false } });
+            await tick();
+            expect(store.get(currentMessageContentAtom)).toBe('');
+            expect(store.get(popupMessagesAtom)[0]).toMatchObject({
+                title: 'Message not sent',
+                text: '“Methods” was deleted on another device. Your message is in the message box of your next new chat.',
+                button: { text: 'New chat' },
+            });
+            expect(kept.list()).toMatchObject([{ threadId: null }]);
+        });
+
+        it('goes straight into the message box of an empty new chat the window shows, which says so', async () => {
+            chatStore().set(currentThreadIdAtom, null);
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draft() });
+            createWindowRunViewer(store).messageNotSent({ sessionId: 'another-session', threadId: null, threadName: null, reason: null, deletedChat: { name: null, deletedHere: null } });
+            await tick();
+            expect(store.get(currentMessageContentAtom)).toBe('hello');
+            expect(store.get(popupMessagesAtom)).toEqual([
+                expect.objectContaining({ title: 'Message not sent', text: 'The chat was deleted. Your message is back in the message box.' }),
+            ]);
+            expect(kept.list()).toEqual([]);
+        });
+    });
+
+    it('of a deleted chat goes into an empty new chat while a message of another chat is on its way, not while one of this new chat is', async () => {
+        const { messagesOnTheirWayAtom } = await import('../../../react/atoms/messagesOnTheirWay');
+        chatStore().set(currentThreadIdAtom, null);
+        onTestFinished(() => store.set(messagesOnTheirWayAtom, new Map()));
+        kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ fromDeletedChat: true }) });
+        store.set(messagesOnTheirWayAtom, new Map([[getSessionPort().sessionId, {} as any]]));
+        expect(await store.set(takeUnsentMessageAtom, null)).toBe(false);
+        store.set(messagesOnTheirWayAtom, new Map([['another-session', {} as any]]));
+        expect(await store.set(takeUnsentMessageAtom, null)).toBe(true);
+        expect(store.get(currentMessageContentAtom)).toBe('hello');
+    });
+
+    it('of a deleted chat is not put in the box of a new chat that shows a failed message of its own', async () => {
+        chatStore().set(currentThreadIdAtom, null);
+        chatStore().set(activeRunAtom, { id: 'run-1', status: 'error', user_prompt: { content: 'other' }, model_messages: [] } as any);
+        onTestFinished(() => chatStore().set(activeRunAtom, null));
+        kept.keep({ threadId: null, windowId: 'window-1', draft: draft() });
+        createWindowRunViewer(store).messageNotSent({ sessionId: '', threadId: null, threadName: null, reason: null, deletedChat: { name: 'Methods', deletedHere: false } });
+        await tick();
+        expect(store.get(currentMessageContentAtom)).toBe('');
+        expect(store.get(popupMessagesAtom)[0]).toMatchObject({ button: { text: 'New chat' } });
+        expect(kept.list()).toHaveLength(1);
+    });
+
     it('goes straight back in the message box of a new chat that shows its failed message', async () => {
         chatStore().set(currentThreadIdAtom, null);
         // The chat shows the message that failed.
@@ -301,6 +352,30 @@ describe('a message that was not sent', () => {
         expect(store.get(currentMessageContentAtom)).toBe('');
     });
 
+    it('is left to the instance, not put back in the box, once the instance gave it up on its way (its chat is gone)', async () => {
+        const { sendFromTicket } = await import('../../../react/atoms/agentRunAtoms');
+        const { readComposerDraft } = await import('../../../react/atoms/messageComposition');
+        const { getCredentialGeneration } = await import('@beaver/agent-core/transport/credentials');
+        store.set(currentMessageContentAtom, 'into a deleted chat');
+        const port = {
+            sessionId: 'session-1',
+            beginSend: vi.fn(() => 'send:1'),
+            // The instance keeps it for a new chat itself.
+            sendNotInstalled: vi.fn(() => false),
+            sendRefusal: () => null,
+            keepUnsentMessage: vi.fn(),
+            lastRefusal: () => null,
+            stops: () => 0,
+        };
+        const composer = readComposerDraft(store.get);
+        const ticket = { port, navigation: store.get(threadNavigationSeqAtom), generation: getCredentialGeneration(), composer, draft: composer, fromComposer: true, inputs: {}, accepted: false, revocations: 0, refusalBefore: null, stopsBefore: 0 } as any;
+        expect(await sendFromTicket(store.get, store.set, ticket, async () => {})).toBe(false);
+        expect(port.sendNotInstalled).toHaveBeenCalledExactlyOnceWith('send:1', true, null, { silent: false });
+        expect(port.keepUnsentMessage).not.toHaveBeenCalled();
+        expect(store.get(currentMessageContentAtom)).toBe('');
+        expect(store.get(popupMessagesAtom)).toEqual([]);
+    });
+
     it('is dropped without a word, and lets its chat go, when another account signed in while it was on its way', async () => {
         const { setCredentialAdapter } = await import('@beaver/agent-core/transport/credentials');
         const { sendFromTicket } = await import('../../../react/atoms/agentRunAtoms');
@@ -386,7 +461,7 @@ describe('the "Message not sent" notice', () => {
         expect(notices()).toEqual([]);
     });
 
-    it('closes once the message is dropped, and stays while another chat\'s message changes', async () => {
+    it('closes once the message leaves its chat (moved to a new chat), and stays while another chat\'s message changes', async () => {
         kept.keep({ threadId: 'thread-2', windowId: 'window-1', draft: draft() });
         kept.keep({ threadId: 'thread-3', windowId: 'window-1', draft: draft() });
         const viewerOf = createWindowRunViewer(store);
@@ -394,7 +469,7 @@ describe('the "Message not sent" notice', () => {
         viewerOf.messageNotSent({ sessionId: 's', threadId: 'thread-3', threadName: null, reason: null });
         await tick();
         expect(notices().sort()).toEqual(['unsent-message:thread-2', 'unsent-message:thread-3']);
-        kept.forgetChat('thread-3');
+        kept.keep({ threadId: null, windowId: 'window-2', draft: draft() }, 'thread-3');
         expect(notices()).toEqual(['unsent-message:thread-2']);
         kept.clear();
         expect(notices()).toEqual([]);
