@@ -37,6 +37,12 @@ queue and its sync-pause token until its actual work settles. Timeouts and cance
 must not race a still-running save and release the lock early. Plugin disposal closes
 admission and awaits active work before disposing shared resources.
 
+While a window applies, undoes or refreshes an agent action, it holds the action's id in
+`Zotero.Beaver.agentRuns.actionClaims` (`src/services/agentRuns/actionClaims.ts`), which
+grants each id to one window at a time. Another window's Apply, Undo or Reject leaves a
+claimed action alone, and every window shows it in progress. A window's claims are freed
+when its operation ends, when it closes, when the account changes and at shutdown.
+
 `syncPause` owns independent tokens for chat runs and executing mutations. A run's
 token is released once its run is no longer pending, and when its session ends; window
 cleanup releases only that window's own tokens. Safety timers cannot release an

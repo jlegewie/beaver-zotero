@@ -5,6 +5,8 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { itemActionExternalId } from '@beaver/agent-core/agents/agentActionTypes';
 import {
     AgentAction,
+    actionChangeScope,
+    type ActionChangeScope,
     ackAgentActionsAtom,
     rejectAgentActionAtom,
     setAgentActionsToErrorAtom,
@@ -36,6 +38,9 @@ import { confirmOverwriteManualChanges } from './components/agentActionViewHelpe
 import { isUnconfirmedAction } from './components/reviewChangeRows';
 import { isStaleMergeProposal } from './components/mergeItemsErrors';
 import { dismissActiveEditNotePreview } from './editNotePreviewLifecycle';
+import { actionClaims } from '../../../src/services/agentRuns/actionClaims';
+import { instanceActionClaimsAtom } from '../../atoms/agentActionClaims';
+import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
 
 /**
  * Apply / undo / reject for stored agent actions, as write atoms so any
@@ -54,12 +59,31 @@ export interface ApplyAgentActionsResult {
     failed: AgentActionFailure[];
     /** Set only when the operation threw as a whole, not per action. */
     fatalError?: string;
+    /** Left alone: another window or surface is writing them. */
+    inProgress?: string[];
 }
 
 export interface UndoAgentActionsResult {
     undone: string[];
     failed: AgentActionFailure[];
     fatalError?: string;
+    /** Left alone: another window or surface is writing them. */
+    inProgress?: string[];
+}
+
+/**
+ * Whether an operation left `actionId` because another window or surface is
+ * writing it, rather than because it is settled already. A group that writes
+ * its actions in order (the edits of one note) stops there: the ones after
+ * it depend on it.
+ */
+export function isWrittenElsewhere(result: { inProgress?: string[] }, actionId: string): boolean {
+    return !!result.inProgress?.includes(actionId);
+}
+
+/** The ids of `actions` an operation did not get to claim. */
+function busyIds(actions: AgentAction[], claimed: AgentAction[]): string[] {
+    return actions.filter((action) => !claimed.includes(action)).map((action) => action.id);
 }
 
 /**
@@ -169,40 +193,62 @@ function toFailures(actions: AgentAction[], error: string, errorDetails?: Record
     return actions.map((action) => ({ actionId: action.id, error, errorDetails }));
 }
 
+/** The action ids this window's own operations hold, until each operation ends. */
+const ownInFlightAgentActionIdsAtom = atom<ReadonlySet<string>>(new Set<string>());
+
 /**
- * Action ids with a Zotero write in flight, claimed here rather than by any one
- * surface.
+ * Action ids with a Zotero write in flight, in this window or another one,
+ * claimed here rather than by any one surface.
  *
  * A terminal run's pending action is offered by every surface that can reach it —
- * the in-stream card and the changes card both show Apply — and an action stays
- * `pending` until its write finishes and the ack lands. Surfaces each guarding
- * only their own buttons therefore let a second click through: two applies
- * duplicate the mutation, and a reject lands on an action whose write is still
- * running, so the ack flips it straight back to `applied` and the user's "no" is
- * lost. Claiming here covers every caller, including ones added later.
+ * the in-stream card and the changes card both show Apply, and so does every
+ * window that shows the chat — and an action stays `pending` until its write
+ * finishes and the ack lands. Surfaces each guarding only their own buttons
+ * therefore let a second click through: two applies duplicate the mutation, and
+ * a reject lands on an action whose write is still running, so the ack flips it
+ * straight back to `applied` and the user's "no" is lost. Claiming here covers
+ * every caller, including ones added later; the instance grants each id to one
+ * window at a time (`ActionClaims`), and this window shows the other windows'
+ * claims too.
  *
  * An atom rather than a plain Set because the claim is the only thing that knows
  * a write is running — the action's status says `pending` throughout — so
  * surfaces need to observe it to disable their controls.
  */
-export const inFlightAgentActionIdsAtom = atom<ReadonlySet<string>>(new Set<string>());
+export const inFlightAgentActionIdsAtom = atom<ReadonlySet<string>>((get) => {
+    const own = get(ownInFlightAgentActionIdsAtom);
+    const instance = get(instanceActionClaimsAtom);
+    if (instance.size === 0) return own;
+    if (own.size === 0) return instance;
+    return new Set([...own, ...instance]);
+});
 
-/** The actions not already being written; empty when another surface holds them all. */
+/** This window, as the instance knows it. */
+function windowId(): string {
+    return tryGetWindowRuntime(true)?.id ?? 'window';
+}
+
+/** The actions not already being written, in any window; empty when others hold them all. */
 function claimActions(get: Getter, set: Setter, actions: AgentAction[]): AgentAction[] {
-    const inFlight = get(inFlightAgentActionIdsAtom);
-    const claimed = actions.filter((action) => !inFlight.has(action.id));
+    const own = get(ownInFlightAgentActionIdsAtom);
+    const granted = new Set(actionClaims().tryClaim(
+        actions.filter((action) => !own.has(action.id)).map((action) => action.id),
+        windowId(),
+    ));
+    const claimed = actions.filter((action) => granted.has(action.id));
     if (claimed.length > 0) {
-        const next = new Set(inFlight);
+        const next = new Set(own);
         for (const action of claimed) next.add(action.id);
-        set(inFlightAgentActionIdsAtom, next);
+        set(ownInFlightAgentActionIdsAtom, next);
     }
     return claimed;
 }
 
 function releaseActions(get: Getter, set: Setter, actions: AgentAction[]): void {
-    const next = new Set(get(inFlightAgentActionIdsAtom));
+    actionClaims().release(actions.map((action) => action.id), windowId());
+    const next = new Set(get(ownInFlightAgentActionIdsAtom));
     for (const action of actions) next.delete(action.id);
-    set(inFlightAgentActionIdsAtom, next);
+    set(ownInFlightAgentActionIdsAtom, next);
 }
 
 /**
@@ -242,21 +288,22 @@ export const applyAgentActionsAtom = atom(
     async (
         get,
         set,
-        { actions, runId, skipStaleCheck = false }: { actions: AgentAction[]; runId: string; skipStaleCheck?: boolean },
+        { actions, runId, skipStaleCheck = false, scope: given }: { actions: AgentAction[]; runId: string; skipStaleCheck?: boolean; scope?: ActionChangeScope },
     ): Promise<ApplyAgentActionsResult> => {
         if (actions.length === 0) return { applied: [], failed: [] };
 
         const claimed = claimActions(get, set, actions);
         if (claimed.length === 0) {
-            logger('agentActionExecution: apply skipped, another surface is already writing these actions', 1);
-            return { applied: [], failed: [] };
+            logger('agentActionExecution: apply skipped, another window or surface is already writing these actions', 1);
+            return { applied: [], failed: [], inProgress: busyIds(actions, claimed) };
         }
         // Resolved at the click, before any await can let the view move on.
         const threadId = getThreadIdForRun(get, runId);
+        const scope = given ? { ...given, actions: claimed } : actionChangeScope(claimed);
         try {
-            const current = await set(withoutActionsAppliedElsewhereAtom, runId, claimed);
+            const current = await set(withoutActionsAppliedElsewhereAtom, runId, claimed, scope);
             if (current.length === 0) return { applied: [], failed: [] };
-            return await applyClaimedActions(get, set, current, runId, { threadId, skipStaleCheck });
+            return await applyClaimedActions(get, set, current, runId, { threadId, skipStaleCheck, scope });
         } finally {
             releaseActions(get, set, claimed);
         }
@@ -274,7 +321,7 @@ async function applyClaimedActions(
     set: Setter,
     claimed: AgentAction[],
     runId: string,
-    { threadId, skipStaleCheck }: { threadId: string | undefined; skipStaleCheck: boolean },
+    { threadId, skipStaleCheck, scope }: { threadId: string | undefined; skipStaleCheck: boolean; scope: ActionChangeScope },
 ): Promise<ApplyAgentActionsResult> {
     const applied: string[] = [];
     const failed: AgentActionFailure[] = [];
@@ -310,7 +357,7 @@ async function applyClaimedActions(
                 const response = await set(ackAgentActionsAtom, runId, batchResult.successes.map((success) => ({
                     action_id: success.action.id,
                     result_data: success.result,
-                })));
+                })), scope);
                 logger(`agentActionExecution: Applied ${batchResult.successes.length} ${actionType} actions`, 1);
 
                 const recorded = new Set(recordedIds(batchResult.successes.map((success) => success.action.id), response));
@@ -329,7 +376,7 @@ async function applyClaimedActions(
             }
 
             for (const failure of batchResult.failures) {
-                set(setAgentActionsToErrorAtom, [failure.action.id], failure.error, failure.errorDetails);
+                set(setAgentActionsToErrorAtom, [failure.action.id], failure.error, failure.errorDetails, scope);
                 failed.push({ actionId: failure.action.id, error: failure.error, errorDetails: failure.errorDetails });
             }
             if (batchResult.failures.length > 0) {
@@ -342,7 +389,7 @@ async function applyClaimedActions(
             }
 
             const result = await executeAction(action, runId, { skipStaleCheck, threadId });
-            const response = await set(ackAgentActionsAtom, runId, [{ action_id: action.id, result_data: result }]);
+            const response = await set(ackAgentActionsAtom, runId, [{ action_id: action.id, result_data: result }], scope);
             applied.push(...recordedIds([action.id], response));
             logger(`agentActionExecution: Applied ${actionType} action ${action.id}`, 1);
         }
@@ -357,7 +404,7 @@ async function applyClaimedActions(
             error_name: error?.name,
             ...(error?.code ? { error_code: error.code } : {}),
         };
-        set(setAgentActionsToErrorAtom, attempted.map((candidate) => candidate.id), errorMessage, errorDetails);
+        set(setAgentActionsToErrorAtom, attempted.map((candidate) => candidate.id), errorMessage, errorDetails, scope);
         return { applied: [], failed: toFailures(attempted, errorMessage, errorDetails), fatalError: errorMessage };
     }
 
@@ -371,25 +418,26 @@ async function applyClaimedActions(
  */
 export const undoAgentActionsAtom = atom(
     null,
-    async (get, set, { actions, window }: { actions: AgentAction[]; window?: Window }): Promise<UndoAgentActionsResult> => {
+    async (get, set, { actions, window, scope: given }: { actions: AgentAction[]; window?: Window; scope?: ActionChangeScope }): Promise<UndoAgentActionsResult> => {
         if (actions.length === 0) return { undone: [], failed: [] };
 
         const claimed = claimActions(get, set, actions);
         if (claimed.length === 0) {
-            logger('agentActionExecution: undo skipped, another surface is already writing these actions', 1);
-            return { undone: [], failed: [] };
+            logger('agentActionExecution: undo skipped, another window or surface is already writing these actions', 1);
+            return { undone: [], failed: [], inProgress: busyIds(actions, claimed) };
         }
+        const scope = given ? { ...given, actions: claimed } : actionChangeScope(claimed);
         try {
-            const current = await set(withoutActionsUndoneElsewhereAtom, claimed);
+            const current = await set(withoutActionsUndoneElsewhereAtom, claimed, scope);
             if (current.length === 0) return { undone: [], failed: [] };
-            return await undoClaimedActions(set, current, window);
+            return await undoClaimedActions(set, current, scope, window);
         } finally {
             releaseActions(get, set, claimed);
         }
     }
 );
 
-async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: Window): Promise<UndoAgentActionsResult> {
+async function undoClaimedActions(set: Setter, actions: AgentAction[], scope: ActionChangeScope, window?: Window): Promise<UndoAgentActionsResult> {
     const undone: string[] = [];
     const failed: AgentActionFailure[] = [];
     const action = actions[0];
@@ -408,7 +456,7 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
                 ? await undoImportItemActions(actionsToUndo)
                 : await undoCreateItemActions(actionsToUndo);
             for (const actionId of batchResult.successes) {
-                set(undoAgentActionAtom, actionId);
+                set(undoAgentActionAtom, actionId, scope);
                 undone.push(actionId);
                 const undoneAction = actionsToUndo.find((candidate) => candidate.id === actionId);
                 const externalId = undoneAction ? itemActionExternalId(undoneAction) : undefined;
@@ -417,7 +465,7 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
                 }
             }
             for (const failure of batchResult.failures) {
-                set(setAgentActionsToErrorAtom, [failure.actionId], failure.error, failure.errorDetails);
+                set(setAgentActionsToErrorAtom, [failure.actionId], failure.error, failure.errorDetails, scope);
                 failed.push({ actionId: failure.actionId, error: failure.error, errorDetails: failure.errorDetails });
             }
             logger(`agentActionExecution: Undone ${batchResult.successes.length} ${actionType} actions`, 1);
@@ -434,7 +482,7 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
             );
             // Also reached when the user declined the overwrite: the fields
             // they kept are theirs, but the action is no longer applied.
-            set(undoAgentActionAtom, action.id);
+            set(undoAgentActionAtom, action.id, scope);
             undone.push(action.id);
             logger(`agentActionExecution: Undone ${actionType} action ${action.id} (${result.fieldsReverted} fields reverted)`, 1);
         } else {
@@ -444,7 +492,7 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
             }
 
             await undoAction(action);
-            set(undoAgentActionAtom, action.id);
+            set(undoAgentActionAtom, action.id, scope);
             undone.push(action.id);
             logger(`agentActionExecution: Undone ${actionType} action ${action.id}`, 1);
         }
@@ -463,7 +511,7 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
         };
         const undoableActions = actions.filter(isUndoable);
         if (undoableActions.length > 0) {
-            set(setAgentActionsToErrorAtom, undoableActions.map((candidate) => candidate.id), errorMessage, errorDetails);
+            set(setAgentActionsToErrorAtom, undoableActions.map((candidate) => candidate.id), errorMessage, errorDetails, scope);
         }
         // Only a thrown failure sets fatalError — callers use it to point
         // Retry back at undo instead of re-applying. Per-action batch

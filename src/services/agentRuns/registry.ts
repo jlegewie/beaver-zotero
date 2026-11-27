@@ -55,6 +55,7 @@ import { libraryRefForLibraryID, resolveLibraryRef } from '../../utils/libraryId
 import { forgetInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { pendingApprovalsAtom } from './pendingApprovals';
 import { UnrecordedResults } from './unrecordedResults';
+import { ACTION_CLAIMS_EVENT, ActionClaims } from './actionClaims';
 import { UnsentMessages, type UnsentDraft } from './unsentMessages';
 import type { PendingMessage, WriterPurpose } from './runSession';
 import { parkedAnswersInFlightAtom } from './parkedRuns';
@@ -568,6 +569,8 @@ function apiAttachments(input: unknown): MessageAttachment[] {
 export class InstanceAgentRuns {
     /** Results of the sessions' writes that never reached the server, kept with no window too. */
     readonly unrecorded = new UnrecordedResults();
+    /** The agent actions a window is applying or undoing, so no other window starts on them. */
+    readonly actionClaims = new ActionClaims((actionIds) => Zotero.Beaver?.runtime?.publish(ACTION_CLAIMS_EVENT, actionIds));
     /** Messages the server never took, kept for their chats with no window too. */
     private readonly unsent = new UnsentMessages();
     /** Messages windows are sending, until each one's outcome is known (`SendRecord`). */
@@ -619,6 +622,7 @@ export class InstanceAgentRuns {
                 // Another account's chats: its unsent messages go, not back
                 // to a box, and its Stops hold no delete of the next account.
                 this.forgetMessages();
+                this.actionClaims.clear();
                 this.recentStops.clear();
                 for (const { session } of this.sessions.values()) session.lastStopAt = 0;
                 this.closeAll('Account changed', 'account');
@@ -743,6 +747,7 @@ export class InstanceAgentRuns {
         if (viewed) this.drop(viewed, windowId);
         this.viewers.delete(windowId);
         this.unsent.windowClosed(windowId);
+        this.actionClaims.windowDetached(windowId);
     }
 
     /** The messages kept because they were not sent, for diagnostics: where each is kept, and its text. */
@@ -934,6 +939,8 @@ export class InstanceAgentRuns {
     shutdown(reason: string): void {
         this.closing = true;
         this.stopped = true;
+        // No window applies or undoes an agent action any more.
+        this.actionClaims.dispose();
         for (const entry of [...this.sessions.values()]) {
             try {
                 const ended = entry.session.store.set(closeWSConnectionForShutdownAtom, reason);

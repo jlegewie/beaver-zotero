@@ -411,13 +411,13 @@ export function useEditNoteActions({
                 return;
             }
             const errorMessage = result.failed[0]?.error ?? result.fatalError;
-            if (errorMessage) {
-                logger(`useEditNoteActions: Failed to undo edit_note action ${action.id}: ${errorMessage}`, 1);
-            }
+            // Undone elsewhere already, or another window is undoing it: nothing failed.
+            if (!errorMessage) return;
+            logger(`useEditNoteActions: Failed to undo edit_note action ${action.id}: ${errorMessage}`, 1);
             if (onUndoErrorChange) {
-                onUndoErrorChange(toolcallId, errorMessage ?? 'Failed to undo note edit');
+                onUndoErrorChange(toolcallId, errorMessage);
             } else {
-                setUndoError(errorMessage ?? 'Failed to undo note edit');
+                setUndoError(errorMessage);
             }
         } finally {
             setIsProcessingAction(false);

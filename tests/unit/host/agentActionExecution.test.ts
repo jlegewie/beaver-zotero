@@ -1,6 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+
+/** The session port of the chat the window shows; none unless a test installs one. */
+let shownSessionPort: any = null;
+vi.mock('../../../src/services/agentRuns/runSession', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../src/services/agentRuns/runSession')>()),
+    getSessionPort: () => {
+        if (!shownSessionPort) throw new Error('No run session is installed');
+        return shownSessionPort;
+    },
+}));
 
 vi.mock('../../../react/utils/editNoteActions', () => ({
     executeEditNoteOrBatchAction: vi.fn(),
@@ -541,5 +551,127 @@ describe('item imports apply in the thread that owns the run', () => {
         await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
 
         expect(vi.mocked(executeCreateItemActions).mock.calls[0][1]).toMatchObject({ threadId: undefined });
+    });
+});
+
+describe('a change made after the window moved to another chat', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValue({ success: true, errors: [] } as any);
+    });
+
+    afterEach(() => {
+        shownSessionPort = null;
+    });
+
+    const port = (sessionId: string) => ({ sessionId, agentActionsChanged: vi.fn() });
+
+    it('reaches the chat shown at the click, not the one shown when the apply finishes', async () => {
+        const store = createStore();
+        const pending = action();
+        store.set(threadAgentActionsAtom, [pending]);
+        const clickedChat = port('session-clicked');
+        const laterChat = port('session-later');
+        shownSessionPort = clickedChat;
+        let finishApply!: (result: Record<string, unknown>) => void;
+        vi.mocked(executeEditNoteOrBatchAction).mockImplementationOnce(() => new Promise((resolve) => { finishApply = resolve; }) as any);
+
+        const applying = store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+        await vi.waitFor(() => expect(finishApply).toBeTypeOf('function'));
+        // The window opens another chat while the write runs.
+        shownSessionPort = laterChat;
+        store.set(threadAgentActionsAtom, []);
+        finishApply({ library_id: 1, zotero_key: 'NOTEKEY1' });
+        const result = await applying;
+
+        expect(result.applied).toEqual([pending.id]);
+        expect(clickedChat.agentActionsChanged).toHaveBeenCalledWith([
+            expect.objectContaining({ id: pending.id, status: 'applied', result_data: { library_id: 1, zotero_key: 'NOTEKEY1' } }),
+        ]);
+        expect(laterChat.agentActionsChanged).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)).toEqual([]);
+    });
+
+    it('reaches the chat shown at the click when an undo finishes after the window moved on', async () => {
+        const store = createStore();
+        const applied = createItemAction('a');
+        store.set(threadAgentActionsAtom, [applied]);
+        const clickedChat = port('session-clicked');
+        shownSessionPort = clickedChat;
+        let finishUndo!: () => void;
+        vi.mocked(undoCreateItemActions).mockImplementationOnce(() => new Promise((resolve) => {
+            finishUndo = () => resolve({ successes: ['a'], failures: [] });
+        }) as any);
+
+        const undoing = store.set(undoAgentActionsAtom, { actions: [applied] });
+        await vi.waitFor(() => expect(finishUndo).toBeTypeOf('function'));
+        shownSessionPort = port('session-later');
+        store.set(threadAgentActionsAtom, []);
+        finishUndo();
+        await undoing;
+
+        expect(clickedChat.agentActionsChanged).toHaveBeenCalledWith([expect.objectContaining({ id: 'a', status: 'undone' })]);
+    });
+});
+
+describe('an action another window is writing', () => {
+    it('is reported as written elsewhere, which stops an ordered group; one settled already is not', async () => {
+        const { actionClaims } = await import('../../../src/services/agentRuns/actionClaims');
+        const { isWrittenElsewhere } = await import('../../../react/host/zotero/agentActionExecution');
+        const store = createStore();
+        const busy = createItemAction('busy-2', { status: 'pending', result_data: undefined });
+        const settled = createItemAction('settled-2', { status: 'pending', result_data: undefined });
+        store.set(threadAgentActionsAtom, [busy, settled]);
+        actionClaims().tryClaim([busy.id], 'other-window');
+        try {
+            const refused = await store.set(applyAgentActionsAtom, { actions: [busy], runId: 'run-1' });
+            expect(isWrittenElsewhere(refused, busy.id)).toBe(true);
+            // Applied on another device since: left out, but not written elsewhere now.
+            vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{ ...settled, status: 'applied', result_data: { zotero_key: 'X' } }] as any);
+            const skipped = await store.set(applyAgentActionsAtom, { actions: [settled], runId: 'run-1' });
+            expect(skipped.applied).toEqual([]);
+            expect(isWrittenElsewhere(skipped, settled.id)).toBe(false);
+        } finally {
+            actionClaims().release([busy.id], 'other-window');
+        }
+    });
+
+    it('reports to the chat of a group\'s click when the group passes its scope', async () => {
+        const store = createStore();
+        const pending = action();
+        store.set(threadAgentActionsAtom, [pending]);
+        const clickedChat = { sessionId: 'session-clicked', agentActionsChanged: vi.fn() };
+        const laterChat = { sessionId: 'session-later', agentActionsChanged: vi.fn() };
+        shownSessionPort = laterChat;
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValue({ success: true, errors: [] } as any);
+        vi.mocked(executeEditNoteOrBatchAction).mockResolvedValueOnce({ library_id: 1, zotero_key: 'NOTEKEY9' } as any);
+
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1', scope: { port: clickedChat as any, actions: [pending] } });
+
+        expect(clickedChat.agentActionsChanged).toHaveBeenCalled();
+        expect(laterChat.agentActionsChanged).not.toHaveBeenCalled();
+        shownSessionPort = null;
+    });
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
+    });
+
+    it('is left out of an apply, without failing the rest, until that window releases it', async () => {
+        const { actionClaims } = await import('../../../src/services/agentRuns/actionClaims');
+        const store = createStore();
+        const busy = createItemAction('busy-1', { status: 'pending', result_data: undefined });
+        const free = createItemAction('free-1', { status: 'pending', result_data: undefined });
+        store.set(threadAgentActionsAtom, [busy, free]);
+        actionClaims().tryClaim([busy.id], 'other-window');
+        vi.mocked(executeCreateItemActions).mockResolvedValue({ successes: [], failures: [] } as any);
+        try {
+            await store.set(applyAgentActionsAtom, { actions: [busy, free], runId: 'run-1' });
+            expect(vi.mocked(executeCreateItemActions).mock.calls[0][0].map((candidate) => candidate.id)).toEqual([free.id]);
+        } finally {
+            actionClaims().release([busy.id], 'other-window');
+        }
     });
 });

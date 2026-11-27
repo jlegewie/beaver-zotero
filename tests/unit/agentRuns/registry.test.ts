@@ -111,6 +111,29 @@ describe('the instance\'s run sessions', () => {
 
     afterEach(() => vi.restoreAllMocks());
 
+    it('grants each agent action to one window at a time, and frees what a window holds when it closes or the account changes', () => {
+        const { account, publish } = fakeAccount();
+        runs.start(account);
+        const claims = runs.actionClaims;
+        expect(claims.tryClaim(['a1', 'a2'], 'window-1')).toEqual(['a1', 'a2']);
+        expect(claims.tryClaim(['a2', 'a3'], 'window-2')).toEqual(['a3']);
+        const lastClaims = () => published.filter((event) => event.name === 'agent-actions:claims').at(-1)?.detail;
+        expect(lastClaims()).toEqual(['a1', 'a2', 'a3']);
+
+        runs.attachWindow('window-1', viewer());
+        runs.detachWindow('window-1');
+        expect(claims.held()).toEqual(['a3']);
+        publish(2);
+        expect(claims.held()).toEqual([]);
+        expect(lastClaims()).toEqual([]);
+
+        // Zotero quits: nothing is held, and nothing is granted any more.
+        claims.tryClaim(['a4'], 'window-2');
+        runs.shutdown('Zotero quitting');
+        expect(claims.held()).toEqual([]);
+        expect(claims.tryClaim(['a5'], 'window-2')).toEqual([]);
+    });
+
     it('gives each chat one session, which every window that opens the chat views', () => {
         runs.attachWindow('window-1', viewer());
         runs.attachWindow('window-2', viewer());

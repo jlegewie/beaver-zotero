@@ -27,7 +27,9 @@ import { store } from '../../../react/store';
 import { runSessionStore } from '../../../react/runtime/runSessionStore';
 import { runActivityAtom } from '../../../react/atoms/runActivity';
 import { confirmAndDeleteThread } from '../../../react/utils/threadActions';
-import { attachThreadProjection } from '../../../react/runtime/threadProjection';
+import { attachThreadProjection, DELETED_ELSEWHERE_NOTICE } from '../../../react/runtime/threadProjection';
+import { currentMessageContentAtom } from '../../../react/atoms/messageComposition';
+import { popupMessagesAtom } from '../../../react/atoms/ui';
 
 const win = { closed: false } as unknown as Window;
 const zotero = () => (globalThis as any).Zotero;
@@ -125,5 +127,73 @@ describe('a window showing a chat deleted in this Zotero', () => {
 
         listeners.get('threads:deleted')!({ threadId: 'thread-1' });
         expect(newThread).toHaveBeenCalledExactlyOnceWith({ window: hostWindow, preserveDraft: true });
+    });
+});
+
+describe('a message box in a chat another device deleted', () => {
+    let listeners: Map<string, (detail: unknown) => void>;
+
+    beforeEach(() => {
+        newThread.mockReset();
+        newThread.mockResolvedValue(1);
+        listeners = new Map();
+        zotero().Beaver = {
+            ...(zotero().Beaver ?? {}),
+            threads: { subscribe: () => () => {} },
+            presence: {
+                subscribe: () => () => {},
+                view: vi.fn(),
+                getSnapshot: () => ({ revision: 0, claims: [], viewers: [], history: {}, deleted: [] }),
+            },
+            runtime: {
+                subscribeWindow: (_runtime: unknown, name: string, listener: (detail: unknown) => void) => {
+                    listeners.set(name, listener);
+                    return () => listeners.delete(name);
+                },
+                addWindowCleanup: vi.fn(),
+            },
+        };
+        store.set(popupMessagesAtom, []);
+        runSessionStore().set(currentThreadIdAtom, 'thread-1');
+        attachThreadProjection({ id: 'window-1', status: 'ready', hostWindow: {} as Window } as any);
+    });
+
+    afterEach(() => {
+        store.set(currentMessageContentAtom, '');
+        store.set(popupMessagesAtom, []);
+    });
+
+    const notices = () => store.get(popupMessagesAtom).filter((message) => message.text === DELETED_ELSEWHERE_NOTICE);
+
+    it('moves the text to a new chat and says so', async () => {
+        store.set(currentMessageContentAtom, 'Summarize this');
+        listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+        await vi.waitFor(() => expect(notices()).toHaveLength(1));
+        expect(newThread).toHaveBeenCalledWith(expect.objectContaining({ preserveDraft: true }));
+        expect(store.get(currentMessageContentAtom)).toBe('Summarize this');
+    });
+
+    it('says nothing when the message box was empty', async () => {
+        listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+        await vi.waitFor(() => expect(newThread).toHaveBeenCalled());
+        await Promise.resolve();
+        expect(notices()).toHaveLength(0);
+    });
+
+    it('says nothing when another navigation overtook the new chat', async () => {
+        newThread.mockResolvedValue(undefined);
+        store.set(currentMessageContentAtom, 'Summarize this');
+        listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
+        await vi.waitFor(() => expect(newThread).toHaveBeenCalled());
+        await Promise.resolve();
+        expect(notices()).toHaveLength(0);
+    });
+
+    it('says nothing for a chat deleted in this Zotero', async () => {
+        store.set(currentMessageContentAtom, 'Summarize this');
+        listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: true });
+        await vi.waitFor(() => expect(newThread).toHaveBeenCalled());
+        await Promise.resolve();
+        expect(notices()).toHaveLength(0);
     });
 });

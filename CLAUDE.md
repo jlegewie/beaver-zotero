@@ -306,7 +306,9 @@ read/modify/write sequences. Window closure cancels queued owner work; active wr
 retain their lock and sync hold until settlement. Note writes render Markdown inside
 the operation (`exporter.renderNoteMarkdown`); keep asynchronous preview restoration
 in the plugin realm. Table writes and shadow restores use the same service and acquire
-table locks after the instance queue. See [library mutation ownership](docs/library-mutations.md).
+table locks after the instance queue. A window applying or undoing an agent action claims its id in
+the instance (`addon.agentRuns.actionClaims`), so no other window starts on it meanwhile; every
+window shows a claimed action in progress. See [library mutation ownership](docs/library-mutations.md).
 
 ### Window lifecycle (close window ≠ quit app)
 

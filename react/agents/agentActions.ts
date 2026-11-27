@@ -40,6 +40,7 @@ import { pendingApprovalsAtom } from '../../src/services/agentRuns/pendingApprov
 import { findPendingApprovalForToolcall } from '../components/agentRuns/editNoteShared';
 import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { mergeAgentActionUpdate } from '../../src/services/agentRuns/sessionAgentActions';
 
 export * from '@beaver/agent-core/agents/agentActionTypes';
@@ -164,23 +165,53 @@ export const validateAppliedAgentAction = async (action: AgentAction): Promise<A
 export const threadAgentActionsAtom = atom<AgentAction[]>([]);
 
 /**
+ * Where a change the user makes to actions is reported, fixed at the click:
+ * the session of the chat the window showed then, and the actions as they
+ * were. An apply or undo outlasts the click, and the window may show another
+ * chat by the time it changes the actions; the change still reaches the
+ * actions' own chat.
+ */
+export interface ActionChangeScope {
+    port: SessionPort | null;
+    actions: readonly AgentAction[];
+}
+
+/** The scope of an operation on `actions` that starts now, in the chat this window shows. */
+export function actionChangeScope(actions: readonly AgentAction[]): ActionChangeScope {
+    try {
+        return { port: getSessionPort(), actions };
+    } catch {
+        return { port: null, actions };
+    }
+}
+
+/**
  * Change the actions this window shows, and pass the ones that changed to the
  * chat's session: it shows them in the other windows that show the chat, and
  * keeps them for a window that opens the chat later. For changes the user
  * makes here (apply, undo, reject); a run's changes reach every window from
- * the session itself.
+ * the session itself. With `scope`, the change goes to the session of the
+ * click, and the actions this window no longer shows are changed from their
+ * copies taken then.
  */
-function changeAgentActions(get: Getter, set: Setter, change: (action: AgentAction) => AgentAction): void {
+function changeAgentActions(get: Getter, set: Setter, change: (action: AgentAction) => AgentAction, scope?: ActionChangeScope): void {
     const changed: AgentAction[] = [];
-    const next = get(threadAgentActionsAtom).map((action) => {
+    const shown = get(threadAgentActionsAtom);
+    const next = shown.map((action) => {
         const updated = change(action);
         if (updated !== action) changed.push(updated);
         return updated;
     });
+    if (changed.length > 0) set(threadAgentActionsAtom, next);
+    const shownIds = new Set(shown.map((action) => action.id));
+    for (const action of scope?.actions ?? []) {
+        if (shownIds.has(action.id)) continue;
+        const updated = change(action);
+        if (updated !== action) changed.push(updated);
+    }
     if (changed.length === 0) return;
-    set(threadAgentActionsAtom, next);
     try {
-        getSessionPort().agentActionsChanged(changed);
+        (scope ? scope.port : getSessionPort())?.agentActionsChanged(changed);
     } catch (error) {
         logger(`changeAgentActions: the chat's other windows were not told: ${error}`, 1);
     }
@@ -415,10 +446,10 @@ export type AgentActionUpdate = Partial<AgentAction> & { id: string };
  */
 export const updateAgentActionsAtom = atom(
     null,
-    (get, set, updates: AgentActionUpdate[]) => {
+    (get, set, updates: AgentActionUpdate[], scope?: ActionChangeScope) => {
         const updateMap = new Map(updates.map((update) => [update.id, update]));
         changeAgentActions(get, set, (action) =>
-            updateMap.has(action.id) ? { ...action, ...updateMap.get(action.id)! } : action);
+            updateMap.has(action.id) ? { ...action, ...updateMap.get(action.id)! } : action, scope);
     }
 );
 
@@ -445,6 +476,7 @@ function showServerStates(
         error_message?: string | null;
         error_details?: Record<string, any> | null;
     }>,
+    scope?: ActionChangeScope,
 ): void {
     if (states.length === 0) return;
     set(updateAgentActionsAtom, states.map((state) => ({
@@ -453,7 +485,7 @@ function showServerStates(
         result_data: state.result_data ?? undefined,
         error_message: state.error_message ?? undefined,
         error_details: state.error_details ?? undefined,
-    })));
+    })), scope);
 }
 
 /**
@@ -466,7 +498,7 @@ function showServerStates(
  */
 export const ackAgentActionsAtom = atom(
     null,
-    async (get, set, runId: string, actionResultData: AckActionLink[]) => {
+    async (get, set, runId: string, actionResultData: AckActionLink[], scope?: ActionChangeScope) => {
         // Frontend: Update UI state
         const actionIds = actionResultData.map((result) => result.action_id);
         changeAgentActions(get, set, (action) =>
@@ -479,7 +511,7 @@ export const ackAgentActionsAtom = atom(
                     error_message: undefined,
                     error_details: undefined,
                 }
-                : action);
+                : action, scope);
 
         // Backend: Acknowledge actions
         const response = await agentActionsService.acknowledgeActions(
@@ -498,7 +530,7 @@ export const ackAgentActionsAtom = atom(
             for (const entry of skipped) {
                 logger(`ackAgentActionsAtom: action ${entry.action_id} was not recorded; the server has it as ${entry.status ?? 'missing'}`, 1);
             }
-            showServerStates(set, skipped.flatMap((entry) => entry.status ? [{ ...entry, status: entry.status }] : []));
+            showServerStates(set, skipped.flatMap((entry) => entry.status ? [{ ...entry, status: entry.status }] : []), scope);
         }
         return response;
     }
@@ -517,7 +549,7 @@ export const ackAgentActionsAtom = atom(
  */
 export const withoutActionsAppliedElsewhereAtom = atom(
     null,
-    async (get, set, runId: string, actions: AgentAction[]): Promise<AgentAction[]> => {
+    async (get, set, runId: string, actions: AgentAction[], scope?: ActionChangeScope): Promise<AgentAction[]> => {
         // Those the instance knows a newer state of (`UnrecordedResults.latest`):
         // Zotero applied them already, whatever copy of the action this window
         // shows. They show so, and are not written again. Checked again after
@@ -527,7 +559,7 @@ export const withoutActionsAppliedElsewhereAtom = atom(
             const known = list.filter((action) => results.latest(action) !== action);
             if (known.length === 0) return list;
             for (const action of known) logger(`withoutActionsAppliedElsewhereAtom: action ${action.id} is applied in Zotero already; not applying it again`, 1);
-            changeAgentActions(get, set, (action) => results.latest(action));
+            changeAgentActions(get, set, (action) => results.latest(action), scope);
             return list.filter((action) => !known.includes(action));
         };
         actions = withoutKnown(actions);
@@ -555,7 +587,7 @@ export const withoutActionsAppliedElsewhereAtom = atom(
             result_data: serverAction.result_data,
             error_message: serverAction.error_message,
             error_details: serverAction.error_details,
-        })));
+        })), scope);
         // An imported reference also shows as in the library wherever it is
         // listed, so no other button offers to import it again.
         for (const { action, serverAction } of appliedElsewhere) {
@@ -585,7 +617,7 @@ export const withoutActionsAppliedElsewhereAtom = atom(
  */
 export const withoutActionsUndoneElsewhereAtom = atom(
     null,
-    async (_get, set, actions: AgentAction[]): Promise<AgentAction[]> => {
+    async (_get, set, actions: AgentAction[], scope?: ActionChangeScope): Promise<AgentAction[]> => {
         const runIds = [...new Set(actions.map((action) => action.run_id))];
         const changed: AgentAction[] = [];
         const states: Parameters<typeof showServerStates>[1] = [];
@@ -612,7 +644,7 @@ export const withoutActionsUndoneElsewhereAtom = atom(
                 });
             }
         }
-        showServerStates(set, states);
+        showServerStates(set, states, scope);
         return actions.filter((action) => !changed.includes(action));
     }
 );
@@ -805,7 +837,7 @@ async function showStoredActions(
  */
 export const setAgentActionsToErrorAtom = atom(
     null,
-    (get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>) => {
+    (get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>, scope?: ActionChangeScope) => {
         const unrecorded = unrecordedResults();
         // Frontend: Update UI state
         changeAgentActions(get, set, (action) =>
@@ -817,7 +849,7 @@ export const setAgentActionsToErrorAtom = atom(
                     // Surfaces read the details (e.g. an import's existing item) before any reload.
                     ...(errorDetails ? { error_details: errorDetails } : {}),
                 }
-                : action);
+                : action, scope);
         // Backend: Update each action
         for (const actionId of actionIds) {
             // One whose result is still unrecorded (e.g. its undo failed) is
@@ -864,7 +896,7 @@ export const rejectAgentActionAtom = atom(
  */
 export const undoAgentActionAtom = atom(
     null,
-    (get, set, actionId: string) => {
+    (get, set, actionId: string, scope?: ActionChangeScope) => {
         // Frontend: Update UI state
         changeAgentActions(get, set, (action) => {
             if (action.id !== actionId) return action;
@@ -878,7 +910,7 @@ export const undoAgentActionAtom = atom(
                 proposed_data = { ...proposed_data, undo_full_html: action.result_data.undo_full_html };
             }
             return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined };
-        });
+        }, scope);
         // Undone before its result was recorded: the undo is all the server
         // needs to hear.
         unrecordedResults().forget([actionId]);

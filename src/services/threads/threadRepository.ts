@@ -144,14 +144,15 @@ const AWAITING_HOLD_MS = 15_000;
  * ended or `until` passed (ms since epoch; 0 asks once), while `current()`
  * holds. A chat the server no longer has is deleted already.
  */
-async function deleteOnServer(id: string, until: number, current: () => boolean): Promise<void> {
+/** Resolves `"deleted"`, or `"gone"` when the server no longer had the chat (another device deleted it). */
+async function deleteOnServer(id: string, until: number, current: () => boolean): Promise<"deleted" | "gone"> {
     for (let wait = DELETE_RETRY_MIN_MS; ; wait = Math.min(wait * 2, DELETE_RETRY_MAX_MS)) {
         try {
             await threadService.deleteThread(id);
-            return;
+            return "deleted";
         } catch (error) {
             const code = (error as { code?: string } | null)?.code;
-            if (code === "thread_not_found") return;
+            if (code === "thread_not_found") return "gone";
             if (code !== "thread_busy" || Date.now() + wait > until) throw error;
         }
         await delay(wait);
@@ -850,15 +851,16 @@ export class ThreadRepository {
      * this instance blocks further operations on it, the run registry drops
      * what it kept of it (`InstanceAgentRuns.chatDeleted`), and every window
      * that shows it opens a new chat (`THREAD_DELETED_EVENT`). Done once per
-     * chat: a deletion already recorded is not recorded again.
+     * chat: a deletion already recorded is not recorded again. `deletedHere`
+     * for a delete made in this Zotero; otherwise another device deleted it.
      */
-    markThreadDeleted(id: string): void {
+    markThreadDeleted(id: string, { deletedHere = false }: { deletedHere?: boolean } = {}): void {
         if (Zotero.Beaver.presence.isDeleted(id)) return;
         this.removeThread(id);
         Zotero.Beaver.presence.invalidate(id, true);
         Zotero.Beaver.agentRuns?.chatDeleted(id);
         this.invalidateViews();
-        Zotero.Beaver.runtime?.publish(THREAD_DELETED_EVENT, { threadId: id });
+        Zotero.Beaver.runtime?.publish(THREAD_DELETED_EVENT, { threadId: id, deletedHere });
     }
     /**
      * A request about chat `id`, sent under the repository's generation
@@ -904,8 +906,8 @@ export class ThreadRepository {
                     if (!presence.holdsDeletion(reservation))
                         throw new Error("Chat operation was canceled");
                     const stamp = this.stamp();
-                    await deleteOnServer(id, until, () => stamp.generation === this.generation);
-                    if (stamp.generation === this.generation) this.markThreadDeleted(id);
+                    const outcome = await deleteOnServer(id, until, () => stamp.generation === this.generation);
+                    if (stamp.generation === this.generation) this.markThreadDeleted(id, { deletedHere: outcome === "deleted" });
                 });
             } catch (error) {
                 // A fetch found the chat gone meanwhile (deleted on another

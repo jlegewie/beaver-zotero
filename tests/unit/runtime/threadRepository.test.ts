@@ -158,7 +158,7 @@ describe("shared thread cache", () => {
             expect(Zotero.Beaver.presence.getSnapshot().deleted).toEqual(["t"]);
             // What the instance kept of the chat goes, and every window leaves it.
             expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
-            expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t" });
+            expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t", deletedHere: true });
         });
 
         it("lets no one start writing to it while it is deleted, also once the asking window closed", async () => {
@@ -261,17 +261,19 @@ describe("shared thread cache", () => {
             await operation;
             expect(api.deleteThread).not.toHaveBeenCalled();
             expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
-            expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t" });
+            expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t", deletedHere: false });
         });
 
         it("counts a chat the server no longer has as deleted", async () => {
-            const { agentRuns } = respondingChat();
+            const { agentRuns, publish } = respondingChat();
             api.deleteThread.mockRejectedValue(Object.assign(new Error("gone"), { code: "thread_not_found", status: 404 }));
 
             await repo.deleteThread("t", "a", 0);
 
             expect(repo.getSnapshot().entities.has("t")).toBe(false);
             expect(agentRuns.chatDeleted).toHaveBeenCalledWith("t");
+            // Another device deleted it first: a window's message box hears so.
+            expect(publish).toHaveBeenCalledWith("threads:deleted", { threadId: "t", deletedHere: false });
         });
     });
     it("does not apply an old-account deletion to the replacement cache", async () => {
@@ -533,7 +535,7 @@ describe("shared thread cache", () => {
             expect(beaver.presence.isDeleted('t')).toBe(true);
             expect(chatDeleted).toHaveBeenCalledExactlyOnceWith('t');
             // Every window that shows the chat leaves it, once.
-            expect(publish).toHaveBeenCalledExactlyOnceWith('threads:deleted', { threadId: 't' });
+            expect(publish).toHaveBeenCalledExactlyOnceWith('threads:deleted', { threadId: 't', deletedHere: false });
         } finally {
             Object.assign(beaver, { agentRuns, runtime });
         }

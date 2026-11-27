@@ -11,6 +11,11 @@ import type { ThreadPresenceSnapshot } from "../../src/services/threads/threadPr
 import { store } from "../store";
 import { newThreadAtom, recentThreadsAtom, shownThreadLoadFailureAtom } from "../atoms/threads";
 import { THREAD_DELETED_EVENT } from "../../src/services/threads/threadRepository";
+import { currentMessageContentAtom } from "../atoms/messageComposition";
+import { addPopupMessageAtom } from "../utils/popupMessageUtils";
+
+/** Shown when the window's message box moves to a new chat because another device deleted the chat it was in. */
+export const DELETED_ELSEWHERE_NOTICE = "This chat was deleted on another device. Your message is in a new chat.";
 import { runSessionStore } from './runSessionStore';
 import {
     threadEntitiesAtom,
@@ -86,11 +91,17 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
     };
     const removeView = store.sub(currentThreadIdAtom, view);
     view();
-    // A chat deleted in this Zotero, from any window: this window leaves it
-    // for a new chat, keeping what its message box holds.
-    instance.runtime.subscribeWindow(runtime, THREAD_DELETED_EVENT, (detail: { threadId?: string } | undefined) => {
+    // A chat deleted in this Zotero, from any window, or found deleted on
+    // the server: this window leaves it for a new chat, keeping what its
+    // message box holds. Text the user was about to send into a chat another
+    // device deleted moves with it, and the window says so.
+    instance.runtime.subscribeWindow(runtime, THREAD_DELETED_EVENT, (detail: { threadId?: string; deletedHere?: boolean } | undefined) => {
         if (!detail?.threadId || store.get(currentThreadIdAtom) !== detail.threadId) return;
-        void store.set(newThreadAtom, { window: runtime.hostWindow, preserveDraft: true });
+        const keptText = !detail.deletedHere && store.get(currentMessageContentAtom).trim().length > 0;
+        void Promise.resolve(store.set(newThreadAtom, { window: runtime.hostWindow, preserveDraft: true })).then((navigation) => {
+            // Only once the new chat is shown: a navigation that overtook it decides what the window shows.
+            if (keptText && typeof navigation === 'number') store.set(addPopupMessageAtom, { type: 'warning', text: DELETED_ELSEWHERE_NOTICE, expire: true });
+        });
     });
     instance.runtime.addWindowCleanup(runtime, () => {
         removeCache();
