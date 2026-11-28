@@ -76,6 +76,7 @@ import {
     endFinishedJobWait,
     isWSChatPendingAtom,
     isWSConnectedAtom,
+    noteShutdownCutOffAtom,
     parkableRunId,
     releaseApprovalVerdictAtom,
     requestJobResume,
@@ -104,6 +105,8 @@ type StopCause = 'account' | 'scope';
  * - `list`: the user stopped it from a chat list, or a delete stopped it
  *   before the server confirmed the delete. Listed and counted while it
  *   settles; its end is not marked.
+ * - `shutdown`: the instance is shutting down. Whether its chat is marked
+ *   was decided as the shutdown began (`cutOff`); its end marks nothing.
  *
  * Only new work starting clears a cause. A later cause replaces a latched
  * one only when it ranks higher (`deleted` > `account` > `scope` = `list`):
@@ -115,9 +118,10 @@ type EndCause =
     | { kind: 'account' }
     | { kind: 'scope'; parked: AwaitingInput | null }
     | { kind: 'list' }
+    | { kind: 'shutdown' }
     | { kind: 'deleted' };
 
-const END_CAUSE_RANK: Record<EndCause['kind'], number> = { list: 1, scope: 1, account: 2, deleted: 3 };
+const END_CAUSE_RANK: Record<EndCause['kind'], number> = { list: 1, scope: 1, shutdown: 1, account: 2, deleted: 3 };
 
 /** How long after a Stop the server may still be ending the stopped response. */
 const STOP_SETTLE_MS = 30_000;
@@ -167,6 +171,14 @@ interface SessionEntry {
     endCause: EndCause | null;
     /** A window showed the session's chat when the instance began to shut down (`beginShutdown`). */
     shownAtShutdown: boolean;
+    /**
+     * What the shutdown, as it began, marked the chat for: its live run cut
+     * off (`run`), reconciled once its socket closes (`settleCutOffMark`), or
+     * its fill (`fill`).
+     */
+    cutOffMark: 'run' | 'fill' | null;
+    /** The shutdown closed the session's socket (`closeForShutdown`). */
+    closedForShutdown: boolean;
     /** The sync pause of the session's run, and whether that run is still pending. */
     syncPause: { key: string; pending: boolean } | null;
     readonly cleanups: Array<() => void>;
@@ -662,16 +674,24 @@ export class InstanceAgentRuns {
                 this.recentStops.clear();
                 for (const { session } of this.sessions.values()) session.lastStopAt = 0;
                 this.closeAll('Account changed', 'account');
-            } else if (nextRevocations !== revocations) this.closeAll('Library access changed');
+            } else if (nextRevocations !== revocations) {
+                this.closeAll('Library access changed');
+                // Nothing of a library that left the scope stays kept for the server.
+                this.unrecorded.dropExcluded();
+            }
             revocations = nextRevocations;
             generation = snapshot.generation;
-            // The marks of chats not seen belong to the account that ran them.
-            // A restored session also starts a new generation, so the account
-            // is told apart by its user, not by the generation.
+            // The marks of chats not seen, and the write results kept for the
+            // server, belong to the account that ran them. A restored session
+            // also starts a new generation, so the account is told apart by
+            // its user, not by the generation.
             const nextUserId = snapshot.session?.user?.id ?? null;
             if (nextUserId !== userId) {
                 userId = nextUserId;
-                if (userId) this.unseen.keepOnly(userId);
+                if (userId) {
+                    this.unseen.keepOnly(userId);
+                    this.unrecorded.keepOnly(userId);
+                }
                 this.publishUnseen();
             }
             // Write results kept for this account go to the server once it is
@@ -680,6 +700,8 @@ export class InstanceAgentRuns {
             if (!nextUserId || !snapshot.scopeReady) resultsSentFor = null;
             else if (resultsSentFor !== snapshot.generation) {
                 resultsSentFor = snapshot.generation;
+                // The scope is known: what it no longer covers goes before anything is sent.
+                this.unrecorded.dropExcluded();
                 this.unrecorded.resume();
             }
         });
@@ -1028,27 +1050,111 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Zotero quits or Beaver shuts down: park each run that waits only on
-     * cards, close any other with 1000 and record its chat as interrupted,
-     * and end every session. Called once writes have settled.
+     * Zotero quits or Beaver shuts down: stop taking work, record the chats
+     * whose work is cut off, and close each session's socket now, except
+     * the one whose library write `keepOpenOwner` (`sessionOwner`) is still
+     * running, so that write is not cut off midway. Returns the function that
+     * closes that one socket once its write settled (or its wait ended), or
+     * null when no session's write runs. Synchronous: the records and marks
+     * are preference writes that never wait on a write. Only the first call
+     * acts; `shutdown` closes what is left and ends the sessions.
+     *
+     * A run waiting only on cards parks as its socket closes. Any other live
+     * run is recorded as interrupted (`noteShutdownCutOffAtom`), and so the
+     * next start offers to reopen its chat. A chat whose run was cut off, or
+     * whose fill was, is also marked `interrupted` when no window showed it
+     * and a response ran; one a stop from outside already ended is not.
+     * Shown chats are recorded first, so the records of chats no window
+     * showed are the newest.
      */
-    shutdown(reason: string): void {
+    cutOff(reason: string, { keepOpenOwner = null }: { keepOpenOwner?: string | null } = {}): (() => void) | null {
+        if (this.stopped) return null;
         this.closing = true;
         this.stopped = true;
         // No window applies or undoes an agent action any more.
         this.actionClaims.dispose();
-        for (const entry of [...this.sessions.values()]) {
+        const entries = [...this.sessions.values()];
+        const ordered = [...entries.filter((entry) => this.shown(entry)), ...entries.filter((entry) => !this.shown(entry))];
+        for (const entry of ordered) {
             try {
-                const ended = entry.session.store.set(closeWSConnectionForShutdownAtom, reason);
-                // A response cut off with no window showing it is marked for
-                // the next start; one waiting only on cards parked instead.
-                const threadId = entry.session.store.get(currentThreadIdAtom);
-                if (ended === 'interrupted' && threadId && !entry.endCause && !this.shown(entry) && this.responded(entry)) {
-                    this.markUnseen(threadId, 'interrupted');
-                }
+                this.noteCutOff(entry);
             } catch (error) {
-                logger(`agentRuns: closing session ${entry.session.id} failed: ${error}`, 1);
+                logger(`agentRuns: recording session ${entry.session.id} as cut off failed: ${error}`, 1);
             }
+        }
+        let keptOpen: SessionEntry | null = null;
+        for (const entry of entries) {
+            const owner = sessionOwner(entry.session);
+            // Its queued writes never run; a write it has running goes on.
+            Zotero.Beaver?.mutations?.cancelOwner(owner);
+            if (owner === keepOpenOwner) keptOpen = entry;
+            else this.closeForShutdown(entry, reason);
+        }
+        this.publishActivity();
+        return keptOpen ? () => this.closeForShutdown(keptOpen, reason) : null;
+    }
+
+    /** Whether the shutdown cut the session's work off: recorded and marked (`cutOff`). */
+    private noteCutOff(entry: SessionEntry): void {
+        const { session } = entry;
+        const stoppedBefore = !!entry.endCause;
+        // Whatever ends the session's work from now on marks nothing more.
+        latchEndCause(entry, { kind: 'shutdown' });
+        const fillCutOff = parkedOnJob(session);
+        const outcome = session.store.set(noteShutdownCutOffAtom, this.responded(entry));
+        const threadId = session.store.get(currentThreadIdAtom);
+        if ((outcome === 'interrupted' || fillCutOff) && threadId && !stoppedBefore && !this.shown(entry) && this.responded(entry)) {
+            this.markUnseen(threadId, 'interrupted');
+            entry.cutOffMark = outcome === 'interrupted' ? 'run' : 'fill';
+        }
+    }
+
+    /** Close the session's socket as the instance goes away (`closeWSConnectionForShutdownAtom`), once. */
+    private closeForShutdown(entry: SessionEntry, reason: string): void {
+        if (entry.closedForShutdown) return;
+        entry.closedForShutdown = true;
+        const { session } = entry;
+        // Read before closing, which abandons the run locally.
+        const wasLive = isRunActive(session.store.get(activeRunAtom));
+        // Parked on its cards by the server already: it needs the user, like one the close parks.
+        const outcome = parkedCards(session) ? 'parked' : outcomeOf(session);
+        try {
+            const ended = session.store.set(closeWSConnectionForShutdownAtom, reason, this.responded(entry));
+            this.settleCutOffMark(entry, ended, wasLive, outcome);
+        } catch (error) {
+            logger(`agentRuns: closing session ${entry.session.id} failed: ${error}`, 1);
+        }
+    }
+
+    /**
+     * The mark `noteCutOff` set for a cut-off run, against what the run did
+     * by the time its socket closed (the writing run's closes only once its
+     * write settled): still cut off, it stays `interrupted`; parked on its
+     * cards (by the close, or by the server before it), it is not marked;
+     * ended otherwise meanwhile, it is marked as it ended. The record that
+     * offers to reopen the chat follows the same outcome
+     * (`closeWSConnectionForShutdownAtom`).
+     */
+    private settleCutOffMark(entry: SessionEntry, ended: 'parked' | 'interrupted' | null, wasLive: boolean, outcome: UnseenOutcome | 'parked'): void {
+        if (entry.cutOffMark !== 'run' || ended === 'interrupted' || (ended === null && wasLive)) return;
+        const threadId = entry.session.store.get(currentThreadIdAtom);
+        if (!threadId) return;
+        if (ended === 'parked' || outcome === 'parked') {
+            if (this.unseen.clear(threadId)) this.publishUnseen();
+        } else {
+            this.markUnseen(threadId, outcome);
+        }
+    }
+
+    /**
+     * Zotero quits or Beaver shuts down: cut the runs off (`cutOff`) if that
+     * has not happened, close every socket still open, and end every session.
+     * Called once writes have settled.
+     */
+    shutdown(reason: string): void {
+        this.cutOff(reason);
+        for (const entry of [...this.sessions.values()]) {
+            this.closeForShutdown(entry, reason);
             try {
                 this.end(entry);
             } catch (error) {
@@ -1056,6 +1162,11 @@ export class InstanceAgentRuns {
             }
         }
         this.publishActivity();
+    }
+
+    /** Whether the instance stopped taking runs (`cutOff`): nothing opens or acquires a session any more. */
+    isShutDown(): boolean {
+        return this.stopped;
     }
 
     /**
@@ -1300,6 +1411,8 @@ export class InstanceAgentRuns {
             admissionsAtStart: 0,
             endCause: null,
             shownAtShutdown: false,
+            cutOffMark: null,
+            closedForShutdown: false,
             syncPause: null,
             cleanups: [],
         };
@@ -1589,7 +1702,7 @@ export class InstanceAgentRuns {
         }
         const parked = parkedCards(session);
         Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
-        if (parked || cause?.kind === 'list' || this.shown(entry) || !responded) return;
+        if (parked || cause?.kind === 'list' || cause?.kind === 'shutdown' || this.shown(entry) || !responded) return;
         this.markUnseen(threadId, outcomeOf(session));
     }
 

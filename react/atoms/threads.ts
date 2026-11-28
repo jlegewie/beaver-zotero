@@ -279,7 +279,8 @@ export const newThreadAtom = atom(
 
             if (!isCurrent()) return;
             const isLibraryTab = get(isLibraryTabAtom);
-            showChatSession(null);
+            // Once the instance shuts down the window starts no new chat.
+            if (!showChatSession(null)) return;
             const chat = runSessionStore();
             chat.set(currentThreadIdAtom, null);
             chat.set(currentThreadNameAtom, null);
@@ -417,8 +418,14 @@ export const loadThreadAtom = atom(
         },
     ): Promise<boolean> => {
         const held: { pending: PendingChatSession | null } = { pending: null };
+        /**
+         * Whether the instance the load began under still takes runs: once
+         * it shuts down, or an update replaces it, the load changes nothing.
+         */
+        const registry = Zotero.Beaver?.agentRuns;
+        const instanceLive = () => Zotero.Beaver?.agentRuns === registry && !registry?.isShutDown();
         const load = async (): Promise<boolean> => {
-        if (canCommit && !canCommit()) return false;
+        if (!instanceLive() || (canCommit && !canCommit())) return false;
         // A run going in the chat being left goes on in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
 
@@ -436,10 +443,10 @@ export const loadThreadAtom = atom(
         let committed = false;
         // A replacement preflight may be abandoned. Keep hydrating the displayed
         // navigation until another navigation commits, independently of spinner ownership.
-        const isCurrent = () => committed
+        const isCurrent = () => instanceLive() && (committed
             ? get(threadNavigationSeqAtom) === navigation
             : get(threadLoadRequestSeqAtom) === request &&
-                (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation;
+                (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation);
         const liveSet = set;
         // The chat's state is written to its run session's store, the
         // window's own state to `set`. A staged load prepares the session of
@@ -621,7 +628,9 @@ export const loadThreadAtom = atom(
         const loadedToolReturns = new Set<string>();
         try {
             if (!canCommit) {
-                port = showChatSession(threadId);
+                const shown = showChatSession(threadId);
+                if (!shown) return false;
+                port = shown;
                 chat = runSessionStore();
                 writerSeq = port.writerSeq();
                 holdsChat = chat.get(currentThreadIdAtom) === threadId;
@@ -846,7 +855,8 @@ export const loadThreadAtom = atom(
             // Gone from the backend: another device deleted it. Every window
             // that shows it leaves it for a new chat.
             const deleted = isApiError(error) && error.status === 404;
-            if (deleted) Zotero.Beaver.threads.markThreadDeleted(threadId);
+            // Told to the instance only while the one the load began under is live.
+            if (deleted && instanceLive()) Zotero.Beaver.threads.markThreadDeleted(threadId);
             if (!isCurrent()) return false;
             // Load failed, so any pending deep-link target can no longer be fulfilled.
             set(pendingScrollToRunAtom, null);

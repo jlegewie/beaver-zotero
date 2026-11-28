@@ -81,7 +81,7 @@ import { threadService } from '@beaver/agent-core/transport/threadService';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { getPref } from '../../utils/prefs';
-import { saveInterruptedThread } from '../../utils/interruptedThreadPrefs';
+import { forgetInterruptedRun, saveInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { AgentRun, BeaverAgentPrompt, ParkedCardAnswer, ResumeTrigger, RetryTrigger, isContinuationPrompt, isRunActive, isRunFinished } from '@beaver/agent-core/agents/types';
 import {
     threadRunsAtom,
@@ -3171,6 +3171,29 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
 });
 
 /**
+ * The instance begins to shut down: record whether this session's run is cut
+ * off, before its socket closes (`closeWSConnectionForShutdownAtom`), so the
+ * record never waits on a write still running.
+ *
+ * Returns `parks` for a run that waits only on cards (it parks as its socket
+ * closes, and is not interrupted), `interrupted` for a live run, and null when
+ * the session has no live run of its own. A live run the server admitted
+ * (`admitted`) is recorded, so the next start offers to reopen its chat; one
+ * it never took has nothing there to continue.
+ */
+export const noteShutdownCutOffAtom = sessionAction('noteShutdownCutOff',
+    (get, _set, admitted: boolean): 'parks' | 'interrupted' | null => {
+        const session = sessionOf(get);
+        if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) return null;
+        if (parkableRunId(get, session)) return 'parks';
+        const activeRun = get(activeRunAtom);
+        if (!activeRun || !isRunActive(activeRun)) return null;
+        if (admitted && rememberInterruptedThread(session, get)) session.cutOffRecordedRunId = activeRun.id;
+        return 'interrupted';
+    },
+);
+
+/**
  * Close because the instance is going away (Zotero quits or Beaver shuts
  * down): the registry closes each session this way.
  *
@@ -3180,18 +3203,32 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
  * abandon, so skip.
  *
  * `reason` is logged server-side as the disconnect path. A run cut off is
- * recorded, so the next start offers to reopen its chat.
+ * recorded, so the next start offers to reopen its chat, unless the server
+ * never admitted it (`admitted` false); a record made when the shutdown began
+ * (`noteShutdownCutOffAtom`) for a run that has since ended or parked is taken
+ * back.
  */
 export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnectionForShutdown',
     (
         get,
         set,
         reason: string,
+        admitted: boolean = true,
     ): 'parked' | 'interrupted' | null => {
         const session = sessionOf(get);
         // Latch first: a send still preparing has nothing to close or abandon.
         session.clientShutDown = true;
-        if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) { releaseWriter(session); return null; }
+        const recorded = session.cutOffRecordedRunId;
+        session.cutOffRecordedRunId = null;
+        const takeBackRecord = () => {
+            const threadId = get(currentThreadIdAtom);
+            if (recorded && threadId) forgetInterruptedRun(threadId, recorded);
+        };
+        if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) {
+            if (!isRunActive(get(activeRunAtom))) takeBackRecord();
+            releaseWriter(session);
+            return null;
+        }
         // A run waiting only on cards parks rather than ending with the
         // client, so they can be answered next time. Best effort: the server
         // also parks such a run when its socket closes.
@@ -3200,9 +3237,13 @@ export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnection
             return !!parkRunId && session.agentService.sendPark(parkRunId);
         })();
         session.agentService.close(1000, reason);
-        // A parked run was not interrupted: its card is waiting in the chat.
-        if (!parked) rememberInterruptedThread(session, get);
         const interrupted = !parked && isRunActive(get(activeRunAtom));
+        // A parked run was not interrupted: its card is waiting in the chat.
+        if (interrupted) {
+            if (admitted && get(activeRunAtom)?.id !== recorded) rememberInterruptedThread(session, get);
+        } else {
+            takeBackRecord();
+        }
         set(abandonActiveRunLocallyAtom);
         return parked ? 'parked' : interrupted ? 'interrupted' : null;
     },
@@ -3217,13 +3258,13 @@ export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnection
  * first run; there is nothing to reopen in that window. The account is stamped
  * on the record because the next session may start under a different one.
  */
-function rememberInterruptedThread(session: RunSession, get: Getter): void {
+function rememberInterruptedThread(session: RunSession, get: Getter): boolean {
     const activeRun = get(activeRunAtom);
-    if (!activeRun || !isRunActive(activeRun)) return;
+    if (!activeRun || !isRunActive(activeRun)) return false;
 
     const threadId = get(currentThreadIdAtom) || activeRun.thread_id;
     const userId = session.host.getUserId();
-    if (!threadId || !userId) return;
+    if (!threadId || !userId) return false;
 
     saveInterruptedThread({
         threadId,
@@ -3231,6 +3272,7 @@ function rememberInterruptedThread(session: RunSession, get: Getter): void {
         threadName: get(currentThreadNameAtom),
         runId: activeRun.id,
     });
+    return true;
 }
 
 /**

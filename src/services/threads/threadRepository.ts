@@ -236,6 +236,16 @@ export class ThreadRepository {
             this.listeners.delete(listener);
         };
     }
+    /**
+     * Whether a response to a request sent under `generation` (`stamp()`)
+     * may still change the repository: the account is the same, and the
+     * instance has not begun to shut down. An update replaces the instance,
+     * whose disposal starts a new generation, so a late answer to the old
+     * one changes nothing either.
+     */
+    private owns(generation: number): boolean {
+        return generation === this.generation && !Zotero.Beaver?.agentRuns?.isShutDown();
+    }
     private change(patch: Partial<ThreadRepositorySnapshot>): void {
         Object.assign(this, patch);
         for (const listener of [...this.listeners]) {
@@ -254,7 +264,7 @@ export class ThreadRepository {
         stamp: ThreadWriteStamp;
     }) {
         if (threads.length === 0) return;
-        if (stamp.generation !== this.generation) return;
+        if (!this.owns(stamp.generation)) return;
         const pinsMovedSince = stamp.pinSeq !== this.pinSeq;
         const entities = this.entities;
         const next = new Map(entities);
@@ -309,7 +319,7 @@ export class ThreadRepository {
         generation: number,
         patch: (view: ThreadListViewState) => ThreadListViewState,
     ): void {
-        if (generation !== this.generation) return;
+        if (!this.owns(generation)) return;
         const views = this.views;
         const next = new Map(views);
         next.set(key, patch(views.get(key) ?? EMPTY_THREAD_VIEW));
@@ -345,7 +355,7 @@ export class ThreadRepository {
         }
         if (this.inFlight.has(requestKey)) return;
         this.inFlight.add(requestKey);
-        const ownsStore = () => stamp.generation === this.generation;
+        const ownsStore = () => this.owns(stamp.generation);
         try {
             if (tracksStatus) {
                 this.patchView(key, stamp.generation, (v) => ({
@@ -511,7 +521,7 @@ export class ThreadRepository {
         scope?: ZoteroInstanceRef;
     }): void {
         if (rows.length >= MAX_PINNED) return;
-        if (stamp.generation !== this.generation) return;
+        if (!this.owns(stamp.generation)) return;
         if (stamp.revision !== this.revision || stamp.pinSeq !== this.pinSeq)
             return;
         const stillPinned = new Set(rows.map((t) => t.id));
@@ -596,7 +606,7 @@ export class ThreadRepository {
         const generation = this.generation;
         this.change({ pinSeq: this.pinSeq + 1 });
         const canApply = () =>
-            stillOwnsLock() && this.generation === generation;
+            stillOwnsLock() && this.owns(generation);
         const applyConfirmedState = (confirmedPinned: boolean) => {
             if (!canApply()) return;
             this.updateThread({
@@ -774,7 +784,7 @@ export class ThreadRepository {
         const generation = this.generation;
         const previous = this.mutationTails.get(id);
         const invoke = async () => {
-            if (generation !== this.generation || this.tombstones.has(id))
+            if (!this.owns(generation) || this.tombstones.has(id))
                 throw new Error("Chat is no longer available");
             this.changedAt.set(id, ++this.revision);
             return operation();
@@ -803,7 +813,7 @@ export class ThreadRepository {
             .getThread(id)
             .then((row) => {
                 if (
-                    stamp.generation !== this.generation ||
+                    !this.owns(stamp.generation) ||
                     this.tombstones.has(id)
                 )
                     throw new Error("Chat is no longer available");
@@ -834,7 +844,7 @@ export class ThreadRepository {
             const row = await threadService.renameThread(id, name).catch((error) => {
                 throw this.recordNotFound(id, stamp.generation, error);
             });
-            if (stamp.generation !== this.generation) return;
+            if (!this.owns(stamp.generation)) return;
             this.upsertThreads({
                 threads: [threadModelToThreadData(row)],
                 stamp,
@@ -870,7 +880,7 @@ export class ThreadRepository {
      * Returns `error`, to throw on.
      */
     recordNotFound(id: string, generation: number, error: unknown): unknown {
-        if (generation === this.generation && isThreadNotFound(error)) this.markThreadDeleted(id);
+        if (this.owns(generation) && isThreadNotFound(error)) this.markThreadDeleted(id);
         return error;
     }
     /**

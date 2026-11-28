@@ -14,6 +14,7 @@ vi.mock("@beaver/agent-core/transport/threadService", async (importOriginal) => 
 }));
 import { ThreadRepository, resolveThreadView } from "../../../src/services/threads/threadRepository";
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
+import { ApiError } from "@beaver/agent-core/types/apiErrors";
 const row = (name = "old") => ({
     id: "t",
     name,
@@ -148,6 +149,7 @@ describe("shared thread cache", () => {
                 }),
                 chatDeleted: vi.fn(),
                 giveUpMessages: vi.fn(),
+                isShutDown: () => false,
             };
             const publish = vi.fn();
             Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish } });
@@ -215,7 +217,7 @@ describe("shared thread cache", () => {
                 const presence = Zotero.Beaver.presence;
                 const sessionClaim = presence.claim("session:s1", "t", 0, "session:s1")!;
                 // The Stop is held until the retry's removal has committed.
-                const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn(), giveUpMessages: vi.fn() };
+                const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn(), giveUpMessages: vi.fn(), isShutDown: () => false };
                 Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
                 repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
                 api.deleteThread.mockResolvedValue(undefined);
@@ -236,7 +238,7 @@ describe("shared thread cache", () => {
 
         it("waits for the server to end a response a Stop just ended, though nothing runs here any more", async () => {
             // The registry reports the Stop asked of the chat's session just before.
-            const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn(), giveUpMessages: vi.fn() };
+            const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn(), giveUpMessages: vi.fn(), isShutDown: () => false };
             Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
             repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
             api.deleteThread.mockRejectedValueOnce(busy).mockResolvedValueOnce(undefined);
@@ -248,7 +250,7 @@ describe("shared thread cache", () => {
         });
 
         it("does not wait on a chat that responds on another device", async () => {
-            const agentRuns = { stopForDeletion: vi.fn(async () => false), chatDeleted: vi.fn(), giveUpMessages: vi.fn() };
+            const agentRuns = { stopForDeletion: vi.fn(async () => false), chatDeleted: vi.fn(), giveUpMessages: vi.fn(), isShutDown: () => false };
             Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });
             api.deleteThread.mockRejectedValue(busy);
 
@@ -536,7 +538,7 @@ describe("shared thread cache", () => {
         const publish = vi.fn();
         const beaver = (Zotero as any).Beaver;
         const { agentRuns, runtime } = beaver;
-        beaver.agentRuns = { chatDeleted };
+        beaver.agentRuns = { chatDeleted, isShutDown: () => false };
         beaver.runtime = { ...runtime, publish };
         try {
             repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
@@ -549,6 +551,26 @@ describe("shared thread cache", () => {
             expect(publish).toHaveBeenCalledExactlyOnceWith('threads:deleted', { threadId: 't', deletedHere: false });
         } finally {
             Object.assign(beaver, { agentRuns, runtime });
+        }
+    });
+
+    it('changes nothing for an answer that arrives once the instance has begun to shut down', () => {
+        const chatDeleted = vi.fn();
+        const beaver = (Zotero as any).Beaver;
+        const { agentRuns } = beaver;
+        let shutDown = false;
+        beaver.agentRuns = { chatDeleted, isShutDown: () => shutDown };
+        try {
+            const stamp = repo.stamp();
+            shutDown = true;
+            // A list answer and a 404 sent before the shutdown began.
+            repo.upsertThreads({ threads: [entity], stamp });
+            repo.recordNotFound('t', stamp.generation, new ApiError(404, 'Not Found'));
+            expect(repo.getSnapshot().entities.has('t')).toBe(false);
+            expect(beaver.presence.isDeleted('t')).toBe(false);
+            expect(chatDeleted).not.toHaveBeenCalled();
+        } finally {
+            beaver.agentRuns = agentRuns;
         }
     });
 

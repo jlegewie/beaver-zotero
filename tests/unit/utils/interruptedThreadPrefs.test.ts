@@ -8,6 +8,7 @@ import {
     takeInterruptedThread,
     saveInterruptedThread,
     forgetInterruptedThread,
+    forgetInterruptedRun,
 } from '../../../src/utils/interruptedThreadPrefs';
 
 const PREF_KEY = 'extensions.zotero.beaver.interruptedThread';
@@ -171,5 +172,22 @@ describe('interrupted run list', () => {
         expect(getInterruptedThreads()).toHaveLength(20);
         expect(takeInterruptedThread('other')).toBeNull();
         expect(takeInterruptedThread('u')?.threadId).toBe('29');
+    });
+    it('drops records already presented before any record still waiting for its popup', () => {
+        for (let index = 0; index < 15; index++) saveInterruptedThread({ threadId: `old-${index}`, runId: 'r', userId: 'u', threadName: null });
+        for (let index = 0; index < 15; index++) takeInterruptedThread('u');
+        // A quit cuts off more chats than the list keeps beside the shown ones.
+        for (let index = 0; index < 18; index++) saveInterruptedThread({ threadId: `new-${index}`, runId: 'r', userId: 'u', threadName: null });
+        const records = getInterruptedThreads();
+        expect(records).toHaveLength(20);
+        expect(records.filter((record) => !record.presented).map((record) => record.threadId)).toHaveLength(18);
+        // The presented ones that stay are the newest of them.
+        expect(records.filter((record) => record.presented).map((record) => record.threadId)).toEqual(['old-14', 'old-13']);
+    });
+    it('takes back the record of one run only', () => {
+        saveInterruptedThread({ threadId: 't', runId: 'r1', userId: 'u', threadName: null });
+        saveInterruptedThread({ threadId: 't', runId: 'r2', userId: 'u', threadName: null });
+        forgetInterruptedRun('t', 'r2');
+        expect(getInterruptedThreads().map((record) => record.runId)).toEqual(['r1']);
     });
 });

@@ -85,6 +85,12 @@ export class RunSession {
      */
     clientShutDown = false;
 
+    /**
+     * The run this session recorded as cut off when the instance began to
+     * shut down (`noteShutdownCutOffAtom`), before its socket closed.
+     */
+    cutOffRecordedRunId: string | null = null;
+
     /** Set while a parked-run resume is being started, before its run is installed. */
     parkedResumeStarting = false;
 

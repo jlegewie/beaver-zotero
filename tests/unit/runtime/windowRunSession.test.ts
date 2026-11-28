@@ -39,12 +39,21 @@ describe('a new chat in a window', () => {
 
     it('reuses the empty new chat the window shows', () => {
         const shown = getSessionPort().sessionId;
-        expect(showChatSession(null).sessionId).toBe(shown);
+        expect(showChatSession(null)!.sessionId).toBe(shown);
+    });
+
+    it('opens no session once the instance shuts down, and tells its caller so', () => {
+        const shown = getSessionPort().sessionId;
+        store.set(messagesOnTheirWayAtom, withMessageOnItsWay(shown, { canceled: false }));
+        (globalThis as any).Zotero.Beaver.agentRuns.cutOff('Zotero quitting');
+        expect(showChatSession(null)).toBeNull();
+        expect(showChatSession('thread-1')).toBeNull();
+        expect(getSessionPort().sessionId).toBe(shown);
     });
 
     it('is a chat of its own while a message the window sent in the new chat it shows is still on its way', () => {
         const shown = getSessionPort().sessionId;
         store.set(messagesOnTheirWayAtom, withMessageOnItsWay(shown, { canceled: false }));
-        expect(showChatSession(null).sessionId).not.toBe(shown);
+        expect(showChatSession(null)!.sessionId).not.toBe(shown);
     });
 });

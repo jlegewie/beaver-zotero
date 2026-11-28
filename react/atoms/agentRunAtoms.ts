@@ -872,8 +872,9 @@ export const sendWSMessageAtom = atom(null, (get, set, message: string, options?
  * Clear the current thread and start fresh
  */
 export const clearThreadAtom = atom(null, (_get, set) => {
-    // A run going in the chat shown goes on in its session.
-    showChatSession(null);
+    // A run going in the chat shown goes on in its session. Once the
+    // instance shuts down the window clears nothing.
+    if (!showChatSession(null)) return;
     const chat = runSessionStore();
     chat.set(threadRunsAtom, []);
     chat.set(activeRunAtom, null);

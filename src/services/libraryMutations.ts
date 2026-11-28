@@ -22,11 +22,23 @@ export class LibraryMutations {
     private closedOwners = new Set<string>();
     private sequence = 0;
     private active: string | null = null;
+    /** The owner of the operation running now, if it named one. */
+    private activeOwner: string | null = null;
     private activeStartedAt: number | null = null;
     private settlement: Promise<void> = Promise.resolve();
 
     getSnapshot() {
         return { pending: this.queue.length, active: this.active, activeStartedAt: this.activeStartedAt, closing: this.closing };
+    }
+
+    /** The owner of the operation running now; null when none runs or it named no owner. */
+    runningOwner(): string | null {
+        return this.active ? this.activeOwner : null;
+    }
+
+    /** Resolves once the operation running now has settled (at once when none runs). */
+    runningSettled(): Promise<void> {
+        return this.settlement;
     }
 
     cancelOwner(owner: string): void {
@@ -56,6 +68,7 @@ export class LibraryMutations {
                 start: async () => {
                     cleanup();
                     this.active = token;
+                    this.activeOwner = options.owner ?? null;
                     this.activeStartedAt = Date.now();
                     try {
                         assertAvailable();
@@ -69,6 +82,7 @@ export class LibraryMutations {
                     } finally {
                         this.release(token);
                         this.active = null;
+                        this.activeOwner = null;
                         this.activeStartedAt = null;
                     }
                 },

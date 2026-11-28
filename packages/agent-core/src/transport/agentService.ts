@@ -405,8 +405,7 @@ export class AgentService {
     private reportUndeliveredActions(run: RunLink): void {
         const report = run.callbacks.onUndeliveredActions;
         if (!report || !run.hasActionReplies) return;
-        void run.unconfirmedAppliedActions().then((actions) => {
-            if (actions.length === 0) return;
+        run.reportUnconfirmedAppliedActions((actions) => {
             logger(`AgentService: Run ${run.runId} ended with ${actions.length} applied action(s) the server may not have received`, 1);
             this.noteRunEvent(run.runId, 'undelivered_actions', actions.map((action) => action.actionId).join(','));
             report({ runId: run.runId, actions });

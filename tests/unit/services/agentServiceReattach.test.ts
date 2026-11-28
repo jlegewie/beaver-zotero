@@ -780,6 +780,35 @@ describe('AgentService run reattach', () => {
             });
         });
 
+        it('reports an applied action at once though the action after it never settles, and that one once it does', async () => {
+            const { execute, finishes, provider } = serializedExecute();
+            const service = new AgentService('https://api.example.com', provider);
+            const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
+            const first = await startRun(service, callbacks);
+            first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
+            first.emitMessage({ event: 'agent_action_execute', request_id: 'req-2', action_id: 'a2' });
+            await flush();
+            finishes[0](applied('req-1'));
+            await flush();
+            expect(execute).toHaveBeenCalledTimes(2);
+            first.emitClose(1006);
+            const { socket: second } = await reattach(service);
+            second.emitMessage({ event: 'reattach_unavailable', run_id: RUN_ID, reason: 'bad_token' });
+            await flush();
+
+            expect(callbacks.onUndeliveredActions).toHaveBeenCalledExactlyOnceWith({
+                runId: RUN_ID,
+                actions: [{ actionId: 'a1', resultData: {}, executed: expect.objectContaining({ actionId: 'a1' }) }],
+            });
+
+            finishes[1](applied('req-2'));
+            await flush();
+            expect(callbacks.onUndeliveredActions).toHaveBeenLastCalledWith({
+                runId: RUN_ID,
+                actions: [{ actionId: 'a2', resultData: {}, executed: expect.objectContaining({ actionId: 'a2' }) }],
+            });
+        });
+
         it('reports an applied action when the socket opened to reattach fails with an error', async () => {
             const { finishes, provider } = serializedExecute();
             const service = new AgentService('https://api.example.com', provider);

@@ -38,6 +38,12 @@ export function useInterruptedThreadPopup() {
         // at start, so wait for it rather than dropping the record.
         if (!isAuthenticated || !userId) return;
 
+        // The records are written as the instance shuts down, while its
+        // windows are still open: a window that is about to close shows
+        // nothing, so it must not take a record either. The next start offers
+        // them.
+        if (Zotero.Beaver?.agentRuns?.isShutDown()) return;
+
         // Don't compete with the version-update popup, which is a multi-step
         // tour shown at exactly the same moment after an upgrade. The record
         // survives, so this runs again once that popup is dismissed.

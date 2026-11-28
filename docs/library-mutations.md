@@ -35,7 +35,8 @@ change stops a session's runs while its chat stays open, the session takes a new
 cancelled, and the chat's next runs write as before. An executing job retains the
 queue and its sync-pause token until its actual work settles. Timeouts and cancellation
 must not race a still-running save and release the lock early. Plugin disposal closes
-admission and awaits active work before disposing shared resources.
+admission and awaits active work before disposing shared resources; a quit awaits it for
+a bounded time (`endRuns` in `src/hooks.ts`), and the account is disposed only after.
 
 While a window applies, undoes or refreshes an agent action, it holds the action's id in
 `Zotero.Beaver.agentRuns.actionClaims` (`src/services/agentRuns/actionClaims.ts`), which

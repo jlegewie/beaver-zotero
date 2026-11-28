@@ -253,7 +253,7 @@ describe('results of writes that never reached the server', () => {
         store.set(threadAgentActionsAtom, []);
     });
 
-    it('of another account are neither shown nor sent, and stay kept for when it signs in again', async () => {
+    it('are neither shown nor sent while another account is signed in, and are sent once theirs is again', async () => {
         let userId = 'user-a';
         (globalThis as any).Zotero.Beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
         try {
@@ -279,7 +279,7 @@ describe('results of writes that never reached the server', () => {
         }
     });
 
-    it('belong to the account that ran them, also when another signed in before they were reported', async () => {
+    it('are not kept for an account another one replaced before they were reported', async () => {
         let userId = 'user-b';
         (globalThis as any).Zotero.Beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
         try {
@@ -290,7 +290,7 @@ describe('results of writes that never reached the server', () => {
             expect(results.get('action-1')).toBeUndefined();
             expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('error');
             userId = 'user-a';
-            expect(results.get('action-1')).toMatchObject({ userId: 'user-a' });
+            expect(results.get('action-1')).toBeUndefined();
         } finally {
             delete (globalThis as any).Zotero.Beaver.account;
         }
@@ -331,5 +331,187 @@ describe('results of writes that never reached the server', () => {
             expect(results.latest(undone)).toBe(undone);
             expect(chatActionsAsShown([pending], [{ action: undone, partial: false }], new Set(['run-1']))[0].status).toBe('undone');
         });
+    });
+});
+
+describe('results of writes kept across a restart', () => {
+    let stored: string;
+    const storage = { read: () => stored, write: (value: string) => { stored = value; } };
+    let userId: string | null;
+    const runScope = (user = 'user-a') => ({ userId: user, libraries: [1] });
+    const ok = { success: true, run_id: 'run-1', updated: 1, errors: [] } as any;
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        stored = '';
+        userId = 'user-a';
+        (globalThis as any).Zotero.Beaver = {
+            ...((globalThis as any).Zotero.Beaver ?? {}),
+            account: { getSnapshot: () => ({ session: userId ? { user: { id: userId } } : null }) },
+            libraryScopeInitialized: true,
+            searchableLibraryIds: [1],
+        };
+    });
+
+    afterEach(() => {
+        delete (globalThis as any).Zotero.Beaver.account;
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+
+    /** Zotero quits with the server unreachable: the result is kept, and stored. */
+    async function keptAtQuit(user = 'user-a'): Promise<void> {
+        const before = new UnrecordedResults(() => {}, storage);
+        vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+        void before.record(info, runScope(user), 'thread-1');
+        await vi.advanceTimersByTimeAsync(0);
+        before.dispose();
+        vi.restoreAllMocks();
+    }
+
+    it('are shown and acknowledged once after the next start, under the account that ran them', async () => {
+        await keptAtQuit();
+        expect(JSON.parse(stored)).toEqual([['action-1', expect.objectContaining({ runId: 'run-1', userId: 'user-a', threadId: 'thread-1' })]]);
+
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
+        const after = new UnrecordedResults(() => {}, storage);
+        // Shown applied before the server has it, so it is not offered again.
+        expect(after.latest(unconfirmed)).toMatchObject({ status: 'applied' });
+        expect(after.get('action-1')).toMatchObject({ resultData: { zotero_key: 'NOTE1234' } });
+
+        after.resume();
+        await vi.advanceTimersByTimeAsync(0);
+        after.resume();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ack).toHaveBeenCalledExactlyOnceWith('run-1', [{ action_id: 'action-1', result_data: { zotero_key: 'NOTE1234' } }], expect.objectContaining({ onlyUndecided: true }));
+        expect(after.get('action-1')).toBeUndefined();
+        expect(stored).toBe('');
+        after.dispose();
+    });
+
+    it('are dropped, never sent, once another account signs in', async () => {
+        await keptAtQuit();
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
+        userId = 'user-b';
+        const after = new UnrecordedResults(() => {}, storage);
+        after.resume();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ack).not.toHaveBeenCalled();
+        after.keepOnly('user-b');
+        expect(stored).toBe('');
+        userId = 'user-a';
+        after.resume();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ack).not.toHaveBeenCalled();
+        after.dispose();
+    });
+
+    describe('reported late, as a run ends after the account or the library scope changed', () => {
+        it.each([
+            ['the same account', 'still searchable', true],
+            ['the same account', 'excluded since', false],
+            ['an account that replaced it', 'still searchable', false],
+            ['an account that replaced it', 'excluded since', false],
+            ['nobody, signed out since', 'still searchable', true],
+            ['nobody, signed out since', 'excluded since', false],
+        ])('are kept and stored, with %s signed in and the library %s, only for the account that ran them in its scope', async (account, library, kept) => {
+            const results = new UnrecordedResults(() => {}, storage);
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1, 2];
+            results.keepOnly('user-a');
+            if (library === 'excluded since') {
+                (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
+                results.dropExcluded();
+            }
+            if (account === 'an account that replaced it') {
+                userId = 'user-b';
+                results.keepOnly('user-b');
+            }
+            if (account === 'nobody, signed out since') userId = null;
+
+            void results.record(info, { userId: 'user-a', libraries: [1, 2] }, 'thread-1');
+            await vi.advanceTimersByTimeAsync(0);
+
+            expect(stored ? JSON.parse(stored) : []).toHaveLength(kept ? 1 : 0);
+            userId = 'user-a';
+            expect(!!results.get('action-1')).toBe(kept);
+            results.dispose();
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
+        });
+
+        it('stored before a restart are dropped, never sent, when the scope known after it no longer covers their library', async () => {
+            await keptAtQuit();
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [2];
+            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
+            const after = new UnrecordedResults(() => {}, storage);
+            // Signed in, scope known: what it no longer covers goes, then the rest is sent.
+            after.keepOnly('user-a');
+            after.dropExcluded();
+            after.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(ack).not.toHaveBeenCalled();
+            expect(stored).toBe('');
+            after.dispose();
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
+        });
+
+        it('are dropped from the stored copy as soon as one of their libraries is excluded', async () => {
+            const results = new UnrecordedResults(() => {}, storage);
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1, 2];
+            void results.record(info, { userId: 'user-a', libraries: [1, 2] }, 'thread-1');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(JSON.parse(stored)).toHaveLength(1);
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
+            results.dropExcluded();
+            expect(stored).toBe('');
+            expect(results.get('action-1')).toBeUndefined();
+            results.dispose();
+        });
+    });
+
+    it('are stored when Zotero applied the write after the instance began to shut down', async () => {
+        const results = new UnrecordedResults(() => {}, storage);
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
+        results.dispose();
+        await results.record(info, runScope(), 'thread-1');
+        expect(ack).not.toHaveBeenCalled();
+        expect(JSON.parse(stored)).toEqual([['action-1', expect.objectContaining({ runId: 'run-1' })]]);
+    });
+
+    it('are stored bounded in number, age and size, without a result whose library was excluded since', async () => {
+        vi.setSystemTime(new Date('2026-11-01T00:00:00Z'));
+        vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+        const results = new UnrecordedResults(() => {}, storage);
+        for (let index = 0; index < 60; index++) {
+            void results.record({ runId: `run-${index}`, actions: [{ actionId: `action-${index}`, resultData: { index } }] } as any, runScope(), null);
+            await vi.advanceTimersByTimeAsync(1);
+        }
+        let kept = JSON.parse(stored) as Array<[string, unknown]>;
+        expect(kept).toHaveLength(50);
+        expect(kept[0][0]).toBe('action-59');
+
+        // One result far larger than the bound on the stored copy: it is left out, the others stay.
+        void results.record({ runId: 'run-big', actions: [{ actionId: 'action-big', resultData: { text: 'x'.repeat(250_000) } }] } as any, runScope(), null);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(stored.length).toBeLessThanOrEqual(200_000);
+        expect(stored).not.toContain('action-big');
+        expect(JSON.parse(stored)).toHaveLength(50);
+
+        // A library excluded since: none of its results stays stored.
+        (globalThis as any).Zotero.Beaver.searchableLibraryIds = [2];
+        results.forget(['action-0']);
+        expect(stored).toBe('');
+        (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
+        results.forget(['action-1']);
+        kept = JSON.parse(stored);
+        expect(kept.length).toBeGreaterThan(0);
+        results.dispose();
+
+        // A week later, the next start drops them.
+        vi.setSystemTime(new Date('2026-11-09T00:00:00Z'));
+        const later = new UnrecordedResults(() => {}, storage);
+        expect(later.get('action-59')).toBeUndefined();
+        later.dispose();
     });
 });

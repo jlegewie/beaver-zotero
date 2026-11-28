@@ -314,7 +314,7 @@ describe('chat navigation', () => {
         it('is asked for when the chat opens, or a new chat starts for one typed in a new chat', async () => {
             initializeWindowRuntime({ id: 'window-1', status: 'ready', hostWindow: {} } as any);
             const takeUnsentMessage = vi.fn(() => null);
-            (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, agentRuns: { takeUnsentMessage, peekUnsentMessage: takeUnsentMessage } };
+            (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, agentRuns: { takeUnsentMessage, peekUnsentMessage: takeUnsentMessage, isShutDown: () => false } };
             onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.agentRuns; });
 
             expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);

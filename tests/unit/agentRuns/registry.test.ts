@@ -45,6 +45,7 @@ import { fakeViewer } from '../../helpers/runViewer';
 import { createViewerRunHost, type RunViewer } from '../../../src/services/agentRuns/runViewer';
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 import { ThreadPresence } from '../../../src/services/threads/threadPresence';
+import { sessionOwner } from '../../../src/services/agentRuns/sessionPort';
 
 /** A window's viewer whose methods are `vi.fn()`s, except those given. */
 const viewer = fakeViewer;
@@ -128,10 +129,11 @@ describe('the instance\'s run sessions', () => {
         expect(claims.tryClaim(['a5'], 'window-2')).toEqual([]);
     });
 
-    it('sends the write results kept for an account once it signs in and its library scope is known', () => {
+    it('sends the write results kept for an account once it signs in and its library scope is known, after dropping what the scope no longer covers', () => {
         let listener: ((snapshot: any) => void) | null = null;
         const account = { subscribe: (next: typeof listener) => { listener = next; next!({ generation: 1, session: null, scopeReady: false }); return () => {}; } } as any;
         const resume = vi.spyOn(runs.unrecorded, 'resume').mockImplementation(() => {});
+        const drop = vi.spyOn(runs.unrecorded, 'dropExcluded');
         runs.start(account);
         const user = { user: { id: 'user-1' } };
 
@@ -139,6 +141,8 @@ describe('the instance\'s run sessions', () => {
         expect(resume).not.toHaveBeenCalled();
         listener!({ generation: 2, session: user, scopeReady: true });
         expect(resume).toHaveBeenCalledOnce();
+        // What the scope no longer covers goes first.
+        expect(drop.mock.invocationCallOrder.at(-1)).toBeLessThan(resume.mock.invocationCallOrder[0]);
         // Later snapshots of the same sign-in (a profile refresh) send nothing again.
         listener!({ generation: 2, session: user, scopeReady: true });
         expect(resume).toHaveBeenCalledOnce();
@@ -1662,6 +1666,157 @@ describe('the instance\'s run sessions', () => {
             await flush();
             runs.shutdown('Zotero is quitting');
             expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted', 'thread-4': 'interrupted' });
+        });
+
+        describe('the shutdown cutting runs off', () => {
+            /** Preference store behind `Zotero.Prefs`, so the interrupted records round-trip. */
+            let prefs: Record<string, unknown>;
+            const records = () => JSON.parse((prefs['extensions.zotero.beaver.interruptedThread'] as string) || '[]') as Array<{ threadId: string; runId?: string }>;
+            const sessionOf = (port: { sessionId: string }) => (runs as any).sessions.get(port.sessionId).session;
+            /** The sessions whose socket was closed, by session id, in order. */
+            let closed: string[];
+
+            beforeEach(() => {
+                prefs = {};
+                vi.mocked(Zotero.Prefs.get).mockImplementation((key: string) => prefs[key] as any);
+                vi.mocked(Zotero.Prefs.set).mockImplementation((key: string, value: any) => { prefs[key] = value; return value; });
+                onTestFinished(() => {
+                    vi.mocked(Zotero.Prefs.get).mockImplementation(() => undefined as any);
+                    vi.mocked(Zotero.Prefs.set).mockImplementation(() => undefined as any);
+                });
+                closed = [];
+                vi.spyOn(AgentService.prototype, 'isConnected').mockReturnValue(true);
+                vi.spyOn(AgentService.prototype, 'close').mockImplementation(function (this: AgentService) {
+                    const entry = [...(runs as any).sessions.values()].find((candidate: any) => candidate.session.agentService === this);
+                    if (entry) closed.push(entry.session.id);
+                });
+            });
+
+            it('records and closes every cut-off run at once, except the one whose library write is running, which closes when told its write settled', async () => {
+                const streamingChat = await background('thread-1');
+                const writingChat = await background('thread-2');
+                const writingOwner = sessionOwner(sessionOf(writingChat));
+
+                runs.beginShutdown();
+                const closeWriting = runs.cutOff('Zotero quitting', { keepOpenOwner: writingOwner });
+
+                // Both are recorded and marked before any write is waited for.
+                expect(records().map((record) => record.threadId).sort()).toEqual(['thread-1', 'thread-2']);
+                expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted', 'thread-2': 'interrupted' });
+                expect(closed).toEqual([streamingChat.sessionId]);
+                // Neither run's queued writes run any more; the running one goes on.
+                expect(beaver().mutations.cancelOwner).toHaveBeenCalledWith(writingOwner);
+                expect(() => runs.acquire('holder-new', 'thread-3')).toThrow(/shut down/);
+                expect(runs.isShutDown()).toBe(true);
+
+                // The write settled: its socket closes, and nothing is recorded twice.
+                closeWriting!();
+                expect(closed).toEqual([streamingChat.sessionId, writingChat.sessionId]);
+                expect(records()).toHaveLength(2);
+                // Cut off once only: a later call does nothing.
+                expect(runs.cutOff('Zotero quitting')).toBeNull();
+                runs.shutdown('Zotero quitting');
+                expect(runs.list()).toEqual([]);
+                expect(records()).toHaveLength(2);
+            });
+
+            it('takes back the record of a run that ended while its write settled', async () => {
+                const writingChat = await background('thread-2');
+                runs.beginShutdown();
+                const closeWriting = runs.cutOff('Zotero quitting', { keepOpenOwner: sessionOwner(sessionOf(writingChat)) });
+                expect(records()).toHaveLength(1);
+
+                writingChat.set('activeRun', { ...streaming(), status: 'completed' });
+                closeWriting!();
+                expect(records()).toEqual([]);
+            });
+
+            it.each([
+                ['is still cut off', (port: any) => port, 'interrupted', 1],
+                ['finished', (port: any) => port.set('activeRun', { ...streaming(), status: 'completed' }), 'finished', 0],
+                ['failed', (port: any) => port.set('activeRun', { ...streaming(), status: 'error' }), 'failed', 0],
+                // The server parked it on its card before the socket closed.
+                ['was parked on its card by the server', (port: any) => {
+                    port.set('activeRun', null);
+                    port.set('threadRuns', [{ ...parkedRun(), thread_id: 'thread-2' }]);
+                }, undefined, 0],
+                // A run waiting only on its card parks as its socket closes.
+                ['waits on its card', (port: any) => {
+                    port.set('activeRun', { ...streaming(), status: 'awaiting_deferred' });
+                    port.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+                }, undefined, 0],
+            ])('marks a chat no window showed by what its run did while its write settled: it %s', async (_case, meanwhile, mark, recordsLeft) => {
+                vi.spyOn(AgentService.prototype, 'sendPark').mockReturnValue(true);
+                const writingChat = await background('thread-2');
+                runs.beginShutdown();
+                const closeWriting = runs.cutOff('Zotero quitting', { keepOpenOwner: sessionOwner(sessionOf(writingChat)) });
+                expect(runs.listUnseen()).toEqual({ 'thread-2': 'interrupted' });
+
+                meanwhile(writingChat);
+                closeWriting!();
+
+                expect(runs.listUnseen()['thread-2']).toBe(mark);
+                expect(records()).toHaveLength(recordsLeft);
+            });
+
+            it('records the chats a window showed before those no window showed, so the latter are the newest', async () => {
+                await background('thread-unseen');
+                runs.attachWindow('window-1', viewer());
+                const shown = runs.open('window-1', 'thread-shown');
+                shown.set('activeRun', streaming('run-shown'));
+                await flush();
+                admitted(runs, shown);
+                runs.beginShutdown();
+                runs.shutdown('Zotero quitting');
+                expect(records().map((record) => record.threadId)).toEqual(['thread-unseen', 'thread-shown']);
+            });
+
+            it('records no chat whose run the server never admitted: there is nothing to continue in it', async () => {
+                runs.attachWindow('window-1', viewer());
+                // A message still on its way: the run is installed, the server has not taken it.
+                runs.open('window-1', 'thread-unsent').set('activeRun', streaming('run-unsent'));
+                await flush();
+                runs.beginShutdown();
+                runs.shutdown('Zotero quitting');
+                expect(records()).toEqual([]);
+                expect(closed).toHaveLength(1);
+            });
+
+            it.each([
+                ['Zotero quits', (registry: InstanceAgentRuns) => { registry.beginShutdown(); registry.shutdown('Zotero quitting'); }],
+                ['Beaver is disabled or updated', (registry: InstanceAgentRuns) => {
+                    registry.beginShutdown();
+                    registry.cutOff('Beaver plugin shutting down');
+                    registry.detachWindow('window-1');
+                    registry.dispose('Beaver plugin shutting down');
+                }],
+            ])('marks a chat whose fill is cut off as stopped before it finished when no window showed it, and not one a window showed, when %s', async (_case, shutDown) => {
+                vi.mocked(AgentService.prototype.isConnected).mockReturnValue(false);
+                beaver().tableFills = { getJob: () => ({ state: 'running' }), stopForChat: () => 0 };
+                onTestFinished(() => { delete beaver().tableFills; });
+                // A response ran, and its run parked on the fill it started.
+                const parkOnFill = async (threadId: string, holder: string, view?: string) => {
+                    const port = view ? runs.open(view, threadId) : runs.acquire(holder, threadId);
+                    port.set('threadRuns', [{ ...parkedRun(), thread_id: threadId }]);
+                    port.set('jobWait', { threadId, runId: 'run-1', toolCallId: 'call-job', jobId: `job-${threadId}` });
+                    await flush();
+                    admitted(runs, port);
+                    if (!view) runs.release(holder, port.sessionId);
+                    await flush();
+                    return port;
+                };
+                runs.attachWindow('window-1', viewer());
+                const unseenFill = await parkOnFill('thread-fill', 'holder-fill');
+                await parkOnFill('thread-shown-fill', 'holder-shown', 'window-1');
+
+                shutDown(runs);
+                // The fill's end afterwards marks nothing more.
+                unseenFill.set('jobWait', null);
+                await flush();
+
+                expect(runs.listUnseen()).toEqual({ 'thread-fill': 'interrupted' });
+                expect(records()).toEqual([]);
+            });
         });
 
         describe('a stop from outside, whenever the stopped session ends', () => {

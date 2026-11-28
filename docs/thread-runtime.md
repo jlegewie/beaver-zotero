@@ -34,7 +34,18 @@ counted or marked, and a run a scope change stopped while it waited only on card
 parks on the server and is listed as needing input. Quitting Zotero or disabling
 or updating Beaver parks runs that wait only on cards a person can answer later
 (not a credit confirmation) and closes the others, recording them as
-interrupted; the chats the closing windows showed are not marked unseen.
+interrupted; the chats the closing windows showed are not marked unseen, and a
+chat whose run or fill was cut off with no window showing it is marked
+"stopped before it finished". One routine does it for every entry point
+(`endRuns` in `src/hooks.ts`): the records and marks are written and the
+sockets closed at once (with 1000, so the server ends each run while the
+network is up), except the socket of a run whose library write is executing,
+which closes once that write settled. At a quit that wait is bounded, and an
+AsyncShutdown blocker holds Zotero's quit for it (Zotero closes its own
+database only after the plugins' APP_SHUTDOWN, which waits for it too); the
+account is disposed only afterwards. A write result the server did not
+acknowledge is kept by the instance and stored in a preference, bounded and
+per account, and sent after the next start once that account is signed in.
 
 The repository retains normalized entities, scoped query identities, pagination,
 pin reconciliation and error backoff. Reads share in-flight requests; metadata
@@ -81,8 +92,10 @@ during the refresh requires another refresh. Deletion immediately blocks further
 operations in every viewer.
 
 Interrupted runs are retained in a bounded, account-scoped preference list,
-keyed by thread/run. Synchronous consumption assigns an offer to one surface;
-presented records suppress duplicate offers. The list accepts older single-record
+keyed by thread/run; when it is full, presented records go before any record
+still waiting. Synchronous consumption assigns an offer to one surface;
+presented records suppress duplicate offers. A window takes no record while the
+instance shuts down: it is closing and would show nothing. The list accepts older single-record
 preferences. Reopening loads saved history; continuation is offered only when
 supported by that history.
 

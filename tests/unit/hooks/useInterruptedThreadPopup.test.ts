@@ -6,7 +6,7 @@ vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow
  */
 import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
-import { Provider, useSetAtom } from 'jotai';
+import { Provider, createStore, useSetAtom } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -262,5 +262,82 @@ describe('offering to reopen an interrupted chat', () => {
         act(() => { store.set(floatingPopupMessagesAtom, []); });
 
         expect(popup()).toBeDefined();
+    });
+});
+
+describe('a quit with two main windows open', () => {
+    /** The interrupted list as the preference holds it, newest first. */
+    let list: Array<InterruptedThread & { presented?: boolean }>;
+    let shutDown: boolean;
+
+    /** A main window: its own store, showing `threadId`. */
+    function openWindow(threadId: string | null) {
+        const windowStore = createStore();
+        windowStore.set(sessionAtom, { access_token: 'token', user: { id: 'user-1' } } as any);
+        windowStore.set(currentThreadIdAtom, threadId);
+        const Harness: React.FC = () => {
+            useInterruptedThreadPopup();
+            return null;
+        };
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        act(() => { root.render(React.createElement(Provider, { store: windowStore }, React.createElement(Harness))); });
+        const shown = () => windowStore.get(floatingPopupMessagesAtom).filter((msg) => msg.id === INTERRUPTED_THREAD_POPUP_ID);
+        return {
+            shown,
+            /** The preference observer tells the window the list changed. */
+            revise: async () => {
+                const { preferencesRevisionAtom } = await import('../../../react/atoms/preferences');
+                act(() => { windowStore.set(preferencesRevisionAtom, (value) => value + 1); });
+            },
+            dismiss: () => act(() => { windowStore.set(floatingPopupMessagesAtom, []); }),
+            close: () => { act(() => root.unmount()); container.remove(); },
+        };
+    }
+
+    beforeEach(() => {
+        list = [];
+        shutDown = false;
+        getInterruptedThreadMock.mockImplementation(() => list.find((entry) => !entry.presented) ?? null);
+        clearInterruptedThreadMock.mockImplementation(() => {
+            const next = list.find((entry) => !entry.presented);
+            if (next) next.presented = true;
+        });
+        (globalThis as any).Zotero.Beaver = { ...((globalThis as any).Zotero.Beaver ?? {}), agentRuns: { isShutDown: () => shutDown } };
+    });
+
+    afterEach(() => {
+        delete (globalThis as any).Zotero.Beaver.agentRuns;
+    });
+
+    it.each([
+        ['the first window', 0],
+        ['the second window', 1],
+    ])('leaves the record of each window\'s chat for the next start when %s closes first', async (_case, firstToClose) => {
+        const windows = [openWindow('thread-a'), openWindow('thread-b')];
+        // The quit records both chats while both windows are still open.
+        shutDown = true;
+        list = [
+            { ...INTERRUPTED, threadId: 'thread-b', threadName: 'B' },
+            { ...INTERRUPTED, threadId: 'thread-a', threadName: 'A' },
+        ];
+        for (const win of windows) await win.revise();
+        const [closing, staying] = firstToClose === 0 ? windows : [windows[1], windows[0]];
+        closing.close();
+        await staying.revise();
+        staying.close();
+
+        expect(list.filter((entry) => entry.presented)).toEqual([]);
+        expect(windows.flatMap((win) => win.shown())).toEqual([]);
+
+        // The next start: a window offers each chat, one at a time.
+        shutDown = false;
+        const next = openWindow(null);
+        expect(next.shown()).toEqual([expect.objectContaining({ text: expect.stringContaining('“B”') })]);
+        next.dismiss();
+        await next.revise();
+        expect(next.shown()).toEqual([expect.objectContaining({ text: expect.stringContaining('“A”') })]);
+        next.close();
     });
 });

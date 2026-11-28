@@ -149,6 +149,12 @@ pref("interruptedThread", "");
 // of another Beaver account are dropped once a different account signs in.
 pref("unseenChats", "");
 
+// Results of library writes Zotero applied whose record the server had not
+// confirmed (JSON: [actionId, {runId, resultData, userId, libraries, keptAt,
+// ...}]; bounded in number, age and size). Sent once their Beaver account is
+// signed in; those of another account are dropped once a different one signs in.
+pref("unrecordedResults", "");
+
 // Beaver tabs open when Beaver last closed them for a restart, a plugin
 // reload or the last main window closing (JSON). Reopened and cleared when a
 // main window that can host them next loads; never written to Zotero's

@@ -87,33 +87,6 @@ function ensureDocumentRuntime(): void {
     configurePDFForBeaver({ onWorkerStartFailure: info => addon.runtime.publish('document-worker:failure', info) });
 }
 
-/**
- * Stops the fill jobs and flushes their last commits. Runs before the
- * mutation queue and the document services are disposed, which those commits
- * and reads need.
- */
-let tableFillsDisposal: Promise<void> | undefined;
-
-/** Whether the fill service is up, or its disposal has started and may still be flushing. */
-function tableFillsPending(): boolean {
-    return !!addon.tableFills || !!tableFillsDisposal;
-}
-
-async function disposeTableFills(): Promise<void> {
-    // Shared by every shutdown path: a second window unloading during a quit
-    // waits for the first one's flush instead of closing the queue under it.
-    if (!tableFillsDisposal) {
-        const fills = addon.tableFills;
-        addon.tableFills = undefined;
-        // `dispose` bounds itself (`shutdownFlushMs`): the last commit
-        // renders the snapshot, which a generic shutdown timeout would cut.
-        tableFillsDisposal = fills
-            ? fills.dispose().catch((error) => ztoolkit.log(`disposeTableFills: ${error}`))
-            : Promise.resolve();
-    }
-    await tableFillsDisposal;
-}
-
 function stopLocalIngress(): void {
     const endpoints = addon.localEndpoints;
     addon.localEndpoints = undefined;
@@ -207,20 +180,151 @@ function disposeAgentRuns(reason: string): void {
 }
 
 /**
- * Let the writes in flight settle before runs end at a quit or shutdown.
- * Never throws: whatever fails here, the runs are ended afterwards.
+ * Let the writes in flight settle before runs end at a quit or shutdown:
+ * the fill jobs stop and flush their last commits, which need the mutation
+ * queue, before the queue closes. Never throws: whatever fails here, the runs
+ * are ended afterwards.
  */
 async function settleWritesForShutdown(label: string): Promise<void> {
+    const fills = addon.tableFills;
+    addon.tableFills = undefined;
     try {
-        if (tableFillsPending()) await disposeTableFills();
+        // `dispose` bounds itself (`shutdownFlushMs`): the last commit
+        // renders the snapshot, which a generic shutdown timeout would cut.
+        if (fills) await fills.dispose();
     } catch (e) {
-        ztoolkit.log(`${label}: disposeTableFills failed:`, e);
+        ztoolkit.log(`${label}: disposing the table fills failed:`, e);
     }
     try {
         await addon.mutations.dispose();
     } catch (e) {
         ztoolkit.log(`${label}: mutations.dispose failed:`, e);
     }
+}
+
+/**
+ * How long a quit waits for library writes still running (a run's, a table
+ * fill's last commit) before it ends the runs anyway. Below the 10 s after
+ * which AsyncShutdown reports a blocker as taking too long.
+ */
+const QUIT_WRITE_WAIT_MS = 8_000;
+
+/** The instance's ending of its runs (`endRuns`), once started. */
+let runsEnding: { promise: Promise<void>; tighten(reason: string, waitMs: number | null, endSessions: boolean): void } | undefined;
+
+/**
+ * End every run: Zotero quits (`endRunsAtQuit`), or Beaver is disabled,
+ * updated or uninstalled (`disposePlugin`). Runs once per instance; every
+ * later caller shares it, and a stricter one tightens it: a quit that comes
+ * while a plugin shutdown waits for a write bounds that wait and ends the
+ * sessions. Never rejects.
+ *
+ * 1. At once and synchronously: no run starts or writes any more; each chat
+ *    whose response is cut off is recorded, and marked when no window showed
+ *    it (preference writes); each run's socket closes with 1000 and
+ *    `reason`, so the server learns at once that the run ended. Only the run
+ *    whose library write is executing keeps its socket, so the write is not
+ *    cut off midway.
+ * 2. That write settles, and its socket closes: its result reaches the
+ *    server first. A result the server may not have read is kept by the
+ *    instance (`UnrecordedResults`), which stores it and sends it after the
+ *    next start: once a quit is confirmed, Gecko refuses new requests, so
+ *    it cannot be sent before Zotero exits.
+ * 3. Meanwhile the other writes settle: running table fills flush their
+ *    last commits, then queued writes are cancelled, and the write running
+ *    then completes.
+ * 4. With `endSessions` (a quit): every session ends, and Zotero's sync is
+ *    released.
+ *
+ * `waitMs` bounds steps 2 and 3 together; null waits for the writes as long
+ * as they take. When the bound passes, the writing run's socket closes and
+ * the runs end anyway: a write still inside a Zotero transaction then fails
+ * its next check of its run (`checkAborted`), and Zotero rolls it back.
+ */
+function endRuns(reason: string, { waitMs, endSessions }: { waitMs: number | null; endSessions: boolean }): Promise<void> {
+    if (runsEnding) {
+        runsEnding.tighten(reason, waitMs, endSessions);
+        return runsEnding.promise;
+    }
+    const runs = addon.agentRuns;
+    let finished = false;
+    let deadlineAt: number | null = null;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let passDeadline!: () => void;
+    const deadline = new Promise<void>((resolve) => { passDeadline = resolve; });
+    /** Bound the waits to `ms` from now, unless an earlier bound is set. */
+    const bound = (ms: number) => {
+        if (finished) return;
+        const at = Date.now() + ms;
+        if (deadlineAt !== null && deadlineAt <= at) return;
+        deadlineAt = at;
+        clearTimeout(deadlineTimer);
+        deadlineTimer = setTimeout(() => {
+            ztoolkit.log(`endRuns: stopped waiting for the writes after ${ms} ms`);
+            passDeadline();
+        }, ms);
+    };
+    const wait = (promise: Promise<unknown>): Promise<void> =>
+        Promise.race([promise.then(() => undefined, () => undefined), deadline]);
+    let sessionsWanted: string | null = null;
+    let sessionsEnded = false;
+    /** At a quit no session outlives this, and none leaves Zotero's sync paused. */
+    const endSessionsNow = () => {
+        if (sessionsEnded || sessionsWanted === null) return;
+        sessionsEnded = true;
+        try {
+            runs?.shutdown(sessionsWanted);
+        } catch (e) {
+            ztoolkit.log(`endRuns: ending the run sessions failed:`, e);
+        }
+        try {
+            // At once, not on the timer each ended run armed.
+            addon.syncPause.resumeSyncNow();
+        } catch (e) {
+            ztoolkit.log(`endRuns: resuming sync failed:`, e);
+        }
+    };
+    const tighten = (by: string, ms: number | null, end: boolean) => {
+        if (ms !== null) bound(ms);
+        if (end) sessionsWanted ??= by;
+        if (finished) endSessionsNow();
+    };
+    tighten(reason, waitMs, endSessions);
+
+    const promise = (async () => {
+        let closeWritingRun: (() => void) | null = null;
+        try {
+            runs?.beginShutdown();
+            closeWritingRun = runs?.cutOff(reason, { keepOpenOwner: addon.mutations.runningOwner() }) ?? null;
+        } catch (e) {
+            ztoolkit.log(`endRuns: cutting the runs off failed:`, e);
+        }
+        try {
+            // Started at once: running fills flush their last commits, then
+            // queued writes are cancelled before any of them starts.
+            const settling = settleWritesForShutdown('endRuns');
+            if (closeWritingRun) {
+                await wait(addon.mutations.runningSettled());
+                // A turn of the event loop: the write's result reaches its socket before it closes.
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                closeWritingRun();
+            }
+            await wait(settling);
+        } catch (e) {
+            ztoolkit.log(`endRuns: ending the runs failed:`, e);
+        } finally {
+            clearTimeout(deadlineTimer);
+            finished = true;
+            endSessionsNow();
+        }
+    })();
+    runsEnding = { promise, tighten };
+    return promise;
+}
+
+/** End every run at a quit, bounded (`endRuns`). */
+function endRunsAtQuit(): Promise<void> {
+    return endRuns('Zotero quitting', { waitMs: QUIT_WRITE_WAIT_MS, endSessions: true });
 }
 
 async function cleanupDevTemporaryAnnotations(
@@ -244,12 +348,20 @@ let globalCleanupStarted = false;
 let quitObserverRegistered = false;
 
 /**
- * Holds Zotero's quit until running table fills have flushed their last
- * commits: a blocker of the `quit-application` phase, which Gecko waits for
- * before tearing down the profile. The quit observer disposes the account
- * and closes the plugin database only after the same flush.
+ * Holds Zotero's quit while Beaver ends its runs (`endRunsAtQuit`, bounded):
+ * a blocker of the earliest AsyncShutdown phase of a quit the platform has.
+ * Gecko spins the event loop until it resolves, before it leaves that phase
+ * and before the network is torn down, so a write still running settles and
+ * its result goes out on its run's socket, which is still open.
+ *
+ * Firefox 140 and 153 (Zotero 8–11) have `appShutdownConfirmed`, the
+ * `quit-application` phase, entered once the windows have closed; Firefox 115
+ * (Zotero 7) only has `quitApplicationGranted`, entered before they close.
+ * Zotero's own database stays open meanwhile in every version: Zotero closes
+ * it only after the plugins' APP_SHUTDOWN has settled, which waits for the
+ * same promise (`disposeAppServices`).
  */
-const tableFillsQuitBlocker = (): Promise<void> => (tableFillsPending() ? disposeTableFills() : Promise.resolve());
+const quitBlocker = (): Promise<void> => runsEnding?.promise ?? Promise.resolve();
 let quitPhase: { addBlocker(name: string, blocker: () => Promise<void>): void; removeBlocker(blocker: () => Promise<void>): void } | undefined;
 const quitObserver = {
     observe(_subject: any, topic: string) {
@@ -257,14 +369,15 @@ const quitObserver = {
             stopLocalIngress();
             isAppQuitting = true;
             Zotero.__beaverShuttingDown = true;
-            // Windows close before the runs end: what they show stays seen.
-            addon.agentRuns?.beginShutdown();
+            // While every window is still open and the network is up: the
+            // runs are cut off, recorded and closed at once, and what is
+            // left of them waits for the writes running.
+            void endRunsAtQuit();
         }
-        // Close beaver.sqlite on quit-application, BEFORE the
-        // profile-before-change barrier where Sqlite.sys.mjs waits for all
-        // connections. A running table fill flushes first: its last commit
-        // needs the account and the plugin realm's services, and the quit
-        // blocker holds this phase until it has.
+        // Dispose the account and close beaver.sqlite only once the runs
+        // have ended (a write that is still running checks the account), and
+        // before the profile-before-change barrier where Sqlite.sys.mjs waits
+        // for all connections.
         if (topic === "quit-application") {
             const teardown = () => {
                 void disposeAccountServices();
@@ -278,8 +391,7 @@ const quitObserver = {
                     // Best-effort — process is dying
                 }
             };
-            if (tableFillsPending()) void disposeTableFills().finally(teardown);
-            else teardown();
+            void endRunsAtQuit().finally(teardown);
         }
     },
 };
@@ -297,22 +409,20 @@ function registerQuitObserver(): void {
         const { AsyncShutdown } = ChromeUtils.importESModule('resource://gre/modules/AsyncShutdown.sys.mjs') as {
             AsyncShutdown: { appShutdownConfirmed?: NonNullable<typeof quitPhase>; quitApplicationGranted?: NonNullable<typeof quitPhase> };
         };
-        // The `quit-application` phase; older platforms only have the
-        // earlier `quitApplicationGranted`.
         quitPhase = AsyncShutdown.appShutdownConfirmed ?? AsyncShutdown.quitApplicationGranted;
-        if (!quitPhase) throw new Error('no quit-granted shutdown phase');
-        quitPhase.addBlocker('Beaver: flush table fills', tableFillsQuitBlocker);
+        if (!quitPhase) throw new Error('no quit shutdown phase');
+        quitPhase.addBlocker('Beaver: end chat runs', quitBlocker);
     } catch (error) {
         quitPhase = undefined;
-        ztoolkit.log(`registerQuitObserver: Failed to register the table fill quit blocker: ${error}`);
+        ztoolkit.log(`registerQuitObserver: Failed to register the quit blocker: ${error}`);
     }
 }
 
 function unregisterQuitObserver(): void {
     try {
-        quitPhase?.removeBlocker(tableFillsQuitBlocker);
+        quitPhase?.removeBlocker(quitBlocker);
     } catch (error) {
-        ztoolkit.log(`unregisterQuitObserver: Failed to remove the table fill quit blocker: ${error}`);
+        ztoolkit.log(`unregisterQuitObserver: Failed to remove the quit blocker: ${error}`);
     }
     quitPhase = undefined;
     if (!quitObserverRegistered) return;
@@ -452,10 +562,7 @@ async function onStartup() {
     registerZoteroSyncPause();
     addon.agentRuns ??= new InstanceAgentRuns();
     addon.agentRuns.start(addon.account);
-    if (!addon.tableFills) {
-        tableFillsDisposal = undefined;
-        addon.tableFills = createInstanceTableFills();
-    }
+    addon.tableFills ??= createInstanceTableFills();
     ztoolkit.log(`Plugin version: ${version}`);
 
     // -------- Initialize database --------
@@ -778,19 +885,12 @@ async function onMainWindowUnload(
         // this handler returns. Read quitting and the window count here — the
         // later scope check runs after those awaits.
         const appGoingAway = isAppQuitting || (Services?.startup?.shuttingDown ?? false);
-        if (appGoingAway) await settleWritesForShutdown("onMainWindowUnload");
         // Runs belong to the instance, not to this window: closing it only
-        // stops it viewing its chat. A quit ends them, once writes have
-        // settled: parked when they wait only on cards, else closed and
-        // recorded so the next start offers to reopen the chat.
-        if (appGoingAway) {
-            try {
-                addon.agentRuns?.shutdown("Zotero quitting");
-            } finally {
-                // Ended runs release sync on a timer; Zotero is quitting now.
-                addon.syncPause.resumeSyncNow();
-            }
-        }
+        // stops it viewing its chat. A quit ends them (`endRunsAtQuit`,
+        // started as the quit was granted): parked when they wait only on
+        // cards, else closed and recorded so the next start offers to reopen
+        // the chat.
+        if (appGoingAway) await endRunsAtQuit();
         detachFromAgentRuns(win);
 
         // Determine cleanup scope BEFORE unmounting React, so we can set
@@ -1129,11 +1229,11 @@ async function disposeAppServices(): Promise<void> {
             ztoolkit.log(`onAppShutdown: ${label} failed:`, error);
         }
     };
-    await settleWritesForShutdown('onAppShutdown');
-    // Runs with no window left (the last one closed earlier): a window's
-    // unload ends the rest when Zotero quits with windows open.
-    await attempt('agentRuns.shutdown', () => addon.agentRuns?.shutdown('Zotero quitting'));
-    // Nothing of this instance's goes to the server from here on.
+    // Started as the quit was granted; Zotero closes its database only once
+    // this has settled.
+    await endRunsAtQuit();
+    // Nothing of this instance's goes to the server from here on; a result
+    // reported from now on is stored for the next start.
     await attempt('agentRuns.unrecorded.dispose', () => addon.agentRuns?.unrecorded?.dispose());
     await attempt('syncPause.resumeSyncNow', () => addon.syncPause.resumeSyncNow());
     addon.transactionWatch.stop();
@@ -1173,13 +1273,13 @@ async function disposePlugin(): Promise<void> {
         }
     };
     attempt("stopLocalIngress", stopLocalIngress);
-    // The windows close before the runs end: a chat one shows is not marked
-    // as cut off unseen.
-    attempt("agentRuns.beginShutdown", () => addon.agentRuns?.beginShutdown());
     attempt("unwatchMainWindows", unwatchMainWindows);
     attempt("itemImport.dispose", () => addon.itemImport.dispose());
     attempt("images.dispose", () => addon.images.dispose());
-    await settleWritesForShutdown("onShutdown");
+    // The runs are cut off, recorded and closed while the windows still
+    // show them, so a chat one shows is not marked as cut off unseen; they
+    // end once the windows have let go of them (`disposeAgentRuns`).
+    await endRuns("Beaver plugin shutting down", { waitMs: null, endSessions: false });
     attempt("transactionWatch.stop", () => addon.transactionWatch.stop());
     Zotero.__beaverShuttingDown = true;
     addon.data.alive = false;

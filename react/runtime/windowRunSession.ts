@@ -87,11 +87,14 @@ function isIdleNewChat(port: SessionPort): boolean {
 /**
  * Show the session of `threadId` in this window (a new chat for null),
  * creating it when there is none. The chat shown before keeps its session,
- * and its run goes on. Returns the port of the session now shown.
+ * and its run goes on. Returns the port of the session now shown, or null
+ * once the instance shuts down: then no session opens, the window keeps the
+ * one it shows until it closes, and the caller changes nothing.
  */
-export function showChatSession(threadId: string | null): SessionPort {
+export function showChatSession(threadId: string | null): SessionPort | null {
     const current = getSessionPort();
     const registry = Zotero.Beaver?.agentRuns;
+    if (registry?.isShutDown()) return null;
     if (!registry || !attached) return current;
     if (threadId === null ? isIdleNewChat(current) : current.get('currentThreadId') === threadId) return current;
     const port = registry.open(attached.id, threadId);
@@ -116,7 +119,7 @@ export function prepareChatSession(threadId: string): PendingChatSession {
     const current = getSessionPort();
     const registry = Zotero.Beaver?.agentRuns;
     const runtime = attached;
-    if (!registry || !runtime || current.get('currentThreadId') === threadId) {
+    if (!registry || !runtime || registry.isShutDown() || current.get('currentThreadId') === threadId) {
         return { port: current, show: () => {}, cancel: () => {} };
     }
     const token = `${runtime.id}:load:${++openSeq}`;

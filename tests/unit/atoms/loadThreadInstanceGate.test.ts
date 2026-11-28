@@ -389,6 +389,24 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         expect(Zotero.Beaver.presence.getSnapshot().deleted).toEqual([threadId]);
     });
 
+    it('a 404 that arrives after the instance shut down tells it nothing', async () => {
+        const threadId = nextThreadId();
+        const previous = (Zotero.Beaver as any).agentRuns;
+        let shutDown = false;
+        (Zotero.Beaver as any).agentRuns = { isShutDown: () => shutDown };
+        try {
+            getThreadRunsMock.mockImplementation(async () => {
+                shutDown = true;
+                throw new ApiError(404, 'Not Found');
+            });
+            const loaded = await store.set(loadThreadAtom, { user_id: 'u1', threadId, threadName: 'Gone', threadIdentity: CURRENT });
+            expect(loaded).toBe(false);
+            expect(Zotero.Beaver.presence.getSnapshot().deleted).not.toContain(threadId);
+        } finally {
+            (Zotero.Beaver as any).agentRuns = previous;
+        }
+    });
+
     it('a 404 on the identity fetch marks the thread deleted for the instance instead of leaving it stale', async () => {
         const threadId = nextThreadId();
         // Realtime cannot be relied on to have delivered the deletion, so the
@@ -481,6 +499,38 @@ describe('finished-chat staged loading', () => {
         expect(await store.set(loadThreadAtom, target)).toBe(true);
         expect(store.get(currentThreadIdAtom)).toBe(target.threadId);
         expect(store.get(currentMessageContentAtom)).toBe('');
+    });
+    it.each([
+        ['staged', 'shuts down'],
+        ['ordinary', 'shuts down'],
+        ['staged', 'is replaced by an update'],
+        ['ordinary', 'is replaced by an update'],
+    ] as const)('ends a %s load during which the instance %s without changing the window\'s chat', async (kind, change) => {
+        const store = destination();
+        const previous = (Zotero.Beaver as any).agentRuns;
+        let shutDown = false;
+        (Zotero.Beaver as any).agentRuns = { isShutDown: () => shutDown };
+        try {
+            getThreadMock.mockImplementation(async () => {
+                if (change === 'shuts down') shutDown = true;
+                else (Zotero.Beaver as any).agentRuns = { isShutDown: () => false };
+                return { name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId };
+            });
+            const target = kind === 'staged' ? { ...request(), threadIdentity: undefined } : { user_id: 'u1', threadId: nextThreadId() };
+            const navigation = store.get(threadNavigationSeqAtom);
+            expect(await store.set(loadThreadAtom, target)).toBe(false);
+            expect(getThreadRunsMock).not.toHaveBeenCalled();
+            expect(store.get(threadNavigationSeqAtom)).toBe(navigation);
+            expect(store.get(currentThreadIdAtom)).toBe('destination');
+            expect(store.get(currentMessageContentAtom)).toBe('keep me');
+            if (change === 'shuts down') {
+                // Once it has shut down, no load starts.
+                expect(await store.set(loadThreadAtom, { ...request() })).toBe(false);
+                expect(getThreadRunsMock).not.toHaveBeenCalled();
+            }
+        } finally {
+            (Zotero.Beaver as any).agentRuns = previous;
+        }
     });
     it('rejects an invalidated destination while preserving newer edits', async () => {
         const store = destination();
