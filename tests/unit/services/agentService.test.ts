@@ -496,11 +496,13 @@ describe('AgentService reconnect handling', () => {
     it('keeps a stopped run\'s socket open until the backend has ended the run', async () => {
         const service = new AgentService('https://api.example.com');
         const callbacks = createCallbacks();
-        const socket = await completeConnect(service, callbacks, { type: 'stop-settle' } as AgentRunRequest);
+        const socket = await completeConnect(service, callbacks, { type: 'stop-settle', run_id: 'run-1' } as unknown as AgentRunRequest);
 
         let settled = false;
         const cancelling = service.cancel(2000, { closeOnEnd: true }).then(() => { settled = true; });
-        expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toEqual({ type: 'cancel' });
+        // The cancel names its run, so the server stops that run even when the
+        // cancel reaches it before the run's request.
+        expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toEqual({ type: 'cancel', run_id: 'run-1' });
 
         // Past the old fixed flush: the backend is still persisting the run.
         await vi.advanceTimersByTimeAsync(400);

@@ -3287,6 +3287,13 @@ export const CLIENT_FEATURES = {
      * (`plan_id` with `limit`). Without it the backend offers no trial.
      */
     TABLE_FILL_TRIAL: 'table_fill_trial',
+    /**
+     * A resume of a parked run (`deferred_results`) that ends canceled always
+     * closes the parked run, whenever the cancel lands, so the client closes
+     * its cards on Stop (see `findOpenParkedRun`). Without it the backend
+     * leaves the parked run open when the resume is stopped before it runs.
+     */
+    STOP_CLOSES_PARKED_RUN: 'stop_closes_parked_run',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

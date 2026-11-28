@@ -69,6 +69,32 @@ function run(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
 }
 
 describe('findOpenParkedRun', () => {
+    it('has no open parked run once a resume of it was stopped, even one that sent nothing back', () => {
+        const parked = run('parked', {
+            status: 'parked',
+            model_messages: [callsResponse('parked', 'call-1', 'call-2')],
+            parked: parkedRecord([deferral('call-1'), deferral('call-2', 'ask_user_question')]),
+        });
+        const resume = (status: AgentRun['status']) => run('resume', {
+            status,
+            user_prompt: { content: '', resumes_run_id: 'parked', deferred_results: { 'call-1': { approved: true } as any } },
+        });
+
+        expect(findOpenParkedRun([parked, resume('canceled')])).toBeNull();
+        // Canceled by the server while this client watched (a deploy, say).
+        const canceledByServer = { ...resume('error'), error: { type: 'canceled', message: 'Request canceled' } };
+        expect(findOpenParkedRun([parked, canceledByServer])).toBeNull();
+        // A resume that failed did not close it: the cards stay answerable.
+        expect(findOpenParkedRun([parked, resume('error')])?.runId).toBe('parked');
+        // Loaded from the server, a canceled resume closed the parked run only
+        // if its transcript did (an older one may have left it open).
+        const saved = { ...resume('canceled'), error: { type: 'canceled', message: 'Canceled by client', reason_code: 'client_cancel' } };
+        expect(findOpenParkedRun([parked, saved])?.runId).toBe('parked');
+        expect(findOpenParkedRun([parked, { ...saved, model_messages: [returnsRequest('resume', 'call-1', 'call-2')] }])).toBeNull();
+        // Nor does a stopped message that was not a resume (it has no transcript).
+        expect(findOpenParkedRun([parked, run('message', { status: 'canceled' })])?.runId).toBe('parked');
+    });
+
     it('names the last run with a transcript when it parked, with its open cards', () => {
         const runs = [
             run('earlier'),
