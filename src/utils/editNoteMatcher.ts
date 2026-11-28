@@ -34,9 +34,12 @@
  *                                 reproducing mixed-script text. Likewise
  *                                 tolerates the newlines the note-editor
  *                                 serializer writes around block elements
- *                                 (`<td><p>` vs `<td>\n<p>`). Gated on
- *                                 uniqueness and a non-ws character floor;
- *                                 conservative last resort.
+ *                                 (`<td><p>` vs `<td>\n<p>`) and at a list
+ *                                 item's edges (`<li>Item</li>` or
+ *                                 `<li><p>Item</p></li>` vs `<li>\nItem\n</li>`).
+ *                                 Gated on uniqueness and, once prose
+ *                                 whitespace is relaxed, a non-ws character
+ *                                 floor; conservative last resort.
  *  13. legacy_math              — restore dollar-only math from older read_note
  *                                 output and retry strategies 1–12, after all
  *                                 literal strategies miss
@@ -982,7 +985,9 @@ function escapeRegExp(s: string): string {
  *    a note Beaver stored as `<td><p>…` is always matched against `<td>\n<p>…`.
  *    Models anchor on their own earlier HTML, so both directions have to match.
  *    `findWhitespaceTolerant` in `editNotePositionLookup.ts` does a looser
- *    version of this on the undo side.
+ *    version of this on the undo side. A list item's edges are sites too, next
+ *    to text as well (`<li>Item</li>` matches `<li>\nItem\n</li>`); the
+ *    strategy also unwraps a list item's lone paragraph from the needle first.
  *
  *    Two restrictions on relaxation 3 are load-bearing, because outside the
  *    serializer's own sites this whitespace is visible content:
@@ -1062,6 +1067,48 @@ const SERIALIZER_GAP_RAW = new RegExp(
     `(${SERIALIZER_GAP_TAG})${HTML_WS_CLASS}+(?=<)`, 'gi',
 );
 
+// A list item whose only child is a paragraph is written without it: the
+// serializer unwraps the `<p>` (dropping its attributes) after placing its
+// newlines, so the text sits between them: `<li>\nText\n</li>`. Whitespace
+// right after an opening `<li>` and right before `</li>` is therefore
+// formatting whatever sits next to it, text included.
+const LIST_ITEM_CLOSE_STICKY = /<\/li\s*>/iy;
+const LIST_ITEM_GAP_RAW = new RegExp(
+    `(<li(?:\\s[^<>]*)?>)${HTML_WS_CLASS}+|${HTML_WS_CLASS}+(?=</li\\s*>)`, 'gi',
+);
+/** A list item's lone paragraph, written as the model might: `<li><p>Text</p></li>`. */
+const LONE_LIST_ITEM_PARAGRAPH = new RegExp(
+    `(<li(?:\\s[^<>]*)?>)${HTML_WS_CLASS}*<p(?:\\s[^<>]*)?>((?:(?!</?p\\b)[^])*?)</p>${HTML_WS_CLASS}*(?=</li\\s*>)`,
+    'gi',
+);
+
+/** Spell a needle's list items the way the serializer stores a lone paragraph: unwrapped. */
+function unwrapLoneListItemParagraphs(needle: string): string {
+    return needle.replace(LONE_LIST_ITEM_PARAGRAPH, '$1$2');
+}
+
+/**
+ * Whether `needle` has list items and each is whole: every `<li>` it opens is
+ * closed in it, and it closes none it did not open. A partial item (`<li>Ex`)
+ * must not be matched with its edges relaxed, or an insert would split it.
+ */
+function hasWholeListItems(needle: string): boolean {
+    let depth = 0;
+    let seen = false;
+    for (const [tag] of needle.matchAll(/<\/?li\b/gi)) {
+        seen = true;
+        depth += tag[1] === '/' ? -1 : 1;
+        if (depth < 0) return false;
+    }
+    return seen && depth === 0;
+}
+
+/** Whether `s` has a `</li>` starting at `pos`. */
+function startsListItemClose(s: string, pos: number): boolean {
+    LIST_ITEM_CLOSE_STICKY.lastIndex = pos;
+    return LIST_ITEM_CLOSE_STICKY.test(s);
+}
+
 interface PreRegion {
     /** Offset of the `<` that opens the element. */
     start: number;
@@ -1081,7 +1128,12 @@ function findSignificantPreRegions(html: string): PreRegion[] {
     return regions;
 }
 
-function buildWhitespaceRelaxedPattern(needle: string): RegExp {
+/**
+ * With `gapsOnly`, only relaxation 3 applies, with a list item's edges as
+ * sites too: prose must match exactly, so the needle matches nothing but
+ * itself plus the serializer's formatting.
+ */
+function buildWhitespaceRelaxedPattern(needle: string, gapsOnly = false): RegExp {
     const parts: string[] = [];
     let literalBuf = '';
     const flushLiteral = () => {
@@ -1102,6 +1154,7 @@ function buildWhitespaceRelaxedPattern(needle: string): RegExp {
     let pendingTagName = '';
     let pendingTagIsClosing = false;
     let lastTagStartsSerializerGap = false;
+    let lastTagOpensListItem = false;
     let i = 0;
     while (i < needle.length) {
         // Whitespace run (regex `\s` or literal `&nbsp;` entity) anchored at i.
@@ -1117,25 +1170,28 @@ function buildWhitespaceRelaxedPattern(needle: string): RegExp {
         }
         if (runLen > 0) {
             // Preserve code-block whitespace byte-for-byte.
-            if (significantPreDepth > 0) {
-                literalBuf += needle.substring(i, i + runLen);
-                i += runLen;
-                continue;
-            }
-            flushLiteral();
+            const run = needle.substring(i, i + runLen);
             const before = i > 0 ? needle.charAt(i - 1) : '';
             const after = needle.charAt(i + runLen);
-            const crossesCjkBoundary = !inTag
-                && !!before && !!after
-                && !isHtmlDelim(before) && !isHtmlDelim(after)
-                && isCjkChar(before) !== isCjkChar(after);
             // Serializer-inserted newline: optional in this direction too, so a
             // needle carrying `>\n<` matches a note written as `><`. The run
             // itself must be ASCII whitespace — a needle holding an `&nbsp;`
             // here is describing visible content, not formatting.
-            const isSerializerGap = before === '>' && after === '<'
-                && lastTagStartsSerializerGap
-                && ASCII_WS_RUN.test(needle.substring(i, i + runLen));
+            const atSerializerSite = (before === '>' && after === '<' && lastTagStartsSerializerGap)
+                || (gapsOnly && before === '>' && lastTagOpensListItem)
+                || (gapsOnly && startsListItemClose(needle, i + runLen));
+            const isSerializerGap = significantPreDepth === 0 && atSerializerSite && ASCII_WS_RUN.test(run);
+            if (!isSerializerGap && (gapsOnly || significantPreDepth > 0)) {
+                // Prose in this mode, and code-block whitespace always, match byte-for-byte.
+                literalBuf += run;
+                i += runLen;
+                continue;
+            }
+            flushLiteral();
+            const crossesCjkBoundary = !inTag
+                && !!before && !!after
+                && !isHtmlDelim(before) && !isHtmlDelim(after)
+                && isCjkChar(before) !== isCjkChar(after);
             if (isSerializerGap) {
                 parts.push(`${HTML_WS_CLASS}*`);
             } else {
@@ -1174,6 +1230,7 @@ function buildWhitespaceRelaxedPattern(needle: string): RegExp {
             lastTagStartsSerializerGap = pendingTagIsClosing
                 ? CLOSE_TAG_GAP_ELEMENTS.has(pendingTagName)
                 : OPEN_TAG_GAP_ELEMENTS.has(pendingTagName);
+            lastTagOpensListItem = !pendingTagIsClosing && pendingTagName === 'li';
             pendingTagName = '';
             pendingTagIsClosing = false;
         }
@@ -1183,14 +1240,20 @@ function buildWhitespaceRelaxedPattern(needle: string): RegExp {
             /\s/.test(next)
             || needle.substring(i + 1, i + 1 + NBSP_ENTITY.length) === NBSP_ENTITY
         );
-        if (ch === '>' && next === '<' && lastTagStartsSerializerGap && significantPreDepth === 0) {
+        const gapAfterTag = ch === '>' && next === '<' && lastTagStartsSerializerGap;
+        // A list item's edges, next to text or inline markup as well.
+        const gapAtListItemEdge = gapsOnly && !!next && !nextStartsWs && !inTag && (
+            (ch === '>' && lastTagOpensListItem) || startsListItemClose(needle, i + 1)
+        );
+        if ((gapAfterTag || gapAtListItemEdge) && significantPreDepth === 0) {
             // An opening `<pre>` is not a gap site anyway (it is a textNode, so
             // the serializer writes nothing after it); the depth check keeps
             // whitespace inside the block byte-exact as well.
             flushLiteral();
             parts.push(`${HTML_WS_CLASS}*`);
         } else if (
-            next
+            !gapsOnly
+            && next
             && !nextStartsWs
             && !inTag
             && significantPreDepth === 0
@@ -1225,6 +1288,46 @@ function normalizeForRelaxedMatch(s: string): string {
     return normalizeCjkSpacing(s.replace(SERIALIZER_GAP_RAW, '$1'));
 }
 
+/** The comparator for a `gapsOnly` pattern: drops the serializer's whitespace, nothing else. */
+function dropSerializerGaps(s: string): string {
+    return s.replace(SERIALIZER_GAP_RAW, '$1').replace(LIST_ITEM_GAP_RAW, '$1');
+}
+
+/**
+ * The one place in `haystack` that `needle` matches with the relaxations
+ * `gapsOnly` selects, or null. Both the regex and the comparator must find
+ * exactly one, and the matched slice must compare equal to the needle.
+ */
+function findRelaxedSlice(haystack: string, needle: string, gapsOnly: boolean): { slice: string; pos: number } | null {
+    const normalize = gapsOnly ? dropSerializerGaps : normalizeForRelaxedMatch;
+    const normalizedOld = normalize(needle);
+    if (!gapsOnly) {
+        // Short strings collide too easily once prose whitespace collapses.
+        if (normalizedOld.length < MIN_WS_RELAXED_NORMALIZED_LENGTH) return null;
+        if (normalizedOld.replace(/\s/g, '').length < MIN_WS_RELAXED_NON_WS_LENGTH) return null;
+    }
+
+    const matches = [...haystack.matchAll(buildWhitespaceRelaxedPattern(needle, gapsOnly))];
+    if (matches.length !== 1) return null;
+    const slice = matches[0][0];
+    const pos = matches[0].index ?? -1;
+    if (pos === -1) return null;
+
+    // Normalized-space uniqueness: catches scenarios where the regex
+    // happened to find a single shape but the model's reference is
+    // ambiguous because the normalized form repeats elsewhere.
+    const normalizedHaystack = normalize(haystack);
+    const normFirst = normalizedHaystack.indexOf(normalizedOld);
+    if (normFirst === -1) return null;
+    if (normalizedHaystack.indexOf(normalizedOld, normFirst + 1) !== -1) return null;
+
+    // Sanity: the matched raw slice must normalize to the same form as the
+    // needle under the same rules. Guards against adversarial input where the
+    // regex engine interpreted the pattern differently than the comparator.
+    if (normalize(slice) !== normalizedOld) return null;
+    return { slice, pos };
+}
+
 const whitespaceRelaxedStrategy: Strategy = {
     name: 'whitespace_relaxed',
     tryMatch(input, base) {
@@ -1251,47 +1354,26 @@ const whitespaceRelaxedStrategy: Strategy = {
         // A serializer gap is the third entry point: an all-tags needle such as
         // `<td><p>…</p></td>` has neither whitespace nor a CJK boundary, yet
         // must still reach the serializer-newline relaxation.
-        const needleHasWs = hasWhitespaceOrNbsp(needle);
-        const needleHasCjkBoundary = hasCjkAsciiBoundary(needle);
-        const needleHasTagBoundary = SERIALIZER_GAP_IN_NEEDLE.test(needle);
-        if (!needleHasWs && !needleHasCjkBoundary && !needleHasTagBoundary) return null;
-
-        // Use the relaxed normalizer so the length/uniqueness gates below treat
-        // Pangu spacing and inter-tag whitespace as non-differences (otherwise
-        // `共识 [14]` and `共识[14]`, or `<td>\n<p>` and `<td><p>`, would
-        // normalize differently and fail the sanity check even when the regex
-        // correctly matched).
-        const normalizedOld = normalizeForRelaxedMatch(needle);
-        if (normalizedOld.length < MIN_WS_RELAXED_NORMALIZED_LENGTH) return null;
-        if (normalizedOld.replace(/\s/g, '').length < MIN_WS_RELAXED_NON_WS_LENGTH) return null;
+        const relaxesWhitespace = hasWhitespaceOrNbsp(needle)
+            || hasCjkAsciiBoundary(needle)
+            || SERIALIZER_GAP_IN_NEEDLE.test(needle);
+        // Whole list items get a pass of their own, before any whitespace is
+        // relaxed: their edges are gaps even next to text (`<li>Item</li>`),
+        // and prose must match exactly there, so no length floors apply.
+        const wholeListItems = hasWholeListItems(needle);
+        if (!relaxesWhitespace && !wholeListItems) return null;
 
         // `str_replace_all` expects multiple replacements; our uniqueness gate
         // contradicts that contract. Refuse so the model picks a more specific
         // anchor or switches operation.
         if (input.operation === 'str_replace_all') return null;
 
-        const pattern = buildWhitespaceRelaxedPattern(needle);
-        const matches = [...input.strippedHtml.matchAll(pattern)];
-        if (matches.length !== 1) return null;
-
-        const m = matches[0];
-        const actualRawSlice = m[0];
-        const rawPos = m.index ?? -1;
-        if (rawPos === -1) return null;
-
-        // Normalized-space uniqueness: catches scenarios where the regex
-        // happened to find a single shape but the model's reference is
-        // ambiguous because the normalized form repeats elsewhere.
-        const normalizedHaystack = normalizeForRelaxedMatch(input.strippedHtml);
-        const normFirst = normalizedHaystack.indexOf(normalizedOld);
-        if (normFirst === -1) return null;
-        if (normalizedHaystack.indexOf(normalizedOld, normFirst + 1) !== -1) return null;
-
-        // Sanity: the matched raw slice must normalize to the same form as
-        // the needle under the same relaxed rules. Guards against adversarial
-        // input where the regex engine interpreted the pattern differently
-        // than `normalizeForRelaxedMatch` would.
-        if (normalizeForRelaxedMatch(actualRawSlice) !== normalizedOld) return null;
+        const found = (wholeListItems
+            ? findRelaxedSlice(input.strippedHtml, unwrapLoneListItemParagraphs(needle), true)
+            : null)
+            ?? (relaxesWhitespace ? findRelaxedSlice(input.strippedHtml, needle, false) : null);
+        if (!found) return null;
+        const { slice: actualRawSlice, pos: rawPos } = found;
 
         // A needle starting inside `<pre>` lacks enough context for the pattern
         // builder to protect indentation. Insert ops are safe because they
@@ -1302,24 +1384,28 @@ const whitespaceRelaxedStrategy: Strategy = {
             if (opensBeforeMatch) return null;
         }
 
-        // Build expandedNew. For insert ops, mirror `rewriteInsertReplacementForTrim`:
-        // when `input.newString` is the already-merged `oldString + injected`
-        // form (execute-time from normalized_action_data), strip the prefix
-        // before expanding so we splice `actualRawSlice + injected` and not
+        // Build expandedNew. For insert ops, when `input.newString` is the
+        // already-merged `oldString + injected` form (execute-time from
+        // normalized_action_data, or a model that copied its anchor, spelled
+        // as it wrote it or as matched), strip the copy before expanding so we
+        // splice `actualRawSlice + injected` and not
         // `actualRawSlice + oldString + injected`.
+        const copiedAnchor = [input.oldString, actualRawSlice].find((anchor) => (
+            input.operation === 'insert_after' ? input.newString.startsWith(anchor) : input.newString.endsWith(anchor)
+        ));
         let expandedNew: string;
         try {
             if (input.operation === 'insert_after') {
-                const injected = input.newString.startsWith(input.oldString)
-                    ? input.newString.substring(input.oldString.length)
+                const injected = copiedAnchor !== undefined
+                    ? input.newString.substring(copiedAnchor.length)
                     : input.newString;
                 const expandedInjected = expandToRawHtml(
                     injected, input.metadata, 'new', input.externalRefContext, input.pageLabels, input.resolvedLocatorPages,
                 );
                 expandedNew = actualRawSlice + expandedInjected;
             } else if (input.operation === 'insert_before') {
-                const injected = input.newString.endsWith(input.oldString)
-                    ? input.newString.substring(0, input.newString.length - input.oldString.length)
+                const injected = copiedAnchor !== undefined
+                    ? input.newString.substring(0, input.newString.length - copiedAnchor.length)
                     : input.newString;
                 const expandedInjected = expandToRawHtml(
                     injected, input.metadata, 'new', input.externalRefContext, input.pageLabels, input.resolvedLocatorPages,
@@ -1342,7 +1428,11 @@ const whitespaceRelaxedStrategy: Strategy = {
         return {
             strategy: 'whitespace_relaxed',
             oldString: actualRawSlice,
-            newString: input.newString,
+            // An anchor copied into new_string is spelled as the model wrote it;
+            // respell it as matched, or the merged form stored for execution
+            // would no longer start (or end) with old_string and repeat it.
+            newString: copiedAnchor === undefined ? input.newString
+                : rewriteInsertReplacementForTrim(input.operation, copiedAnchor, input.newString, actualRawSlice),
             expandedOld: actualRawSlice,
             expandedNew,
             matchCount: 1,
@@ -1377,6 +1467,52 @@ function preserveMathInsertAnchor(input: MatchInput, result: MatchResult): Match
             : expandedInjected + result.expandedOld,
     };
 }
+
+/**
+ * Whether `html` is one or more whole list items with nothing but ASCII
+ * whitespace between them (an item may hold anything, nested lists included).
+ */
+function isListItemsOnly(html: string): boolean {
+    let depth = 0;
+    let items = 0;
+    let last = 0;
+    for (const m of html.matchAll(/<(\/?)li\b[^>]*>/gi)) {
+        if (depth === 0 && /[^\t\n\f\r ]/.test(html.substring(last, m.index))) return false;
+        depth += m[1] ? -1 : 1;
+        if (depth < 0) return false;
+        if (depth === 0) items += 1;
+        last = m.index! + m[0].length;
+    }
+    return depth === 0 && items > 0 && !/[^\t\n\f\r ]/.test(html.substring(last));
+}
+
+/**
+ * Refuse an insert beside a list item whose new content is not list items.
+ * The note editor would turn such content into a list item of its own when it
+ * next saves the note, so the result would not be what the model asked for,
+ * and undo could no longer find what was written.
+ */
+function assertListItemInsert(input: MatchInput, result: MatchResult): void {
+    const after = input.operation === 'insert_after';
+    if (!after && input.operation !== 'insert_before') return;
+    const anchor = result.expandedOld;
+    // The anchor may carry the serializer's newline past the item's edge.
+    const anchorEdge = anchor.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+    if (after ? !/<\/li\s*>$/i.test(anchorEdge) : !/^<li\b/i.test(anchorEdge)) return;
+    const merged = after ? result.expandedNew.startsWith(anchor) : result.expandedNew.endsWith(anchor);
+    const payload = !merged ? result.expandedNew
+        : after ? result.expandedNew.substring(anchor.length)
+        : result.expandedNew.substring(0, result.expandedNew.length - anchor.length);
+    if (isListItemsOnly(payload)) return;
+    throw Object.assign(new Error(
+        `old_string ${after ? 'ends' : 'starts'} with a list item, so new_string must be one or more `
+        + 'list items (`<li>…</li>`). To add a paragraph or other block after the list, use the end of the '
+        + 'list (`</ul>` or `</ol>`) as the anchor instead.',
+    ), { code: 'invalid_new_string' });
+}
+
+/** Error codes the matcher throws for an edit it refuses; callers report them as validation failures. */
+export const MATCH_REFUSAL_CODES: ReadonlySet<string> = new Set(['ambiguous_match', 'invalid_new_string']);
 
 /** Match one handler-rendered old_string, replacing it with its rendered new_string. */
 function matchRendered(input: StrategyInput, renderedOld: string | undefined, renderedNew: string | undefined): MatchResult | null {
@@ -1615,7 +1751,9 @@ function runStrategies(
             ), { code: 'ambiguous_match' });
         }
         if (mathMatches === 'wrapped') continue;
-        return preserveMathInsertAnchor(input, result);
+        const matched = preserveMathInsertAnchor(input, result);
+        assertListItemInsert(input, matched);
+        return matched;
     }
     return null;
 }
