@@ -256,23 +256,29 @@ export function siteIconSrc(icon: string | null | undefined): string | null {
 // Text fragments
 // =============================================================================
 
-/** Words shown at each end of a long passage's `text=start,end` directive. */
-const FRAGMENT_EDGE_WORDS = 5;
-/** A passage of at most this many words is matched whole. */
+/** A sentence of at most this many words is matched whole. */
 const FRAGMENT_EXACT_WORDS = 10;
+/** Words in each term of a longer sentence's `text=start,end` directive. */
+const FRAGMENT_EDGE_WORDS = 4;
+/** Longest fragment; sentences that would make it longer are left out. A browser scrolls to the first one it finds. */
+const MAX_FRAGMENT_CHARS = 1500;
 
-/** One cited sentence: its record id (`s12`, `h3`) and its text. */
-export interface CitedSentence {
-    partId?: string | null;
-    text?: string | null;
+/**
+ * A word the page probably shows differently from the extracted text: a
+ * Markdown mark left in the text (highlights from older conversations carry
+ * code and emphasis marks), a table mark, a permalink sign, or the colon that
+ * joins a definition list's term to its definition.
+ */
+function isUnreliableWord(word: string): boolean {
+    return /[`*|¶\uFFFD]/.test(word) || /^(#+|:)$/.test(word);
 }
 
-/** Plain words of a sentence: whitespace collapsed, markdown emphasis and code marks dropped. */
-function fragmentWords(text: string): string[] {
-    return text
-        .replace(/[*_`]{1,3}(?=\S)|(?<=\S)[*_`]{1,3}/g, '')
-        .split(/\s+/)
-        .filter(Boolean);
+/** A list item's number or bullet (`1.`, `b)`, `•`): the page draws it as a marker outside the item's text. */
+const LIST_MARKER = /^(\d{1,3}|[a-z])[.)]$|^[-•●▪◦‣·+]$/;
+
+/** A word ending in a line-end hyphen (`inde-` of `inde- pendent`): the page shows it joined to the next word. */
+function endsInLineBreak(word: string | undefined): boolean {
+    return !!word && word.length > 1 && word.endsWith('-');
 }
 
 /** A text-fragment term: percent-encoded, including the `-`, `,` and `&` the syntax reserves. */
@@ -280,45 +286,64 @@ function encodeFragmentTerm(words: string[]): string {
     return encodeURIComponent(words.join(' ')).replace(/-/g, '%2D');
 }
 
-/** Record ids `s12` and `s13` (or `h3`, `h4`) follow each other. */
-function followsDirectly(previous: string | null | undefined, next: string | null | undefined): boolean {
-    const a = /^([a-z]+)(?:(\d+)\.)?(\d+)$/i.exec(previous ?? '');
-    const b = /^([a-z]+)(?:(\d+)\.)?(\d+)$/i.exec(next ?? '');
-    if (!a || !b || a[1] !== b[1]) return false;
-    return (a[2] ?? '') === (b[2] ?? '') && Number(b[3]) === Number(a[3]) + 1;
+/**
+ * The text directive for one sentence, or null when it has too few reliable
+ * words. A short sentence is matched whole; a longer one from its first
+ * reliable words to its last, so a difference between the extracted text and
+ * the page in the middle of the sentence does not stop the match.
+ */
+function sentenceDirective(text: string): string | null {
+    const words = text.split(/\s+/).filter(Boolean);
+    if (!words.length) return null;
+    // Terms are taken from the words around unreliable ones, and never from either half of a hyphenated split.
+    const reliable = words.map((word, index) => !isUnreliableWord(word)
+        && !endsInLineBreak(word)
+        && !endsInLineBreak(words[index - 1])
+        && !(index === 0 && LIST_MARKER.test(word)));
+    if (words.length <= FRAGMENT_EXACT_WORDS && reliable.every(Boolean)) return `text=${encodeFragmentTerm(words)}`;
+    // Maximal runs of reliable words, as [start, end) indices.
+    const runs: Array<[number, number]> = [];
+    for (let index = 0; index < words.length; index++) {
+        if (!reliable[index]) continue;
+        const last = runs[runs.length - 1];
+        if (last && last[1] === index) last[1] = index + 1;
+        else runs.push([index, index + 1]);
+    }
+    const long = runs.filter(([start, end]) => end - start >= FRAGMENT_EDGE_WORDS);
+    if (!long.length) {
+        // No run is long enough for a term at each end: the first run of two words or more, matched whole.
+        const run = runs.find(([start, end]) => end - start >= 2);
+        return run ? `text=${encodeFragmentTerm(words.slice(...run))}` : null;
+    }
+    const first = long[0];
+    const last = long[long.length - 1];
+    // The two terms would overlap, so both lie in one run: that run, matched whole.
+    if (last[1] - first[0] < 2 * FRAGMENT_EDGE_WORDS) return `text=${encodeFragmentTerm(words.slice(...first))}`;
+    const start = encodeFragmentTerm(words.slice(first[0], first[0] + FRAGMENT_EDGE_WORDS));
+    const end = encodeFragmentTerm(words.slice(last[1] - FRAGMENT_EDGE_WORDS, last[1]));
+    return `text=${start},${end}`;
 }
 
 /**
- * Open `url` at the cited passage: a `#:~:text=` fragment per run of
- * consecutive sentences. A short single sentence is matched whole; otherwise
- * the run is matched from the first words of its first sentence to the last
- * words of its last. Browsers match each of those terms within one block of
- * text, and a sentence can sit in a different block from its neighbours (a
- * heading, a list item), so a term never joins two sentences. Browsers that
- * support text fragments highlight the passage when it is still on the page;
- * otherwise the page simply opens. Returns the URL unchanged when nothing can
- * be matched, and for PDFs, whose viewers ignore text fragments.
+ * Open `url` at the cited sentences: a `#:~:text=` directive per sentence.
+ * Browsers match each directive on its own and highlight every one they find,
+ * so a sentence the page shows differently (or hides in a collapsed section)
+ * loses only its own highlight. Each term must lie within one block of the
+ * page, which is why a term never joins two sentences. Browsers without text
+ * fragment support, or that find nothing, simply open the page. Returns the
+ * URL unchanged when nothing can be matched, and for PDFs, whose viewers
+ * ignore text fragments.
  */
-export function textFragmentUrl(url: string, sentences: CitedSentence[], options: { isPdf?: boolean } = {}): string {
+export function textFragmentUrl(url: string, sentences: Array<string | null | undefined>, options: { isPdf?: boolean } = {}): string {
     if (options.isPdf || urlNamesPdf(url)) return url;
-    const runs: string[][][] = [];
-    let previousId: string | null | undefined;
+    const directives: string[] = [];
+    let length = 0;
     for (const sentence of sentences) {
-        const words = fragmentWords(sentence.text ?? '');
-        if (!words.length) continue;
-        const run = runs[runs.length - 1];
-        if (run && followsDirectly(previousId, sentence.partId)) run.push(words);
-        else runs.push([words]);
-        previousId = sentence.partId;
+        const directive = sentence ? sentenceDirective(sentence) : null;
+        if (!directive || directives.includes(directive) || length + directive.length > MAX_FRAGMENT_CHARS) continue;
+        directives.push(directive);
+        length += directive.length + 1;
     }
-    const directives = runs.map((run) => {
-        const first = run[0];
-        const last = run[run.length - 1];
-        if (run.length === 1 && first.length <= FRAGMENT_EXACT_WORDS) return `text=${encodeFragmentTerm(first)}`;
-        const start = encodeFragmentTerm(first.slice(0, FRAGMENT_EDGE_WORDS));
-        const end = encodeFragmentTerm(last.slice(-FRAGMENT_EDGE_WORDS));
-        return `text=${start},${end}`;
-    });
     if (!directives.length) return url;
     // An existing fragment (a hash route, an anchor) is kept: `#anchor:~:text=…`.
     const joiner = url.includes('#') ? ':~:' : '#:~:';

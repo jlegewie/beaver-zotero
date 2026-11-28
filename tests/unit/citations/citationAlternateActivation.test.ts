@@ -353,7 +353,9 @@ describe('an imported web page', () => {
         expect(document.querySelector('[role="tooltip"] .site-icon-tile img')?.getAttribute('src')).toBe(icon);
         // The site line names the site and the date; the footer says what the click does.
         expect(tooltipText().replace(/\u00a0/g, ' ')).toContain('who.int · Oct 7, 2026');
-        expect(tooltipText()).toContain('Highlights passage in browser');
+        // It promises no highlight: the browser may not find the cited text.
+        expect(tooltipText()).toContain('Opens page in browser');
+        expect(tooltipText()).not.toContain('Highlights');
 
         unmountAll();
         openPreview(mountImportedPage({ ...page, icon: 'https://www.who.int/favicon.ico' }));
