@@ -570,8 +570,10 @@ function admission(port: SessionPort): Promise<void> {
 
 /**
  * The attachments a run started with no window may send: Zotero items and
- * attachments in a searchable library, each as the bare reference, its
- * library as its portable reference names it. Anything else is left out.
+ * attachments that exist in a searchable library, each as the bare reference,
+ * its library as its portable reference names it. Anything else is left out.
+ * The library scope is checked first, so nothing is looked up in an excluded
+ * library.
  */
 function apiAttachments(input: unknown): MessageAttachment[] {
     if (!Array.isArray(input)) return [];
@@ -585,6 +587,8 @@ function apiAttachments(input: unknown): MessageAttachment[] {
             library_id: typeof ref.library_id === 'number' ? ref.library_id : null,
         });
         if (libraryId == null || !searchable.has(libraryId)) return [];
+        // Checks existence without loading the item.
+        if (typeof Zotero.Items.getIDFromLibraryAndKey(libraryId, ref.zotero_key) !== 'number') return [];
         const libraryRef = libraryRefForLibraryID(libraryId) ?? undefined;
         return [{ type: ref.type, library_id: libraryId, zotero_key: ref.zotero_key, library_ref: libraryRef } as MessageAttachment];
     });
@@ -642,6 +646,8 @@ export class InstanceAgentRuns {
         this.unsubscribeAccount?.();
         let generation: number | null = null;
         let userId: string | null | undefined;
+        /** The account generation whose kept write results were last sent. */
+        let resultsSentFor: number | null = null;
         // Increased by the account whenever a library leaves the searchable scope.
         let revocations = Zotero.Beaver?.libraryRevocations ?? 0;
         this.unsubscribeAccount = account.subscribe((snapshot) => {
@@ -667,6 +673,14 @@ export class InstanceAgentRuns {
                 userId = nextUserId;
                 if (userId) this.unseen.keepOnly(userId);
                 this.publishUnseen();
+            }
+            // Write results kept for this account go to the server once it is
+            // signed in and its library scope is known, without waiting for a
+            // window to load one of its chats.
+            if (!nextUserId || !snapshot.scopeReady) resultsSentFor = null;
+            else if (resultsSentFor !== snapshot.generation) {
+                resultsSentFor = snapshot.generation;
+                this.unrecorded.resume();
             }
         });
         // A fill a session waits on may have ended: its parked run resumes,

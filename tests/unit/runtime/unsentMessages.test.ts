@@ -14,6 +14,7 @@ import { store } from '../../../react/store';
 import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
 import { initializeWindowRuntime } from '../../../react/runtime/windowRuntime';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
+import { POPUP_MESSAGE_DURATION } from '../../../react/types/popupMessage';
 import {
     automaticMessageCollectionsAtom,
     currentMessageCollectionsAtom,
@@ -451,6 +452,22 @@ describe('the "Message not sent" notice', () => {
 
     const notices = () => store.get(popupMessagesAtom).map((popup) => popup.id);
 
+    it('says the message is back, with why, when the window was loading its chat as it came back and the load put it in the box', async () => {
+        chatStore().set(currentThreadIdAtom, 'thread-1');
+        kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft() });
+        store.set(isLoadingThreadAtom, true);
+        createWindowRunViewer(store).messageNotSent({ sessionId: 'another-session', threadId: 'thread-1', threadName: 'Methods', reason: 'This chat is busy' });
+        await tick();
+        expect(notices()).toEqual(['unsent-message:thread-1']);
+        // The load ends and takes the message into the box.
+        store.set(isLoadingThreadAtom, false);
+        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+        expect(store.get(currentMessageContentAtom)).toBe('hello');
+        expect(store.get(popupMessagesAtom)).toEqual([
+            expect.objectContaining({ title: 'Message not sent', text: 'This chat is busy. Your message is back in the message box.' }),
+        ]);
+    });
+
     it('closes in the window that sent the message once another window takes it back', async () => {
         kept.keep({ threadId: 'thread-2', windowId: 'window-1', draft: draft() });
         createWindowRunViewer(store).messageNotSent({ sessionId: 'another-session', threadId: 'thread-2', threadName: 'Methods', reason: null });
@@ -493,5 +510,42 @@ describe('the "Message not sent" notice', () => {
         kept.take('thread-2', 'window-2');
         await tick();
         expect(notices()).toEqual([]);
+    });
+});
+
+describe('a notice about a chat', () => {
+    beforeEach(() => {
+        store.set(popupMessagesAtom, []);
+        chatStore().set(currentThreadIdAtom, 'thread-1');
+    });
+
+    const notices = () => store.get(popupMessagesAtom).map((popup) => popup.title);
+    const gate = (effect: () => void) => effect();
+
+    it('closes once the window shows another chat, unless it offers an action', async () => {
+        const { closeOtherChatNoticesAtom } = await import('../../../react/utils/popupMessageUtils');
+        const viewer = createWindowRunViewer(store);
+        viewer.notify(gate, { type: 'error', title: 'Chat could not be checked', text: 'Request timed out', expire: false, threadId: 'thread-1' });
+        viewer.notify(gate, { type: 'warning', title: 'Not about a chat', text: '', expire: false });
+        store.set(popupMessagesAtom, (popups) => [
+            { id: 'act', type: 'warning', title: 'With an action', chatId: 'thread-1', expire: false, button: { text: 'Open chat', onClick: () => {} } },
+            ...popups,
+        ]);
+        expect(notices()).toEqual(['With an action', 'Not about a chat', 'Chat could not be checked']);
+
+        store.set(closeOtherChatNoticesAtom, 'thread-1');
+        expect(notices()).toHaveLength(3);
+        store.set(closeOtherChatNoticesAtom, 'thread-2');
+        expect(notices()).toEqual(['With an action', 'Not about a chat']);
+    });
+
+    it('arriving after its window left the chat, is shown, and goes by the clock from its arrival', async () => {
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        chatStore().set(currentThreadIdAtom, 'thread-2');
+        createWindowRunViewer(store).notify(gate, { type: 'warning', title: 'Chat changed elsewhere', text: '', expire: false, threadId: 'thread-1' });
+        expect(store.get(popupMessagesAtom)).toEqual([expect.objectContaining({ title: 'Chat changed elsewhere', chatId: 'thread-1', expire: true })]);
+        await vi.advanceTimersByTimeAsync(POPUP_MESSAGE_DURATION);
+        expect(store.get(popupMessagesAtom)).toEqual([]);
     });
 });

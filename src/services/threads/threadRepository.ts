@@ -7,7 +7,7 @@ import {
 } from "@beaver/agent-core/transport/threadService";
 import type { ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { logger } from "@beaver/agent-core/platform/logger";
-import { isApiError } from "@beaver/agent-core/types/apiErrors";
+import { isThreadNotFound } from "@beaver/agent-core/types/apiErrors";
 import {
     deduplicateByThread,
     threadModelToThreadData,
@@ -865,12 +865,12 @@ export class ThreadRepository {
     }
     /**
      * A request about chat `id`, sent under the repository's generation
-     * `generation` (`stamp()`), failed with `error`: a 404 under the same
-     * account means the chat is gone (`markThreadDeleted`). Returns `error`,
-     * to throw on.
+     * `generation` (`stamp()`), failed with `error`: a 404 or `thread_not_found`
+     * under the same account means the chat is gone (`markThreadDeleted`).
+     * Returns `error`, to throw on.
      */
     recordNotFound(id: string, generation: number, error: unknown): unknown {
-        if (generation === this.generation && isApiError(error) && error.status === 404) this.markThreadDeleted(id);
+        if (generation === this.generation && isThreadNotFound(error)) this.markThreadDeleted(id);
         return error;
     }
     /**

@@ -28,7 +28,8 @@ import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../atoms/t
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import type { UnsentNotice } from '../../src/services/agentRuns/unsentMessages';
 import { mergeItemsChoicesAtom } from '../atoms/mergeItemsChoices';
-import { addPopupMessageAtom } from '../utils/popupMessageUtils';
+import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
+import { POPUP_MESSAGE_DURATION } from '../types/popupMessage';
 import { addWarningAtom } from '../atoms/warnings';
 import { promptEditDraftsAtom } from '../atoms/promptEdits';
 import { profileSyncStatusAtom, searchableLibraryIdsAtom, syncWithZoteroAtom } from '../atoms/profile';
@@ -434,6 +435,7 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
         id: unsentNoticeId(threadId),
         type: 'warning',
         title: 'Message not sent',
+        unsentReason: why,
         text: threadId
             ? `${why}Your message in ${name} is back in that chat's message box.`
             : deletedChat
@@ -451,6 +453,9 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
         },
     });
 }
+
+/** Numbers the notices about a chat that arrive after its window left it. */
+let lateNoticeSeq = 0;
 
 /** The renderer whose store is `view`, as the viewer of the sessions it shows. */
 export function createWindowRunViewer(view: Store): RunViewer {
@@ -478,7 +483,18 @@ export function createWindowRunViewer(view: Store): RunViewer {
             externalItemMapping: view.get(externalReferenceItemMappingAtom),
         }),
 
-        notify: (gate, notice) => windowSet(gate)(addPopupMessageAtom, notice),
+        notify: (gate, notice) => {
+            const { threadId, ...message } = notice;
+            if (!threadId) return windowSet(gate)(addPopupMessageAtom, message);
+            if (view.get(currentThreadIdAtom) === threadId) return windowSet(gate)(addPopupMessageAtom, { ...message, chatId: threadId });
+            // About a chat this window left meanwhile (leaving it closed its
+            // notices): still told, for as long as a passing notice shows,
+            // counted from now whether or not it is on screen yet, so it never
+            // shows up later behind newer notices.
+            const id = `late-chat-notice:${++lateNoticeSeq}`;
+            windowSet(gate)(addPopupMessageAtom, { ...message, id, chatId: threadId, expire: true });
+            setTimeout(() => view.set(removePopupMessageAtom, id), message.duration ?? POPUP_MESSAGE_DURATION);
+        },
         addWarning: (gate, warning) => windowSet(gate)(addWarningAtom, warning),
         reportMissingZoteroData: (gate, event) => {
             handleMissingZoteroData(

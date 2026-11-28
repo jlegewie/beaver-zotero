@@ -2,9 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-// The fix suppresses the auto-sync spinner via three additional runner APIs.
-// Install them as spies on every mock runner so the module's suppress/restore
-// calls work and can be asserted via `globalThis.Zotero.Sync.Runner`.
+// The other runner APIs are spies, so tests can assert Beaver never calls them.
 async function loadSyncPause(delayIndefinite?: () => () => void) {
     vi.resetModules();
     const runner: any = {
@@ -171,120 +169,22 @@ describe('syncPause', () => {
         expect(() => resumeSyncNow()).not.toThrow();
     });
 
-    describe('auto-sync spinner suppression', () => {
-        it('cancels the pending auto-sync timer and arms the suppression window on pause', async () => {
-            const resume = vi.fn();
-            const { pauseSyncForMutatingRun, SAFETY_IDLE_MS } = await loadSyncPause(() => resume);
+    it('never touches the delay deadline or the auto-sync timer', async () => {
+        const resume = vi.fn();
+        const service = await loadSyncPause(() => resume);
 
-            pauseSyncForMutatingRun();
+        service.pauseSyncForMutatingRun('chat:A:run-1');
+        service.scheduleResumeAfterRun('chat:A:run-1');
+        await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
+        service.pauseSyncForMutatingRun('mutation:1');
+        await vi.advanceTimersByTimeAsync(service.SAFETY_IDLE_MS);
+        service.pauseSyncForMutatingRun('mutation:2');
+        service.resumeSyncNow();
 
-            expect(runner().clearSyncTimeout).toHaveBeenCalled();
-            expect(runner().delaySync).toHaveBeenCalledWith(SAFETY_IDLE_MS);
-            // No sync is scheduled while paused.
-            expect(runner().setSyncTimeout).not.toHaveBeenCalled();
-        });
-
-        it('re-applies suppression on every mutating action, even while already paused', async () => {
-            const resume = vi.fn();
-            const { pauseSyncForMutatingRun, resumeSyncNow } = await loadSyncPause(() => resume);
-
-            pauseSyncForMutatingRun();
-            pauseSyncForMutatingRun();
-            pauseSyncForMutatingRun();
-
-            // delayIndefinite is acquired once, but the spinner suppression is
-            // refreshed each time so freshly-armed auto-sync timers stay covered.
-            expect(runner().clearSyncTimeout).toHaveBeenCalledTimes(3);
-            expect(runner().delaySync).toHaveBeenCalledTimes(3);
-        });
-
-        it('clears the window and reschedules one sync when a run completes', async () => {
-            const resume = vi.fn();
-            const {
-                pauseSyncForMutatingRun,
-                scheduleResumeAfterRun,
-                RELEASE_DEBOUNCE_MS,
-            } = await loadSyncPause(() => resume);
-
-            pauseSyncForMutatingRun();
-            scheduleResumeAfterRun();
-            await vi.advanceTimersByTimeAsync(RELEASE_DEBOUNCE_MS);
-
-            expect(resume).toHaveBeenCalledTimes(1);
-            // Window dropped...
-            expect(runner().delaySync).toHaveBeenLastCalledWith(0);
-            // ...and a single, non-recurring auto-sync scheduled to push edits.
-            expect(runner().setSyncTimeout).toHaveBeenCalledTimes(1);
-            expect(runner().setSyncTimeout.mock.calls[0][1]).toBe(false);
-        });
-
-        it('clears the window but does not reschedule a sync on a direct resume', async () => {
-            const resume = vi.fn();
-            const { pauseSyncForMutatingRun, resumeSyncNow } = await loadSyncPause(() => resume);
-
-            pauseSyncForMutatingRun();
-            resumeSyncNow();
-
-            expect(resume).toHaveBeenCalledTimes(1);
-            expect(runner().delaySync).toHaveBeenLastCalledWith(0);
-            expect(runner().setSyncTimeout).not.toHaveBeenCalled();
-        });
-
-        it('does not reschedule a sync when the idle safety timer fires', async () => {
-            const resume = vi.fn();
-            const { pauseSyncForMutatingRun, SAFETY_IDLE_MS } = await loadSyncPause(() => resume);
-
-            pauseSyncForMutatingRun();
-            await vi.advanceTimersByTimeAsync(SAFETY_IDLE_MS);
-
-            expect(resume).toHaveBeenCalledTimes(1);
-            expect(runner().delaySync).toHaveBeenLastCalledWith(0);
-            expect(runner().setSyncTimeout).not.toHaveBeenCalled();
-        });
-
-        it('reschedules sync on explicit instance release', async () => {
-            // The plugin-disable / window-close path calls this hook with `true`
-            // so an interrupted run still pushes its edits (hooks.ts onMainWindowUnload).
-            const resume = vi.fn();
-            const win: any = {};
-            (globalThis as any).window = win;
-            const { pauseSyncForMutatingRun, resumeSyncNow } = await loadSyncPause(() => resume);
-
-
-            pauseSyncForMutatingRun();
-            resumeSyncNow(true);
-
-            expect(resume).toHaveBeenCalledTimes(1);
-            expect(runner().delaySync).toHaveBeenLastCalledWith(0);
-            expect(runner().setSyncTimeout).toHaveBeenCalledTimes(1);
-        });
-
-        it('does not reschedule sync on instance disposal', async () => {
-            // During an app quit hooks.ts passes `false`: Zotero runs its own
-            // shutdown sync, so arming a timer mid-teardown is pointless.
-            const resume = vi.fn();
-            const win: any = {};
-            (globalThis as any).window = win;
-            const { pauseSyncForMutatingRun, resumeSyncNow } = await loadSyncPause(() => resume);
-
-            pauseSyncForMutatingRun();
-            resumeSyncNow(false);
-
-            expect(resume).toHaveBeenCalledTimes(1);
-            expect(runner().delaySync).toHaveBeenLastCalledWith(0);
-            expect(runner().setSyncTimeout).not.toHaveBeenCalled();
-        });
-
-        it('does not touch runner suppression APIs when no pause was held', async () => {
-            const resume = vi.fn();
-            const { resumeSyncNow } = await loadSyncPause(() => resume);
-
-            resumeSyncNow(true);
-
-            expect(resume).not.toHaveBeenCalled();
-            expect(runner().delaySync).not.toHaveBeenCalled();
-            expect(runner().setSyncTimeout).not.toHaveBeenCalled();
-        });
+        expect(resume).toHaveBeenCalledTimes(3);
+        expect(runner().delaySync).not.toHaveBeenCalled();
+        expect(runner().clearSyncTimeout).not.toHaveBeenCalled();
+        expect(runner().setSyncTimeout).not.toHaveBeenCalled();
     });
 });
 
@@ -351,7 +251,7 @@ describe('syncPause leases', () => {
         expect(resume).toHaveBeenCalledOnce();
     });
 
-    it('caps a continuously renewed hold and pushes its edits', async () => {
+    it('caps a continuously renewed hold', async () => {
         const resume = vi.fn();
         const service = await loadSyncPause(() => resume);
         const step = service.SAFETY_IDLE_MS / 2;
@@ -363,7 +263,7 @@ describe('syncPause leases', () => {
         }
 
         expect(resume).toHaveBeenCalledOnce();
-        expect(runner().setSyncTimeout).toHaveBeenCalledTimes(1);
+        expect(service.isSyncPaused()).toBe(false);
     });
 
     it('starts a fresh hold when a capped run writes again', async () => {
@@ -395,5 +295,329 @@ describe('syncPause leases', () => {
         service.scheduleResumeAfterRun('mutation:1');
         await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
         expect(resume).toHaveBeenCalledOnce();
+    });
+});
+
+type ZoteroVersion = 'Zotero 7' | 'Zotero 8 to 11';
+
+/**
+ * A stand-in for `Zotero.Sync.Runner` that waits the way Zotero's does
+ * (syncRunner.js, Zotero 7 to 11):
+ *  - `sync()` is serial; each run sleeps until the shared `delaySync`
+ *    deadline (which the browser connector also sets), then awaits every
+ *    pending `delayIndefinite` promise, then starts.
+ *  - The auto-sync timer's callback sleeps until that deadline, then queues
+ *    its sync when one is in progress, else calls `sync()`. An edit replaces
+ *    the timer; a callback already running goes on.
+ *  - Zotero 7 keeps settled hold promises in its array until a sync finds
+ *    none pending; later versions drop each one when it settles.
+ */
+function createZoteroLikeRunner(version: ZoteroVersion = 'Zotero 8 to 11', options: { delayIndefiniteThrows?: 'once' | 'always' } = {}) {
+    let delaySyncUntil = 0;
+    const holds: Array<{ promise: Promise<void>; pending: boolean }> = [];
+    let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+    let syncInProgress = false;
+    let queued = false;
+    let tail: Promise<void> = Promise.resolve();
+    const syncStarts: number[] = [];
+    let throwOnce = options.delayIndefiniteThrows === 'once';
+
+    const pending = () => holds.filter((hold) => hold.pending);
+    async function sleepThroughDelay(): Promise<void> {
+        while (delaySyncUntil && Date.now() < delaySyncUntil) {
+            await new Promise((resolve) => setTimeout(resolve, delaySyncUntil - Date.now()));
+        }
+    }
+    async function runSync(): Promise<void> {
+        syncInProgress = true;
+        await sleepThroughDelay();
+        while (pending().length) await Promise.all(pending().map((hold) => hold.promise));
+        syncStarts.push(Date.now());
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        syncInProgress = false;
+        if (queued) {
+            queued = false;
+            void runner.sync();
+        }
+    }
+
+    const runner: any = {
+        sync: vi.fn(() => (tail = tail.then(runSync))),
+        setSyncTimeout: vi.fn((seconds: number) => {
+            if (autoSyncTimer) clearTimeout(autoSyncTimer);
+            autoSyncTimer = setTimeout(async () => {
+                await sleepThroughDelay();
+                if (syncInProgress) queued = true;
+                else void runner.sync();
+            }, seconds * 1000);
+        }),
+        clearSyncTimeout: vi.fn(() => {
+            if (autoSyncTimer) clearTimeout(autoSyncTimer);
+        }),
+        delaySync: vi.fn((ms: number) => {
+            delaySyncUntil = Date.now() + ms;
+        }),
+        delayIndefinite: vi.fn(() => {
+            if (options.delayIndefiniteThrows === 'always' || throwOnce) {
+                throwOnce = false;
+                throw new Error('delayIndefinite failed');
+            }
+            let resolve!: () => void;
+            const promise = new Promise<void>((r) => { resolve = r; });
+            const hold = { promise, pending: true };
+            holds.push(hold);
+            void promise.then(() => {
+                hold.pending = false;
+                if (version !== 'Zotero 7') holds.splice(holds.indexOf(hold), 1);
+            });
+            return resolve;
+        }),
+    };
+    return {
+        runner,
+        syncStarts,
+        openHolds: () => pending().length,
+        /** Settled hold promises Zotero still keeps (Zotero 7 only). */
+        settledKept: () => holds.filter((hold) => !hold.pending).length,
+        deadline: () => delaySyncUntil,
+        /** What Zotero's AutoSyncListener does after a library edit. */
+        edit: () => runner.setSyncTimeout(3, false),
+        /** What the browser connector's `/connector/delaySync` does. */
+        connectorDelay: () => runner.delaySync(10_000),
+    };
+}
+
+describe('syncPause against a Zotero-like sync runner', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        vi.resetModules();
+        (globalThis as any).Zotero.Sync.Runner = { syncInProgress: false };
+    });
+
+    async function load(fake: ReturnType<typeof createZoteroLikeRunner>) {
+        vi.resetModules();
+        (globalThis as any).Zotero.Sync.Runner = fake.runner;
+        const module = await import('../../../src/services/syncPause');
+        const { logger } = await import('@beaver/agent-core/platform/logger');
+        vi.mocked(logger).mockClear();
+        return { ...module, ...module.createSyncPauseService(), logger: vi.mocked(logger) };
+    }
+
+    type Service = Awaited<ReturnType<typeof load>>;
+    const OWNER = 'chat:W1:run-1';
+    const loggedError = (service: Service) => service.logger.mock.calls.some((call) => call.at(-1) === 1);
+
+    /** Each way the last owner lets go. Resolves once the release has happened. */
+    const releasePaths: Array<[string, (service: Service) => Promise<void>]> = [
+        ['the run ends, is stopped, parks or fails (debounced owner release)', async (service) => {
+            service.scheduleResumeAfterRun(OWNER);
+            await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
+        }],
+        ['its window closes or its session ends', async (service) => {
+            service.releaseOwnerRuns('W1');
+            await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
+        }],
+        ['an immediate release (account or scope change, disable, update, uninstall, quit)', async (service) => {
+            service.resumeSyncNow();
+        }],
+        ['the idle backstop', async (service) => {
+            await vi.advanceTimersByTimeAsync(service.SAFETY_IDLE_MS - 30_000);
+        }],
+    ];
+    const versions: ZoteroVersion[] = ['Zotero 7', 'Zotero 8 to 11'];
+
+    describe.each(versions)('on %s', (version) => {
+        it.each(releasePaths)('holds every sync, then lets the waiting ones start at once, when %s', async (_path, release) => {
+            const fake = createZoteroLikeRunner(version);
+            const service = await load(fake);
+
+            service.pauseSyncForMutatingRun(OWNER);
+            // The run's write arms Zotero's auto-sync timer; its callback is
+            // waiting when a second write arms it again; the user presses Sync.
+            fake.edit();
+            await vi.advanceTimersByTimeAsync(10_000);
+            fake.edit();
+            await vi.advanceTimersByTimeAsync(5_000);
+            void fake.runner.sync();
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(fake.syncStarts).toEqual([]);
+            expect(fake.openHolds()).toBe(1);
+
+            await release(service);
+            const releasedAt = Date.now();
+            expect(service.isSyncPaused()).toBe(false);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.syncStarts[0]).toBe(releasedAt);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(fake.openHolds()).toBe(0);
+            // Zotero's own auto-sync went on as it was armed: Beaver never set
+            // the delay deadline nor touched the timer.
+            expect(fake.runner.delaySync).not.toHaveBeenCalled();
+            expect(fake.runner.clearSyncTimeout).not.toHaveBeenCalled();
+            expect(fake.runner.setSyncTimeout).toHaveBeenCalledTimes(2);
+            expect(fake.deadline()).toBe(0);
+        });
+    });
+
+    it('leaves the connector\'s delay deadline as the connector set it, before and during a hold', async () => {
+        const fake = createZoteroLikeRunner();
+        const service = await load(fake);
+
+        fake.connectorDelay();
+        service.pauseSyncForMutatingRun(OWNER);
+        void fake.runner.sync();
+        await vi.advanceTimersByTimeAsync(5_000);
+        fake.connectorDelay();
+        const connectorDeadline = fake.deadline();
+        await vi.advanceTimersByTimeAsync(3_000);
+        service.resumeSyncNow();
+        expect(fake.deadline()).toBe(connectorDeadline);
+        // The sync waits out the connector's delay, as it would without Beaver.
+        await vi.advanceTimersByTimeAsync(connectorDeadline - Date.now() - 1);
+        expect(fake.syncStarts).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fake.syncStarts).toEqual([connectorDeadline]);
+        expect(fake.runner.delaySync).toHaveBeenCalledTimes(2);
+    });
+
+    it('takes the hold as soon as a runner missing at the write appears', async () => {
+        const fake = createZoteroLikeRunner();
+        const service = await load(fake);
+        (globalThis as any).Zotero.Sync.Runner = undefined;
+
+        expect(() => service.pauseSyncForMutatingRun(OWNER)).not.toThrow();
+        expect(service.isSyncPaused()).toBe(true);
+        expect(loggedError(service)).toBe(true);
+        await vi.advanceTimersByTimeAsync(2_500);
+        (globalThis as any).Zotero.Sync.Runner = fake.runner;
+        await vi.advanceTimersByTimeAsync(service.HOLD_RETRY_MS);
+        expect(fake.openHolds()).toBe(1);
+        void fake.runner.sync();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(fake.syncStarts).toEqual([]);
+        // Logged once, not on every retry.
+        expect(service.logger.mock.calls.filter((call) => call.at(-1) === 1)).toHaveLength(1);
+
+        service.resumeSyncNow();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.syncStarts).toHaveLength(1);
+        expect(fake.openHolds()).toBe(0);
+    });
+
+    it('takes the hold on the next try when Zotero refused it once', async () => {
+        const fake = createZoteroLikeRunner('Zotero 8 to 11', { delayIndefiniteThrows: 'once' });
+        const service = await load(fake);
+
+        service.pauseSyncForMutatingRun(OWNER);
+        expect(fake.openHolds()).toBe(0);
+        await vi.advanceTimersByTimeAsync(service.HOLD_RETRY_MS);
+        expect(fake.openHolds()).toBe(1);
+        expect(service.getState().zoteroHoldTaken).toBe(true);
+        service.resumeSyncNow();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.openHolds()).toBe(0);
+    });
+
+    it('lets the write go on, and leaves nothing behind, when Zotero refuses the hold every time', async () => {
+        const fake = createZoteroLikeRunner('Zotero 8 to 11', { delayIndefiniteThrows: 'always' });
+        const service = await load(fake);
+
+        expect(() => service.pauseSyncForMutatingRun(OWNER)).not.toThrow();
+        await vi.advanceTimersByTimeAsync(service.HOLD_RETRY_MS * 5);
+        expect(loggedError(service)).toBe(true);
+        service.resumeSyncNow();
+        const tries = fake.runner.delayIndefinite.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(service.HOLD_RETRY_MS * 5);
+        expect(fake.runner.delayIndefinite.mock.calls.length).toBe(tries);
+        expect(fake.openHolds()).toBe(0);
+        expect(service.getState()).toEqual({ paused: false, owners: [], zoteroHoldTaken: false });
+    });
+
+    it('releases the hold through the function Zotero handed out when the runner is missing at release', async () => {
+        const fake = createZoteroLikeRunner();
+        const service = await load(fake);
+
+        service.pauseSyncForMutatingRun(OWNER);
+        void fake.runner.sync();
+        await vi.advanceTimersByTimeAsync(20_000);
+        (globalThis as any).Zotero.Sync.Runner = undefined;
+        service.resumeSyncNow();
+        const releasedAt = Date.now();
+        (globalThis as any).Zotero.Sync.Runner = fake.runner;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.syncStarts).toEqual([releasedAt]);
+        expect(fake.openHolds()).toBe(0);
+    });
+
+    it('clears its state, logs, and holds anew when a release function throws', async () => {
+        const fake = createZoteroLikeRunner();
+        const service = await load(fake);
+        fake.runner.delayIndefinite.mockImplementationOnce(() => () => { throw new Error('resolve failed'); });
+
+        service.pauseSyncForMutatingRun(OWNER);
+        expect(() => service.resumeSyncNow()).not.toThrow();
+        expect(loggedError(service)).toBe(true);
+        expect(service.getState()).toEqual({ paused: false, owners: [], zoteroHoldTaken: false });
+        service.pauseSyncForMutatingRun(OWNER);
+        expect(fake.openHolds()).toBe(1);
+        service.resumeSyncNow();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.openHolds()).toBe(0);
+    });
+
+    it('lets a waiting sync start at once when the hold cap releases a renewed hold', async () => {
+        const fake = createZoteroLikeRunner();
+        const service = await load(fake);
+        const step = service.SAFETY_IDLE_MS / 2;
+
+        void fake.runner.sync();
+        for (let elapsed = 0; elapsed < service.MAX_HOLD_MS && fake.syncStarts.length === 0; elapsed += step) {
+            service.pauseSyncForMutatingRun(OWNER);
+            await vi.advanceTimersByTimeAsync(step);
+        }
+        expect(fake.syncStarts).toHaveLength(1);
+        expect(service.isSyncPaused()).toBe(false);
+        expect(fake.openHolds()).toBe(0);
+    });
+
+    it('keeps one hold for concurrent owners and lets sync go only after the last one', async () => {
+        const fake = createZoteroLikeRunner();
+        const service = await load(fake);
+
+        service.pauseSyncForMutatingRun('chat:W1:run-1');
+        service.pauseSyncForMutatingRun('chat:W2:run-2');
+        service.pauseSyncForMutatingRun('mutation:7');
+        expect(fake.runner.delayIndefinite).toHaveBeenCalledTimes(1);
+        void fake.runner.sync();
+
+        service.scheduleResumeAfterRun('chat:W1:run-1');
+        service.releaseOwnerRuns('W2');
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(fake.syncStarts).toEqual([]);
+
+        service.scheduleResumeAfterRun('mutation:7');
+        await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
+        expect(fake.syncStarts).toHaveLength(1);
+        expect(fake.openHolds()).toBe(0);
+    });
+
+    it('on Zotero 7, leaves one settled promise per hold in Zotero\'s list, which holds nothing', async () => {
+        const fake = createZoteroLikeRunner('Zotero 7');
+        const service = await load(fake);
+
+        for (let hold = 0; hold < 3; hold++) {
+            service.pauseSyncForMutatingRun(OWNER);
+            service.resumeSyncNow();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.settledKept()).toBe(3);
+        void fake.runner.sync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.syncStarts).toHaveLength(1);
     });
 });

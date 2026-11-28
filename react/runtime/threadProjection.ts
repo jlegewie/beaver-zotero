@@ -12,7 +12,7 @@ import { store } from "../store";
 import { newThreadAtom, recentThreadsAtom, shownThreadLoadFailureAtom } from "../atoms/threads";
 import { THREAD_DELETED_EVENT } from "../../src/services/threads/threadRepository";
 import { currentMessageContentAtom } from "../atoms/messageComposition";
-import { addPopupMessageAtom } from "../utils/popupMessageUtils";
+import { addPopupMessageAtom, closeOtherChatNoticesAtom } from "../utils/popupMessageUtils";
 import { MESSAGE_BACK_NOTICE_ID, messageBackNotice, takeUnsentMessageAtom } from "../atoms/unsentMessages";
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 
@@ -87,6 +87,7 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
     });
     const view = () => {
         const id = store.get(currentThreadIdAtom);
+        store.set(closeOtherChatNoticesAtom, id);
         instance.presence.view(runtime.id, id);
         runSessionStore().set(
             viewedHistoryRevisionAtom,

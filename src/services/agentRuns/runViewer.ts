@@ -236,7 +236,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         actionChanges: (actionId) => copyIn(primary()?.actionChanges(actionId)),
 
         notify: (set, notice, windowId) => each(
-            (viewer) => viewer.notify(gate(set), notice),
+            (viewer) => viewer.notify(gate(set), { ...notice, threadId: notice.threadId ?? target.threadId() }),
             windowId === undefined ? target.viewers() : [target.viewer(windowId)],
         ),
         addWarning: (set, warning) => each((viewer) => viewer.addWarning(gate(set), warning)),

@@ -54,6 +54,8 @@ export interface RunNotice {
     text: string;
     expire: boolean;
     duration?: number;
+    /** The chat it is about; the host fills it in with the session's chat. */
+    threadId?: string | null;
 }
 
 /** A warning attached to a run. */

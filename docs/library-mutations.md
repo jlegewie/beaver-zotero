@@ -45,8 +45,12 @@ when its operation ends, when it closes, when the account changes and at shutdow
 
 `syncPause` owns independent tokens for chat runs and executing mutations. A run's
 token is released once its run is no longer pending, and when its session ends; window
-cleanup releases only that window's own tokens. Safety timers cannot release an
-active mutation's token.
+cleanup releases only that window's own tokens. A token whose owner has not renewed
+it for five minutes lapses, a stuck write's too, so sync is never held by a bug for
+longer. While any token is held, no Zotero sync starts; a sync that waited starts as
+soon as the last token is released. Beaver holds sync only through
+`Zotero.Sync.Runner.delayIndefinite` and never touches Zotero's auto-sync timer or
+`delaySync` (`src/services/syncPause.ts` explains why).
 
 `notePreviews` claims individual editor instances. A write awaits restoration of all
 previews for its target note before reading live editor state; another editor's preview

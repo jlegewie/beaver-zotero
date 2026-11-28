@@ -34,6 +34,8 @@ vi.mock('@beaver/agent-core/transport/threadService', async (importOriginal) => 
 
 import { AgentService, agentRunService } from '@beaver/agent-core/transport/agentService';
 import { currentWriter } from '../../../src/services/agentRuns/threadWriter';
+import { createWSCallbacks } from '../../../src/services/agentRuns/runEngine';
+import { fakeViewer } from '../../helpers/runViewer';
 import type { RunViewer } from '../../../src/services/agentRuns/runViewer';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
@@ -161,6 +163,47 @@ describe('a chat found gone on the server', () => {
             expect(forgetResults).toHaveBeenCalledWith(THREAD);
             expect(runs.listUnseen()).toEqual({});
             expect(unseen).toBe('');
+        });
+    });
+
+    describe('by the run socket answering "chat not found"', () => {
+        /** A message the window sent into the chat, installed and on its way to the server. */
+        function sendInto(port: SessionPort, session: any, content: string, runId: string) {
+            const token = port.beginSend({ ...draft, content })!;
+            port.set('activeRun', streaming(runId));
+            (runs as any).sends.get(token).runId = runId;
+            session.pendingMessage = { token, runId };
+            runs.release(token, port.sessionId);
+        }
+
+        const answers: Array<[string, (port: SessionPort, session: any) => void]> = [
+            ['a message the window sent', (port, session) => sendInto(port, session, 'typed', 'run-2')],
+            ['an automatic resume', (port) => port.set('activeRun', streaming('run-2'))],
+        ];
+
+        it.each(answers)('takes the chat down the deletion path, not the conflict view, for %s', async (_case, start) => {
+            const sender = fakeViewer();
+            runs.attachWindow('window-1', sender);
+            const port = runs.open('window-1', THREAD);
+            const session = (runs as any).sessions.get(port.sessionId).session;
+            start(port, session);
+
+            await port.withThreadWriter(async () => {
+                createWSCallbacks(session.store.set, undefined, undefined, session)
+                    .onError({ type: 'thread_not_found', message: 'This chat is no longer available.', run_id: 'run-2', try_auto_resume: true } as any);
+            });
+            await flush();
+
+            expect(port.get('threadConflict')).toBeNull();
+            expect(port.get('scheduledAutoResumeRunIds').size).toBe(0);
+            expect(presence.isDeleted(THREAD)).toBe(true);
+            expect(repo.getSnapshot().entities.has(THREAD)).toBe(false);
+            expect(runs.listMessagesOnCards()).toEqual([]);
+            if (_case === 'a message the window sent') {
+                // Kept for a new chat, and its window told so.
+                expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: null, content: 'typed' })]);
+                expect(sender.messageNotSent).toHaveBeenCalledWith(expect.objectContaining({ deletedChat: { name: 'old', deletedHere: false } }));
+            }
         });
     });
 

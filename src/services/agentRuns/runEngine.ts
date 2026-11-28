@@ -15,7 +15,7 @@
  * reaches the session of the chat the window shows.
  */
 
-import { isThreadConflict } from "@beaver/agent-core/types/apiErrors";
+import { isThreadConflict, isThreadNotFound } from "@beaver/agent-core/types/apiErrors";
 import {
     threadAdmissionAtom,
     threadConflictAtom,
@@ -78,7 +78,6 @@ import {
     ChargingPermissions,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { threadService } from '@beaver/agent-core/transport/threadService';
-import { isApiError } from '@beaver/agent-core/types/apiErrors';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { getPref } from '../../utils/prefs';
@@ -430,7 +429,7 @@ async function truncateThreadOnServer(
         // The chat is gone (deleted on another device): recorded on the
         // session, and the retry ends as for any refusal. The registry takes
         // the chat down the deletion path once the session has unwound.
-        if (isApiError(error) && error.status === 404 && threadsGeneration !== undefined) {
+        if (isThreadNotFound(error) && threadsGeneration !== undefined) {
             logger(`${logPrefix}: the chat is gone; not retried`, 1);
             session.chatGoneOnServer = { threadId, generation: threadsGeneration, error };
             return 'gone';
@@ -439,6 +438,16 @@ async function truncateThreadOnServer(
         logger(`${logPrefix}: truncation failed: ${error}`, 1);
         return 'failed';
     }
+}
+
+/**
+ * Log why an operation that starts a run failed. Losing the chat's writer
+ * (`thread_operation_canceled`: the user's Stop, a closed window, the chat
+ * leaving the scope) is an expected end, not an error.
+ */
+function logOperationFailure(logPrefix: string, error: unknown): void {
+    if ((error as { code?: string } | null)?.code === 'thread_operation_canceled') logger(`${logPrefix}: canceled`, 3);
+    else logger(`${logPrefix}: Unexpected error:`, error, 1);
 }
 
 /**
@@ -454,7 +463,7 @@ async function emptyHistoryMeansGone(session: RunSession, threadId: string): Pro
         await threadService.getThread(threadId);
         return false;
     } catch (error) {
-        if (!isApiError(error) || error.status !== 404 || threadsGeneration === undefined) return false;
+        if (!isThreadNotFound(error) || threadsGeneration === undefined) return false;
         session.chatGoneOnServer = { threadId, generation: threadsGeneration, error };
         return true;
     }
@@ -711,7 +720,7 @@ async function startContinuationRunOwned(
 
         await executeWSRequest(session, newRun, request, get, set);
     } catch (error) {
-        logger(`${options.logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(options.logPrefix, error);
         set(wsErrorAtom, {
             event: 'error',
             type: options.failureErrorType,
@@ -896,7 +905,7 @@ async function startAutoRetryRunOwned(
 
         await executeWSRequest(session, newRun, request, get, set);
     } catch (error) {
-        logger(`${logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(logPrefix, error);
         const failureMessage = error instanceof Error ? error.message : 'Failed to automatically retry run';
         set(wsErrorAtom, {
             event: 'error',
@@ -1273,6 +1282,8 @@ export function createWSCallbacks(
 ): WSCallbacks {
     const composerRunId = session.store.get(activeRunAtom)?.id;
     const generation = getCredentialGeneration();
+    /** The chat store's generation when the request began, for a "chat not found" answer. */
+    const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
     const writer = currentWriter(session);
     const callbackEpoch = ++session.writerCallbackEpoch;
     // Callbacks also write after awaits; entry validation alone cannot protect those writes.
@@ -1728,7 +1739,18 @@ export function createWSCallbacks(
             logger('WS onError:', event, 1);
             const restore = restoreComposer;
             restoreComposer = undefined;
-            if (
+            const chatGone = isThreadNotFound(event);
+            if (chatGone) {
+                // The chat was deleted on another device: recorded on the
+                // session, and the run ends as a failed one. The registry
+                // takes the chat down the deletion path once the run has
+                // unwound; that also keeps a message this run carried for a
+                // new chat.
+                const id = session.store.get(currentThreadIdAtom);
+                if (id && threadsGeneration !== undefined) {
+                    session.chatGoneOnServer = { threadId: id, generation: threadsGeneration, error: event };
+                }
+            } else if (
                 isThreadConflict(event) ||
                 event.type === "thread_admission_unavailable"
             ) {
@@ -1814,6 +1836,7 @@ export function createWSCallbacks(
             if (
                 !isParkedResume &&
                 !isThreadConflict(event) &&
+                !chatGone &&
                 event.try_auto_resume &&
                 errorRunId &&
                 !session.store.get(scheduledAutoResumeRunIdsAtom).has(errorRunId)
@@ -2906,8 +2929,7 @@ async function startRegenerateRunOwned(
         // Execute the WebSocket request
         await executeWSRequest(session, newRun, request, get, set);
     } catch (error) {
-        // Catch any unexpected errors during regeneration
-        logger(`${logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(logPrefix, error);
         set(wsErrorAtom, {
             event: 'error',
             type: 'regeneration_error',
@@ -3883,7 +3905,7 @@ async function startParkedResumeOwned(
         await executeWSRequest(session, run, request, get, set);
         return true;
     } catch (error) {
-        logger(`${logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(logPrefix, error);
         set(wsErrorAtom, {
             event: 'error',
             type: 'resume_error',

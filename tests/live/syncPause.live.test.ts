@@ -6,10 +6,8 @@
  * endpoint. The unit tests (`tests/unit/services/syncPause.test.ts`) cover the
  * state machine with a mocked runner; this suite's load-bearing value is
  * confirming the parts the unit tests can only fake:
- *   - the runner APIs the module depends on exist on the real runner:
- *     `delayIndefinite()` (the hard sync hold, which the feature silently
- *     no-ops without) plus `delaySync` / `clearSyncTimeout` / `setSyncTimeout`
- *     (the auto-sync spinner suppression),
+ *   - the runner API the module depends on exists on the real runner:
+ *     `delayIndefinite()`, the sync hold,
  *   - the pause -> resume round-trip works against the real runner and never
  *     starts a sync (`syncInProgress` stays false),
  *   - the debounced and cancel paths behave with real timers, and
@@ -48,24 +46,12 @@ describe('sync suppression — Zotero.Sync.Runner contract', () => {
         expect(typeof res.runner.syncInProgress).toBe('boolean');
     });
 
-    it('exposes the auto-sync spinner-suppression APIs on the live Sync.Runner', async () => {
-        // The fix prevents the sync spinner mid-run by parking Zotero's auto-sync
-        // timer before it animates the icon. That relies on these three runner
-        // APIs existing — guard against an upstream rename silently regressing it.
-        const res = await syncPause('status');
-        expect(res.runner.delaySyncAvailable).toBe(true);
-        expect(res.runner.clearSyncTimeoutAvailable).toBe(true);
-        expect(res.runner.setSyncTimeoutAvailable).toBe(true);
-    });
-
     it('acquires and releases a real Zotero sync delay in one round-trip', async () => {
         const res = await syncPause('probe-runner');
         expect(res.ok).toBe(true);
         expect(res.probe?.delayIndefiniteAvailable).toBe(true);
         expect(res.probe?.resolveType).toBe('function');
         expect(res.probe?.roundTripOk).toBe(true);
-        // delaySync(0)/clearSyncTimeout round-trip cleanly and setSyncTimeout exists.
-        expect(res.probe?.suppressionApisOk).toBe(true);
         expect(res.probe?.error).toBeUndefined();
     });
 
@@ -93,15 +79,17 @@ describe('sync suppression — pause/resume against live Zotero', () => {
     it('holds the pause after pause and releases it on resume', async () => {
         const paused = await syncPause('pause');
         expect(paused.paused).toBe(true);
+        // Zotero took the hold.
+        expect(paused.hold?.zoteroHoldTaken).toBe(true);
 
         const resumed = await syncPause('resume');
         expect(resumed.paused).toBe(false);
+        expect(resumed.hold).toMatchObject({ zoteroHoldTaken: false, owners: [] });
     });
 
     it('never starts a sync across a pause/resume cycle (no mid-run spinner)', async () => {
-        // Suppression cancels the auto-sync timer and parks it before the icon
-        // animates, so pausing must not flip the runner into a sync. The dev
-        // resume path also does not reschedule a sync (no real edits were made).
+        // Pausing and releasing never starts a sync by itself: the hold neither
+        // arms nor cancels Zotero's auto-sync timer.
         const idle = await syncPause('status');
         expect(idle.runner.syncInProgress).toBe(false);
 

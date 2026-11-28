@@ -14,6 +14,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { messagesOnTheirWayAtom } from './messagesOnTheirWay';
+import { popupMessagesAtom } from './ui';
 import type { SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { ExternalFileRecord } from '../../src/services/database';
 import type { UnsentDraft, UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
@@ -212,10 +213,16 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
         if (get(currentThreadIdAtom) !== threadId) return false;
         if (draft.fromDeletedChat && (get(activeRunAtom) || get(threadRunsAtom).length > 0 || get(messagesOnTheirWayAtom).has(getSessionPort().sessionId))) return false;
         if (registry.peekUnsentMessage(runtime.id, threadId) !== draft) continue;
+        // Read before the take, which closes the notice in every window.
+        const noticeId = unsentNoticeId(threadId);
+        const notice = get(popupMessagesAtom).find((popup) => popup.id === noticeId);
         registry.takeUnsentMessage(runtime.id, threadId);
         logger(`unsentMessages: restoring a message that was not sent in ${threadId ?? 'a new chat'}`, 1);
         set(restoreUnsentDraftAtom, hydrated);
-        set(removePopupMessageAtom, unsentNoticeId(threadId));
+        set(removePopupMessageAtom, noticeId);
+        // Its notice said where the message waits, and may have shown only
+        // for a moment (a load of the chat took it): say that it is back.
+        if (notice) set(addPopupMessageAtom, messageBackNotice(notice.unsentReason ?? ''));
         followMessageBox(getSessionPort(), getCredentialGeneration());
         return true;
     }

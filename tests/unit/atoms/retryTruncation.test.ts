@@ -746,6 +746,23 @@ describe('retry via synchronous truncation', () => {
                 expect(currentWriter(getRunSession())).toBeUndefined();
             });
 
+            it("logs a Stop pressed while the replacement connects as a cancellation, not as an unexpected error", async () => {
+                const { logger } = await import('@beaver/agent-core/platform/logger');
+                truncateMock.mockResolvedValue(okReport(["b"]));
+                connectMock.mockImplementationOnce(async () => {
+                    await store.set(closeWSConnectionAtom);
+                    throw Object.assign(new Error("Chat operation is no longer current"), { code: "thread_operation_canceled" });
+                });
+                vi.mocked(logger).mockClear();
+
+                await store.set(regenerateFromRunAtom, { runId: "b" });
+
+                expect(connectMock).toHaveBeenCalled();
+                const messages = vi.mocked(logger).mock.calls.map((call) => String(call[0]));
+                expect(messages.some((message) => message.includes("Unexpected error"))).toBe(false);
+                expect(messages.some((message) => message.endsWith(": canceled"))).toBe(true);
+            });
+
             it("keeps a retried prompt as a stopped message when the only turn is removed", async () => {
                 chatStore().set(threadRunsAtom, [makeRun("b")]);
                 stopDuringTruncate();
