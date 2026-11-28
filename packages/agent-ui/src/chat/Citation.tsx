@@ -170,21 +170,12 @@ export function citationTargetFlags(vm: CitationViewModel): CitationTargetFlags 
  */
 export const CitationReaderTargetContext = React.createContext<CitationReaderTarget | undefined>(undefined);
 
-/** The cited web page's URL, with a text fragment for the cited sentences when a browser can find them. */
+/** The cited web page's URL, with a text fragment for the cited sentences. */
 function webPageUrl(vm: CitationViewModel): string | null {
     const page = vm.webPage;
     if (!page?.url) return null;
-    const sentences = (vm.metadata?.locations ?? []).map((location) => ({ partId: location.part_id, text: location.text }));
+    const sentences = (vm.metadata?.locations ?? []).map((location) => location.text);
     return textFragmentUrl(page.url, sentences, { isPdf: page.isPdf });
-}
-
-/** What the click on a web citation does: "Highlights passage in browser". */
-function webPageAction(vm: CitationViewModel): string {
-    const page = vm.webPage;
-    const url = webPageUrl(vm);
-    if (!page?.url || !url) return '';
-    if (url !== page.url) return 'Highlights passage in browser';
-    return page.isPdf ? 'Opens PDF in browser' : 'Opens page in browser';
 }
 
 /**
@@ -605,7 +596,8 @@ const Citation: React.FC<CitationProps> = (props) => {
                             <span className="display-flex flex-row items-center gap-15">
                                 <Icon icon={ArrowUpRightIcon} className="font-color-secondary" style={{ flexShrink: 0 }} />
                                 <span className="text-sm font-color-secondary" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {webPageAction(vm)}
+                                    {/* No highlight is promised: the browser finds the cited text only where the page shows it as written. */}
+                                    {webPage.isPdf ? 'Opens PDF in browser' : 'Opens page in browser'}
                                 </span>
                             </span>
                         </span>
