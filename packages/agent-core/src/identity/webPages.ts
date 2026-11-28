@@ -380,17 +380,6 @@ export function markdownLinkTarget(url: string): string {
     return /[\s()<>]/.test(target) ? `<${target.replace(/[<>\s]/g, encodeURIComponent)}>` : target;
 }
 
-/** Text shown as written in Markdown: its punctuation escaped (link brackets, emphasis, code, math, backslashes). */
-export function escapeMarkdownText(text: string): string {
-    return text.replace(/[\\`*_[\]<>#|~$]/g, '\\$&');
-}
-
-/** A cited web page in Markdown: `([Title](URL), site)`. */
-export function webCitationMarkdown(page: WebCitationExport): string {
-    const site = page.site ? `, ${escapeMarkdownText(page.site)}` : '';
-    return `([${escapeMarkdownText(page.title)}](${markdownLinkTarget(page.url)})${site})`;
-}
-
 /** What an exported web citation shows: `(<a href="URL">Title</a>, site)`. */
 export interface WebCitationExport {
     url: string;

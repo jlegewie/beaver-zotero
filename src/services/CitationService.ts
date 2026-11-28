@@ -244,25 +244,45 @@ export class CitationService {
      * cross-citation rules apply: disambiguation (2004a/b), subsequent and
      * "Ibid." forms in note styles, and citation-order numbering.
      *
-     * Uses a fresh engine per call — cached engines are shared with Zotero's
-     * own callers. Items without a library item (embedded CSL-JSON) are served
-     * by wrapping the engine's item retrieval, so they are disambiguated and
-     * numbered together with library items.
+     * Zotero 8+ gives a fresh engine per call; Zotero 7 hands out its cached
+     * engine, shared with Zotero's own callers. Items without a library item
+     * (embedded CSL-JSON) are served by wrapping the engine's item retrieval
+     * for the duration of the call, so they are disambiguated and numbered
+     * together with library items.
      */
     public formatCitationSequence(request: CitationSequenceRequest): CitationSequenceResult {
         const { style, locale } = this.resolveStyle(request.styleId, request.locale);
         const automaticJournalAbbreviations = !!Zotero.Prefs.get("cite.automaticJournalAbbreviations");
+        // Zotero 7 reads the third argument as a boolean (later versions accept
+        // one too). Its engine may be the shared cached one, so the lookup
+        // installed here is removed once this sequence is formatted.
+        const restores: Array<() => void> = [];
         const createEngine = (format: "html" | "rtf") => {
-            const engine = style.getCiteProc(locale, format, { automaticJournalAbbreviations });
-            const retrieveItem = engine.sys.retrieveItem.bind(engine.sys);
+            const engine = style.getCiteProc(locale, format, automaticJournalAbbreviations);
+            const original = engine.sys.retrieveItem;
+            const retrieveItem = original.bind(engine.sys);
             engine.sys.retrieveItem = (id: number | string) => {
                 const embedded = typeof id === "string" ? request.embeddedItems[id] : undefined;
                 // citeproc annotates the objects it is given; hand it a copy.
                 return embedded ? { ...JSON.parse(JSON.stringify(embedded)), id } : retrieveItem(id);
             };
+            restores.push(() => { engine.sys.retrieveItem = original; });
             return engine;
         };
+        try {
+            return this.formatSequenceWith(request, style, locale, createEngine);
+        } finally {
+            // Last wrapped first: both formats may share one cached engine.
+            for (const restore of restores.reverse()) restore();
+        }
+    }
 
+    private formatSequenceWith(
+        request: CitationSequenceRequest,
+        style: ReturnType<CitationService["resolveStyle"]>["style"],
+        locale: string,
+        createEngine: (format: "html" | "rtf") => any,
+    ): CitationSequenceResult {
         const included = request.clusters
             .map((cluster, index) => ({ cluster, index }))
             .filter(({ cluster }) => cluster.items.length > 0);

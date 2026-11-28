@@ -8,6 +8,7 @@ import CitedSourcesList, { mergeWebPagesByDoi } from '@beaver/agent-ui/chat/Cite
 import { externalReferenceToCsl, externalReferenceUri } from '@beaver/agent-export/citations/externalCsl';
 import { externalRecordPresentation } from '@beaver/agent-core/citations/externalRecordDisplay';
 import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
+import { webPagesCitedAsWorks } from '@beaver/agent-core/citations/externalRecords';
 import { runCitations, type Citation } from '@beaver/agent-core/types/citations';
 
 const page = (id: string, fields: Partial<ExternalReference> = {}): ExternalReference => ({
@@ -45,6 +46,17 @@ describe('web page citations in the sources list', () => {
             ['web-BBBBBBBBBB', '3, 4'],
             ['web-DDDDDDDDDD', '5'],
         ]);
+    });
+});
+
+describe('a web page that names a cited work and an earlier page', () => {
+    it('stands for the work, whichever of its identifiers names it', () => {
+        const references = {
+            'web-AAAAAAAAAA': page('web-AAAAAAAAAA', { identifiers: { doi: '10.1/pub' } }),
+            W2: { source: 'openalex', source_id: 'W2', identifiers: { doi: '10.48550/arXiv.2307.09288' }, library_items: [] },
+            'web-BBBBBBBBBB': page('web-BBBBBBBBBB', { identifiers: { doi: '10.1/pub', arXivID: '2307.09288' } }),
+        };
+        expect([...webPagesCitedAsWorks(Object.keys(references), references)]).toEqual([['web-BBBBBBBBBB', 'W2']]);
     });
 });
 

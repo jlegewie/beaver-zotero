@@ -15,7 +15,7 @@ import {
 import Tooltip from '../primitives/Tooltip';
 import { externalReferenceMappingAtom, externalReferenceItemMappingAtom, formatExternalCitation } from '@beaver/agent-core/citations/externalReferences';
 import { ExternalReference } from '@beaver/agent-core/types/externalReferences';
-import { webPageId } from '@beaver/agent-core/citations/externalRecords';
+import { webPageId, webPagesCitedAsWorks } from '@beaver/agent-core/citations/externalRecords';
 import { webPageIsPdf, webPageSiteName } from '@beaver/agent-core/identity/webPages';
 import SiteIcon from './SiteIcon';
 import { formatRegistryDate } from '@beaver/agent-core/citations/externalRecordDisplay';
@@ -317,26 +317,6 @@ const CitedSourcesList: React.FC<CitedSourcesListProps> = ({
 };
 
 /**
- * The keys a record names its work by: its DOI, an arXiv id as the DataCite
- * DOI arXiv registers (version dropped), and its PMID — the same rules the
- * backend uses to list a web page as its paper.
- */
-export function workKeys(reference: ExternalReference | undefined): string[] {
-    const ids = reference?.identifiers;
-    if (!ids) return [];
-    const keys: string[] = [];
-    const doi = typeof ids.doi === 'string' ? ids.doi.trim().toLowerCase() : '';
-    if (doi) keys.push(doi);
-    const arxiv = typeof ids.arXivID === 'string'
-        ? ids.arXivID.trim().replace(/^arxiv:/i, '').replace(/v\d+$/i, '').toLowerCase()
-        : '';
-    if (arxiv) keys.push(`10.48550/arxiv.${arxiv}`);
-    const pmid = typeof ids.pmid === 'string' ? ids.pmid.trim() : '';
-    if (/^\d+$/.test(pmid)) keys.push(`pmid:${Number(pmid)}`);
-    return keys;
-}
-
-/**
  * One entry per work: a web page whose record names a work (a DOI, an arXiv
  * id or a PMID: a journal landing page, an arXiv page, a PDF link) merges into
  * another cited external record of that work, or into an earlier web page of
@@ -348,27 +328,18 @@ export function mergeWebPagesByDoi(
     citations: CitedSource[],
     references: Record<string, ExternalReference>,
 ): CitedSource[] {
-    const keysOf = (citation: CitedSource): string[] => {
-        const id = getExternalSourceId(citation);
-        return id ? workKeys(references[id]) : [];
-    };
-    const isWebPage = (citation: CitedSource) => !!webPageId(getExternalSourceId(citation));
     const merged = citations.map((citation) => ({ ...citation }));
-    const keeperByKey = new Map<string, CitedSource>();
-    const claim = (citation: CitedSource, keys: string[]) => {
-        for (const key of keys) if (!keeperByKey.has(key)) keeperByKey.set(key, citation);
-    };
-    // Works first, so a page merges into the work even when the page was cited first.
-    for (const citation of merged) if (!isWebPage(citation)) claim(citation, keysOf(citation));
+    const byId = new Map<string, CitedSource>();
+    for (const citation of merged) {
+        const id = getExternalSourceId(citation);
+        if (id && !byId.has(id)) byId.set(id, citation);
+    }
+    const standsFor = webPagesCitedAsWorks(byId.keys(), references);
     const dropped = new Set<CitedSource>();
     for (const citation of merged) {
-        if (!isWebPage(citation)) continue;
-        const keys = keysOf(citation);
-        const keeper = keys.map((key) => keeperByKey.get(key)).find(Boolean);
-        if (!keeper) {
-            claim(citation, keys);
-            continue;
-        }
+        const id = getExternalSourceId(citation);
+        const keeper = id ? byId.get(standsFor.get(id) ?? '') : undefined;
+        if (!keeper) continue;
         dropped.add(citation);
         const markers = [keeper.numericCitation, citation.numericCitation].filter((marker): marker is string => !!marker);
         const numbers = [...new Set(markers.join(', ').split(', '))].sort((a, b) => Number(a) - Number(b));

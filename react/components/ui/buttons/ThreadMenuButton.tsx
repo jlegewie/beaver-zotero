@@ -27,7 +27,8 @@ import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 import { getContextWindow } from '../../../runtime/windowRuntime';
 import { store } from '../../../store';
 import { prepareCitationRenderContext } from '../../../utils/citationRenderContext';
-import { preprocessNoteContent, renderToHTML, renderToMarkdownAsync } from '../../../utils/citationRenderers';
+import { preprocessNoteContent, renderToHTML } from '../../../utils/citationRenderers';
+import { copyThreadMarkdown } from '../../../utils/exportSource';
 import { streamingDoneRunIdsAtom } from '../../../atoms/agentRunAtoms';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { exportWithFeedback, fileExportMenuItem } from '../../../utils/fileExportFeedback';
@@ -143,26 +144,24 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
      */
     const getThreadContent = async (overrides?: Partial<ExtractThreadContentOptions>) => {
         // Streamed parts are applied a frame after they arrive, so a thread
-        // copied or saved mid-response would otherwise stop a frame short of
-        // what is on screen.
+        // saved mid-response would otherwise stop a frame short of what is on
+        // screen.
         flushRunProjection();
-        const { threadId, threadName } = getThreadMeta();
+        const { threadName } = getThreadMeta();
         const runs = store.get(allRunsAtom);
         const toolResultsMap = store.get(toolResultsMapAtom);
         const enrichMap = await resolveToolCallLabelEnrichMap(runs, toolResultsMap);
         return extractThreadContent(runs, toolResultsMap, {
-            threadId,
             threadName,
-            includeRunLinks: true,
             enrichMap,
             ...overrides,
         });
     };
 
     const handleCopyThread = async () => {
-        const content = await getThreadContent();
-        const formatted = await renderToMarkdownAsync(content);
-        await copyToClipboard(formatted);
+        // As for saving: include the streamed parts not yet applied.
+        flushRunProjection();
+        await copyToClipboard(await copyThreadMarkdown(store.get(allRunsAtom)));
     };
 
     const handleSaveAsNote = async () => {
@@ -171,7 +170,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         if (context.targetLibraryId === undefined) return;
         const selectedCollection = getLibraryViewCollection(win);
         const inLibraryTab = isLibraryTabSelected(win);
-        const content = await getThreadContent({ includeRunLinks: false, userMessageAsBlockquote: true });
+        const content = await getThreadContent({ userMessageAsBlockquote: true });
         const renderContent = preprocessNoteContent(content);
         const renderContextData = await prepareCitationRenderContext(renderContent, {
             citationDataMap,
@@ -214,7 +213,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         const context = getZoteroTargetContextSync(win);
         if (context.targetLibraryId === undefined) return;
         const inLibraryTab = isLibraryTabSelected(win);
-        const content = await getThreadContent({ includeRunLinks: false, userMessageAsBlockquote: true });
+        const content = await getThreadContent({ userMessageAsBlockquote: true });
         const renderContent = preprocessNoteContent(content);
         const renderContextData = await prepareCitationRenderContext(renderContent, {
             citationDataMap,

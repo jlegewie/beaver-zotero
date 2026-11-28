@@ -7,7 +7,9 @@
  * fallback; the resolved identity wins over the requested one; an external
  * reference that was imported into the library cites the library item; and the
  * cited pages come from the metadata, falling back to a page locator written in
- * the tag. Looking items up in a library is left to the host.
+ * the tag. A web page is cited in the link form, or as the work it is when the
+ * same export cites that work's own record (as the chat's sources list merges
+ * them). Looking items up in a library is left to the host.
  */
 
 import {
@@ -21,6 +23,9 @@ import {
 } from '@beaver/agent-core/citations/citationGrammar';
 import { getCitationPages, getContentKind, type Citation } from '@beaver/agent-core/types/citations';
 import { labelsSpanPages } from '@beaver/agent-core/extract/pageLabels/printedPageLabels';
+import { webPageId, webPagesCitedAsWorks } from '@beaver/agent-core/citations/externalRecords';
+import { webCitationExport, type WebCitationExport } from '@beaver/agent-core/identity/webPages';
+import { webPageDetails, type ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import type { CitationOccurrence, CitationSnapshot, CitationTarget, LocatorSpec } from '../types';
 
 /** Metadata for an occurrence, by the same key precedence the chat uses. */
@@ -81,10 +86,48 @@ function describesExactly(metadata: Citation, requestedKey: string): boolean {
     return false;
 }
 
+/** The cited record each cited web page stands for, per snapshot (references are cited in tag order). */
+const pageWorksBySnapshot = new WeakMap<CitationSnapshot['externalReferences'], Map<string, string>>();
+
+function pageWorks(snapshot: CitationSnapshot): Map<string, string> {
+    let works = pageWorksBySnapshot.get(snapshot.externalReferences);
+    if (!works) {
+        works = webPagesCitedAsWorks(Object.keys(snapshot.externalReferences), snapshot.externalReferences);
+        pageWorksBySnapshot.set(snapshot.externalReferences, works);
+    }
+    return works;
+}
+
+/** A page as its record describes it, for a citation with no page metadata. */
+function pageFromReference(reference: ExternalReference | undefined): WebCitationExport | null {
+    if (!reference) return null;
+    const details = webPageDetails(reference);
+    return webCitationExport({
+        url: reference.url ?? reference.publication_url,
+        title: reference.title,
+        site: details?.site_name || details?.site || undefined,
+    });
+}
+
+/** A web page in the link form, linking to the page this tag cites. */
+function webPageTarget(pageId: string, metadata: Citation | undefined, snapshot: CitationSnapshot): CitationTarget {
+    const page = webCitationExport(metadata?.web_page) ?? pageFromReference(snapshot.externalReferences[pageId]);
+    return page
+        ? { kind: 'web', externalId: pageId, page }
+        : { kind: 'unresolved', displayName: metadata?.display_name || undefined };
+}
+
 /** What an occurrence cites. */
 export function resolveCitationTarget(occurrence: CitationOccurrence, snapshot: CitationSnapshot): CitationTarget {
     const metadata = findCitationMetadata(occurrence, snapshot);
     if (metadata?.invalid) return { kind: 'unresolved', displayName: metadata.display_name };
+    // A table's cell or row cites the row's paper, as the chip names it; the
+    // table is not a source to list.
+    const tableLoc = occurrence.ref?.loc?.kind;
+    if (tableLoc === 'cell' || tableLoc === 'row') {
+        const label = metadata?.display_name?.trim();
+        return label ? { kind: 'label', text: label } : { kind: 'unresolved' };
+    }
 
     const resolved = (metadata ? getResolvedRef(metadata) : null) ?? occurrence.ref;
     if (!resolved) return { kind: 'unresolved', displayName: metadata?.display_name };
@@ -101,23 +144,35 @@ export function resolveCitationTarget(occurrence: CitationOccurrence, snapshot: 
     const displayName = metadata?.display_name || undefined;
 
     if (resolved.kind === 'external') {
-        const mapped = snapshot.externalItemMapping[resolved.external_id];
+        let externalId = resolved.external_id;
+        let workLocator = locator;
+        let workName = displayName;
+        if (webPageId(externalId)) {
+            const workId = pageWorks(snapshot).get(externalId);
+            // Two pages of one work (a landing page and its PDF) each keep their own link.
+            if (!workId || webPageId(workId)) return webPageTarget(externalId, metadata, snapshot);
+            // A page standing for a work cites the work; its sentences are no locator in it.
+            externalId = workId;
+            workLocator = null;
+            workName = snapshot.externalReferences[workId]?.title;
+        }
+        const mapped = snapshot.externalItemMapping[externalId];
         if (mapped) {
             return {
                 kind: 'zotero',
                 libraryId: mapped.library_id,
                 ...(mapped.library_ref ? { libraryRef: mapped.library_ref } : {}),
                 zoteroKey: mapped.zotero_key,
-                locator,
-                displayName,
+                locator: workLocator,
+                displayName: workName,
             };
         }
         return {
             kind: 'external',
-            externalId: resolved.external_id,
-            reference: snapshot.externalReferences[resolved.external_id] ?? null,
-            locator,
-            displayName,
+            externalId,
+            reference: snapshot.externalReferences[externalId] ?? null,
+            locator: workLocator,
+            displayName: workName,
         };
     }
     if (resolved.kind === 'external_file') {

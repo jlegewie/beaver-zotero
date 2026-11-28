@@ -1,9 +1,8 @@
 import React from 'react';
 import { useAtomValue } from 'jotai';
 import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import { webPageId } from '@beaver/agent-core/citations/externalRecords';
+import { externalWorkKeys, webPageId } from '@beaver/agent-core/citations/externalRecords';
 import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
-import { workKeys } from '@beaver/agent-ui/chat/CitedSourcesList';
 import { AgentRun } from '@beaver/agent-core/agents/types';
 import {
     agentActionsForRunsAtom,
@@ -40,7 +39,7 @@ export function withoutDuplicateWebPages(
 ): ItemCreatingAgentAction[] {
     const keysOf = (action: ItemCreatingAgentAction) => {
         const id = actionExternalId(action);
-        return id ? workKeys(references[id]) : [];
+        return id ? externalWorkKeys(references[id]) : [];
     };
     const isWebPage = (action: ItemCreatingAgentAction) => !!webPageId(actionExternalId(action));
     const works = new Set(actions.filter((action) => !isWebPage(action)).flatMap(keysOf));

@@ -55,6 +55,7 @@ interface CitationProps {
     dataResolvedCitationKey?: string;
     dataConsecutive?: boolean | string;
     dataAdjacent?: boolean | string;
+    dataFollowsCitation?: boolean | string;
     dataInvalidReason?: string;
     dataRawIdentity?: string;
     dataIdentityAttr?: string;
@@ -73,18 +74,23 @@ interface CitationProps {
 /**
  * Wrap a host-rendered export citation: raw HTML, or a native citation span
  * carrying its serialized payload. Both hold HTML, e.g.
- * "(<span class="citation-item">Author, 2024</span>)".
+ * "(<span class="citation-item">Author, 2024</span>)". `spaced` sets it off
+ * from a citation written directly before it, so the two never run together.
  */
-function renderExportedCitation(exported: CitationExportRender): React.ReactElement {
+function renderExportedCitation(exported: CitationExportRender, spaced: boolean): React.ReactElement {
+    const space = spaced ? ' ' : null;
     if (exported.kind === 'html') {
-        return <span dangerouslySetInnerHTML={{ __html: exported.html }} />;
+        return <>{space}<span dangerouslySetInnerHTML={{ __html: exported.html }} /></>;
     }
     return (
-        <span
-            className="citation"
-            data-citation={exported.citationData}
-            dangerouslySetInnerHTML={{ __html: exported.html }}
-        />
+        <>
+            {space}
+            <span
+                className="citation"
+                data-citation={exported.citationData}
+                dangerouslySetInnerHTML={{ __html: exported.html }}
+            />
+        </>
     );
 }
 
@@ -256,6 +262,9 @@ export function useCitationActivation(citation: CitationMetadata): CitationActiv
 
 const Citation: React.FC<CitationProps> = (props) => {
     const { exportRendering = false } = props;
+    // Written directly after another citation (note export sets the two apart).
+    const followsCitation = props.dataFollowsCitation === true || props.dataFollowsCitation === 'true'
+        || props['data-follows-citation'] === 'true';
 
     // Derive the render-ready view model. This is client-agnostic: it reads only
     // self-contained citation metadata (citation v2) and shared atoms, with the
@@ -283,6 +292,7 @@ const Citation: React.FC<CitationProps> = (props) => {
         effectiveItemKey,
         effectiveLibraryRef,
         consecutive,
+        adjacent,
         citation,
         formatted_citation,
         previewText,
@@ -348,9 +358,11 @@ const Citation: React.FC<CitationProps> = (props) => {
         // and site. Its sentences are Beaver's copy of the page, not a Zotero item's.
         const exportedPage = webPage ? webCitationExport(citationMetadata?.web_page) : null;
         if (exportedPage) {
+            // Another passage of the page just cited, with nothing between: one citation.
+            if (consecutive && adjacent) return null;
             return (
                 <span>
-                    (
+                    {followsCitation ? ' (' : '('}
                     <a href={exportedPage.url} target="_blank" rel="noopener noreferrer">{exportedPage.title}</a>
                     {exportedPage.site ? `, ${exportedPage.site}` : ''}
                     )
@@ -374,7 +386,7 @@ const Citation: React.FC<CitationProps> = (props) => {
                     requestedRef,
                 })
                 : null;
-            if (exportedReference) return renderExportedCitation(exportedReference);
+            if (exportedReference) return renderExportedCitation(exportedReference, followsCitation);
             const label = citation
                 || (externalReference ? formatExternalReferenceLabel(externalReference) : '')
                 || externalSourceId
@@ -435,7 +447,7 @@ const Citation: React.FC<CitationProps> = (props) => {
             metadata: citationMetadata,
             pageLabelsByAttachmentId: labelsByAttachmentId,
         });
-        return exported ? renderExportedCitation(exported) : null;
+        return exported ? renderExportedCitation(exported, followsCitation) : null;
     }
 
     // Determine the CSS class based on citation type and state

@@ -7,13 +7,18 @@
  * tool call — or in full: everything it wrote, with each tool call as a short
  * activity line so the reader can follow what it searched and read. Reasoning
  * and tool results are never exported.
+ *
+ * This is the one reader of run history for content that leaves the chat:
+ * file exports, Copy and Save as note all build on these blocks, so model text
+ * is normalized here once (citation marker characters removed).
  */
 
 import type { AgentRun, ToolCallPart } from '@beaver/agent-core/agents/types';
 import { isAutoLoadingToolCall, isRenderableMessage } from '@beaver/agent-core/agents/messageVisibility';
 import { parseArgs } from '@beaver/agent-core/run-state/toolCallRequest';
+import { stripCitationMarkerChars } from '@beaver/agent-core/citations/citationGrammar';
 import type { CitationSnapshot, ExportContent, ExportSource, ExportSourceBlock } from '../types';
-import { codeRanges } from '../parse/markdown';
+import { unwrapLegacyNoteTags } from '../render/legacyNoteTags';
 
 export interface ResponseBlockOptions {
     /** Include notes the agent created (`create_note`) as sections. Default true. */
@@ -36,14 +41,9 @@ type ResponseEvent =
 export interface ThreadBlockOptions extends ResponseBlockOptions {
     /** Include each run's user prompt. Default true. */
     includeUserPrompts?: boolean;
+    /** A link to the run in the chat, written with its prompt where the format can hold it. */
+    runLink?: (run: AgentRun) => string | null;
 }
-
-/**
- * Legacy `<note …>…</note>` sections in assistant text from older threads.
- * Note creation moved to the `create_note` tool; the tags only have to be
- * unwrapped now so historical exports carry their body and not the markup.
- */
-const NOTE_TAG_PATTERN = /<note\b[^>]*>([\s\S]*?)(?:<\/note>|$)/g;
 
 function pushMarkdown(blocks: ExportSourceBlock[], markdown: string): void {
     if (!markdown.trim()) return;
@@ -55,45 +55,13 @@ function pushMarkdown(blocks: ExportSourceBlock[], markdown: string): void {
     }
 }
 
-/** The text with every code character except line breaks replaced by a space. */
-function maskCode(text: string): string {
-    let masked = '';
-    let cursor = 0;
-    for (const [start, end] of codeRanges(text)) {
-        if (start < cursor) continue;
-        masked += text.slice(cursor, start) + text.slice(start, end).replace(/[^\n]/g, ' ');
-        cursor = end;
-    }
-    return masked + text.slice(cursor);
-}
-
-/** Assistant text with any legacy `<note>` tag replaced by its body. */
-export function unwrapNoteTags(text: string): ExportSourceBlock[] {
-    const blocks: ExportSourceBlock[] = [];
-    let cursor = 0;
-    // A `<note>` written inside code is an example, not a note. Tags are matched
-    // on a copy with code blanked out (offsets unchanged), so neither an opening
-    // nor a closing tag in code can pair with a real one; text is taken from the
-    // original.
-    const masked = text.includes('<note') ? maskCode(text) : text;
-    for (const match of masked.matchAll(NOTE_TAG_PATTERN)) {
-        const start = match.index ?? 0;
-        pushMarkdown(blocks, text.slice(cursor, start));
-        cursor = start + match[0].length;
-        const bodyStart = start + match[0].indexOf('>') + 1;
-        pushMarkdown(blocks, text.slice(bodyStart, bodyStart + (match[1]?.length ?? 0)));
-    }
-    pushMarkdown(blocks, text.slice(cursor));
-    return blocks;
-}
-
 /** The note a `create_note` call wrote, or null for any other call. */
 export function noteFromToolCall(part: ToolCallPart): { title: string; markdown: string } | null {
     if (part.tool_name !== 'create_note') return null;
     const args = parseArgs(part);
-    const markdown = typeof args.content === 'string' ? args.content : '';
+    const markdown = typeof args.content === 'string' ? stripCitationMarkerChars(args.content) : '';
     if (!markdown.trim()) return null;
-    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    const title = typeof args.title === 'string' ? stripCitationMarkerChars(args.title).trim() : '';
     return { title, markdown };
 }
 
@@ -105,9 +73,9 @@ function responseEvents(runs: AgentRun[], includeNotes: boolean): ResponseEvent[
             if (!isRenderableMessage(message)) continue;
             for (const part of message.parts) {
                 if (part.part_kind === 'text') {
-                    for (const block of unwrapNoteTags(part.content ?? '')) {
-                        if (block.type === 'markdown') events.push({ kind: 'text', markdown: block.markdown });
-                    }
+                    // Older threads wrote notes as `<note title="…">` sections: their title becomes a heading.
+                    const markdown = unwrapLegacyNoteTags(stripCitationMarkerChars(part.content ?? ''));
+                    if (markdown.trim()) events.push({ kind: 'text', markdown });
                 } else if (part.part_kind === 'tool-call') {
                     // Follow-up suggestions and backend plumbing are neither work nor content.
                     if (part.tool_name === 'return_suggestions' || isAutoLoadingToolCall(part)) continue;
@@ -192,7 +160,8 @@ export function buildThreadBlocks(
     for (const run of runs) {
         // A continuation run carries no prompt of its own.
         const prompt = run.user_prompt?.content?.trim();
-        if (includeUserPrompts && prompt) blocks.push({ type: 'user', text: prompt });
+        const link = options.runLink?.(run);
+        if (includeUserPrompts && prompt) blocks.push({ type: 'user', text: prompt, ...(link ? { link } : {}) });
         blocks.push(...buildResponseBlocks([run], options));
     }
     return blocks;
