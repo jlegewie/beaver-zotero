@@ -14,8 +14,6 @@ import {
     requestedCitationKey,
     unwrapBacktickedCitations,
 } from '@beaver/agent-core/citations/citationGrammar';
-
-export { stripCitationMarkerChars } from '@beaver/agent-core/citations/citationGrammar';
 import type { NormalizedCitationAttrs } from '@beaver/agent-core/types/citations';
 
 export { CITATION_TAG_PATTERN };

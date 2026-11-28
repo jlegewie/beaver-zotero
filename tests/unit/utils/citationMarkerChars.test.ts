@@ -8,7 +8,7 @@ vi.mock('@beaver/agent-ui/chat/Citation', () => ({
         React.createElement('span', { 'data-cite': props['data-zotero-key'] }),
 }));
 
-import { stripCitationMarkerChars } from '../../../react/utils/citationPreprocessing';
+import { stripCitationMarkerChars } from '@beaver/agent-core/citations/citationGrammar';
 import { TextPartView } from '../../../react/components/agentRuns/TextPartView';
 import { extractRunResponseContent } from '../../../react/utils/threadContent';
 

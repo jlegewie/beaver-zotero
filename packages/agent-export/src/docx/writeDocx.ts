@@ -208,14 +208,11 @@ const WEB_PAGE_ENTRY_LAYOUT = { indent: 720, firstLineIndent: -720, lineSpacing:
 /** Hidden bookmark on a markdown footnote's first reference mark. */
 const footnoteBookmark = (footnoteId: number) => `_RefBeaverNote${footnoteId}`;
 
-/**
- * Runs for styled citation-processor output, with its web links as hyperlinks
- * (`links`); otherwise a link shows as its text.
- */
-function linkedSegmentRuns(segments: StyledSegment[], base: Marks, links: boolean): Child[] {
+/** Runs for styled citation-processor output, with its web links as hyperlinks. */
+function linkedSegmentRuns(segments: StyledSegment[], base: Marks): Child[] {
     return segments.map(segment => {
-        const [run] = segmentRuns([segment], segment.link && links ? { ...base, hyperlink: true } : base);
-        return segment.link && links && isWebLink(segment.link)
+        const [run] = segmentRuns([segment], segment.link ? { ...base, hyperlink: true } : base);
+        return segment.link && isWebLink(segment.link)
             ? new ExternalHyperlink({ link: segment.link.trim(), children: [run] })
             : run;
     });
@@ -563,7 +560,7 @@ class DocxWriter {
         }
         for (const page of cluster.webPages ?? []) {
             if (runs.length > 0) runs.push(textRun(' ', marks));
-            runs.push(...linkedSegmentRuns(parseCslHtml(webPageCitationHtml(page)), marks, true));
+            runs.push(...linkedSegmentRuns(parseCslHtml(webPageCitationHtml(page)), marks));
         }
         return runs;
     }
@@ -875,7 +872,7 @@ class DocxWriter {
                 style: STYLE.bibliography,
                 indent,
                 spacing,
-                children: linkedSegmentRuns(trimSegments(parseCslHtml(webPageEntryHtml(page))), {}, true),
+                children: linkedSegmentRuns(trimSegments(parseCslHtml(webPageEntryHtml(page))), {}),
             }));
         }
         return [

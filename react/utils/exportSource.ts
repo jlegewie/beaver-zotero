@@ -108,8 +108,8 @@ export async function buildResponseExportSource(
     content: ExportContent = 'final',
 ): Promise<ExportSource> {
     const threadState = captureThreadState(runs);
-    const describeToolCall = content === 'full' ? await toolCallDescriber(runs) : undefined;
-    const blocks = buildResponseBlocks(runs, { content, describeToolCall }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
+    const describe = content === 'full' ? await toolCallDescriber(runs) : undefined;
+    const blocks = buildResponseBlocks(runs, { content, describeToolCall: describe }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
     return buildExportSource({
         kind: 'response',
         title: threadState.title,
@@ -127,12 +127,12 @@ export async function buildResponseExportSource(
  */
 export async function buildThreadExportSource(runs: AgentRun[], options: { runLinks?: boolean } = {}): Promise<ExportSource> {
     const threadState = captureThreadState(runs);
-    const describeToolCall = await toolCallDescriber(runs);
+    const describe = await toolCallDescriber(runs);
     const { threadId } = threadState;
     const runLink = options.runLinks && threadId
         ? (run: AgentRun) => `zotero://beaver/thread/${threadId}/run/${run.id}`
         : undefined;
-    const blocks = buildThreadBlocks(runs, { content: 'full', describeToolCall, runLink }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
+    const blocks = buildThreadBlocks(runs, { content: 'full', describeToolCall: describe, runLink }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
     return buildExportSource({
         kind: 'thread',
         title: threadState.title,
