@@ -1072,7 +1072,6 @@ const SERIALIZER_GAP_RAW = new RegExp(
 // newlines, so the text sits between them: `<li>\nText\n</li>`. Whitespace
 // right after an opening `<li>` and right before `</li>` is therefore
 // formatting whatever sits next to it, text included.
-const LIST_ITEM_CLOSE_STICKY = /<\/li\s*>/iy;
 const LIST_ITEM_GAP_RAW = new RegExp(
     `(<li(?:\\s[^<>]*)?>)${HTML_WS_CLASS}+|${HTML_WS_CLASS}+(?=</li\\s*>)`, 'gi',
 );
@@ -1103,12 +1102,6 @@ function hasWholeListItems(needle: string): boolean {
     return seen && depth === 0;
 }
 
-/** Whether `s` has a `</li>` starting at `pos`. */
-function startsListItemClose(s: string, pos: number): boolean {
-    LIST_ITEM_CLOSE_STICKY.lastIndex = pos;
-    return LIST_ITEM_CLOSE_STICKY.test(s);
-}
-
 interface PreRegion {
     /** Offset of the `<` that opens the element. */
     start: number;
@@ -1128,12 +1121,7 @@ function findSignificantPreRegions(html: string): PreRegion[] {
     return regions;
 }
 
-/**
- * With `gapsOnly`, only relaxation 3 applies, with a list item's edges as
- * sites too: prose must match exactly, so the needle matches nothing but
- * itself plus the serializer's formatting.
- */
-function buildWhitespaceRelaxedPattern(needle: string, gapsOnly = false): RegExp {
+function buildWhitespaceRelaxedPattern(needle: string): RegExp {
     const parts: string[] = [];
     let literalBuf = '';
     const flushLiteral = () => {
@@ -1154,7 +1142,6 @@ function buildWhitespaceRelaxedPattern(needle: string, gapsOnly = false): RegExp
     let pendingTagName = '';
     let pendingTagIsClosing = false;
     let lastTagStartsSerializerGap = false;
-    let lastTagOpensListItem = false;
     let i = 0;
     while (i < needle.length) {
         // Whitespace run (regex `\s` or literal `&nbsp;` entity) anchored at i.
@@ -1170,28 +1157,25 @@ function buildWhitespaceRelaxedPattern(needle: string, gapsOnly = false): RegExp
         }
         if (runLen > 0) {
             // Preserve code-block whitespace byte-for-byte.
-            const run = needle.substring(i, i + runLen);
-            const before = i > 0 ? needle.charAt(i - 1) : '';
-            const after = needle.charAt(i + runLen);
-            // Serializer-inserted newline: optional in this direction too, so a
-            // needle carrying `>\n<` matches a note written as `><`. The run
-            // itself must be ASCII whitespace — a needle holding an `&nbsp;`
-            // here is describing visible content, not formatting.
-            const atSerializerSite = (before === '>' && after === '<' && lastTagStartsSerializerGap)
-                || (gapsOnly && before === '>' && lastTagOpensListItem)
-                || (gapsOnly && startsListItemClose(needle, i + runLen));
-            const isSerializerGap = significantPreDepth === 0 && atSerializerSite && ASCII_WS_RUN.test(run);
-            if (!isSerializerGap && (gapsOnly || significantPreDepth > 0)) {
-                // Prose in this mode, and code-block whitespace always, match byte-for-byte.
-                literalBuf += run;
+            if (significantPreDepth > 0) {
+                literalBuf += needle.substring(i, i + runLen);
                 i += runLen;
                 continue;
             }
             flushLiteral();
+            const before = i > 0 ? needle.charAt(i - 1) : '';
+            const after = needle.charAt(i + runLen);
             const crossesCjkBoundary = !inTag
                 && !!before && !!after
                 && !isHtmlDelim(before) && !isHtmlDelim(after)
                 && isCjkChar(before) !== isCjkChar(after);
+            // Serializer-inserted newline: optional in this direction too, so a
+            // needle carrying `>\n<` matches a note written as `><`. The run
+            // itself must be ASCII whitespace — a needle holding an `&nbsp;`
+            // here is describing visible content, not formatting.
+            const isSerializerGap = before === '>' && after === '<'
+                && lastTagStartsSerializerGap
+                && ASCII_WS_RUN.test(needle.substring(i, i + runLen));
             if (isSerializerGap) {
                 parts.push(`${HTML_WS_CLASS}*`);
             } else {
@@ -1230,7 +1214,6 @@ function buildWhitespaceRelaxedPattern(needle: string, gapsOnly = false): RegExp
             lastTagStartsSerializerGap = pendingTagIsClosing
                 ? CLOSE_TAG_GAP_ELEMENTS.has(pendingTagName)
                 : OPEN_TAG_GAP_ELEMENTS.has(pendingTagName);
-            lastTagOpensListItem = !pendingTagIsClosing && pendingTagName === 'li';
             pendingTagName = '';
             pendingTagIsClosing = false;
         }
@@ -1240,20 +1223,14 @@ function buildWhitespaceRelaxedPattern(needle: string, gapsOnly = false): RegExp
             /\s/.test(next)
             || needle.substring(i + 1, i + 1 + NBSP_ENTITY.length) === NBSP_ENTITY
         );
-        const gapAfterTag = ch === '>' && next === '<' && lastTagStartsSerializerGap;
-        // A list item's edges, next to text or inline markup as well.
-        const gapAtListItemEdge = gapsOnly && !!next && !nextStartsWs && !inTag && (
-            (ch === '>' && lastTagOpensListItem) || startsListItemClose(needle, i + 1)
-        );
-        if ((gapAfterTag || gapAtListItemEdge) && significantPreDepth === 0) {
+        if (ch === '>' && next === '<' && lastTagStartsSerializerGap && significantPreDepth === 0) {
             // An opening `<pre>` is not a gap site anyway (it is a textNode, so
             // the serializer writes nothing after it); the depth check keeps
             // whitespace inside the block byte-exact as well.
             flushLiteral();
             parts.push(`${HTML_WS_CLASS}*`);
         } else if (
-            !gapsOnly
-            && next
+            next
             && !nextStartsWs
             && !inTag
             && significantPreDepth === 0
@@ -1288,9 +1265,23 @@ function normalizeForRelaxedMatch(s: string): string {
     return normalizeCjkSpacing(s.replace(SERIALIZER_GAP_RAW, '$1'));
 }
 
-/** The comparator for a `gapsOnly` pattern: drops the serializer's whitespace, nothing else. */
+/** The comparator for `buildSerializerGapPattern`: drops the serializer's whitespace, nothing else. */
 function dropSerializerGaps(s: string): string {
     return s.replace(SERIALIZER_GAP_RAW, '$1').replace(LIST_ITEM_GAP_RAW, '$1');
+}
+
+/** Where the serializer may write whitespace: a list item's edges and between block tags. */
+const SERIALIZER_GAP_SITE = new RegExp(
+    `(?<=<li(?:\\s[^<>]*)?>)|(?=</li\\s*>)|(?<=${SERIALIZER_GAP_TAG})(?=<)`, 'gi',
+);
+
+/**
+ * Match `needle` exactly except for the serializer's whitespace, which is
+ * optional at each of its sites: `<li>Item</li>` matches `<li>\nItem\n</li>`.
+ */
+function buildSerializerGapPattern(needle: string): RegExp {
+    const pieces = dropSerializerGaps(needle).split(SERIALIZER_GAP_SITE);
+    return new RegExp(pieces.map(escapeRegExp).join(`${HTML_WS_CLASS}*`), 'g');
 }
 
 /**
@@ -1307,7 +1298,7 @@ function findRelaxedSlice(haystack: string, needle: string, gapsOnly: boolean): 
         if (normalizedOld.replace(/\s/g, '').length < MIN_WS_RELAXED_NON_WS_LENGTH) return null;
     }
 
-    const matches = [...haystack.matchAll(buildWhitespaceRelaxedPattern(needle, gapsOnly))];
+    const matches = [...haystack.matchAll(gapsOnly ? buildSerializerGapPattern(needle) : buildWhitespaceRelaxedPattern(needle))];
     if (matches.length !== 1) return null;
     const slice = matches[0][0];
     const pos = matches[0].index ?? -1;
@@ -1473,17 +1464,24 @@ function preserveMathInsertAnchor(input: MatchInput, result: MatchResult): Match
  * whitespace between them (an item may hold anything, nested lists included).
  */
 function isListItemsOnly(html: string): boolean {
-    let depth = 0;
+    const open: string[] = [];
     let items = 0;
     let last = 0;
-    for (const m of html.matchAll(/<(\/?)li\b[^>]*>/gi)) {
-        if (depth === 0 && /[^\t\n\f\r ]/.test(html.substring(last, m.index))) return false;
-        depth += m[1] ? -1 : 1;
-        if (depth < 0) return false;
-        if (depth === 0) items += 1;
+    for (const m of html.matchAll(/<(\/?)(li|ul|ol)\b[^>]*>/gi)) {
+        const name = m[2].toLowerCase();
+        if (!open.length && (name !== 'li' || /[^\t\n\f\r ]/.test(html.substring(last, m.index)))) return false;
+        if (m[1]) {
+            if (open.pop() !== name) return false;
+            if (!open.length) items += 1;
+        } else {
+            // An item opens only directly inside a list: a bare `<li>` inside
+            // an item closes that item when parsed, ending it early.
+            if (name === 'li' && open[open.length - 1] === 'li') return false;
+            open.push(name);
+        }
         last = m.index! + m[0].length;
     }
-    return depth === 0 && items > 0 && !/[^\t\n\f\r ]/.test(html.substring(last));
+    return !open.length && items > 0 && !/[^\t\n\f\r ]/.test(html.substring(last));
 }
 
 /**
@@ -1504,10 +1502,11 @@ function assertListItemInsert(input: MatchInput, result: MatchResult): void {
         : after ? result.expandedNew.substring(anchor.length)
         : result.expandedNew.substring(0, result.expandedNew.length - anchor.length);
     if (isListItemsOnly(payload)) return;
+    const listEdge = after ? 'after the list, use the end of the list (`</ul>` or `</ol>`)'
+        : 'before the list, use the start of the list (`<ul>` or `<ol>`)';
     throw Object.assign(new Error(
         `old_string ${after ? 'ends' : 'starts'} with a list item, so new_string must be one or more `
-        + 'list items (`<li>…</li>`). To add a paragraph or other block after the list, use the end of the '
-        + 'list (`</ul>` or `</ol>`) as the anchor instead.',
+        + `list items (\`<li>…</li>\`). To add a paragraph or other block ${listEdge} as the anchor instead.`,
     ), { code: 'invalid_new_string' });
 }
 

@@ -106,9 +106,26 @@ describe('edit_note insert next to a list item', () => {
         expect(roundTrip(LIST, anchor, '<p>Aside.</p>', operation).failure).toBe('invalid_new_string');
     });
 
+    it.each([
+        ['insert_after', 'end of the list (`</ul>` or `</ol>`)'],
+        ['insert_before', 'start of the list (`<ul>` or `<ol>`)'],
+    ] as const)('%s refusal points the model at the matching end of the list', (operation, hint) => {
+        const validated = resolveBatchEdits(context(LIST), [{
+            index: 0, oldString: '<li>Costs stayed within budget.</li>', newString: '<p>Aside.</p>', operation,
+        }]);
+        expect(validated.failures[0].error).toContain(hint);
+    });
+
     it('refuses content between new items', () => {
         expect(roundTrip(LIST, '<li>Costs stayed within budget.</li>', '<li>One.</li><p>Aside.</p><li>Two.</li>', 'insert_after').failure)
             .toBe('invalid_new_string');
+    });
+
+    it('refuses an item left open, which the next item would close before the content after it', () => {
+        for (const operation of ['insert_after', 'insert_before'] as const) {
+            expect(roundTrip(LIST, '<li>Costs stayed within budget.</li>',
+                '<li>One.<li>Two.</li><p>Aside.</p><li>Three.</li></li>', operation).failure).toBe('invalid_new_string');
+        }
     });
 
     it('accepts a new item that holds a nested list', () => {
