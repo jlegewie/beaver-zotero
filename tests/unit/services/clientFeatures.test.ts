@@ -130,6 +130,8 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // background_jobs is declaration-only because it commits the client to answering
 // `job_wait_request`, storing parked fill results and resuming without
 // answers.
+// stop_closes_parked_run is declaration-only because an older client keeps the
+// parked cards of a resume stopped before it ran, and would answer a closed run.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -168,6 +170,7 @@ const DECLARATION_ONLY_FEATURES = [
     'tables',
     'background_jobs',
     'table_fill_trial',
+    'stop_closes_parked_run',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every

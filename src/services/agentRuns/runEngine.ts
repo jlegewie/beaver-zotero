@@ -3062,8 +3062,8 @@ export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocall
     // its reattach goes on only to deliver the cancel.
     set(wsReconnectingAtom, null);
     // Close the run's cards (for parallel tool calls that were awaiting the
-    // user). A resume stopped before it ran its tools leaves the parked run
-    // open, and its cards stay.
+    // user). A stopped resume closes the parked run it resumed, and its cards
+    // with it (`findOpenParkedRun`).
     set(parkedAnswerQueueAtom, new Map());
     settleLiveCardAnswers(set, false);
     settleRunCards(get, set);
@@ -3088,6 +3088,14 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
     // back. Until the server confirms, the chat waits for it.
     const activeRun = get(activeRunAtom);
     const stopIsHeld = !!activeRun && isRunActive(activeRun) && session.agentService.isReattaching(activeRun.id);
+    // A run stopped before the server named its thread (`onThread`) can still
+    // be saved as the thread's latest run: the next send accepts it as the
+    // tail, as it does once `onThread` has claimed the run.
+    const threadId = get(currentThreadIdAtom);
+    const admission = get(threadAdmissionAtom);
+    if (activeRun && isRunActive(activeRun) && threadId && admission?.threadId === threadId && !admission.unconfirmedRunId) {
+        setAdmission(set, threadId, admission.tailRunId, admission.activity, activeRun.id, admission.reason);
+    }
     // The stopped run no longer waits on its fill (its abort stops it), and
     // the run's own end is not heard once its callbacks are revoked.
     if (activeRun && get(jobWaitAtom)?.runId === activeRun.id) set(jobWaitAtom, null);

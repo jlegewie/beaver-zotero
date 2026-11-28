@@ -6,7 +6,8 @@
  * `parked` record, the same rule the backend routes requests by. Each answer
  * resumes it: the answered call finishes, and a call still open parks again
  * in the resume run, which then becomes the open parked run. A normal message
- * instead closes every open call as not answered.
+ * instead closes every open call as not answered, and so does a resume that
+ * is stopped.
  *
  * Derived from the runs rather than stored, so it follows every change to
  * them: a resume that parks again, a retry that truncates, a reload.
@@ -63,6 +64,15 @@ export function findOpenParkedRun(
 ): OpenParkedRun | null {
     for (let index = runs.length - 1; index >= 0; index--) {
         const run = runs[index];
+        // A resume this client saw end canceled closed the run it resumed,
+        // whenever the cancel landed (`CLIENT_FEATURES.STOP_CLOSES_PARKED_RUN`),
+        // even if nothing from it arrived: one it stopped itself (no record from
+        // the server yet), or one the server canceled while it watched
+        // (reported as an error). A canceled run loaded from the server carries
+        // the server's record in `error`; its transcript says whether it closed
+        // the parked run, which only the server knows for older runs.
+        const seenCanceled = run.status === 'canceled' ? !run.error : run.status === 'error' && run.error?.type === 'canceled';
+        if (seenCanceled && run.user_prompt?.deferred_results) return null;
         // A run without a transcript never reached the model, except a resume
         // that parked again before it did: its approved card's call was handed
         // over to a job, and its parked record holds the open calls.
