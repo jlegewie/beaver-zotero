@@ -27,6 +27,26 @@ export function unwrapBacktickedCitations(content: string): string {
     return content.replace(BACKTICKED_CITATIONS_PATTERN, '$1');
 }
 
+/** Private-use characters some models write around or in place of citation tags. */
+const CITATION_MARKER_CHARS = /[\uE200-\uE202]/g;
+/**
+ * The opening marker standing in for a tag's `<`: `\uE200citation id="u-KEY"/>`.
+ * Only a complete tag (an attribute and a closing `>` on the line, before any
+ * other marker) qualifies, so prose such as "citation is required" never becomes
+ * an unfinished tag.
+ */
+const MARKER_AS_TAG_OPEN = /\uE200citation(?=[ \t]+[a-z_]+[ \t]*=[^<>\n\uE200-\uE202]*>)/gi;
+
+/**
+ * Remove those characters from model text, so they never show as boxes. An
+ * opening marker that replaced a tag's `<` becomes `<citation` again, in the
+ * lowercase the citation parser requires. Every path that shows or exports
+ * model text applies it first.
+ */
+export function stripCitationMarkerChars(text: string): string {
+    return text.replace(MARKER_AS_TAG_OPEN, '<citation').replace(CITATION_MARKER_CHARS, '');
+}
+
 export type LocatorKind =
     | 'page'
     | 'sentence'

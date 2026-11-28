@@ -21,6 +21,7 @@ import { trailingText } from '../note/inlineText';
 import { imageFallback } from '../note/images';
 import { assignNotePlacements, sectionFootnoteDefinitions, type NotePlacement } from '../citations/noteIndices';
 import { parseCslHtml, type StyledSegment } from '../citations/inlineHtml';
+import { webPageCitationHtml, webPageEntryHtml } from '../citations/webPages';
 import { stringifyMarkdown } from '../parse/markdown';
 import type { ExportDoc, ExportImage, ExportWarning, FormattedCitations, FormattedCluster, MarkdownExportOptions } from '../types';
 
@@ -334,6 +335,10 @@ class MarkdownWriter {
         for (const text of cluster.fallbackTexts) {
             out.push({ type: 'text', value: `${out.length > 0 ? ' ' : ''}${text}` });
         }
+        for (const page of cluster.webPages ?? []) {
+            if (out.length > 0) out.push({ type: 'text', value: ' ' });
+            out.push(...segmentsToInlines(parseCslHtml(webPageCitationHtml(page)), { links: !inLink }));
+        }
         return out;
     }
 
@@ -499,7 +504,12 @@ class MarkdownWriter {
             if (section.kind === 'user') {
                 // `> **User:** …`: the quote marks the prompt; the reply follows unquoted.
                 const children = this.blocks(section.children, definitions);
-                const label: MdInline[] = [{ type: 'strong', children: [{ type: 'text', value: 'User:' }] }, { type: 'text', value: ' ' }];
+                const label: MdInline[] = [
+                    { type: 'strong', children: [{ type: 'text', value: 'User:' }] },
+                    // The run in the chat, where Zotero is: written as given, as no other link is.
+                    ...(section.link ? [{ type: 'text', value: ' ' } as MdInline, { type: 'link', url: section.link, children: [{ type: 'text', value: '↗' }] } as MdInline] : []),
+                    { type: 'text', value: ' ' },
+                ];
                 const [first, ...rest] = children;
                 out.push({
                     type: 'blockquote',
@@ -530,11 +540,12 @@ class MarkdownWriter {
     }
 
     private bibliography(): MdBlock[] {
-        const bibliography = this.input.citations.bibliography;
-        if (!bibliography || bibliography.entries.length === 0) return [];
+        const { bibliography, webPages = [] } = this.input.citations;
+        const entries = [...(bibliography?.entries ?? []), ...webPages.map(webPageEntryHtml)];
+        if (entries.length === 0) return [];
         return [
             { type: 'heading', depth: 1, children: [{ type: 'text', value: this.input.options.bibliographyTitle }] },
-            ...bibliography.entries.map((entry): MdBlock => ({
+            ...entries.map((entry): MdBlock => ({
                 type: 'paragraph',
                 children: trimInlines(segmentsToInlines(parseCslHtml(entry), { links: true })),
             })),

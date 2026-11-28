@@ -60,6 +60,22 @@ describe('CitationService.formatCitationSequence', () => {
         expect(result.bibliography?.layout.indent).toBe(720);
     });
 
+    it('leaves a cached engine as it found it, so later callers do not see these embedded items', () => {
+        const engine = stubEngine('html', calls);
+        const ownRetrieve = engine.sys.retrieveItem;
+        const cachedStyle = { ...style, getCiteProc: vi.fn(() => engine) };
+        (Zotero as any).Styles = { get: vi.fn(() => cachedStyle) };
+        new CitationService({ log: vi.fn() }).formatCitationSequence({
+            styleId: style.styleID,
+            clusters: [{ items: [{ id: 'beaver-external-W1' }], noteIndex: 1 }],
+            embeddedItems: { 'beaver-external-W1': { type: 'article', title: 'External' } },
+        });
+        expect(calls[0].retrieved).toContainEqual({ type: 'article', title: 'External', id: 'beaver-external-W1' });
+        expect(engine.sys.retrieveItem).toBe(ownRetrieve);
+        // Zotero 7 reads the journal-abbreviation preference as a boolean.
+        expect(typeof cachedStyle.getCiteProc.mock.calls[0][2]).toBe('boolean');
+    });
+
     it('falls back to the default style when the requested one is not installed', () => {
         const service = new CitationService({ log: vi.fn() });
         expect(service.resolveStyle('http://www.zotero.org/styles/missing').style).toBeNull();

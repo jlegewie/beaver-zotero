@@ -145,18 +145,4 @@ describe('web page exports', () => {
             .toEqual({ url: 'https://who.int/x', title: 'who.int', site: null });
         expect(webCitationExport({ title: 'No URL' })).toBeNull();
     });
-
-    it('writes a cited page as a Markdown link whose label and site stay literal text', async () => {
-        const { webCitationMarkdown } = await import('@beaver/agent-core/identity/webPages');
-        expect(webCitationMarkdown({ url: 'https://x.org/a', title: 'Paths like C:\\ and [brackets] *stars*', site: 'x_org' }))
-            .toBe('([Paths like C:\\\\ and \\[brackets\\] \\*stars\\*](https://x.org/a), x\\_org)');
-    });
-});
-
-describe('web citation Markdown math', () => {
-    it('keeps dollar signs in a title literal', async () => {
-        const { webCitationMarkdown } = await import('@beaver/agent-core/identity/webPages');
-        expect(webCitationMarkdown({ url: 'https://x.org/a', title: 'A $100 vs. $200 comparison', site: null }))
-            .toBe('([A \\$100 vs. \\$200 comparison](https://x.org/a))');
-    });
 });

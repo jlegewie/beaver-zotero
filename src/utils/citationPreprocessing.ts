@@ -14,6 +14,8 @@ import {
     requestedCitationKey,
     unwrapBacktickedCitations,
 } from '@beaver/agent-core/citations/citationGrammar';
+
+export { stripCitationMarkerChars } from '@beaver/agent-core/citations/citationGrammar';
 import type { NormalizedCitationAttrs } from '@beaver/agent-core/types/citations';
 
 export { CITATION_TAG_PATTERN };
@@ -96,9 +98,12 @@ export function preprocessCitationMatch(
     // Check if this citation references the same item as the previous one
     const isConsecutive = !!(identityKey && identityKey === state.lastIdentityKey);
     
-    // Check if adjacent (only whitespace between this and previous citation)
-    const isAdjacent = isConsecutive && state.lastEndIndex >= 0 && 
-        fullString.substring(state.lastEndIndex, offset).trim() === '';
+    // Check if adjacent: only spaces between this and the previous citation, on
+    // one line (a line break may end a heading, a list item or a paragraph).
+    const gap = state.lastEndIndex >= 0 ? fullString.substring(state.lastEndIndex, offset) : null;
+    const isAdjacent = isConsecutive && gap !== null && gap.trim() === '' && !/[\r\n]/.test(gap);
+    // Directly after another citation, with nothing between: an export needs a space to set it off.
+    const followsCitation = gap === '';
     
     // Update state for next iteration
     state.lastIdentityKey = identityKey;
@@ -140,6 +145,7 @@ export function preprocessCitationMatch(
 
     if (isConsecutive) attrParts.push(attr('data-consecutive', 'true'));
     if (isAdjacent) attrParts.push(attr('data-adjacent', 'true'));
+    if (followsCitation) attrParts.push(attr('data-follows-citation', 'true'));
 
     const baseAttrs = attrParts.filter((part): part is string => !!part).join(' ');
     
@@ -218,23 +224,4 @@ export function preprocessCitationsWithRef(
     const result = preprocessCitations(content, state);
     lastCitationKeyRef.value = state.lastIdentityKey;
     return result;
-}
-
-/** Private-use characters some models write around or in place of citation tags. */
-const CITATION_MARKER_CHARS = /[\uE200-\uE202]/g;
-/**
- * The opening marker standing in for a tag's `<`: `\uE200citation id="u-KEY"/>`.
- * Only a complete tag (an attribute and a closing `>` on the line, before any
- * other marker) qualifies, so prose such as "citation is required" never becomes
- * an unfinished tag.
- */
-const MARKER_AS_TAG_OPEN = /\uE200citation(?=[ \t]+[a-z_]+[ \t]*=[^<>\n\uE200-\uE202]*>)/gi;
-
-/**
- * Remove those characters from model text, so they never show as boxes. An
- * opening marker that replaced a tag's `<` becomes `<citation` again, in the
- * lowercase the citation parser requires.
- */
-export function stripCitationMarkerChars(text: string): string {
-    return text.replace(MARKER_AS_TAG_OPEN, '<citation').replace(CITATION_MARKER_CHARS, '');
 }

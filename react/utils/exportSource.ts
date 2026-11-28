@@ -22,8 +22,8 @@ import { buildExportSource, buildResponseBlocks, buildThreadBlocks, noteFromTool
 import { buildCitationSnapshot } from '@beaver/agent-export/source/citationSnapshot';
 import type { ExportContent, ExportSource, ExportSourceBlock } from '@beaver/agent-export/types';
 import { mergeRunToolResults } from '@beaver/agent-core/run-state/atoms';
-import { getToolCallLabel } from '@beaver/agent-core/run-state/toolLabels';
-import { getToolCallResultView, resolveToolCallLabelEnrichMap } from './toolCallLabelEnrich';
+import { resolveToolCallLabelEnrichMap } from './toolCallLabelEnrich';
+import { describeToolCall } from './threadContent';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { currentThreadIdAtom, currentThreadNameAtom } from '../atoms/threads';
 import { store } from '../store';
@@ -89,18 +89,13 @@ function exportableLinks(markdown: string, pages: Record<string, ExternalReferen
 }
 
 /**
- * Labels for the tool calls of a response, as the chat shows them: from each
- * call's result view and host-resolved names.
+ * Labels for the tool calls of a response, as the chat shows them (from each
+ * call's result view and host-resolved names), with their full search.
  */
 async function toolCallDescriber(runs: AgentRun[]): Promise<(part: ToolCallPart) => string | null> {
     const toolResults = mergeRunToolResults(runs);
     const enrich = await resolveToolCallLabelEnrichMap(runs, toolResults);
-    return (part) => {
-        return getToolCallLabel(part, 'completed', {
-            view: getToolCallResultView(part, toolResults),
-            enrich: enrich.get(part.tool_call_id) ?? null,
-        });
-    };
+    return (part) => describeToolCall(part, toolResults, enrich);
 }
 
 /**
@@ -130,10 +125,14 @@ export async function buildResponseExportSource(
  * followed by the full response — its text, the notes it wrote, and its tool
  * calls as activity lines.
  */
-export async function buildThreadExportSource(runs: AgentRun[]): Promise<ExportSource> {
+export async function buildThreadExportSource(runs: AgentRun[], options: { runLinks?: boolean } = {}): Promise<ExportSource> {
     const threadState = captureThreadState(runs);
     const describeToolCall = await toolCallDescriber(runs);
-    const blocks = buildThreadBlocks(runs, { content: 'full', describeToolCall }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
+    const { threadId } = threadState;
+    const runLink = options.runLinks && threadId
+        ? (run: AgentRun) => `zotero://beaver/thread/${threadId}/run/${run.id}`
+        : undefined;
+    const blocks = buildThreadBlocks(runs, { content: 'full', describeToolCall, runLink }).map(withExportableLinks(threadState.citationContext.externalReferencesMap));
     return buildExportSource({
         kind: 'thread',
         title: threadState.title,
@@ -173,3 +172,18 @@ export async function buildNoteExportSource(run: AgentRun, toolCallId: string): 
     });
 }
 
+
+/**
+ * A response as Copy puts it on the clipboard: what a Markdown export of the
+ * full response writes, without a title. Copy and file exports share the
+ * source, the citation formatting and the sources list.
+ */
+export async function copyResponseMarkdown(runs: AgentRun[]): Promise<string> {
+    const source = await buildResponseExportSource(runs, 'full');
+    return Zotero.Beaver.exporter.renderMarkdown({ ...source, title: '' });
+}
+
+/** A whole thread as Copy puts it on the clipboard, each prompt linking to its run. */
+export async function copyThreadMarkdown(runs: AgentRun[]): Promise<string> {
+    return Zotero.Beaver.exporter.renderMarkdown(await buildThreadExportSource(runs, { runLinks: true }));
+}

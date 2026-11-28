@@ -86,7 +86,8 @@ export function parseAuthorName(author: string): CslName | null {
     return { family, given: parts.join(' ') };
 }
 
-function issuedDate(ref: ExternalReference): { 'date-parts': number[][] } | undefined {
+/** A record's publication date as a CSL date. */
+export function issuedDate(ref: Pick<ExternalReference, 'publication_date' | 'year'>): { 'date-parts': number[][] } | undefined {
     const match = ref.publication_date?.match(/^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?/);
     if (match) {
         const parts = match.slice(1).filter(Boolean).map(Number);

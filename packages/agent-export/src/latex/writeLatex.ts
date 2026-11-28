@@ -31,7 +31,7 @@ import { escapeLatex, escapeLatexCode, latexUrl } from './escape';
 export interface WriteLatexInput {
     doc: ExportDoc;
     citations: FormattedCitations;
-    /** Citation key of each cited work, by processor id (as a string). */
+    /** Citation key of each cited work and web page, by processor id or page id (as a string). */
     keys: Record<string, string>;
     options: LatexExportOptions;
     /** Images of the document by asset id (Zotero notes), each with its file's path next to the document. */
@@ -663,6 +663,17 @@ class LatexWriter {
         }
         for (const text of cluster.fallbackTexts) {
             out += escapeLatex(`${out ? ' ' : ''}${text}`);
+        }
+        for (const page of cluster.webPages ?? []) {
+            const title = escapeLatex(page.title);
+            const link = this.linkDepth > 0 ? title : `\\href{${latexUrl(page.url)}}{${title}}`;
+            out += `${out ? ' ' : ''}(${link}${page.site ? `, ${escapeLatex(page.site)}` : ''})`;
+            // The page is listed in the bibliography from its entry in the .bib file.
+            const key = this.input.keys[page.id];
+            if (key) {
+                this.hasCitations = true;
+                out += `\\nocite{${key}}`;
+            }
         }
         return out;
     }

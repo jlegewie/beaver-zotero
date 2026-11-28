@@ -24,6 +24,7 @@ import { isNoteTable } from '../note/tableGrid';
 import { imageDisplayWidth, imageFallback } from '../note/images';
 import { assignNotePlacements, sectionFootnoteDefinitions, type NotePlacement } from '../citations/noteIndices';
 import { decodeHtmlEntities } from '../citations/inlineHtml';
+import { webPageCitationHtml, webPageEntryHtml } from '../citations/webPages';
 import { paperSize } from '../page';
 import type { ExportDoc, ExportImage, ExportWarning, FormattedCitations, FormattedCluster, HtmlExportOptions } from '../types';
 import { escapeHtml, keepUrlStartsTogether, sanitizeCslHtml } from './escape';
@@ -328,6 +329,9 @@ class HtmlWriter {
         for (const text of cluster.fallbackTexts) {
             out += escapeHtml(`${out ? ' ' : ''}${text}`);
         }
+        for (const page of cluster.webPages ?? []) {
+            out += `${out ? ' ' : ''}${sanitizeCslHtml(webPageCitationHtml(page), { links: !inLink })}`;
+        }
         return out;
     }
 
@@ -509,9 +513,10 @@ class HtmlWriter {
     }
 
     private bibliography(): string {
-        const bibliography = this.input.citations.bibliography;
-        if (!bibliography || bibliography.entries.length === 0) return '';
-        const entries = bibliography.entries.map(entry => {
+        const { bibliography, webPages = [] } = this.input.citations;
+        const cited = [...(bibliography?.entries ?? []), ...webPages.map(webPageEntryHtml)];
+        if (cited.length === 0) return '';
+        const entries = cited.map(entry => {
             const html = sanitizeCslHtml(entry.trim());
             return html.startsWith('<div class="csl-entry') ? html : `<div class="csl-entry">${html}</div>`;
         });
