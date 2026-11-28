@@ -35,6 +35,7 @@ import {
     findBestMatch,
     findMarkdownRenderBestMatch,
     findMarkdownRenderMatch,
+    MATCH_REFUSAL_CODES,
     truncateForWarning,
     type MatchDiagnostics,
     type MatchInput,
@@ -362,8 +363,8 @@ function matchEdit(
         match = findBestMatch(matchInput, base, diagnostics)
             ?? findMarkdownRenderBestMatch(withMarkdownRender(matchInput, spec), base, diagnostics);
     } catch (e: any) {
-        if (e?.code === 'ambiguous_match') {
-            return failure(spec.index, e.message, 'ambiguous_match');
+        if (MATCH_REFUSAL_CODES.has(e?.code)) {
+            return failure(spec.index, e.message, e.code);
         }
         // Base old/new expansion threw. The Markdown-render fallback does not
         // need the base, so try it before surfacing expansion_failed.
