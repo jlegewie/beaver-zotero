@@ -13,7 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Provider, createStore } from 'jotai';
+import { Provider } from 'jotai';
 import type {
     WSTableCardResponse,
     WSTableCreateCardRequest,
@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // The card's window answers the short-window media query from `mocks.shortWindow`.
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({
     useSurfaceWindow: () => ({
         matchMedia: () => ({ matches: mocks.shortWindow, addEventListener: () => {}, removeEventListener: () => {} }),
@@ -86,7 +87,7 @@ import { initialTableCardDraft } from '@beaver/agent-core/run-state/tableCardDra
 import { TableCard } from '../../../react/components/tables/card/TableCard';
 import { TableFillCard } from '../../../react/components/tables/card/TableFillCard';
 import { searchableLibraryIdsAtom } from '../../../react/atoms/profile';
-import { installStoreRunSession } from '../../helpers/runSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 
 const FIXTURES = join(__dirname, '../../fixtures/artifacts/table-cards');
 const read = (name: string) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'));
@@ -99,14 +100,12 @@ let root: Root | null = null;
 let container: HTMLDivElement;
 let sent: WSTableCardResponse[];
 
-/** A store that is also the run session's, as the card writes its draft there. */
-function withRunSession(store = createStore()) {
-    installStoreRunSession(store);
-    return store;
+/** The store of the run session the window shows, as the card writes its draft there. */
+function withRunSession() {
+    return openChatSession().store;
 }
 
-function render(request: WSTableCreateCardRequest, store = createStore()) {
-    withRunSession(store);
+function render(request: WSTableCreateCardRequest, store = withRunSession()) {
     sent = [];
     act(() => {
         root = createRoot(container);

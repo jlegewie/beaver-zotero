@@ -6,7 +6,7 @@
  * epoch. Two sessions side by side never see each other's events.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { shownSession } from '../../helpers/localRunSession';
 import { createStore } from 'jotai';
 
 const { mockSupabase } = vi.hoisted(() => ({
@@ -49,7 +49,7 @@ import type { AgentService } from '@beaver/agent-core/transport/agentService';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 // Installs the renderer's own session, which neither session below may touch.
 import { createWSCallbacks, isWSReadyAtom, staleApprovalActionIdsAtom } from '../../../react/atoms/agentRunAtoms';
-import { RunSession, getRunSession } from '../../../src/services/agentRuns/runSession';
+import { RunSession } from '../../../src/services/agentRuns/runSession';
 import type { RunHost } from '../../../src/services/agentRuns/runHost';
 
 function streamingRun(id: string): AgentRun {
@@ -106,20 +106,20 @@ describe('two run sessions in one realm', () => {
     });
 
     it('streams each session into its own store', async () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
-        const callbacksB = createWSCallbacks(b.store.set, undefined, b.session);
+        const callbacksA = createWSCallbacks(a.store.set, a.session);
+        const callbacksB = createWSCallbacks(b.store.set, b.session);
 
         await callbacksA.onPart?.(textPart('run-a', 'from A'));
         await callbacksB.onPart?.(textPart('run-b', 'from B'));
 
         expect(streamedText(a.store.get(activeRunAtom))).toBe('from A');
         expect(streamedText(b.store.get(activeRunAtom))).toBe('from B');
-        expect(getRunSession()).not.toBe(a.session);
-        expect(getRunSession()).not.toBe(b.session);
+        expect(shownSession()).not.toBe(a.session);
+        expect(shownSession()).not.toBe(b.session);
     });
 
     it('reaches only its own host', () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
+        const callbacksA = createWSCallbacks(a.store.set, a.session);
 
         callbacksA.onReady?.({} as never);
 
@@ -130,8 +130,8 @@ describe('two run sessions in one realm', () => {
     });
 
     it('revokes only its own callbacks', async () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
-        const callbacksB = createWSCallbacks(b.store.set, undefined, b.session);
+        const callbacksA = createWSCallbacks(a.store.set, a.session);
+        const callbacksB = createWSCallbacks(b.store.set, b.session);
 
         // What abandoning a run locally does to the callbacks created before it.
         a.session.writerCallbackEpoch++;
@@ -143,13 +143,13 @@ describe('two run sessions in one realm', () => {
     });
 
     it('keeps the actions its events start in its own store', () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
+        const callbacksA = createWSCallbacks(a.store.set, a.session);
 
         // Marking an approval stale is an action of its own, started by the event.
         callbacksA.onDeferredApprovalStale?.({ action_id: 'action-1', reason: 'timeout' } as never);
 
         expect(a.store.get(staleApprovalActionIdsAtom).has('action-1')).toBe(true);
         expect(b.store.get(staleApprovalActionIdsAtom).size).toBe(0);
-        expect(getRunSession().store.get(staleApprovalActionIdsAtom).size).toBe(0);
+        expect(shownSession().store.get(staleApprovalActionIdsAtom).size).toBe(0);
     });
 });

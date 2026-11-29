@@ -11,7 +11,7 @@
  * started with; the atoms, the store and the retry loop are the real thing.
  */
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { localRuns } from '../../helpers/localRunSession';
+import { localRuns, chatStore } from '../../helpers/localRunSession';
 import { atom } from 'jotai';
 
 import type { ConnectionFailureEvidence } from '@beaver/agent-core/transport/connectionFailure';
@@ -120,7 +120,6 @@ import {
 import { threadAdmissionAtom } from '../../../src/services/agentRuns/threadAdmission';
 import { reattachResolutionAtom } from '@beaver/agent-core/run-state/runResolution';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
-import { chatStore } from '../../helpers/runSession';
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 
 /** A load of the chat that read `actions` (of run-1) from the server, shown in its session. */

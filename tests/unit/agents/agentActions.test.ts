@@ -820,9 +820,8 @@ describe('undoAgentActionAtom', () => {
             '../../../src/services/agentRuns/chatAgentActions'
         );
 
-        const { installWindowStoreRunSession } = await import('../../helpers/windowRunSession');
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const { openChatSession } = await import('../../helpers/windowRunSession');
+        const store = openChatSession().store;
         const before = appliedEdit().proposed_data;
         store.set(threadAgentActionsAtom, [appliedEdit()]);
         store.set(undoAgentActionAtom, 'action-1');

@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-import '../../helpers/localRunSession';
+import { chatStore } from '../../helpers/localRunSession';
 import { activeRunAtom, currentThreadIdAtom, isLoadingThreadAtom } from '@beaver/agent-core/run-state/atoms';
 import { store } from '../../../react/store';
 import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
@@ -24,7 +24,6 @@ import {
 } from '../../../react/atoms/messageComposition';
 import { keepFollowedMessageBox, restoreUnsentDraftAtom, takeUnsentMessageAtom } from '../../../react/atoms/unsentMessages';
 import { UnsentMessages, type UnsentDraft } from '../../../src/services/agentRuns/unsentMessages';
-import { chatStore } from '../../helpers/runSession';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
 

@@ -13,7 +13,7 @@
  * real one does: only when `shouldSendRequest` says so.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
 const { connectMock, truncateMock, historyMock } = vi.hoisted(() => ({
     connectMock: vi.fn(),
@@ -71,8 +71,6 @@ import { sessionAtom } from '../../../react/atoms/auth';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import { threadAdmissionAtom, threadConflictAtom } from '../../../src/services/agentRuns/threadAdmission';
 import { releaseWriter } from '../../../src/services/agentRuns/threadWriter';
-import { getRunSession } from '../../../src/services/agentRuns/runSession';
-import { chatStore } from '../../helpers/runSession';
 
 function makeRun(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
     return {
@@ -141,7 +139,7 @@ describe('a request leaves only while its run is still wanted', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        releaseWriter(getRunSession());
+        releaseWriter(shownSession());
         delete (Zotero as any).Beaver?.presence;
         (Zotero as any).Beaver = { ...((Zotero as any).Beaver ?? {}), libraryRevocations: 0, libraryOperations: { run: vi.fn() } };
         generation = 1;

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import '../../helpers/localRunSession';
-import { createThreadStore as createStore } from '../../helpers/threadRepository';
+import { createThreadStore as createStore, withThreads } from '../../helpers/threadRepository';
+import { LOCAL_WINDOW_ID, attachNewLocalWindow, chatStore, localRuns, shownSession, windowChatStore } from '../../helpers/localRunSession';
 
 // =============================================================================
 // Module mocks — react/atoms/threads drags in the WS layer, citations, and
@@ -158,6 +158,7 @@ vi.mock('../../../react/agents/agentActions', async () => {
         validateAppliedAgentAction: vi.fn(async () => 'valid' as const),
         // Session state: the session's own action, which the window reaches by name.
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
+        pendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).pendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
     };
 });
@@ -214,9 +215,6 @@ import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
-import { installStoreRunSession } from '../../helpers/runSession';
-import { agentService } from '@beaver/agent-core/transport/agentService';
-import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { initializeWindowRuntime } from '../../../react/runtime/windowRuntime';
 
 const run = (status: string) => ({ id: 'run-1', status });
@@ -237,8 +235,8 @@ describe('chat navigation', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        store = createStore();
-        installStoreRunSession(store, { agentService });
+        attachNewLocalWindow();
+        store = withThreads(windowChatStore);
         getPrefMock.mockReturnValue(false);
         confirmMock.mockReturnValue(true);
         getThreadRunsMock.mockResolvedValue({ runs: [], agent_actions: [] });
@@ -275,30 +273,44 @@ describe('chat navigation', () => {
         it.each(['in_progress', 'awaiting_deferred'])('starts a new chat without asking or stopping a run %s', async (status) => {
             store.set(activeRunAtom, run(status));
             store.set(isWSChatPendingAtom, true);
+            const left = shownSession();
 
             await store.set(newThreadAtom, { skipAutoPopulate: true });
+            expect(localRuns.portOf(left.id)).not.toBeNull();
 
             expect(confirmMock).not.toHaveBeenCalled();
             expect(cancelMock).not.toHaveBeenCalled();
             expect(parkRunMock).not.toHaveBeenCalled();
+            // The window shows a new chat; the run goes on in the chat it left.
+            expect(shownSession()).not.toBe(left);
+            expect(store.get(activeRunAtom)).toBeNull();
+            expect(left.store.get(activeRunAtom)).toEqual(run(status));
         });
 
         it('opens another chat without asking or stopping the run', async () => {
             store.set(activeRunAtom, run('in_progress'));
             store.set(isWSChatPendingAtom, true);
+            const left = shownSession();
 
             expect(await store.set(loadThreadAtom, { ...loadArgs, threadId: 'thread-2' })).toBe(true);
+            expect(localRuns.portOf(left.id)).not.toBeNull();
 
             expect(confirmMock).not.toHaveBeenCalled();
             expect(cancelMock).not.toHaveBeenCalled();
             expect(parkRunMock).not.toHaveBeenCalled();
+            // The window shows the other chat; the run goes on in the chat it left.
+            expect(shownSession()).not.toBe(left);
+            expect(store.get(currentThreadIdAtom)).toBe('thread-2');
+            expect(left.store.get(activeRunAtom)).toEqual(run('in_progress'));
         });
 
         it('leaves a fill the run waits on running, and the wait in place', async () => {
             store.set(activeRunAtom, run('in_progress'));
             store.set(jobWaitAtom, { threadId: 'thread-0', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' });
             const stop = vi.fn();
-            (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, tableFills: { stop, agent: { release: stop } } };
+            const beaver = (globalThis as any).Zotero.Beaver;
+            (globalThis as any).Zotero.Beaver = { ...beaver, tableFills: { stop, agent: { release: stop }, getJob: () => null } };
+            onTestFinished(() => { (globalThis as any).Zotero.Beaver = beaver; });
 
             await store.set(newThreadAtom, { skipAutoPopulate: true });
 
@@ -309,16 +321,14 @@ describe('chat navigation', () => {
 
     describe('a message of the chat that was not sent', () => {
         it('is asked for when the chat opens, or a new chat starts for one typed in a new chat', async () => {
-            initializeWindowRuntime({ id: 'window-1', status: 'ready', hostWindow: {} } as any);
-            const takeUnsentMessage = vi.fn(() => null);
-            (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, agentRuns: { takeUnsentMessage, peekUnsentMessage: takeUnsentMessage, isShutDown: () => false } };
-            onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.agentRuns; });
+            initializeWindowRuntime({ id: LOCAL_WINDOW_ID, status: 'ready', hostWindow: {} } as any);
+            const peekUnsentMessage = vi.spyOn(localRuns, 'peekUnsentMessage').mockReturnValue(null);
 
             expect(await store.set(loadThreadAtom, loadArgs)).toBe(true);
-            expect(takeUnsentMessage).toHaveBeenLastCalledWith('window-1', 'thread-1');
+            expect(peekUnsentMessage).toHaveBeenLastCalledWith(LOCAL_WINDOW_ID, 'thread-1');
 
             await store.set(newThreadAtom, { skipAutoPopulate: true });
-            expect(takeUnsentMessage).toHaveBeenLastCalledWith('window-1', null);
+            expect(peekUnsentMessage).toHaveBeenLastCalledWith(LOCAL_WINDOW_ID, null);
         });
     });
 
@@ -434,7 +444,7 @@ describe('chat navigation', () => {
         getThreadRunsMock.mockResolvedValue({ runs: [saved], agent_actions: [applied('OLD00000')], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
         vi.mocked(validateAppliedAgentAction).mockImplementationOnce(async () => {
             // Applied again in another window while the load validated it.
-            if (reapplied) store.set(upsertAgentActionsAtom, [applied('NEW00000')] as any);
+            if (reapplied) chatStore().set(upsertAgentActionsAtom, [applied('NEW00000')] as any);
             return 'invalid';
         });
 

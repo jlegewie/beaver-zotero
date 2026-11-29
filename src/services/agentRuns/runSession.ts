@@ -219,53 +219,17 @@ export class RunSession {
     }
 }
 
-let installed: RunSession | null = null;
 let installedPort: SessionPort | null = null;
-let beforeFirstUse: (() => void) | null = null;
-
-function prepareFirstUse(): void {
-    if (!beforeFirstUse) return;
-    const prepare = beforeFirstUse;
-    beforeFirstUse = null;
-    prepare();
-}
-
-/**
- * Make `session`, created in this realm, the one window code here talks to,
- * through `port`. Unit tests run a window and its session in one realm this
- * way; a Zotero window installs the port of its plugin-realm session instead
- * (`installSessionPort`). `beforeFirstUse` runs once, when the session is
- * first asked for.
- */
-export function installRunSession(session: RunSession, port: SessionPort, options?: { beforeFirstUse?: () => void }): void {
-    installed = session;
-    installedPort = port;
-    beforeFirstUse = options?.beforeFirstUse ?? null;
-}
 
 /** Make `port` the session window code in this realm talks to. Returns the port it replaces. */
 export function installSessionPort(port: SessionPort): SessionPort | null {
     const previous = installedPort;
-    installed = null;
     installedPort = port;
-    beforeFirstUse = null;
     return previous;
-}
-
-/**
- * The session installed in this realm. Only engine code running in the same
- * realm as its session uses this (unit tests); window code uses
- * `getSessionPort()`.
- */
-export function getRunSession(): RunSession {
-    if (!installed) throw new Error('No run session is installed in this realm');
-    prepareFirstUse();
-    return installed;
 }
 
 /** The port of the session this realm's window code talks to. */
 export function getSessionPort(): SessionPort {
-    prepareFirstUse();
     if (!installedPort) throw new Error('No run session is installed');
     return installedPort;
 }
@@ -278,10 +242,9 @@ export function ownSessionOf(get: Getter): RunSession | null {
     return get(ownSessionAtom);
 }
 
-/**
- * The session that owns the store `get` reads, or the session installed in
- * this realm for any other store.
- */
+/** The session that owns the store `get` reads. Engine code runs only on a session's own store. */
 export function sessionOf(get: Getter): RunSession {
-    return get(ownSessionAtom) ?? getRunSession();
+    const session = ownSessionOf(get);
+    if (!session) throw new Error('Not a run session\'s store');
+    return session;
 }

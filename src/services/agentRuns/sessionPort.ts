@@ -273,7 +273,7 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
             const token = writerOptions?.sendToken;
             const stillGoing = (): boolean => goesOn(token) && !detached();
             if (!stillGoing()) return Promise.resolve(undefined);
-            return withThreadWriter(store.set, (_guardedSet, guardedSessionSet) => {
+            return withThreadWriter(session, (guardedSessionSet) => {
                 // Closed while the chat's admission was read: nothing of the window runs.
                 if (detached()) return Promise.resolve(undefined);
                 // The lease this preparation holds, and its own mark on the
@@ -331,7 +331,7 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
                     }
                     return run.then(() => undefined, () => undefined);
                 }).finally(ended);
-            }, session, 'message', !!writerOptions?.capacityChecked, stillGoing, token ?? null);
+            }, 'message', !!writerOptions?.capacityChecked, stillGoing, token ?? null);
         },
         refuseAtCapacity: (sendToken) => {
             command();

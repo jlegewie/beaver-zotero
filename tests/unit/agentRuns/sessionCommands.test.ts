@@ -19,7 +19,7 @@ import {
     sendAskUserQuestionResponseAtom,
     sendCreditConfirmationResponseAtom,
 } from '../../../src/services/agentRuns/runEngine';
-import { installStoreRunSession } from '../../helpers/runSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 
 function transport() {
     return {
@@ -38,9 +38,8 @@ describe('commands from the windows that show a chat', () => {
 
     beforeEach(() => {
         (globalThis as any).Zotero.Beaver = { ...((globalThis as any).Zotero.Beaver ?? {}), presence: undefined };
-        store = createStore();
         service = transport();
-        installStoreRunSession(store, { agentService: service as unknown as AgentService });
+        store = openChatSession({ agentService: service as unknown as AgentService }).store;
     });
 
     it('answer a question once, however many windows answer it', () => {

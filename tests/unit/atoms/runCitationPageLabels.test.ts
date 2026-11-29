@@ -3,7 +3,7 @@
  * preload settles after the run, once the callback setter no longer writes.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
 const { preloadPageLabelsForCitations } = vi.hoisted(() => ({
     preloadPageLabelsForCitations: vi.fn(),
@@ -33,7 +33,6 @@ import type { WSRunCitationsEvent } from '@beaver/agent-core/protocol/agentProto
 import { citationsAtom, pageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import { createWSCallbacks } from '../../../react/atoms/agentRunAtoms';
 import { store } from '../../../react/store';
-import { chatStore } from '../../helpers/runSession';
 
 describe('run citation page labels', () => {
     beforeEach(() => {
@@ -51,7 +50,7 @@ describe('run citation page labels', () => {
         const runSet = ((...args: Parameters<Setter>) => {
             if (!revoked) return (chatStore().set as any)(...args);
         }) as Setter;
-        const callbacks = createWSCallbacks(runSet);
+        const callbacks = createWSCallbacks(runSet, shownSession());
 
         callbacks.onRunCitations({
             event: 'run_citations',

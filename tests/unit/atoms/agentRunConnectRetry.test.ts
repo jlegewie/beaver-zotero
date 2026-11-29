@@ -14,7 +14,7 @@
  * that decides the failure is worth retrying, is the real thing.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { chatStore } from '../../helpers/localRunSession';
 
 import type { ConnectionFailureEvidence } from '@beaver/agent-core/transport/connectionFailure';
 
@@ -69,7 +69,6 @@ import {
     wsErrorAtom,
 } from '../../../react/atoms/agentRunAtoms';
 import { sessionAtom } from '../../../react/atoms/auth';
-import { chatStore } from '../../helpers/runSession';
 
 /** An abrupt drop before the handshake finished — the case worth retrying. */
 const PRE_READY_DROP: ConnectionFailureEvidence = {

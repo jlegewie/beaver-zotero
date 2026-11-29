@@ -3,7 +3,7 @@
  * the shutdown path (plain close).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
 const {
     cancelMock,
@@ -86,7 +86,6 @@ import { sessionAtom } from '../../../react/atoms/auth';
 import { AgentConnectionError } from '@beaver/agent-core/transport/agentService';
 import {
     abandonActiveRunLocallyAtom,
-    clearClientShutDownLatch,
     approvalResponseIntentsAtom,
     closeWSConnectionAtom,
     closeWSConnectionForShutdownAtom,
@@ -96,7 +95,6 @@ import {
     sendWSMessageAtom,
     wsErrorAtom,
 } from '../../../react/atoms/agentRunAtoms';
-import { chatStore } from '../../helpers/runSession';
 
 function makeRun(overrides: Partial<AgentRun> = {}): AgentRun {
     return {
@@ -260,7 +258,7 @@ describe('closing the connection because the client is going away', () => {
         vi.clearAllMocks();
         // clearAllMocks keeps implementations; cases below replace `close`.
         closeMock.mockReset();
-        clearClientShutDownLatch();
+        shownSession().clientShutDown = false;
         isConnectedMock.mockReturnValue(true);
         chatStore().set(activeRunAtom, null);
         chatStore().set(threadRunsAtom, []);
@@ -402,7 +400,7 @@ describe('remembering the chat a shutdown interrupted', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         closeMock.mockReset();
-        clearClientShutDownLatch();
+        shownSession().clientShutDown = false;
         isConnectedMock.mockReturnValue(true);
         chatStore().set(activeRunAtom, null);
         chatStore().set(threadRunsAtom, []);
@@ -514,7 +512,7 @@ describe('after the client has been told to go away', () => {
         vi.clearAllMocks();
         closeMock.mockReset();
         connectMock.mockReset();
-        clearClientShutDownLatch();
+        shownSession().clientShutDown = false;
         chatStore().set(activeRunAtom, null);
         chatStore().set(threadRunsAtom, []);
         chatStore().set(isWSChatPendingAtom, false);

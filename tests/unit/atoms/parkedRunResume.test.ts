@@ -12,7 +12,7 @@
  * started with; the atoms and the store are the real thing.
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
 const { connectMock, closeMock, sendApprovalResponseMock, sendQuestionResponseMock, sendCardAnswerMock, parkRunMock, isConnectedMock, transport } = vi.hoisted(() => ({
     connectMock: vi.fn(),
@@ -104,14 +104,12 @@ import { selectedModelAtom } from '../../../react/atoms/models';
 import { sessionAtom } from '../../../react/atoms/auth';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
-import { chatStore } from '../../helpers/runSession';
-import { getRunSession } from '../../../src/services/agentRuns/runSession';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import { currentMessageContentAtom } from '../../../react/atoms/messageComposition';
 
 /** Too many other chats are working: the limit refuses what it counts. */
 function atCapacity(): void {
-    const capacity = vi.spyOn(getRunSession().hooks!, 'capacityRefusal').mockImplementation((purpose) => ({ title: 'Too many responses at once', text: `refused: ${purpose}` }));
+    const capacity = vi.spyOn(shownSession().hooks!, 'capacityRefusal').mockImplementation((purpose) => ({ title: 'Too many responses at once', text: `refused: ${purpose}` }));
     onTestFinished(() => { capacity.mockRestore(); });
 }
 
@@ -444,7 +442,7 @@ describe('answering the cards of a parked run', () => {
 
         // The parked run's other cards are on screen, but the resume waits on none of them yet.
         expect(store.get(pendingApprovalsAtom).size).toBe(1);
-        expect(parkableRunId(store.get)).toBeNull();
+        expect(parkableRunId(shownSession())).toBeNull();
     });
 
     it('closes the cards when a message is sent instead of an answer', async () => {
@@ -734,17 +732,17 @@ describe('a resume waiting for the cards it shows again', () => {
 
     it('can be parked only once its own answers came back and it waits on a card', async () => {
         const { callbacks, resumeRunId } = await resume();
-        expect(parkableRunId(store.get)).toBeNull();
+        expect(parkableRunId(shownSession())).toBeNull();
 
         showAgain(callbacks);
-        expect(parkableRunId(store.get)).toBeNull();
+        expect(parkableRunId(shownSession())).toBeNull();
 
         await returnTool(callbacks, resumeRunId, 'call-1');
         expect(store.get(isResumeWaitingAtom)).toBe(true);
-        expect(parkableRunId(store.get)).toBe(resumeRunId);
+        expect(parkableRunId(shownSession())).toBe(resumeRunId);
 
         store.set(sendApprovalResponseAtom, { actionId: 'action-call-2', approved: true });
-        expect(parkableRunId(store.get)).toBeNull();
+        expect(parkableRunId(shownSession())).toBeNull();
     });
 
     it('parks the resume before sending a message written instead', async () => {
@@ -882,21 +880,21 @@ describe('parkableRunId', () => {
     it('names a live run waiting only on a card', async () => {
         const runId = await liveRunWaitingOnACard();
 
-        expect(parkableRunId(store.get)).toBe(runId);
+        expect(parkableRunId(shownSession())).toBe(runId);
     });
 
     it('does not park a run waiting on a credit confirmation too', async () => {
         await liveRunWaitingOnACard();
         chatStore().set(pendingCreditConfirmationsAtom, new Map([['confirmation-1', {} as any]]));
 
-        expect(parkableRunId(store.get)).toBeNull();
+        expect(parkableRunId(shownSession())).toBeNull();
     });
 
     it('does not park a run while an answer the user gave may be applying', async () => {
         await liveRunWaitingOnACard();
         store.set(sendApprovalResponseAtom, { actionId: 'action-call-1', approved: true });
 
-        expect(parkableRunId(store.get)).toBeNull();
+        expect(parkableRunId(shownSession())).toBeNull();
     });
 
     it('does not park a run that waits on nothing', async () => {
@@ -904,7 +902,7 @@ describe('parkableRunId', () => {
         await store.set(sendWSMessageAtom, 'hello');
         await connected;
 
-        expect(parkableRunId(store.get)).toBeNull();
+        expect(parkableRunId(shownSession())).toBeNull();
     });
 });
 
@@ -975,7 +973,7 @@ describe('resuming with a fill result', () => {
         // A job call is no card: nothing takes the composer over.
         expect(store.get(pendingApprovalsAtom).size + store.get(pendingQuestionsAtom).size).toBe(0);
         const resumed = nextConnection();
-        requestJobResume();
+        requestJobResume(shownSession());
         const { request } = await resumed;
         expect(request.user_prompt).toMatchObject({ content: '', resumes_run_id: runId, deferred_results: { 'call-1': answer } });
         // The resume is a response like any other, not a parked thread, and
@@ -992,7 +990,7 @@ describe('resuming with a fill result', () => {
         const runId = store.get(activeRunAtom)!.id;
         streamToolCalls(callbacks, runId, ['call-1']);
         waitOnFill(runId);
-        requestJobResume();
+        requestJobResume(shownSession());
         await Promise.resolve();
         expect(connectMock).toHaveBeenCalledTimes(1);
         const resumed = nextConnection();
@@ -1008,7 +1006,7 @@ describe('resuming with a fill result', () => {
         try {
             // The server still holds the chat for the run that just parked.
             chatStore().set(threadConflictAtom, 'thread_busy');
-            requestJobResume();
+            requestJobResume(shownSession());
             await vi.advanceTimersByTimeAsync(0);
             expect(connectMock).toHaveBeenCalledTimes(1);
             expect(store.get(jobWaitAtom)).not.toBeNull();
@@ -1024,14 +1022,14 @@ describe('resuming with a fill result', () => {
 
     it.each([
         ['the session stopped waiting on the fill', () => chatStore().set(jobWaitAtom, null)],
-        ['the session ended', () => { getRunSession().ended = true; }],
+        ['the session ended', () => { shownSession().ended = true; }],
     ])('does not try the resume again once %s', async (_case, end) => {
         const runId = await parkOnJob();
         waitOnFill(runId);
         vi.useFakeTimers();
         try {
             chatStore().set(threadConflictAtom, 'thread_busy');
-            requestJobResume();
+            requestJobResume(shownSession());
             await vi.advanceTimersByTimeAsync(0);
             expect(connectMock).toHaveBeenCalledTimes(1);
             chatStore().set(threadConflictAtom, null);
@@ -1039,8 +1037,8 @@ describe('resuming with a fill result', () => {
             await vi.advanceTimersByTimeAsync(5000);
             expect(connectMock).toHaveBeenCalledTimes(1);
         } finally {
-            getRunSession().ended = false;
-            getRunSession().jobResumeRetries = 0;
+            shownSession().ended = false;
+            shownSession().jobResumeRetries = 0;
             chatStore().set(jobWaitAtom, null);
             vi.useRealTimers();
         }
@@ -1052,13 +1050,13 @@ describe('resuming with a fill result', () => {
         vi.useFakeTimers();
         try {
             chatStore().set(threadConflictAtom, 'thread_busy');
-            getRunSession().ended = true;
-            requestJobResume();
+            shownSession().ended = true;
+            requestJobResume(shownSession());
             await vi.advanceTimersByTimeAsync(0);
-            expect(getRunSession().jobResumeTimer).toBeNull();
+            expect(shownSession().jobResumeTimer).toBeNull();
         } finally {
-            getRunSession().ended = false;
-            getRunSession().jobResumeRetries = 0;
+            shownSession().ended = false;
+            shownSession().jobResumeRetries = 0;
             chatStore().set(threadConflictAtom, null);
             chatStore().set(jobWaitAtom, null);
             vi.useRealTimers();
@@ -1068,15 +1066,15 @@ describe('resuming with a fill result', () => {
     it('resumes nothing while the fill runs, once the user stopped waiting, or for another chat', async () => {
         const runId = await parkOnJob();
         waitOnFill(runId, undefined, 'running');
-        requestJobResume();
+        requestJobResume(shownSession());
         await Promise.resolve();
         waitOnFill(runId);
         // Stop clears the wait before the resume goes out.
         chatStore().set(jobWaitAtom, null);
-        requestJobResume();
+        requestJobResume(shownSession());
         await Promise.resolve();
         waitOnFill(runId, 'another-thread');
-        requestJobResume();
+        requestJobResume(shownSession());
         await Promise.resolve();
         await Promise.resolve();
         expect(connectMock).toHaveBeenCalledTimes(1);

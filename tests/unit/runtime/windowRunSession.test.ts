@@ -51,6 +51,15 @@ describe('a new chat in a window', () => {
         expect(getSessionPort().sessionId).toBe(shown);
     });
 
+    it('opens no session once the instance shuts down, also after the window started closing', () => {
+        const shown = getSessionPort().sessionId;
+        (globalThis as any).Zotero.Beaver.agentRuns.cutOff('Zotero quitting');
+        const [[, cleanup]] = (globalThis as any).Zotero.Beaver.runtime.addWindowCleanup.mock.calls;
+        cleanup();
+        expect(showChatSession(null)).toBeNull();
+        expect(getSessionPort().sessionId).toBe(shown);
+    });
+
     it('is a chat of its own while a message the window sent in the new chat it shows is still on its way', () => {
         const shown = getSessionPort().sessionId;
         store.set(messagesOnTheirWayAtom, withMessageOnItsWay(shown, { port: { cancelSend: () => {} } }));

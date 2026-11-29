@@ -50,11 +50,9 @@ import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agen
 import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { isStaleProposal, staleProposalError } from '../../../src/services/manualActions/staleProposal';
 import { mergeItemsChoicesAtom } from '../../../react/atoms/mergeItemsChoices';
-import { RunSession, getSessionPort, installRunSession } from '../../../src/services/agentRuns/runSession';
-import { createSessionPort } from '../../../src/services/agentRuns/sessionPort';
-import { createViewerRunHost } from '../../../src/services/agentRuns/runViewer';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 import { ACK_TIMEOUT_MS, UnrecordedResults, unrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
-import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
 import { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
 import {
     applyAgentActionsAtom,
@@ -77,32 +75,9 @@ const operations = {
     executeMergeItemsAction: vi.fn(),
 };
 
-/**
- * A session whose store is `store`: the window's operations go to it, and
- * it shows its effects on the window in that store too.
- */
-function sessionOn(store: ReturnType<typeof createStore>, options: { install?: boolean } = {}) {
-    const viewer = createWindowRunViewer(store);
-    const session = new RunSession(store, agentService, createViewerRunHost({
-        viewers: () => [viewer],
-        origin: () => viewer,
-        issuer: () => viewer,
-        viewer: () => viewer,
-        owner: () => 'window',
-        threadId: () => store.get(currentThreadIdAtom),
-        live: () => true,
-        model: () => null,
-        unrecorded: () => unrecordedResults(),
-    }));
-    const port = createSessionPort(session);
-    if (options.install !== false) installRunSession(session, port);
-    return { session, port };
-}
-
 /** A store that is the shown chat's session store, with `actions`. */
 function chatWith(actions: AgentAction[]) {
-    const store = createStore();
-    sessionOn(store);
+    const store = openChatSession().store;
     store.set(threadAgentActionsAtom, actions);
     return store;
 }

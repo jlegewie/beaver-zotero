@@ -5,7 +5,6 @@ import { sessionBusy } from "../../../src/services/agentRuns/sessionPort";
 import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
 import { initializeWindowRuntime } from "../../../react/runtime/windowRuntime";
 import { currentWriter, releaseWriter } from "../../../src/services/agentRuns/threadWriter";
-import { getRunSession } from "../../../src/services/agentRuns/runSession";
 import { threadAdmissionAtom, threadConflictAtom } from "../../../src/services/agentRuns/threadAdmission";
 import { isProfileLoadedAtom } from '../../../react/atoms/profile';
 /**
@@ -21,7 +20,7 @@ import { isProfileLoadedAtom } from '../../../react/atoms/profile';
  * these tests drive the public atoms of each surface.
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
-import { LOCAL_WINDOW_ID, localRuns } from '../../helpers/localRunSession';
+import { LOCAL_WINDOW_ID, localRuns, chatStore, shownSession } from '../../helpers/localRunSession';
 
 const {
     connectMock,
@@ -136,7 +135,6 @@ import { localZoteroLibrariesAtom } from '../../../react/atoms/profile';
 import { currentNoteItemAtom } from '../../../react/atoms/zoteroContext';
 
 import { ApiError, ServerError } from '@beaver/agent-core/types/apiErrors';
-import { chatStore } from '../../helpers/runSession';
 import { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
 import { sessionApplyAgentActionsAtom } from '../../../src/services/agentRuns/agentActionOperations';
 
@@ -223,7 +221,7 @@ const promptConfirmMock = vi.fn();
 
 describe('retry via synchronous truncation', () => {
     beforeEach(() => {
-        releaseWriter(getRunSession());
+        releaseWriter(shownSession());
         runtimeState.value = undefined;
         delete (Zotero as any).Beaver?.presence;
         chatStore().set(viewedHistoryRevisionAtom, 0);
@@ -356,8 +354,8 @@ describe('retry via synchronous truncation', () => {
                 chatStore().set(activeRunAtom, makeRun("local", { status: "error" }));
                 chatStore().set(threadAdmissionAtom, { threadId: "thread-1", tailRunId: "a", activity: { state: "idle", run_id: null } });
                 historyMock.mockResolvedValue({ runs: [makeRun("a")], tail_run_id: "a", activity: { state: "idle", run_id: null } });
-                retried = vi.spyOn(getRunSession().hooks!, "messageRetried");
-                commandWindow = vi.spyOn(getRunSession().hooks!, "commandWindow").mockReturnValue("window-1");
+                retried = vi.spyOn(shownSession().hooks!, "messageRetried");
+                commandWindow = vi.spyOn(shownSession().hooks!, "commandWindow").mockReturnValue("window-1");
             });
             afterEach(() => {
                 retried.mockRestore();
@@ -373,7 +371,7 @@ describe('retry via synchronous truncation', () => {
                 expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy, false);
             });
             it("is replaced by an edited message, which the session follows as it follows a send", async () => {
-                const { messages } = getRunSession().hooks!;
+                const { messages } = shownSession().hooks!;
                 const goesOn = vi.spyOn(messages, "goesOn").mockReturnValue(true);
                 const installed = vi.spyOn(messages, "installed");
                 onTestFinished(() => { goesOn.mockRestore(); installed.mockRestore(); });
@@ -611,7 +609,7 @@ describe('retry via synchronous truncation', () => {
         describe("when too many chats are working", () => {
             let capacity: MockInstance;
             beforeEach(() => {
-                capacity = vi.spyOn(getRunSession().hooks!, "capacityRefusal").mockImplementation((purpose) => ({ title: "Too many responses at once", text: `refused: ${purpose}` }));
+                capacity = vi.spyOn(shownSession().hooks!, "capacityRefusal").mockImplementation((purpose) => ({ title: "Too many responses at once", text: `refused: ${purpose}` }));
             });
             afterEach(() => {
                 capacity.mockRestore();
@@ -666,7 +664,7 @@ describe('retry via synchronous truncation', () => {
             const saved = { threads: beaver.threads, agentRuns: beaver.agentRuns, runtime: beaver.runtime };
             const threads = new ThreadRepository();
             const recordNotFound = vi.spyOn(threads, "recordNotFound");
-            const session = getRunSession();
+            const session = shownSession();
             Object.assign(beaver, { threads, agentRuns: { chatDeleted: vi.fn() }, runtime: { publish: vi.fn() } });
             const gone = new ApiError(404, "Not Found", "Thread not found");
             truncateMock.mockRejectedValue(gone);
@@ -758,7 +756,7 @@ describe('retry via synchronous truncation', () => {
                 expect(store.get(activeRunAtom)).toBeNull();
                 expect(store.get(isWSChatPendingAtom)).toBe(false);
                 expect(store.get(retryPendingRunIdAtom)).toBeNull();
-                expect(currentWriter(getRunSession())).toBeUndefined();
+                expect(currentWriter(shownSession())).toBeUndefined();
             });
 
             it("logs a Stop pressed while the replacement connects as a cancellation, not as an unexpected error", async () => {
@@ -880,7 +878,7 @@ describe('retry via synchronous truncation', () => {
         await store.set(sendWSMessageAtom, "expanded prompt", { fromComposer: true });
         const callbacks = connectMock.mock.calls.at(-1)![1];
         const runId = store.get(activeRunAtom)!.id;
-        const refused = vi.spyOn(getRunSession().hooks!.messages, "refusedByServer");
+        const refused = vi.spyOn(shownSession().hooks!.messages, "refusedByServer");
         if (transition === "another run is shown") chatStore().set(activeRunAtom, makeRun("different", { status: "in_progress" }));
         if (transition === "an ordinary error settled it") callbacks.onError({ type: "server_error", run_id: runId, error: "Failed" });
         if (transition === "a Stop settled it") await store.set(closeWSConnectionAtom);

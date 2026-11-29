@@ -1,4 +1,4 @@
-import { LOCAL_WINDOW_ID, localRuns } from '../../helpers/localRunSession';
+import { LOCAL_WINDOW_ID, localRuns, chatStore, shownSession } from '../../helpers/localRunSession';
 import { reconcileThread, threadAdmissionAtom, threadConflictAtom } from "../../../src/services/agentRuns/threadAdmission";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -121,12 +121,10 @@ import {
 import { threadPresenceAtom, threadHistoryStaleAtom, threadReadOnlyAtom } from "../../../react/runtime/threadProjection";
 import { viewedHistoryRevisionAtom } from "../../../src/services/agentRuns/threadAdmission";
 import {
-    clearClientShutDownLatch,
     closeWSConnectionForShutdownAtom,
     retryPendingRunIdAtom,
 } from "../../../react/atoms/agentRunAtoms";
-import { chatStore } from '../../helpers/runSession';
-import { getRunSession, getSessionPort } from '../../../src/services/agentRuns/runSession';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { shownSessionIdAtom } from '../../../react/atoms/runActivity';
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
 const runtime = { id: LOCAL_WINDOW_ID, status: "ready", hostWindow: {} } as any;
@@ -137,12 +135,12 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 beforeEach(() => {
     chatStore().set(threadAdmissionAtom, null);
     chatStore().set(threadConflictAtom, null);
-    releaseWriter(getRunSession());
+    releaseWriter(shownSession());
     vi.clearAllMocks();
     vi.mocked(agentRunService.getThreadRuns).mockReset().mockResolvedValue({
         runs: [], tail_run_id: null, activity: { state: "idle", run_id: null },
     });
-    clearClientShutDownLatch();
+    shownSession().clientShutDown = false;
     presence = new ThreadPresence();
     presence.reset(getCredentialGeneration());
     (Zotero as any).Beaver = {
@@ -658,7 +656,7 @@ describe('a run whose connection was lost for good', () => {
         // The server finished the run while this window could not reach it.
         const completed = { ...run, status: 'completed', model_messages: [] };
         saved([completed]);
-        expect(await reconcileThread(getRunSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
+        expect(await reconcileThread(shownSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
 
         expect(store.get(activeRunAtom)).toBeNull();
         expect(store.get(threadRunsAtom)).toEqual([completed]);
@@ -670,7 +668,7 @@ describe('a run whose connection was lost for good', () => {
         callbacks.onReattachFailed({ runId: run.id, reason: 'not_found', evidence: DROP, gapMs: 400 });
 
         saved([]);
-        expect(await reconcileThread(getRunSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
+        expect(await reconcileThread(shownSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
 
         expect(store.get(activeRunAtom)).toMatchObject({ id: run.id, status: 'error', error: { type: 'connection_error' } });
         expect(store.get(threadReadOnlyAtom)).toBe(false);
@@ -682,7 +680,7 @@ describe('a run whose connection was lost for good', () => {
             error: { type: 'thread_busy', message: 'Busy', is_retryable: false },
         } as any);
         saved([]);
-        expect(await reconcileThread(getRunSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
+        expect(await reconcileThread(shownSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
         expect(store.get(activeRunAtom)).toBeNull();
     });
 
@@ -698,7 +696,7 @@ describe('a run whose connection was lost for good', () => {
 
         const completed = { ...run, status: 'completed', model_messages: [] };
         saved([completed]);
-        expect(await reconcileThread(getRunSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
+        expect(await reconcileThread(shownSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
         expect(store.get(threadRunsAtom)).toEqual([completed]);
     });
 
@@ -712,14 +710,14 @@ describe('a run whose connection was lost for good', () => {
         expect(store.get(threadAdmissionAtom)).toMatchObject({ threadId: 't', activity: { state: 'unknown' } });
 
         saved([earlier]);
-        expect(await reconcileThread(getRunSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
+        expect(await reconcileThread(shownSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
         expect(store.get(threadRunsAtom).map((kept) => [kept.id, kept.status])).toEqual([
             ['earlier', 'completed'],
             [run.id, 'canceled'],
         ]);
 
         // Kept through that reconcile only: the next one shows the server's history.
-        expect(await reconcileThread(getRunSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
+        expect(await reconcileThread(shownSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
         expect(store.get(threadRunsAtom).map((kept) => kept.id)).toEqual(['earlier']);
     });
 
@@ -733,7 +731,7 @@ describe('a run whose connection was lost for good', () => {
 
         const completed = { ...run, status: 'completed', model_messages: [] };
         saved([first, completed]);
-        expect(await reconcileThread(getRunSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
+        expect(await reconcileThread(shownSession(), chatStore().get, chatStore().set, () => true)).toBe(true);
 
         expect(store.get(threadRunsAtom).map((kept) => [kept.id, kept.status])).toEqual([
             ['first', 'completed'],
@@ -808,7 +806,7 @@ describe("a message sent just before the window opens another chat", () => {
     it("hands the server's refusal of a message whose run it installed to the instance, which gives it back to its chat", async () => {
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
-        const messages = getRunSession().hooks!.messages;
+        const messages = shownSession().hooks!.messages;
         const refused = vi.spyOn(messages, "refusedByServer");
         await store.set(sendWSMessageAtom, "my draft");
         const run = store.get(activeRunAtom)!;
@@ -828,7 +826,7 @@ describe("a message sent just before the window opens another chat", () => {
     });
 
     it("gives a message back to its chat, with no card, when the chat's admission changed before it connected", async () => {
-        const refused = vi.spyOn(getRunSession().hooks!.messages, "refusedByServer");
+        const refused = vi.spyOn(shownSession().hooks!.messages, "refusedByServer");
         // The chat's admission is read again elsewhere while the message is prepared.
         vi.mocked(getApplicationStateProvider).mockReturnValueOnce(() => new Promise((resolve) => setTimeout(() => {
             chatStore().set(threadAdmissionAtom, null);
@@ -848,7 +846,7 @@ describe("a message sent just before the window opens another chat", () => {
         const { createWSCallbacks } = await import("../../../src/services/agentRuns/runEngine");
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
-        const messages = getRunSession().hooks!.messages;
+        const messages = shownSession().hooks!.messages;
         const refused = vi.spyOn(messages, "refusedByServer");
         await store.set(sendWSMessageAtom, "my draft");
         const run = store.get(activeRunAtom)!;
@@ -857,12 +855,12 @@ describe("a message sent just before the window opens another chat", () => {
         await settle();
         expect(localRuns.listMessagesOnCards()).toEqual([expect.objectContaining({ runId: run.id, content: "my draft" })]);
         // A retry asks it again, and the server refuses the retry's run.
-        getRunSession().hooks!.messageRetried(run.id, "run-2", null, null, null);
+        shownSession().hooks!.messageRetried(run.id, "run-2", null, null, null);
         chatStore().set(activeRunAtom, { ...run, id: "run-2", status: "in_progress" });
         expect(messages.pendingRunId()).toBe("run-2");
         // The retry holds the chat while its run goes.
-        acquireWriter(getRunSession(), "t", getCredentialGeneration());
-        createWSCallbacks(chatStore().set, undefined, getRunSession()).onError({ event: "error", type: "thread_tail_mismatch", run_id: "run-2", message: "Changed" });
+        acquireWriter(shownSession(), "t", getCredentialGeneration());
+        createWSCallbacks(chatStore().set, shownSession()).onError({ event: "error", type: "thread_tail_mismatch", run_id: "run-2", message: "Changed" });
         expect(refused).toHaveBeenCalledExactlyOnceWith("This chat changed elsewhere");
         expect(messages.pendingRunId()).toBeNull();
     });
@@ -870,7 +868,7 @@ describe("a message sent just before the window opens another chat", () => {
     it("names what the server lacks when it cannot admit messages safely", async () => {
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
-        const refused = vi.spyOn(getRunSession().hooks!.messages, "refusedByServer");
+        const refused = vi.spyOn(shownSession().hooks!.messages, "refusedByServer");
         await store.set(sendWSMessageAtom, "my draft");
         callbacks.onError({ event: "error", type: "thread_admission_unavailable", message: "This server does not support safe concurrent chats. Update the server before continuing." });
         expect(refused).toHaveBeenCalledExactlyOnceWith("This server does not support safe concurrent chats. Update the server before continuing");
@@ -912,7 +910,7 @@ describe("a message sent just before the window opens another chat", () => {
     it("tells the instance once the server admitted the message", async () => {
         let callbacks: any;
         connectMock.mockImplementation(async (_request, value) => { callbacks = value; });
-        const messages = getRunSession().hooks!.messages;
+        const messages = shownSession().hooks!.messages;
         const admitted = vi.spyOn(messages, "admitted");
         await store.set(sendWSMessageAtom, "my draft");
         const run = store.get(activeRunAtom)!;
@@ -1038,7 +1036,7 @@ describe("a message sent just before the window opens another chat", () => {
 
     it("says the message is back when it joined text typed meanwhile, also when its refusal said why", async () => {
         const { sendFromTicket, captureSend } = await import("../../../react/atoms/agentRunAtoms");
-        const capacity = vi.spyOn(getRunSession().hooks!, "capacityRefusal").mockReturnValue({ title: "Too many chats are responding", text: "Another chat is responding." });
+        const capacity = vi.spyOn(shownSession().hooks!, "capacityRefusal").mockReturnValue({ title: "Too many chats are responding", text: "Another chat is responding." });
         onTestFinished(() => { capacity.mockRestore(); });
         store.set(currentMessageContentAtom, "my draft");
         const ticket = captureSend(store.get, "my draft");

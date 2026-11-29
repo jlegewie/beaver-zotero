@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createStore } from "jotai";
 const state = vi.hoisted(() => ({
     store: undefined as any,
+    session: undefined as any,
     cleanup: undefined as any,
     history: vi.fn(),
     activity: vi.fn(),
@@ -33,6 +33,7 @@ vi.mock("@beaver/agent-core/transport/credentials", () => ({
 vi.mock("@beaver/agent-core/run-state/loadThreadRuns", () => ({
     loadThreadRuns: state.history,
 }));
+vi.mock("@beaver/agent-core/platform/logger", () => ({ logger: vi.fn() }));
 vi.mock("@beaver/agent-core/transport/agentService", () => ({
     agentRunService: { getThreadActivity: state.activity },
 }));
@@ -53,19 +54,19 @@ import {
 } from "@beaver/agent-core/transport/connectionFailure";
 import { threadNavigationSeqAtom } from "../../../react/atoms/threadNavigation";
 import { accountGenerationAtom } from "../../../react/atoms/profile";
-import { installStoreRunSession } from "../../helpers/runSession";
-import { getRunSession } from "../../../src/services/agentRuns/runSession";
+import { idleTransport, openChatSession } from "../../helpers/windowRunSession";
 
 beforeEach(() => {
     vi.useFakeTimers();
-    state.store = createStore();
-    installStoreRunSession(state.store);
+    state.session = openChatSession({ agentService: idleTransport() });
+    state.store = state.session.store;
     state.generation = 0;
     state.writer = undefined;
     state.history.mockReset();
     state.activity.mockReset();
     (Zotero as any).Beaver = {
         runtime: {
+            publish: vi.fn(),
             addWindowCleanup: (_r: any, fn: any) => {
                 state.cleanup = fn;
             },
@@ -370,7 +371,7 @@ describe("settling a run this window lost track of", () => {
             error: { type: "connection_error", message: "lost" },
         } as any);
         state.store.set(reattachResolutionAtom, { threadId: "thread", runId: "run", since: Date.now() });
-        keepLocalFailuresOnSettle(getRunSession(), "thread");
+        keepLocalFailuresOnSettle(state.session, "thread");
         await settleWith([{ id: "run", status: "completed" }]);
         expect(state.store.get(activeRunAtom)).toBeNull();
         expect(state.store.get(runReplacementNotesAtom).get("run")).toBe(RUN_FINISHED_WHILE_DISCONNECTED_NOTE);
@@ -379,7 +380,7 @@ describe("settling a run this window lost track of", () => {
 
     it("notes a stopped run the server completed before the stop arrived", async () => {
         state.store.set(threadRunsAtom, [{ id: "run", status: "canceled" }] as any);
-        keepLocalFailuresOnSettle(getRunSession(), "thread");
+        keepLocalFailuresOnSettle(state.session, "thread");
         await settleWith([{ id: "run", status: "completed" }]);
         expect(state.store.get(runReplacementNotesAtom).get("run")).toBe(RUN_FINISHED_BEFORE_STOP_NOTE);
     });

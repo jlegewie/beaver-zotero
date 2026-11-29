@@ -507,7 +507,7 @@ describe('the instance\'s run sessions', () => {
         presence.claim('session:elsewhere', 'thread-2', 0, 'session:elsewhere');
         const session = (runs as any).sessions.get(windows[0].port.sessionId).session;
 
-        await withThreadWriter(session.store.set, async () => undefined, session, 'automatic');
+        await withThreadWriter(session, async () => undefined, 'automatic');
         for (const { shown } of windows) {
             expect(shown.notify).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ title: 'This chat is busy' }));
         }
@@ -2379,7 +2379,7 @@ describe('the instance\'s run sessions', () => {
             // The run's socket is open, with its callbacks.
             const service = session.agentService as any;
             service.ws = { readyState: 1, close: vi.fn() };
-            service.callbacks = createWSCallbacks(session.store.set, undefined, session);
+            service.callbacks = createWSCallbacks(session.store.set, session);
             expect(runs.list()[0].busy).toBe(true);
 
             generation = 2;

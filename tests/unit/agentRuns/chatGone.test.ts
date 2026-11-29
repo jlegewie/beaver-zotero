@@ -187,7 +187,7 @@ describe('a chat found gone on the server', () => {
             start(port, session);
 
             await port.withThreadWriter(async () => {
-                createWSCallbacks(session.store.set, undefined, session)
+                createWSCallbacks(session.store.set, session)
                     .onError({ type: 'thread_not_found', message: 'This chat is no longer available.', run_id: 'run-2', try_auto_resume: true } as any);
             });
             await flush();

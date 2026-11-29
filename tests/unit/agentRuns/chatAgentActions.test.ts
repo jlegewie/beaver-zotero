@@ -26,7 +26,7 @@ import {
     upsertAgentActionsAtom,
 } from '../../../src/services/agentRuns/chatAgentActions';
 import { sessionApplyAgentActionsAtom, sessionUndoAgentActionsAtom } from '../../../src/services/agentRuns/agentActionOperations';
-import { installWindowStoreRunSession } from '../../helpers/windowRunSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 
 type Copy = 'pending' | 'unconfirmed' | 'applied' | 'undone' | 'rejected' | 'error';
 
@@ -45,9 +45,7 @@ const awaiting = (status: string, details?: { outcome?: string }) => status === 
 
 /** The store of a chat's session, which every window that shows the chat renders. */
 function chatSession() {
-    const chat = createStore();
-    installWindowStoreRunSession(chat);
-    return chat;
+    return openChatSession().store;
 }
 
 /** Press Apply on `actions` in the chat; resolves to the library writes it ran. */

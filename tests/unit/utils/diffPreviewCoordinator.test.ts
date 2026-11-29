@@ -6,7 +6,7 @@
  * approvals for other notes.
  */
 import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest';
-import { atom, createStore } from 'jotai';
+import { atom } from 'jotai';
 
 // ---------------------------------------------------------------------------
 // Hoisted variables — accessible inside vi.mock factories
@@ -107,7 +107,7 @@ import { attachDeferredDiffPreview, diffPreviewNoteKeyAtom } from '../../../reac
 import { NotePreviews } from '../../../src/services/notePreviews';
 import { noteLibraryIdFromActionData, showDiffPreviewsOfShownChat, updateDiffPreviewForNote } from '../../../react/utils/diffPreviewCoordinator';
 import { isDiffPreviewActive, isDiffPreviewPending } from '../../../react/utils/noteEditorDiffPreview';
-import { installStoreRunSession } from '../../helpers/runSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { pendingApprovalsAtom as realPendingApprovalsAtom } from '@beaver/agent-core/run-state/pendingApprovals';
 
@@ -170,8 +170,7 @@ function settledAtTheEnd(): Promise<boolean> {
 
 /** The window opens another chat: its session is the one shown from now on. */
 function showAnotherChat() {
-    storeRef.current = createStore();
-    installStoreRunSession(storeRef.current);
+    storeRef.current = openChatSession().store;
 }
 
 /** Get all approval responses recorded by the mock sendApprovalResponseAtom. */
@@ -186,8 +185,7 @@ function getApprovalResponses(): Array<{ actionId: string; approved: boolean }> 
 describe('diffPreviewCoordinator — handleBannerAction', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        storeRef.current = createStore();
-        installStoreRunSession(storeRef.current);
+        storeRef.current = openChatSession().store;
         capturedHandlers.previewNoteKey = null;
         capturedHandlers.rendered = null;
         approvalResponses.length = 0;
@@ -713,7 +711,7 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
             (globalThis as any).Zotero.Beaver = {
                 ...(globalThis as any).Zotero.Beaver,
                 notePreviews,
-                runtime: { addWindowCleanup: (_runtime: unknown, cleanup: () => void) => cleanups.push(cleanup) },
+                runtime: { publish: vi.fn(), addWindowCleanup: (_runtime: unknown, cleanup: () => void) => cleanups.push(cleanup) },
             };
             attachDeferredDiffPreview({} as any);
         });

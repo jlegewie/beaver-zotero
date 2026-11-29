@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { chatStore } from '../../helpers/localRunSession';
 
 // agentRunAtoms.ts transitively imports the WS transport layer. Mock it wholesale
 // (rather than pulling in agentDataProvider's handler graph) since this test only
@@ -73,7 +73,6 @@ import { isWSChatPendingAtom, sendWSMessageAtom } from '../../../react/atoms/age
 import { sessionAtom } from '../../../react/atoms/auth';
 import { pendingFeatureCreditsAtom } from '../../../react/atoms/featureCreditRuns';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
-import { chatStore } from '../../helpers/runSession';
 
 describe('feature credits on the chat request', () => {
     beforeEach(() => {

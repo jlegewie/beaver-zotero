@@ -571,7 +571,7 @@ export class InstanceAgentRuns {
             // parks on the server when its socket closes.
             latchEndCause(entry, cause === 'account'
                 ? { kind: 'account' }
-                : { kind: 'scope', parked: parkableRunId(session.store.get, session) ? awaitingOf(session) : null });
+                : { kind: 'scope', parked: parkableRunId(session) ? awaitingOf(session) : null });
             try {
                 // What the stopped runs queued or captured never writes; the
                 // chat stays open, and its next runs write as a new owner.

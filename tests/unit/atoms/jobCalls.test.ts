@@ -20,7 +20,7 @@ import { jobWaitAtom, openAnswerRunIdAtom, settleJobWait } from '../../../src/se
 import { runningChatJobsAtom } from '../../../react/atoms/jobCalls';
 import { stopParkedFillAtom } from '../../../src/services/agentRuns/runEngine';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
-import { chatStore } from '../../helpers/runSession';
+import { chatStore } from '../../helpers/localRunSession';
 
 const THREAD = 'thread-1';
 
@@ -28,8 +28,9 @@ const THREAD = 'thread-1';
     ...(globalThis as any).Zotero,
     Beaver: {
         ...((globalThis as any).Zotero?.Beaver ?? {}),
-        runtime: { addWindowCleanup: vi.fn() },
-        tableFills: { stop: stopMock, agent: { release: releaseMock } },
+        runtime: { addWindowCleanup: vi.fn(), publish: vi.fn() },
+        // The fill the chat waits on is running, unless a test says otherwise.
+        tableFills: { stop: stopMock, agent: { release: releaseMock }, getJob: () => snapshot() },
         data: { env: 'production' },
     },
 };

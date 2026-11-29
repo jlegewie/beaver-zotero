@@ -6,9 +6,6 @@
  * session's port for its code and projects the session's chat state onto
  * its store. Opening another chat views another session; the one left
  * behind goes on with whatever it was doing.
- *
- * A realm without the instance's registry (unit tests) has its session
- * installed by the test, and keeps it for every chat.
  */
 
 import { store } from '../store';
@@ -19,25 +16,17 @@ import { sessionStateAtoms } from '../../src/services/agentRuns/sessionState';
 import { createWindowRunViewer } from './windowRunHost';
 import { showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import type { WindowRuntime } from '../../src/runtime/instance';
-import { tryGetWindowRuntime } from './windowRuntime';
+import type { InstanceAgentRuns } from '../../src/services/agentRuns/registry';
 import { shownSessionIdAtom } from '../atoms/runActivity';
 import { keepFollowedMessageBox } from '../atoms/unsentMessages';
 import { messagesOnTheirWayAtom } from '../atoms/messagesOnTheirWay';
 
 let projection: RunProjection | null = null;
+/** The registry the window attached to. Kept once the window starts closing, so a late navigation still sees it shut down. */
+let registry: InstanceAgentRuns | null = null;
+/** The window's runtime, until the window starts closing. */
 let attached: WindowRuntime | null = null;
 let openSeq = 0;
-
-/**
- * Project `port`'s chat state onto this window, replacing any earlier
- * projection. A realm without a registry (unit tests) projects the session
- * it installs this way.
- */
-export function projectRunSession(port: SessionPort): void {
-    projection?.detach();
-    const runtime = attached;
-    projection = attachRunProjection(port, store, sessionStateAtoms(), () => (runtime ?? tryGetWindowRuntime())?.hostWindow);
-}
 
 /**
  * Show `port`'s chat in this window: its state replaces the window's copies at
@@ -46,7 +35,9 @@ export function projectRunSession(port: SessionPort): void {
 function show(port: SessionPort): void {
     store.set(shownSessionIdAtom, port.sessionId);
     const left = installSessionPort(port);
-    projectRunSession(port);
+    projection?.detach();
+    const runtime = attached;
+    projection = attachRunProjection(port, store, sessionStateAtoms(), () => runtime?.hostWindow);
     showDiffPreviewsOfShownChat(left);
 }
 
@@ -55,11 +46,12 @@ function show(port: SessionPort): void {
  * Called once the window's runtime is ready, before any surface mounts.
  */
 export function attachWindowRunSession(runtime: WindowRuntime): void {
-    const registry = Zotero.Beaver?.agentRuns;
-    if (!registry) throw new Error('Agent runs are not available');
-    registry.attachWindow(runtime.id, createWindowRunViewer(store));
+    const runs = Zotero.Beaver?.agentRuns;
+    if (!runs) throw new Error('Agent runs are not available');
+    runs.attachWindow(runtime.id, createWindowRunViewer(store));
+    registry = runs;
     attached = runtime;
-    show(registry.open(runtime.id, null));
+    show(runs.open(runtime.id, null));
     // Stop applying session state as soon as the window starts closing; the
     // registry stops counting the window as a viewer itself. Text that went
     // back into the message box is kept for its chat first.
@@ -89,8 +81,8 @@ function isIdleNewChat(port: SessionPort): boolean {
  */
 export function showChatSession(threadId: string | null): SessionPort | null {
     const current = getSessionPort();
-    const registry = Zotero.Beaver?.agentRuns;
     if (registry?.isShutDown()) return null;
+    // A window that started closing keeps the chat it shows.
     if (!registry || !attached) return current;
     if (threadId === null ? isIdleNewChat(current) : current.get('currentThreadId') === threadId) return current;
     const port = registry.open(attached.id, threadId);
@@ -113,24 +105,24 @@ export interface PendingChatSession {
  */
 export function prepareChatSession(threadId: string): PendingChatSession {
     const current = getSessionPort();
-    const registry = Zotero.Beaver?.agentRuns;
+    const runs = registry;
     const runtime = attached;
-    if (!registry || !runtime || registry.isShutDown() || current.get('currentThreadId') === threadId) {
+    if (!runs || !runtime || runs.isShutDown() || current.get('currentThreadId') === threadId) {
         return { port: current, show: () => {}, cancel: () => {} };
     }
     const token = `${runtime.id}:load:${++openSeq}`;
-    const port = registry.acquire(token, threadId);
+    const port = runs.acquire(token, threadId);
     let settled = false;
     const release = () => {
         if (settled) return;
         settled = true;
-        registry.release(token, port.sessionId);
+        runs.release(token, port.sessionId);
     };
     return {
         port,
         show: () => {
             if (settled || attached !== runtime) return release();
-            show(registry.view(runtime.id, port.sessionId));
+            show(runs.view(runtime.id, port.sessionId));
             release();
         },
         cancel: release,
@@ -143,6 +135,5 @@ export function prepareChatSession(threadId: string): PendingChatSession {
  * rendered.
  */
 export function flushRunProjection(): void {
-    getSessionPort();
     projection?.flush();
 }

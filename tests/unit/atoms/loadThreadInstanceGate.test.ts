@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
-import { createThreadStore as createStore } from '../../helpers/threadRepository';
+import { createThreadStore as createStore, withThreads } from '../../helpers/threadRepository';
 
 // =============================================================================
 // Module mocks — react/atoms/threads drags in the WS layer, citations, and
@@ -123,6 +122,7 @@ vi.mock('@beaver/agent-core/citations/externalReferences', async () => {
         clearExternalReferenceCacheAtom: atom(null, () => {}),
         addExternalReferencesToMappingAtom: atom(null, () => {}),
         externalReferenceMappingAtom: atom({}),
+        externalReferenceItemMappingAtom: atom({}),
     };
 });
 
@@ -160,6 +160,7 @@ vi.mock('../../../react/agents/agentActions', async () => {
         validateAppliedAgentAction: (...args: unknown[]) => validateAppliedAgentActionMock(...args),
         // Session state: the session's own action, which the window reaches by name.
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
+        pendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).pendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
         resumeUnrecordedResultsAtom: atom(null, () => {}),
     };
@@ -220,7 +221,8 @@ import { currentMessageContentAtom, readerActionContextAtom } from '../../../rea
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
-import { installStoreRunSession } from '../../helpers/runSession';
+import { attachNewLocalWindow, localRuns, windowChatStore } from '../../helpers/localRunSession';
+import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 
 const CURRENT = { zoteroUserId: '111', zoteroLocalId: 'CURKEY' };
 const FOREIGN = { zoteroUserId: '999', zoteroLocalId: 'FOREIGNKEY' };
@@ -234,8 +236,8 @@ describe('loadThreadAtom instance-mismatch gate', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        store = withThreads(windowChatStore);
         getPrefMock.mockReturnValue(true); // statefulChat
         currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
         confirmMock.mockReturnValue(true);
@@ -397,20 +399,13 @@ describe('loadThreadAtom instance-mismatch gate', () => {
 
     it('a 404 that arrives after the instance shut down tells it nothing', async () => {
         const threadId = nextThreadId();
-        const previous = (Zotero.Beaver as any).agentRuns;
-        let shutDown = false;
-        (Zotero.Beaver as any).agentRuns = { isShutDown: () => shutDown };
-        try {
-            getThreadRunsMock.mockImplementation(async () => {
-                shutDown = true;
-                throw new ApiError(404, 'Not Found');
-            });
-            const loaded = await store.set(loadThreadAtom, { user_id: 'u1', threadId, threadName: 'Gone', threadIdentity: CURRENT });
-            expect(loaded).toBe(false);
-            expect(Zotero.Beaver.presence.getSnapshot().deleted).not.toContain(threadId);
-        } finally {
-            (Zotero.Beaver as any).agentRuns = previous;
-        }
+        getThreadRunsMock.mockImplementation(async () => {
+            localRuns.cutOff('Zotero quitting');
+            throw new ApiError(404, 'Not Found');
+        });
+        const loaded = await store.set(loadThreadAtom, { user_id: 'u1', threadId, threadName: 'Gone', threadIdentity: CURRENT });
+        expect(loaded).toBe(false);
+        expect(Zotero.Beaver.presence.getSnapshot().deleted).not.toContain(threadId);
     });
 
     it('a 404 on the identity fetch marks the thread deleted for the instance instead of leaving it stale', async () => {
@@ -467,8 +462,8 @@ describe('finished-chat staged loading', () => {
     const history = { runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'idle', run_id: null } };
     const request = () => ({ user_id: 'u1', threadId: nextThreadId(), threadIdentity: CURRENT, canCommit: () => true });
     const destination = () => {
-        const store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        const store = withThreads(windowChatStore);
         store.set(currentThreadIdAtom, 'destination');
         store.set(currentMessageContentAtom, 'keep me');
         return store;
@@ -513,29 +508,22 @@ describe('finished-chat staged loading', () => {
         ['ordinary', 'is replaced by an update'],
     ] as const)('ends a %s load during which the instance %s without changing the window\'s chat', async (kind, change) => {
         const store = destination();
-        const previous = (Zotero.Beaver as any).agentRuns;
-        let shutDown = false;
-        (Zotero.Beaver as any).agentRuns = { isShutDown: () => shutDown };
-        try {
-            getThreadMock.mockImplementation(async () => {
-                if (change === 'shuts down') shutDown = true;
-                else (Zotero.Beaver as any).agentRuns = { isShutDown: () => false };
-                return { name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId };
-            });
-            const target = kind === 'staged' ? { ...request(), threadIdentity: undefined } : { user_id: 'u1', threadId: nextThreadId() };
-            const navigation = store.get(threadNavigationSeqAtom);
-            expect(await store.set(loadThreadAtom, target)).toBe(false);
+        getThreadMock.mockImplementation(async () => {
+            if (change === 'shuts down') localRuns.cutOff('Zotero quitting');
+            else (Zotero.Beaver as any).agentRuns = new InstanceAgentRuns({ unseenStorage: { read: () => '', write: () => {} } });
+            return { name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId };
+        });
+        const target = kind === 'staged' ? { ...request(), threadIdentity: undefined } : { user_id: 'u1', threadId: nextThreadId() };
+        const navigation = store.get(threadNavigationSeqAtom);
+        expect(await store.set(loadThreadAtom, target)).toBe(false);
+        expect(getThreadRunsMock).not.toHaveBeenCalled();
+        expect(store.get(threadNavigationSeqAtom)).toBe(navigation);
+        expect(store.get(currentThreadIdAtom)).toBe('destination');
+        expect(store.get(currentMessageContentAtom)).toBe('keep me');
+        if (change === 'shuts down') {
+            // Once it has shut down, no load starts.
+            expect(await store.set(loadThreadAtom, { ...request() })).toBe(false);
             expect(getThreadRunsMock).not.toHaveBeenCalled();
-            expect(store.get(threadNavigationSeqAtom)).toBe(navigation);
-            expect(store.get(currentThreadIdAtom)).toBe('destination');
-            expect(store.get(currentMessageContentAtom)).toBe('keep me');
-            if (change === 'shuts down') {
-                // Once it has shut down, no load starts.
-                expect(await store.set(loadThreadAtom, { ...request() })).toBe(false);
-                expect(getThreadRunsMock).not.toHaveBeenCalled();
-            }
-        } finally {
-            (Zotero.Beaver as any).agentRuns = previous;
         }
     });
     it('rejects an invalidated destination while preserving newer edits', async () => {
@@ -642,8 +630,8 @@ describe('committed hydration while replacement navigation is pending', () => {
         ['mismatch cancellation', false], ['mismatch cancellation', true],
         ['guarded refusal', false], ['guarded refusal', true],
     ] as const)('retains coherent history after %s (hydration finishes first: %s)', async (outcome, hydrationFirst) => {
-        const store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        const store = withThreads(windowChatStore);
         store.set(threadRunsAtom, [{ id: 'previous-chat-run' }] as any);
         store.set(citationsAtom, [{ id: 'previous-chat-citation' }] as any);
         const committedId = nextThreadId();
@@ -690,8 +678,8 @@ describe('committed hydration while replacement navigation is pending', () => {
     });
 
     it.each(['ordinary', 'guarded'] as const)('rejects late hydration once a %s replacement commits', async kind => {
-        const store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        const store = withThreads(windowChatStore);
         let finishHydration!: (value: unknown) => void;
         getThreadRunsMock.mockReturnValueOnce(new Promise(resolve => { finishHydration = resolve; }));
         const oldId = nextThreadId();
