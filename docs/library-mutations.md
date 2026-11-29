@@ -34,9 +34,9 @@ change stops a session's runs while its chat stays open, the session takes a new
 (`run:<sessionId>:<n>`): what was queued or captured for the stopped runs stays
 cancelled, and the chat's next runs write as before. An executing job retains the
 queue and its sync-pause token until its actual work settles. Timeouts and cancellation
-must not race a still-running save and release the lock early. Plugin disposal closes
-admission and awaits active work before disposing shared resources; a quit awaits it for
-a bounded time (`endRuns` in `src/hooks.ts`), and the account is disposed only after.
+must not race a still-running save and release the lock early. Plugin disposal and a quit
+close admission and await active work for a bounded time (`endRuns` in `src/hooks.ts`)
+before disposing shared resources; the account is disposed only after.
 
 A chat's agent actions belong to its run session (`src/services/agentRuns/chatAgentActions.ts`).
 Apply, Undo, Reject and a merge refresh run as operations of that session

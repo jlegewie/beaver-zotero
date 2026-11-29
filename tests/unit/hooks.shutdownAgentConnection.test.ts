@@ -130,7 +130,6 @@ function setupGlobals({ appShuttingDown }: { appShuttingDown: boolean }) {
             detachWindow: vi.fn((windowId: string) => detachers.get(windowId)?.()),
             viewedSession: vi.fn(() => null),
             portOf: vi.fn(() => null),
-            beginShutdown: vi.fn(),
             cutOff: vi.fn(),
             shutdown: vi.fn(),
             dispose: vi.fn(),
@@ -358,10 +357,13 @@ describe('closing the agent connection on plugin shutdown', () => {
         expect(first).toHaveBeenCalledOnce();
         expect(second).toHaveBeenCalledOnce();
         expect(runs.dispose).toHaveBeenCalledExactlyOnceWith('Beaver plugin shutting down');
-        // The registry knows it is shutting down before the windows let go
-        // of their chats, so the chats they showed are not marked unseen.
+        // The runs are cut off and their sessions end before the windows let
+        // go of their chats, so the chats they showed are not marked unseen.
         expect(runs.detachWindow).toHaveBeenCalledTimes(2);
-        expect(runs.beginShutdown.mock.invocationCallOrder[0])
+        expect(runs.cutOff.mock.invocationCallOrder[0])
+            .toBeLessThan(Math.min(...runs.detachWindow.mock.invocationCallOrder));
+        expect(runs.shutdown).toHaveBeenCalledExactlyOnceWith('Beaver plugin shutting down');
+        expect(runs.shutdown.mock.invocationCallOrder[0])
             .toBeLessThan(Math.min(...runs.detachWindow.mock.invocationCallOrder));
     });
 

@@ -8,7 +8,6 @@ import {
     takeInterruptedThread,
     saveInterruptedThread,
     forgetInterruptedThread,
-    forgetInterruptedRun,
 } from '../../../src/utils/interruptedThreadPrefs';
 
 const PREF_KEY = 'extensions.zotero.beaver.interruptedThread';
@@ -183,11 +182,5 @@ describe('interrupted run list', () => {
         expect(records.filter((record) => !record.presented).map((record) => record.threadId)).toHaveLength(18);
         // The presented ones that stay are the newest of them.
         expect(records.filter((record) => record.presented).map((record) => record.threadId)).toEqual(['old-14', 'old-13']);
-    });
-    it('takes back the record of one run only', () => {
-        saveInterruptedThread({ threadId: 't', runId: 'r1', userId: 'u', threadName: null });
-        saveInterruptedThread({ threadId: 't', runId: 'r2', userId: 'u', threadName: null });
-        forgetInterruptedRun('t', 'r2');
-        expect(getInterruptedThreads().map((record) => record.runId)).toEqual(['r1']);
     });
 });

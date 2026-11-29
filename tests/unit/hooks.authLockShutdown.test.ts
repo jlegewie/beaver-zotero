@@ -442,10 +442,9 @@ describe('hooks auth lock shutdown cleanup', () => {
             const instance = (globalThis as any).addon;
             instance.mutations = new LibraryMutations();
             instance.agentRuns = {
-                beginShutdown: vi.fn(() => { events.push('begin'); }),
                 cutOff: vi.fn((_reason: string, options?: { keepOpenOwner?: string | null }) => {
                     const kept = options?.keepOpenOwner?.startsWith('run:') ? options.keepOpenOwner : null;
-                    events.push(kept ? `records written, sockets closed but ${kept}` : 'records written, every socket closed');
+                    events.push(kept ? `cut off, sockets closed but ${kept}` : 'cut off, every socket closed');
                     return kept ? () => { events.push('writing socket closed'); } : null;
                 }),
                 shutdown: vi.fn(() => { events.push('sessions ended'); }),
@@ -468,7 +467,7 @@ describe('hooks auth lock shutdown cleanup', () => {
 
         afterEach(() => { delete (globalThis as any).ChromeUtils; });
 
-        it('records and closes the runs at once, keeps the writing run open and Zotero\'s database open until the write settles, then disposes the account', async () => {
+        it('cuts off and closes the runs at once, keeps the writing run open and Zotero\'s database open until the write settles, then disposes the account', async () => {
             const { hooks, blocker, observer, events, mutations, instance } = await startQuitting();
             const write = runningWrite(mutations);
             await Promise.resolve();
@@ -478,7 +477,7 @@ describe('hooks auth lock shutdown cleanup', () => {
 
             observer.observe(null, 'quit-application-granted');
             // Synchronously, as the quit is granted.
-            expect(events).toEqual(['begin', 'records written, sockets closed but run:s1']);
+            expect(events).toEqual(['cut off, sockets closed but run:s1']);
             const win = makeWindow();
             vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
             const unloading = hooks.onMainWindowUnload(win);
@@ -496,8 +495,8 @@ describe('hooks auth lock shutdown cleanup', () => {
             // A write queued behind it never runs.
             expect(await queuedOutcome).toBe('operation_cancelled');
             expect(queuedRan).not.toHaveBeenCalled();
-            expect(events.filter((event) => event !== 'begin').slice(0, 4)).toEqual([
-                'records written, sockets closed but run:s1',
+            expect(events.slice(0, 4)).toEqual([
+                'cut off, sockets closed but run:s1',
                 'writing socket closed',
                 'sessions ended',
                 'sync released',
@@ -521,8 +520,8 @@ describe('hooks auth lock shutdown cleanup', () => {
             await vi.advanceTimersByTimeAsync(1_500);
             expect(released).toBe(true);
             // The writing run's socket closes too; its write is Zotero's to finish or roll back.
-            expect(events.filter((event) => event !== 'begin').slice(0, 3)).toEqual([
-                'records written, sockets closed but run:s1',
+            expect(events.slice(0, 3)).toEqual([
+                'cut off, sockets closed but run:s1',
                 'writing socket closed',
                 'sessions ended',
             ]);
@@ -567,10 +566,11 @@ describe('hooks auth lock shutdown cleanup', () => {
         });
 
         it.each([
+            ['Beaver is disabled or updated', ['disable']],
             ['Beaver is disabled or updated, then Zotero quits', ['disable', 'quit']],
             ['Zotero quits, then Beaver is disabled', ['quit', 'disable']],
             ['Zotero is asked to quit twice', ['quit', 'quit']],
-        ])('holds the quit no longer than its bound and ends the sessions when %s while a write never settles', async (_case, order) => {
+        ])('ends the runs and their sessions within its bound, from the first request on, when %s while a write never settles', async (_case, order) => {
             const { hooks, blocker, observer, events, mutations } = await startQuitting();
             vi.useFakeTimers();
             runningWrite(mutations);
@@ -582,20 +582,21 @@ describe('hooks auth lock shutdown cleanup', () => {
             }
             let released = false;
             void blocker().then(() => { released = true; });
-            await vi.advanceTimersByTimeAsync(5_000);
+            // 8 s from the first request, whichever it was.
+            await vi.advanceTimersByTimeAsync(7_900 - order.length * 1_000);
             expect(released).toBe(false);
-            await vi.advanceTimersByTimeAsync(2_200);
+            await vi.advanceTimersByTimeAsync(200);
             expect(released).toBe(true);
             expect(events.filter((event) => event === 'sessions ended')).toHaveLength(1);
             // One cut-off for every entry point, with the first one's reason.
-            expect(events.filter((event) => event.startsWith('records written'))).toHaveLength(1);
+            expect(events.filter((event) => event.startsWith('cut off'))).toHaveLength(1);
         });
 
         it('ends the runs at once when no write is running', async () => {
             const { blocker, observer, events } = await startQuitting();
             observer.observe(null, 'quit-application-granted');
             await blocker();
-            expect(events.filter((event) => event !== 'begin').slice(0, 2)).toEqual(['records written, every socket closed', 'sessions ended']);
+            expect(events.slice(0, 2)).toEqual(['cut off, every socket closed', 'sessions ended']);
         });
 
         it('holds the quit before the windows close on Zotero 7, whose platform has no later quit phase', async () => {

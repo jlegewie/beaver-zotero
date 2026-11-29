@@ -88,12 +88,6 @@ export function takeInterruptedThread(
     }
     return record;
 }
-/** Run `runId` of `threadId` was not cut off after all (it ended or parked): nothing offers to reopen it for that run. */
-export function forgetInterruptedRun(threadId: string, runId: string): void {
-    const records = getInterruptedThreads();
-    const next = records.filter((record) => !(record.threadId === threadId && record.runId === runId));
-    if (next.length !== records.length) writeRecords(next);
-}
 /** The chat was deleted: nothing offers to reopen it. */
 export function forgetInterruptedThread(threadId: string): void {
     const records = getInterruptedThreads();

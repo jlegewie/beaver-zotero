@@ -1701,7 +1701,7 @@ describe('the instance\'s run sessions', () => {
             confirming.set('pendingCreditConfirmations', new Map([['c1', { id: 'c1' }]]));
             vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
             await background('thread-5');
-            (runs as any).byThread.get('thread-5').endCause = { kind: 'list' };
+            (runs as any).byThread.get('thread-5').endCause = { kind: 'quiet' };
             runs.attachWindow('window-1', viewer());
             const shown = runs.open('window-1', 'thread-3');
             shown.set('activeRun', streaming());
@@ -1734,27 +1734,27 @@ describe('the instance\'s run sessions', () => {
                 });
             });
 
-            it('records and closes every cut-off run at once, except the one whose library write is running, which closes when told its write settled', async () => {
+            it('closes, records and marks every cut-off run at once, except the one whose library write is running, which closes when told its write settled', async () => {
                 const streamingChat = await background('thread-1');
                 const writingChat = await background('thread-2');
                 const writingOwner = sessionOwner(sessionOf(writingChat));
 
-                runs.beginShutdown();
                 const closeWriting = runs.cutOff('Zotero quitting', { keepOpenOwner: writingOwner });
 
-                // Both are recorded and marked before any write is waited for.
-                expect(records().map((record) => record.threadId).sort()).toEqual(['thread-1', 'thread-2']);
-                expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted', 'thread-2': 'interrupted' });
+                // Each chat is recorded and marked as its socket closes.
+                expect(records().map((record) => record.threadId)).toEqual(['thread-1']);
+                expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted' });
                 expect(closed).toEqual([streamingChat.sessionId]);
                 // Neither run's queued writes run any more; the running one goes on.
                 expect(beaver().mutations.cancelOwner).toHaveBeenCalledWith(writingOwner);
                 expect(() => runs.acquire('holder-new', 'thread-3')).toThrow(/shut down/);
                 expect(runs.isShutDown()).toBe(true);
 
-                // The write settled: its socket closes, and nothing is recorded twice.
+                // The write settled: its socket closes, and its chat is recorded and marked.
                 closeWriting!();
                 expect(closed).toEqual([streamingChat.sessionId, writingChat.sessionId]);
-                expect(records()).toHaveLength(2);
+                expect(records().map((record) => record.threadId)).toEqual(['thread-2', 'thread-1']);
+                expect(runs.listUnseen()).toEqual({ 'thread-1': 'interrupted', 'thread-2': 'interrupted' });
                 // Cut off once only: a later call does nothing.
                 expect(runs.cutOff('Zotero quitting')).toBeNull();
                 runs.shutdown('Zotero quitting');
@@ -1762,20 +1762,21 @@ describe('the instance\'s run sessions', () => {
                 expect(records()).toHaveLength(2);
             });
 
-            it('takes back the record of a run that ended while its write settled', async () => {
-                const writingChat = await background('thread-2');
-                runs.beginShutdown();
-                const closeWriting = runs.cutOff('Zotero quitting', { keepOpenOwner: sessionOwner(sessionOf(writingChat)) });
-                expect(records()).toHaveLength(1);
-
-                writingChat.set('activeRun', { ...streaming(), status: 'completed' });
-                closeWriting!();
-                expect(records()).toEqual([]);
-            });
 
             it.each([
                 ['is still cut off', (port: any) => port, 'interrupted', 1],
                 ['finished', (port: any) => port.set('activeRun', { ...streaming(), status: 'completed' }), 'finished', 0],
+                // Complete, its end not yet handled: the socket still pending as it closes.
+                ['finished, its socket still pending', (port: any) => {
+                    port.set('isWSChatPending', true);
+                    port.set('activeRun', { ...streaming(), status: 'completed' });
+                }, 'finished', 0],
+                // Parked on the fill it started, its socket still pending: the fill's resume is cut off.
+                ['parked on its fill, its socket still pending', (port: any) => {
+                    port.set('isWSChatPending', true);
+                    port.set('activeRun', { ...streaming(), status: 'parked' });
+                    port.set('jobWait', { threadId: 'thread-2', runId: 'run-1', toolCallId: 'call-job', jobId: 'job-2' });
+                }, 'interrupted', 0],
                 ['failed', (port: any) => port.set('activeRun', { ...streaming(), status: 'error' }), 'failed', 0],
                 // The server parked it on its card before the socket closed.
                 ['was parked on its card by the server', (port: any) => {
@@ -1790,11 +1791,12 @@ describe('the instance\'s run sessions', () => {
             ])('marks a chat no window showed by what its run did while its write settled: it %s', async (_case, meanwhile, mark, recordsLeft) => {
                 vi.spyOn(AgentService.prototype, 'sendPark').mockReturnValue(true);
                 const writingChat = await background('thread-2');
-                runs.beginShutdown();
                 const closeWriting = runs.cutOff('Zotero quitting', { keepOpenOwner: sessionOwner(sessionOf(writingChat)) });
-                expect(runs.listUnseen()).toEqual({ 'thread-2': 'interrupted' });
+                expect(runs.listUnseen()).toEqual({});
 
                 meanwhile(writingChat);
+                // The turn `endRuns` lets pass before it closes the writing run.
+                await flush();
                 closeWriting!();
 
                 expect(runs.listUnseen()['thread-2']).toBe(mark);
@@ -1808,7 +1810,6 @@ describe('the instance\'s run sessions', () => {
                 shown.set('activeRun', streaming('run-shown'));
                 await flush();
                 admitted(runs, shown);
-                runs.beginShutdown();
                 runs.shutdown('Zotero quitting');
                 expect(records().map((record) => record.threadId)).toEqual(['thread-unseen', 'thread-shown']);
             });
@@ -1818,17 +1819,17 @@ describe('the instance\'s run sessions', () => {
                 // A message still on its way: the run is installed, the server has not taken it.
                 runs.open('window-1', 'thread-unsent').set('activeRun', streaming('run-unsent'));
                 await flush();
-                runs.beginShutdown();
                 runs.shutdown('Zotero quitting');
                 expect(records()).toEqual([]);
                 expect(closed).toHaveLength(1);
             });
 
             it.each([
-                ['Zotero quits', (registry: InstanceAgentRuns) => { registry.beginShutdown(); registry.shutdown('Zotero quitting'); }],
+                ['Zotero quits', (registry: InstanceAgentRuns) => { registry.shutdown('Zotero quitting'); }],
                 ['Beaver is disabled or updated', (registry: InstanceAgentRuns) => {
-                    registry.beginShutdown();
                     registry.cutOff('Beaver plugin shutting down');
+                    // The sessions end before the windows let go of their chats (`endRuns`).
+                    registry.shutdown('Beaver plugin shutting down');
                     registry.detachWindow('window-1');
                     registry.dispose('Beaver plugin shutting down');
                 }],
@@ -2034,8 +2035,8 @@ describe('the instance\'s run sessions', () => {
             await background('thread-background');
             await flush();
 
-            // Disabling or updating Beaver: its windows let go of their chats first.
-            runs.beginShutdown();
+            // Disabling or updating Beaver: the runs are cut off, then the windows let go of their chats.
+            runs.cutOff('Beaver plugin shutting down');
             runs.detachWindow('window-2');
             runs.detachWindow('window-1');
             runs.dispose('Beaver plugin shutting down');
@@ -2043,16 +2044,22 @@ describe('the instance\'s run sessions', () => {
             expect(runs.listUnseen()).toEqual({ 'thread-background': 'interrupted' });
         });
 
-        it('does not mark a chat a window showed when the shutdown began, though the window moved to another chat before it closed', async () => {
+        it('does not mark a chat a window showed when the shutdown began, though the window closed before its socket did', async () => {
             vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
             vi.spyOn(AgentService.prototype, 'isConnected').mockReturnValue(true);
             runs.attachWindow('window-1', viewer());
-            runs.open('window-1', 'thread-shown').set('activeRun', streaming('run-shown'));
+            const shown = runs.open('window-1', 'thread-shown');
+            shown.set('activeRun', streaming('run-shown'));
             await flush();
+            admitted(runs, shown);
+            const session = (runs as any).sessions.get(shown.sessionId).session;
 
-            runs.beginShutdown();
-            runs.open('window-1', 'thread-later');
+            // Its library write is running: its socket closes only once the write settled.
+            const closeWriting = runs.cutOff('Zotero quitting', { keepOpenOwner: sessionOwner(session) });
+            // The window can no longer move to another chat, and closes.
+            expect(() => runs.open('window-1', 'thread-later')).toThrow(/shut down/);
             runs.detachWindow('window-1');
+            closeWriting!();
             runs.shutdown('Zotero quitting');
 
             expect(runs.listUnseen()).toEqual({});

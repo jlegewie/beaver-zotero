@@ -202,28 +202,26 @@ async function settleWritesForShutdown(label: string): Promise<void> {
 }
 
 /**
- * How long a quit waits for library writes still running (a run's, a table
- * fill's last commit) before it ends the runs anyway. Below the 10 s after
- * which AsyncShutdown reports a blocker as taking too long.
+ * How long ending the runs waits for library writes still running (a run's,
+ * a table fill's last commit) before it ends the runs anyway. Below the 10 s
+ * after which AsyncShutdown reports a quit blocker as taking too long, and
+ * well below the time a starting instance waits for the previous one's
+ * shutdown (`LIFECYCLE_WAIT_TIMEOUT_MS` in `bootstrap.js`).
  */
-const QUIT_WRITE_WAIT_MS = 8_000;
+const RUNS_END_WAIT_MS = 8_000;
 
 /** The instance's ending of its runs (`endRuns`), once started. */
-let runsEnding: { promise: Promise<void>; tighten(reason: string, waitMs: number | null, endSessions: boolean): void } | undefined;
+let runsEnding: Promise<void> | undefined;
 
 /**
  * End every run: Zotero quits (`endRunsAtQuit`), or Beaver is disabled,
  * updated or uninstalled (`disposePlugin`). Runs once per instance; every
- * later caller shares it, and a stricter one tightens it: a quit that comes
- * while a plugin shutdown waits for a write bounds that wait and ends the
- * sessions. Never rejects.
+ * later caller shares it. Never rejects.
  *
- * 1. At once and synchronously: no run starts or writes any more; each chat
- *    whose response is cut off is recorded, and marked when no window showed
- *    it (preference writes); each run's socket closes with 1000 and
- *    `reason`, so the server learns at once that the run ended. Only the run
- *    whose library write is executing keeps its socket, so the write is not
- *    cut off midway.
+ * 1. At once and synchronously: no run starts or writes any more, and each
+ *    run's socket closes with 1000 and `reason`, so the server learns at once
+ *    that the run ended. Only the run whose library write is executing keeps
+ *    its socket, so the write is not cut off midway.
  * 2. That write settles, and its socket closes: its result reaches the
  *    server first. A result the server may not have read is kept by the
  *    instance (`UnrecordedResults`), which stores it and sends it after the
@@ -232,68 +230,29 @@ let runsEnding: { promise: Promise<void>; tighten(reason: string, waitMs: number
  * 3. Meanwhile the other writes settle: running table fills flush their
  *    last commits, then queued writes are cancelled, and the write running
  *    then completes.
- * 4. With `endSessions` (a quit): every session ends, and Zotero's sync is
- *    released.
+ * 4. Every session ends, and Zotero's sync is released.
  *
- * `waitMs` bounds steps 2 and 3 together; null waits for the writes as long
- * as they take. When the bound passes, the writing run's socket closes and
- * the runs end anyway: a write still inside a Zotero transaction then fails
- * its next check of its run (`checkAborted`), and Zotero rolls it back.
+ * As each socket closes, its chat is recorded as interrupted, and marked
+ * when no window showed it (`InstanceAgentRuns.cutOff`). `RUNS_END_WAIT_MS`
+ * bounds steps 2 and 3 together. When the bound passes, the writing run's
+ * socket closes and the runs end anyway: a write still inside a Zotero
+ * transaction then fails its next check of its run (`checkAborted`), and
+ * Zotero rolls it back.
  */
-function endRuns(reason: string, { waitMs, endSessions }: { waitMs: number | null; endSessions: boolean }): Promise<void> {
-    if (runsEnding) {
-        runsEnding.tighten(reason, waitMs, endSessions);
-        return runsEnding.promise;
-    }
-    const runs = addon.agentRuns;
-    let finished = false;
-    let deadlineAt: number | null = null;
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-    let passDeadline!: () => void;
-    const deadline = new Promise<void>((resolve) => { passDeadline = resolve; });
-    /** Bound the waits to `ms` from now, unless an earlier bound is set. */
-    const bound = (ms: number) => {
-        if (finished) return;
-        const at = Date.now() + ms;
-        if (deadlineAt !== null && deadlineAt <= at) return;
-        deadlineAt = at;
-        clearTimeout(deadlineTimer);
-        deadlineTimer = setTimeout(() => {
-            ztoolkit.log(`endRuns: stopped waiting for the writes after ${ms} ms`);
-            passDeadline();
-        }, ms);
-    };
-    const wait = (promise: Promise<unknown>): Promise<void> =>
-        Promise.race([promise.then(() => undefined, () => undefined), deadline]);
-    let sessionsWanted: string | null = null;
-    let sessionsEnded = false;
-    /** At a quit no session outlives this, and none leaves Zotero's sync paused. */
-    const endSessionsNow = () => {
-        if (sessionsEnded || sessionsWanted === null) return;
-        sessionsEnded = true;
-        try {
-            runs?.shutdown(sessionsWanted);
-        } catch (e) {
-            ztoolkit.log(`endRuns: ending the run sessions failed:`, e);
-        }
-        try {
-            // At once, not on the timer each ended run armed.
-            addon.syncPause.resumeSyncNow();
-        } catch (e) {
-            ztoolkit.log(`endRuns: resuming sync failed:`, e);
-        }
-    };
-    const tighten = (by: string, ms: number | null, end: boolean) => {
-        if (ms !== null) bound(ms);
-        if (end) sessionsWanted ??= by;
-        if (finished) endSessionsNow();
-    };
-    tighten(reason, waitMs, endSessions);
-
-    const promise = (async () => {
+function endRuns(reason: string): Promise<void> {
+    return runsEnding ??= (async () => {
+        const runs = addon.agentRuns;
+        let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<void>((resolve) => {
+            deadlineTimer = setTimeout(() => {
+                ztoolkit.log(`endRuns: stopped waiting for the writes after ${RUNS_END_WAIT_MS} ms`);
+                resolve();
+            }, RUNS_END_WAIT_MS);
+        });
+        const wait = (promise: Promise<unknown>): Promise<void> =>
+            Promise.race([promise.then(() => undefined, () => undefined), deadline]);
         let closeWritingRun: (() => void) | null = null;
         try {
-            runs?.beginShutdown();
             closeWritingRun = runs?.cutOff(reason, { keepOpenOwner: addon.mutations.runningOwner() }) ?? null;
         } catch (e) {
             ztoolkit.log(`endRuns: cutting the runs off failed:`, e);
@@ -313,17 +272,25 @@ function endRuns(reason: string, { waitMs, endSessions }: { waitMs: number | nul
             ztoolkit.log(`endRuns: ending the runs failed:`, e);
         } finally {
             clearTimeout(deadlineTimer);
-            finished = true;
-            endSessionsNow();
+            // No session outlives this, and none leaves Zotero's sync paused.
+            try {
+                runs?.shutdown(reason);
+            } catch (e) {
+                ztoolkit.log(`endRuns: ending the run sessions failed:`, e);
+            }
+            try {
+                // At once, not on the timer each ended run armed.
+                addon.syncPause.resumeSyncNow();
+            } catch (e) {
+                ztoolkit.log(`endRuns: resuming sync failed:`, e);
+            }
         }
     })();
-    runsEnding = { promise, tighten };
-    return promise;
 }
 
-/** End every run at a quit, bounded (`endRuns`). */
+/** End every run at a quit (`endRuns`). */
 function endRunsAtQuit(): Promise<void> {
-    return endRuns('Zotero quitting', { waitMs: QUIT_WRITE_WAIT_MS, endSessions: true });
+    return endRuns('Zotero quitting');
 }
 
 async function cleanupDevTemporaryAnnotations(
@@ -358,9 +325,11 @@ let quitObserverRegistered = false;
  * (Zotero 7) only has `quitApplicationGranted`, entered before they close.
  * Zotero's own database stays open meanwhile in every version: Zotero closes
  * it only after the plugins' APP_SHUTDOWN has settled, which waits for the
- * same promise (`disposeAppServices`).
+ * same promise (`disposeAppServices`). Except during a disable or update:
+ * Zotero calls no APP_SHUTDOWN for a plugin already shutting down, so its
+ * database may close while the runs still end.
  */
-const quitBlocker = (): Promise<void> => runsEnding?.promise ?? Promise.resolve();
+const quitBlocker = (): Promise<void> => runsEnding ?? Promise.resolve();
 let quitPhase: { addBlocker(name: string, blocker: () => Promise<void>): void; removeBlocker(blocker: () => Promise<void>): void } | undefined;
 const quitObserver = {
     observe(_subject: any, topic: string) {
@@ -1209,7 +1178,6 @@ function onAppShutdown(): Promise<void> {
 async function disposeAppServices(): Promise<void> {
     stopLocalIngress();
     Zotero.__beaverShuttingDown = true;
-    addon.agentRuns?.beginShutdown();
     addon.data.alive = false;
     const attempt = async (label: string, cleanup: () => void | Promise<unknown>) => {
         try {
@@ -1265,10 +1233,9 @@ async function disposePlugin(): Promise<void> {
     attempt("unwatchMainWindows", unwatchMainWindows);
     attempt("itemImport.dispose", () => addon.itemImport.dispose());
     attempt("images.dispose", () => addon.images.dispose());
-    // The runs are cut off, recorded and closed while the windows still
-    // show them, so a chat one shows is not marked as cut off unseen; they
-    // end once the windows have let go of them (`disposeAgentRuns`).
-    await endRuns("Beaver plugin shutting down", { waitMs: null, endSessions: false });
+    // The runs end while the windows still show them, so a chat one shows
+    // is not marked as cut off unseen.
+    await endRuns("Beaver plugin shutting down");
     attempt("transactionWatch.stop", () => addon.transactionWatch.stop());
     Zotero.__beaverShuttingDown = true;
     addon.data.alive = false;
