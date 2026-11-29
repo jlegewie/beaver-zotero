@@ -6,24 +6,22 @@ import { chatAttentionSummary } from '../atoms/runActivity';
 
 interface ChatActivityButtonProps {
     icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
-    /** What the button does, as its tooltip says it ("Chat history"). */
+    /** Tooltip text ("Chat history"). */
     label: string;
-    /** What the button does, as its accessible name says it ("Show chat history"). */
+    /** Accessible name ("Show chat history"). */
     ariaLabel: string;
     onClick: () => void;
     className?: string;
     ariaPressed?: boolean;
-    /** Whether the button carries the state of the other chats; when false it is a plain icon button. */
+    /** Show the other chats' state; false gives a plain icon button. */
     showActivity?: boolean;
 }
 
 /**
- * The button that opens the chat history, carrying the state of the chats
- * other than the one shown: a quiet animation while one is responding, the
- * awaiting-input dot while one waits for the user, both together when both
- * apply. The tooltip and the accessible name give the numbers. The state
- * comes from the same derivation as the history's groups
- * (`useChatAttention`).
+ * Chat-history button that marks the other chats' state: an animation while
+ * one is responding, the awaiting-input dot while one waits for the user.
+ * Tooltip and accessible name give the counts, from the same derivation as
+ * the history's groups (`useChatAttention`).
  */
 const ChatActivityButton: React.FC<ChatActivityButtonProps> = ({
     icon,

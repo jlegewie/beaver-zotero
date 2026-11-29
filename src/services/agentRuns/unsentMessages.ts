@@ -1,80 +1,56 @@
 /**
- * Messages the server never took, kept for the chat they were typed in.
- *
- * A message goes out in the chat it was typed in, also when the window that
- * sent it shows another chat by the time it can go. When it cannot be sent
- * (the chat is busy or changed elsewhere, too many chats are working, its
- * connection failed before the server took it), its text and attachments go
- * back to that chat's message box. Only a message known not to have been sent
- * is kept here: the registry follows each send until its outcome is known
- * (`OutgoingMessages`). A window that shows the chat takes them back at
- * once (`UNSENT_MESSAGES_EVENT`). Otherwise the instance keeps them here, with
- * no window too, until a window opens the chat (`take`), and tells the window
- * that sent the message. A message whose chat is deleted is kept for a new chat
- * instead, as a message typed in a new chat is.
- *
- * Kept in memory for the instance's lifetime; an account change drops them.
+ * Messages known not to have been sent, kept for the chat they were typed in
+ * until a window opens that chat (`take`). `OutgoingMessages` tracks each send
+ * and decides when a message lands here. A window showing the chat takes its
+ * message back at once (`UNSENT_MESSAGES_EVENT`). A message of a deleted chat
+ * is kept for a new chat. Kept in memory for the instance's lifetime; an
+ * account change drops them.
  */
 
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
 import type { ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 
 /**
- * The event windows subscribe to for where messages are kept
- * (`KeptUnsentMessage[]`): a window that shows the chat of a kept message
- * takes it into its message box, and a window's "Message not sent" notice
- * lasts while the message it is about is kept.
+ * Published with `KeptUnsentMessage[]` whenever kept messages change. A window
+ * showing a kept message's chat takes it into its message box, and a "Message
+ * not sent" notice lasts while its message is kept.
  */
 export const UNSENT_MESSAGES_EVENT = 'agent-runs:unsent';
 
-/** A Zotero item a draft carries, by reference. */
+/** A Zotero item reference in a draft. */
 export interface UnsentItemRef {
     libraryId: number;
     key: string;
 }
 
-/**
- * A message box's content as plain data: what a window reads from its
- * composer, without window objects. Pills and file records are the
- * composer's own types, opaque here.
- */
+/** A message box's content as plain data, free of window objects. Pills and files are opaque composer types. */
 export interface UnsentDraft {
     content: string;
     pills: unknown[];
     items: UnsentItemRef[];
-    /** Items the composer attached by itself (the selection), by `libraryId-key`. */
+    /** Items the composer attached automatically (the selection), as `libraryId-key`. */
     automaticItemKeys: string[];
     collections: CollectionReference[];
     automaticCollections: CollectionReference[];
     views: ViewAttachment[];
     files: unknown[];
-    /** External files by key, for a draft rebuilt from a sent message (its window looks them up). */
+    /** External file keys of a draft rebuilt from a sent message; the window resolves them. */
     fileKeys?: string[];
     readerAction: { item: UnsentItemRef; selection: unknown; location?: unknown } | null;
-    /**
-     * Its text joins the texts of more than one message (`mergeUnsentDrafts`,
-     * or a message put back next to text already in a box): whoever restores
-     * it tells the user.
-     */
+    /** The text combines several messages (`mergeUnsentDrafts`); whoever restores it tells the user. */
     merged?: boolean;
-    /**
-     * It was typed in a chat that was deleted since: it goes only into the
-     * box of a new chat with nothing in it, never into another chat's.
-     */
+    /** Typed in a since-deleted chat: it goes only into an empty new chat's box, never another chat's. */
     fromDeletedChat?: boolean;
     /**
-     * For a new chat: the session of the unnamed chat it was typed in, whose
-     * message box it may go back to; any other only while it is empty.
+     * New chat only: the session of the unnamed chat it was typed in. It may go
+     * back into that chat's box; into another new chat's only while empty.
      */
     sessionId?: string;
-    /**
-     * The user was told it was not sent: whoever puts it back says it is
-     * back, after this reason (`unsentWhy`, '' when none is known).
-     */
+    /** Set when the user was told it was not sent: the reason (`unsentWhy`, '' if unknown) shown when it is put back. */
     notice?: string;
 }
 
-/** An unsent message: its draft, and the chat and window it came from. */
+/** An unsent message with the chat and window it came from. */
 export interface UnsentMessage {
     /** The chat it was typed in; null for a new chat the server never named. */
     threadId: string | null;
@@ -83,36 +59,36 @@ export interface UnsentMessage {
     draft: UnsentDraft;
 }
 
-/** Where a message is kept, as windows are told it. */
+/** Where a message is kept, as published to windows. */
 export type KeptUnsentMessage = Pick<UnsentMessage, 'threadId' | 'windowId'>;
 
-/** What a window is told about a message of its own that was not sent. */
+/** The notice a window gets for its own message that was not sent. */
 export interface UnsentNotice {
     threadId: string | null;
     threadName: string | null;
-    /** Why, when known (the refusal's title). */
+    /** The refusal's title, when known. */
     reason: string | null;
     /**
-     * The chat it was typed in was deleted, so it is kept for a new chat
-     * (`threadId` null): that chat's name, and whether it was deleted in this
-     * Zotero (null when not known).
+     * Set when its chat was deleted and it is kept for a new chat (`threadId`
+     * null): the chat's name, and whether it was deleted in this Zotero (null
+     * if unknown).
      */
     deletedChat?: { name: string | null; deletedHere: boolean | null };
 }
 
-/** Why a message was not sent, as its notices word it, ending in a space; '' when not known. */
+/** The notice's reason sentence, ending in a space; '' when unknown. */
 export function unsentWhy(reason: string | null, deletedChat?: UnsentNotice['deletedChat']): string {
     if (!deletedChat) return reason ? `${reason}. ` : '';
     const chat = deletedChat.name?.trim() ? `“${deletedChat.name.trim()}”` : 'The chat';
     return `${chat} was deleted${deletedChat.deletedHere === false ? ' on another device' : ''}. `;
 }
 
-/** Where a message is kept: under its chat, or for a new chat under the window that sent it. */
+/** Storage key: the chat id, or for a new chat the sending window. */
 function keyOf(threadId: string | null, windowId: string | null): string {
     return threadId ?? `new:${windowId ?? ''}`;
 }
 
-/** Both drafts in one: `later`'s text after `earlier`'s, attachments of both. */
+/** Merge two drafts: `later`'s text after `earlier`'s, attachments of both. */
 export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): UnsentDraft {
     const union = <T>(a: T[], b: T[], key: (value: T) => string): T[] => {
         const seen = new Set(a.map(key));
@@ -121,7 +97,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
     const itemKey = (item: UnsentItemRef) => `${item.libraryId}-${item.key}`;
     const json = (value: unknown) => JSON.stringify(value);
     return {
-        // The same message kept twice is one.
+        // The same text kept twice stays one.
         content: earlier.content.trim() === later.content.trim()
             ? earlier.content
             : [earlier.content, later.content].filter((text) => text.trim()).join('\n\n'),
@@ -137,7 +113,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
         merged: !!earlier.merged || !!later.merged
             || (!!earlier.content.trim() && !!later.content.trim() && earlier.content.trim() !== later.content.trim()),
         fromDeletedChat: !!earlier.fromDeletedChat || !!later.fromDeletedChat,
-        // Its own chat's only when both were typed there.
+        // Keep the session only when both were typed in it.
         sessionId: earlier.sessionId === later.sessionId ? later.sessionId : undefined,
         notice: later.notice ?? earlier.notice,
     };
@@ -146,7 +122,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
 export class UnsentMessages {
     private readonly messages = new Map<string, UnsentMessage>();
 
-    /** `changed` is told where messages are kept whenever that changes. */
+    /** `changed` receives the kept messages whenever they change. */
     constructor(private readonly changed: (kept: KeptUnsentMessage[]) => void) {}
 
     private publish(): void {
@@ -154,9 +130,9 @@ export class UnsentMessages {
     }
 
     /**
-     * Keep `message` for its chat; one already kept there gets this one's
-     * text after its own. `from`: where it was kept until now (a chat that
-     * was deleted), which it leaves in the same change.
+     * Keep `message` for its chat, merging it after any message already kept
+     * there. `from` is the key it was kept under until now (a deleted chat);
+     * it leaves that key in the same change.
      */
     keep(message: UnsentMessage, from?: string): void {
         if (from !== undefined) this.messages.delete(from);
@@ -167,8 +143,9 @@ export class UnsentMessages {
     }
 
     /**
-     * Take the message kept for `threadId`, as window `windowId` opens it. For
-     * a new chat (null): the window's own, else one whose window has closed.
+     * Remove and return the message kept for `threadId` as window `windowId`
+     * opens it. For a new chat (null): the window's own, else one whose window
+     * closed.
      */
     take(threadId: string | null, windowId: string): UnsentDraft | null {
         const key = this.keyFor(threadId, windowId);
@@ -179,7 +156,7 @@ export class UnsentMessages {
         return draft;
     }
 
-    /** The message `take` would take, left in place. */
+    /** What `take` would return, without removing it. */
     peek(threadId: string | null, windowId: string): UnsentDraft | null {
         const key = this.keyFor(threadId, windowId);
         return key ? this.messages.get(key)!.draft : null;
@@ -190,7 +167,7 @@ export class UnsentMessages {
         return keys.find((key) => this.messages.has(key)) ?? null;
     }
 
-    /** A window closed: what it kept for a new chat goes to the next window that starts one. */
+    /** A window closed: its new-chat message goes to the next window that starts a new chat. */
     windowClosed(windowId: string): void {
         const own = this.messages.get(keyOf(null, windowId));
         if (own) {

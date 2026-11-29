@@ -1,23 +1,18 @@
 /**
- * Apply, Undo, Reject and a merge refresh of a chat's agent actions, as
- * operations of its run session.
+ * Apply, Undo, Reject and merge refresh of a chat's agent actions, run in the
+ * plugin realm as named operations of the chat's run session.
  *
- * A window asks for one by name, with data (`sessionAction`), on the session
- * of the chat it showed at the click; the operation runs here, in the plugin
- * realm, and changes the session's copy of the actions, which every window
- * that shows the chat renders. It holds the ids of the actions it works on
- * (`claimAgentActions`) until it ends, so no second operation starts on them
- * and every window shows them in progress. A window that closes while its
- * operation runs takes nothing of it along: a write that has started settles
- * and is recorded, and one still waiting in the library queue is cancelled
- * with the window (its owner), leaving the action as it was.
+ * A window starts one with data (`sessionAction`). The operation updates the
+ * session's copy of the actions, which every window showing the chat renders,
+ * and claims the action ids (`claimAgentActions`) until it ends, so no second
+ * operation starts on them. If the starting window closes, a write already
+ * running settles and is recorded; a write still queued is cancelled with the
+ * window, its owner.
  *
- * What only the window knows is passed in with the request (merge choices,
- * an item's target, the citation mappings of a note), and the one dialog an
- * undo may ask (overwrite fields the user changed since) shows in the window
- * that pressed Undo (`RunHost.confirmOverwrite`). The older per-annotation
- * types are placed by a PDF reader, so the window that pressed Apply writes
- * them, when the operation asks it to (`RunHost.writeAnnotations`).
+ * Window-only data comes with the request (`ActionWindowInputs`). The undo
+ * overwrite dialog shows in the window that pressed Undo
+ * (`RunHost.confirmOverwrite`). The PDF reader of the window that pressed
+ * Apply writes the older per-annotation types (`RunHost.writeAnnotations`).
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -89,13 +84,13 @@ export interface RefreshMergeProposalsResult {
     failed: AgentActionFailure[];
 }
 
-/** What the window that starts an operation knows, and the session does not. */
+/** Data only the window that starts an operation has. */
 export interface ActionWindowInputs {
-    /** The merge choices the user reviewed there, by action id. */
+    /** The merge choices the user reviewed, by action id. */
     mergeChoices?: Record<string, MergeItemsChoices>;
-    /** Where an import that names no library goes: the library and collection shown there. */
+    /** Where an import that names no library goes: the library and collection the window shows. */
     importTarget?: { libraryId: number; collectionId: number | null };
-    /** Its external-reference mappings, for the citations a note write renders. */
+    /** The window's external-reference mappings, for citations a note write renders. */
     references?: Pick<ExternalRefContext, 'externalRefs' | 'externalItemMapping'>;
 }
 
@@ -110,15 +105,11 @@ export interface UndoAgentActionsInput extends ActionWindowInputs {
     actions: AgentAction[];
 }
 
-/**
- * Dispatch on the action type, not the tool name. Three tool names differ from
- * the action type they store, and callers may hold either.
- */
+/** Map a tool name to the action type it stores; callers may hold either. */
 function normalizeActionType(actionType: string): string {
     if (actionType === 'create_items') return 'create_item';
     if (actionType === 'edit_item') return 'edit_metadata';
-    // A deletion is an edit_annotations action with proposed_data.operation
-    // 'delete'; both route to the same executor.
+    // A deletion is an edit_annotations action with operation 'delete'.
     if (actionType === 'delete_annotations') return 'edit_annotations';
     return actionType;
 }
@@ -137,16 +128,15 @@ interface OperationScope {
     noteContext(threadId?: string): OperationContext;
     /** Whether the account the operation started under is still signed in. */
     sameAccount(): boolean;
-    /** The account and searchable libraries as the operation started: its writes were gated by them. */
+    /** The account and searchable libraries the operation's writes were gated by. */
     runScope: RunScope;
     run<K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>): ReturnType<LibraryOperationMap[K]>;
 }
 
 /**
  * The scope of an operation that starts now. Its library writes are owned by
- * the window that asked for it, as that window's own writes are: they queue
- * behind other writes, a write still queued when the window closes is
- * cancelled, and none runs once the account changed.
+ * the requesting window: they queue behind other writes, a write still queued
+ * when the window closes is cancelled, and none runs after an account change.
  */
 function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): OperationScope {
     const session = sessionOf(get);
@@ -177,10 +167,10 @@ function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): O
 }
 
 /**
- * Whether `error` ended the operation with nothing to record: the window that
- * started it closed before its write ran, or the account changed before its
- * write ran or before its result was sent (the transport refuses a request
- * across an account change). Nothing more is sent for the actions.
+ * Whether `error` ended the operation with nothing to record: the starting
+ * window closed before the write ran, or the account changed before the write
+ * or before its result was sent (the transport refuses requests across an
+ * account change).
  */
 function stoppedQuietly(error: any): boolean {
     return error?.code === 'operation_cancelled' || error?.code === 'account_changed' || error?.code === 'ACCOUNT_CHANGED';
@@ -196,12 +186,9 @@ function toFailures(actions: AgentAction[], error: string, errorDetails?: Record
 }
 
 /**
- * Report an action type this executor cannot handle.
- *
- * Reported as per-action failures rather than an empty success, so a caller that
- * hands over a wider set of actions than the in-stream card can tell "applied
- * nothing" from "nothing to apply". The action records are left alone: nothing
- * was attempted, so nothing failed in Zotero, and an apply's `fatalError` stays unset.
+ * Per-action failures for an action type with no executor, so a caller can
+ * tell "applied nothing" from "nothing to apply". The action records are left
+ * alone, since nothing was attempted.
  */
 function unsupportedActionTypeFailures(actions: AgentAction[], actionType: string, operation: 'apply' | 'undo'): AgentActionFailure[] {
     const message = `No ${operation} executor for action type '${actionType}'`;
@@ -210,9 +197,9 @@ function unsupportedActionTypeFailures(actions: AgentAction[], actionType: strin
 }
 
 /**
- * Whether the server's record of an action holds a change of its own in the
- * library, which a new apply must not replace. Mirrors the server's
- * `only_unapplied` guard, which also lets an unconfirmed action through.
+ * Whether the action has a change in the library that a new apply must not
+ * replace. Mirrors the server's `only_unapplied` guard, which also lets an
+ * unconfirmed action through.
  */
 function hasLiveResult(action: AgentAction | ActionState): boolean {
     return isUndoable(action) && !isUnconfirmedAction(action);
@@ -248,8 +235,7 @@ async function acknowledgeApply(
     const ids = links.map((link) => link.action_id);
     const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
     const awaiting = ids.every((id) => !!shown.get(id) && awaitsRecord(shown.get(id)!));
-    // Never under another account's credentials, or none: checked now and
-    // again right before the request is dispatched.
+    // Never send under another account: checked now and again at dispatch.
     const assertSameAccount = () => {
         if (!scope.sameAccount()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
     };
@@ -261,13 +247,13 @@ async function acknowledgeApply(
     } catch (error: any) {
         const unanswered = isTransientNetworkError(error) || error?.code === ACK_NOT_RECORDED;
         if (!awaiting && error?.code === ACK_NOT_RECORDED) {
-            // The server will not record it from the kept results either.
+            // The server would not record it from the kept results either.
             notRecorded(links);
             return [];
         }
         if (!awaiting || !(unanswered || stoppedQuietly(error))) throw error;
         const kept = unrecordedResults();
-        // Kept before `record` first waits; it then shows and sends them.
+        // `record` keeps the results synchronously, before its first await.
         void kept.record({
             runId,
             actions: links.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
@@ -284,27 +270,23 @@ async function acknowledgeApply(
     }
 }
 
-/** Hands the operation a status update it sent to the server (`withClaimed`). */
+/** Registers a status update sent to the server, awaited before the claim ends. */
 type Persist = (update: Promise<unknown>) => void;
 
 /**
- * Run `operation` on the actions of `actions` no other operation holds,
- * holding them until it ends and the status updates it sent (`persist`)
- * have reached the server: an operation that starts next reads the server's
- * record of them. `none` is the result when another operation holds them
- * all, or the session takes no more operations. An action the session no
- * longer has (a retry removed its run while the request was on its way) is
- * left out.
+ * Run `operation` on the actions no other operation holds, holding them until
+ * it ends and its status updates (`persist`) reach the server, so the next
+ * operation reads the server's current record. Returns `none(...)` when nothing
+ * could be claimed. Actions the session no longer has are left out.
  *
- * A note preview opened for one of the actions it takes closes in every
- * window that shows the chat, as the operation starts: it shows a proposal
- * that is being applied, undone or rejected. A preview of other edits stays;
- * a write to a note still closes every preview of that note first.
+ * Diff previews of the claimed actions close in every window as it starts. A
+ * preview of other edits stays; a write to a note still closes every preview
+ * of that note first.
  *
- * None starts while a retry of the chat commits (`retryPendingRunIdAtom`):
- * the retry may be removing the action's run, after it read which of the
- * removed actions to undo. A retry, in turn, does not start on runs with an
- * action held here (`retryRemovesActionInProgress`).
+ * Nothing starts while a retry of the chat commits (`retryPendingRunIdAtom`):
+ * the retry may be removing the action's run after reading which actions to
+ * undo. A retry, in turn, refuses runs with a held action
+ * (`retryRemovesActionInProgress`).
  */
 async function withClaimed<R>(
     get: Getter,
@@ -339,9 +321,8 @@ async function withClaimed<R>(
 // =============================================================================
 
 /**
- * The server's current record of the actions of `runIds`, by action id. A run
- * that could not be read adds nothing: its actions are written as the chat
- * has them, and the server's own guard keeps its record intact.
+ * The server's current records of the actions of `runIds`, by action id. A run
+ * that cannot be read adds nothing; the server's own guard still protects it.
  */
 async function serverRecords(runIds: string[]): Promise<Map<string, ActionState>> {
     const records = new Map<string, ActionState>();
@@ -358,9 +339,8 @@ async function serverRecords(runIds: string[]): Promise<Map<string, ActionState>
 }
 
 /**
- * `actions` without those whose result the instance keeps (`unrecordedResults`):
- * Zotero applied them already, whatever copy of the action the window pressed.
- * They are shown applied.
+ * `actions` without those whose result is kept (`unrecordedResults`): they are
+ * applied in Zotero already, and are shown applied.
  */
 function withoutKept(get: Getter, set: Setter, actions: AgentAction[]): AgentAction[] {
     const results = unrecordedResults();
@@ -373,11 +353,10 @@ function withoutKept(get: Getter, set: Setter, actions: AgentAction[]): AgentAct
 
 /**
  * The actions of `runId` still free to apply, by the server's current record.
- * One applied elsewhere since the chat loaded it (another device) is left out
- * and shown the way the server has it, so applying from a stale view does not
- * write the change a second time. So is one whose result the instance keeps,
- * checked before the read and again after it, which a result kept meanwhile
- * may have overtaken.
+ * Actions applied elsewhere (another device) are left out and shown as the
+ * server has them, so a stale view does not write twice. Kept results are
+ * excluded before and again after the server read, which a result kept
+ * meanwhile may have overtaken.
  */
 async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: string, actions: AgentAction[]): Promise<AgentAction[]> {
     actions = withoutKept(get, set, actions);
@@ -390,8 +369,7 @@ async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: s
     for (const action of appliedElsewhere) {
         const record = records.get(action.id)!;
         logger(`agentActionOperations: action ${action.id} is already ${record.status} on the server; not applying it again`, 1);
-        // An imported reference also shows as in the library wherever it is
-        // listed, so no other button offers to import it again.
+        // Show the reference as imported everywhere, so nothing offers it again.
         const externalId = itemActionExternalId(action);
         const result = record.result_data;
         if (externalId && typeof result?.zotero_key === 'string') {
@@ -407,12 +385,10 @@ async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: s
 }
 
 /**
- * The actions still to undo, by the server's current record. One the server
- * has without a live result (undone, rejected: changed on another device
- * since the chat read it) is left out and shown the way the server has it, so
- * a stale Undo does not undo the change again. One the server still has
- * waiting for its record (a result the instance keeps) is undone: Zotero has
- * the write.
+ * The actions still to undo, by the server's current record. Actions without a
+ * live result there (undone or rejected on another device) are left out and
+ * shown as the server has them. Actions still awaiting their record (a kept
+ * result) are undone: Zotero has the write.
  */
 async function withoutActionsUndoneElsewhere(get: Getter, set: Setter, actions: AgentAction[]): Promise<AgentAction[]> {
     const records = await serverRecords(actions.map((action) => action.run_id));
@@ -432,23 +408,18 @@ async function withoutActionsUndoneElsewhere(get: Getter, set: Setter, actions: 
 // =============================================================================
 
 /**
- * Apply a tool call's actions. Single-action types apply `actions[0]`; only
- * create_item and import_item are batches. An action type with no executor
- * comes back as a per-action failure, never as an empty success.
- *
- * An action already applied elsewhere (another device) is not written again:
- * it is left out before the write and shown as the server has it, and the
- * acknowledgement never replaces a result the server already holds.
+ * Apply a tool call's actions. Single-action types apply `actions[0]`; batch
+ * types (`isBatchType`) apply each action. An action type with no executor
+ * comes back as per-action failures. Actions already applied elsewhere are
+ * not written again.
  */
 export const sessionApplyAgentActionsAtom = sessionAction('applyAgentActions',
     async (get, set, { actions, runId, skipStaleCheck = false, ...inputs }: ApplyAgentActionsInput): Promise<ApplyAgentActionsResult> => {
         if (actions.length === 0) return { applied: [], failed: [] };
-        // Resolved at the request, from the chat's own runs.
         const threadId = getThreadIdForRun(get, runId);
         const scope = operationScope(get, set, inputs);
         return withClaimed<ApplyAgentActionsResult>(get, set, actions, (inProgress) => ({ applied: [], failed: [], inProgress }), async (claimed, persist) => {
-            // One the session has with a change in the library already (e.g.
-            // linked to the user's item) is left alone, whatever copy the window pressed.
+            // Judge by the session's copy, not the copy the window sent.
             const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
             const free = claimed.filter((action) => !hasLiveResult(shown.get(action.id) ?? action));
             const current = await withoutActionsAppliedElsewhere(get, set, runId, free);
@@ -469,19 +440,17 @@ async function applyClaimed(
     const applied: string[] = [];
     const failed: AgentActionFailure[] = [];
     let actions = claimed;
-    // The actions a failure is recorded on: a batch leaves some alone.
+    // The actions a failure is recorded on; a batch may skip some.
     let attempted = claimed;
     const actionType = normalizeActionType(actions[0].action_type);
     try {
-        // The reviewed merge choices replace the proposal the backend sent.
-        // Folded in here, inside the try, an inconsistent record is reported
-        // on the action card.
+        // Fold in the reviewed merge choices inside the try, so an
+        // inconsistent record is reported on the action card.
         actions = actions.map((candidate) => withMergeChoices(candidate, inputs.mergeChoices?.[candidate.id]));
         attempted = actions;
         const action = actions[0];
         if (isBatchType(actionType)) {
-            // One with a change in the library (applied, or written but not
-            // recorded), or unconfirmed (it may be), is left alone.
+            // Skip actions that have, or may have, a change in the library.
             const actionsToApply = actions.filter(
                 (candidate) => !hasLiveResult(candidate) && !isUnconfirmedAction(candidate),
             );
@@ -490,9 +459,8 @@ async function applyClaimed(
 
             const batchResult = await applyBatch(scope, actionType, actionsToApply, runId, threadId);
             if (batchResult.successes.length > 0) {
-                // In the library now, recorded or not: every place that lists
-                // the reference shows it there at once, so none offers to
-                // import it again while the acknowledgement is out.
+                // Mark imported before the acknowledgement, so nothing offers
+                // to import the reference again meanwhile.
                 for (const success of batchResult.successes) {
                     const externalId = itemActionExternalId(success.action);
                     if (externalId) {
@@ -514,7 +482,7 @@ async function applyClaimed(
             for (const failure of batchResult.failures) {
                 persist(set(setAgentActionsToErrorAtom, [failure.action.id], failure.error, failure.errorDetails));
                 failed.push({ actionId: failure.action.id, error: failure.error, errorDetails: failure.errorDetails });
-                // An import that found its work in the library shows it there wherever it is listed.
+                // An import that found the item already in the library marks it imported.
                 const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
                 const externalId = itemActionExternalId(failure.action);
                 if (failure.errorDetails?.error_code === 'already_in_library' && existing?.zotero_key && externalId) {
@@ -569,10 +537,7 @@ interface BatchApplyResult {
     failures: Array<{ action: AgentAction; error: string; errorDetails?: Record<string, any> }>;
 }
 
-/**
- * Apply the actions of a batch type. An item names its library or goes to
- * the one shown in the window that pressed Apply (`importTarget`).
- */
+/** Apply the actions of a batch type. Items without a library go to `importTarget`. */
 async function applyBatch(
     scope: OperationScope,
     actionType: string,
@@ -596,12 +561,10 @@ async function applyBatch(
 }
 
 /**
- * Create annotations of the older per-annotation types. The PDF reader places
- * them, so the window that pressed Apply writes them in its reader
- * (`RunHost.writeAnnotations`); the operation holds the actions meanwhile and
- * records what was written, as for any other type. Nothing is written once
- * the account changed, nor in a library excluded from Beaver, and nothing is
- * recorded once that window is gone.
+ * Create annotations of the older per-annotation types through the PDF reader
+ * of the window that pressed Apply (`RunHost.writeAnnotations`). Nothing is
+ * written after an account change or in an excluded library, and the operation
+ * is cancelled if that window is gone.
  */
 async function writeInReader(scope: OperationScope, actions: AgentAction[]): Promise<BatchApplyResult> {
     if (!scope.sameAccount()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
@@ -665,15 +628,15 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
         const threadId = getThreadIdForRun(get, runId);
         const scope = operationScope(get, set, {});
         return withClaimed(get, set, [action], () => false, async (claimed) => {
-            // Pending as the session has it now, not as the card saw it: a
-            // rejection made meanwhile in another window stands.
+            // Check the session's current status, not the card's: a rejection
+            // made meanwhile in another window stands.
             const stillPending = (candidate: AgentAction) =>
                 get(threadAgentActionsAtom).find((shown) => shown.id === candidate.id)?.status === 'pending';
             const current = (await withoutActionsAppliedElsewhere(get, set, runId, claimed.filter(stillPending))).filter(stillPending);
             if (current.length === 0) return false;
             const externalId = itemActionExternalId(action);
             if (externalId) scope.session.host.markExternalReferenceImported(set, externalId, item);
-            // The item's PDF is whatever it has already: no fetch is scheduled.
+            // No PDF fetch is scheduled for an existing item.
             const result: CreateItemResultData = {
                 library_id: item.library_id,
                 zotero_key: item.zotero_key,
@@ -682,9 +645,7 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
             };
             try {
                 // A link the server did not record stays applied here: it
-                // points at the user's own item, so there is nothing to remove
-                // and nothing to create again, and the server, which still has
-                // it pending, has it linked again on the next load.
+                // points at the user's own item, so nothing needs undoing.
                 const recorded = await acknowledgeApply(scope, runId, threadId, [{ action_id: action.id, result_data: result }], () => {});
                 return recorded.length > 0;
             } catch (error) {
@@ -701,7 +662,7 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
 /**
  * Undo a tool call's actions. Single-action types undo `actions[0]`; only
  * create_item and import_item are batches. An action type with no executor
- * comes back as a per-action failure, never as an empty success.
+ * comes back as per-action failures.
  */
 export const sessionUndoAgentActionsAtom = sessionAction('undoAgentActions',
     async (get, set, { actions, ...inputs }: UndoAgentActionsInput): Promise<UndoAgentActionsResult> => {
@@ -715,10 +676,9 @@ export const sessionUndoAgentActionsAtom = sessionAction('undoAgentActions',
     });
 
 /**
- * Undo for the action types that can hit fields the user edited afterwards:
- * re-runs with forceRevert once the user confirms the overwrite in the window
- * that pressed Undo. With that window closed meanwhile, the fields are left
- * as the user has them.
+ * Undo that may hit fields the user edited afterwards: re-runs with forceRevert
+ * if the user confirms in the window that pressed Undo. If that window has
+ * closed, the user's fields are kept.
  */
 async function undoWithOverwriteConfirmation(
     scope: OperationScope,
@@ -748,8 +708,7 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
     const actionType = normalizeActionType(action.action_type);
     try {
         if (actionType === 'create_item' || actionType === 'import_item') {
-            // Includes the actions whose undo failed earlier: a retry of a
-            // partially undone batch has nothing else left to work on.
+            // Includes actions whose undo failed earlier, so a partial undo can be retried.
             const actionsToUndo = actions.filter(isUndoable);
             if (actionsToUndo.length === 0) return { undone, failed };
 
@@ -780,8 +739,8 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
                     : run('undoEditAnnotationsAction', [action, forceRevert]),
                 isMetadata ? 'fields' : 'annotation fields',
             );
-            // Also reached when the user declined the overwrite: the fields
-            // they kept are theirs, but the action is no longer applied.
+            // Also when the user declined the overwrite: the action is undone,
+            // the fields they edited stay.
             persist(set(undoAgentActionAtom, action.id));
             undone.push(action.id);
             logger(`agentActionOperations: Undone ${actionType} action ${action.id} (${result.fieldsReverted} fields reverted)`, 1);
@@ -821,12 +780,9 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
 // =============================================================================
 
 /**
- * Reject the given agent actions, skipping any another operation is writing.
- *
- * Rejecting mid-write cannot stop the write, and its acknowledgement would
- * overwrite the `rejected` status with `applied` — the rejection silently
- * lost while the change stayed in the library. Skipping leaves the action to
- * settle into its applied state, where Undo reverses it in one more click.
+ * Reject the given agent actions, skipping any another operation is writing:
+ * a rejection mid-write cannot stop the write, and the write's acknowledgement
+ * would overwrite `rejected` with `applied`.
  */
 export const sessionRejectAgentActionsAtom = sessionAction('rejectAgentActions', async (get, set, actions: AgentAction[]): Promise<void> => {
     await withClaimed(get, set, actions, () => undefined, async (claimed, persist) => {
@@ -835,15 +791,10 @@ export const sessionRejectAgentActionsAtom = sessionAction('rejectAgentActions',
 });
 
 /**
- * Propose stale merges again: the same members and reviewed choices, with the
- * current preview and snapshot, so the user reviews what is in the library now
- * before applying. Each refreshed action returns to `pending` with its new
- * proposal.
- *
- * The refreshed proposal is held by the session only, since the server keeps
- * the proposal it stored. A reload shows the merge as stale again, and
- * Refresh works the same way from there. Applying records the result on the
- * server as usual, and undo reads only that result.
+ * Re-propose stale merges with the same members and reviewed choices against
+ * the current library; each refreshed action returns to `pending`. Only the
+ * session holds the refreshed proposal (the server keeps the original), so a
+ * reload shows the merge as stale again.
  */
 export const sessionRefreshMergeProposalsAtom = sessionAction('refreshMergeProposals',
     async (get, set, { actions, mergeChoices }: { actions: AgentAction[]; mergeChoices?: Record<string, MergeItemsChoices> }): Promise<RefreshMergeProposalsResult> => {

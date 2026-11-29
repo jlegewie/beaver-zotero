@@ -43,12 +43,11 @@ export function settleJobWait(store: ReturnType<typeof createStore>, run: AgentR
 }
 
 /**
- * The open parked run while its answer is still going, else null. It goes
- * on while a card waits for the user, and, while the session waits on a
- * fill, until that fill's result continues it. A run whose only open calls
- * are fills nobody waits on has ended: the fill was stopped, or Zotero
- * restarted since. Its footer and what it changed show, though the next
- * message still closes those calls.
+ * The open parked run while its answer is still going (a card waits for the
+ * user, or the session waits on a fill), else null. A run whose only open
+ * calls are fills nobody waits on has ended (the fill was stopped, or Zotero
+ * restarted): its footer and changes show, though the next message still
+ * closes those calls.
  */
 export const openAnswerRunIdAtom = atom((get): string | null => {
     const open = get(openParkedRunAtom);

@@ -16,12 +16,11 @@ export interface WriterLease {
     admission?: Promise<boolean>;
 }
 
-/** Who the presence claims of session `sessionId` are held by: the session itself. */
+/** The holder id of session `sessionId`'s presence claims. */
 export function claimHolderOf(sessionId: string): string {
     return `session:${sessionId}`;
 }
 
-/** Who a session's presence claims are held by. */
 export function sessionClaimHolder(session: RunSession): string {
     return claimHolderOf(session.id);
 }

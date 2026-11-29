@@ -1,11 +1,10 @@
 /**
  * The run session this renderer shows.
  *
- * Sessions run in the plugin realm (`Zotero.Beaver.agentRuns`), one per
- * chat. A window views the session of the chat it shows: it installs that
- * session's port for its code and projects the session's chat state onto
- * its store. Opening another chat views another session; the one left
- * behind goes on with whatever it was doing.
+ * Sessions run in the plugin realm (`Zotero.Beaver.agentRuns`), one per chat.
+ * The window installs the shown session's port and projects its state onto
+ * the window store. Switching chats views another session; the previous one
+ * keeps running.
  */
 
 import { store } from '../store';
@@ -22,16 +21,13 @@ import { keepFollowedMessageBox } from '../atoms/unsentMessages';
 import { messagesOnTheirWayAtom } from '../atoms/messagesOnTheirWay';
 
 let projection: RunProjection | null = null;
-/** The registry the window attached to. Kept once the window starts closing, so a late navigation still sees it shut down. */
+/** Kept after the window starts closing, so a late navigation still sees a shutdown. */
 let registry: InstanceAgentRuns | null = null;
-/** The window's runtime, until the window starts closing. */
+/** Null once the window starts closing. */
 let attached: WindowRuntime | null = null;
 let openSeq = 0;
 
-/**
- * Show `port`'s chat in this window: its state replaces the window's copies at
- * once, and the note previews follow it.
- */
+/** Show `port`'s chat: its state replaces the window's copies at once, and note previews follow it. */
 function show(port: SessionPort): void {
     store.set(shownSessionIdAtom, port.sessionId);
     const left = installSessionPort(port);
@@ -52,9 +48,9 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
     registry = runs;
     attached = runtime;
     show(runs.open(runtime.id, null));
-    // Stop applying session state as soon as the window starts closing; the
-    // registry stops counting the window as a viewer itself. Text that went
-    // back into the message box is kept for its chat first.
+    // Stop applying session state as soon as the window starts closing (the
+    // registry drops the viewer itself). Keep returned message-box text for
+    // its chat first.
     Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
         keepFollowedMessageBox();
         projection?.detach();
@@ -64,8 +60,8 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
 }
 
 /**
- * Whether `port` is an empty new chat with nothing going, which a new chat can
- * reuse: not one a message of this window is still on its way in.
+ * Whether `port` is an idle, empty new chat that "new chat" can reuse. A chat
+ * with a message from this window still on its way is not reusable.
  */
 function isIdleNewChat(port: SessionPort): boolean {
     return !port.get('currentThreadId') && !port.isBusy() && (port.get('threadRuns') as unknown[]).length === 0
@@ -73,11 +69,10 @@ function isIdleNewChat(port: SessionPort): boolean {
 }
 
 /**
- * Show the session of `threadId` in this window (a new chat for null),
- * creating it when there is none. The chat shown before keeps its session,
- * and its run goes on. Returns the port of the session now shown, or null
- * once the instance shuts down: then no session opens, the window keeps the
- * one it shows until it closes, and the caller changes nothing.
+ * Show the session of `threadId` (null: a new chat), creating it if needed;
+ * the previous chat's session keeps running. Returns the shown port, or null
+ * after instance shutdown, when the window keeps its current session and the
+ * caller must change nothing.
  */
 export function showChatSession(threadId: string | null): SessionPort | null {
     const current = getSessionPort();
@@ -99,10 +94,7 @@ export interface PendingChatSession {
     cancel(): void;
 }
 
-/**
- * Hold the session of `threadId` without showing it yet, so a load can
- * prepare it and show it only if it succeeds.
- */
+/** Hold the session of `threadId` unshown, so a load shows it only if it succeeds. */
 export function prepareChatSession(threadId: string): PendingChatSession {
     const current = getSessionPort();
     const runs = registry;

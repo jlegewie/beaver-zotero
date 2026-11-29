@@ -8,11 +8,11 @@
  * in the same realm. Its chat state lives in its own store, which only the
  * session writes; windows render copies of it (`runProjection.ts`).
  *
- * Sessions live in the plugin realm (`addon.agentRuns`), one per chat that a
- * window shows or that has a run going, reused for every run of that chat:
- * the transport holds one run at a time, and a new run waits on it for the
- * cancel of a run stopped while reconnecting. Windows view a session, any
- * number at once, and reach it only through a `SessionPort`.
+ * Sessions live in the plugin realm (`addon.agentRuns`): one per chat that a
+ * window shows or that has a run going, reused for each of its runs: the
+ * transport holds one run at a time, and a new run waits on it for the
+ * cancel of a run stopped while reconnecting. Any number of windows view a
+ * session, and only through a `SessionPort`.
  */
 
 import { atom, type createStore, type Getter } from 'jotai/vanilla';
@@ -33,31 +33,25 @@ type Store = ReturnType<typeof createStore>;
 const ownSessionAtom = atom<RunSession | null>(null);
 
 /**
- * Why a session starts writing to its chat. Starting a new response (a
- * message, a retry, an edited message, a continuation) counts toward the
- * runs allowed at once and is refused beyond them; an answer to a card or a
- * fill's result, and what the session starts by itself (an automatic retry or
- * resume), always continue their run.
+ * Why a session starts writing to its chat. A new response (message, retry,
+ * edit, continue) counts toward the runs allowed at once and is refused
+ * beyond them; `answer` and `automatic` continue an existing run and are
+ * exempt from that capacity check.
  */
 export type WriterPurpose = 'message' | 'retry' | 'edit' | 'continue' | 'answer' | 'automatic';
 
 /** What the registry is told of, and asked by, a session it holds (`RunSession.hooks`). */
 export interface SessionHooks {
-    /**
-     * Something outside the session's store that decides whether it is busy
-     * changed (its writer claim, connect loops, a retry commit, a resume being
-     * started): the registry follows it at once.
-     */
+    /** State outside the store that decides whether the session is busy changed (writer claim, connect loops, retry commit, resume start). */
     lifecycleChanged(): void;
-    /** Why the session may not start writing now (too many runs at once), or null. Asked before it claims its chat. */
+    /** Why the session may not start writing now (too many runs), or null. Asked before it claims its chat. */
     capacityRefusal(purpose: WriterPurpose): Refusal | null;
     /** The window whose command the session is handling now, if a window issued one. */
     commandWindow(): string | null;
     /**
-     * A retry replaced run `runId` with `replacementRunId`, which asks the
-     * same message again (an automatic retry or the Retry button), or an
-     * edit of it the user sent (`edited`, followed as a send is:
-     * `messages.installed`); `retriedBy` is the window that pressed the button.
+     * A retry replaced run `runId` with `replacementRunId` (the same message,
+     * or with `edited` the user's edit of it, followed like a send).
+     * `retriedBy` is the window that pressed Retry.
      */
     messageRetried(runId: string, replacementRunId: string, retriedBy: string | null, edited: boolean): void;
     /** The windows' messages in the session's chat, from the click until the server admits each one (`OutgoingMessages`). */
@@ -138,9 +132,9 @@ export class RunSession {
     readonly settlingThreads = new Set<string>();
 
     /**
-     * The settle of the blocked chat that a window started, while it runs.
-     * Every window that shows a blocked chat polls it; the first to see the
-     * server stop reporting it active settles it for all (`settleBlockedThread`).
+     * The settle of a blocked chat in progress. Every window showing the chat
+     * polls the server; the first to see it idle settles it for all
+     * (`settleBlockedThread`).
      */
     blockedSettle: Promise<boolean> | null = null;
 
@@ -150,7 +144,7 @@ export class RunSession {
     /** Numbers the provisional claims of the session's new chats. */
     draftSeq = 0;
 
-    /** Counts the writer claims the session has taken: each run, or retry, starts with one. */
+    /** Increases each time the session acquires a new writer lease. */
     writerSeq = 0;
 
     /** Set once the session has left its registry; it starts nothing afterwards. */
@@ -160,49 +154,37 @@ export class RunSession {
     hooks: SessionHooks | null = null;
 
     /**
-     * The chat turned out to be gone on the server in the middle of an
-     * operation (a retry's truncation answered 404). The operation only
-     * records it and fails as for any other failure of that step; the
-     * registry takes the chat down the deletion path once the session holds
-     * no writer and no scheduled replacement, or when it ends.
+     * Set when an operation found the chat deleted on the server (e.g. a
+     * retry's truncation got 404). The operation only records it and fails;
+     * the registry runs the deletion path once the session holds no writer
+     * and no scheduled replacement, or when it ends.
      */
     chatGoneOnServer: { threadId: string; generation: number; error: unknown } | null = null;
 
-    /**
-     * The window that claimed the chat's approval verdict
-     * (`beginApprovalVerdictAtom`), while it holds the claim: the claim goes
-     * when that window closes.
-     */
+    /** The window holding the chat's approval-verdict claim (`beginApprovalVerdictAtom`); released when that window closes. */
     verdictWindow: string | null = null;
 
-    /**
-     * Counts the runs the server admitted in the session (its `thread`
-     * event): a response ran. A message refused, or never admitted, adds
-     * nothing.
-     */
+    /** Counts the runs the server admitted in this session (its `thread` event). */
     admissions = 0;
 
-    /**
-     * The window preparation that raised the chat's pending flag while it
-     * prepares a message (`WriterScope.beginPending`), until it ends.
-     */
+    /** The window preparation that raised the chat's pending flag (`WriterScope.beginPending`), until it ends. */
     pendingPreparation: symbol | null = null;
 
     /** Counts the Stops asked of the session (`closeWSConnectionAtom`). */
     stops = 0;
 
     /**
-     * When a Stop was last asked of the session (ms since epoch; 0 for
-     * never). The server may still be ending that response for a while: a
-     * delete of the chat waits for it (`InstanceAgentRuns.stopForDeletion`).
+     * When Stop was last asked (ms since epoch; 0 for never). The server may
+     * still be ending that response, so deleting the chat waits for it
+     * (`InstanceAgentRuns.stopForDeletion`).
      */
     lastStopAt = 0;
 
     /**
-     * Counts the times the registry stopped the session's runs while its chat
-     * stayed open (`closeAll`). Each time gives its library operations a new
-     * owner (`sessionOwner`), so a write queued or captured for a stopped run
-     * stays refused while the chat's next runs write.
+     * Counts the times the registry stopped the session's runs while the chat
+     * stayed open (`closeAll`). Each bump gives library operations a new owner
+     * (`sessionOwner`), so writes queued or captured for a stopped run stay
+     * refused while later runs write.
      */
     ownerGeneration = 0;
 

@@ -34,13 +34,12 @@ function waitForSurface(win: Window, delay: number): Promise<void> {
 }
 
 /**
- * Open the persisted chat `threadId` in this window, showing the chat view
- * (and, with `reveal`, opening the sidebar first, its message box untouched). A draft in the message box
- * stays with the chat it was typed for: opening that same chat keeps it, and
- * replacing a draft the user wrote for another chat asks first. Attachments
- * the composer added by itself (the selection) are not a draft. Nothing is
- * replaced when the user edits the draft, or the window moves on, while it
- * asks or loads.
+ * Open the persisted chat `threadId` in this window's chat view (with
+ * `reveal`, open the sidebar first). Opening the same chat keeps the draft;
+ * replacing a user-written draft for another chat asks first (automatic
+ * selection attachments are not a draft). Nothing is replaced if the window
+ * navigates, or, for another chat, if the user edits the draft, while it asks
+ * or loads.
  */
 async function openChat(request: { threadId: string }, reveal: boolean) {
     if (!request.threadId) throw new Error("A persisted chat is required");
@@ -48,8 +47,7 @@ async function openChat(request: { threadId: string }, reveal: boolean) {
     const closing = () => win.closed || win.__beaverRuntime?.status === "closing";
     if (closing()) return { ok: false, canceled: true };
     if (reveal) {
-        // The sidebar opens with its message box as it is; the draft is
-        // watched from then on.
+        // Open the sidebar with its message box untouched.
         eventManager.dispatch("toggleChat", { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
         await waitForSurface(win, 0);
         if (closing()) return { ok: false, canceled: true };
@@ -63,8 +61,6 @@ async function openChat(request: { threadId: string }, reveal: boolean) {
         draftEdited = true;
     });
     try {
-        // Nothing is replaced once the window moves on, nor, for another
-        // chat, once the user edits the draft.
         const current = () =>
             !closing() &&
             generation === getCredentialGeneration() &&
@@ -94,12 +90,11 @@ async function openChat(request: { threadId: string }, reveal: boolean) {
                 defaultButton: 1,
             });
             if (choice !== 0) return { ok: false, canceled: true };
-            // The user discarded the draft: it is not kept for its chat either.
+            // A discarded draft is not kept for its chat either.
             stopFollowingMessageBox();
             if (!canCommit()) return { ok: false, canceled: true };
         }
-        // A response going in this window's chat, or in the one opened,
-        // goes on: the window shows the opened chat's session.
+        // Never stops a response: the window views the opened chat's session.
         if (reveal && sameChat) return { ok: true, activeRunId: store.get(activeRunAtom)?.id ?? null };
         const loaded = await store.set(loadThreadAtom, {
             threadId: request.threadId,
@@ -144,9 +139,6 @@ export const windowCommands = {
     /** Opens a chat in this window: "Open in Beaver window" from a chat's menu. */
     "open-chat": (request: { threadId: string }) => openChat(request, false),
 
-    /**
-     * Opens a chat in this main window's sidebar: a notification of a run no
-     * window shows was clicked.
-     */
+    /** Opens a chat in this main window's sidebar, from a notification of a run no window shows. */
     "show-chat": (request: { threadId: string }) => openChat(request, true),
 };

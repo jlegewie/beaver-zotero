@@ -1,21 +1,16 @@
 /**
- * A chat's agent actions: session state.
+ * A chat's agent actions (the Apply / Undo / Reject cards of write tools), held
+ * once by the chat's run session. Loads, runs, user operations
+ * (`agentActionOperations.ts`) and kept write results (`UnrecordedResults`)
+ * change them; windows render a projection and change them only through named
+ * session actions.
  *
- * The run session of a chat holds the one copy of its agent actions (the
- * Apply / Undo / Reject cards of write tools), as it holds its runs. The
- * chat's load writes them, its runs change them, and so do the user's
- * operations on them (`agentActionOperations.ts`) and the instance's kept
- * write results (`UnrecordedResults`). Windows render a projection of them;
- * a window changes them only through a named session action.
- *
- * A read of the chat's history (a window's load, the session settling the
- * chat) asks for a ticket as it begins (`beginAgentActionsRead`) and shows
- * what it read once it is back (`applyLoadedAgentActionsAtom`). Reads are
- * numbered: one older than the last shown is dropped whole. The session also
- * marks each change it makes to an action (`actionChangesAtom`), including a
- * change still on its way to the server, so a read keeps the session's copy
- * of an action that changed after it began. Showing a read is not such a
- * change.
+ * A history read takes a ticket as it begins (`beginAgentActionsRead`) and
+ * hands it back with what it read (`applyLoadedAgentActionsAtom`). A read older
+ * than the last one shown is dropped. The session marks each change it makes
+ * (`actionChangesAtom`), including changes still being sent, so a read keeps
+ * the session's copy of an action changed after the read began. Showing a
+ * read is not such a change.
  */
 
 import { atom, type Getter, type Setter } from 'jotai/vanilla';
@@ -39,32 +34,30 @@ import {
 export const threadAgentActionsAtom = atom<AgentAction[]>([]);
 
 /**
- * The actions an operation of the session is applying, undoing or refreshing
- * (`claimAgentActions`): no second operation starts on them, and every window
- * shows them in progress.
+ * Actions an operation holds (`claimAgentActions`): no second operation
+ * starts on them, and every window shows them in progress.
  */
 export const agentActionsInProgressAtom = atom<ReadonlySet<string>>(new Set<string>());
 
 interface ActionChanges {
-    /** Increases with every change. */
     seq: number;
-    /** The `seq` of each action's latest change, made here or confirmed by the server. */
+    /** The `seq` of each action's latest change. */
     at: ReadonlyMap<string, number>;
-    /** Actions with a change on its way to the server, with how many. */
+    /** Number of changes per action still being sent to the server. */
     sending: ReadonlyMap<string, number>;
 }
 
-/** The session's marks of the changes it made (see the module comment). Not shown to windows. */
+/** The session's change marks (see the module comment). Not projected to windows. */
 const actionChangesAtom = atom<ActionChanges>({ seq: 0, at: new Map(), sending: new Map() });
 
-/** The reads of the chat's history: how many began, and the number of the last one shown. */
+/** History reads: how many began, and the number of the last one shown. */
 const actionReadsAtom = atom({ begun: 0, shown: 0 });
 
-/** A read of the chat's history, as it began (`beginAgentActionsRead`). */
+/** A history read's ticket (`beginAgentActionsRead`). */
 export interface AgentActionsRead {
     /** Its number, in the order reads began. */
     read: number;
-    /** Where the session's own changes stood as it began. */
+    /** The change `seq` when the read began. */
     since: number;
 }
 
@@ -86,9 +79,8 @@ function markChanged(set: Setter, ids: Iterable<string>, sending: 0 | 1 | -1 = 0
 }
 
 /**
- * Send a change of `ids` to the server: while it is on its way, a load keeps
- * the session's copy of them, and so does one whose read began before it
- * landed.
+ * Send a change of `ids` to the server. While it is in flight, and for any
+ * read that began before it landed, loads keep the session's copy.
  */
 async function sendChange<T>(set: Setter, ids: readonly string[], send: () => Promise<T>): Promise<T> {
     markChanged(set, ids, 1);
@@ -99,15 +91,15 @@ async function sendChange<T>(set: Setter, ids: readonly string[], send: () => Pr
     }
 }
 
-/** `action` as the instance knows it now: a result it keeps wins over a copy still waiting for its record. */
+/** `action` with its kept result, if any, over a copy still awaiting its record. */
 function latest(action: AgentAction): AgentAction {
     return withKeptResult(action, unrecordedResults().get(action.id));
 }
 
 /**
- * Write the actions `change` returns: each one changed is marked, and an
- * action whose result the instance keeps shows it. Unchanged actions keep
- * their identity, which the scoped selectors rely on.
+ * Write the actions `change` returns, marking each changed one and overlaying
+ * kept results. Unchanged actions keep their identity, which the scoped
+ * selectors rely on.
  */
 function writeActions(get: Getter, set: Setter, change: (actions: AgentAction[]) => AgentAction[]): void {
     const previous = get(threadAgentActionsAtom);
@@ -118,26 +110,22 @@ function writeActions(get: Getter, set: Setter, change: (actions: AgentAction[])
         changed.push(action.id);
         return latest(action);
     });
-    // Nothing changed and nothing removed: the list stays as it is.
     if (changed.length === 0 && next.length === previous.length) return;
     set(threadAgentActionsAtom, next);
     if (changed.length > 0) markChanged(set, changed);
 }
 
-/** Change the actions `change` maps to a new copy; the others stay as they are. */
+/** Map each action through `change`; actions returned as-is stay unchanged. */
 function changeEach(get: Getter, set: Setter, change: (action: AgentAction) => AgentAction): void {
     writeActions(get, set, (actions) => actions.map(change));
 }
 
-/** Whether `data` holds something: a status update may carry an empty object in its place. */
+/** Whether `data` is non-empty: a status update may carry an empty object. */
 function hasData(data: Record<string, unknown> | null | undefined): boolean {
     return !!data && Object.keys(data).length > 0;
 }
 
-/**
- * `existing` with a run's update of it applied. The backend may send a status
- * update without the action's data, so data the update leaves empty is kept.
- */
+/** Merge a run's update into `existing`, keeping data the update leaves empty. */
 function mergeAgentActionUpdate(existing: AgentAction, update: AgentAction): AgentAction {
     const merged = { ...existing, ...update };
     if (hasData(existing.proposed_data) && !hasData(update.proposed_data)) merged.proposed_data = existing.proposed_data;
@@ -154,7 +142,7 @@ export const addAgentActionsAtom = atom(null, (get, set, actions: AgentAction[])
     writeActions(get, set, (prev) => [...prev, ...actions]);
 });
 
-/** A run's updates of actions: those the chat has are merged, the others added. */
+/** A run's action updates: known actions are merged, new ones appended. */
 export const upsertAgentActionsAtom = atom(null, (get, set, updates: AgentAction[]) => {
     writeActions(get, set, (prev) => {
         const byId = new Map(updates.map((update) => [update.id, update]));
@@ -177,11 +165,7 @@ export const removeRunAgentActionsAtom = atom(null, (get, set, runIds: readonly 
 // The chat's history, as the server has it
 // =============================================================================
 
-/**
- * A read of the chat's history begins: its ticket, which it hands back with
- * what it read (`applyLoadedAgentActionsAtom`). Taken right before the
- * request.
- */
+/** Begin a history read and return its ticket. Take it right before the request. */
 export function beginAgentActionsRead(get: Getter, set: Setter): AgentActionsRead {
     const read = get(actionReadsAtom).begun + 1;
     set(actionReadsAtom, (prev) => ({ ...prev, begun: read }));
@@ -192,16 +176,13 @@ export function beginAgentActionsRead(get: Getter, set: Setter): AgentActionsRea
 export const beginAgentActionsReadAtom = sessionAction('beginAgentActionsRead', (get, set): AgentActionsRead => beginAgentActionsRead(get, set));
 
 /**
- * The chat's actions as a load that read `loaded` shows them: those it read,
- * with the results the instance keeps for them (`withUnrecordedResults`). An
- * action the session changed after the read began (`AgentActionsRead.since`),
- * or whose change is still on its way to the server, keeps the session's
- * copy, which the read may lack; so does one of the chat's runs (`runIds`)
- * that the server had no row for yet. A read older than the last one shown
- * leaves the actions as they are.
+ * The actions a load of `loaded` would show: the loaded actions with kept
+ * results overlaid (`withUnrecordedResults`). An action the session changed
+ * after the read began, or is still sending, keeps the session's copy,
+ * including one of `runIds` the server has no row for yet. A read older than
+ * the last one shown returns the current actions.
  */
 function asLoaded(get: Getter, loaded: AgentAction[], { read, since }: AgentActionsRead, runIds: string[]): AgentAction[] {
-    // A read that began before the last one shown: the newer read stands.
     if (read < get(actionReadsAtom).shown) return get(threadAgentActionsAtom);
     const shownRuns = new Set(runIds);
     const { at, sending } = get(actionChangesAtom);
@@ -217,10 +198,10 @@ function asLoaded(get: Getter, loaded: AgentAction[], { read, since }: AgentActi
 }
 
 /**
- * Show the chat's actions as a read of its history found them (`asLoaded`):
- * a window's load, or the session settling the chat. A read older than the
- * last one shown changes nothing. A kept result the server has decided since
- * is forgotten.
+ * Show the actions a history read found (`asLoaded`). A read older than the
+ * last one shown changes nothing. Kept results the server has since decided
+ * are forgotten. Writes the list directly, not through `writeActions`, so the
+ * loaded values are not marked as the session's changes.
  */
 export const applyLoadedAgentActionsAtom = sessionAction('applyLoadedAgentActions',
     (get, set, loaded: AgentAction[], ticket: AgentActionsRead, runIds: string[]) => {
@@ -231,17 +212,11 @@ export const applyLoadedAgentActionsAtom = sessionAction('applyLoadedAgentAction
         results.forget(loaded.filter((action) => !awaitsRecord(action) && !!results.get(action.id)).map((action) => action.id));
     });
 
-/**
- * The actions `applyLoadedAgentActionsAtom` would show now, written nowhere:
- * for a load that checks them against Zotero before it commits.
- */
+/** What `applyLoadedAgentActionsAtom` would show, without writing it: for a load that validates against Zotero first. */
 export const loadedAgentActionsAtom = sessionAction('loadedAgentActions',
     (get, _set, loaded: AgentAction[], ticket: AgentActionsRead, runIds: string[]): AgentAction[] => asLoaded(get, loaded, ticket, runIds));
 
-/**
- * Show `validated` undone, found reverted in Zotero by a load, unless it
- * changed since it was validated (applied again meanwhile).
- */
+/** Show `validated` undone (a load found it reverted in Zotero), unless it changed since validation. */
 export const undoRevertedAgentActionAtom = sessionAction('undoRevertedAgentAction', (get, set, validated: AgentAction) => {
     const current = get(threadAgentActionsAtom).find((action) => action.id === validated.id);
     if (!current || current.status !== validated.status
@@ -261,7 +236,7 @@ export function updateAgentActions(get: Getter, set: Setter, updates: AgentActio
     changeEach(get, set, (action) => (byId.has(action.id) ? { ...action, ...byId.get(action.id)! } : action));
 }
 
-/** A state of an action: as the server answered with it, or as a write sets it. */
+/** An action's state, as the server reports it or a write sets it. */
 export interface ActionState {
     action_id: string;
     status: ActionStatus;
@@ -270,7 +245,7 @@ export interface ActionState {
     error_details?: Record<string, any> | null;
 }
 
-/** Show actions in these states: each field set, since the server omits empty ones. */
+/** Show actions in these states; every field is set, since the server omits empty ones. */
 export function showActionStates(get: Getter, set: Setter, states: ActionState[]): void {
     if (states.length === 0) return;
     const byId = new Map(states.map((state) => [state.action_id, state]));
@@ -286,15 +261,14 @@ export function showActionStates(get: Getter, set: Setter, states: ActionState[]
     });
 }
 
-/** The code of the error an acknowledgement the server answered without recording anything rejects with. */
+/** Error code of an acknowledgement the server answered without recording anything. */
 export const ACK_NOT_RECORDED = 'ack_not_recorded';
 
 /**
  * Show applied actions the server did not record as failed, keeping their
- * results: the change is in the library, so the action offers to undo it (an
- * error with a result, as a failed undo has) and never to apply it a second
- * time. The result goes to the server with the error, so its record guards a
- * later apply from any window or device too. Resolves once the server answered.
+ * results, so they offer Undo and never a second Apply. The result is sent
+ * with the error, so the server's record guards a later apply from any device.
+ * Resolves once the server answered.
  */
 export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[]): Promise<unknown> {
     const message = 'Added to your library, but Beaver could not record it';
@@ -314,20 +288,16 @@ export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[]
 }
 
 /**
- * Record a user's apply with its result data, in the session and on the
- * server; resolves to the ids the server recorded (`recorded`) and the links
- * it reports an error for (`notRecorded`), which the caller shows.
- *
- * Sent with `onlyUnapplied`, so the server keeps the result of an action
- * already applied elsewhere (another device) instead of replacing it. Each
- * action it left alone is then shown the way the server has it; it is in
- * neither list. An answer that recorded nothing (`success: false`) rejects
- * with `ACK_NOT_RECORDED`. `request` bounds or guards the request.
+ * Record an apply's results in the session and on the server. Resolves to the
+ * ids recorded and the links the server reported errors for, which the caller
+ * shows. Sent with `onlyUnapplied`: actions the server already has applied
+ * elsewhere are skipped, shown as the server has them, and in neither list.
+ * An answer that recorded nothing rejects with `ACK_NOT_RECORDED`.
  */
 export const ackAgentActionsAtom = atom(null,
     async (get, set, runId: string, links: AckActionLink[], request?: RequestOptions): Promise<{ recorded: string[]; notRecorded: AckActionLink[] }> => {
         const ids = links.map((link) => link.action_id);
-        // A retried apply leaves the failure behind.
+        // Clears the error of a retried apply.
         showActionStates(get, set, links.map((link) => ({ action_id: link.action_id, status: 'applied', result_data: link.result_data })));
         const response = await sendChange(set, ids, () => agentActionsService.acknowledgeActions(runId, links, { ...request, onlyUnapplied: true }));
         const errors = response.errors ?? [];
@@ -336,8 +306,7 @@ export const ackAgentActionsAtom = atom(null,
             throw Object.assign(new Error('The server did not record the applied changes'), { code: ACK_NOT_RECORDED });
         }
         const skipped = response.skipped ?? [];
-        // The write in Zotero went through, but the server already had a
-        // result for these actions: its record is the one undo reads.
+        // The server already had a result for these; its record is the one undo reads.
         for (const entry of skipped) {
             logger(`ackAgentActions: action ${entry.action_id} was not recorded; the server has it as ${entry.status ?? 'missing'}`, 1);
         }
@@ -366,10 +335,9 @@ export const setAgentActionsToErrorAtom = atom(null,
             }
             : action);
         const unrecorded = unrecordedResults();
-        // One whose result is still unrecorded (e.g. its undo failed) is left
-        // to its acknowledgement, which records it as applied with the
-        // result to retry the undo by. An error recorded first would leave
-        // the server without that result.
+        // Skip actions with a kept result (e.g. a failed undo): their pending
+        // acknowledgement records the result that a retried undo needs, and
+        // an error recorded first would leave the server without it.
         return Promise.all(actionIds.filter((actionId) => !unrecorded.get(actionId)).map((actionId) =>
             sendChange(set, [actionId], () => agentActionsService.updateAction(actionId, {
                 status: 'error',
@@ -409,8 +377,7 @@ export const undoAgentActionAtom = atom(null, (get, set, actionId: string): Prom
         }
         return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined };
     });
-    // Undone before its result was recorded: the undo is all the server
-    // needs to hear.
+    // An unrecorded result is moot once undone.
     unrecordedResults().forget([actionId]);
     return sendChange(set, [actionId], () => agentActionsService.updateAction(actionId, {
         status: 'undone',
@@ -426,10 +393,7 @@ export const undoAgentActionAtom = atom(null, (get, set, actionId: string): Prom
 // Operations in progress
 // =============================================================================
 
-/**
- * Claim `actionIds` for an operation of the session. Returns those granted:
- * the ones no operation holds.
- */
+/** Claim `actionIds` for an operation; returns those no other operation holds. */
 export function claimAgentActions(get: Getter, set: Setter, actionIds: readonly string[]): string[] {
     const held = get(agentActionsInProgressAtom);
     const granted = [...new Set(actionIds)].filter((id) => !held.has(id));
@@ -437,7 +401,7 @@ export function claimAgentActions(get: Getter, set: Setter, actionIds: readonly 
     return granted;
 }
 
-/** The operation that claimed `actionIds` ended. */
+/** Release actions claimed by `claimAgentActions`. */
 export function releaseAgentActions(get: Getter, set: Setter, actionIds: readonly string[]): void {
     const next = new Set(get(agentActionsInProgressAtom));
     for (const id of actionIds) next.delete(id);
@@ -445,10 +409,9 @@ export function releaseAgentActions(get: Getter, set: Setter, actionIds: readonl
 }
 
 /**
- * The thread that owns `runId`, from the chat's runs: an operation's import
- * paths, attachment routing and provenance are scoped to it. A run without a
- * thread id yet belongs to the chat's thread. Undefined when the chat does
- * not hold the run.
+ * The thread that owns `runId` (the chat's thread for a run without one yet),
+ * or undefined when the chat does not hold the run. Scopes an operation's
+ * imports, attachment routing and provenance.
  */
 export function getThreadIdForRun(get: Getter, runId: string): string | undefined {
     const activeRun = get(activeRunAtom);
@@ -463,7 +426,7 @@ export function getThreadIdForRun(get: Getter, runId: string): string | undefine
 // Results the server has yet to record
 // =============================================================================
 
-/** The applied action an execute request describes, for a chat that never received it. */
+/** Build the applied action an execute request describes, for a chat that never received it. */
 function actionFromExecute(
     actionId: string,
     runId: string,
@@ -483,13 +446,10 @@ function actionFromExecute(
 }
 
 /**
- * `actions`, with each action whose result the server has yet to record (the
- * instance keeps it, `unrecordedResults`) shown as applied, so its card offers
- * Undo instead of Apply; and, for the runs in `runIds`, with one the chat
- * does not have added. `entries` are the signed-in account's. An action
- * applied without asking reaches the client only with its result, so one
- * whose result was lost is in the chat only as the server stored it before
- * the execute, or not at all.
+ * `actions` with kept results (`entries`) overlaid as applied, so their cards
+ * offer Undo, plus kept actions of `runIds` the chat lacks. An action applied
+ * without approval reaches the client only with its result, so if that was
+ * lost the chat may not have the action at all.
  */
 function overlayUnrecordedResults(
     actions: AgentAction[],
@@ -508,10 +468,9 @@ function overlayUnrecordedResults(
 }
 
 /**
- * The chat's actions as the server has them (`actions`), with the results the
- * instance keeps for them in place (`overlayUnrecordedResults`), except those
- * the server has decided since (its record stands). `runIds` are the chat's
- * runs. Changes nothing: a load that shows them forgets the decided ones.
+ * The server's `actions` with kept results overlaid, except for actions the
+ * server has decided since. `runIds` are the chat's runs. Pure: the load that
+ * shows the result forgets the decided ones.
  */
 export function withUnrecordedResults(actions: AgentAction[], runIds: ReadonlySet<string>): AgentAction[] {
     const entries = unrecordedResults().entries();
@@ -520,10 +479,9 @@ export function withUnrecordedResults(actions: AgentAction[], runIds: ReadonlySe
 }
 
 /**
- * Show in the chat what the instance did with kept results of `event.runId`
- * (`UnrecordedResults`): a kept result over the server's copy, or the
- * server's record once it has it. The registry runs it on the sessions whose
- * chat holds the run.
+ * Apply an `UnrecordedResults` event for `event.runId`: overlay newly kept
+ * results, or show the server's record once it has them. The registry runs it
+ * on the sessions whose chat holds the run.
  */
 export const showUnrecordedResultsAtom = atom(null, async (get, set, event: UnrecordedResultsEvent): Promise<void> => {
     if (event.kind === 'recorded') {
@@ -540,21 +498,17 @@ export const showUnrecordedResultsAtom = atom(null, async (get, set, event: Unre
 });
 
 /**
- * Show the stored version of recorded actions: those the chat lacks, those
- * still waiting for their record (a load read them before the server had
- * it), and those in `replace`, which were built from their execute request.
- * An action applied without asking is sent to the client only with its
- * result, so one recovered after a lost connection is in the chat at most as
- * the session built it.
+ * Replace recorded actions with the server's stored copy: those the chat
+ * lacks, those still awaiting their record, and those in `replace` (built from
+ * their execute request).
  */
 async function showStoredActions(get: Getter, set: Setter, runId: string, actionIds: string[], replace: string[]): Promise<void> {
     const wanted = (action: AgentAction | undefined, id: string) => !action || awaitsRecord(action) || replace.includes(id);
     const shown = () => new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
     const before = shown();
     if (!actionIds.some((id) => wanted(before.get(id), id))) return;
-    // As built here and still applied; one changed since (e.g. a failed
-    // undo, or one undone and applied again while the read was out) is
-    // newer than the stored copy.
+    // Built actions still applied; one changed since the read began is newer
+    // than the stored copy and stays.
     const built = new Map(replace.flatMap((id) => {
         const action = before.get(id);
         return action?.status === 'applied' ? [[id, action] as const] : [];
@@ -572,8 +526,7 @@ async function showStoredActions(get: Getter, set: Setter, runId: string, action
             const update = recovered.get(action.id);
             if (!update) return action;
             recovered.delete(action.id);
-            // Still waiting, or built here and not changed since: the stored
-            // action is the same change, with the server's own copy of its data.
+            // Still awaiting, or built here and unchanged: take the stored copy.
             return awaitsRecord(action) || built.get(action.id) === action ? update : action;
         });
         return [...replaced, ...recovered.values()];

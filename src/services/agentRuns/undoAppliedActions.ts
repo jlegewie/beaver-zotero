@@ -39,9 +39,8 @@ export interface UndoContext {
 type RunOperation = <K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>) => ReturnType<LibraryOperationMap[K]>;
 
 /**
- * Undo `action` when its type is undone by one library operation that asks
- * nothing (notes, collections, organizing, tags, merges, created
- * annotations). Returns false for any other type, without undoing it.
+ * Undo `action` if its type is undone by a single library operation that needs
+ * no confirmation; returns false, undoing nothing, for any other type.
  */
 export async function undoByOneOperation(action: AgentAction, run: RunOperation, noteContext: () => OperationContext): Promise<boolean> {
     if (isCreateAnnotationsAgentAction(action) || isAnnotationAgentAction(action)) await run('undoCreateAnnotationsAction', [action]);

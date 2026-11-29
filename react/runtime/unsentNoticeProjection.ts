@@ -7,11 +7,7 @@ import { removePopupMessageAtom } from '../utils/popupMessageUtils';
 import { isUnsentNoticeOf, takeUnsentMessageAtom, UNSENT_NOTICE_PREFIX } from '../atoms/unsentMessages';
 import { store } from '../store';
 
-/**
- * Close this window's "Message not sent" notices whose message is no longer
- * kept: a window took it back into its message box (this one or another), or
- * it was dropped (its chat deleted, the account changed).
- */
+/** Close this window's "Message not sent" notices whose message is no longer kept (taken by a window, or dropped). */
 function closeTakenNotices(kept: readonly KeptUnsentMessage[], windowId: string): void {
     for (const popup of store.get(popupMessagesAtom)) {
         if (!popup.id.startsWith(UNSENT_NOTICE_PREFIX) || kept.some((message) => isUnsentNoticeOf(popup.id, message, windowId))) continue;
@@ -20,12 +16,11 @@ function closeTakenNotices(kept: readonly KeptUnsentMessage[], windowId: string)
 }
 
 /**
- * Take a message kept for the chat this window shows back into its message
- * box: one of that chat, or, while it shows a chat the server has not named,
- * one for a new chat that is the window's own or whose window closed. The
- * take checks again once the message's items are looked up, and only one
- * window gets it; the window that sent it tries first. After the current
- * task: the window may be switching chats right now.
+ * Restore kept messages for the chat this window shows: that chat's, or while
+ * it shows an unnamed chat, a new-chat message of its own or of a closed
+ * window. `takeUnsentMessageAtom` re-checks after resolving items, so only one
+ * window gets it; the sending window tries first (microtask). Others wait a
+ * task, since this window may be switching chats right now.
  */
 function takeShownMessages(kept: readonly KeptUnsentMessage[], windowId: string): void {
     const shown = store.get(currentThreadIdAtom);
@@ -40,17 +35,14 @@ function takeShownMessages(kept: readonly KeptUnsentMessage[], windowId: string)
     }
 }
 
-/** Where the instance keeps unsent messages now (`UNSENT_MESSAGES_EVENT`), as window `windowId` follows it. */
+/** Handle an `UNSENT_MESSAGES_EVENT` for window `windowId`. */
 export function followUnsentMessages(detail: unknown, windowId: string): void {
     const kept = Array.isArray(detail) ? (detail as KeptUnsentMessage[]) : [];
     closeTakenNotices(kept, windowId);
     takeShownMessages(kept, windowId);
 }
 
-/**
- * Follow where the instance keeps unsent messages, which it publishes
- * whenever that changes; the subscription ends with the window.
- */
+/** Subscribe the window to `UNSENT_MESSAGES_EVENT`; the subscription ends with the window. */
 export function attachUnsentNoticeProjection(runtime: WindowRuntime): void {
     if (!Zotero.Beaver?.agentRuns) return;
     Zotero.Beaver.runtime.subscribeWindow(runtime, UNSENT_MESSAGES_EVENT, (detail: unknown) => followUnsentMessages(detail, runtime.id));

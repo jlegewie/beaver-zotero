@@ -229,18 +229,17 @@ function confirmOpenMismatchedThread(window?: Window): boolean {
 
 const threadLoadRequestSeqAtom = atom(0);
 
-/** The shown chat's history could not be loaded (`historyLoadFailureAtom`, the session's). */
+/** The session's `historyLoadFailureAtom`, when it is for the chat this window shows. */
 export const shownThreadLoadFailureAtom = atom((get) => {
     const failure = get(historyLoadFailureAtom);
     return failure && failure.threadId === get(currentThreadIdAtom) ? failure : null;
 });
 
 /**
- * Whether a chat whose history came back empty still exists. The history
- * request reads a chat the server no longer has as an empty one, so a chat
- * deleted on another device would open as an empty chat; its metadata
- * request answers 404 instead, which records the deletion. Throws when the
- * chat is gone or the request failed: the load failed either way.
+ * Confirm that a chat whose history came back empty still exists: the history
+ * request returns an empty history for a deleted chat, while the metadata
+ * request answers 404 and records the deletion. Throws when the chat is gone
+ * or the request failed.
  */
 async function confirmChatExists(threadId: string): Promise<void> {
     await Zotero.Beaver.threads.getThread(threadId);
@@ -259,11 +258,11 @@ export const newThreadAtom = atom(
             skipAutoPopulate?: boolean;
             /** Keep the composer's text and pills; attachments are still reset. */
             preserveDraft?: boolean;
-            /** Leave a message kept for a new chat to the caller, which takes it itself. */
+            /** Don't take a message kept for a new chat; the caller takes it. */
             leaveUnsent?: boolean;
         },
     ): Promise<number | undefined> => {
-        // A run going in the chat being left goes on in its session.
+        // A run in the chat being left continues in its session.
         const navigation = get(threadNavigationSeqAtom) + 1;
         set(threadNavigationSeqAtom, navigation);
         const isCurrent = () => get(threadNavigationSeqAtom) === navigation;
@@ -276,7 +275,7 @@ export const newThreadAtom = atom(
 
             if (!isCurrent()) return;
             const isLibraryTab = get(isLibraryTabAtom);
-            // Once the instance shuts down the window starts no new chat.
+            // False once the instance has shut down.
             if (!showChatSession(null)) return;
             const chat = runSessionStore();
             chat.set(currentThreadIdAtom, null);
@@ -321,7 +320,7 @@ export const newThreadAtom = atom(
             }
             if (!isCurrent()) return;
             set(threadNavigationSettledAtom, navigation);
-            // A message typed in a new chat that was not sent goes back in the box.
+            // Restore an unsent message typed in a new chat.
             if (!options?.leaveUnsent) void set(takeUnsentMessageAtom, null);
             // Reset this renderer’s scroll state. The measured
             // position is reset with the intent: the thread being opened has
@@ -338,20 +337,17 @@ export const newThreadAtom = atom(
 );
 
 /**
- * Bring the window up to date with what a running chat's session has that the
- * load did not: the window viewed the session only from the load on (or from
- * its commit), so it missed what the session's runs did before. Processes the
- * tool returns of the session's runs that the load did not (external
- * references, item data: a run the load read in progress may have returned
- * more since), and loads the page labels of the session's citations.
+ * Catch the window up on a running session's work from before the window
+ * viewed it: process tool returns the load did not (a run read in progress may
+ * have returned more since), and load page labels for the session's citations.
  */
 async function followSessionRuns(loadedToolReturns: ReadonlySet<string>, set: Setter): Promise<void> {
     const chat = runSessionStore();
     const active = chat.get(activeRunAtom);
     const runs = [...chat.get(threadRunsAtom), ...(active ? [active] : [])];
     const fail = (error: unknown) => logger(`loadThreadAtom: following the chat's running session failed: ${error}`, 1);
-    // All of them: a run the load read may have had its citations arrive
-    // only after the read. Labels already loaded come from the cache.
+    // All citations: some may have arrived after the load's read. Labels
+    // already loaded come from the cache.
     const citations = chat.get(citationsAtom);
     if (citations.length > 0) {
         preloadPageLabelsForCitations(citations)
@@ -398,20 +394,17 @@ export const loadThreadAtom = atom(
             /** Skip the instance-mismatch confirm (headless test drivers). */
             skipInstanceMismatchConfirm?: boolean;
             preserveDraft?: boolean;
-            /** Opening a chat from another window stages all state until loading succeeds. */
+            /** Stage all state until loading succeeds (opening a chat from another window). */
             canCommit?: () => boolean;
         },
     ): Promise<boolean> => {
         const held: { pending: PendingChatSession | null } = { pending: null };
-        /**
-         * Whether the instance the load began under still takes runs: once
-         * it shuts down, or an update replaces it, the load changes nothing.
-         */
+        /** The load changes nothing once its instance shuts down or is replaced. */
         const registry = Zotero.Beaver?.agentRuns;
         const instanceLive = () => Zotero.Beaver?.agentRuns === registry && !registry?.isShutDown();
         const load = async (): Promise<boolean> => {
         if (!instanceLive() || (canCommit && !canCommit())) return false;
-        // A run going in the chat being left goes on in its session.
+        // A run in the chat being left continues in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
 
         // Preflight can still be cancelled. Keep the committed navigation generation
@@ -421,8 +414,8 @@ export const loadThreadAtom = atom(
         const request = get(threadLoadRequestSeqAtom) + 1;
         set(threadLoadRequestSeqAtom, request);
         // The new request owns loading presentation, including when it supersedes
-        // an ordinary preflight. A staged load shows none: the window keeps
-        // showing its chat, usable, until the load commits.
+        // an ordinary preflight. A staged load shows none: the window's chat
+        // stays usable until the load commits.
         set(isLoadingThreadAtom, !canCommit);
         const navigation = previousNavigation + 1;
         let committed = false;
@@ -433,25 +426,22 @@ export const loadThreadAtom = atom(
             : get(threadLoadRequestSeqAtom) === request &&
                 (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation);
         const liveSet = set;
-        // The chat's state is written to its run session's store, the
-        // window's own state to `set`. A staged load prepares the session of
-        // the chat it opens and shows it only once loading has succeeded.
+        // Chat state goes to the run session's store, window state to `set`. A
+        // staged load prepares the chat's session and shows it only on success.
         const pending = held.pending = canCommit && leaving ? prepareChatSession(threadId) : null;
         let chat = pending ? sessionStoreOf(pending.port) : runSessionStore();
         let port = pending?.port ?? getSessionPort();
         /**
-         * Whether the session already holds this chat (another window shows
-         * it, or this one opens it again): its runs that failed or were
-         * stopped before the server saved them exist nowhere else, and keep
-         * their place, with Retry, in the history the load brings.
+         * The session already holds this chat. Its runs that failed or stopped
+         * before the server saved them exist nowhere else, so they keep their
+         * place, with Retry, in the loaded history.
          */
         let holdsChat = chat.get(currentThreadIdAtom) === threadId;
         /**
-         * Whether the session has had work going since the load began: then
-         * it is the authority for the chat, and the load fills in only this
-         * window's own state. Checked again at every write, since another
-         * window viewing the session can start a run (and even finish it)
-         * while this one loads history that predates it.
+         * The session has had work since the load began, so it is the
+         * authority for the chat and the load fills in only window state.
+         * Rechecked at every write: another window can start (and finish) a
+         * run while this one loads older history.
          */
         let observing = false;
         let writerSeq = port.writerSeq();
@@ -493,8 +483,8 @@ export const loadThreadAtom = atom(
                 };
                 resolvedName = resolvedName ?? (thread.name || null);
             } catch (error) {
-                // A 404 (another device deleted it) is recorded by the
-                // repository: every window that shows it leaves it.
+                // The repository records a 404 as a deletion; every window
+                // showing the chat leaves it.
                 if (!isCurrent()) return false;
                 // An unknown identity must abort rather than degrade to
                 // "matching": without it we cannot decide whether applied
@@ -548,10 +538,9 @@ export const loadThreadAtom = atom(
             ]);
         };
         /**
-         * Show the saved runs, keeping the session's unsaved failures of this
-         * chat where they sit. An ended active run is shown from the saved
-         * history, unless it is such a failure; one still going is the
-         * session's (a load that only observes it writes nothing).
+         * Show the saved runs, keeping the session's unsaved failures in place.
+         * An ended active run is dropped unless it is such a failure; a running
+         * one stays the session's.
          */
         const setLoadedRuns = (runs: AgentRun[]) => {
             const savedIds = new Set(runs.map((run) => run.id));
@@ -560,17 +549,15 @@ export const loadThreadAtom = atom(
                 isRunActive(active) || (holdsChat && isUnsavedFailure(active, savedIds)) ? active : null);
         };
         /**
-         * The ticket of the load's read of the chat's history, taken as the
-         * read begins (`beginAgentActionsRead`): an action the session
-         * changed since keeps its copy, and a read that began before the
-         * last one shown changes nothing.
+         * Ticket taken when the history read begins (`beginAgentActionsRead`):
+         * actions the session changed since keep the session's copy, and a read
+         * older than the last one shown changes nothing.
          */
         let actionsRead: AgentActionsRead = { read: 0, since: 0 };
         /**
-         * Show the loaded actions in the session once the load commits (a
-         * staged load does that later, and a result may be recorded or an
-         * action changed meanwhile), with the results the server had yet to
-         * record.
+         * Apply the loaded actions to the session (on commit for a staged
+         * load), and resume results the server has yet to record at once,
+         * independent of that commit.
          */
         const setLoadedActions = (loadedActions: AgentAction[], runs: AgentRun[]) => {
             const apply = () => writeChat(applyLoadedAgentActionsAtom, loadedActions, actionsRead, [...shownRunIds(runs)]);
@@ -579,15 +566,15 @@ export const loadThreadAtom = atom(
             set(resumeUnrecordedResultsAtom);
         };
         /**
-         * The actions the window will show: those `setLoadedActions` wrote,
-         * or the session's own while the load only observes it; for a
-         * staged load, those it will write as it commits.
+         * The actions the window will show: for a staged load those it will
+         * write on commit, else the session's (written by `setLoadedActions`,
+         * or the session's own while the load only observes).
          */
         const shownActions = (loadedActions: AgentAction[], runs: AgentRun[]): AgentAction[] =>
             canCommit && !observing
                 ? chat.set(loadedAgentActionsAtom, loadedActions, actionsRead, [...shownRunIds(runs)]) as AgentAction[]
                 : chat.get(threadAgentActionsAtom) as AgentAction[];
-        /** Undo an action found reverted in Zotero, in the session (once the load commits). */
+        /** Undo, in the session, an action found reverted in Zotero (on commit for a staged load). */
         const undoReverted = (action: AgentAction) => {
             const undo = () => chat.set(undoRevertedAgentActionAtom, action);
             if (canCommit) staged.push(undo);
@@ -595,9 +582,8 @@ export const loadThreadAtom = atom(
         };
 
         /**
-         * Load the item data of the actions the window will show (with those
-         * of the session's runs the server had no row for yet), and undo
-         * those verifiably reverted in Zotero. Skipped on mismatched-instance
+         * Load item data for the shown actions and undo those verifiably
+         * reverted in Zotero. Validation is skipped on mismatched-instance
          * threads: misses there are not proof of revert (see
          * isMismatchedInstance above). 'unverifiable' means the reference
          * points at a library this device can't check (group libraryIDs are
@@ -625,7 +611,6 @@ export const loadThreadAtom = atom(
         };
 
         let loaded = false;
-        /** The tool returns the load processed. */
         const loadedToolReturns = new Set<string>();
         try {
             if (!canCommit) {
@@ -652,18 +637,15 @@ export const loadThreadAtom = atom(
             // Set the current thread ID and name
             chatSet(currentThreadIdAtom, threadId);
             chatSet(currentThreadNameAtom, resolvedName);
-            // What the window and the session show of the chat start over.
-            // Opening another chat does that at once, so nothing of the
-            // previous chat shows in it; a refresh of the chat shown waits
-            // for its history to arrive, so a read that fails leaves the
-            // chat, its references and the composer as they were.
+            // Reset the chat's shown state. Opening another chat resets at
+            // once, so nothing of the previous chat shows; a refresh waits for
+            // the history, so a failed read leaves everything as it was.
             const startOver = () => {
                 set(clearExternalReferenceCacheAtom);
                 if (!preserveDraft) set(isWebSearchEnabledAtom, false);
                 set(resetCitationMarkersAtom);
-                // Numbered from the citations the window shows, which are the
-                // session's: a load that only observes a running chat writes
-                // none, so nothing else would number them in their order.
+                // Numbers the session's citations: a load that only observes a
+                // running chat writes none, so nothing else would number them.
                 set(processCitationsAtom);
                 chatSet(clearAllPendingApprovalsAtom);
                 chatSet(clearAllPendingQuestionsAtom);
@@ -853,10 +835,9 @@ export const loadThreadAtom = atom(
             }
             loaded = true;
         } catch (error) {
-            // Gone from the backend: another device deleted it. Every window
-            // that shows it leaves it for a new chat.
+            // Another device deleted the chat: every window showing it moves to
+            // a new chat. Recorded only while the load's instance is live.
             const deleted = isApiError(error) && error.status === 404;
-            // Told to the instance only while the one the load began under is live.
             if (deleted && instanceLive()) Zotero.Beaver.threads.markThreadDeleted(threadId);
             if (!isCurrent()) return false;
             // Load failed, so any pending deep-link target can no longer be fulfilled.
@@ -872,10 +853,9 @@ export const loadThreadAtom = atom(
                 chatSet(citationsAtom, []);
             } else {
                 logger(`loadThreadAtom: Failed to load thread ${threadId}: ${error}`, 1);
-                // A chat whose history the session never loaded, and of which
-                // it shows nothing: the window says so rather than show an
-                // empty chat a message could be sent into. One loaded before
-                // (also by another window) stays as it is shown.
+                // Show a load failure rather than an empty chat a message could
+                // be sent into, unless the session has loaded or shows the
+                // chat's history already (possibly via another window).
                 const shownRuns = chat.get(threadRunsAtom).length > 0 || !!chat.get(activeRunAtom);
                 if (!canCommit && !observing && !port.isBusy() && !shownRuns && !chat.get(historyLoadedAtom)) {
                     chat.set(historyLoadFailureAtom, {
@@ -891,8 +871,8 @@ export const loadThreadAtom = atom(
         }
         if (!isCurrent()) return false;
         if (canCommit) {
-            // The chat was deleted while it loaded: the window shows another
-            // chat still, so it did not leave the deleted one.
+            // A chat deleted during the load is not opened; the window still
+            // shows its previous chat.
             if (!loaded || !canCommit() || Zotero.Beaver?.presence?.isDeleted(threadId)) return false;
             committed = true;
             liveSet(threadNavigationSeqAtom, navigation);
@@ -904,14 +884,14 @@ export const loadThreadAtom = atom(
                 logger(`loadThreadAtom: Error cleaning up temporary annotations: ${error}`);
             });
         }
-        // The chat's history is loaded: in every window that shows it.
+        // Marked in the session, so every window showing the chat sees it loaded.
         if (loaded) {
             if (!chat.get(historyLoadedAtom)) chat.set(historyLoadedAtom, true);
             if (chat.get(historyLoadFailureAtom)) chat.set(historyLoadFailureAtom, null);
         }
         if (loaded && !observing) chatSet(viewedHistoryRevisionAtom, loadedHistoryRevision);
         if (!loaded) {
-            // Over, with the message box as it was.
+            // Settle with the message box unchanged.
             if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
             return loaded;
         }
@@ -926,7 +906,7 @@ export const loadThreadAtom = atom(
             set(clearComposerAtom);
         }
         if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
-        // A message typed in this chat that was not sent goes back in its box.
+        // Restore an unsent message typed in this chat.
         void set(takeUnsentMessageAtom, threadId);
         if (observing || port.isBusy()) void followSessionRuns(loadedToolReturns, guardedSet);
         return loaded;
@@ -934,7 +914,7 @@ export const loadThreadAtom = atom(
         try {
             return await load();
         } finally {
-            // A staged load that did not show its chat lets go of its session.
+            // Release the session prepared by a staged load that never showed it.
             held.pending?.cancel();
         }
     },

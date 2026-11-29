@@ -13,11 +13,10 @@ function applyUnseen(unseen: UnseenChats | null | undefined): void {
 }
 
 /**
- * Follow the instance's chats with a run going, and its chats not seen since
- * their response ended, in this window's store: hydrate from the registry,
- * then apply each change it publishes. The registry builds each snapshot
- * anew and never changes it, so the window keeps it as it is. The
- * subscriptions end with the window.
+ * Project the registry's run activity and unseen chats into this window's
+ * store: hydrate, then apply each published snapshot. Snapshots are
+ * immutable, so the window stores them as is. Subscriptions end with the
+ * window.
  */
 export function attachRunActivityProjection(runtime: WindowRuntime): void {
     const registry = Zotero.Beaver?.agentRuns;

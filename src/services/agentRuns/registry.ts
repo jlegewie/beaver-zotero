@@ -1,24 +1,19 @@
 /**
  * The instance's run sessions (`addon.agentRuns`).
  *
- * Chat runs execute in the plugin realm. A session covers one chat: it is
- * created when a window opens the chat (or starts a new one), and every run of
- * that chat happens in it. Windows view sessions: a window shows one chat at
- * a time and views that chat's session, any number of windows may view the
- * same one, and a session with work going needs none. Switching chats or
- * closing a window only changes what is viewed; the session goes on, and
- * leaves the registry once nothing views it and it has nothing left to do.
+ * Chat runs execute in the plugin realm, one session per chat, created when a
+ * window opens the chat (or starts a new one). A window views the session of
+ * the chat it shows; any number of windows may view one, and a session with
+ * work going needs none. Switching chats or closing a window only changes what
+ * is viewed; a session leaves the registry once nothing views it and it is idle.
  *
- * What ends runs early is decided here as well: the account changing or a
- * library leaving the searchable scope (`closeAll`), and the instance shutting
- * down (`shutdown`).
+ * The registry also ends runs early: on an account change or a library leaving
+ * the searchable scope (`closeAll`), and on shutdown (`shutdown`).
  *
- * Thread lists and the chat-history button read the sessions' activity
- * (`activitySnapshot`, published as `agent-runs:activity`): which chats have
- * a run going, which of those wait for the user, and whether the limit on
- * chats working at once is reached. They also read the chats whose response
- * ended while no window showed them (`listUnseen`, published as
- * `agent-runs:unseen`), kept on the device until the user opens each one.
+ * Chat lists and the chat-history button read the sessions' activity
+ * (`activitySnapshot`, published as `agent-runs:activity`) and the chats whose
+ * response ended while no window showed them (`listUnseen`, published as
+ * `agent-runs:unseen`, kept on the device until the user opens each one).
  */
 
 import { atom, createStore } from 'jotai/vanilla';
@@ -86,30 +81,25 @@ import {
 type StopCause = 'account' | 'scope';
 
 /**
- * What ended a session's work from outside its own course, latched on the
- * session from the moment the stop is asked for. A session can take a while
- * to settle after the stop (a retry committing, a connection loop winding
- * down); the cause decides what its end tells the lists, whenever that end
- * comes:
+ * What ended a session's work from outside, latched when the stop is asked
+ * for. The session may take a while to settle (a retry committing, a connect
+ * loop winding down); the cause decides what its end tells the lists:
  *
- * - `deleted`: the chat is gone. Not listed, not counted toward the limit,
- *   never marked, its list entry left alone. Never cleared.
- * - `account`: another account signed in. The same as `deleted` until the
- *   session takes on new work.
- * - `scope`: a library left the searchable scope. Listed and counted while
- *   it settles. Its end is marked `interrupted` unless it waited only on
- *   cards (`parked`): such a run parks on the server, so its list entry
- *   needs the user and it is not marked.
- * - `quiet`: the user stopped it from a chat list, a delete stopped it
- *   before the server confirmed the delete, or the instance closed its
- *   socket as it shut down, which decided its mark (`closeForShutdown`).
- *   Listed and counted while it settles; its end is not marked.
+ * - `deleted`: the chat is gone. Not listed, not counted, never marked, its
+ *   list entry left alone. Never cleared.
+ * - `account`: another account signed in. Like `deleted` until the session
+ *   takes on new work.
+ * - `scope`: a library left the searchable scope. Listed and counted while it
+ *   settles; its end is marked `interrupted`, unless it waited only on cards
+ *   (`parked`): that run parks on the server and its list entry needs the user.
+ * - `quiet`: stopped from a chat list, by a delete before the server confirmed
+ *   it, or at shutdown (`closeForShutdown` decided its mark). Listed and
+ *   counted while it settles; its end is not marked.
  *
- * Only new work starting clears a cause. A later cause replaces a latched
- * one only when it ranks higher (`deleted` > `account` > `scope` = `quiet`):
- * the first of two equal causes stands, so a response the user stopped is
- * not marked when a scope change follows, and the cards read live by the
- * first scope stop are kept.
+ * Only new work clears a cause. A later cause replaces a latched one only when
+ * it ranks higher (`deleted` > `account` > `scope` = `quiet`), so a response
+ * the user stopped is not marked when a scope change follows, and the cards
+ * read by the first scope stop are kept.
  */
 type EndCause =
     | { kind: 'account' }
@@ -213,10 +203,7 @@ function awaitingOf(session: RunSession): AwaitingInput | null {
     return Object.keys(counts).length ? counts : null;
 }
 
-/**
- * The open cards of the run a session parked, counted by kind as
- * `awaiting_input` counts them; null when it parked on none (or did not park).
- */
+/** Open cards of the run a session parked, counted by kind; null when there are none. */
 function parkedCards(session: RunSession): AwaitingInput | null {
     const open = session.store.get(openParkedRunAtom);
     if (!open) return null;
@@ -235,10 +222,7 @@ function outcomeOf(session: RunSession): UnseenOutcome {
     return run?.status === 'error' ? 'failed' : 'interrupted';
 }
 
-/**
- * A session parked on a fill: it waits for the fill with no socket and no run
- * going. Once the fill's result starts resuming the run, it counts again.
- */
+/** A session parked on a fill, with no socket and no run going. Once the resume starts, it counts again. */
 function parkedOnJob(session: RunSession): boolean {
     const { get } = session.store;
     return !!get(jobWaitAtom)
@@ -257,11 +241,10 @@ function waitsOnFill(session: RunSession): boolean {
 }
 
 /**
- * Whether a session is working, which is what the limit on chats at once
- * counts: it has work going that waits neither on the user (an open card,
- * live; a parked run has no work going) nor on a fill. Starting a resume
- * counts again. A working chat is listed as responding, with Stop, whatever
- * cards of its parked run still show (`activitySnapshot`).
+ * Whether a session counts toward the limit on chats at once: it is busy and
+ * waits neither on the user (an open card on its live run) nor on a fill.
+ * Starting a resume counts. A working chat is listed as responding, with
+ * Stop, whatever cards of its parked run still show (`activitySnapshot`).
  */
 function working(session: RunSession): boolean {
     if (!sessionBusy(session) || parkedOnJob(session)) return false;
@@ -270,9 +253,9 @@ function working(session: RunSession): boolean {
 }
 
 /**
- * A resume that still applies the answers it carries (some of their calls
- * have yet to return): the parked run's other cards stay on screen meanwhile,
- * but the run does not wait on them yet.
+ * A resume still applying the answers it carries (some calls have yet to
+ * return): the parked run's other cards stay on screen, but the run does not
+ * wait on them yet.
  */
 function applyingAnswers(session: RunSession): boolean {
     const { get } = session.store;
@@ -282,10 +265,7 @@ function applyingAnswers(session: RunSession): boolean {
     return [...inFlight].some((toolCallId) => !results.has(toolCallId));
 }
 
-/**
- * A session of a previous account's chat, or of a deleted chat, while it
- * still settles: it is neither listed nor counted.
- */
+/** A session of a previous account's chat or of a deleted chat, still settling: neither listed nor counted. */
 function revoked(entry: SessionEntry): boolean {
     return entry.endCause?.kind === 'account' || entry.endCause?.kind === 'deleted';
 }
@@ -300,10 +280,10 @@ function latchEndCause(entry: SessionEntry, cause: EndCause | null): void {
     }
 }
 
-/** The title of what the limit on chats at once refuses, as the Send button's tooltip says it too. */
+/** Title of a capacity refusal; the Send button's tooltip uses the same words. */
 const CAPACITY_TITLE = 'Too many chats are responding';
 
-/** What the limit on chats at once refuses, said for each thing it refuses. */
+/** Text of a capacity refusal for `purpose`. */
 function capacityText(running: number, purpose: WriterPurpose): string {
     const others = running === 1 ? 'Another chat is responding' : `${running} other chats are responding`;
     switch (purpose) {
@@ -339,9 +319,8 @@ export class InstanceAgentRuns {
     /** The session each window views. */
     private readonly views = new Map<string, string>();
     /**
-     * When a Stop was last asked of a chat whose session has ended since, by
-     * thread id, for `STOP_SETTLE_MS`: a delete still waits for the server
-     * to end that response (`stopForDeletion`).
+     * Last Stop time of chats whose session has ended, by thread id, kept for
+     * `STOP_SETTLE_MS` so a delete still waits for the server (`stopForDeletion`).
      */
     private readonly recentStops = new Map<string, number>();
     private readonly cleanups: Array<() => void> = [];
@@ -358,11 +337,7 @@ export class InstanceAgentRuns {
     /** Creates each session's transport; its data provider runs the session's operations in `operationContext`. */
     private readonly transport: (operationContext: () => OperationContext) => AgentService;
 
-    /**
-     * `unseenStorage` keeps the unseen marks somewhere other than their
-     * preference, and `transport` gives sessions a transport other than a
-     * socket of their own (tests).
-     */
+    /** Optional overrides: where the unseen marks are stored (default: a preference) and how each session's transport is created. */
     constructor(options: { unseenStorage?: UnseenRecordStorage; transport?: (operationContext: () => OperationContext) => AgentService } = {}) {
         this.unseen = new UnseenChatRecords(options.unseenStorage);
         this.transport = options.transport ?? ((operationContext) => new AgentService(undefined, createZoteroDataProvider({ operationContext })));
@@ -382,8 +357,8 @@ export class InstanceAgentRuns {
             if (Zotero.__beaverShuttingDown) return;
             const nextRevocations = Zotero.Beaver?.libraryRevocations ?? 0;
             if (generation !== null && generation !== snapshot.generation) {
-                // Another account's chats: its unsent messages go, not back
-                // to a box, and its Stops hold no delete of the next account.
+                // Drop the previous account's unsent messages (not back to a
+                // box) and its Stop times, which must not delay this account's deletes.
                 this.messages.forgetAll();
                 this.recentStops.clear();
                 for (const { session } of this.sessions.values()) session.lastStopAt = 0;
@@ -395,10 +370,9 @@ export class InstanceAgentRuns {
             }
             revocations = nextRevocations;
             generation = snapshot.generation;
-            // The marks of chats not seen, and the write results kept for the
-            // server, belong to the account that ran them. A restored session
-            // also starts a new generation, so the account is told apart by
-            // its user, not by the generation.
+            // Unseen marks and kept write results belong to the account that
+            // made them. A restored session also starts a new generation, so
+            // compare users, not generations.
             const nextUserId = snapshot.session?.user?.id ?? null;
             if (nextUserId !== userId) {
                 userId = nextUserId;
@@ -408,9 +382,8 @@ export class InstanceAgentRuns {
                 }
                 this.publishUnseen();
             }
-            // Write results kept for this account go to the server once it is
-            // signed in and its library scope is known, without waiting for a
-            // window to load one of its chats.
+            // Send this account's kept write results once it is signed in and
+            // its scope is known, without waiting for a window.
             if (!nextUserId || !snapshot.scopeReady) resultsSentFor = null;
             else if (resultsSentFor !== snapshot.generation) {
                 resultsSentFor = snapshot.generation;
@@ -419,13 +392,12 @@ export class InstanceAgentRuns {
                 this.unrecorded.resume();
             }
         });
-        // A fill a session waits on may have ended: its parked run resumes,
-        // or, when its run can no longer take the result, the wait ends.
+        // When a fill a session waits on ends, its parked run resumes (or the
+        // wait ends if the run can no longer take the result).
         const runtime = Zotero.Beaver?.runtime;
         if (runtime) {
             this.cleanups.push(runtime.subscribe(TABLE_FILL_CHANGED_EVENT, (snapshot: { job_id?: string; state?: string }) => {
-                // Whether a run waiting on its fill counts toward the limit
-                // follows the fill's state.
+                // Whether a run waiting on its fill counts toward the limit depends on the fill's state.
                 this.scheduleRefresh();
                 if (snapshot?.state !== 'done') return;
                 for (const { session } of this.sessions.values()) {
@@ -454,9 +426,9 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * The session of `threadId` (a new chat's for null), created when there is
-     * none, held for `holder` until it is released or the holder views
-     * another. Holding keeps an idle session in the registry.
+     * The session of `threadId` (a new chat for null), created if missing and
+     * held for `holder` until released or the holder views another. Holding
+     * keeps an idle session in the registry.
      */
     acquire(holder: string, threadId: string | null): SessionPort {
         if (this.stopped) throw new Error('Agent runs are shut down');
@@ -466,11 +438,7 @@ export class InstanceAgentRuns {
         return this.portFor(entry, holder);
     }
 
-    /**
-     * Show `sessionId` in `windowId`: the window views that session from now
-     * on, and stops viewing the one it showed before. Returns the window's
-     * port of the session.
-     */
+    /** Make `windowId` view session `sessionId` instead of its previous one. Returns the window's port. */
     view(windowId: string, sessionId: string): SessionPort {
         const entry = this.sessions.get(sessionId);
         if (!entry || this.stopped) throw new Error('No such run session');
@@ -493,25 +461,20 @@ export class InstanceAgentRuns {
         }
     }
 
-    /** Release what `holder` held of `sessionId`. */
     release(holder: string, sessionId: string): void {
         this.drop(sessionId, holder);
     }
 
-    /** The session window `windowId` views, if any. */
     viewedSession(windowId: string): string | null {
         return this.views.get(windowId) ?? null;
     }
 
     /**
-     * The window closed: it views nothing any more and its viewer is gone.
-     * Its sessions go on; one with nothing to do leaves the registry. What
-     * the window held of them goes with it: its holds on sessions (a chat it
-     * was loading), the claim of an approval verdict it was answering, and
-     * every wait on one of its promises (`WindowLifetimes`), so a message it
-     * was preparing ends, and a run it started goes on as the session's. An
-     * operation on agent actions it started goes on in the session; its
-     * library writes still queued are cancelled with the window.
+     * The window closed. Its sessions go on (an idle one leaves the registry);
+     * what the window held is released: its holds, an approval-verdict claim,
+     * and every wait on its promises (`WindowLifetimes`), so a message it was
+     * preparing ends while its runs and agent-action operations go on in the
+     * sessions. Its queued library writes are cancelled with the window.
      */
     detachWindow(windowId: string): void {
         const viewed = this.views.get(windowId);
@@ -525,11 +488,9 @@ export class InstanceAgentRuns {
                 if (holder.startsWith(holdPrefix)) this.drop(entry.session.id, holder);
             }
         }
-        // Its messages whose run is installed go on; one it was still
-        // preparing ends with its preparation, which frees what it held of its
-        // chat and nothing another window's send holds. Its chat may be one
-        // the window no longer showed: every session is brought up to date, so
-        // a message that never went is given back there.
+        // A message the window was still preparing ends, freeing only what that
+        // send held. Refresh every session, since its chat may not be the one
+        // the window showed: a message that never went is given back there.
         if (this.messages.windowClosing(windowId)) this.scheduleRefresh();
         // While the window still has its viewer: the session keeps what it showed.
         if (viewed) this.drop(viewed, windowId);
@@ -548,10 +509,7 @@ export class InstanceAgentRuns {
         return this.messages.listOnCards();
     }
 
-    /**
-     * The message kept for `threadId` (for a new chat, null) that was never
-     * sent, taken as window `windowId` shows that chat; null when none is.
-     */
+    /** Take the unsent message kept for `threadId` (null: a new chat) as window `windowId` shows that chat. */
     takeUnsentMessage(windowId: string, threadId: string | null): UnsentDraft | null {
         return this.messages.unsent.take(threadId, windowId);
     }
@@ -591,12 +549,10 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Stop the response of `threadId` from a chat list, as the Stop button in
-     * that chat would in its state: a chat parked on a fill stops the fill
-     * and waits no more (`stopParkedFillAtom`); any other stops its run (and
-     * the fill the run waits on). A chat with anything else going (a message
-     * or a resume on its way) is listed as responding (`working`), and that
-     * is what its Stop stops. The chat is not opened, and its end is not
+     * Stop `threadId`'s response from a chat list, as the chat's Stop button
+     * would: a chat parked on a fill stops the fill (`stopParkedFillAtom`);
+     * otherwise what it has going stops (a run and the fill it waits on, or a
+     * message or resume on its way). The chat is not opened and its end is not
      * marked unseen. Resolves with whether there was anything to stop.
      */
     async stopChat(threadId: string): Promise<boolean> {
@@ -618,13 +574,11 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * The chat is about to be deleted: stop what its session has going as
-     * Stop does (the run is cancelled on the server), and the fills its runs
-     * started, which keep the answers they already wrote. Nothing resumes in
-     * the chat afterwards. Resolves once the cancel is sent, with whether the
-     * server may still be ending a response of the chat: one was going, a
-     * fill was, the session still settles (a retry committing), or a Stop in
-     * any window was asked of it within `STOP_SETTLE_MS`.
+     * Before deleting the chat: stop what its session has going, as Stop does,
+     * and the fills its runs started. Nothing resumes in the chat afterwards.
+     * Resolves once the cancel is sent, with whether the server may still be
+     * ending a response (one or a fill was going, the session still settles,
+     * or a Stop was asked within `STOP_SETTLE_MS`).
      */
     async stopForDeletion(threadId: string): Promise<boolean> {
         const entry = this.byThread.get(threadId);
@@ -653,13 +607,12 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * The chat is gone: deleted here (`deletedHere`), or found deleted on the
-     * server. What the instance kept of it goes (its unseen mark, its record
-     * as interrupted, the results of its writes still to be recorded), the
-     * fills it started stop, and its session stops what it still has going
-     * and waits on nothing. Its messages are given up (`giveUpMessages`).
-     * The session ends once nothing views it; nothing of the chat is listed,
-     * counted or marked afterwards. Safe to call again for the same chat.
+     * The chat is gone (deleted here with `deletedHere`, or found deleted on
+     * the server). Drops what the instance kept of it (unseen mark,
+     * interrupted record, unrecorded write results), stops its fills and what
+     * its session has going, and gives up its messages (`giveUpMessages`).
+     * The session ends once nothing views it; the chat is never listed,
+     * counted or marked again. Idempotent.
      */
     chatDeleted(threadId: string, { deletedHere = false, name = null }: { deletedHere?: boolean; name?: string | null } = {}): void {
         if (this.unseen.clear(threadId)) this.publishUnseen();
@@ -686,29 +639,25 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * A chat is deleted in this Zotero, or found deleted: the messages of it
-     * that no message box holds are kept for a new chat at once
-     * (`OutgoingMessages.giveUp`). A delete in this Zotero gives them up as it
-     * starts, whatever its outcome.
+     * A chat was deleted here or found deleted: its messages that no message
+     * box holds are kept for a new chat (`OutgoingMessages.giveUp`). A delete
+     * here calls this as it starts, whatever its outcome.
      */
     giveUpMessages(threadId: string, { name = null, deletedHere = true }: { name?: string | null; deletedHere?: boolean } = {}): void {
         this.messages.giveUp(threadId, name, deletedHere);
     }
 
     /**
-     * Zotero quits or Beaver shuts down: stop taking work, and close each
-     * session's socket now, except the one whose library write
+     * Zotero quits or Beaver shuts down: stop taking work and close each
+     * session's socket now, except the session whose library write
      * `keepOpenOwner` (`sessionOwner`) is still running, so that write is not
-     * cut off midway. Returns the function that closes that one socket once
-     * its write settled (or its wait ended), or null when no session's write
-     * runs. Only the first call acts; `shutdown` closes what is left and ends
-     * the sessions.
+     * cut off midway. Returns the function that closes that socket once the
+     * write settled (or its wait ended), or null. Only the first call acts;
+     * `shutdown` closes what is left and ends the sessions.
      *
-     * The chats the windows show now count as seen, though a window closes
-     * before the socket of its chat does. Each chat's record and mark are
-     * decided as its socket closes (`closeForShutdown`), the chats a window
-     * showed first, so the records of chats no window showed are the newest
-     * (the writing run's comes last).
+     * Chats a window shows now count as seen. Records and marks are decided as
+     * each socket closes (`closeForShutdown`), shown chats first, so records
+     * of unshown chats are the newest (the writing run's last).
      */
     cutOff(reason: string, { keepOpenOwner = null }: { keepOpenOwner?: string | null } = {}): (() => void) | null {
         if (this.stopped) return null;
@@ -729,18 +678,15 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Close the session's socket as the instance goes away
-     * (`closeWSConnectionForShutdownAtom`), once, and decide what its chat
-     * keeps of the shutdown, by the session's work as its socket closes. A
-     * live run waiting only on cards parks, and is neither recorded nor
-     * marked. Any other live run is cut off, and recorded as interrupted when
-     * the server admitted it, so the next start offers to reopen its chat. A
-     * chat no window showed, whose work had a response run and was not
-     * stopped from outside, is marked: `interrupted` when its run is cut off
-     * or it waits on a fill to resume it (`jobWaitAtom`, whatever its socket
-     * does); else, when that work ended but its end is not yet handled (a
-     * response complete, its socket still pending), as it ended
-     * (`outcomeOf`), unless it parked on cards.
+     * Close the session's socket for shutdown (`closeWSConnectionForShutdownAtom`),
+     * once, and decide what its chat keeps:
+     * - a live run waiting only on cards parks: not recorded, not marked;
+     * - any other live run is cut off, and recorded as interrupted if the
+     *   server admitted it, so the next start offers to reopen the chat;
+     * - a chat no window showed, whose work ran a response and was not stopped
+     *   from outside, is marked `interrupted` when its run is cut off or it
+     *   waits on a fill (`jobWaitAtom`); else, if that work ended but its end
+     *   was not yet handled, as it ended (`outcomeOf`) unless it parked on cards.
      */
     private closeForShutdown(entry: SessionEntry, reason: string): void {
         const { session } = entry;
@@ -766,9 +712,8 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Zotero quits or Beaver shuts down: cut the runs off (`cutOff`) if that
-     * has not happened, close every socket still open, and end every session.
-     * Called once writes have settled.
+     * Run `cutOff` if it has not run, close every remaining socket and end
+     * every session. Called once writes have settled.
      */
     shutdown(reason: string): void {
         this.cutOff(reason);
@@ -809,10 +754,7 @@ export class InstanceAgentRuns {
         this.publishActivity();
     }
 
-    /**
-     * The chats with a run going, and whether the limit on chats working at
-     * once is reached (`workingChats`).
-     */
+    /** The chats with a run going, and whether the limit on chats working at once is reached. */
     activitySnapshot(): RunActivitySnapshot {
         const entries: RunActivity[] = [];
         const workingNow = this.workingChats();
@@ -823,9 +765,8 @@ export class InstanceAgentRuns {
             entries.push({
                 threadId: entry.session.store.get(currentThreadIdAtom),
                 sessionId: entry.session.id,
-                // A working chat is responding, whatever cards still show
-                // (a resume applying its answers); one waiting on a fill may
-                // also have parked on cards.
+                // A working chat is responding whatever cards still show; one
+                // waiting on a fill may also have parked on cards.
                 awaiting: isWorking ? null : awaitingOf(entry.session) ?? (parkedOnJob(entry.session) ? parkedCards(entry.session) : null),
                 startedAt: entry.startedAt,
                 working: isWorking,
@@ -834,22 +775,17 @@ export class InstanceAgentRuns {
         return { entries, atCapacity: workingNow.size >= this.capacity };
     }
 
-    /**
-     * The sessions the limit on chats at once counts: those working
-     * (`working`), except a previous account's chat or a deleted one still
-     * settling.
-     */
+    /** The sessions the limit counts: `working` ones, except `revoked` ones. */
     private workingChats(): Set<SessionEntry> {
         return new Set([...this.sessions.values()].filter((entry) => !revoked(entry) && working(entry.session)));
     }
 
     /**
-     * Whether `owner` is a run session's presence holder (`session:<id>`) or
-     * library-operation owner (`run:<id>`, `run:<id>:<n>`) that can no longer
-     * act: its session ended (session ids are never reused), or a stop gave
-     * the session a newer owner since. False for any other owner. The
-     * presence and the mutation queue ask this instead of keeping a record
-     * of every ended session.
+     * Whether `owner`, a session's presence holder (`session:<id>`) or library
+     * operation owner (`run:<id>`, `run:<id>:<n>`), can no longer act: its
+     * session ended (ids are never reused) or a stop gave it a newer owner.
+     * False for any other owner. Presence and the mutation queue ask this
+     * instead of keeping a record of every ended session.
      */
     ownerEnded(owner: string): boolean {
         const match = /^(session|run):([^:]+)(?::\d+)?$/.exec(owner);
@@ -920,8 +856,7 @@ export class InstanceAgentRuns {
                 viewers: () => (entry ? [...entry.holders].flatMap((holder) => this.viewers.get(holder) ?? []) : []),
                 origin: () => viewerOf(entry?.originWindowId ?? null),
                 issuer: () => viewerOf(entry?.issuerWindowId ?? null),
-                // A notice for the window that issued a command reaches it
-                // also once it shows another chat.
+                // Reaches the issuing window even after it switched chats.
                 viewer: (windowId) => this.viewers.get(windowId) ?? null,
                 owner: () => (entry ? sessionOwner(entry.session) : undefined),
                 threadId: () => entry?.session.store.get(currentThreadIdAtom) ?? null,
@@ -961,12 +896,11 @@ export class InstanceAgentRuns {
             capacityRefusal: (purpose) => this.capacityRefusal(created, purpose),
             commandWindow: () => created.issuerWindowId,
             messageRetried: (runId, replacementRunId, retriedBy, edited) => {
-                // Told, if the retry is refused, is the window that retried it;
-                // what the response does once only (opening a table it creates)
-                // happens there too.
+                // A refused retry's notice and once-only effects (opening a
+                // created table) go to the window that pressed Retry.
                 const retrier = retriedBy && this.viewers.has(retriedBy) ? retriedBy : null;
-                // An automatic retry keeps the sender's window; a window that
-                // pressed Retry and closed since gets nothing.
+                // An automatic retry keeps the sender's window; a retrier
+                // that closed since gets nothing.
                 if (retriedBy) created.originWindowId = retrier;
                 this.messages.retried(created, runId, replacementRunId, retrier, edited);
             },
@@ -1033,17 +967,13 @@ export class InstanceAgentRuns {
         });
     }
 
-    /**
-     * Bring the registry's record of a session up to date: the thread it is
-     * indexed under and whether it is busy. A session nothing holds and with
-     * nothing to do leaves the registry.
-     */
+    /** Update the registry's record of a session (indexed thread, busy). An idle session nothing holds leaves the registry. */
     private refresh(entry: SessionEntry): void {
         if (entry.session.ended) return;
         const { session } = entry;
-        // An operation found the chat gone on the server: once the session
-        // has unwound it (no writer, no replacement scheduled), the chat
-        // goes down the deletion path, which refreshes the session itself.
+        // An operation found the chat deleted on the server: once the session
+        // has unwound (no writer, no scheduled replacement), take the deletion
+        // path, which refreshes the session itself.
         if (session.chatGoneOnServer && !currentWriter(session) && session.store.get(scheduledAutoResumeRunIdsAtom).size === 0) {
             this.reportChatGone(session);
             if (session.ended) return;
@@ -1076,7 +1006,7 @@ export class InstanceAgentRuns {
         const ended = !busy && entry.busy;
         entry.busy = busy;
         if (ended) this.responseEnded(entry);
-        // An operation on its agent actions ends in the session too.
+        // A running agent-action operation keeps the session.
         const writingActions = session.store.get(agentActionsInProgressAtom).size > 0;
         if (!busy && !writingActions && entry.holders.size === 0) {
             this.messages.sessionEnds(entry);
@@ -1104,11 +1034,7 @@ export class InstanceAgentRuns {
         return entry.shownAtShutdown || [...entry.holders].some((holder) => this.viewers.has(holder));
     }
 
-    /**
-     * A window shows the chat's history (it views the session, and a load of
-     * the chat's history succeeded, in this window or before): the response
-     * is seen, in every window. A window whose load failed has not seen it.
-     */
+    /** Mark the response seen once a window viewing the session shows the chat's history (a load succeeded). */
     private markSeenIfShown(entry: SessionEntry): void {
         const { store } = entry.session;
         const threadId = store.get(currentThreadIdAtom);
@@ -1124,21 +1050,18 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Whether the server admitted a run of the session's current work: a
-     * response ran. Work that only sent a message the server refused, or that
-     * failed or stopped before the server took it, did not respond; that
-     * message's own notice is its news.
+     * Whether the server admitted a run in the session's current work, i.e. a
+     * response ran. A message refused or failed before admission has its own notice.
      */
     private responded(entry: SessionEntry): boolean {
         return entry.session.admissions > entry.admissionsAtStart;
     }
 
     /**
-     * The session's work ended. Its chat's list entry learns what the run
-     * parked on, if anything. A response no window showed, which did not
-     * park on cards and was not stopped from a list, marks the chat unseen
-     * until it is opened; work in which no response ran (`responded`) marks
-     * nothing. What ended it from outside decides first (`EndCause`).
+     * The session's work ended. Tell the chat's list entry what the run parked
+     * on, and mark the chat unseen if a response ran (`responded`) that no
+     * window showed, did not park on cards and was not stopped quietly. An
+     * outside `EndCause` decides first.
      */
     private responseEnded(entry: SessionEntry): void {
         const { session } = entry;
@@ -1162,9 +1085,8 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Zotero sync stays paused while a run writes to the library (the data
-     * provider pauses it under the run's key): let it resume once the run is
-     * no longer pending, or another run replaces it.
+     * Sync stays paused while a run writes to the library (under the run's
+     * key); let it resume once the run is no longer pending or is replaced.
      */
     private followSyncPause(entry: SessionEntry): void {
         const syncPause = Zotero.Beaver?.syncPause;
@@ -1183,9 +1105,8 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Show what the instance did with kept write results in the chat of
-     * their run: the sessions whose chat holds the run, or is its thread (a
-     * session loading the chat holds no run yet).
+     * Show what the instance did with kept write results in each session whose
+     * chat holds their run or is its thread (a loading session holds no run yet).
      */
     private showUnrecordedResults(event: UnrecordedResultsEvent): Promise<unknown> {
         const shown = [...this.sessions.values()].filter(({ session, threadId }) => {
@@ -1213,7 +1134,7 @@ export class InstanceAgentRuns {
     private end(entry: SessionEntry): void {
         const { session } = entry;
         if (session.ended) return;
-        // At the latest as it ends.
+        // Report a chat found deleted at the latest now.
         if (!this.stopped) this.reportChatGone(session);
         if (session.ended) return;
         this.messages.drop(entry);
@@ -1248,10 +1169,7 @@ export class InstanceAgentRuns {
         logger(`agentRuns: session ${session.id} ended`, 3);
     }
 
-    /**
-     * Why `entry` may not start a new response (`purpose`) now: too many
-     * other chats are working (`working`).
-     */
+    /** Why `entry` may not start a new response (`purpose`) now: too many other chats are `working`. */
     private capacityRefusal(entry: SessionEntry, purpose: WriterPurpose): { title: string; text: string } | null {
         // A chat that is working holds a slot already; one waiting on the
         // user or a fill takes one again for a new response.
@@ -1312,9 +1230,8 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * The chat's external-reference mappings: those of a window that shows it
-     * (the chat's whole history), else those the last such window left, and
-     * over either the references the session's own runs found.
+     * Mappings of a window showing the chat (its whole history), else those the
+     * last such window left, overlaid with the session runs' own references.
      */
     private referencesOf(entry: SessionEntry): ExternalRefContext {
         const holder = [entry.issuerWindowId, entry.originWindowId, ...entry.holders]

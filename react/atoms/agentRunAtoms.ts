@@ -2,11 +2,10 @@
  * Chat runs as the window sees them.
  *
  * Execution lives in the run engine (`src/services/agentRuns/runEngine`), whose atoms
- * this module re-exports; it runs in the plugin realm, in the run session of
- * the chat the window shows, which the window reaches through its port. What
- * stays here is the window's half of a send: assembling the prompt from the
- * composer and the window's context, and clearing the composer once the run
- * is accepted.
+ * this module re-exports; it runs in the plugin realm, in the session of the
+ * chat the window shows, reached through its port. What stays here is the
+ * window's half of a send: assembling the prompt from the composer and window
+ * context, and clearing the composer once the run is accepted.
  */
 
 import { atom, Getter, Setter } from 'jotai';
@@ -87,55 +86,45 @@ export * from '../../src/services/agentRuns/runEngine';
 type ComposerDraft = ReturnType<typeof readComposerDraft>;
 
 /**
- * A message on its way, bound to the chat it was typed in. A message goes
- * out in its chat also when the window shows another by the time it can go,
- * so everything the send reads of the window is read when the user sends it
- * (`captureSend`): the window's state then belongs to the chat it shows.
+ * A message on its way, bound to the chat it was typed in. The message goes
+ * out in that chat even if the window shows another one by then, so every
+ * window read happens at send time (`captureSend`), while the window state
+ * still belongs to that chat.
  */
 export interface SendTicket {
-    /** The port of the chat's session, as the window viewed it when the message was sent. */
+    /** The chat's session port at send time. */
     port: SessionPort;
-    /** The window's navigation when the message was sent. */
+    /** `threadNavigationSeqAtom` at send time. */
     navigation: number;
     generation: number;
-    /**
-     * What goes back to the chat if the message is not sent: the box, when the
-     * message is what the box held; else the message itself, with the
-     * attachments it takes from the box.
-     */
+    /** What goes back if not sent: the whole box if the message owns it, else its text alone. */
     draft: ComposerDraft;
-    /** Whether the message is the message box's own, and takes the box (`captureSend`). */
+    /** The message owns the message box and takes it along (`captureSend`). */
     fromComposer: boolean;
     inputs: SendInputs;
-    /** Set once the message's run is installed: from then on its chat has it. */
+    /** Set once the message's run is installed in its chat. */
     accepted: boolean;
-    /** The message's run, once installed. */
     runId?: string;
-    /** The send as the instance follows it (`SessionPort.beginSend`), once begun (`sendFromTicket`). */
+    /** The instance's handle on this send (`SessionPort.beginSend`). */
     sendToken?: string;
-    /** The limit let the message through before it parked the chat's resume: it is not refused for it after. */
+    /** Passed the capacity check before parking the chat's resume; not refused for capacity again. */
     capacityChecked?: boolean;
-    /**
-     * `libraryRevocations` when the message was sent: a library leaving the
-     * searchable scope since makes what was read for it stale, and the
-     * message is not sent.
-     */
+    /** `libraryRevocations` at send time; a later revocation makes the inputs stale and the message is not sent. */
     revocations: number;
-    /** The chat's Stops before this send, to tell that the user stopped it. */
+    /** The chat's Stop count at send time, to detect a Stop. */
     stopsBefore: number;
 }
 
 /**
- * What a send reads of the window, read when the user sends. A message that
- * is not the message box's own (`ownsBox` false) takes nothing of the box:
- * no attachments, filters or staged reader selection, also not in the
- * application state it reports.
+ * Read the window state a send needs. Without `ownsBox`, nothing of the
+ * message box is read: no attachments, filters or staged reader selection,
+ * not even in the reported application state.
  */
 function readSendInputs(get: Getter, ownsBox: boolean) {
     const readState: Getter = ownsBox ? get : (((atom: Parameters<Getter>[0]) =>
         (atom === stagedReaderActionContextAtom ? null : get(atom))) as Getter);
     const applicationState = getApplicationStateProvider()(readState);
-    // Attach a rejection handler at once: a refused send never reads it.
+    // Handle rejection now: a refused send never awaits it.
     void applicationState.catch(() => {});
     return {
         threadId: get(currentThreadIdAtom),
@@ -157,7 +146,7 @@ function readSendInputs(get: Getter, ownsBox: boolean) {
     };
 }
 
-/** The keys of what the chat's runs attached, worked out when first asked for. */
+/** Lazily computed keys of the attachments in the chat's runs. */
 function attachmentKeysOf(runs: readonly AgentRun[]): () => Set<string> {
     let keys: Set<string> | null = null;
     return () => (keys ??= userAttachmentKeysOf(userAttachmentsOf(runs)));
@@ -165,10 +154,7 @@ function attachmentKeysOf(runs: readonly AgentRun[]): () => Set<string> {
 
 type SendInputs = ReturnType<typeof readSendInputs>;
 
-/**
- * The attached items a send leaves out, as read when the user sent it: those
- * validation rejected, and those in a library excluded from Beaver.
- */
+/** Attached items the send leaves out: rejected by validation or in an excluded library. */
 function rejectedItemsOf(inputs: SendInputs): Zotero.Item[] {
     return inputs.items.filter((item) =>
         !inputs.searchableLibraryIds.includes(item.libraryID) ||
@@ -194,8 +180,7 @@ export function captureSend(get: Getter, message: string, fromComposer?: boolean
     const ownsBox = fromComposer ?? (blank || composer.content.trim() === message.trim());
     const port = getSessionPort();
     const inputs = readSendInputs(get, ownsBox);
-    // What goes back if the message is not sent leaves out the items the send
-    // leaves out, wherever it goes back to.
+    // The draft that goes back excludes the items the send excludes.
     const rejected = rejectedItemsOf(inputs);
     const kept = rejected.length ? { ...composer, items: composer.items.filter((item) => !rejected.includes(item)) } : composer;
     return {
@@ -211,7 +196,7 @@ export function captureSend(get: Getter, message: string, fromComposer?: boolean
     };
 }
 
-/** A draft of `message` alone, of a message that takes nothing of the box `composer`. */
+/** A draft holding only `message`, for a message that does not own the box. */
 function messageOnly(composer: ComposerDraft, message: string): ComposerDraft {
     return {
         ...composer,
@@ -228,7 +213,7 @@ function messageOnly(composer: ComposerDraft, message: string): ComposerDraft {
     };
 }
 
-/** Whether the window still shows the chat `ticket`'s message was typed in, with nothing navigated since. */
+/** Whether the window has not navigated since `ticket` was captured. */
 function stillShown(ticket: SendTicket): boolean {
     return windowStore.get(threadNavigationSeqAtom) === ticket.navigation;
 }
@@ -236,24 +221,20 @@ function stillShown(ticket: SendTicket): boolean {
 export { sendingInShownChatAtom, stopMessageOnItsWayAtom } from './messagesOnTheirWay';
 
 /**
- * Whether the message of `ticket` went no further: its own Stop
- * (`SessionPort.cancelSend`), a Stop of its chat, or the instance no longer
- * following it.
+ * Whether the message was stopped: its own Stop (`SessionPort.cancelSend`), a
+ * Stop of its chat, or the instance no longer following it.
  */
 function stoppedSince(ticket: SendTicket): boolean {
     return !ticket.port.sendGoesOn(ticket.sendToken) || ticket.port.stops() !== ticket.stopsBefore;
 }
 
 /**
- * The one check of a send's way out, on the window's side. A send waits
- * several times (its slash actions resolve, a parked resume is set aside, the
- * chat is checked, the message is assembled); every step the window runs asks
- * this after its wait and before it changes anything of the chat, and the
- * engine asks the same record before it applies the chat's check
- * (`SessionPort.sendGoesOn`). Once the user stopped the message, its window
- * closed or another account signed in, it throws `thread_operation_canceled`:
- * the send ends there, and `sendFromTicket` gives the message back. Its chat
- * is still the one it was sent in: the ticket holds that chat's port.
+ * The window-side cancellation check of a send. A send awaits several times
+ * (slash actions, parking a resume, the chat check, prompt assembly); call
+ * this after every await and before writing anything to the chat. The engine
+ * checks the same record (`SessionPort.sendGoesOn`). Throws
+ * `thread_operation_canceled` once the message was stopped, its window closed
+ * or the account changed; `sendFromTicket` then gives the message back.
  */
 export function assertSendGoesOn(ticket: SendTicket): void {
     if (!sendGoesOn(ticket)) {
@@ -261,12 +242,12 @@ export function assertSendGoesOn(ticket: SendTicket): void {
     }
 }
 
-/** Whether the message of `ticket` may still go on its way (`assertSendGoesOn`). */
+/** See `assertSendGoesOn`. */
 function sendGoesOn(ticket: SendTicket): boolean {
     return !stoppedSince(ticket) && ticket.generation === getCredentialGeneration();
 }
 
-/** The message box, emptied: the message it held is on its way. */
+/** Empty the message box once its message is on its way. */
 function emptyMessageBox(set: Setter): void {
     set(clearComposerAtom);
     set(removePopupMessagesByTypeAtom, ['items_summary']);
@@ -277,14 +258,13 @@ function emptyMessageBox(set: Setter): void {
 }
 
 /**
- * Send the message of `ticket` with `send`, then give it back to its chat
- * when it did not go: to the message box when the window still shows that
- * chat, else to the instance, which keeps it for the chat and says so.
- * Returns whether the message went (its run was installed).
+ * Send `ticket`'s message with `send`. If its run is not installed, give the
+ * message back: to the message box while the window still shows its chat,
+ * else to the instance, which keeps it for the chat and tells the user.
+ * Returns whether the run was installed.
  *
- * The message leaves the message box at the click: it is on its way, and
- * what the user types meanwhile is a message of its own. One that does not
- * go comes back after what the box holds by then.
+ * An owning message leaves the box at the click, so text typed meanwhile is a
+ * new message; a message that comes back is appended after it.
  */
 export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicket, send: () => Promise<unknown>): Promise<boolean> {
     const chat = ticket.port.sessionId;
@@ -293,14 +273,11 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         return false;
     }
     set(messagesOnTheirWayAtom, withMessageOnItsWay(chat, ticket));
-    // A message refused earlier and left in the box is sent now, or refused
-    // again; a message from elsewhere leaves it, and its following, as it is.
+    // Restored text in the box goes with an owning message; otherwise the box stays followed.
     if (ticket.fromComposer) stopFollowingMessageBox();
-    // The instance follows the message until its outcome is known, also
-    // should this window close meanwhile.
+    // The instance tracks the message until its outcome is known, even if the window closes.
     const sendToken = ticket.port.beginSend(toUnsentDraft(ticket.draft));
     ticket.sendToken = sendToken;
-    // A message of the box's own takes it along; any other leaves it as it is.
     if (ticket.fromComposer) emptyMessageBox(set);
     try {
         await send();
@@ -310,7 +287,7 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         set(messagesOnTheirWayAtom, withMessageOnItsWay(chat, null));
     }
     if (ticket.accepted) return true;
-    // A Stop is the user's own doing: the message is kept without a word.
+    // A stopped message is kept without a notice.
     const stopped = stoppedSince(ticket);
     // The instance decides whether it is the box's again: only while the
     // window shows its chat, and not once it gave the message up (its chat
@@ -318,9 +295,8 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     // instance keeps it for its chat, or for a new chat, itself.
     const { inMessageBox, refused } = ticket.port.sendNotInstalled(sendToken, stillShown(ticket), { silent: stopped });
     if (inMessageBox) {
-        // Back after whatever the box holds by now, which is kept too. The
-        // restore says it is back, unless a refusal said why already or the
-        // user stopped it.
+        // Appended after the box's current content. Announce the restore
+        // unless a refusal already explained it or the user stopped it.
         const draft = ticket.draft;
         const notice = refused || stopped ? undefined : '';
         set(restoreUnsentDraftAtom, { draft: { ...toUnsentDraft(draft), notice }, items: draft.items, readerItem: draft.readerAction?.item ?? null });
@@ -330,11 +306,10 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
 }
 
 /**
- * Run a send under the chat's writer lease, held by the session of the chat
- * the message was typed in (`ticket`): it claims the chat and reads
- * admission first. `operation` gets the window's setter and the session's,
- * both guarded by the lease, and the lease's scope. Neither depends on the
- * chat the window shows: the message goes out in its own.
+ * Run a send under the writer lease of the ticket's session (claims the chat
+ * and reads admission first). `operation` gets the window and session
+ * setters, both guarded by the lease, and the lease scope. Neither depends on
+ * which chat the window shows now.
  */
 function withThreadWriter<T>(
     set: Setter,
@@ -354,16 +329,15 @@ function withThreadWriter<T>(
 }
 
 /**
- * Before a message is sent while the chat's resume waits for the cards it
- * shows again, park the resume (`parkResumeForMessageAtom`), unless the
- * message cannot go now anyway. Returns whether the message may be sent.
+ * If the chat's resume waits on its cards, park it before the message is sent
+ * (`parkResumeForMessageAtom`), unless the message would be refused anyway.
+ * Returns whether the message may be sent.
  */
 export async function parkResumeForMessage(ticket: SendTicket): Promise<boolean> {
     if (!ticket.port.messageParksResume()) return true;
     assertSendGoesOn(ticket);
     if (ticket.port.refuseAtCapacity(ticket.sendToken)) return false;
-    // Let through now: parking changes the response, so the send is not
-    // refused for the limit after it.
+    // Parking changes the response, so capacity must not refuse the send later.
     ticket.capacityChecked = true;
     return !!(await ticket.port.set('parkResumeForMessage', ticket.sendToken ?? null));
 }
@@ -430,21 +404,20 @@ interface SendWSMessageOptions {
     actions?: PromptAction[];
     /** The feature-credit task this message was started for, from its setup card. */
     featureTask?: string;
-    /** The message is the message box's text (`captureSend`). */
+    /** The message owns the message box (`captureSend`). */
     fromComposer?: boolean;
     /**
-     * The message's ticket, when a caller bound it to its chat already
-     * (`captureSend`) and gives it back itself (`sendFromTicket`).
+     * A ticket the caller already captured (`captureSend`); the caller then
+     * gives the message back itself (`sendFromTicket`).
      */
     ticket?: SendTicket;
 }
 
 /**
- * Send a chat message: assemble the prompt from what the window held when
- * the user sent it (`ticket`), then hand it to the engine, which starts its
- * run in the message's chat. `set` writes the window's state and
- * `sessionSet` the chat's, in the session's store; the message box is
- * written only while the window still shows the chat.
+ * Assemble the prompt from the ticket's send-time inputs and have the engine
+ * start the run in the ticket's chat. `set` writes window state, `sessionSet`
+ * the session's; the message box is written only while the window still
+ * shows the chat.
  */
 const sendWSMessage = async (
         get: Getter,
@@ -455,15 +428,12 @@ const sendWSMessage = async (
         message: string,
         options?: SendWSMessageOptions,
     ) => {
-        // The chat was checked meanwhile. From here on, every wait is
-        // followed by this check before anything is written: the message may
-        // have been stopped, its window closed, or another account signed
-        // in meanwhile.
+        // The writer lease awaited admission. From here on, follow every await
+        // with this check before writing anything.
         assertSendGoesOn(ticket);
         const { port, inputs } = ticket;
         const accountGeneration = ticket.generation;
-        // The message box and the window's context are the chat's only while
-        // the window shows it.
+        // Box and window context belong to the chat only while the window shows it.
         const composerSet = ((...args: Parameters<Setter>) => {
             if (stillShown(ticket)) return (set as (...a: unknown[]) => unknown)(...args);
         }) as Setter;
@@ -750,7 +720,6 @@ const sendWSMessage = async (
             ...(featureTask ? { feature_task: featureTask } : {}),
         };
 
-        // The chat's thread ID (null for a new thread)
         const threadId = inputs.threadId;
 
             // Set temporary thread name for new threads (mirrors backend thread_name_hint[:35])
@@ -758,8 +727,8 @@ const sendWSMessage = async (
                 sessionSet(currentThreadNameAtom, message.substring(0, 35));
             }
 
-            // A library left the searchable scope since the message was sent:
-            // what was read for it may name the library, and it does not go.
+            // A library left the searchable scope since send time; the inputs
+            // may reference it, so the message is not sent.
             if ((Zotero.Beaver?.libraryRevocations ?? 0) !== ticket.revocations) {
                 logger('sendWSMessageAtom: the library scope changed while the message was prepared; not sent', 1);
                 return;
@@ -786,14 +755,12 @@ const sendWSMessage = async (
                 ticket.runId = (port.get('activeRun') as AgentRun | null)?.id;
             });
         } catch (error) {
-            // Once its run is installed, the engine settles the chat
-            // (`startMessageRun`); another account's chat is not written.
+            // Installed runs are settled by the engine (`startMessageRun`); never write after an account change.
             if (ticket.accepted || accountGeneration !== getCredentialGeneration()) return;
-            // The chat stopped being this send's to write (its writer lease
-            // ended): nothing was sent, and the chat is free.
+            // The writer lease ended: nothing was sent and the chat is free.
             if ((error as { code?: string } | null)?.code === 'thread_operation_canceled') return;
             logger('sendWSMessageAtom: Unexpected error:', error, 1);
-            // A message that no longer goes shows nothing of its failure.
+            // A stopped or canceled message shows no error.
             if (!sendGoesOn(ticket)) return;
             sessionSet(wsErrorAtom, {
                 event: 'error',
@@ -802,28 +769,27 @@ const sendWSMessage = async (
                 is_retryable: true,
             });
         } finally {
-            // A message that did not go leaves the chat free.
             if (!ticket.accepted && accountGeneration === getCredentialGeneration()) sessionSet(isWSChatPendingAtom, false);
         }
     };
 
 /**
- * Send a chat message in the chat the window shows. Once sent, it goes out in
- * that chat whatever the window shows next; if it cannot go, it goes back to
- * that chat's message box (`sendFromTicket`). Resolves to whether it went.
+ * Send a message in the chat the window shows. It stays bound to that chat
+ * whatever the window shows next; if it cannot go, it returns to that chat's
+ * message box (`sendFromTicket`). Resolves to whether its run was installed.
  */
 export const sendWSMessageAtom = atom(null, (get, set, message: string, options?: SendWSMessageOptions): Promise<boolean> => {
     const send = (ticket: SendTicket) => withThreadWriter(set, (guardedSet, guardedSessionSet, scope) =>
         sendWSMessage(get, guardedSet, guardedSessionSet, scope, ticket, message, options), ticket);
-    // Sent as part of a composed message, which gives it back itself.
+    // The caller captured the ticket and gives the message back itself.
     if (options?.ticket) {
         const ticket = options.ticket;
         return send(ticket).then(() => ticket.accepted);
     }
     const ticket = captureSend(get, message, options?.fromComposer);
     return sendFromTicket(get, set, ticket, async () => {
-        // Claims the writer in the same tick as the click unless a resume
-        // must be parked first, so a second click finds it taken.
+        // Claim the writer in the click's tick (unless a resume must be parked
+        // first), so a second click finds it taken.
         if (!ticket.port.messageParksResume()) return send(ticket);
         if (await parkResumeForMessage(ticket)) return send(ticket);
     });
@@ -833,8 +799,7 @@ export const sendWSMessageAtom = atom(null, (get, set, message: string, options?
  * Clear the current thread and start fresh
  */
 export const clearThreadAtom = atom(null, (_get, set) => {
-    // A run going in the chat shown goes on in its session. Once the
-    // instance shuts down the window clears nothing.
+    // A running chat keeps running in its session. After shutdown, clear nothing.
     if (!showChatSession(null)) return;
     const chat = runSessionStore();
     chat.set(threadRunsAtom, []);

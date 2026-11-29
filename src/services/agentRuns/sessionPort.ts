@@ -11,9 +11,10 @@
  * knows which window a command came from: its dialogs show there, and the
  * window that sends a message is the one its run's once-only effects go to.
  *
- * Calls are synchronous, in-process calls. A session outlives the windows
- * that view it, so what a window passes in is copied into the session's realm
- * (`copyIn`).
+ * Calls are in-process calls; some return promises. A session outlives the
+ * windows that view it, so data a window passes in is copied into the
+ * session's realm (`copyIn`); callbacks are called by reference, and a wait on
+ * a window's promise ends when that window detaches (`untilDetached`).
  */
 
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
@@ -51,15 +52,15 @@ export interface WriterScope {
     /** Write session state or start a named action, guarded by the lease. */
     set(name: string, ...args: unknown[]): unknown;
     /**
-     * Raise the chat's pending flag as this preparation's own: should the
-     * preparation's window close before it starts its run, the flag is
-     * lowered again, and only while it is still this preparation's.
+     * Raise the chat's pending flag on behalf of this preparation. If the
+     * window closes before the run starts, the flag is lowered again, but only
+     * while this preparation still owns it.
      */
     beginPending(): void;
     /**
      * Start the run of an assembled message. `onAccepted` runs once the run is
-     * installed, unless the window closed meanwhile. A message the server
-     * refuses goes back to its chat through the instance (`OutgoingMessages`).
+     * installed, unless the window has closed. A message the server refuses is
+     * given back by the instance (`OutgoingMessages`).
      */
     startMessageRun(submission: MessageSubmission, onAccepted?: () => void): Promise<void>;
 }
@@ -79,24 +80,21 @@ export interface SessionPort {
     /** Whether the session holds its chat's writer lease. */
     hasWriter(): boolean;
     /**
-     * Whether the session has work going: a message being prepared, a run,
-     * a stop or retry settling, or a fill it waits on. A busy session goes on
+     * Whether the session has work going (a message being prepared, a run, a
+     * stop or retry settling, a fill it waits on). A busy session stays alive
      * when no window views it.
      */
     isBusy(): boolean;
     /** Increases whenever the session starts writing to its chat (a run, a retry). */
     writerSeq(): number;
-    /** Whether this port's window sent the session's latest message: once-only window effects of its run happen there. */
+    /** Whether this port's window sent the latest message; the run's once-only window effects go there. */
     isOrigin(): boolean;
     retryCommitInFlight(logPrefix: string): boolean;
     messageParksResume(): boolean;
     isApprovalAnswerHeld(actionId: string): boolean;
 
     // --- Commands ----------------------------------------------------------
-    /**
-     * Settle the blocked chat against the server's history, once for every
-     * window that shows it (`settleBlockedThread`).
-     */
+    /** Settle the blocked chat against the server's history, once for all windows (`settleBlockedThread`). */
     reconcileThread(): Promise<boolean>;
     /** Forget the chats whose next reconcile would settle a lost run. */
     clearSettlingThreads(): void;
@@ -106,62 +104,49 @@ export interface SessionPort {
      */
     withThreadWriter<T>(operation: (scope: WriterScope) => Promise<T>, options?: { capacityChecked?: boolean; sendToken?: string | null }): Promise<T | undefined>;
     /**
-     * Refuse a message now when too many chats are working, saying why: for
-     * a send that must change the chat on its way (park its resume) and may
-     * only do so once it can go (`sendToken`: the send it refuses). Returns
-     * whether it was refused.
+     * Refuse a send that must change the chat before it goes (parking a resume)
+     * up front, with a notice, when too many chats are working. Returns whether it refused.
      */
     refuseAtCapacity(sendToken?: string | null): boolean;
-    /** How many Stops the session was asked for: one asked while a message is prepared is the user's, and stops it quietly. */
+    /** How many Stops the session received; a Stop during preparation is the user's and cancels the send quietly. */
     stops(): number;
     /**
-     * Keep a message the window sent that never got to the server, for its
-     * chat: the window that sent it is told, and the chat's message box gets
-     * it back when a window opens the chat.
+     * Keep a message that never reached the server for its chat; the sending window
+     * is told unless `silent`, and the message box gets it back when a window opens the chat.
      */
     keepUnsentMessage(draft: UnsentDraft, reason: string | null, options?: { silent?: boolean }): void;
     /**
-     * A message of the window is on its way, with what its message box held:
-     * the instance follows it until its outcome is known, and gives it back
-     * to its chat if it is not sent, also once the window has closed. Returns
-     * the send's token for the submission (`sendToken`) and
-     * `sendNotInstalled`.
+     * Register a send with the message box contents. The instance tracks it
+     * until its outcome is known and gives it back to the chat if it is not
+     * sent, even after the window closes. Returns the send token used by the
+     * submission and `sendNotInstalled`.
      */
     beginSend(draft: UnsentDraft): string;
     /**
-     * An edited message is sent (`prompt`: its text and chips as the user
-     * left them): the instance follows it from the click, as it follows a
-     * send, so a window closing before it hands the edit to the chat's
-     * session keeps the edit for its chat. The window ends it with
-     * `sendNotInstalled` when the edit stays with it; once the session has
-     * the edit, the session follows it.
+     * Register an edited message (`prompt`: text and chips as the user left
+     * them), tracked like `beginSend` so the edit is kept for its chat if the
+     * window closes before handing it to the session. The window ends it with
+     * `sendNotInstalled` when it keeps the edit; once the session has the
+     * edit, the session tracks it.
      */
     beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
     /**
-     * The send of `beginSend` ended before its run was installed. Returns
-     * whether its message is the window's to put back in its message box
-     * (`inMessageBox`): the window shows its chat, the instance still follows
-     * the send, and its chat is not gone or being deleted; and why the chat
-     * refused it, when it did. Otherwise the instance gives it back itself (to
-     * its chat, or for a new chat once its chat is gone), telling the window
-     * why the chat refused it if it did; `silent` after the user's own Stop,
-     * without a word.
+     * End a `beginSend` send whose run was never installed. The window puts
+     * the message back in its own box only if `inMessageBox` (it shows the
+     * chat), the instance still tracks the send, and the chat is not gone or
+     * being deleted; the result says so, with the chat's refusal reason if
+     * any. Otherwise the instance gives the message back itself (to its chat,
+     * or as a new chat's draft once the chat is gone). `silent` (after the
+     * user's Stop) suppresses the notice.
      */
     sendNotInstalled(token: string, inMessageBox: boolean, options?: { silent?: boolean }): NotInstalled;
-    /**
-     * Whether send `token` may still go on its way: the instance follows it,
-     * the user did not stop it, and its window has not closed before its run
-     * was installed. The window's steps and the engine's ask the same record.
-     */
+    /** Whether send `token` may still proceed: still tracked, not stopped, and its window did not close before the run was installed. */
     sendGoesOn(token: string | null | undefined): boolean;
-    /** The user stopped send `token` before its run was installed: it goes no further. */
+    /** The user stopped send `token` before its run was installed. */
     cancelSend(token: string): void;
     /** Report a resolved attachment to the backend on the session's socket. */
     emitAttachmentResolved(payload: AttachmentResolvedPayload): void;
-    /**
-     * The window, which no longer shows the chat, closed its note preview of
-     * the chat's pending edits: the windows that show the chat may show it.
-     */
+    /** A window that no longer shows the chat closed its note preview; windows showing the chat may now show it. */
     notePreviewReleased(): void;
 
     // --- Development ---------------------------------------------------------
@@ -170,20 +155,16 @@ export interface SessionPort {
 }
 
 /**
- * The owner of a session's library operations and sync pauses: `run:<id>`,
- * then `run:<id>:<n>` once its runs were stopped `n` times while its chat
- * stayed open (`RunSession.ownerGeneration`). Releasing the sync pauses of
- * `run:<id>` (`releaseOwnerRuns`) also releases those of the later owners,
- * whose keys share its prefix.
+ * Owner key of a session's library operations and sync pauses: `run:<id>`, or
+ * `run:<id>:<n>` after `n` stops while the chat stayed open
+ * (`RunSession.ownerGeneration`). Releasing `run:<id>` (`releaseOwnerRuns`)
+ * also releases the later keys, which share its prefix.
  */
 export function sessionOwner(session: RunSession): string {
     return session.ownerGeneration ? `run:${session.id}:${session.ownerGeneration}` : `run:${session.id}`;
 }
 
-/**
- * Whether `session` has work going (`SessionPort.isBusy`). A run waiting on a
- * card counts, and so does a parked run waiting on a fill.
- */
+/** `SessionPort.isBusy`; a run waiting on a card or a parked run waiting on a fill counts. */
 export function sessionBusy(session: RunSession): boolean {
     const { get } = session.store;
     return !!currentWriter(session)
@@ -197,9 +178,9 @@ export function sessionBusy(session: RunSession): boolean {
 }
 
 /**
- * Arguments a window passes to a session atom, copied in. An updater a window
- * passes for a state atom runs in the session's store and builds its value
- * in the window's realm, so what it returns is copied too.
+ * Copy a window's atom arguments into the plugin realm. An updater function
+ * runs in the session's store but builds its value in the window's realm, so
+ * its return value is copied too.
  */
 function copyArgs(args: unknown[]): unknown[] {
     return args.map((arg) =>
@@ -210,27 +191,18 @@ function copyArgs(args: unknown[]): unknown[] {
 
 /** How a window's port reports to the registry. */
 export interface SessionPortOptions {
-    /** Whether the window that holds the port sent the session's latest message. */
     isOrigin?: () => boolean;
     /** The window issued a command: the session's dialogs show there. */
     onCommand?: () => void;
-    /**
-     * The window's message starts its run: the run's once-only window effects
-     * go there, and runs the session starts on its own use `model`.
-     */
+    /** The window's message starts a run: its once-only effects go to this window, and the session's own later runs use `model`. */
     onSend?: (model: ModelConfig | null) => void;
-    /**
-     * The window's messages in the session's chat (`OutgoingMessages`). A port
-     * without them (the registry's own) sends no message of a window.
-     */
+    /** The window's messages in this chat (`OutgoingMessages`); absent on the registry's own port. */
     messages?: WindowMessages;
     /**
-     * A promise of the window that holds the port, or `DETACHED` once that
-     * window has detached (`WindowLifetimes.race`). Absent for a holder that
-     * is not a window: the plugin realm's own operations are not bounded.
+     * Race a promise of the port's window against its detach (`WindowLifetimes.race`).
+     * Absent when the holder is not a window; plugin-realm operations are unbounded.
      */
     untilDetached?: <T>(promise: Promise<T>) => Promise<T | Detached>;
-    /** Whether the window that holds the port has detached. */
     detached?: () => boolean;
 }
 
@@ -268,21 +240,17 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         clearSettlingThreads: () => session.settlingThreads.clear(),
         withThreadWriter: (operation, writerOptions) => {
             command();
-            // A message given back or stopped while it was prepared is not
-            // sent after all, and a window that has closed prepares nothing.
+            // Skip a send that was given back or stopped, and a closed window.
             const token = writerOptions?.sendToken;
             const stillGoing = (): boolean => goesOn(token) && !detached();
             if (!stillGoing()) return Promise.resolve(undefined);
             return withThreadWriter(session, (guardedSessionSet) => {
-                // Closed while the chat's admission was read: nothing of the window runs.
+                // The window closed while admission was read.
                 if (detached()) return Promise.resolve(undefined);
-                // The lease this preparation holds, and its own mark on the
-                // pending flag: what it frees on its window's detach is only
-                // what it holds.
+                // On detach, a preparation frees only its own lease and pending mark.
                 const lease = currentWriter(session);
                 const preparation = Symbol('preparation');
-                // The run the window's message started: the session's own
-                // promise, which settles whatever becomes of the window.
+                // A session promise: it settles even if the window goes away.
                 let started = null as Promise<void> | null;
                 const attached = (): void => {
                     if (detached()) throw canceled('The window that prepared the message closed');
@@ -317,15 +285,14 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
                     if (session.pendingPreparation === preparation) session.pendingPreparation = null;
                 };
                 if (!options.untilDetached) return prepared.finally(ended);
-                // The window's preparation ends with its window: what it
-                // started goes on as the session's, and only that is waited for.
+                // Never wait on the window's promise past its detach: after
+                // detach, wait only for the run it started, which the session owns.
                 return options.untilDetached(prepared).then((result) => {
                     if (result !== DETACHED) return result;
                     const run = started as Promise<void> | null;
                     if (!run) {
-                        // Nothing was started: the pending flag goes if this
-                        // preparation raised it, and the lease is released as
-                        // the preparation ends (`withThreadWriter`).
+                        // Nothing started: lower the pending flag if this preparation raised
+                        // it and still holds the lease; `withThreadWriter` releases the lease.
                         if (session.pendingPreparation === preparation && ownsWriter(session, lease)) store.set(isWSChatPendingAtom, false);
                         return undefined;
                     }

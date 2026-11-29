@@ -20,7 +20,7 @@ import {
     sortThreadsByUpdatedAt,
 } from "../atoms/threadList";
 
-/** Shown when the window's message box moves to a new chat because another device deleted the chat it was in. */
+/** Shown when another device deleted the chat and the window's message moved to a new chat. */
 export const DELETED_ELSEWHERE_NOTICE = "This chat was deleted on another device. Your message is in a new chat.";
 
 export const threadPresenceAtom = atom<ThreadPresenceSnapshot>({
@@ -42,7 +42,6 @@ export const threadHistoryStaleAtom = atom((get) => {
     if (!id) return false;
     const presence = get(threadPresenceAtom);
     const shown = get(shownSessionIdAtom);
-    // Writes of the session shown keep its history current.
     const ownsThread = !!shown && presence.claims.some(
         (claim) => claim.threadId === id && claim.ownerId === claimHolderOf(shown),
     );
@@ -75,25 +74,23 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
     };
     const removeView = store.sub(currentThreadIdAtom, view);
     view();
-    // A chat deleted in this Zotero, from any window, or found deleted on
-    // the server: this window leaves it for a new chat, keeping what its
-    // message box holds. A message on its way into the chat, or kept for it,
-    // is kept for a new chat by the instance (`InstanceAgentRuns.chatDeleted`):
-    // the new chat takes it, which says why. When text moved to the new chat
-    // because another device deleted the chat, the window says so; typing in
-    // a chat the user deleted here needs no word.
+    // When the shown chat is deleted (here or on another device), move the
+    // window to a new chat, keeping its message box. Messages that were on
+    // their way into the chat are kept by `InstanceAgentRuns.chatDeleted` and
+    // taken by the new chat. Only a deletion on another device that moved a
+    // message gets a notice.
     instance.runtime.subscribeWindow(runtime, THREAD_DELETED_EVENT, (detail: { threadId?: string; deletedHere?: boolean } | undefined) => {
         if (!detail?.threadId || store.get(currentThreadIdAtom) !== detail.threadId) return;
         const typed = store.get(currentMessageContentAtom).trim().length > 0;
         void Promise.resolve(store.set(newThreadAtom, { window: runtime.hostWindow, preserveDraft: true, leaveUnsent: true })).then(async (navigation) => {
-            // Only once the new chat is shown: a navigation that overtook it decides what the window shows.
+            // A navigation that overtook this one decides what the window shows.
             if (typeof navigation !== 'number') return;
-            // Only a message of the deleted chat is news here, not one the
-            // window kept for a new chat before (which it takes all the same).
+            // Only a message from the deleted chat is news, not one already
+            // kept for a new chat (which is taken all the same).
             const moved = !!instance.agentRuns?.peekUnsentMessage(runtime.id, null)?.fromDeletedChat;
             const taken = await store.set(takeUnsentMessageAtom, null) && moved;
             if (detail.deletedHere || runtime.status === 'closing' || store.get(threadNavigationSeqAtom) !== navigation) return;
-            // One notice, in place of the one the restore shows.
+            // Replaces the notice the restore shows.
             if (typed || taken) {
                 store.set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Chat deleted', text: DELETED_ELSEWHERE_NOTICE, expire: true });
             }

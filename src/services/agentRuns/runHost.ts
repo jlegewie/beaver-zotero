@@ -68,27 +68,23 @@ export interface RunWarningInput {
 export type UndoConfirmResult = 'undo' | 'skip' | 'cancel';
 
 /**
- * What a command needs of the window that issued it, read when it is issued:
- * the command goes on in its chat when that window shows another chat by
- * the time it is used.
+ * What a command needs from the window that issued it, read at issue time:
+ * by the time the command uses it, that window may show another chat.
  */
 export interface CommandInputs {
     /** The model selected in that window. */
     model: ModelConfig | null;
     userId: string | null;
     /**
-     * Ask whether to undo the applied actions among `actions`, which belong
-     * to the runs a retry removes: in a window that shows the chat, else in
-     * the one that issued the retry while it is open; 'cancel' without one.
-     * Returns 'skip' without asking when none was applied.
+     * Ask whether to undo the applied actions among `actions` (from the runs a
+     * retry removes), in a window that shows the chat, else in the issuing
+     * window while it is open; 'cancel' without either. Returns 'skip' without
+     * asking when none was applied.
      */
     confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
 }
 
-/**
- * What a window wrote in its PDF reader for annotations of the older
- * per-annotation types (`RunHost.writeAnnotations`), by action id.
- */
+/** Result of `RunHost.writeAnnotations`, by action id. */
 export interface ReaderAnnotationWrite {
     successes: Array<{ actionId: string; result: Record<string, any> }>;
     failures: Array<{ actionId: string; error: string; errorDetails?: Record<string, any> }>;
@@ -104,9 +100,9 @@ export interface RunHost {
     /** Choices the user made on a merge-items approval card. */
     actionChanges(actionId: string): MergeItemsChoices | undefined;
     /**
-     * Ask, in window `windowId` while it is open, whether an undo may
-     * overwrite the fields the user changed since the action was applied
-     * (`modifiedFields`); false without that window.
+     * Ask in window `windowId`, while it is open, whether an undo may
+     * overwrite `modifiedFields` the user changed since the action was
+     * applied; false without that window.
      */
     confirmOverwrite(windowId: string | null, modifiedFields: string[]): boolean;
 
@@ -114,8 +110,8 @@ export interface RunHost {
 
     /**
      * Show `notice` in every window that shows the chat; with `windowId`, only
-     * in that window, while it is open: a notice about something that window
-     * pressed (a refused message, Retry or edit), which only it holds.
+     * in that window while it is open (for what that window pressed: a
+     * refused message, Retry or edit).
      */
     notify(set: Setter, notice: RunNotice, windowId?: string): void;
     addWarning(set: Setter, warning: RunWarningInput): void;
@@ -134,10 +130,7 @@ export interface RunHost {
     approvalsRemoved(removed: readonly PendingApproval[]): void;
     /** No approval waits any more. */
     approvalsCleared(): void;
-    /**
-     * A window that left the chat closed its note preview of the chat's
-     * pending edits: another window that shows the chat may show it now.
-     */
+    /** A window that left the chat closed its note preview of pending edits; another window may show it now. */
     notePreviewReleased(): void;
     /** Close the note diff previews; with `actionIds`, only one that shows an edit of them. */
     dismissDiffPreview(actionIds?: readonly string[]): void;

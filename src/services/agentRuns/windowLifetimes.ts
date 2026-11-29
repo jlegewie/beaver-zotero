@@ -2,11 +2,10 @@
  * The chat windows attached to the instance's run sessions, and how the
  * plugin realm waits on what they do.
  *
- * A window's promise never settles once the window has closed: its realm stops
- * running, and with it the rest of any async function it was in. The plugin
- * realm therefore never waits on a window's promise without bound. Every such
- * wait also ends when that window detaches (`race`), and the caller goes on
- * without the window's result.
+ * A window's promise never settles once the window has closed: its realm
+ * stops running. The plugin realm therefore never waits on a window's promise
+ * without bound; every such wait also ends when that window detaches (`race`),
+ * and the caller goes on without the window's result.
  */
 
 /** What `WindowLifetimes.race` resolves to once the window detached first. */
@@ -34,9 +33,8 @@ export class WindowLifetimes {
     }
 
     /**
-     * `promise`, a promise of window `windowId`, or `DETACHED` once that
-     * window detaches; at once for a window that is not attached. A wait
-     * holds nothing once it has settled.
+     * Settles with `promise` (a promise of window `windowId`), or with
+     * `DETACHED` once that window detaches, at once if it is not attached.
      */
     race<T>(windowId: string, promise: Promise<T>): Promise<T | Detached> {
         const waits = this.open.get(windowId);

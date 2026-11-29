@@ -402,24 +402,23 @@ async function handleMissingZoteroData(
 type Store = ReturnType<typeof createStore>;
 
 /**
- * A message this window sent was not sent, and is kept for its chat (for a
- * new chat when its chat was deleted). Put it back in the message box when
- * the window shows that chat (a window showing it may take it first:
- * `attachUnsentNoticeProjection`), else say so, with a button that opens the
- * chat (which puts it back there).
+ * A message from this window was not sent and is kept for its chat (or the
+ * next new chat, if the chat was deleted). Put it back in the box if the
+ * window shows that chat, else show a notice whose button opens the chat.
+ * Another window showing the chat may take it first (`attachUnsentNoticeProjection`).
  */
 async function messageNotSent(view: Store, { threadId, threadName, reason, deletedChat }: UnsentNotice, generation: number): Promise<void> {
     if (await view.set(takeUnsentMessageAtom, threadId)) return;
-    // Nothing of an account is said once another signed in; nor of a message
-    // taken meanwhile by another window, or dropped.
+    // No notice after an account change, or once another window took the
+    // message or it was dropped.
     if (generation !== getCredentialGeneration()) return;
     const runtime = tryGetWindowRuntime(true);
     if (runtime && !Zotero.Beaver?.agentRuns?.peekUnsentMessage(runtime.id, threadId)) return;
     const why = unsentWhy(reason, deletedChat);
     const name = threadName?.trim() ? `“${threadName.trim()}”` : 'that chat';
     view.set(addPopupMessageAtom, {
-        // One per chat, closed once its message is back in a message box,
-        // in this window or another (`attachUnsentNoticeProjection`).
+        // One per chat; closed once the message is back in any window's box
+        // (`attachUnsentNoticeProjection`).
         id: unsentNoticeId(threadId),
         type: 'warning',
         title: 'Message not sent',
@@ -441,7 +440,7 @@ async function messageNotSent(view: Store, { threadId, threadName, reason, delet
     });
 }
 
-/** Numbers the notices about a chat that arrive after its window left it. */
+/** Ids for notices about a chat the window has left. */
 let lateNoticeSeq = 0;
 
 /** The renderer whose store is `view`, as the viewer of the sessions it shows. */
@@ -474,10 +473,9 @@ export function createWindowRunViewer(view: Store): RunViewer {
             const { threadId, ...message } = notice;
             if (!threadId) return windowSet(gate)(addPopupMessageAtom, message);
             if (view.get(currentThreadIdAtom) === threadId) return windowSet(gate)(addPopupMessageAtom, { ...message, chatId: threadId });
-            // About a chat this window left meanwhile (leaving it closed its
-            // notices): still told, for as long as a passing notice shows,
-            // counted from now whether or not it is on screen yet, so it never
-            // shows up later behind newer notices.
+            // The window left this chat (closing its notices). Show a passing
+            // notice timed from now, on screen or not, so it never surfaces
+            // later behind newer notices.
             const id = `late-chat-notice:${++lateNoticeSeq}`;
             windowSet(gate)(addPopupMessageAtom, { ...message, id, chatId: threadId, expire: true });
             setTimeout(() => view.set(removePopupMessageAtom, id), message.duration ?? POPUP_MESSAGE_DURATION);
@@ -499,8 +497,8 @@ export function createWindowRunViewer(view: Store): RunViewer {
             return !!win && confirmOverwriteManualChanges(modifiedFields, win);
         },
         messageNotSent: (notice) => {
-            // After the current task: the window may be switching chats right
-            // now. Not once another account signed in: its chat is not theirs.
+            // Deferred a microtask: the window may be switching chats right now.
+            // Dropped if the account changed meanwhile.
             const generation = getCredentialGeneration();
             void Promise.resolve().then(() => {
                 if (generation === getCredentialGeneration()) return messageNotSent(view, notice, generation);

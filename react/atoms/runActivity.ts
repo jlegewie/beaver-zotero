@@ -1,10 +1,8 @@
 /**
- * The instance's chats with a run going, and its chats whose response ended
- * while no window showed them, as this window shows them: in the "Needs your
- * input" and "Responding" groups of every chat list, as row marks, on the
- * chat-history button, and as the composer's notice when the limit on chats
- * working at once is reached. Projected from `addon.agentRuns`
- * (`react/runtime/runActivityProjection.ts`).
+ * This window's projection of the registry's run activity
+ * (`src/services/agentRuns/runActivity.ts`, filled by
+ * `react/runtime/runActivityProjection.ts`), and what chat lists, row marks,
+ * the chat-history button and the composer's limit notice derive from it.
  */
 
 import { atom, useAtomValue } from 'jotai';
@@ -13,16 +11,14 @@ import { awaitingInputLabel, type AwaitingInput } from '../../src/services/threa
 
 export const runActivityAtom = atom<readonly RunActivity[]>([]);
 
-/** Whether as many chats work as the limit allows (the instance's own rule). */
+/** The instance's `atCapacity`. */
 export const runAtCapacityAtom = atom(false);
 
-/** The chats whose response ended while no window showed them, by thread id. */
 export const unseenChatsAtom = atom<UnseenChats>({});
 
 /** The run session of the chat this window shows. */
 export const shownSessionIdAtom = atom<string | null>(null);
 
-/** The activity of each chat with a run going, by thread id. */
 export const runActivityByThreadAtom = atom((get) => {
     const byThread = new Map<string, RunActivity>();
     for (const entry of get(runActivityAtom)) if (entry.threadId) byThread.set(entry.threadId, entry);
@@ -30,9 +26,9 @@ export const runActivityByThreadAtom = atom((get) => {
 });
 
 /**
- * Why a message sent in the shown chat would be refused now: the limit is
- * reached and this chat is not one of the working ones. Null when it would
- * not be. `working` is how many chats work.
+ * Non-null when a message sent in the shown chat would be refused: the limit
+ * is reached and this chat is not working. `working` is the number of working
+ * chats.
  */
 export const sendAtCapacityAtom = atom((get): { working: number } | null => {
     if (!get(runAtCapacityAtom)) return null;
@@ -47,10 +43,7 @@ export type ThreadRunStatus =
     | { kind: 'running' }
     | { kind: 'awaiting'; awaiting: AwaitingInput };
 
-/**
- * The run status of a chat in a thread list: its live session's while it has
- * one, else what the backend reports of a parked run (`awaiting_input`).
- */
+/** A thread row's run status: from its live session if any, else from the backend's `awaiting_input`. */
 export function threadRunStatus(activity: RunActivity | undefined, awaitingInput?: AwaitingInput | null): ThreadRunStatus | null {
     if (activity) return activity.awaiting ? { kind: 'awaiting', awaiting: activity.awaiting } : { kind: 'running' };
     return awaitingInput ? { kind: 'awaiting', awaiting: awaitingInput } : null;
@@ -62,7 +55,7 @@ export function threadRunStatusLabel(status: ThreadRunStatus | null): string {
     return status.kind === 'running' ? 'responding' : awaitingInputLabel(status.awaiting).toLowerCase();
 }
 
-/** How an unseen chat's response ended, as its row says it. */
+/** The row label for an unseen chat's outcome. */
 export function unseenLabel(outcome: UnseenOutcome): string {
     switch (outcome) {
         case 'failed':
@@ -77,27 +70,24 @@ export function unseenLabel(outcome: UnseenOutcome): string {
 /** What a chat row shows of its run, in every chat list. */
 export interface ThreadRowMarks {
     status: ThreadRunStatus | null;
-    /** How its response ended, while no window has shown it since. */
     unseen: UnseenOutcome | undefined;
-    /** Both, as the row's accessible label says them ("responding", "new response"). */
+    /** Status and outcome as accessible-label words ("responding", "new response"). */
     words: string[];
 }
 
-/** The run marks of a chat row. */
 export function threadRowMarks(activity: RunActivity | undefined, unseen: UnseenOutcome | undefined, awaitingInput?: AwaitingInput | null): ThreadRowMarks {
     const status = threadRunStatus(activity, awaitingInput);
     const words = [threadRunStatusLabel(status), unseen ? unseenLabel(unseen).toLowerCase() : ''].filter(Boolean);
     return { status, unseen, words };
 }
 
-/** `threadRowMarks` of a row, following the activity and the unseen chats. */
+/** `threadRowMarks`, subscribed to the activity and unseen atoms. */
 export function useThreadRowMarks(thread: { id: string; awaitingInput?: AwaitingInput | null }): ThreadRowMarks {
     const activity = useAtomValue(runActivityByThreadAtom).get(thread.id);
     const unseen = useAtomValue(unseenChatsAtom)[thread.id];
     return threadRowMarks(activity, unseen, thread.awaitingInput);
 }
 
-/** A chat as the groups need it. */
 interface AttentionThread {
     id: string;
     updatedAt: string;
@@ -106,24 +96,22 @@ interface AttentionThread {
 
 /** The chats that need the user or are responding, as every chat surface shows them. */
 export interface ChatAttention<T> {
-    /** Waiting for the user: live cards first (most recently started first), then parked runs (most recently updated first). */
+    /** Live cards (newest start first), then parked runs (newest update first). */
     needsInput: T[];
-    /** Responding, a chat waiting on a fill included; most recently started first. */
+    /** Includes chats waiting on a fill; newest start first. */
     responding: T[];
     /**
-     * How many chats other than the shown one are in each group. A chat with
-     * a run going that no list knows yet (a new chat the server has not named)
-     * counts, though it has no row.
+     * Per-group counts excluding the shown chat. A running chat without a row
+     * yet (no thread id) still counts.
      */
     counts: { needsInput: number; responding: number };
 }
 
 /**
- * Which chats need the user and which are responding: the chats with a run
- * going, by the instance's activity, and the chats whose parked run waits on
- * cards (`awaitingInput`). Chats the list hides (`listed` false, another
- * Zotero profile's) are neither listed nor counted. The chat this window
- * shows is listed but not counted.
+ * Group chats into "needs input" and "responding" from the instance's
+ * activity plus parked runs (`awaitingInput`). Chats with `listed` false
+ * (e.g. another Zotero profile's) are neither listed nor counted; the shown
+ * chat is listed but not counted.
  */
 export function deriveChatAttention<T extends AttentionThread>({ activity, entities, listed, shown }: {
     activity: readonly RunActivity[];
@@ -158,10 +146,7 @@ export function deriveChatAttention<T extends AttentionThread>({ activity, entit
     return { needsInput: [...live, ...parked], responding, counts };
 }
 
-/**
- * The pinned chats and date groups of a list without the chats the two
- * attention groups list, so each chat is listed once.
- */
+/** Remove the attention groups' chats from the pinned and date groups, so each chat is listed once. */
 export function withoutAttentionChats<T extends { id: string }, G extends { threads: T[] }>(
     attention: { needsInput: readonly T[]; responding: readonly T[] },
     pinned: readonly T[],

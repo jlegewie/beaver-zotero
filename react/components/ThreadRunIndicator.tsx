@@ -9,10 +9,9 @@ import { unseenLabel, type ThreadRunStatus } from '../atoms/runActivity';
 import type { UnseenOutcome } from '../../src/services/agentRuns/runActivity';
 
 /**
- * Marks a chat in a thread list by its run: a spinner while a response is
- * going, the awaiting-input dot while it waits for the user. Hidden from
- * screen readers: the row's label carries the same text
- * (`threadRunStatusLabel`).
+ * A thread row's run mark: a spinner while responding, the awaiting-input dot
+ * while waiting for the user. Hidden from screen readers; the row's label
+ * carries the same text (`threadRunStatusLabel`).
  */
 const ThreadRunIndicator: React.FC<{ status: ThreadRunStatus | null }> = ({ status }) => {
     if (!status) return null;
@@ -27,10 +26,9 @@ const ThreadRunIndicator: React.FC<{ status: ThreadRunStatus | null }> = ({ stat
 };
 
 /**
- * Marks a chat whose response ended while no window showed it and that did
- * not finish: it failed or was stopped before it finished. The row's title
- * is bold either way; a finished one needs no other mark. Hidden from screen
- * readers: the row's label says how it ended (`unseenLabel`).
+ * Marks an unseen chat whose response failed or was stopped (an unseen
+ * finished one is marked only by its bold title). Hidden from screen readers;
+ * the row's label says how it ended (`unseenLabel`).
  */
 export const UnseenMark: React.FC<{ outcome: UnseenOutcome }> = ({ outcome }) => {
     if (outcome === 'finished') return null;
@@ -43,10 +41,7 @@ export const UnseenMark: React.FC<{ outcome: UnseenOutcome }> = ({ outcome }) =>
     );
 };
 
-/**
- * Stop on a responding chat's row: stops that chat as the Stop button in it
- * would, without opening it. `className` places it among the row's actions.
- */
+/** Stop button on a responding chat's row; stops the chat without opening it. */
 export const StopChatButton: React.FC<{ threadId: string; name: string; className?: string }> = ({ threadId, name, className = '' }) => (
     <Tooltip content="Stop response" showArrow singleLine>
         <IconButton

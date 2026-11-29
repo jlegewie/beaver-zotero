@@ -4,7 +4,7 @@
  * It owns connecting and reattaching, stream events, decision cards, stop,
  * retry, resume and parked-run resumes, and settlement with the server. It
  * writes only its session's store, applying each event as it arrives, and
- * reaches the windows that show its chat only through the session's host (`RunHost`):
+ * reaches the windows showing its chat only through the session's host (`RunHost`):
  * selections, notices, dialogs, agent actions, and the window-side work that
  * follows stream events. What the engine keeps between events lives on its
  * `RunSession`, never at module level.
@@ -407,9 +407,8 @@ async function truncateThreadOnServer(
         return 'ok';
     } catch (error) {
         if ((error as { code?: string })?.code === "thread_busy") return "busy";
-        // The chat is gone (deleted on another device): recorded on the
-        // session, and the retry ends as for any refusal. The registry takes
-        // the chat down the deletion path once the session has unwound.
+        // The chat was deleted elsewhere: record it on the session and end the
+        // retry as refused; the registry runs the deletion path after unwinding.
         if (isThreadNotFound(error) && threadsGeneration !== undefined) {
             logger(`${logPrefix}: the chat is gone; not retried`, 1);
             session.chatGoneOnServer = { threadId, generation: threadsGeneration, error };
@@ -422,9 +421,9 @@ async function truncateThreadOnServer(
 }
 
 /**
- * Log why an operation that starts a run failed. Losing the chat's writer
- * (`thread_operation_canceled`: the user's Stop, a closed window, the chat
- * leaving the scope) is an expected end, not an error.
+ * Log why an operation that starts a run failed. Losing the writer
+ * (`thread_operation_canceled`: Stop, a closed window, the chat leaving the
+ * scope) is an expected end, not an error.
  */
 function logOperationFailure(logPrefix: string, error: unknown): void {
     if ((error as { code?: string } | null)?.code === 'thread_operation_canceled') logger(`${logPrefix}: canceled`, 3);
@@ -432,11 +431,10 @@ function logOperationFailure(logPrefix: string, error: unknown): void {
 }
 
 /**
- * The server answered the history of `threadId` as empty while the chat shows
- * runs: it reads a chat it no longer has that way. Ask for the chat itself; a
- * 404 is recorded on the session (`RunSession.chatGoneOnServer`), for the
- * registry to take the chat down the deletion path once the caller unwound.
- * Returns whether the chat is gone.
+ * The server returned an empty history for `threadId` while the chat shows
+ * runs, which is how it reads a deleted chat. Fetch the chat itself; a 404 is
+ * recorded on the session (`RunSession.chatGoneOnServer`) for the registry's
+ * deletion path. Returns whether the chat is gone.
  */
 async function emptyHistoryMeansGone(session: RunSession, threadId: string): Promise<boolean> {
     const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
@@ -1185,10 +1183,9 @@ function surfaceAndDiagnoseConnectionFailure(
     };
 
     applyPresentation(set);
-    // Refine the error card once the reachability check finishes. By then the
-    // failed request has let go of the chat, so its guarded setter refuses:
-    // the refinement writes the session's state itself, only while the run is
-    // still the chat's active run (checked above).
+    // Refine the error card once the reachability check finishes. The failed
+    // request has released the chat by then, so its guarded setter would refuse:
+    // write the session's store directly, only while the run is still active.
     void reportConnectionFailure({
         evidence,
         run_id: runId,
@@ -1401,7 +1398,7 @@ export function createWSCallbacks(
 
     // Applied in Zotero, but the result never reached the server: record it,
     // whether or not this window still owns the run.
-    // Whose the run's writes are, and what they may touch, as it starts.
+    // The account and library scope the run starts under.
     const runScope = currentRunScope();
     const recordUndeliveredActions = (info: WSUndeliveredActionsInfo) => {
         logger(`WS onUndeliveredActions: run ${info.runId}: ${info.actions.map((action) => action.actionId).join(', ')}`, 1);
@@ -1466,8 +1463,7 @@ export function createWSCallbacks(
 
             // Process tool return results
             if (event.part.part_kind === "tool-return") {
-                // The session keeps the references its run found, for the
-                // note citations of its later writes, with or without a window.
+                // The session keeps found references for note citations in later writes.
                 const references = externalReferencesOfToolReturn(event.part);
                 if (references.length) set(addExternalReferencesToMappingAtom, references);
                 await session.host.processToolReturn(event.part, set);
@@ -1646,7 +1642,7 @@ export function createWSCallbacks(
             set(currentThreadIdAtom, newThreadId);
             set(activeRunAtom, (prev) => prev ? { ...prev, thread_id: newThreadId } : prev);
             const run = session.store.get(activeRunAtom);
-            // Past the claim and tail check: the server has the message.
+            // Past the claim and tail check: the server has admitted the message.
             session.admissions++;
             session.hooks?.messages.admitted(run?.id ?? null);
             const admission = session.store.get(threadAdmissionAtom);
@@ -1713,11 +1709,9 @@ export function createWSCallbacks(
             logger('WS onError:', event, 1);
             const chatGone = isThreadNotFound(event);
             if (chatGone) {
-                // The chat was deleted on another device: recorded on the
-                // session, and the run ends as a failed one. The registry
-                // takes the chat down the deletion path once the run has
-                // unwound; that also keeps a message this run carried for a
-                // new chat.
+                // The chat was deleted elsewhere: record it and fail the run.
+                // The registry runs the deletion path after unwinding, which
+                // also keeps this run's message for a new chat.
                 const id = session.store.get(currentThreadIdAtom);
                 if (id && threadsGeneration !== undefined) {
                     session.chatGoneOnServer = { threadId: id, generation: threadsGeneration, error: event };
@@ -1731,9 +1725,8 @@ export function createWSCallbacks(
                 if (id) set(threadConflictAtom, event.type);
                 if (id && event.type === "thread_busy")
                     setAdmission(set, id, session.store.get(threadAdmissionAtom)?.tailRunId ?? null, 'unknown');
-                // The message the server refused goes back to its chat's
-                // message box, to be sent again once the chat is refreshed: a
-                // window's message whose run is installed (also a retried one).
+                // Give the refused message (installed, or retried) back to the
+                // chat's message box, to send again after a refresh.
                 const shownRunId = session.store.get(activeRunAtom)?.id;
                 const refusedRunId = session.hooks?.messages.pendingRunId();
                 if (refusedRunId && refusedRunId === shownRunId && (!event.run_id || event.run_id === refusedRunId)) {
@@ -1901,8 +1894,7 @@ export function createWSCallbacks(
                             zotero_key: resultData.zotero_key,
                             library_ref: resultData.library_ref,
                         };
-                        // The session keeps it too, for the note citations of
-                        // its later writes, with or without a window.
+                        // The session keeps it too, for note citations in later writes.
                         set(externalReferenceItemMappingAtom, (prev) => ({ ...prev, [externalId]: imported }));
                         session.host.markExternalReferenceImported(set, externalId, imported);
                         logger(`WS onAgentActions: Marked external reference ${externalId} as imported`, 1);
@@ -2181,8 +2173,9 @@ export function createWSCallbacks(
     for (const [name, callback] of Object.entries(callbacks)) {
         if (typeof callback !== 'function') continue;
         guarded[name] = (...args: unknown[]) => {
-            // The results of writes Zotero applied are kept whoever is signed
-            // in now: they are filed under the user who ran them (`runScope`).
+            // Results of applied writes are reported even after an account
+            // change, under the user who ran them (`runScope`); `UnrecordedResults`
+            // decides whether that account and scope may still keep them.
             if (name === 'onUndeliveredActions') return recordUndeliveredActions(args[0] as WSUndeliveredActionsInfo);
             if (generation !== getCredentialGeneration()) return;
             if (!ownsWriter(session, writer) || callbackEpoch !== session.writerCallbackEpoch) {
@@ -2224,7 +2217,7 @@ async function executeWSRequest(
     assertWriter(session, currentWriter(session));
     const admission = get(threadAdmissionAtom);
     if (request.thread_id && admission?.threadId !== request.thread_id) {
-        // The chat's Refresh reads its admission again; the message goes back to its chat.
+        // Refresh re-reads admission; the message goes back to its chat.
         set(threadConflictAtom, 'thread_admission_unavailable');
         session.hooks?.messages.refusedByServer('Refresh the chat before sending again');
         throw new Error("Refresh the chat before sending again.");
@@ -2248,27 +2241,24 @@ async function executeWSRequest(
     // How many attempts this run's connection cost, once it has one.
     let attemptsMade: number | null = null;
 
-    // What the run was set up under: its account, and the libraries it may
-    // read (a library leaving the searchable scope since makes what was read
-    // for it stale).
+    // The account and libraries the run was set up under; a library leaving
+    // the searchable scope makes what was read for the run stale.
     const generation = getCredentialGeneration();
     const revocations = Zotero.Beaver?.libraryRevocations ?? 0;
     /**
-     * Whether the request may still leave: the run is the one started here,
-     * not stopped, its writer still held, the account and the library scope
-     * unchanged. Asked after the last await before the connect, and again by
-     * the transport immediately before it sends the request, since connecting
-     * awaits the server. A Stop, a library-scope change or an account change
-     * in any of those gaps leaves nothing on its way to the server.
+     * Whether the request may still be sent: same run, not stopped, writer
+     * held, account and library scope unchanged. Checked after the last await
+     * before connecting and again by the transport right before sending, since
+     * connecting awaits the server; a Stop or scope/account change in either
+     * gap must send nothing.
      */
     const sendable = (): boolean => !session.clientShutDown
         && ownsLiveRun()
         && generation === getCredentialGeneration()
         && (Zotero.Beaver?.libraryRevocations ?? 0) === revocations;
     /**
-     * The request will not leave. Whatever ended the run (a Stop, the
-     * registry's stop for a scope or account change) has settled it already;
-     * a run still held here has not been told, and is ended as stopped.
+     * The request will not be sent. Whatever ended the run (Stop, a scope or
+     * account change) has settled it; a run still held here is ended as stopped.
      */
     const withdraw = (): void => {
         logger(`executeWSRequest: run ${run.id} is no longer wanted; not sending it`, 1);
@@ -2404,7 +2394,7 @@ export interface MessageSubmission {
     customInstructions?: string;
     runIdOverride?: string;
     permissionsOverride?: Partial<ChargingPermissions>;
-    /** The window's send of the message (`SessionPort.beginSend`), which the registry follows to its outcome. */
+    /** The send token (`SessionPort.beginSend`); the registry tracks the send to its outcome. */
     sendToken?: string | null;
 }
 
@@ -2428,10 +2418,9 @@ function refusalReason(event: WSErrorEvent): string {
  * 6. "run_complete" event → update usage, set status="completed"
  * 7. "done" event → move activeRun to threadRuns, close connection
  *
- * `onAccepted` runs once the run is installed, before it connects: the window
- * clears its composer there. From then on the window's message
- * (`sendToken`) is the chat's installed message, which the server admits or
- * refuses (`SessionMessages`).
+ * `onAccepted` runs once the run is installed, before it connects (the window
+ * clears its composer there). From then on the message (`sendToken`) is the
+ * chat's installed message, which the server admits or refuses (`SessionMessages`).
  */
 export async function startMessageRun(
     session: RunSession,
@@ -2469,9 +2458,9 @@ export async function startMessageRun(
     try {
         await executeWSRequest(session, run, request, get, set);
     } catch (error) {
-        // The run never got going. Its chat is settled here, not by the window
-        // that sent the message, which may have closed by now. A writer lost
-        // meanwhile was taken by whatever ended the run, which settled it.
+        // The run never started. Settle the chat here, not in the sending
+        // window, which may have closed. If the writer was lost, whatever ended
+        // the run took it and settled the chat.
         if (ownsWriter(session, writer)) {
             if ((error as { code?: string } | null)?.code !== 'thread_operation_canceled') {
                 set(wsErrorAtom, {
@@ -2500,11 +2489,11 @@ interface RegenerateRunOptions {
     walkResumeChain: boolean;
     /** Replacement prompt; defaults to the target run's own prompt. */
     editedPrompt?: BeaverAgentPrompt;
-    /** The edit's send, as its window began it at the click (`SessionPort.beginEdit`). */
+    /** The edit's send token (`SessionPort.beginEdit`). */
     editToken?: string | null;
     /** Failure message for the generic error card. */
     failureMessage: string;
-    /** The model of the window that pressed the button, when it read it before preparing the command. */
+    /** The pressing window's model, when read before preparing the command. */
     model?: ModelConfig | null;
     /** The window that pressed the button (`SessionHooks.commandWindow`). */
     retriedBy?: string | null;
@@ -2552,7 +2541,7 @@ async function startRegenerateRunOwned(
     let commit: RetryCommit | undefined;
 
     try {
-        // The model and user of the window that pressed the button.
+        // The pressing window's model and user.
         const { model, userId } = inputs;
         if (!model) {
             logger(`${logPrefix}: No model selected`, 1);
@@ -2767,8 +2756,7 @@ async function startRegenerateRunOwned(
         if (confirmResult === 'cancel') {
             return;
         }
-        // An edited message the instance no longer follows (its chat gave it
-        // up while the user confirmed) changes nothing of the chat.
+        // The instance dropped the edited message while the user confirmed: change nothing.
         if (options.editToken && !session.hooks?.messages.goesOn(options.editToken)) return;
 
         // Commit the removal on the backend before anything local changes.
@@ -2876,8 +2864,8 @@ async function startRegenerateRunOwned(
         // over from the retry control's own loading state.
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
-        // The same message asked again is followed as the message it
-        // replaces was; an edited one replaces it, followed as a send is.
+        // A plain retry keeps tracking the original message; an edit replaces
+        // it and is tracked like a send.
         if (options.editToken) session.hooks?.messages.installed(options.editToken, newRun.id, editedPrompt);
         session.hooks?.messageRetried(targetRun.id, newRun.id, options.retriedBy ?? null, !!editedPrompt);
         set(retryPendingRunIdAtom, null);
@@ -2969,9 +2957,8 @@ export const autoResumeErroredRunAtom = sessionAction('autoResumeErroredRun',
 );
 
 /**
- * The automatic replacement of `failedRunId` has started or given up: it no
- * longer holds the chat. Its writer, kept while the replacement was
- * scheduled, is released unless a run took it over.
+ * The automatic replacement of `failedRunId` started or gave up. Release the
+ * writer held while it was scheduled, unless a run took it over.
  */
 function endScheduledReplacement(session: RunSession, get: Getter, set: Setter, failedRunId: string): void {
     set(scheduledAutoResumeRunIdsAtom, (prev: Set<string>) => {
@@ -3087,9 +3074,8 @@ export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocall
  * User-initiated close: cancel on the backend, then close.
  * Local bookkeeping is shared with shutdown via `abandonActiveRunLocallyAtom`.
  *
- * `runId` names the run the Stop was pressed for, when the control showed
- * one: a run that has replaced it since (a resume, another window's message)
- * is not stopped.
+ * `runId`, when given, is the run the Stop was pressed for; a run that has
+ * replaced it since (a resume, another window's message) is not stopped.
  */
 export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (get, set, runId?: string | null) => {
     const session = sessionOf(get);
@@ -3129,17 +3115,16 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
 });
 
 /**
- * Stop for a session parked on a fill: it waits on the fill with no run
- * going. Stops the fill and ends the wait, so nothing resumes (a resume still
- * being admitted drops the fill's answer, `startParkedResumeOwned`); the next
- * message closes the fill's call. Returns false, doing nothing, while a run
- * is going: Stop then stops the run (`closeWSConnectionAtom`), which stops
- * the fill it waits on. `runId`, when given, names the run the Stop was for:
- * parked on a fill for another run, the session stops nothing (null).
+ * Stop for a session parked on a fill (waiting on it with no run going):
+ * stop the fill and end the wait so nothing resumes (a resume still being
+ * admitted drops the fill's answer, `startParkedResumeOwned`); the next
+ * message closes the fill's call. Returns false when nothing is parked or a
+ * run is going (Stop then goes to `closeWSConnectionAtom`, which also stops
+ * its fill), and null when `runId` names a run other than the parked one.
  *
- * Each Stop asks this first, with what it shows of the chat: the composer
- * while it shows the fill wait, a chat list's row while the chat has nothing
- * else going (`InstanceAgentRuns.stopChat`).
+ * Tried first by the composer while it shows the fill wait, and by a
+ * chat-list row while the chat has nothing else going
+ * (`InstanceAgentRuns.stopChat`).
  */
 export const stopParkedFillAtom = sessionAction('stopParkedFill', (get, set, runId?: string | null): boolean | null => {
     const wait = get(jobWaitAtom);
@@ -3152,8 +3137,7 @@ export const stopParkedFillAtom = sessionAction('stopParkedFill', (get, set, run
 });
 
 /**
- * Close because the instance is going away (Zotero quits or Beaver shuts
- * down): the registry closes each session this way.
+ * Close because Zotero quits or Beaver shuts down; the registry closes each session this way.
  *
  * Sends a 1000 close, not a cancel (cancel is billed as user-stop). Close is
  * synchronous and happens first. Also aborts in-flight connect loops; if the
@@ -3161,8 +3145,8 @@ export const stopParkedFillAtom = sessionAction('stopParkedFill', (get, set, run
  * abandon, so skip.
  *
  * `reason` is logged server-side as the disconnect path. Returns whether a
- * live run was cut off (not parked); it is recorded, so the next start offers
- * to reopen its chat, unless the server never admitted it (`admitted` false).
+ * live run was cut off (not parked); unless `admitted` is false, it is recorded
+ * so the next start offers to reopen its chat.
  */
 export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnectionForShutdown',
     (
@@ -3297,9 +3281,8 @@ export const unmarkApprovalStaleAtom = sessionAction('unmarkApprovalStale',
 export const sendApprovalResponseAtom = sessionAction('sendApprovalResponse',
     (get, set, { actionId, approved, userInstructions }: { actionId: string; approved: boolean; userInstructions?: string | null }) => {
         const session = sessionOf(get);
-        // Only a card still waiting is answered: one answered already, in this
-        // window or another that shows the chat, or whose run has ended, is
-        // gone. An answer that never left may be sent again.
+        // Answer only a card still waiting (not answered in any window, run
+        // not ended). An answer that never left may be sent again.
         if (!get(pendingApprovalsAtom).has(actionId) && !get(staleApprovalActionIdsAtom).has(actionId)) return;
         const actionChanges = approved ? session.host.actionChanges(actionId) : undefined;
         const toolcallId = get(pendingApprovalsAtom).get(actionId)?.toolcallId;
@@ -3348,7 +3331,7 @@ export const approvalVerdictInFlightAtom = atom(false);
 export const beginApprovalVerdictAtom = sessionAction('beginApprovalVerdict',(get, set): boolean => {
     if (get(approvalVerdictInFlightAtom)) return false;
     set(approvalVerdictInFlightAtom, true);
-    // The window that answers holds the claim; it goes when that window closes.
+    // The answering window holds the claim; it is released when that window closes.
     const session = sessionOf(get);
     session.verdictWindow = session.hooks?.commandWindow() ?? null;
     return true;
@@ -3490,7 +3473,7 @@ export const sendAskUserQuestionResponseAtom = sessionAction('sendAskUserQuestio
         cancelled?: boolean;
     }) => {
         const session = sessionOf(get);
-        // Answered already, in this window or another that shows the chat.
+        // Already answered, in any window.
         if (!get(pendingQuestionsAtom).has(toolcallId)) return;
         const answer = askUserQuestionResponse(questionId, answers, cancelled ?? false);
         if (answerParkedCard(session, get, set, toolcallId, answer)) {
@@ -3521,7 +3504,7 @@ export const sendCreditConfirmationResponseAtom = sessionAction('sendCreditConfi
         userInstructions?: string | null;
     }) => {
         const session = sessionOf(get);
-        // Answered already, in this window or another that shows the chat.
+        // Already answered, in any window.
         if (!get(pendingCreditConfirmationsAtom).has(confirmationId)) return;
         if (!ownsWriter(session, currentWriter(session))) return;
         logger(`sendCreditConfirmationResponseAtom: Sending credit confirmation response for ${confirmationId}: ${approved}`, 1);
@@ -3552,7 +3535,7 @@ export const sendBatchApprovalResponseAtom = sessionAction('sendBatchApprovalRes
         userInstructions?: string | null;
     }) => {
         const session = sessionOf(get);
-        // Answered already, in this window or another that shows the chat.
+        // Already answered, in any window.
         if (!get(pendingBatchApprovalsAtom).has(approvalId)) return;
         const toolcallId = get(pendingBatchApprovalsAtom).get(approvalId)?.toolcallId;
         const answer = batchApprovalResponse(approvalId, approved, mode, userInstructions);
@@ -3586,7 +3569,7 @@ export const sendBatchApprovalResponseAtom = sessionAction('sendBatchApprovalRes
 export const sendTableCardResponseAtom = sessionAction('sendTableCardResponse',
     (get, set, response: WSTableCardResponse) => {
         const session = sessionOf(get);
-        // Answered already, in this window or another that shows the chat.
+        // Already answered, in any window.
         if (!get(pendingTableCardsAtom).has(response.card_id)) return;
         const toolcallId = get(pendingTableCardsAtom).get(response.card_id)?.toolcall_id;
         // The card's edits are kept until its call resolves: if the answer
@@ -3681,8 +3664,8 @@ function scheduleParkedAnswerFlush(session: RunSession): void {
 
 
 /**
- * The fill result that resumes the chat's parked run: the fill the session
- * waits on ended, and its call is parked. Read as the resume goes
+ * The fill result that resumes the chat's parked run, if the awaited fill
+ * ended and its call is parked. Read as the resume goes
  * out, so the result is filtered by the library scope as it is then.
  */
 function jobResumeAnswer(session: RunSession, get: Getter): { toolCallId: string; answer: ParkedCardAnswer } | null {
@@ -3693,7 +3676,7 @@ function jobResumeAnswer(session: RunSession, get: Getter): { toolCallId: string
     return { toolCallId: wait.toolCallId, answer: agent.doneAnswer(snapshot, `resume-${wait.toolCallId}`) };
 }
 
-/** Whether the fill's result resumes the run that waited: the fill is done, and the run parked on its call. */
+/** Whether the fill is done and the chat's parked run waits on its call. */
 function fillResumesRun(get: Getter, wait: JobWait, snapshot: TableFillJobSnapshot): boolean {
     return wait.threadId === get(currentThreadIdAtom)
         && snapshot.state === 'done'
@@ -3704,13 +3687,11 @@ function fillResumesRun(get: Getter, wait: JobWait, snapshot: TableFillJobSnapsh
 }
 
 /**
- * End the session's wait on a fill that can no longer resume its run, and
- * say whether it did. A run still going (or reattaching, or a resume being
- * started) settles the wait itself, and a fill still running may yet end the
- * wait. Once the fill has ended (or is gone: its result was dismissed, Zotero
- * dropped it), the wait goes on only while its result can resume the run
- * parked on it: a run that ended any other way (an error, a lost connection)
- * is never resumed.
+ * End the session's wait on a fill that can no longer resume its run; returns
+ * whether it did. Leaves the wait while a run, reattach or resume is going
+ * (they settle it) or the fill is still running. Once the fill has ended or is
+ * gone, the wait stays only if its result can resume the parked run; a run
+ * that ended any other way (an error, a lost connection) is never resumed.
  */
 export function endFinishedJobWait(session: RunSession): boolean {
     const { get, set } = session.store;
@@ -3726,9 +3707,9 @@ export function endFinishedJobWait(session: RunSession): boolean {
 const JOB_RESUME_RETRIES = 4;
 
 /**
- * A fill resume that did not start: the server may still hold the chat for
- * the run that just parked. Try again shortly, a few times; then the session
- * stops waiting, and the next message closes the fill's call instead.
+ * A fill resume did not start; the server may still hold the chat for the run
+ * that just parked. Retry with backoff a few times, then stop waiting (the
+ * next message closes the fill's call instead).
  */
 function retryJobResume(session: RunSession, get: Getter, set: Setter): void {
     if (session.jobResumeRetries >= JOB_RESUME_RETRIES) {
@@ -3737,29 +3718,23 @@ function retryJobResume(session: RunSession, get: Getter, set: Setter): void {
         return;
     }
     const jobId = get(jobWaitAtom)?.jobId;
-    // A resume that settled after the session ended, or the wait did.
+    // The session or the wait ended before this resume settled.
     if (session.ended || !jobId) return;
     if (session.jobResumeTimer) clearTimeout(session.jobResumeTimer);
     session.jobResumeTimer = setTimeout(() => {
         session.jobResumeTimer = null;
-        // Only for the wait it was scheduled for, while the session lives.
+        // Only for the same wait, while the session lives.
         if (session.ended || session.store.get(jobWaitAtom)?.jobId !== jobId) return;
         scheduleParkedAnswerFlush(session);
     }, 1000 * 2 ** session.jobResumeRetries++);
 }
 
-/**
- * The fill the session waits on may have ended: resume its parked run with
- * the result, at once or once the run still landing has ended.
- */
+/** The awaited fill may have ended: resume the parked run with its result, now or once the landing run ends. */
 export function requestJobResume(session: RunSession): void {
     scheduleParkedAnswerFlush(session);
 }
 
-/**
- * Whether a run of the session is going or still landing, so a resume has to
- * wait for it: `onDone` sends what was queued meanwhile.
- */
+/** Whether a run is going or still landing, so a resume must wait; `onDone` sends what was queued meanwhile. */
 function parkedResumeBlocked(session: RunSession, get: Getter): boolean {
     const activeRun = get(activeRunAtom);
     return session.parkedResumeStarting
@@ -3800,8 +3775,7 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
     session.parkedResumeStarting = true;
     session.hooks?.lifecycleChanged();
     let started = false;
-    // An answer continues its run whatever the number of chats working; so
-    // does a fill's result, whose session held no slot while it waited.
+    // Answers and fill results continue a run, so the chat limit does not apply.
     const inputs = session.host.commandInputs();
     try {
         started = (await withThreadWriter(session, guardedSet =>
@@ -3852,7 +3826,7 @@ async function startParkedResumeOwned(
         logger(`${logPrefix}: Blocked — the active run is reconnecting`, 1);
         return false;
     }
-    // No model: the account's default, as for a message sent with none.
+    // A null model means the account's default.
     const { model, userId } = inputs;
     const threadId = get(currentThreadIdAtom) || open.threadId;
     if (!userId || !threadId) {
@@ -3901,13 +3875,12 @@ async function startParkedResumeOwned(
 }
 
 /**
- * The session's run, when closing its socket parks it rather than ends it
- * (at shutdown, before a message written instead of an answer, and when a
- * scope change stops the run): it is waiting on cards the user can answer
- * later (an approval, a question, a batch or a table card), on nothing that
- * must be answered live (a credit confirmation), and no answer the user gave
- * is still on its way. The server has the last word: it refuses the park
- * when the run also waits on something else, and the run then ends.
+ * The session's run if closing its socket should park it rather than end it
+ * (at shutdown, before a message written instead of an answer, on a scope
+ * change): it waits only on cards answerable later (approval, question, batch
+ * or table card), on nothing that must be answered live (credit confirmation),
+ * and no answer is in flight. The server may still refuse the park if the run
+ * waits on something else; the run then ends.
  */
 export function parkableRunId(session: RunSession): string | null {
     const get = session.store.get;
@@ -3948,7 +3921,7 @@ export function messageParksResume(get: Getter): boolean {
 export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',async (get, set, sendToken: string | null = null): Promise<boolean> => {
     const session = sessionOf(get);
     if (!messageParksResume(get)) return true;
-    // The window whose message this is: only it is told why it was not sent.
+    // Only the sending window is told why the message was not sent.
     const sender = session.hooks?.commandWindow() ?? null;
     if (session.parkingResumeForMessage) return false;
     const runId = parkableRunId(session);
@@ -3983,10 +3956,7 @@ export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',asy
     }
 });
 
-/**
- * How a command that starts a run ended: `refused` before it changed
- * anything (the chat is busy, or too many chats are working), else `done`.
- */
+/** `refused`: the command changed nothing (chat busy, or too many chats working); else `done`. */
 export type RunCommandOutcome = 'refused' | 'done';
 
 async function startContinuationRun(session: RunSession, get: Getter, failedRunId: string, options: StartContinuationRunOptions): Promise<RunCommandOutcome> {
@@ -4006,14 +3976,14 @@ async function startAutoRetryRun(session: RunSession, get: Getter, failedRunId: 
 
 async function startRegenerateRun(session: RunSession, get: Getter, set: Setter, runId: string, options: RegenerateRunOptions): Promise<RunCommandOutcome> {
     const inputs = { ...session.host.commandInputs(), ...(options.model !== undefined ? { model: options.model } : {}) };
-    // Read as the command starts: the window that pressed the button.
+    // Read now, while the pressing window is still the command's issuer.
     const retriedBy = session.hooks?.commandWindow() ?? null;
-    // An edited message goes on only while the instance still follows it.
+    // An edit proceeds only while the instance still tracks it.
     const editToken = options.editToken;
     const goesOn = editToken ? () => session.hooks?.messages.goesOn(editToken) ?? true : undefined;
     const done = await withThreadWriter(session, async guardedSet => {
-        // Checked in the same task that marks the retry pending, after which
-        // no Apply, Undo or Reject starts (`withClaimed`).
+        // Must run in the same task that marks the retry pending, after which
+        // no Apply, Undo or Reject can start (`withClaimed`).
         if (retryRemovesActionInProgress(get, runId, options.walkResumeChain)) {
             logger(`${options.logPrefix}: Refused — an action of a run it would remove is being written`, 1);
             refuseWriter(session, set, {
@@ -4031,12 +4001,11 @@ async function startRegenerateRun(session: RunSession, get: Getter, set: Setter,
 }
 
 /**
- * Whether a retry of `runId` would remove a run with an action an operation
- * of the session is applying, undoing or refreshing (`agentActionsInProgressAtom`):
- * the run (or, with `walkResumeChain`, the root of its resume chain) and every
- * run after it, the active one included. Its undo confirmation would read
- * such an action before its write settled, and the write could land after
- * the server deleted the action.
+ * Whether a retry of `runId` would remove a run (it, or its resume-chain root
+ * with `walkResumeChain`, and every later run including the active one) whose
+ * action is being applied, undone or refreshed (`agentActionsInProgressAtom`).
+ * The undo confirmation would read that action before its write settled, and
+ * the write could land after the server deleted the action.
  */
 function retryRemovesActionInProgress(get: Getter, runId: string, walkResumeChain: boolean): boolean {
     const inProgress = get(agentActionsInProgressAtom);
@@ -4061,9 +4030,9 @@ function settleWriter(session: RunSession, get: Getter, writer: WriterLease | un
     if (id) session.store.set(viewedHistoryRevisionAtom, Zotero.Beaver.presence.getSnapshot().history[id] ?? 0);
 }
 /**
- * Why `session` may not start writing for `purpose` now because too many
- * chats are working, or null. Only a new response counts toward the limit
- * (see `WriterPurpose`), and a chat that is working already holds its slot.
+ * The refusal notice when too many chats are working, or null. Only purposes
+ * that start a new response count (`WriterPurpose`); a working chat already
+ * holds its slot.
  */
 export function capacityRefusalFor(session: RunSession, purpose: WriterPurpose): RunNotice | null {
     if (!COUNTED_PURPOSES.has(purpose)) return null;
@@ -4074,11 +4043,10 @@ export function capacityRefusalFor(session: RunSession, purpose: WriterPurpose):
 const COUNTED_PURPOSES = new Set<WriterPurpose>(['message', 'retry', 'edit', 'continue']);
 
 /**
- * Refuse to start writing: say why, and remember it for the message it
- * refuses (`sendToken`, `SessionMessages.refused`). Only the window whose
- * command is refused (`issuer`) says why: it holds the message, edit or retry
- * the notice is about. A command of the session's own (`issuer` null) is
- * explained in every window that shows the chat.
+ * Refuse to start writing: record the reason on the refused send
+ * (`sendToken`, `SessionMessages.refused`) and show the notice in the issuing
+ * window only, which holds the message, edit or retry. A session-initiated
+ * command (`issuer` null) notifies every window showing the chat.
  */
 function refuseWriter(session: RunSession, set: Setter, notice: RunNotice, issuer: string | null, sendToken: string | null = null): undefined {
     if (sendToken) session.hooks?.messages.refused(sendToken, notice.title);
@@ -4086,15 +4054,14 @@ function refuseWriter(session: RunSession, set: Setter, notice: RunNotice, issue
     return undefined;
 }
 
-/** The window that issued the command now starting `purpose`, or null for a command of the session's own. */
+/** The window that issued the command, or null for a session-initiated (`automatic`) one. */
 function issuerOf(session: RunSession, purpose: WriterPurpose): string | null {
     return purpose === 'automatic' ? null : session.hooks?.commandWindow() ?? null;
 }
 
 /**
- * Refuse `purpose` now, as `withThreadWriter` would, when too many chats are
- * working: for a check made before anything changes on the way to it (a
- * message that first parks the chat's resume). Returns whether it refused.
+ * Apply `withThreadWriter`'s capacity check up front, for a send that changes
+ * the chat first (parking a resume). Returns whether it refused.
  */
 export function refuseAtCapacity(session: RunSession, purpose: WriterPurpose, sendToken: string | null = null): boolean {
     const notice = capacityRefusalFor(session, purpose);
@@ -4106,23 +4073,21 @@ export function refuseAtCapacity(session: RunSession, purpose: WriterPurpose, se
  * Admit before preparation; nested composer/run phases retain the same lease.
  *
  * `operation` receives the session's store setter, guarded by the lease.
- * `purpose` says what the session starts, which decides whether the limit on
- * chats working at once applies.
+ * `purpose` decides whether the limit on concurrently working chats applies.
  */
 export async function withThreadWriter<T>(
     session: RunSession,
     operation: (set: Setter) => Promise<T>,
     purpose: WriterPurpose = 'message',
-    /** The limit was checked already, before the send changed the chat on its way (parked its resume). */
+    /** The caller already checked the limit (`refuseAtCapacity`) before parking a resume. */
     capacityChecked = false,
     /**
-     * Whether the message this prepares may still go (`SessionPort.sendGoesOn`):
-     * asked after the admission read, before its answer changes the chat, and
-     * before the operation starts. A message the user stopped, or whose window
-     * closed, changes nothing more.
+     * Whether the message may still proceed (`SessionPort.sendGoesOn`). Checked
+     * after the admission read, before its answer is applied, and before the
+     * operation starts, so a stopped send or closed window changes nothing more.
      */
     goesOn: () => boolean = () => true,
-    /** The window's send this prepares, whose record keeps why it was refused (`refuseWriter`). */
+    /** The send being prepared; its record keeps the refusal reason (`refuseWriter`). */
     sendToken: string | null = null,
 ): Promise<T | undefined> {
     const { get, set } = session.store;
@@ -4176,12 +4141,10 @@ export async function withThreadWriter<T>(
                 assertCredentialGeneration(generation);
                 assertWriter(session, writer);
                 const previous = get(threadAdmissionAtom);
-                // A message stopped, or whose window closed, while the chat
-                // was read changes nothing of the chat: the answer is dropped.
+                // Drop the answer if the send was stopped or its window closed meanwhile.
                 if (!goesOn()) return false;
-                // The server reads a chat it no longer has as an empty one.
-                // A deletion the server confirms is recorded whatever becomes
-                // of the message: the chat is gone either way.
+                // The server reports a deleted chat as empty. A confirmed
+                // deletion is recorded even if the send was dropped.
                 if (snapshot.activity.state !== "active" && snapshot.tailRunId === null
                     && previous?.threadId === id && previous.tailRunId
                     && await emptyHistoryMeansGone(session, id)) return false;
@@ -4209,7 +4172,7 @@ export async function withThreadWriter<T>(
         if (!goesOn()) return;
         return await operation(guardedSet);
     } catch (error) {
-        // A message that no longer goes says nothing of the chat.
+        // A dropped send shows no error.
         if ((error as { code?: string })?.code !== 'thread_operation_canceled' && goesOn()) {
             if (ownsWriter(session, writer))
                 session.host.notify(set, {

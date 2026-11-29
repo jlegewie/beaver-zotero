@@ -1,8 +1,7 @@
 /**
- * Chats with a run going, and chats whose response ended while no window
- * showed them, as thread lists and the chat-history button show them. Kept
- * free of imports beyond types, so renderers can read the shapes without the
- * registry.
+ * Shapes and event names the registry publishes about running chats and
+ * chats whose response ended unseen. Type-only imports, so renderers can use
+ * them without pulling in the registry.
  */
 
 import type { AwaitingInput } from '../threads/awaitingInput';
@@ -15,33 +14,26 @@ export const UNSEEN_CHATS_EVENT = 'agent-runs:unseen';
 
 /** A chat with a run going. */
 export interface RunActivity {
-    /** Null until the server names a new chat. */
+    /** Null until the server assigns the new chat's id. */
     threadId: string | null;
     sessionId: string;
     /**
-     * Open cards by kind, in the shape of the backend's `awaiting_input`;
-     * null when none, and always null for a working chat (one applying an
-     * answer shows the other cards of its parked run, but is responding).
-     * Every surface lists a chat with cards here as needing the user and any
-     * other as responding.
+     * Open cards by kind, shaped like the backend's `awaiting_input`. Null
+     * when none, and always null while the chat works (even when it applies
+     * an answer while other cards of its parked run stay open). Non-null
+     * means "Needs your input"; null means "Responding".
      */
     awaiting: AwaitingInput | null;
     /** When the session's current work started (ms since epoch). */
     startedAt: number;
-    /**
-     * Whether the chat counts toward the limit on chats responding at once:
-     * it works, rather than waiting on the user or on a fill.
-     */
+    /** Counts toward the concurrent-response limit: not waiting on the user or a fill. */
     working: boolean;
 }
 
 /** What the instance publishes about its chats with a run going. */
 export interface RunActivitySnapshot {
     entries: RunActivity[];
-    /**
-     * Whether as many chats are working as the limit allows: a chat that is
-     * not working itself cannot start a new response now.
-     */
+    /** The limit is reached: a chat that is not working cannot start a response. */
     atCapacity: boolean;
 }
 

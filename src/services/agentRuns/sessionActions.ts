@@ -27,11 +27,10 @@ export function registeredSessionActions(): ReadonlyMap<string, SessionWriteAtom
 }
 
 /**
- * An action atom that runs on a session's store. Called on the session's own
- * store (by the engine), its body runs there and finds the session with
- * `sessionOf(get)`; each of its writes is a write of that store, so viewers
- * see it as it happens. Called on any other store (a window's), it asks the
- * session installed for that window's realm to run it, by `name`.
+ * An action atom that runs on a session's store. On the session's own store
+ * (the engine), its body runs there, finds the session with `sessionOf(get)`,
+ * and viewers see each write as it happens. On a window's store, it asks the
+ * session installed for that realm to run `name`.
  */
 export function sessionAction<Args extends unknown[], Result>(
     name: string,

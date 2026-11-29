@@ -5,16 +5,15 @@ import { loadThreadAtom, shownThreadLoadFailureAtom } from '../atoms/threads';
 import { useSurfaceWindow } from '../runtime/SurfaceWindowContext';
 
 /**
- * Shown in place of a chat whose history could not be loaded, with no
- * message box: a message sent there would continue a conversation the
- * window does not show. Try again repeats the load that failed.
+ * Replaces a chat whose history failed to load. No message box: a message
+ * sent there would continue a conversation the window does not show. Try
+ * again repeats the failed load.
  */
 export default function ChatHistoryLoadFailure() {
     const failure = useAtomValue(shownThreadLoadFailureAtom);
     const loadThread = useSetAtom(loadThreadAtom);
     const surfaceWindow = useSurfaceWindow();
     if (!failure) return null;
-    // While it loads, the sidebar shows its loading state in place of this.
     const retry = () => {
         void loadThread({ ...failure.request, window: surfaceWindow });
     };

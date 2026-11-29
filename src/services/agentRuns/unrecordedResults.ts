@@ -41,31 +41,25 @@ import { getSearchableLibraryIds, isLibraryAccessReady } from '../agentDataProvi
 import type { ActionState } from './chatAgentActions';
 import { getPref, setPref } from '../../utils/prefs';
 
-/**
- * Delays before re-sending results that did not reach the backend; the last
- * one repeats.
- */
+/** Delays before re-sending results that did not reach the backend; the last one repeats. */
 const ACK_RETRY_MS = [2_000, 5_000, 15_000, 30_000];
 
-/**
- * How long to keep re-sending one run's results. A load of the thread re-sends
- * at once (`resume`), so this only bounds a backend that keeps failing.
- */
+/** How long to keep re-sending one run's results. Loading the thread re-sends (`resume`), so this only bounds a failing backend. */
 const ACK_GIVE_UP_MS = 30 * 60_000;
 
 /** Bound on one acknowledgement, so a stalled request still reaches its retry. */
 export const ACK_TIMEOUT_MS = 20_000;
 
-/** At most this many results are stored across restarts, the newest. */
+/** Maximum results stored across restarts (newest first). */
 const MAX_STORED = 50;
 
 /** A stored result older than this is dropped. */
 const MAX_STORED_AGE_MS = 7 * 24 * 60 * 60_000;
 
-/** Bound on the stored copy's length, in characters; the oldest results go first. */
+/** Maximum stored length in characters; the oldest results go first. */
 const MAX_STORED_CHARS = 200_000;
 
-/** Where the results are stored across restarts; a preference unless a test gives another. */
+/** Storage for results across restarts; a preference by default. */
 export interface UnrecordedResultStorage {
     read(): string;
     write(value: string): void;
@@ -82,18 +76,15 @@ export interface UnrecordedResult {
     resultData: Record<string, any>;
     /** The request that applied it, to show an action the thread never received. */
     executed?: ExecutedAction;
-    /** The account that ran it: only that account sees it, or sends it. */
+    /** The account that ran it; only that account sees or sends it. */
     userId: string | null;
     /** The libraries searchable when its run started. */
     libraries: number[] | null;
-    /**
-     * The server said it has no record of the action, so there is nothing to
-     * acknowledge; kept so the card stays as Zotero has it.
-     */
+    /** The server has no record of the action, so nothing to acknowledge; kept so the card matches Zotero. */
     unknownToServer?: boolean;
-    /** The chat of its run, when known: deleting the chat drops it (`forgetChat`). */
+    /** The run's chat, when known; deleting the chat drops it (`forgetChat`). */
     threadId?: string | null;
-    /** When it was kept (ms since epoch), to bound the stored copy by age. */
+    /** When it was kept (ms since epoch), for the stored age bound. */
     keptAt?: number;
 }
 
@@ -109,8 +100,8 @@ function isStoredResult(value: unknown): value is [string, UnrecordedResult] {
 }
 
 /**
- * What the chat of a run's results shows of them (`showUnrecordedResultsAtom`),
- * reported to the sessions whose chat holds the run, or is `threadId`.
+ * Update for the chat showing a run's results (`showUnrecordedResultsAtom`),
+ * sent to sessions whose chat holds the run or is `threadId`.
  */
 export type UnrecordedResultsEvent =
     | {
@@ -127,34 +118,32 @@ export type UnrecordedResultsEvent =
         threadId: string | null;
         /** Each action as the server now has it. */
         states: ActionState[];
-        /** Actions nothing changed while the request was out: only these take their state. */
+        /** Actions unchanged while the request was out; only these take the new state. */
         untouched: string[];
-        /** Actions built from their execute request, to replace with the server's copy. */
+        /** Actions built from their execute request, to be replaced with the server's copy. */
         replace: string[];
     };
 
-/** The signed-in account's user, whose kept results are shown and sent. */
 function signedInUserId(): string | null {
     return Zotero.Beaver?.account?.getSnapshot().session?.user?.id ?? null;
 }
 
-/** Whose a run's results are, and what they may touch: read when the run starts (`UnrecordedResults.record`). */
+/** A run's account and library scope, read when the run starts (`UnrecordedResults.record`). */
 export interface RunScope {
     userId: string | null;
     /** The libraries searchable when the run started; null while the library scope had not loaded. */
     libraries: number[] | null;
 }
 
-/** The signed-in account and the libraries searchable now. */
 export function currentRunScope(): RunScope {
     return { userId: signedInUserId(), libraries: isLibraryAccessReady() ? getSearchableLibraryIds() : null };
 }
 
 /**
- * Whether a kept result may leave this computer under `now` (`currentRunScope`):
- * it belongs to the signed-in account, and every library searchable when its
- * run started still is. A result does not say every library it touched, so
- * once any of them is excluded none of it is sent.
+ * Whether a kept result may leave this computer under `now`: it belongs to the
+ * signed-in account and every library searchable at run start still is. A
+ * result does not list the libraries it touched, so one excluded library
+ * blocks all of it.
  */
 function mayLeaveComputer(entry: UnrecordedResult, now: RunScope): boolean {
     const searchable = now.libraries;
@@ -162,10 +151,9 @@ function mayLeaveComputer(entry: UnrecordedResult, now: RunScope): boolean {
 }
 
 /**
- * Whether a result may be kept for the account followed and its scope
- * (`judge`): it belongs to that account, and every library searchable when
- * its run started is in that scope. With no account or scope known yet,
- * nothing rules it out.
+ * Whether a result may be kept under `judge`: same account, and every library
+ * searchable at run start still in scope. An unknown account or scope rules
+ * nothing out.
  */
 function admissible(entry: UnrecordedResult, judge: RunScope): boolean {
     if (judge.userId !== null && entry.userId !== judge.userId) return false;
@@ -173,15 +161,12 @@ function admissible(entry: UnrecordedResult, judge: RunScope): boolean {
     return !scope || !entry.libraries || entry.libraries.every((id) => scope.includes(id));
 }
 
-/** Whether nothing has settled `action` since it was sent to Zotero: it waits for its result to be recorded. */
+/** Whether `action` is still undecided on the server, i.e. waiting for its result to be recorded. */
 export function awaitsRecord(action: Pick<AgentAction, 'status'> & { error_details?: Record<string, any> | null }): boolean {
     return action.status === 'pending' || isUnconfirmedAction(action);
 }
 
-/**
- * `action` with the result Zotero applied for it, which the server has yet
- * to record: shown applied, with Undo.
- */
+/** `action` overlaid with its kept, unrecorded result, so it shows as applied with Undo. */
 export function withKeptResult(action: AgentAction, entry: UnrecordedResult | null | undefined): AgentAction {
     if (!entry || !awaitsRecord(action)) return action;
     return {
@@ -195,21 +180,18 @@ export function withKeptResult(action: AgentAction, entry: UnrecordedResult | nu
 
 export class UnrecordedResults {
     private readonly results = new Map<string, UnrecordedResult>();
-    /** Runs whose results are being sent, and until when. */
     private readonly sending = new Map<string, Promise<void>>();
-    /** Wakes each send waiting to be retried. */
     private readonly wakers = new Set<() => void>();
     private disposed = false;
-    /** The account whose results are kept: the one signed in, or the last one that was. */
+    /** The account whose results are kept: the signed-in one, or the last one. */
     private owner: string | null = null;
-    /** That account's searchable libraries, as last known. */
+    /** The owner's last known searchable libraries. */
     private ownerScope: number[] | null = null;
 
     /**
-     * `publish` tells the chat of the run (the registry shows the event in
-     * its session); what it returns is awaited, so the chat shows the event
-     * before `record` resolves. `storage` keeps the results across restarts;
-     * null keeps them in memory only.
+     * `publish` delivers events to the run's chat; it is awaited, so the chat
+     * shows an event before `record` resolves. `storage` persists results
+     * across restarts; null keeps them in memory only.
      */
     constructor(
         private readonly publish: (event: UnrecordedResultsEvent) => unknown = () => {},
@@ -219,16 +201,15 @@ export class UnrecordedResults {
     }
 
     /**
-     * Keep the results of a run's actions that never reached the server, show
-     * them in every window, and send them until the server has them. Resolves
-     * once sent, or given up on for now; the results it keeps are kept before
-     * it first waits, so `get` has them as soon as it returns.
+     * Keep a run's results that never reached the server, show them, and send
+     * them until the server has them. Resolves once sent or given up for now.
+     * Results are kept before the first await, so `get` sees them at once.
      */
     async record(info: WSUndeliveredActionsInfo, runScope: RunScope, threadId?: string | null): Promise<void> {
-        // Reported after its chat was deleted: the server has nothing to record it on.
+        // The chat was deleted: the server has nothing to record it on.
         if (threadId && Zotero.Beaver?.presence?.isDeleted(threadId)) return;
-        // The actions belong to the account that ran them, which may have
-        // changed by the time the report arrives (it waits for writes to settle).
+        // Scope comes from the run's start: the account may have changed by
+        // the time the report arrives (it waits for writes to settle).
         const keptAt = Date.now();
         const entries = info.actions.map((action): [string, UnrecordedResult] => [action.actionId, {
             runId: info.runId,
@@ -245,8 +226,7 @@ export class UnrecordedResults {
         if (kept.length === 0) return;
         for (const [id, entry] of kept) this.results.set(id, entry);
         this.store();
-        // Reported as the instance shut down (a write that settled late):
-        // stored for the next start, which shows and sends it.
+        // Reported during shutdown (a late write): stored for the next start.
         if (this.disposed) return;
         const userId = signedInUserId();
         const shown = kept.filter(([, entry]) => entry.userId === userId);
@@ -254,19 +234,17 @@ export class UnrecordedResults {
         await this.send(info.runId);
     }
 
-    /** The signed-in account's kept results: the only ones shown and sent. */
     entries(): Map<string, UnrecordedResult> {
         const userId = signedInUserId();
         return new Map([...this.results].filter(([, entry]) => entry.userId === userId));
     }
 
-    /** The kept result of `actionId`, if the signed-in account has one. */
     get(actionId: string): UnrecordedResult | undefined {
         const entry = this.results.get(actionId);
         return entry && entry.userId === signedInUserId() ? entry : undefined;
     }
 
-    /** Stop keeping `actionIds`: the server settled them, or the user undid them. */
+    /** Stop keeping `actionIds` (settled by the server, or undone). */
     forget(actionIds: readonly string[]): void {
         if (this.drop(actionIds)) this.store();
     }
@@ -278,23 +256,23 @@ export class UnrecordedResults {
         return changed;
     }
 
-    /** `userId` signed in: drop the results other accounts left (`admissible`). */
+    /** `userId` signed in: drop other accounts' results (`admissible`). */
     keepOnly(userId: string): void {
         if (this.owner !== userId) this.ownerScope = null;
         this.owner = userId;
         this.dropExcluded();
     }
 
-    /** Drop the results the account followed may no longer keep (`admissible`): another account's, or a library's that left its scope. */
+    /** Drop results that are no longer `admissible` (another account's, or touching a library that left scope). */
     dropExcluded(): void {
         const judge = this.judge();
         this.forget([...this.results].filter(([, entry]) => !admissible(entry, judge)).map(([id]) => id));
     }
 
     /**
-     * The account and scope results are judged by now: the signed-in account
-     * and its current scope, or with nobody signed in (or the scope still
-     * loading) the last ones known.
+     * The account and scope to judge results by: the signed-in account and
+     * its scope, or the last known ones while nobody is signed in or the scope
+     * is loading.
      */
     private judge(): RunScope {
         const now = currentRunScope();
@@ -307,9 +285,9 @@ export class UnrecordedResults {
     }
 
     /**
-     * The chat was deleted, and its actions with it: its kept results are
-     * not sent any more. An acknowledgement already on its way lands on
-     * nothing (the server skips actions it has no record of).
+     * The chat was deleted with its actions: stop sending its results. An
+     * acknowledgement already in flight is harmless (the server skips unknown
+     * actions).
      */
     forgetChat(threadId: string): void {
         const ids = [...this.results].filter(([, entry]) => entry.threadId === threadId).map(([id]) => id);
@@ -318,8 +296,8 @@ export class UnrecordedResults {
 
     /**
      * Send every kept result of the signed-in account now, including ones
-     * given up on: a load of a thread says the backend can be reached, and
-     * the account that ran them may have signed in again.
+     * given up on: a thread load shows the backend is reachable, and the
+     * account may have signed in again.
      */
     resume(): void {
         this.retryNow();
@@ -331,17 +309,12 @@ export class UnrecordedResults {
         for (const wake of [...this.wakers]) wake();
     }
 
-    /**
-     * The instance shuts down: nothing more is sent or shown. What is kept
-     * stays stored for the next start; a result reported from now on is
-     * stored too (`record`).
-     */
+    /** The instance shuts down: stop sending and showing. Kept and later-reported results stay stored for the next start. */
     dispose(): void {
         this.disposed = true;
         this.retryNow();
     }
 
-    /** Read the results stored by an earlier start, dropping those past their age. */
     private load(): void {
         if (!this.storage) return;
         try {
@@ -357,9 +330,8 @@ export class UnrecordedResults {
     }
 
     /**
-     * Store what is kept for the next start: the admissible results with an
-     * account and a known scope (`admissible`), newest first, within the
-     * bounds. The only writer of the stored copy.
+     * Persist admissible results with a known account and scope, newest first,
+     * within the bounds. The only writer of the stored copy.
      */
     private store(): void {
         if (!this.storage) return;
@@ -369,7 +341,7 @@ export class UnrecordedResults {
             .filter(([, entry]) => entry.userId && entry.libraries && !entry.unknownToServer && (entry.keptAt ?? 0) >= oldest)
             .filter(([, entry]) => admissible(entry, judge))
             .sort(([, a], [, b]) => (b.keptAt ?? 0) - (a.keptAt ?? 0));
-        // The newest that fit: one too large to fit is left out on its own.
+        // Take the newest that fit; skip any single entry that is too large.
         const kept: Array<[string, UnrecordedResult]> = [];
         let length = 2;
         for (const candidate of candidates) {
@@ -394,7 +366,6 @@ export class UnrecordedResults {
         }
     }
 
-    /** Send `runId`'s kept results, unless that is already under way. */
     private send(runId: string): Promise<void> {
         const running = this.sending.get(runId);
         if (running) return running;
@@ -404,15 +375,14 @@ export class UnrecordedResults {
     }
 
     /**
-     * Acknowledge `runId`'s kept results, retrying until it lands, and tell
-     * the chat how the server then has each action. Each attempt sends
-     * what is still kept, so an action undone meanwhile is left as the undo
-     * recorded it.
+     * Acknowledge `runId`'s kept results, retrying until it succeeds, then send
+     * the chat each action's server state. Each attempt sends only what is
+     * still kept, so an action undone meanwhile stays undone.
      */
     private async sendRun(runId: string): Promise<void> {
         const startedAt = Date.now();
         for (let attempt = 0; !this.disposed; attempt++) {
-            // Another account's results stay kept, for when it signs in again.
+            // Other accounts' results stay kept for when they sign in again.
             const now = currentRunScope();
             const entries = [...this.entries()].filter(([, entry]) => entry.runId === runId);
             const generation = getCredentialGeneration();
@@ -430,8 +400,8 @@ export class UnrecordedResults {
                 const response = await agentActionsService.acknowledgeActions(runId, links, {
                     onlyUndecided: true,
                     timeoutMs: ACK_TIMEOUT_MS,
-                    // Checked again right before each dispatch, since a request
-                    // can wait on authentication.
+                    // Re-checked right before each dispatch: a request can wait
+                    // on authentication.
                     assertDispatch: () => {
                         if (this.disposed) throw new Error('Beaver is shutting down');
                         assertCredentialGeneration(generation);
@@ -439,7 +409,7 @@ export class UnrecordedResults {
                         if (!sendable.every(([, entry]) => mayLeaveComputer(entry, atDispatch))) {
                             throw new Error('A library was excluded since the run started');
                         }
-                        // Undone, or its chat deleted, while the request waited: send what is still kept.
+                        // A result was undone or its chat deleted while waiting: retry with what is kept.
                         if (!sendable.every(([id, entry]) => this.results.get(id) === entry)) {
                             throw new Error('A result was forgotten while the request waited');
                         }
@@ -447,7 +417,7 @@ export class UnrecordedResults {
                 });
                 if (response.success) {
                     await this.settled(runId, links, response.skipped ?? [], sendable);
-                    // A result of the run kept while this request was out goes next.
+                    // Loop again for results of the run kept while this request was out.
                     attempt = -1;
                     continue;
                 }
@@ -456,7 +426,7 @@ export class UnrecordedResults {
             }
             if (this.disposed) return;
             if (Date.now() - startedAt >= ACK_GIVE_UP_MS) {
-                // Kept, so the next load of the thread tries again.
+                // Still kept, so the next thread load retries.
                 logger(`unrecordedResults: giving up on run ${runId} for now`, 1);
                 return;
             }
@@ -465,9 +435,9 @@ export class UnrecordedResults {
     }
 
     /**
-     * The server answered: each action is as this request recorded it, or as
-     * it stood when left alone (applied by an attempt whose response was
-     * lost, or undone in another window). One the server has no record of
+     * Apply the server's answer: each action is as this request recorded it,
+     * or as it already stood when skipped (applied by an attempt whose
+     * response was lost, or undone elsewhere). An action unknown to the server
      * stays kept, as Zotero has it.
      */
     private async settled(
@@ -490,7 +460,7 @@ export class UnrecordedResults {
                 missing.add(left.action_id);
             }
         }
-        // Not over anything done meanwhile, such as an undo.
+        // Never overwrite a change made meanwhile, such as an undo.
         const untouched = [...states.keys()].filter((id) => this.results.has(id));
         const replace = sent
             .filter(([id, entry]) => entry.executed?.toolcallId && untouched.includes(id))
@@ -529,10 +499,7 @@ export class UnrecordedResults {
 
 let fallback: UnrecordedResults | null = null;
 
-/**
- * The instance's kept results (`addon.agentRuns.unrecorded`). A host with no
- * run registry keeps its own.
- */
+/** The instance's kept results (`addon.agentRuns.unrecorded`); a host with no run registry keeps its own. */
 export function unrecordedResults(): UnrecordedResults {
     return Zotero.Beaver?.agentRuns?.unrecorded ?? (fallback ??= new UnrecordedResults(() => {}, null));
 }

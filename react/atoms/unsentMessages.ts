@@ -1,11 +1,7 @@
 /**
- * A message that was not sent, back in the message box of its chat.
- *
- * The instance keeps a message the server never took for the chat it was
- * typed in (`src/services/agentRuns/unsentMessages.ts`). The window that
- * shows that chat next puts it back in its message box: when it opens the
- * chat, starts a new chat (for a message typed in a new chat), or at once
- * when it already shows the chat.
+ * Window side of unsent messages: puts a message the instance kept
+ * (`src/services/agentRuns/unsentMessages.ts`) back into this window's message
+ * box when the window shows its chat.
  */
 
 import { atom } from 'jotai';
@@ -42,7 +38,7 @@ type ComposerDraft = ReturnType<typeof readComposerDraft>;
 const itemRef = (item: Zotero.Item): UnsentItemRef => ({ libraryId: item.libraryID, key: item.key });
 const itemKey = (ref: UnsentItemRef): string => `${ref.libraryId}-${ref.key}`;
 
-/** The message box's content as plain data, to keep where the window cannot. */
+/** The message box content as plain data the instance can keep. */
 export function toUnsentDraft(draft: ComposerDraft): UnsentDraft {
     const readerAction = draft.readerAction;
     return {
@@ -70,15 +66,15 @@ async function lookupItem(ref: UnsentItemRef): Promise<Zotero.Item | null> {
 
 export const UNSENT_NOTICE_PREFIX = 'unsent-message:';
 
-/** The id of the "Message not sent" notice of a chat's kept message (null: a new chat's). */
+/** Id of the "Message not sent" notice for a chat's kept message (null: a new chat). */
 export function unsentNoticeId(threadId: string | null): string {
     return `${UNSENT_NOTICE_PREFIX}${threadId ?? 'new'}`;
 }
 
 /**
- * Whether the notice `noticeId` of window `windowId` is about the message
- * kept as `kept`: the message kept for its chat, or for a new chat the
- * window's own or one whose window has closed (which the window would take).
+ * Whether notice `noticeId` of window `windowId` is about kept message
+ * `kept`: for a new chat, only the window's own or one whose window closed
+ * (the ones this window would take).
  */
 export function isUnsentNoticeOf(noticeId: string, kept: { threadId: string | null; windowId: string | null }, windowId: string): boolean {
     if (noticeId !== unsentNoticeId(kept.threadId)) return false;
@@ -93,7 +89,7 @@ async function lookupFile(extKey: string): Promise<ExternalFileRecord | null> {
     }
 }
 
-/** A draft with its Zotero items and external files looked up: those deleted meanwhile are left out. */
+/** A draft with its Zotero items and external files resolved; deleted ones are left out. */
 export interface HydratedDraft {
     draft: UnsentDraft;
     items: Zotero.Item[];
@@ -114,20 +110,15 @@ export async function hydrateDraft(draft: UnsentDraft): Promise<HydratedDraft> {
     };
 }
 
-/**
- * The id of the notice that a message that was not sent is back in the
- * message box: one at a time, whichever path put it back.
- */
+/** Id of the single "back in the message box" notice, shared by every restore path. */
 export const MESSAGE_BACK_NOTICE_ID = 'message-back-in-box';
 
 /**
- * Put a draft that was not sent back in the message box, after what it
- * holds: text after its text (unless the box holds that text already),
- * attachments beside its own. Every path that gives a message back to a
- * message box comes through here, and this is where the user is told it is
- * back: when the draft says so (`UnsentDraft.notice`, with why), or when the
- * box then holds more than one message's text (the draft joined text already
- * there, or it was merged from several while kept).
+ * Append an unsent draft to the message box: its text after the box's (unless
+ * identical), its attachments beside the box's. Every restore path goes
+ * through here, and this is where the user is told: when the draft carries a
+ * notice (`UnsentDraft.notice`), or when the box now combines several
+ * messages' text.
  */
 export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft): void => {
     const content = get(currentMessageContentAtom);
@@ -152,7 +143,7 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
 
     const collections = get(currentMessageCollectionsAtom);
     if (!collections.length && draft.collections.length) {
-        // The composer tells collections it attached by itself by identity.
+        // The composer recognizes automatic collections by identity.
         const automatic = JSON.stringify(draft.collections) === JSON.stringify(draft.automaticCollections);
         set(currentMessageCollectionsAtom, draft.collections as CollectionReference[]);
         set(automaticMessageCollectionsAtom, automatic ? draft.collections : draft.automaticCollections);
@@ -182,29 +173,27 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
 });
 
 /**
- * Put the message kept for `threadId` (null: a new chat) back in this
- * window's message box, as the window shows that chat. Its items are looked
- * up first; it is taken only if the window still shows the chat by then, and
- * stays kept otherwise. A message for a new chat goes only into the unnamed
- * chat it was typed in (`UnsentDraft.sessionId`), or into a new chat with
- * nothing in it and no message of its own on its way; a message of a deleted
- * chat only into the latter. Resolves to whether one was put back.
+ * Restore the message kept for `threadId` (null: a new chat) into this
+ * window's message box. Its items are resolved first, and it is taken only if
+ * the window still shows the chat afterwards. A new-chat message goes only
+ * into the unnamed chat it was typed in (`UnsentDraft.sessionId`) or into an
+ * empty new chat with nothing in flight; a deleted chat's message only into
+ * the latter. Resolves to whether a message was restored.
  */
 export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: string | null): Promise<boolean> => {
     const runtime = tryGetWindowRuntime();
     const registry = Zotero.Beaver?.agentRuns;
     if (!runtime || !registry) return false;
     const navigation = get(threadNavigationSeqAtom);
-    // A chat still being opened clears its message box once there, and takes the message then.
+    // A chat still opening clears its box when it lands, and takes the message then.
     if (navigation !== get(threadNavigationSettledAtom) || get(currentThreadIdAtom) !== threadId) return false;
-    // Looked up again if another message was kept meanwhile.
+    // Retry if another message was kept during the lookup.
     for (let attempt = 0; attempt < 3; attempt++) {
         const draft = registry.peekUnsentMessage(runtime.id, threadId);
         if (!draft) return false;
         const hydrated = await hydrateDraft(draft);
-        // A window closing meanwhile leaves it kept, for the next window that
-        // opens the chat; so does a window that shows another chat by now (a
-        // new chat a later message started is named without a navigation).
+        // Leave it kept if the window is closing or now shows another chat (a
+        // new chat named by a later message changes id without a navigation).
         if (runtime.status === 'closing' || get(threadNavigationSeqAtom) !== navigation) return false;
         if (get(currentThreadIdAtom) !== threadId) return false;
         if (!threadId) {
@@ -224,28 +213,26 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
     return false;
 });
 
-/** The text the message box is followed for (`followMessageBox`): stop following it, or keep it for its chat. */
+/** The message box text currently followed (`followMessageBox`). */
 let followed: { stop: () => void; keep: () => void } | null = null;
 
-/** Stop following the message box: the user sends what it holds. */
+/** Stop following the message box (the user sends what it holds). */
 export function stopFollowingMessageBox(): void {
     followed?.stop();
 }
 
-/** The window closes: the followed text, if still unchanged, is kept for its chat. */
+/** The window closes: keep the followed text for its chat if it is unchanged. */
 export function keepFollowedMessageBox(): void {
     followed?.keep();
 }
 
 /**
- * Text that went back to the message box of the chat this window shows (a
- * message refused there, or one the instance kept and the window took back)
- * is the chat's. When the box lets it go before the user sends or edits it
- * (a navigation empties it, or the window closes), it is kept for that chat
- * (`port`), quietly, as a message refused after the window left its chat is.
- * A navigation that leaves it in the box (a refresh of the same chat) keeps
- * following it; one that takes it along to another chat leaves it there.
- * One such text at a time, of the account that gave it back (`generation`).
+ * Follow text just restored to the message box. If the box drops it before the
+ * user sends or edits it (a navigation empties the box, or the window
+ * closes), keep it silently for its chat via `port`. A navigation that keeps
+ * the text in the box (a refresh) continues following; one that carries it to
+ * another chat stops. One text at a time, and only for the account that gave
+ * it back (`generation`).
  */
 export function followMessageBox(port: SessionPort, generation: number): void {
     followed?.stop();
@@ -264,7 +251,7 @@ export function followMessageBox(port: SessionPort, generation: number): void {
         stop();
         if (generation === getCredentialGeneration()) port.keepUnsentMessage(draft, null, { silent: true });
     };
-    /** A navigation settled: the box either let the text go, or still holds it. */
+    /** A navigation settled: keep the text if the box dropped it, else go on following. */
     const settle = () => {
         if (!leaving || store.get(threadNavigationSettledAtom) !== store.get(threadNavigationSeqAtom)) return;
         const draft = leaving;
@@ -292,8 +279,8 @@ export function followMessageBox(port: SessionPort, generation: number): void {
             settle();
         }),
         store.sub(threadNavigationSettledAtom, settle),
-        // The user edits or sends it: it is theirs again. A navigation on its
-        // way empties the box itself.
+        // The user edited or sent it: stop. A navigation in progress empties
+        // the box itself, which is handled on settle.
         store.sub(currentMessageContentAtom, () => { if (!leaving && !inBox()) stop(); }),
         store.sub(composerResetTokenAtom, () => { if (!leaving) stop(); }),
     );

@@ -1,19 +1,19 @@
 /**
- * The messages this window is sending, from the click until each one's run
- * is under way or it is not sent, by the session of its chat. While one is on
- * its way its chat sends nothing else from this window, the composer shows it
- * in progress with Stop, and its chat is not reused as an empty new chat.
+ * Messages this window is sending, keyed by their chat's session id, from the
+ * click until the run is under way or the message is not sent. While one is
+ * in flight, the window sends nothing else in that chat, the composer shows
+ * Stop, and the chat is not reused as an empty new chat.
  */
 
 import { atom } from 'jotai';
 import { closeWSConnectionAtom } from '../../src/services/agentRuns/runEngine';
 import { shownSessionIdAtom } from './runActivity';
 
-/** A message on its way, as Stop reaches it. */
+/** A message in flight, as Stop reaches it. */
 export interface MessageOnItsWay {
     /** Its run, once installed. */
     runId?: string;
-    /** The send as the instance follows it, and the port of its chat, which records the Stop. */
+    /** The instance's send token, and the chat's port that records the Stop. */
     sendToken?: string;
     port: { cancelSend(token: string): void };
 }
@@ -27,10 +27,10 @@ export const sendingInShownChatAtom = atom((get) => {
 });
 
 /**
- * The composer's Stop, while this window's message is on its way in the chat
- * it shows: it acts on that message, not on whatever run the chat showed when
- * the button rendered. Before its run is installed the message is not sent;
- * once installed, exactly its run stops. Returns whether there was one.
+ * The composer's Stop for this window's message in flight in the shown chat.
+ * It targets that message, not whatever run the chat showed when the button
+ * rendered: before its run is installed the send is canceled, after that
+ * exactly its run stops. Returns whether there was such a message.
  */
 export const stopMessageOnItsWayAtom = atom(null, (get, set): boolean => {
     const shown = get(shownSessionIdAtom);
@@ -41,7 +41,7 @@ export const stopMessageOnItsWayAtom = atom(null, (get, set): boolean => {
     return true;
 });
 
-/** `message` is on its way in the chat of session `chat` (null: no longer). */
+/** Updater that sets (or with null, clears) the message in flight for session `chat`. */
 export function withMessageOnItsWay(chat: string, message: MessageOnItsWay | null) {
     return (prev: ReadonlyMap<string, MessageOnItsWay>): ReadonlyMap<string, MessageOnItsWay> => {
         const next = new Map(prev);

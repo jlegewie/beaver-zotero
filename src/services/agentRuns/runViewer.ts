@@ -1,13 +1,11 @@
 /**
  * The windows that view a session, as the session's host reaches them.
  *
- * A session lives in the plugin realm. What belongs to a window (the selected
- * model, popups and dialogs, display enrichment, effects that target that
- * window) is its viewer's, registered by the window when it
- * attaches and revoked when it closes. Any number of windows view a session,
- * and it may have none. The session's host (`createViewerRunHost`) forwards
- * to them and does without them: inputs fall back to the session's own,
- * effects for no window are dropped.
+ * A session lives in the plugin realm. Window-owned behavior (selected model,
+ * dialogs, display enrichment, window-targeted effects) is provided by a
+ * viewer that the window registers on attach and revokes on close. A session
+ * has any number of viewers, possibly none; the host (`createViewerRunHost`)
+ * then falls back to the session's own inputs and drops window effects.
  *
  * A viewer method that writes window state takes a `RunGate`: the write runs
  * only while the run that caused it still owns the chat, exactly as the
@@ -64,9 +62,9 @@ export interface RunViewer extends NotificationTarget {
     /** Whether an undo may overwrite the fields the user changed since the action was applied. */
     confirmOverwrite(modifiedFields: string[]): boolean;
     /**
-     * A message this window sent was not sent and is kept for its chat
+     * A message this window sent was kept unsent for its chat
      * (`InstanceAgentRuns.takeUnsentMessage`): put it back in the message box
-     * if the window shows that chat, else say so.
+     * if the window shows that chat, else show a notice.
      */
     messageNotSent(notice: UnsentNotice): void;
 
@@ -104,11 +102,11 @@ export interface RunViewer extends NotificationTarget {
 
 /** The windows a session serves, and what the host needs of the session. */
 export interface ViewerTarget {
-    /** The windows that view the session, as the viewers they registered. */
+    /** Viewers of the windows that view the session. */
     viewers(): readonly RunViewer[];
     /** The window that started the session's latest run, while it views the session. */
     origin(): RunViewer | null;
-    /** The window whose command the session handles, while it views the session; its dialogs show there. */
+    /** The window whose command the session is handling, while it views the session; dialogs show there. */
     issuer(): RunViewer | null;
     /** Window `windowId`, while it is open. */
     viewer(windowId: string): RunViewer | null;
@@ -125,19 +123,17 @@ export interface ViewerTarget {
     /** Where results of the session's writes that never reached the server are kept. */
     unrecorded(): UnrecordedResults;
     /**
-     * `promise`, which `viewer` returned, or `DETACHED` once that viewer's
-     * window has closed (`WindowLifetimes.race`). Absent: viewers that never
-     * close (tests, a host without windows).
+     * Race a promise `viewer` returned against its window's detach
+     * (`WindowLifetimes.race`). Absent when viewers never close (a host without windows).
      */
     untilDetached?<T>(viewer: RunViewer, promise: Promise<T>): Promise<T | Detached>;
 }
 
 /**
- * The host of a session: window inputs come from the window it acts for (the
- * one whose command it handles, else the one that started its run, else any
- * that views it), effects go to every window that views it, and once-only
- * window effects to the window that started the run only. Notifications are
- * decided here, once per event, and the undos a retry asks for run here,
+ * The host of a session. Window inputs come from the primary viewer (the
+ * command's issuer, else the run's origin, else any viewer); effects go to
+ * every viewer, once-only effects to the origin only. Notifications are
+ * decided here once per event, and undos requested by a retry run here,
  * owned by the session.
  */
 export function createViewerRunHost(target: ViewerTarget): RunHost {
@@ -154,8 +150,8 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         }
     };
     /**
-     * What `viewer` returned, or `absent` once its window closed first: a
-     * closed window's promise never settles, and the session goes on without it.
+     * `viewer`'s result, or `absent` if its window closes first: a closed
+     * window's promise never settles, so the session must not wait on it unbounded.
      */
     const fromViewer = async <T>(viewer: RunViewer, result: Promise<T> | T, absent: T): Promise<T> => {
         // Duck-typed: the promise is the window's, not this realm's `Promise`.
@@ -174,10 +170,9 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         }));
     };
     /**
-     * The window that shows the run, as notifications see it, read when they
-     * are shown and clicked. With no window showing the run, the main window
-     * stands in: a notification fires only while Zotero is in the background,
-     * and clicking it opens the chat there.
+     * The notification target, read when a notification is shown and clicked.
+     * With no viewer, the main window stands in (notifications fire only while
+     * Zotero is in the background) and a click opens the chat there.
      */
     const notificationTarget: NotificationTarget = {
         hostWindow: () => {
@@ -202,8 +197,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
     return {
         getUserId: () => primary()?.getUserId() ?? accountUserId(),
         commandInputs: () => {
-            // Read now, while the window that issued the command still shows
-            // the chat: it may show another by the time they are used.
+            // Read now: by the time they are used the issuing window may show another chat.
             const issuer = primary();
             return {
                 model: copyIn(issuer?.getModel()) ?? target.model(),
@@ -287,14 +281,15 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         },
         cleanupTemporaryAnnotations: (logPrefix) => all((viewer) => viewer.cleanupTemporaryAnnotations(logPrefix)),
 
-        // Kept by the instance, with no window too, and shown in every window.
+        // Kept by the instance (even with no window) and shown in every window.
         recordUndeliveredActions: (info, runScope) => void target.unrecorded().record(info, runScope, target.threadId()),
 
-        // Item data is the instance's: loading it once serves every window.
+        // Item data is instance-wide, so loading it through one window serves all
+        // (also for `prepareAgentActions`).
         enrichToolCall: (part) => {
             const viewer = primary();
             const loading = viewer?.enrichToolCall(part);
-            // Nothing to load is said at once, with no promise.
+            // No promise means nothing to load.
             return viewer && loading ? fromViewer(viewer, loading, undefined) : undefined;
         },
         processToolReturn: (part, set) => all((viewer) => viewer.processToolReturn(part, gate(set))),
@@ -302,7 +297,6 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             const viewer = primary();
             return viewer ? copyIn(await fromViewer(viewer, viewer.upgradeToolReturn(part, toolCallArgs), part)) : part;
         },
-        // Item data is the instance's: loading it once serves every window.
         prepareAgentActions: async (actions) => {
             const viewer = primary();
             if (viewer) await fromViewer(viewer, viewer.prepareAgentActions(actions), undefined);

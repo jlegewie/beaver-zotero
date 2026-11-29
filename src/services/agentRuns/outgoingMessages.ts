@@ -1,24 +1,19 @@
 /**
- * The messages windows send, from the click until each one's outcome is known.
+ * Tracks each message a window sends until its outcome is known. A message
+ * stays in the chat it was typed in, even after its window shows another chat
+ * or closes. One record per send token, in one phase at a time:
  *
- * A message goes out in the chat it was typed in, also once the window that
- * sent it shows another chat, or has closed. The instance follows it on its
- * way under its send token, with one record that is in one phase at a time:
- *
- * - `preparing`: the window prepares it (claims the chat, resolves its slash
- *   actions, assembles it). It holds its session meanwhile, since its window
- *   may show another chat by the time it can go.
- * - `installed`: its run is installed and the server has yet to admit it. A
+ * - `preparing`: the window claims the chat, resolves slash actions and
+ *   assembles the message; the record holds the session meanwhile.
+ * - `installed`: its run is installed but not yet admitted by the server. A
  *   session runs one message at a time, so a chat has at most one.
- * - `card`: its run failed, or was stopped, before the server admitted it,
- *   and the session still shows that run: the run's card, with Retry, is
- *   where the message is. A Retry puts it on its way again.
+ * - `card`: its run failed or was stopped before admission and the session
+ *   still shows it; the run's card (with Retry) holds the message.
  *
- * The record ends when the server admits the message, or when the message is
- * given back to its chat (`giveBack`): kept in `unsent` (`UnsentMessages`),
- * once the server says it did not save the message's run, and the window that
- * sent it is told. A chat deleted gives its messages up for a new chat
- * (`giveUp`); an account change drops them all (`forgetAll`).
+ * The record ends when the server admits the message, or when it is given back
+ * (`giveBack`) into `unsent` (`UnsentMessages`) once the server has no record
+ * of its run. Deleting a chat moves its messages to a new chat (`giveUp`); an
+ * account change drops them all (`forgetAll`).
  */
 
 import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
@@ -35,78 +30,75 @@ import { sessionBusy } from './sessionPort';
 import { readAdmissionHistory, threadConflictAtom } from './threadAdmission';
 import { UnsentMessages, unsentWhy, type KeptUnsentMessage, type UnsentDraft, type UnsentMessage, type UnsentNotice } from './unsentMessages';
 
-/** Why the chat refused a message, as its notice said. */
 export interface Refusal {
     title: string;
     text: string;
 }
 
-/** The chat a message is sent in: its session as the registry holds it (`SessionEntry`). */
+/** The chat a message is sent in: its session's registry entry (`SessionEntry`). */
 export interface MessageChat {
     readonly session: RunSession;
     /** The thread the registry indexes the session under. */
     readonly threadId: string | null;
-    /** What holds the session: a message being prepared holds it by its token. */
+    /** Holders of the session; a message being prepared holds it by its token. */
     readonly holders: Set<string>;
 }
 
-/** What the instance gives the messages of its sessions. */
 export interface OutgoingMessagesHost {
-    /** The viewer window `windowId` registered, while it is attached. */
+    /** The viewer of window `windowId`, while that window is attached. */
     viewer(windowId: string): RunViewer | null;
     /** Release the hold of `token` on `chat`'s session, which may then end (`InstanceAgentRuns.release`). */
     release(chat: MessageChat, token: string): void;
-    /** The chat of `threadId`, while a session of the registry is that chat. */
+    /** The registry's session for `threadId`, if there is one. */
     chatOf(threadId: string): MessageChat | undefined;
 }
 
-/** A window's messages in one chat, as its port reaches them (`SessionPort.beginSend` and the rest). */
+/** A window's messages in one chat, as its port reaches them (`SessionPort.beginSend` etc.). */
 export interface WindowMessages {
-    /** A message is on its way, with what the message box held; returns its token. */
+    /** Start tracking a message with the message box content; returns its token. */
     begin(draft: UnsentDraft): string;
-    /** An edited message is on its way (`SessionPort.beginEdit`); returns its token. */
+    /** Start tracking an edited message (`SessionPort.beginEdit`); returns its token. */
     beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
-    /** It ended before its run was installed (`SessionPort.sendNotInstalled`). */
+    /** The message ended before its run was installed (`SessionPort.sendNotInstalled`). */
     notInstalled(token: string, inMessageBox: boolean, silent: boolean): NotInstalled;
-    /** Whether it may still go on its way (`SessionPort.sendGoesOn`). */
+    /** Whether the message may still proceed (`SessionPort.sendGoesOn`). */
     goesOn(token: string): boolean;
-    /** The user stopped it before its run was installed. */
     cancel(token: string): void;
-    /** Keep a message of the window that never got to the server for this chat (`SessionPort.keepUnsentMessage`). */
+    /** Keep a message that never reached the server for this chat (`SessionPort.keepUnsentMessage`). */
     keepUnsent(draft: UnsentDraft, reason: string | null, silent: boolean): void;
 }
 
 /** A message that ended before its run was installed. */
 export interface NotInstalled {
-    /** It is the window's to put back in its message box; otherwise the instance gave it back. */
+    /** It is the window's to put back in its message box; otherwise the window must not restore it. */
     inMessageBox: boolean;
-    /** The chat refused it, and its notice said why. */
+    /** The chat refused it and showed a notice saying why. */
     refused: boolean;
 }
 
-/** A chat's messages, as its session's run engine reaches them (`RunSession.hooks`). */
+/** A chat's messages, as the session's run engine reaches them (`RunSession.hooks`). */
 export interface SessionMessages {
-    /** Whether message `token` may still go on its way: one its chat gave up goes no further. */
+    /** Whether message `token` may still proceed; a message its chat gave up may not. */
     goesOn(token: string): boolean;
     /** The chat refused message `token` before installing its run (`title`: its notice's title). */
     refused(token: string, title: string): void;
     /**
-     * The run of message `token` is installed: from now on the server may
-     * admit it. An edit passes its prompt as sent (`edited`), which may attach
-     * more than when its window began it.
+     * The run of message `token` is installed; the server may admit it from now
+     * on. An edit passes its prompt as sent (`edited`), which may attach more
+     * than the window began with.
      */
     installed(token: string, runId: string, edited?: { content?: string; attachments?: MessageAttachment[] }): void;
     /** The run of the chat's installed message, if it has one. */
     pendingRunId(): string | null;
-    /** The server admitted run `runId`: its message, if it is the installed one, is sent. */
+    /** The server admitted run `runId`; if it is the installed message's run, that message is sent. */
     admitted(runId: string | null): void;
-    /** The server refused the installed message (`reason`: why, for its notice): it goes back to its chat. */
+    /** The server refused the installed message (`reason` is shown in its notice); give it back to its chat. */
     refusedByServer(reason: string | null): void;
 }
 
 type Phase = 'preparing' | 'installed' | 'card';
 
-/** A chat that was deleted: its name, and whether it was deleted in this Zotero (null: not known). */
+/** A deleted chat: its name, and whether it was deleted in this Zotero (null: unknown). */
 interface GoneChat {
     threadId: string;
     name: string | null;
@@ -117,25 +109,23 @@ interface OutgoingMessage {
     readonly token: string;
     readonly phase: Phase;
     readonly chat: MessageChat;
-    /** The window that sent it (or retried it), while that window is open. */
+    /** The window that sent or retried it, while that window is open. */
     windowId: string | null;
     readonly draft: UnsentDraft;
-    /** Its run, once installed: from then on the server may have admitted it. */
+    /** Its run, once installed; from then on the server may have admitted it. */
     readonly runId: string | null;
-    /** `preparing`: it goes no further: the user stopped it, or its window closed. */
+    /** `preparing`: the user stopped it or its window closed, so it must not proceed. */
     ended: boolean;
-    /** `preparing`: why the chat refused it, as its notice's title said (`SessionMessages.refused`). */
+    /** `preparing`: the title of the chat's refusal notice (`SessionMessages.refused`). */
     refusal: string | null;
-    /** `card`: whether a window showed the chat when it failed, or the user stopped it: the user saw the card. */
+    /** `card`: the user saw the card (a window showed the chat when it failed, or the user stopped it). */
     readonly seen: boolean;
 }
 
-/** A message on its way: being prepared, or its run installed. */
 function isOnItsWay(message: OutgoingMessage): boolean {
     return message.phase === 'preparing' || message.phase === 'installed';
 }
 
-/** The run `runId` as the session shows it, if it does. */
 function shownRun(session: RunSession, runId: string): AgentRun | null {
     const { get } = session.store;
     const active = get(activeRunAtom);
@@ -149,11 +139,7 @@ function removeRun(session: RunSession, runId: string): void {
     store.set(threadRunsAtom, (runs) => (runs.some((run) => run.id === runId) ? runs.filter((run) => run.id !== runId) : runs));
 }
 
-/**
- * How the run of an installed message ended before the server admitted it,
- * if it has: failed, stopped, or taken out of the chat with no failed run in
- * its place.
- */
+/** How an installed message's run ended before admission (failed, stopped, or removed from the chat); null otherwise. */
 function installedRunEnd(session: RunSession, runId: string): 'error' | 'canceled' | 'removed' | null {
     const run = shownRun(session, runId);
     if (!run) return 'removed';
@@ -162,17 +148,16 @@ function installedRunEnd(session: RunSession, runId: string): 'error' | 'cancele
 
 /**
  * Whether a card's message is still unsent: its run failed, was stopped, or
- * left the chat (the chat's saved history replaced it). A run the server
- * turned out to have saved shows as finished.
+ * left the chat. A run the server turned out to have saved shows as finished.
  */
 function stillUnsent(message: OutgoingMessage): boolean {
     return installedRunEnd(message.chat.session, message.runId!) !== null;
 }
 
 /**
- * Whether chat `threadId` of `session` is gone or going: being deleted in
- * this Zotero (`here`), found gone on the server by an operation of the
- * session (`elsewhere`), or recorded deleted (`deleted`); null otherwise.
+ * Whether chat `threadId` is gone or going: being deleted in this Zotero
+ * (`here`), found gone on the server by a session operation (`elsewhere`), or
+ * recorded deleted (`deleted`); null otherwise.
  */
 function chatGoing(session: RunSession, threadId: string | null): 'here' | 'elsewhere' | 'deleted' | null {
     if (!threadId) return null;
@@ -182,11 +167,7 @@ function chatGoing(session: RunSession, threadId: string | null): 'here' | 'else
     return presence?.isDeleted(threadId) ? 'deleted' : null;
 }
 
-/**
- * The message box content an edited message stands for: its text, and the
- * items, collections and views it attaches. Used to follow an edited retry
- * like a fresh send.
- */
+/** Rebuild message box content from an edited prompt, so an edited retry is tracked like a fresh send. */
 function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttachment[] }): UnsentDraft {
     const items: UnsentDraft['items'] = [];
     const collections: UnsentDraft['collections'] = [];
@@ -220,15 +201,15 @@ function draftFromPrompt(prompt: { content?: string; attachments?: MessageAttach
     };
 }
 
-/** How often, and how far apart, the server is asked whether it saved a message's run before it is given back. */
+/** Lookups (count and spacing) of whether the server saved a message's run before giving the message back. */
 const ADMISSION_LOOKUPS = 3;
 const ADMISSION_LOOKUP_DELAY_MS = 2_000;
 
 /**
- * Whether the server saved run `runId`: in its chat's history, or for a new
- * chat the server may have named without the client hearing, by the run's id.
- * `unknown` when the lookup failed or the chat's history still reserves the
- * run without holding it.
+ * Whether the server saved run `runId`, looked up in the chat's history or,
+ * for a new chat (which the server may have named unheard), by run id.
+ * `unknown` when the lookup failed or the history reserves the run without
+ * holding it yet.
  */
 async function runOnServer(threadId: string | null, runId: string): Promise<{ found: 'saved' | 'absent' | 'unknown'; threadId?: string | null }> {
     try {
@@ -248,13 +229,11 @@ async function runOnServer(threadId: string | null, runId: string): Promise<{ fo
 }
 
 /**
- * The server saved run `runId`, which the session took out of its chat (chat
- * `threadId`): the chat offers the user a refresh, as when the server has
- * newer messages, which loads it with the run. Only for the chat the session
- * still is, while it has nothing going (a message on its way would meet the
- * same difference at the server), and unless a load since shows the run
- * already. A new chat the server named without the session hearing it is
- * found in the chat lists.
+ * The server saved run `runId`, which the session removed from chat
+ * `threadId`: flag a tail conflict so the chat offers a refresh that loads
+ * the run. Only while the session is still that chat, is idle (a message on
+ * its way would hit the same conflict at the server) and does not show the
+ * run yet. A new chat the server named unheard shows up in the chat lists.
  */
 function markSavedElsewhere(session: RunSession, threadId: string | null | undefined, runId: string): void {
     if (!threadId || session.ended || session.store.get(currentThreadIdAtom) !== threadId || sessionBusy(session)) return;
@@ -263,25 +242,19 @@ function markSavedElsewhere(session: RunSession, threadId: string | null | undef
 }
 
 export class OutgoingMessages {
-    /** Messages given back because they were not sent, kept for their chats with no window too. */
+    /** Messages given back unsent, kept for their chats even with no window open. */
     readonly unsent: UnsentMessages;
-    /** Every message followed, by send token, in the order they were sent. */
     private readonly records = new Map<string, OutgoingMessage>();
-    /**
-     * The chats given up (`giveUp`), numbered in order: a message whose
-     * server lookup was out as its chat was given up goes to a new chat.
-     */
+    /** Chats given up (`giveUp`), numbered so a lookup in flight across a give-up sends its message to a new chat. */
     private readonly givenUp = new Map<string, { gone: GoneChat; seq: number }>();
     private giveUps = 0;
     private seq = 0;
     private disposed = false;
 
-    /** `publishUnsent` is told where messages are kept whenever that changes. */
     constructor(private readonly host: OutgoingMessagesHost, publishUnsent: (kept: KeptUnsentMessage[]) => void) {
         this.unsent = new UnsentMessages(publishUnsent);
     }
 
-    /** What the port of window `holder` reaches of `chat`'s messages. */
     forWindow(chat: MessageChat, holder: string): WindowMessages {
         return {
             begin: (draft) => this.begin(chat, holder, draft),
@@ -296,7 +269,6 @@ export class OutgoingMessages {
         };
     }
 
-    /** What `chat`'s session reaches of its messages. */
     forSession(chat: MessageChat): SessionMessages {
         return {
             goesOn: (token) => this.goesOn(token),
@@ -317,9 +289,8 @@ export class OutgoingMessages {
             refusedByServer: (reason) => {
                 const installed = this.installedOf(chat);
                 if (!installed) return;
-                // Certainly not saved: kept at once. Not also on the refused
-                // run's card: its Retry would be refused too until the chat
-                // is refreshed.
+                // Certainly not saved, so keep it now and drop the run: a Retry
+                // on its card would be refused too until the chat is refreshed.
                 this.records.delete(installed.token);
                 this.keepUnsent(chat, installed.draft, installed.windowId, reason, true);
                 removeRun(chat.session, installed.runId!);
@@ -328,28 +299,25 @@ export class OutgoingMessages {
     }
 
     /**
-     * A retry replaced run `runId` of `chat` with `replacementRunId`: the
-     * message on that run's card is on its way again, from the window that
-     * retried it (`retrier`) when one did. An edit of it (`edited`) is a
-     * message of its own instead, followed as a send is (`installed`).
+     * A retry replaced run `runId` with `replacementRunId`: the card's message
+     * is `installed` again. An edited retry is tracked as a new message.
      */
     retried(chat: MessageChat, runId: string, replacementRunId: string, retrier: string | null, edited: boolean): void {
         for (const message of [...this.records.values()]) {
             if (message.chat !== chat || message.phase !== 'card' || message.runId !== runId) continue;
             if (edited) this.records.delete(message.token);
-            // On its way again: followed until the server admits it, or it
-            // fails again and is on the replacement's card.
             else this.records.set(message.token, this.record(message.token, chat, 'installed', retrier ?? message.windowId, message.draft, replacementRunId));
         }
     }
 
     /**
-     * Settle `chat`'s messages whose outcome is now known without the
-     * server saying so: a run that failed before the server admitted it (its
-     * message is on the run's card unless the server's history has it), a run
-     * the user stopped meanwhile (likewise), a run taken out of the chat (not
-     * sent), and a message whose window closed while preparing it, once the
-     * session has nothing left to do (not sent).
+     * Settle messages whose run reached a local end state, without the server
+     * saying so: an installed run that failed or stopped moves to its card,
+     * one removed from the chat is given back. Once the session is idle, cards
+     * whose run left the chat and messages whose window closed while preparing
+     * are given back too. Giving back a message whose run was installed still
+     * asks the server first, and does not if the server's history has it
+     * (`giveBack`).
      */
     settle(chat: MessageChat): void {
         const { session } = chat;
@@ -357,8 +325,7 @@ export class OutgoingMessages {
         const ended = installed ? installedRunEnd(session, installed.runId!) : null;
         if (installed && ended === 'removed') void this.giveBack(installed, true, null);
         else if (installed && ended) {
-            // The session shows its failed run: the run's card, with Retry, is
-            // where the message is, and nothing is said.
+            // The failed run's card (with Retry) holds the message; no notice.
             const seen = ended === 'canceled' || [...chat.holders].some((holder) => !!this.host.viewer(holder));
             this.records.set(installed.token, { ...installed, phase: 'card', seen });
             logger(`agentRuns: a message of session ${session.id} failed before the server took it; its card keeps it`, 1);
@@ -366,8 +333,7 @@ export class OutgoingMessages {
         if (sessionBusy(session)) return;
         for (const message of [...this.records.values()]) {
             if (message.chat !== chat) continue;
-            // A card whose run left the chat with no retry of it (the chat's
-            // saved history replaced what it showed): its message goes back.
+            // The card's run left the chat (saved history replaced it): give the message back.
             if (message.phase === 'card' && !shownRun(session, message.runId!)) void this.giveBack(message, true, null);
             else if (message.phase === 'preparing' && !message.windowId) {
                 void this.giveBack(message, true, null);
@@ -377,14 +343,12 @@ export class OutgoingMessages {
     }
 
     /**
-     * `chat`'s runs are stopped from outside (a library left the searchable
-     * scope, or the account changed): a message the server has yet to admit,
-     * and one on a failed run's card, go back to their chat unless the server
-     * has their run. Their runs leave the chat at once: a Retry would resend
-     * what was read for them, and the message may be on its way back to the
-     * box. A run the server turns out to have saved is shown once the user
-     * refreshes the chat (`markSavedElsewhere`): nothing here moves a window
-     * or reloads a chat.
+     * `chat`'s runs were stopped from outside (library scope lost, account
+     * change): the installed message and those on failed runs' cards are
+     * given back unless the server has their run. Their runs leave the chat at
+     * once, since a Retry would resend what was read for them. A run the
+     * server did save appears once the user refreshes (`markSavedElsewhere`);
+     * nothing here moves a window or reloads a chat.
      */
     stopped(chat: MessageChat, reason: string): void {
         const returned: OutgoingMessage[] = [];
@@ -395,18 +359,14 @@ export class OutgoingMessages {
             if (stillUnsent(message)) returned.push(message);
             else this.records.delete(message.token);
         }
-        // Each leaves its phase before any of their runs leaves the chat.
+        // Every record ends before any run leaves the chat.
         for (const message of returned) {
             void this.giveBack(message, true, reason).then((savedIn) => markSavedElsewhere(chat.session, savedIn, message.runId!));
         }
         for (const message of returned) removeRun(chat.session, message.runId!);
     }
 
-    /**
-     * `chat`'s session ends without its failed runs: a message still on one's
-     * card, not retried since, goes back to its chat; quietly when the user
-     * saw it fail.
-     */
+    /** `chat`'s session ends: give back messages still on failed runs' cards, quietly if the user saw the card. */
     sessionEnds(chat: MessageChat): void {
         for (const message of [...this.records.values()]) {
             if (message.chat !== chat || message.phase !== 'card') continue;
@@ -415,7 +375,6 @@ export class OutgoingMessages {
         }
     }
 
-    /** `chat`'s session left the registry: its messages are followed no longer. */
     drop(chat: MessageChat): void {
         for (const message of [...this.records.values()]) {
             if (message.chat === chat) this.records.delete(message.token);
@@ -423,16 +382,11 @@ export class OutgoingMessages {
     }
 
     /**
-     * A chat is deleted in this Zotero, or found deleted: it gives up its
-     * messages that no message box holds (on their way, installed and not
-     * admitted, on a failed run's card, kept for it, an edit not yet sent),
-     * and they are kept for a new chat at once (`keepForNewChat`), in the
-     * order they were sent. Everything of such a message in the chat ends
-     * then: its record goes, so whatever still works on it goes no further
-     * (`goesOn`); its run the server never admitted leaves the chat, so no
-     * Retry of it remains. A message that comes back later goes to a new chat
-     * too: one whose server lookup is out (`keepUnlessSaved`), or one that
-     * comes back while the chat is gone or being deleted (`keepUnsent`).
+     * A chat was deleted: keep each of its messages that no message box holds
+     * for a new chat, in send order. Their records end, so work on them stops
+     * (`goesOn`), and their unadmitted runs leave the chat so no Retry
+     * remains. Messages given back later go to a new chat too
+     * (`keepUnlessSaved`, `keepUnsent`).
      */
     giveUp(threadId: string, name: string | null, deletedHere: boolean): void {
         const gone = { threadId, name: name ?? this.host.chatOf(threadId)?.session.store.get(currentThreadNameAtom) ?? null, deletedHere };
@@ -450,10 +404,9 @@ export class OutgoingMessages {
     }
 
     /**
-     * The account changed: every message of the previous account goes, kept
-     * or followed, with nothing said. A message still being prepared no
-     * longer holds its session, which ends once nothing else does. One whose
-     * server lookup is out is dropped when the answer comes (`keepUnlessSaved`).
+     * The account changed: drop every kept or tracked message silently, and
+     * release the sessions they hold. A lookup in flight drops its message
+     * when it returns (`keepUnlessSaved`).
      */
     forgetAll(): void {
         for (const message of [...this.records.values()]) {
@@ -461,7 +414,7 @@ export class OutgoingMessages {
             const { session } = message.chat;
             if (isOnItsWay(message)) {
                 message.chat.holders.delete(message.token);
-                // Its run, installed but not admitted, leaves the chat too.
+                // An installed, unadmitted run leaves the chat too.
                 if (message.runId && !session.ended) removeRun(session, message.runId);
             } else if (stillUnsent(message) && !session.ended) {
                 removeRun(session, message.runId!);
@@ -472,11 +425,9 @@ export class OutgoingMessages {
     }
 
     /**
-     * Window `windowId` closes. Its messages whose run is installed go on. One
-     * it was still preparing goes with the window, which prepared it: its
-     * preparation ends with the window (`WindowLifetimes`), and its text is
-     * given back once the session has nothing left to do (`settle`). Returns
-     * whether the window had a message on its way.
+     * Window `windowId` closes: its installed messages continue; one still
+     * preparing ends (`WindowLifetimes`) and is given back once the session is
+     * idle (`settle`). Returns whether the window had a message in flight.
      */
     windowClosing(windowId: string): boolean {
         let disowned = false;
@@ -489,7 +440,6 @@ export class OutgoingMessages {
         return disowned;
     }
 
-    /** The messages on a failed run's card, for diagnostics: their chat, run and text. */
     listOnCards(): Array<{ threadId: string | null; sessionId: string; runId: string; content: string; seen: boolean }> {
         return [...this.records.values()].filter((message) => message.phase === 'card').map(({ chat, runId, draft, seen }) => ({
             threadId: chat.session.store.get(currentThreadIdAtom),
@@ -500,7 +450,6 @@ export class OutgoingMessages {
         }));
     }
 
-    /** The instance shuts down: nothing is followed or kept any more. */
     dispose(): void {
         this.disposed = true;
         this.records.clear();
@@ -528,11 +477,7 @@ export class OutgoingMessages {
         return !!message && !message.ended;
     }
 
-    /**
-     * Follow a message of window `holder` from the click: held until its run
-     * is installed or it is not sent, since the window may show another chat
-     * meanwhile.
-     */
+    /** Track a message of window `holder`; it holds the session until its run is installed or it ends. */
     private begin(chat: MessageChat, holder: string, draft: UnsentDraft): string {
         const token = `send:${++this.seq}`;
         this.records.set(token, this.record(token, chat, 'preparing', this.host.viewer(holder) ? holder : null, draft, null));
@@ -544,7 +489,7 @@ export class OutgoingMessages {
      * Message `token` ended before its run was installed. It is the window's
      * own to put back only while the instance still follows it, the window
      * shows its chat (`inMessageBox`), and its chat is not gone or going;
-     * otherwise it is given back here.
+     * otherwise, while the instance still follows it, it is given back here.
      */
     private notInstalled(chat: MessageChat, token: string, inMessageBox: boolean, silent: boolean): NotInstalled {
         const message = this.records.get(token);
@@ -560,12 +505,10 @@ export class OutgoingMessages {
     }
 
     /**
-     * Give a message that was not sent back to its chat, telling the window
-     * that sent it unless `notify` is false (the user stopped it, or saw it
-     * fail on its card). Its record ends now. A message whose run was
-     * installed may have reached the server: the server is asked for the run
-     * first, and a run it saved is not given back. Resolves to the chat the
-     * server saved its run in, when it did, else null.
+     * End a message's record and give it back to its chat, notifying the
+     * sending window if `notify`. A message whose run was installed may have
+     * reached the server, so the server is asked first and a saved run is not
+     * given back. Resolves to the chat the server saved the run in, else null.
      */
     private giveBack(message: OutgoingMessage, notify: boolean, reason: string | null): Promise<string | null> {
         this.records.delete(message.token);
@@ -577,25 +520,21 @@ export class OutgoingMessages {
     }
 
     /**
-     * Keep a message whose run may have reached the server, unless the
-     * server has that run: the connection may have dropped after the server
-     * took it, before the client heard. A new chat's run is looked up by its
-     * id, since the server may have saved it before naming the chat here.
+     * Keep a message unless the server has its run: the connection may have
+     * dropped after the server took the run but before the client heard.
      */
     private async keepUnlessSaved(message: OutgoingMessage, reason: string | null, notify: boolean): Promise<string | null> {
         const { chat, draft, windowId, runId } = message;
-        // Where the message goes, decided now: the session may be named
-        // another chat by a later message while the server is asked.
+        // Read the chat now: a later message may move the session to another
+        // chat while the server is asked.
         const threadId = chat.session.store.get(currentThreadIdAtom);
         const generation = Zotero.Beaver?.account?.getGeneration();
         const giveUpsBefore = this.giveUps;
-        // Another account signed in meanwhile: its message is dropped.
         const current = () => !this.disposed && generation === Zotero.Beaver?.account?.getGeneration();
-        // A lookup that fails, or a history that still holds the run's
-        // reservation (its insert may be on its way), is no answer yet: the
-        // server is asked again, a bounded number of times. With no answer
-        // by then the message is given back anyway: losing what the user
-        // typed is worse than the chance of it existing twice.
+        // A failed lookup, or a history that still reserves the run (its insert
+        // may be in flight), is no answer: ask again a bounded number of times,
+        // then give the message back anyway. Losing what the user typed is
+        // worse than a possible duplicate.
         for (let attempt = 0; attempt < ADMISSION_LOOKUPS; attempt++) {
             if (attempt > 0) await systemDelay(ADMISSION_LOOKUP_DELAY_MS);
             if (!current()) return null;
@@ -604,7 +543,6 @@ export class OutgoingMessages {
             if (answer.found === 'saved') return answer.threadId ?? threadId;
             if (answer.found === 'absent') break;
         }
-        // Its chat was given up meanwhile, whatever became of it since.
         const givenUp = threadId ? this.givenUp.get(threadId) : undefined;
         if (givenUp && givenUp.seq > giveUpsBefore) this.keepForNewChat(draft, windowId, givenUp.gone);
         else this.keepUnsent(chat, draft, windowId, reason, notify, threadId);
@@ -612,11 +550,9 @@ export class OutgoingMessages {
     }
 
     /**
-     * Keep a message of `chat` that never got to the server, and, if
-     * `notify`, tell the window that sent it. A window that shows the chat
-     * takes it back into its message box (`UNSENT_MESSAGES_EVENT`). A message
-     * of a chat deleted, being deleted or found gone by the operation that
-     * gives it back goes to a new chat.
+     * Keep a message of `chat` that never reached the server and, if `notify`,
+     * tell the sending window. A message of a deleted or deleting chat goes to
+     * a new chat.
      */
     private keepUnsent(
         chat: MessageChat,
@@ -627,7 +563,7 @@ export class OutgoingMessages {
         threadId: string | null = chat.session.store.get(currentThreadIdAtom),
     ): void {
         const { store } = chat.session;
-        // The chat's name, while the session still is that chat.
+        // The name is only known while the session is still that chat.
         const threadName = store.get(currentThreadIdAtom) === threadId ? store.get(currentThreadNameAtom) : null;
         const gone = threadId ? chatGoing(chat.session, threadId) : null;
         if (threadId && gone) {
@@ -639,12 +575,9 @@ export class OutgoingMessages {
     }
 
     /**
-     * Keep a message whose chat was deleted (`gone`) for a new chat, as a
-     * message typed in a new chat is kept: for the window that sent it while
-     * that window is open, else for the next window that starts a new chat.
-     * Its window is always told where it is: a window that moves to a new
-     * chat because of the deletion takes it there, which closes the notice.
-     * `from` is where the instance kept it until now.
+     * Keep a message of deleted chat `gone` for a new chat (the sending
+     * window's while open, else the next window's) and always notify the
+     * window. `from` is the key it was kept under until now.
      */
     private keepForNewChat(draft: UnsentDraft, windowId: string | null, gone: GoneChat, from?: string): void {
         logger(`agentRuns: a message of deleted chat ${gone.threadId} was not sent; kept for a new chat`, 1);
@@ -657,9 +590,9 @@ export class OutgoingMessages {
     }
 
     /**
-     * Keep `message` for its chat (`UnsentMessages.keep`), for the window that
-     * sent it while that window is open, and tell that window `notice`. With
-     * a notice, whichever window puts it back says why it is back.
+     * Keep `message` for its chat (`UnsentMessages.keep`) and its sending
+     * window while open, and send that window `notice`. With a notice,
+     * whichever window puts the message back shows why.
      */
     private keepAndTell(message: UnsentMessage, notice: UnsentNotice | null, from?: string): void {
         const sender = message.windowId && this.host.viewer(message.windowId) ? message.windowId : null;

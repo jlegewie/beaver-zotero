@@ -1,11 +1,9 @@
 /**
  * Chats whose response ended while no window showed them ("finished, not
- * seen yet"), kept on this device until the user opens each one.
- *
- * Stored in a preference, so the marks survive a restart, bounded in number
- * and age, and scoped to the Beaver account that ran the chats: records of
- * another account are dropped once a different account signs in. They are not
- * synced to other devices.
+ * seen"), kept until the user opens each one. Stored in a local preference
+ * (not synced), bounded in number and age, and scoped to the account that ran
+ * the chat: when an account signs in, its records stay and other accounts'
+ * records are dropped.
  */
 
 import { getPref, setPref } from '../../utils/prefs';
@@ -23,7 +21,7 @@ interface UnseenRecord {
     endedAt: number;
 }
 
-/** Where the records are kept; a preference unless a test gives another. */
+/** Where the records are kept; a preference by default. */
 export interface UnseenRecordStorage {
     read(): string;
     write(value: string): void;
@@ -44,11 +42,7 @@ function isRecord(value: unknown): value is UnseenRecord {
 }
 
 export class UnseenChatRecords {
-    /**
-     * The records as this instance holds them: read from storage once, then
-     * kept here, so a mark set or cleared holds for this run of Zotero even
-     * when storing it failed.
-     */
+    /** Read from storage once, then held here, so a change holds for this session even if storing it failed. */
     private records: UnseenRecord[] | null = null;
 
     constructor(private readonly storage: UnseenRecordStorage = prefStorage) {}
@@ -73,7 +67,7 @@ export class UnseenChatRecords {
         return true;
     }
 
-    /** The chat was opened or deleted: it is seen. Returns whether it was marked. */
+    /** Clear the mark of an opened or deleted chat. Returns whether it was marked. */
     clear(threadId: string): boolean {
         const records = this.read();
         const next = records.filter((record) => record.threadId !== threadId);
@@ -82,7 +76,7 @@ export class UnseenChatRecords {
         return true;
     }
 
-    /** `userId` signed in: drop what other accounts left. Returns whether anything was dropped. */
+    /** Drop other accounts' records when `userId` signs in. Returns whether anything was dropped. */
     keepOnly(userId: string): boolean {
         const records = this.read();
         const next = records.filter((record) => record.userId === userId);

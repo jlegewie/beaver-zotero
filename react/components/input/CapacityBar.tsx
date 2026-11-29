@@ -8,18 +8,15 @@ import { windowNavCollapsedAtom } from '../../atoms/windowLayout';
 import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
 import { BAR_BUTTON_STYLE } from './ThreadPresenceBar';
 
-/** What the composer says while the limit on chats responding at once holds Send. */
 function capacityText(working: number): string {
     return `${working} other ${working === 1 ? 'chat is' : 'chats are'} responding. Send once one finishes.`;
 }
 
 /**
- * Bar docked above the composer while a message sent in this chat would be
- * refused: as many other chats are responding as the limit allows. The text
- * stays in the box; "Show chats" opens the history, where they are listed
- * first and can be stopped. Without `showChatsLink` (the quick prompt, whose
- * way into the sidebar starts the composer over) it only says why. Renders
- * nothing otherwise.
+ * Bar above the composer while a send would be refused because the limit on
+ * concurrent responses is reached. "Show chats" opens the history, where the
+ * responding chats are listed first. The quick prompt omits the link
+ * (`showChatsLink`) because opening the sidebar from it resets the composer.
  */
 const CapacityBar: React.FC<{ showChatsLink?: boolean }> = ({ showChatsLink = true }) => {
     const atCapacity = useAtomValue(sendAtCapacityAtom);

@@ -1,6 +1,6 @@
 export interface ThreadClaim {
     readonly generation: number;
-    /** Who holds the claim: a run session (`session:<id>`). Its claims end when it ends (`detach`). */
+    /** The run session holding the claim (`session:<id>`); its claims end with it (`detach`). */
     readonly ownerId: string;
     readonly threadId: string;
     readonly token: number;
@@ -29,9 +29,8 @@ export class ThreadPresence {
     private listeners = new Set<(snapshot: ThreadPresenceSnapshot) => void>();
 
     /**
-     * `holderEnded` tells whether a holder has ended (a run session that left
-     * its registry): its claims no longer count, and a late claim from its
-     * work still settling is refused.
+     * `holderEnded` reports a run session that has left the registry: its
+     * claims stop counting and a late claim from it is refused.
      */
     constructor(private readonly holderEnded: (holder: string) => boolean = () => false) {}
 
@@ -100,15 +99,14 @@ export class ThreadPresence {
     isBeingDeleted(threadId: string): boolean {
         return this.deleting.has(threadId);
     }
-    /** Whether someone holds a claim on `threadId`. */
     isClaimed(threadId: string): boolean {
         return this.claims.has(threadId);
     }
     /**
-     * Reserve `threadId` for its deletion: from now until `endDeletion`, no one
-     * claims it. A claim already held stays until released. Null when it is
-     * being deleted already, or the account changed. Not tied to a window: a
-     * deletion goes on when the window that asked for it closes.
+     * Reserve `threadId` for deletion: no new claim until `endDeletion`; a claim
+     * already held stays until released. Null when a deletion is already under
+     * way or the account changed. Not tied to a window, so the deletion
+     * continues if the requesting window closes.
      */
     reserveDeletion(threadId: string, generation: number): DeletionReservation | null {
         if (generation !== this.generation || this.deleting.has(threadId)) return null;
@@ -121,7 +119,7 @@ export class ThreadPresence {
         return reservation.generation === this.generation
             && this.deleting.get(reservation.threadId) === reservation.token;
     }
-    /** The deletion ended, done or not: the chat may be claimed again unless it was deleted. */
+    /** End a deletion, successful or not; the chat is claimable again unless deleted. */
     endDeletion(reservation: DeletionReservation): void {
         if (this.holdsDeletion(reservation)) this.deleting.delete(reservation.threadId);
     }
@@ -156,7 +154,7 @@ export class ThreadPresence {
         this.history.set(threadId, (this.history.get(threadId) ?? 0) + 1);
         this.publish();
     }
-    /** `ownerId` ended: its claims go. */
+    /** Drop every claim `ownerId` holds. */
     detach(ownerId: string): void {
         let changed = false;
         for (const [id, claim] of this.claims) {

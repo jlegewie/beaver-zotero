@@ -1,12 +1,11 @@
 /**
  * Values a window hands to a run session, copied into the session's realm.
  *
- * A session outlives the windows that view it. An object a window created
- * keeps that window's realm alive for as long as the session holds it, so
- * what a window passes in is copied. Objects of this realm are kept as they
- * are, identity included, and not descended into: state the session already
- * holds keeps its identity when a window writes a value built on it, so its
- * memoized render survives.
+ * A session outlives the windows that view it, and an object a window created
+ * keeps that window's realm alive while the session holds it, so window
+ * values are copied. Objects of this realm are kept as they are and not
+ * descended into, so state the session already holds keeps its identity (and
+ * its memoized render) when a window writes a value built on it.
  */
 
 const OWN_PROTOTYPES = new Set<object | null>([

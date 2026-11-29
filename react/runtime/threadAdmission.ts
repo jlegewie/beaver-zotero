@@ -133,9 +133,9 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
                     const port = getSessionPort();
                     const chat = runSessionStore();
                     if (current() && !port.hasWriter()) {
-                        // Only while the chat still waits: another window
-                        // may have settled it while this read was out, and a
-                        // late "active" must not block it again.
+                        // Only while still blocked: another window may have
+                        // settled the chat during this read, and a late
+                        // "active" must not block it again.
                         if (snapshot.activity.state === "active") {
                             if (isBlockedSnapshot(chat.get(threadAdmissionAtom), id))
                                 setAdmission(
@@ -199,16 +199,16 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
         delay = 500;
         return poll(capture());
     };
-    /** This window's polling starts over: it shows another chat now. */
+    /** Restart this window's polling for the chat it now shows. */
     const restart = () => {
         stop();
         delay = 500;
         failures = 0;
     };
     /**
-     * The account changed: the session shown starts over too. A chat left by
-     * navigation keeps its state, which belongs to its session and to the
-     * other windows that show it.
+     * On an account change, also reset the shown session's admission state.
+     * Navigation only restarts polling: the state of a chat left behind
+     * belongs to its session and the other windows showing it.
      */
     const reset = () => {
         restart();
