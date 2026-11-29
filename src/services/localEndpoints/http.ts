@@ -1177,16 +1177,6 @@ export function registerEndpoints(): (() => void) | undefined {
             const { entries, atCapacity } = runs.activitySnapshot();
             return { sessions: runs.list(), activity: entries, atCapacity, unseen: runs.listUnseen(), unsent: runs.listUnsentMessages(), onCard: runs.listMessagesOnCards() };
         });
-        // A new chat started with no window, as `addon.agentRuns.submit` does.
-        endpoints['/beaver/test/run-submit'] = createEndpoint(async (request: { text?: string; attachments?: unknown[] } | undefined) => {
-            const runs = Zotero.Beaver.agentRuns;
-            if (!runs) return { error: 'agent_runs_unavailable' };
-            return runs.submit({
-                text: String(request?.text ?? ''),
-                attachments: Array.isArray(request?.attachments) ? request!.attachments as any[] : [],
-                origin: { kind: 'api', label: 'development endpoint' },
-            });
-        });
         // A command to a session, as a window's controls send it: `stop`
         // (with `runId`, only that run), or `approve` / `reject` with `actionId`.
         endpoints['/beaver/test/run-command'] = createEndpoint(async (request: { sessionId?: string; op?: string; actionId?: string; runId?: string } | undefined) => {

@@ -31,12 +31,11 @@ import { pendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTable
 import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { TABLE_FILL_CHANGED_EVENT } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { isRunActive, type AgentRun } from '@beaver/agent-core/agents/types';
+import { isRunActive } from '@beaver/agent-core/agents/types';
 import { isJobDeferral } from '@beaver/agent-core/protocol/jobCallProtocol';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
-import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { createZoteroDataProvider } from '../zoteroDataProvider';
-import { getDeferredToolPreference, getSearchableLibraryIds } from '../agentDataProvider/utils';
+import { getDeferredToolPreference } from '../agentDataProvider/utils';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
@@ -51,7 +50,6 @@ import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import { copyIn } from './copyIn';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import type { ExternalRefContext } from '../../utils/noteCitationExpand';
-import { libraryRefForLibraryID, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { forgetInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { pendingApprovalsAtom } from './pendingApprovals';
 import { UnrecordedResults, type UnrecordedResultsEvent } from './unrecordedResults';
@@ -71,7 +69,6 @@ import {
 } from './runApprovalPolicy';
 import {
     abandonActiveRunLocallyAtom,
-    buildModelSelectionOptions,
     closeWSConnectionAtom,
     closeWSConnectionForShutdownAtom,
     endFinishedJobWait,
@@ -131,23 +128,6 @@ const STOP_SETTLE_MS = 30_000;
 /** Chats that may have a run going at once (`setCapacity` changes it, for tests). */
 export const DEFAULT_RUN_CAPACITY = 4;
 
-
-/** A message started with no window (`InstanceAgentRuns.submit`). */
-export interface ApiSubmission {
-    text: string;
-    /**
-     * Zotero items, as references. Only those in a searchable library are
-     * sent, as bare references; any other kind of attachment is left out.
-     */
-    attachments?: MessageAttachment[];
-    /** The model; the account's default when absent. */
-    model?: ModelConfig | null;
-    origin: { kind: 'api'; label: string };
-}
-
-/** What a run started with no window may attach: Zotero items (`item`) and attachments (`source`). */
-const API_ATTACHMENT_TYPES = new Set<string>(['item', 'source']);
-
 interface SessionEntry {
     readonly session: RunSession;
     readonly port: SessionPort;
@@ -161,8 +141,6 @@ interface SessionEntry {
     threadId: string | null;
     /** The model of the session's latest message. */
     model: ModelConfig | null;
-    /** Set for a run started with no window: every write waits for approval, and nothing grants more. */
-    askEveryWrite: boolean;
     /** The external-reference mappings of the last window that stopped viewing the session. */
     leftReferences: ExternalRefContext | null;
     busy: boolean;
@@ -337,7 +315,7 @@ function latchEndCause(entry: SessionEntry, cause: EndCause | null): void {
 const CAPACITY_TITLE = 'Too many chats are responding';
 
 /** What the limit on chats at once refuses, said for each thing it refuses. */
-function capacityText(running: number, purpose: WriterPurpose | 'submit'): string {
+function capacityText(running: number, purpose: WriterPurpose): string {
     const others = running === 1 ? 'Another chat is responding' : `${running} other chats are responding`;
     switch (purpose) {
         case 'retry':
@@ -346,64 +324,12 @@ function capacityText(running: number, purpose: WriterPurpose | 'submit'): strin
             return `${others}, so your edited message was not sent. Wait for one to finish, or stop one, then send it again. Your edit is kept.`;
         case 'continue':
             return `${others}, so this response was not continued. Wait for one to finish, or stop one, then continue.`;
-        case 'submit':
-            return `${others}. Wait for one to finish, or stop one, then try again.`;
         default:
             return `${others}. Wait for one to finish, or stop one, then send again. Your message is kept.`;
     }
 }
 
 let openSeq = 0;
-
-/** How long a windowless submit waits for the server to admit its run. */
-const ADMISSION_WAIT_MS = 30_000;
-
-/**
- * Resolves once the server admitted the new chat's run (it named the chat),
- * or the run stopped going, or after `ADMISSION_WAIT_MS`.
- */
-function admission(port: SessionPort): Promise<void> {
-    const settled = () => !!port.get('currentThreadId') || !port.get('isWSChatPending');
-    if (settled()) return Promise.resolve();
-    return new Promise((resolve) => {
-        const done = () => {
-            clearTimeout(timer);
-            unsubscribe.forEach((stop) => stop());
-            resolve();
-        };
-        const check = () => {
-            if (settled()) done();
-        };
-        const timer = setTimeout(done, ADMISSION_WAIT_MS);
-        const unsubscribe = [port.sub('currentThreadId', check), port.sub('isWSChatPending', check)];
-    });
-}
-
-/**
- * The attachments a run started with no window may send: Zotero items and
- * attachments that exist in a searchable library, each as the bare reference,
- * its library as its portable reference names it. Anything else is left out.
- * The library scope is checked first, so nothing is looked up in an excluded
- * library.
- */
-function apiAttachments(input: unknown): MessageAttachment[] {
-    if (!Array.isArray(input)) return [];
-    const searchable = new Set(getSearchableLibraryIds());
-    return input.flatMap((attachment): MessageAttachment[] => {
-        if (!attachment || typeof attachment !== 'object') return [];
-        const ref = attachment as { type?: unknown; library_ref?: unknown; library_id?: unknown; zotero_key?: unknown };
-        if (typeof ref.type !== 'string' || !API_ATTACHMENT_TYPES.has(ref.type) || typeof ref.zotero_key !== 'string') return [];
-        const libraryId = resolveLibraryRef({
-            library_ref: typeof ref.library_ref === 'string' ? ref.library_ref : null,
-            library_id: typeof ref.library_id === 'number' ? ref.library_id : null,
-        });
-        if (libraryId == null || !searchable.has(libraryId)) return [];
-        // Checks existence without loading the item.
-        if (typeof Zotero.Items.getIDFromLibraryAndKey(libraryId, ref.zotero_key) !== 'number') return [];
-        const libraryRef = libraryRefForLibraryID(libraryId) ?? undefined;
-        return [{ type: ref.type, library_id: libraryId, zotero_key: ref.zotero_key, library_ref: libraryRef } as MessageAttachment];
-    });
-}
 
 export class InstanceAgentRuns {
     /** Results of the sessions' writes that never reached the server, kept with no window too. */
@@ -1021,77 +947,7 @@ export class InstanceAgentRuns {
         };
     }
 
-    /**
-     * Start a new chat with no window (`origin: api`). The prompt carries its
-     * context explicitly: items as references in a searchable library, no
-     * reader or selection. Every write the run
-     * proposes waits for the user's approval, in any window that opens the
-     * chat, and nothing it approves grants further writes. Resolves once the
-     * run is accepted, with its session, or with why it was refused or could
-     * not start; a run that did not start leaves nothing going.
-     */
-    async submit(input: ApiSubmission): Promise<{ sessionId: string } | { error: 'shut_down' | 'not_signed_in' | 'capacity' | 'empty' | 'not_started'; message?: string }> {
-        if (this.stopped) return { error: 'shut_down' };
-        const userId = Zotero.Beaver?.account?.getSnapshot().session?.user.id;
-        if (!userId) return { error: 'not_signed_in' };
-        if (typeof input.text !== 'string' || !input.text.trim()) return { error: 'empty' };
-        const attachments = apiAttachments(input.attachments);
-        const model = input.model ? copyIn(input.model) : null;
-        const holder = `api:${++openSeq}`;
-        const port = this.acquire(holder, null);
-        try {
-            const entry = this.sessions.get(port.sessionId)!;
-            const refusal = this.capacityRefusal(entry, 'submit');
-            if (refusal) return { error: 'capacity', message: refusal.text };
-            entry.askEveryWrite = true;
-            logger(`agentRuns: session ${port.sessionId} starts a run for ${input.origin.label}`, 3);
-            let started = false;
-            let failure: string | undefined;
-            await port.withThreadWriter(async (scope) => {
-                // As a window's send does: the chat is busy from here on, so a
-                // window that opens it shows the response going, with Stop.
-                scope.set('prepareForNewRun');
-                scope.beginPending();
-                scope.set('currentThreadName', input.text.substring(0, 35));
-                try {
-                    await scope.startMessageRun({
-                        prompt: {
-                            content: input.text,
-                            ...(attachments.length ? { attachments } : {}),
-                            filters: { libraries: null, collections: null, tags: null },
-                        },
-                        threadId: null,
-                        userId,
-                        model,
-                        modelOptions: buildModelSelectionOptions(model),
-                    });
-                    started = true;
-                } catch (error) {
-                    failure = (error as { message?: string } | null)?.message ?? String(error);
-                    throw error;
-                }
-            });
-            // The socket is up; the server may still refuse the run before it
-            // names the chat.
-            if (started) await admission(port);
-            const run = port.get('activeRun') as AgentRun | null;
-            if (started && port.get('currentThreadId') && run && run.status !== 'error' && run.status !== 'canceled') {
-                return { sessionId: port.sessionId };
-            }
-            // Refused, failed on its way, or never admitted: nothing may go on
-            // in the session, which no window can open (its chat was never
-            // named).
-            // Stopped as Stop stops it: also on a socket being reattached.
-            if (port.get('isWSChatPending') || isRunActive(run)) await port.set('closeWSConnection', null);
-            const message = failure ?? (port.get('wsError') as { message?: string } | null)?.message ?? 'The run could not be started.';
-            logger(`agentRuns: the run of session ${port.sessionId} did not start: ${message}`, 1);
-            return { error: 'not_started', message };
-        } finally {
-            this.release(holder, port.sessionId);
-        }
-    }
-
-    /** The port the registry uses itself (API submissions, development commands). */
+    /** The port the registry uses itself (development commands, a closing window's note preview). */
     portOf(sessionId: string): SessionPort | null {
         return this.sessions.get(sessionId)?.port ?? null;
     }
@@ -1130,7 +986,6 @@ export class InstanceAgentRuns {
             issuerWindowId: null,
             threadId,
             model: null,
-            askEveryWrite: false,
             leftReferences: null,
             busy: false,
             startedAt: Date.now(),
@@ -1195,11 +1050,7 @@ export class InstanceAgentRuns {
             },
             isOrigin: () => entry.originWindowId === holder,
             onSend: (model) => {
-                if (this.viewers.has(holder)) {
-                    entry.originWindowId = holder;
-                    // A message from a window follows the user's approval settings.
-                    entry.askEveryWrite = false;
-                }
+                if (this.viewers.has(holder)) entry.originWindowId = holder;
                 entry.model = model;
             },
         });
@@ -1444,7 +1295,7 @@ export class InstanceAgentRuns {
      * Why `entry` may not start a new response (`purpose`) now: too many
      * other chats are working (`working`).
      */
-    private capacityRefusal(entry: SessionEntry, purpose: WriterPurpose | 'submit'): { title: string; text: string } | null {
+    private capacityRefusal(entry: SessionEntry, purpose: WriterPurpose): { title: string; text: string } | null {
         // A chat that is working holds a slot already; one waiting on the
         // user or a fill takes one again for a new response.
         if (working(entry.session)) return null;
@@ -1488,16 +1339,15 @@ export class InstanceAgentRuns {
             owner: sessionOwner(session),
             threadId: store.get(currentThreadIdAtom),
             runId,
-            fullAccess: !entry.askEveryWrite && !!policy && isFullAccessGrantedForRun(policy, runId ?? null),
+            fullAccess: !!policy && isFullAccessGrantedForRun(policy, runId ?? null),
             preference: (tool, data) => {
-                if (entry.askEveryWrite) return 'always_ask';
                 if (policy && isActionApprovedForCurrentRun(policy, runId ?? null, tool, data)) return 'always_apply';
                 return getDeferredToolPreference(tool, data);
             },
             externalRefs: references.externalRefs,
             externalItemMapping: references.externalItemMapping,
             grantCreatedNote: (libraryId, zoteroKey) => {
-                if (!entry.askEveryWrite && live() && runId && store.get(activeRunAtom)?.id === runId) {
+                if (live() && runId && store.get(activeRunAtom)?.id === runId) {
                     store.set(grantCreatedNoteEditsForRunAtom, { runId, libraryId, zoteroKey });
                 }
             },

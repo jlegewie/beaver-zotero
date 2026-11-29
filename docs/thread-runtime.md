@@ -19,7 +19,7 @@ nothing views it and it is idle. A session also waits on the table fills its run
 start and resumes the run when one ends. At most four chats work at once: a chat
 waiting on the user (a card, live or parked) or on a fill does not count, and an
 answer or a fill's result always continues its run. Only starting a new response
-(a send, retry, edit, continuation or windowless submit) is refused at the limit,
+(a send, retry, edit or continuation) is refused at the limit,
 and a refused send keeps the draft.
 
 Thread lists and the chat-history button follow the sessions' activity

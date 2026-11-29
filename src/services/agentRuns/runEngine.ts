@@ -3896,8 +3896,7 @@ async function startParkedResumeOwned(
         logger(`${logPrefix}: Blocked — the active run is reconnecting`, 1);
         return false;
     }
-    // No model: the account's default, as for a message sent with none (a
-    // run started with no window).
+    // No model: the account's default, as for a message sent with none.
     const { model, userId } = inputs;
     const threadId = get(currentThreadIdAtom) || open.threadId;
     if (!userId || !threadId) {

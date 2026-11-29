@@ -2069,7 +2069,6 @@ describe('the instance\'s run sessions', () => {
             expect(runs.list()).toEqual([]);
             // A quit ends the runs before every window is gone: none starts again.
             expect(() => runs.acquire('holder-3', 'thread-3')).toThrow(/shut down/);
-            expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'shut_down' });
         });
 
         it('lists a chat parked on a fill and on a card with the chats that need the user', async () => {
@@ -2374,13 +2373,13 @@ describe('the instance\'s run sessions', () => {
     it('ends every session on shutdown, with no window too, and starts none afterwards', async () => {
         runs.attachWindow('window-1', viewer());
         runs.open('window-1', 'thread-1');
-        runs.acquire('api:1', null).set('activeRun', streaming());
+        runs.acquire('holder', null).set('activeRun', streaming());
 
         runs.dispose('Beaver plugin shutting down');
 
         expect(runs.list()).toEqual([]);
         expect(() => runs.open('window-1', null)).toThrow(/shut down/);
-        expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'shut_down' });
+        expect(() => runs.acquire('holder', null)).toThrow(/shut down/);
     });
 
     it('ends sessions with messages on their way, on a card and kept at a quit, telling no window and returning nothing', async () => {
@@ -2412,69 +2411,6 @@ describe('the instance\'s run sessions', () => {
         await flush();
         expect(sender.messageNotSent).not.toHaveBeenCalled();
         expect(runs.listUnsentMessages()).toHaveLength(1);
-    });
-
-    it('starts a run with no window, refusing one it may not start', async () => {
-        beaver().account.getSnapshot = () => ({ session: null });
-        expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'not_signed_in' });
-        beaver().account.getSnapshot = () => ({ session: { user: { id: 'user-1' } } });
-        expect(await runs.submit({ text: '  ', origin: { kind: 'api', label: 'test' } })).toEqual({ error: 'empty' });
-        runs.setCapacity(1);
-        runs.acquire('holder', 'thread-1').set('activeRun', streaming());
-        expect(await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } })).toMatchObject({ error: 'capacity' });
-        expect(runs.list()).toHaveLength(1);
-    });
-
-    it('starts a windowless run with only the existing items in the searchable scope, every write waiting for approval', async () => {
-        // The server admits the run: it names the new chat.
-        const connect = vi.spyOn(AgentService.prototype, 'connect').mockImplementation(async (_request: unknown, callbacks: any) => {
-            callbacks.onThread('thread-new');
-        });
-        // The personal library is 1; the group the references name is not on this device.
-        const zotero = (globalThis as any).Zotero;
-        const { Libraries, Groups, Items } = zotero;
-        zotero.Libraries = { ...Libraries, userLibraryID: 1 };
-        zotero.Groups = { getLibraryIDFromGroupID: () => false };
-        // Every key but GONEKEY1 names an item on this device.
-        const lookup = vi.fn((_libraryId: number, key: string) => (key === 'GONEKEY1' ? false : 42));
-        zotero.Items = { ...Items, getIDFromLibraryAndKey: lookup };
-        onTestFinished(() => Object.assign(zotero, { Libraries, Groups, Items }));
-        beaver().account.getSnapshot = () => ({ session: { user: { id: 'user-1' } } });
-        const { sessionId } = await runs.submit({
-            text: 'Summarize these',
-            attachments: [
-                // Sent as the bare reference, without what the caller added to it.
-                { type: 'source', library_id: 1, library_ref: 'u', zotero_key: 'KEEPKEY1', parent_item: { library_id: 9, zotero_key: 'EXCLUDED' }, custom_content: 'x' },
-                // Named by its portable reference only: a group outside the scope.
-                { type: 'saved_search', library_ref: 'g999', zotero_key: 'DROPKEY1' },
-                // Its reference names a library other than its stale numeric id.
-                { type: 'source', library_id: 1, library_ref: 'g999', zotero_key: 'DROPKEY2' },
-                { type: 'item', library_id: 2, zotero_key: 'KEEPKEY2' },
-                // No such item (erased, or never existed): left out.
-                { type: 'item', library_id: 1, zotero_key: 'GONEKEY1' },
-                // Other kinds carry their library elsewhere, or none: left out.
-                { type: 'table', reference: { key: 'g999-TABLE001' } },
-                { type: 'external_file', ext_key: 'file-1' },
-            ] as any[],
-            origin: { kind: 'api', label: 'test' },
-        }) as { sessionId: string };
-        await vi.waitFor(() => expect(connect).toHaveBeenCalled());
-        // Busy, as a window's send leaves it: a window that opens the chat shows Stop.
-        expect(runs.portOf(sessionId)!.get('isWSChatPending')).toBe(true);
-        const request = connect.mock.calls[0][0] as { user_prompt: { attachments: Array<{ zotero_key?: string; ext_key?: string }> } };
-        expect(request.user_prompt.attachments).toEqual([
-            { type: 'source', library_id: 1, zotero_key: 'KEEPKEY1', library_ref: 'u' },
-            { type: 'item', library_id: 2, zotero_key: 'KEEPKEY2', library_ref: undefined },
-        ]);
-        // Nothing was looked up in a library outside the scope.
-        expect(lookup.mock.calls.map(([libraryId, key]) => `${libraryId}-${key}`).sort()).toEqual(['1-GONEKEY1', '1-KEEPKEY1', '2-KEEPKEY2']);
-
-        const operation = providerOptions.at(-1)!.operationContext!();
-        expect(operation.preference('create_note', {})).toBe('always_ask');
-        expect(operation.fullAccess).toBe(false);
-        // Approving a note it created grants nothing further.
-        operation.grantCreatedNote(1, 'NOTE0001');
-        expect(runs.portOf(sessionId)!.get('runApprovalPolicy')).toMatchObject({ approvedResources: new Set() });
     });
 
     it('stops waiting on a fill whose run can no longer take its result, and then ends the chat', async () => {
@@ -2539,50 +2475,6 @@ describe('the instance\'s run sessions', () => {
         await vi.waitFor(() => expect(runs.list()).toEqual([]));
         expect(runs.activitySnapshot().entries).toEqual([]);
         expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: { entries: [], atCapacity: false } });
-    });
-
-    it('reports a windowless run that could not start, and leaves nothing going', async () => {
-        vi.spyOn(AgentService.prototype, 'cancelHandoff').mockImplementation(() => {
-            throw new Error('transport broke');
-        });
-        const result = await runs.submit({ text: 'Hello', attachments: [null, {}, 5, { type: 'item' }] as any[], origin: { kind: 'api', label: 'test' } });
-        expect(result).toEqual({ error: 'not_started', message: 'transport broke' });
-        // No session stuck pending, holding its writer or a capacity slot.
-        expect(runs.list()).toEqual([]);
-        expect(runs.activitySnapshot().entries).toEqual([]);
-    });
-
-    it('reports a windowless run the server refused after the socket opened, and leaves nothing going', async () => {
-        vi.spyOn(AgentService.prototype, 'connect').mockImplementation(async (_request: unknown, callbacks: any) => {
-            // Refused in admission: no chat is named.
-            void Promise.resolve().then(() => callbacks.onError({ event: 'error', type: 'invalid_model', message: 'Model not available', is_retryable: false }));
-        });
-        const result = await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } });
-        expect(result).toEqual({ error: 'not_started', message: 'Model not available' });
-        await flush();
-        expect(runs.list()).toEqual([]);
-    });
-
-    it('reports a windowless run the server never admitted, and stops it', async () => {
-        vi.useFakeTimers();
-        onTestFinished(() => { vi.useRealTimers(); });
-        // The socket opens, but the server never names the chat.
-        vi.spyOn(AgentService.prototype, 'connect').mockResolvedValue(undefined as never);
-        // Stopped as Stop stops it, which also reaches a run being reattached.
-        const cancel = vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue();
-        const submitted = runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } });
-        await vi.advanceTimersByTimeAsync(30_000);
-        expect(await submitted).toMatchObject({ error: 'not_started' });
-        expect(cancel).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(runs.list()).toEqual([]);
-    });
-
-    it('reports a windowless run whose connection failed, and leaves nothing going', async () => {
-        vi.spyOn(AgentService.prototype, 'connect').mockRejectedValue(Object.assign(new Error('Server refused'), { code: 'not_retryable' }));
-        const result = await runs.submit({ text: 'Hello', origin: { kind: 'api', label: 'test' } });
-        expect(result).toMatchObject({ error: 'not_started' });
-        expect(runs.list()).toEqual([]);
     });
 
     it('keeps the result of a write that never reached the server when no window shows the chat', async () => {
