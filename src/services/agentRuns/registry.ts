@@ -83,6 +83,7 @@ import {
     requestJobResume,
     retryPendingRunIdAtom,
     scheduledAutoResumeRunIdsAtom,
+    stopParkedFillAtom,
 } from './runEngine';
 
 /** Why `closeAll` stops every run: the account changed, or a library left the searchable scope. */
@@ -680,9 +681,11 @@ export class InstanceAgentRuns {
     /**
      * Stop the response of `threadId` from a chat list, as the Stop button in
      * that chat would in its state: a chat parked on a fill stops the fill
-     * and waits no more; any other stops its run (and the fill the run
-     * waits on). The chat is not opened, and its end is not marked unseen.
-     * Resolves with whether there was anything to stop.
+     * and waits no more (`stopParkedFillAtom`); any other stops its run (and
+     * the fill the run waits on). A chat with anything else going (a message
+     * or a resume on its way) is listed as responding (`working`), and that
+     * is what its Stop stops. The chat is not opened, and its end is not
+     * marked unseen. Resolves with whether there was anything to stop.
      */
     async stopChat(threadId: string): Promise<boolean> {
         const entry = this.byThread.get(threadId);
@@ -691,9 +694,7 @@ export class InstanceAgentRuns {
         latchEndCause(entry, { kind: 'list' });
         logger(`agentRuns: stopping session ${session.id} from a chat list`, 3);
         if (parkedOnJob(session)) {
-            const wait = session.store.get(jobWaitAtom);
-            if (wait) Zotero.Beaver?.tableFills?.stop(wait.jobId);
-            session.store.set(jobWaitAtom, null);
+            session.store.set(stopParkedFillAtom);
             return true;
         }
         try {

@@ -9,21 +9,18 @@
  * not a window shows the chat. Stop and the resume itself end the wait.
  *
  * While the session waits on a parked call, the chat is busy as during any
- * other tool call: the composer's Stop stops the fill (`stopChatJobsAtom`).
+ * other tool call: the composer's Stop stops the fill (`stopParkedFillAtom`).
  * During the live wait, Stop stops the run, which stops the fill.
  */
 
 import { atom } from 'jotai';
 import { selectAtom } from 'jotai/utils';
-import { logger } from '@beaver/agent-core/platform/logger';
 import { jobIdOf } from '@beaver/agent-core/protocol/jobCallProtocol';
 import { activeRunAtom, currentThreadIdAtom, getRunToolResults } from '@beaver/agent-core/run-state/atoms';
 import { openJobCallsAtom } from '@beaver/agent-core/run-state/jobCalls';
 import { chatFillsAtom } from '@beaver/agent-core/run-state/tableChatFills';
 import { isRunActive } from '@beaver/agent-core/agents/types';
 import { jobWaitAtom } from '../../src/services/agentRuns/jobWait';
-import { isThreadParkedAtom } from '../../src/services/agentRuns/parkedRuns';
-import { runSessionStore } from '../runtime/runSessionStore';
 
 // ---------------------------------------------------------------------------
 // The composer's Stop
@@ -79,21 +76,3 @@ function sameJobs(a: readonly ChatJob[], b: readonly ChatJob[]): boolean {
  * composer shows Stop.
  */
 export const runningChatJobsAtom = selectAtom(chatJobsAtom, (jobs) => jobs, sameJobs);
-
-/**
- * The composer's Stop for a parked chat that waits on fills: stop them, and
- * stop waiting, so nothing resumes; the next message closes their calls.
- * Returns false when Stop should stop the run instead: a live run (a resume
- * can run while the chat reads as parked) stops its fills as it stops.
- */
-export const stopChatJobsAtom = atom(null, (get): boolean => {
-    if (!get(isThreadParkedAtom) || isRunActive(get(activeRunAtom))) return false;
-    const jobs = get(runningChatJobsAtom);
-    if (!jobs.length) return false;
-    for (const job of jobs) {
-        logger(`jobCalls: stopping fill ${job.jobId} from the composer`, 1);
-        Zotero.Beaver.tableFills?.stop(job.jobId);
-    }
-    runSessionStore().set(jobWaitAtom, null);
-    return true;
-});

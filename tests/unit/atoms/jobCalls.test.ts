@@ -17,7 +17,8 @@ import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agen
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
 import { store } from '../../../react/store';
 import { jobWaitAtom, openAnswerRunIdAtom, settleJobWait } from '../../../src/services/agentRuns/jobWait';
-import { runningChatJobsAtom, stopChatJobsAtom } from '../../../react/atoms/jobCalls';
+import { runningChatJobsAtom } from '../../../react/atoms/jobCalls';
+import { stopParkedFillAtom } from '../../../src/services/agentRuns/runEngine';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
 import { chatStore } from '../../helpers/runSession';
 
@@ -124,17 +125,32 @@ describe('the composer while the session waits on a fill', () => {
 
     it('stops the fill of a parked wait, and stops waiting, so nothing resumes', () => {
         parkedWhileWaiting();
-        expect(store.set(stopChatJobsAtom)).toBe(true);
+        expect(store.set(stopParkedFillAtom)).toBe(true);
         expect(stopMock).toHaveBeenCalledWith('job-1');
         expect(store.get(jobWaitAtom)).toBeNull();
         expect(store.get(runningChatJobsAtom)).toEqual([]);
+    });
+
+    it('stops nothing when the session waits on no fill', () => {
+        chatStore().set(threadRunsAtom, [parkedRun()]);
+        expect(store.set(stopParkedFillAtom)).toBe(false);
+        expect(stopMock).not.toHaveBeenCalled();
+    });
+
+    it('stops nothing when the Stop was for another run than the one parked on the fill', () => {
+        parkedWhileWaiting();
+        expect(store.set(stopParkedFillAtom, 'run-0')).toBeNull();
+        expect(stopMock).not.toHaveBeenCalled();
+        expect(store.get(jobWaitAtom)).not.toBeNull();
+        expect(store.set(stopParkedFillAtom, 'run-1')).toBe(true);
+        expect(stopMock).toHaveBeenCalledWith('job-1');
     });
 
     it('leaves Stop to the run while the run waits live, which stops its fill as it stops', () => {
         chatStore().set(activeRunAtom, { ...parkedRun(), parked: undefined, status: 'in_progress' } as AgentRun);
         waitOnFill();
         expect(store.get(runningChatJobsAtom)).toEqual([{ jobId: 'job-1', stopping: false }]);
-        expect(store.set(stopChatJobsAtom)).toBe(false);
+        expect(store.set(stopParkedFillAtom)).toBe(false);
         expect(stopMock).not.toHaveBeenCalled();
     });
 
@@ -144,7 +160,7 @@ describe('the composer while the session waits on a fill', () => {
             ...parkedRun(), id: 'run-2', parked: undefined, status: 'in_progress', user_prompt: { content: '', resumes_run_id: 'run-1' },
         } as AgentRun);
         expect(store.get(isThreadParkedAtom)).toBe(true);
-        expect(store.set(stopChatJobsAtom)).toBe(false);
+        expect(store.set(stopParkedFillAtom)).toBe(false);
         expect(stopMock).not.toHaveBeenCalled();
     });
 });

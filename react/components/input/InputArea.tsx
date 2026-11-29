@@ -7,7 +7,7 @@ import { StopIcon, GlobalSearchIcon, ArrowUpLineIcon } from '../icons/icons';
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai';
 import { newThreadAtom, currentThreadIdAtom } from '../../atoms/threads';
 import { currentMessageContentAtom, currentMessagePillsAtom, pendingPillInsertsAtom, composerResetTokenAtom, pendingAttachmentTokensAtom, clearComposerAtom, composerSourceSearchTextAtom } from '../../atoms/messageComposition';
-import { sendWSMessageAtom, isWSChatPendingAtom, sendingInShownChatAtom, stopMessageOnItsWayAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
+import { sendWSMessageAtom, isWSChatPendingAtom, sendingInShownChatAtom, stopMessageOnItsWayAtom, stopParkedFillAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
 import { pendingApprovalsAtom, agentActionsByRunAtom } from '../../agents/agentActions';
 import { isCoveredByFullAccess, runApprovalPolicyAtom } from '../../../src/services/agentRuns/runApprovalPolicy';
 import RunPermissionButton, { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
@@ -34,7 +34,7 @@ import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
 import BackToSuggestions from '../pages/firstRun/BackToSuggestions';
 import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom, threadRunIdsAtom } from '@beaver/agent-core/run-state/atoms';
-import { runningChatJobsAtom, stopChatJobsAtom } from '../../atoms/jobCalls';
+import { runningChatJobsAtom } from '../../atoms/jobCalls';
 import { PromptOrigin, isRunFinished } from '@beaver/agent-core/agents/types';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
 import { firstRunNextStepsDismissedAtom } from '../../atoms/firstRun';
@@ -168,7 +168,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     // any other tool call, parked or not: the composer shows Stop, which
     // stops the fill and ends the response.
     const chatJobs = useAtomValue(runningChatJobsAtom);
-    const stopChatJobs = useSetAtom(stopChatJobsAtom);
+    const stopParkedFill = useSetAtom(stopParkedFillAtom);
     const stopMessageOnItsWay = useSetAtom(stopMessageOnItsWayAtom);
     const jobsBusy = isParked && chatJobs.length > 0;
     // A message this window is sending is on its way from the click, also
@@ -606,9 +606,12 @@ const InputArea: React.FC<InputAreaProps> = ({
         // A message this window is sending stops as that message, however
         // far it got.
         if (stopMessageOnItsWay()) return;
-        // A parked chat stops the fills it waits on; a live run stops as any
-        // run does, and its fills with it.
-        if (stopChatJobs()) return;
+        // A parked chat stops the fill it waits on; a live run stops as any
+        // run does (a resume can run while the chat reads as parked), and
+        // its fills with it. Read at the click: the run may have parked since
+        // the button rendered.
+        const showsFillWait = store.get(isThreadParkedAtom) && store.get(runningChatJobsAtom).length > 0;
+        if (showsFillWait && stopParkedFill()) return;
         stopRun();
     };
 

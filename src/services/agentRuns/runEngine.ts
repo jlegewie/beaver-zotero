@@ -3149,6 +3149,29 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
 });
 
 /**
+ * Stop for a session parked on a fill: it waits on the fill with no run
+ * going. Stops the fill and ends the wait, so nothing resumes (a resume still
+ * being admitted drops the fill's answer, `startParkedResumeOwned`); the next
+ * message closes the fill's call. Returns false, doing nothing, while a run
+ * is going: Stop then stops the run (`closeWSConnectionAtom`), which stops
+ * the fill it waits on. `runId`, when given, names the run the Stop was for:
+ * parked on a fill for another run, the session stops nothing (null).
+ *
+ * Each Stop asks this first, with what it shows of the chat: the composer
+ * while it shows the fill wait, a chat list's row while the chat has nothing
+ * else going (`InstanceAgentRuns.stopChat`).
+ */
+export const stopParkedFillAtom = sessionAction('stopParkedFill', (get, set, runId?: string | null): boolean | null => {
+    const wait = get(jobWaitAtom);
+    if (!wait || isRunActive(get(activeRunAtom))) return false;
+    if (runId && runId !== wait.runId) return null;
+    logger(`stopParkedFillAtom: stopping fill ${wait.jobId}, which run ${wait.runId} waits on`, 1);
+    Zotero.Beaver?.tableFills?.stop(wait.jobId);
+    set(jobWaitAtom, null);
+    return true;
+});
+
+/**
  * The instance begins to shut down: record whether this session's run is cut
  * off, before its socket closes (`closeWSConnectionForShutdownAtom`), so the
  * record never waits on a write still running.

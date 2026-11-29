@@ -1194,16 +1194,10 @@ export function registerEndpoints(): (() => void) | undefined {
             if (!port) return { error: 'session_not_found' };
             switch (request?.op) {
                 case 'stop': {
-                    // A run parked on a fill: stop the fill, and stop waiting
-                    // on it, as the composer's Stop does.
-                    const wait = port.get('jobWait') as { jobId: string; runId: string } | null;
-                    const run = port.get('activeRun') as { status: string } | null;
-                    if (wait && run?.status !== 'in_progress' && run?.status !== 'awaiting_deferred') {
-                        if (request.runId && request.runId !== wait.runId) return { ok: false, stopped: null };
-                        Zotero.Beaver.tableFills?.stop(wait.jobId);
-                        port.set('jobWait', null);
-                        return { ok: true, stopped: 'fill' };
-                    }
+                    // A session parked on a fill stops the fill, as the composer's Stop does.
+                    const fill = port.set('stopParkedFill', request.runId ?? null);
+                    if (fill) return { ok: true, stopped: 'fill' };
+                    if (fill === null) return { ok: false, stopped: null };
                     await port.set('closeWSConnection', request.runId ?? null);
                     return { ok: true, stopped: 'run' };
                 }
