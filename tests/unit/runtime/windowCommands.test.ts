@@ -9,7 +9,6 @@ vi.mock('../../../react/store', () => ({ store: {
 vi.mock('../../../react/runtime/windowRuntime', () => ({ getHostWindow: () => ({ focus: state.focus, alert: state.alert, setTimeout, clearTimeout, addEventListener: vi.fn(), removeEventListener: vi.fn() }) }));
 vi.mock('../../../react/atoms/threads', async () => ({
     loadThreadAtom: (await import('jotai')).atom(null, (_get, _set, request) => state.load(request)),
-    threadNavigationSeqAtom: (await import('jotai')).atom(0),
 }));
 vi.mock('../../../react/atoms/auth', async () => ({ userIdAtom: (await import('jotai')).atom('user') }));
 vi.mock('../../../react/events/eventManager', () => ({ eventManager: { dispatch: vi.fn() } }));
@@ -82,7 +81,7 @@ it('preserves edits made while refreshing the same finished chat', async () => {
 });
 
 it('rejects navigation during destination loading', async () => {
-    const { threadNavigationSeqAtom } = await import('../../../react/atoms/threads');
+    const { threadNavigationSeqAtom } = await import('../../../react/atoms/threadNavigation');
     state.load.mockImplementation(async request => {
         state.store.set(threadNavigationSeqAtom, 1);
         expect(request.canCommit()).toBe(false);

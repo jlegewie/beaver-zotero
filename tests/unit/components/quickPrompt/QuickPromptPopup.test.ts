@@ -30,7 +30,6 @@ vi.mock('../../../../react/ui/UIManager', () => ({
 vi.mock('../../../../react/atoms/threads', async () => {
     const { atom } = await import('jotai');
     return {
-        threadNavigationSeqAtom: atom(0),
         newThreadAtom: atom(null, async (_get, _set, options?: unknown) => mocks.newThread(options)),
     };
 });

@@ -27,13 +27,12 @@ describe("instance thread admission", () => {
             expect(presence.claim("b", "thread", 3), phase).toBeNull();
         }
     });
-    it("records a session's claim as the session's, acting for its window", () => {
-        const claim = presence.claim("window-a", "t", 3, "session:s1")!;
-        expect(presence.getSnapshot().claims).toEqual([expect.objectContaining({ ownerId: "session:s1", windowId: "window-a" })]);
-        // The claim acts for its window: it ends when that window closes.
-        presence.detach("window-a");
+    it("records a claim as its holder's, and ends it when the holder detaches", () => {
+        const claim = presence.claim("session:s1", "t", 3)!;
+        expect(presence.getSnapshot().claims).toEqual([expect.objectContaining({ ownerId: "session:s1", threadId: "t" })]);
+        presence.detach("session:s1");
         expect(presence.owns(claim)).toBe(false);
-        expect(presence.claim("window-b", "t", 3)?.ownerId).toBe("window-b");
+        expect(presence.claim("session:s2", "t", 3)?.ownerId).toBe("session:s2");
     });
     it("never lets a stale completion release a successor", () => {
         const first = presence.claim("a", "t", 3)!;
@@ -57,7 +56,6 @@ describe("instance thread admission", () => {
         presence.subscribe(() => observations.push(presence.owns(claim)));
         presence.detach("a");
         expect(observations.at(-1)).toBe(false);
-        expect(presence.claim("a", "other", 3)).toBeNull();
         const next = presence.claim("b", "t", 3)!;
         presence.invalidate("t", true);
         expect(presence.owns(next)).toBe(false);
@@ -97,25 +95,15 @@ describe("instance thread admission", () => {
         expect(writer.ownsWriter(b, successor)).toBe(false);
     });
 
-    it("keeps no record of a holder whose end its creator knows, and still refuses its late claims", () => {
+    it("refuses the claims of a holder that ended, and its late claims", () => {
         const ended = new Set<string>();
         const bounded = new ThreadPresence((holder) => ended.has(holder));
         bounded.reset(3);
-        const claims: Array<ReturnType<ThreadPresence["claim"]>> = [];
-        for (let i = 0; i < 200; i++) {
-            const holder = `session:s${i}`;
-            claims.push(bounded.claim(holder, `t${i}`, 3, holder));
-            ended.add(holder);
-            bounded.detach(holder);
-        }
-        bounded.detach("window-a");
-        // One record, the window's: a session's end is known without one.
-        expect((bounded as any).closed.size).toBe(1);
+        const claim = bounded.claim("session:s1", "t1", 3)!;
+        ended.add("session:s1");
+        bounded.detach("session:s1");
         expect(bounded.getSnapshot().claims).toEqual([]);
-        // A late claim of an ended session is refused, and so is one it held.
-        expect(bounded.claim("session:s0", "t0", 3, "session:s0")).toBeNull();
-        expect(bounded.owns(claims[199]!)).toBe(false);
-        // A detached window's late claim is refused too.
-        expect(bounded.claim("window-a", "t5", 3)).toBeNull();
+        expect(bounded.owns(claim)).toBe(false);
+        expect(bounded.claim("session:s1", "t2", 3)).toBeNull();
     });
 });

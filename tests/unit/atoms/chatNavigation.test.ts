@@ -199,9 +199,9 @@ import {
     newThreadAtom,
     loadThreadAtom,
     currentThreadIdAtom,
-    threadNavigationSeqAtom,
     shownThreadLoadFailureAtom,
 } from '../../../react/atoms/threads';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import { historyLoadedAtom } from '../../../src/services/agentRuns/threadAdmission';
 import { isLibraryTabAtom, isWebSearchEnabledAtom } from '../../../react/atoms/ui';

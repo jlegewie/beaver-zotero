@@ -25,8 +25,6 @@ import { keepFollowedMessageBox } from '../atoms/unsentMessages';
 import { messagesOnTheirWayAtom } from '../atoms/messagesOnTheirWay';
 
 let projection: RunProjection | null = null;
-/** The port of the session this window shows, once it shows one. */
-let shown: SessionPort | null = null;
 let attached: WindowRuntime | null = null;
 let openSeq = 0;
 
@@ -46,10 +44,8 @@ export function projectRunSession(port: SessionPort): void {
  * once, and the note previews follow it.
  */
 function show(port: SessionPort): void {
-    const left = shown;
-    shown = port;
     store.set(shownSessionIdAtom, port.sessionId);
-    installSessionPort(port);
+    const left = installSessionPort(port);
     projectRunSession(port);
     showDiffPreviewsOfShownChat(left);
 }

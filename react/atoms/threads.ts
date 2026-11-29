@@ -227,7 +227,6 @@ function confirmOpenMismatchedThread(window?: Window): boolean {
     }) ?? true;
 }
 
-export { threadNavigationSeqAtom };
 const threadLoadRequestSeqAtom = atom(0);
 
 /** The shown chat's history could not be loaded (`historyLoadFailureAtom`, the session's). */

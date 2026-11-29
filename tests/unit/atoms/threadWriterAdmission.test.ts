@@ -127,6 +127,7 @@ import {
 } from "../../../react/atoms/agentRunAtoms";
 import { chatStore } from '../../helpers/runSession';
 import { getRunSession, getSessionPort } from '../../../src/services/agentRuns/runSession';
+import { shownSessionIdAtom } from '../../../react/atoms/runActivity';
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
 const runtime = { id: LOCAL_WINDOW_ID, status: "ready", hostWindow: {} } as any;
 initializeWindowRuntime(runtime);
@@ -151,6 +152,7 @@ beforeEach(() => {
     };
     presence.subscribe(snapshot => store.set(threadPresenceAtom, snapshot));
     // The window shows its chat, with no navigation under way.
+    store.set(shownSessionIdAtom, getSessionPort().sessionId);
     store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
     store.set(popupMessagesAtom, []);
     chatStore().set(currentThreadIdAtom, "t");
@@ -945,10 +947,7 @@ describe("a message sent just before the window opens another chat", () => {
         }
 
         it("takes the message out of the message box at once and shows it on its way, with Stop", async () => {
-            const { shownSessionIdAtom } = await import("../../../react/atoms/runActivity");
             const { sendingInShownChatAtom } = await import("../../../react/atoms/agentRunAtoms");
-            store.set(shownSessionIdAtom, getSessionPort().sessionId);
-            onTestFinished(() => { store.set(shownSessionIdAtom, null); });
             store.set(currentMessageContentAtom, "my draft");
             let during: { box: string; sending: boolean } | null = null;
             checkedSlowly(() => { during = { box: store.get(currentMessageContentAtom), sending: store.get(sendingInShownChatAtom) }; });
@@ -1016,9 +1015,6 @@ describe("a message sent just before the window opens another chat", () => {
         ["while its chat is checked", "admission"],
     ])("sends nothing when its own Stop comes %s, though the chat's Stop is held for another window's Retry", async (_name, when) => {
         const { sendFromTicket, captureSend, stopMessageOnItsWayAtom } = await import("../../../react/atoms/agentRunAtoms");
-        const { shownSessionIdAtom } = await import("../../../react/atoms/runActivity");
-        store.set(shownSessionIdAtom, getSessionPort().sessionId);
-        onTestFinished(() => { store.set(shownSessionIdAtom, null); });
         // The composer's Stop reaches the message; the chat's own Stop is held (no count).
         const stop = () => { store.set(stopMessageOnItsWayAtom); };
         if (when === "admission") {
@@ -1058,9 +1054,6 @@ describe("a message sent just before the window opens another chat", () => {
 
     it("stops exactly the run of its message once installed, whatever run the Stop button showed", async () => {
         const { stopMessageOnItsWayAtom } = await import("../../../react/atoms/agentRunAtoms");
-        const { shownSessionIdAtom } = await import("../../../react/atoms/runActivity");
-        store.set(shownSessionIdAtom, getSessionPort().sessionId);
-        onTestFinished(() => { store.set(shownSessionIdAtom, null); });
         let ready!: () => void;
         let wanted: boolean | undefined;
         connectMock.mockImplementationOnce(async (_request: any, callbacks: any) => {
@@ -1203,11 +1196,8 @@ describe("a message stopped at any step of its way out", () => {
 
     it.each(CASES)("changes nothing of the chat after it while %s (%s), and the message comes back to its box", async (step, interruption) => {
         const { sendFromTicket, captureSend, stopMessageOnItsWayAtom, parkResumeForMessage } = await import("../../../react/atoms/agentRunAtoms");
-        const { shownSessionIdAtom } = await import("../../../react/atoms/runActivity");
         const { currentThreadNameAtom } = await import("@beaver/agent-core/run-state/atoms");
         const port = getSessionPort();
-        store.set(shownSessionIdAtom, port.sessionId);
-        onTestFinished(() => { store.set(shownSessionIdAtom, null); });
         const spies: Array<{ mockRestore(): void }> = [];
         onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
         const interrupt = () => {

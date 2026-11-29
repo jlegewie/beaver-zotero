@@ -1,5 +1,5 @@
 import { backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS } from '../atoms/backgroundProcessing';
-import { threadNavigationSeqAtom } from "../atoms/threads";
+import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 import { threadNavigationSettledAtom } from "../atoms/threadNavigation";
 import { preferencesRevisionAtom } from "../atoms/preferences";
 import { requestPlusToolsAtom } from "../atoms/ui";

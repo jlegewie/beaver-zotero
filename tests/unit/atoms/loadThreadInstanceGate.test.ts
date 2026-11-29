@@ -211,11 +211,11 @@ vi.mock('../../../src/utils/libraryIdentity', () => ({
 import {
     loadThreadAtom,
     newThreadAtom,
-    threadNavigationSeqAtom,
     currentThreadIdAtom,
     isLoadingThreadAtom,
     pendingScrollToRunAtom,
 } from '../../../react/atoms/threads';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { currentMessageContentAtom, readerActionContextAtom } from '../../../react/atoms/messageComposition';
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';

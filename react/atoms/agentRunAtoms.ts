@@ -422,7 +422,7 @@ async function processImageAnnotations(attachments: MessageAttachment[]): Promis
 }
 
 /** How a message sent from the window is started. */
-export interface SendWSMessageOptions {
+interface SendWSMessageOptions {
     runIdOverride?: string;
     permissionsOverride?: Partial<ChargingPermissions>;
     origin?: PromptOrigin;

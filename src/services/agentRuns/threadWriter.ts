@@ -54,12 +54,10 @@ export function acquireWriter(
         (!threadId || lease.claim.threadId === threadId)
     )
         return lease;
-    const holder = sessionClaimHolder(session);
     const claim = Zotero.Beaver.presence.claim(
-        holder,
+        sessionClaimHolder(session),
         threadId ?? `draft:${session.id}:${++session.draftSeq}`,
         generation,
-        holder,
     );
     if (!claim) return null;
     session.writerLease = { claim, preparing: 0 };

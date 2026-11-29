@@ -1,11 +1,7 @@
 import { serverThreadBlockedAtom, threadConflictAtom, viewedHistoryRevisionAtom } from "../../src/services/agentRuns/threadAdmission";
-import { getSessionPort } from "../../src/services/agentRuns/runSession";
 import { claimHolderOf } from "../../src/services/agentRuns/threadWriter";
 import { atom } from "jotai";
-import {
-    currentThreadIdAtom,
-    currentThreadNameAtom,
-} from "@beaver/agent-core/run-state/atoms";
+import { currentThreadIdAtom } from "@beaver/agent-core/run-state/atoms";
 import type { WindowRuntime } from "../../src/runtime/instance";
 import type { ThreadPresenceSnapshot } from "../../src/services/threads/threadPresence";
 import { store } from "../store";
@@ -15,9 +11,7 @@ import { currentMessageContentAtom } from "../atoms/messageComposition";
 import { addPopupMessageAtom, closeOtherChatNoticesAtom } from "../utils/popupMessageUtils";
 import { MESSAGE_BACK_NOTICE_ID, takeUnsentMessageAtom } from "../atoms/unsentMessages";
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
-
-/** Shown when the window's message box moves to a new chat because another device deleted the chat it was in. */
-export const DELETED_ELSEWHERE_NOTICE = "This chat was deleted on another device. Your message is in a new chat.";
+import { shownSessionIdAtom } from "../atoms/runActivity";
 import { runSessionStore } from './runSessionStore';
 import {
     threadEntitiesAtom,
@@ -25,8 +19,11 @@ import {
     pinsPendingAtom,
     sortThreadsByUpdatedAt,
 } from "../atoms/threadList";
+
+/** Shown when the window's message box moves to a new chat because another device deleted the chat it was in. */
+export const DELETED_ELSEWHERE_NOTICE = "This chat was deleted on another device. Your message is in a new chat.";
+
 export const threadPresenceAtom = atom<ThreadPresenceSnapshot>({
-    revision: 0,
     claims: [],
     history: {},
     deleted: [],
@@ -42,26 +39,15 @@ export const threadDeletedAtom = atom((get) => {
  */
 export const threadHistoryStaleAtom = atom((get) => {
     const id = get(currentThreadIdAtom);
+    if (!id) return false;
     const presence = get(threadPresenceAtom);
+    const shown = get(shownSessionIdAtom);
     // Writes of the session shown keep its history current.
-    const ownsThread = presence.claims.some(
-        (claim) => claim.threadId === id && claim.ownerId === shownSessionClaimHolder(),
+    const ownsThread = !!shown && presence.claims.some(
+        (claim) => claim.threadId === id && claim.ownerId === claimHolderOf(shown),
     );
-    return (
-        !!id &&
-        !ownsThread &&
-        (presence.history[id] ?? 0) !==
-            get(viewedHistoryRevisionAtom)
-    );
+    return !ownsThread && (presence.history[id] ?? 0) !== get(viewedHistoryRevisionAtom);
 });
-/** Who the presence claims of the session this window shows are held by. */
-function shownSessionClaimHolder(): string | null {
-    try {
-        return claimHolderOf(getSessionPort().sessionId);
-    } catch {
-        return null;
-    }
-}
 
 export function attachThreadProjection(runtime: WindowRuntime): void {
     const instance = Zotero.Beaver;
@@ -74,9 +60,6 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
             recentThreadsAtom,
             sortThreadsByUpdatedAt([...snapshot.entities.values()]).slice(0, 6),
         );
-        const id = store.get(currentThreadIdAtom);
-        const entity = id ? snapshot.entities.get(id) : undefined;
-        if (entity) runSessionStore().set(currentThreadNameAtom, entity.name);
     });
     const removePresence = instance.presence.subscribe((snapshot) => {
         if (runtime.status !== "closing")

@@ -15,9 +15,6 @@ vi.mock("../../../react/store", () => ({
         sub: (...a: any[]) => state.store.sub(...a),
     },
 }));
-vi.mock("../../../react/atoms/threads", async () => ({
-    threadNavigationSeqAtom: (await import("jotai")).atom(0),
-}));
 vi.mock("../../../react/atoms/profile", async () => ({
     accountGenerationAtom: (await import("jotai")).atom(0),
 }));
@@ -54,7 +51,7 @@ import {
     RUN_FINISHED_BEFORE_STOP_NOTE,
     RUN_FINISHED_WHILE_DISCONNECTED_NOTE,
 } from "@beaver/agent-core/transport/connectionFailure";
-import { threadNavigationSeqAtom } from "../../../react/atoms/threads";
+import { threadNavigationSeqAtom } from "../../../react/atoms/threadNavigation";
 import { accountGenerationAtom } from "../../../react/atoms/profile";
 import { installStoreRunSession } from "../../helpers/runSession";
 import { getRunSession } from "../../../src/services/agentRuns/runSession";

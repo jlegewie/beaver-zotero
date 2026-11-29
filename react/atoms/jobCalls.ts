@@ -27,7 +27,7 @@ import { jobWaitAtom } from '../../src/services/agentRuns/jobWait';
 // ---------------------------------------------------------------------------
 
 /** A fill the open chat waits on, as the composer sees it. */
-export interface ChatJob {
+interface ChatJob {
     jobId: string;
     /** It is winding down after a Stop in its table. */
     stopping: boolean;

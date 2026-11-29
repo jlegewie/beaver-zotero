@@ -17,7 +17,7 @@ import {
     toggleQuickPromptAtom,
 } from '../../atoms/quickPrompt';
 import { runStatusPopupEnabledAtom } from '../../atoms/runStatusPopup';
-import { threadNavigationSeqAtom } from '../../atoms/threads';
+import { threadNavigationSeqAtom } from '../../atoms/threadNavigation';
 import { useRunFocusHandoff } from './useRunFocusHandoff';
 import { isSidebarVisibleAtom, selectedZoteroTabIdAtom } from '../../atoms/ui';
 import { eventManager } from '../../events/eventManager';

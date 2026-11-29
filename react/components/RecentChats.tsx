@@ -12,9 +12,8 @@ import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { convertUTCToLocal } from '../utils/dateUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import ThreadRunIndicator, { UnseenMark } from './ThreadRunIndicator';
-import { threadRunStatusLabel, unseenChatsAtom, unseenLabel, useThreadRunStatus } from '../atoms/runActivity';
-import { useChatAttention } from '../hooks/useChatAttention';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
+import { useThreadRowMarks } from '../atoms/runActivity';
+import { useChatAttention, useZoteroInstanceRef } from '../hooks/useChatAttention';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { getReaderOrNoteContextItem } from '../utils/zoteroTabContext';
 import { buildThreadItemFilter } from '../utils/threadItemFilter';
@@ -46,15 +45,14 @@ function formatCompactTime(utcDateString: string): string {
 
 /** A row of the recent chats, marked by its run. */
 const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadData) => void }> = ({ thread, onSelect }) => {
-    const status = useThreadRunStatus(thread.id, thread.awaitingInput);
-    const statusLabel = threadRunStatusLabel(status);
-    const unseen = useAtomValue(unseenChatsAtom)[thread.id];
+    const { status, unseen, words } = useThreadRowMarks(thread);
+    const name = thread.name || 'Unnamed conversation';
     return (
         <div
             className="recent-chats-item"
             role="button"
             tabIndex={0}
-            aria-label={`${thread.name || 'Unnamed conversation'}, ${formatCompactTime(thread.updatedAt)}${statusLabel ? `, ${statusLabel}` : ''}${unseen ? `, ${unseenLabel(unseen).toLowerCase()}` : ''}`}
+            aria-label={[name, formatCompactTime(thread.updatedAt), ...words].join(', ')}
             onClick={() => onSelect(thread)}
             onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -65,7 +63,7 @@ const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadDat
         >
             <span className="recent-chats-item-title">
                 <span className={`recent-chats-item-name truncate${unseen ? ' thread-name-unseen' : ''}`} dir="auto">
-                    {thread.name || 'Unnamed conversation'}
+                    {name}
                 </span>
                 {unseen && <UnseenMark outcome={unseen} />}
                 <ThreadRunIndicator status={status} />
@@ -102,8 +100,7 @@ const RecentChats: React.FC = () => {
         } : null;
         return { ctx, filter };
     }, [isLibraryTab, selectedTabId, searchableLibraryIds]);
-    const instance = currentZoteroInstanceRef();
-    const scope = useMemo(() => instance ?? undefined, [instance?.zoteroUserId, instance?.zoteroLocalId]);
+    const scope = useZoteroInstanceRef() ?? undefined;
     const pageKey = threadViewKey({ userId: user?.id ?? '', showAll: false, scope });
     const itemKey = filter ? threadViewKey({ userId: user?.id ?? '', showAll: false, filter }) : null;
     const itemView = itemKey ? views.get(itemKey) ?? EMPTY_THREAD_VIEW : EMPTY_THREAD_VIEW;

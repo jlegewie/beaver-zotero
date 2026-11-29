@@ -433,6 +433,16 @@ export class InstanceAgentRuns {
                 }
             }));
         }
+        // A chat renamed in the instance's thread cache is renamed in its session.
+        const threads = Zotero.Beaver?.threads;
+        if (threads) {
+            this.cleanups.push(threads.subscribe(({ entities }) => {
+                for (const [threadId, { session }] of this.byThread) {
+                    const entity = entities.get(threadId);
+                    if (entity) session.store.set(currentThreadNameAtom, entity.name);
+                }
+            }));
+        }
     }
 
     /** Register a chat window's viewer, until the window closes (`detachWindow`). */
@@ -1040,8 +1050,7 @@ export class InstanceAgentRuns {
         }
         const threadId = session.store.get(currentThreadIdAtom);
         if (threadId !== entry.threadId) {
-            // The server named a new chat: every window lists it from now on.
-            if (threadId && !entry.threadId) Zotero.Beaver?.threads?.rememberNewChat(threadId, session.store.get(currentThreadNameAtom));
+            const named = !!threadId && !entry.threadId;
             if (entry.threadId && this.byThread.get(entry.threadId) === entry) this.byThread.delete(entry.threadId);
             entry.threadId = threadId;
             if (threadId) {
@@ -1049,6 +1058,9 @@ export class InstanceAgentRuns {
                 if (other && other !== entry) logger(`agentRuns: two sessions show chat ${threadId}`, 1);
                 else this.byThread.set(threadId, entry);
             }
+            // The server named a new chat: every window lists it from now on,
+            // and the session takes the name the list may already have.
+            if (named) Zotero.Beaver?.threads?.rememberNewChat(threadId!, session.store.get(currentThreadNameAtom));
         }
         this.followSyncPause(entry);
         // A fill that ended while its run could not take the result.

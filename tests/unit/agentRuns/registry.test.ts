@@ -175,6 +175,41 @@ describe('the instance\'s run sessions', () => {
         });
     });
 
+    it('renames a chat in its session when the thread cache renames it, whether or not a window shows it', () => {
+        let publish: ((snapshot: any) => void) | null = null;
+        beaver().threads = { subscribe: (next: typeof publish) => { publish = next; return () => {}; } };
+        onTestFinished(() => { delete beaver().threads; });
+        runs.start(fakeAccount().account);
+        const shown = runs.open('window-1', 'thread-1');
+        const background = runs.acquire('holder', 'thread-2');
+
+        publish!({ entities: new Map([
+            ['thread-1', { id: 'thread-1', name: 'Reading list' }],
+            ['thread-2', { id: 'thread-2', name: 'Methods' }],
+        ]) });
+
+        expect(shown.get('currentThreadName')).toBe('Reading list');
+        expect(background.get('currentThreadName')).toBe('Methods');
+    });
+
+    it('gives a new chat the name the list already has once the server names it', async () => {
+        let publish: ((snapshot: any) => void) | null = null;
+        beaver().threads = {
+            subscribe: (next: typeof publish) => { publish = next; return () => {}; },
+            // A list load brought the server's entry first; listing the chat publishes it.
+            rememberNewChat: (id: string) => publish!({ entities: new Map([[id, { id, name: 'Counting to ten' }]]) }),
+            setAwaitingInput: vi.fn(),
+        };
+        onTestFinished(() => { delete beaver().threads; });
+        runs.start(fakeAccount().account);
+        const port = runs.acquire('holder', null);
+        port.set('currentThreadName', 'Count to ten');
+        port.set('currentThreadId', 'thread-new');
+        await flush();
+
+        expect(port.get('currentThreadName')).toBe('Counting to ten');
+    });
+
     it('sends the write results kept for an account once it signs in and its library scope is known, after dropping what the scope no longer covers', () => {
         let listener: ((snapshot: any) => void) | null = null;
         const account = { subscribe: (next: typeof listener) => { listener = next; next!({ generation: 1, session: null, scopeReady: false }); return () => {}; } } as any;
@@ -1501,10 +1536,10 @@ describe('the instance\'s run sessions', () => {
             model_messages: [],
             parked: { version: 1, requests: [{ kind, tool_call_id: 'call-1', tool_name: 'tool', correlation_id: 'c-1', request: {} }] },
         }) as unknown as AgentRun;
-        let threads: { rememberNewChat: ReturnType<typeof vi.fn>; setAwaitingInput: ReturnType<typeof vi.fn> };
+        let threads: { rememberNewChat: ReturnType<typeof vi.fn>; setAwaitingInput: ReturnType<typeof vi.fn>; subscribe: () => () => void };
 
         beforeEach(() => {
-            threads = { rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() };
+            threads = { rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), subscribe: () => () => {} };
             beaver().threads = threads;
             onTestFinished(() => { delete beaver().threads; });
         });

@@ -56,11 +56,6 @@ export function threadRunStatus(activity: RunActivity | undefined, awaitingInput
     return awaitingInput ? { kind: 'awaiting', awaiting: awaitingInput } : null;
 }
 
-/** `threadRunStatus` of a row, following the activity. */
-export function useThreadRunStatus(threadId: string, awaitingInput?: AwaitingInput | null): ThreadRunStatus | null {
-    return threadRunStatus(useAtomValue(runActivityByThreadAtom).get(threadId), awaitingInput);
-}
-
 /** The status for a row's accessible label, or '' when there is none. */
 export function threadRunStatusLabel(status: ThreadRunStatus | null): string {
     if (!status) return '';
@@ -77,6 +72,29 @@ export function unseenLabel(outcome: UnseenOutcome): string {
         default:
             return 'New response';
     }
+}
+
+/** What a chat row shows of its run, in every chat list. */
+export interface ThreadRowMarks {
+    status: ThreadRunStatus | null;
+    /** How its response ended, while no window has shown it since. */
+    unseen: UnseenOutcome | undefined;
+    /** Both, as the row's accessible label says them ("responding", "new response"). */
+    words: string[];
+}
+
+/** The run marks of a chat row. */
+export function threadRowMarks(activity: RunActivity | undefined, unseen: UnseenOutcome | undefined, awaitingInput?: AwaitingInput | null): ThreadRowMarks {
+    const status = threadRunStatus(activity, awaitingInput);
+    const words = [threadRunStatusLabel(status), unseen ? unseenLabel(unseen).toLowerCase() : ''].filter(Boolean);
+    return { status, unseen, words };
+}
+
+/** `threadRowMarks` of a row, following the activity and the unseen chats. */
+export function useThreadRowMarks(thread: { id: string; awaitingInput?: AwaitingInput | null }): ThreadRowMarks {
+    const activity = useAtomValue(runActivityByThreadAtom).get(thread.id);
+    const unseen = useAtomValue(unseenChatsAtom)[thread.id];
+    return threadRowMarks(activity, unseen, thread.awaitingInput);
 }
 
 /** A chat as the groups need it. */

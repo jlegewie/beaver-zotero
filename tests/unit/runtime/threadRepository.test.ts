@@ -140,7 +140,7 @@ describe("shared thread cache", () => {
         /** A run session holding its claim on the chat until it is stopped. */
         const respondingChat = () => {
             const presence = Zotero.Beaver.presence;
-            const sessionClaim = presence.claim("session:s1", "t", 0, "session:s1")!;
+            const sessionClaim = presence.claim("session:s1", "t", 0)!;
             const agentRuns = {
                 stopForDeletion: vi.fn(async () => {
                     presence.release(sessionClaim);
@@ -214,7 +214,7 @@ describe("shared thread cache", () => {
             vi.useFakeTimers();
             try {
                 const presence = Zotero.Beaver.presence;
-                const sessionClaim = presence.claim("session:s1", "t", 0, "session:s1")!;
+                const sessionClaim = presence.claim("session:s1", "t", 0)!;
                 // The Stop is held until the retry's removal has committed.
                 const agentRuns = { stopForDeletion: vi.fn(async () => true), chatDeleted: vi.fn(), giveUpMessages: vi.fn(), isShutDown: () => false };
                 Object.assign(Zotero.Beaver, { agentRuns, runtime: { publish: vi.fn() } });

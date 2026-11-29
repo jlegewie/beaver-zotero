@@ -455,11 +455,12 @@ export function createWindowRunViewer(view: Store): RunViewer {
         gate(() => { result = (view.set as Setter)(...args); });
         return result;
     }) as Setter;
+    const hostWindow = (): Window | null => {
+        const runtime = tryGetWindowRuntime(true);
+        return runtime && !runtime.hostWindow.closed ? runtime.hostWindow : null;
+    };
     return {
-        hostWindow: () => {
-            const runtime = tryGetWindowRuntime(true);
-            return runtime && !runtime.hostWindow.closed ? runtime.hostWindow : null;
-        },
+        hostWindow,
         sidebarVisible: () => view.get(isSidebarVisibleAtom) === true,
         getModel: () => view.get(selectedModelAtom),
         getUserId: () => view.get(userIdAtom),
@@ -494,8 +495,8 @@ export function createWindowRunViewer(view: Store): RunViewer {
         },
         confirmUndo: (actions, removedRuns, win) => confirmUndoAppliedActions(actions, removedRuns, win),
         confirmOverwrite: (modifiedFields) => {
-            const runtime = tryGetWindowRuntime(true);
-            return !!runtime && !runtime.hostWindow.closed && confirmOverwriteManualChanges(modifiedFields, runtime.hostWindow);
+            const win = hostWindow();
+            return !!win && confirmOverwriteManualChanges(modifiedFields, win);
         },
         messageNotSent: (notice) => {
             // After the current task: the window may be switching chats right

@@ -109,7 +109,8 @@ import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { threadAgentActionsAtom } from '../../../react/agents/agentActions';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import type { PopupMessage } from '../../../react/types/popupMessage';
-import { newThreadAtom, threadNavigationSeqAtom } from '../../../react/atoms/threads';
+import { newThreadAtom } from '../../../react/atoms/threads';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
 import {
     autoRetryErroredRunAtom,

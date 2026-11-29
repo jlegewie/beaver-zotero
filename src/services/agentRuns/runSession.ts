@@ -243,11 +243,13 @@ export function installRunSession(session: RunSession, port: SessionPort, option
     beforeFirstUse = options?.beforeFirstUse ?? null;
 }
 
-/** Make `port` the session window code in this realm talks to. */
-export function installSessionPort(port: SessionPort): void {
+/** Make `port` the session window code in this realm talks to. Returns the port it replaces. */
+export function installSessionPort(port: SessionPort): SessionPort | null {
+    const previous = installedPort;
     installed = null;
     installedPort = port;
     beforeFirstUse = null;
+    return previous;
 }
 
 /**

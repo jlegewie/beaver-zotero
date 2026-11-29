@@ -14,6 +14,8 @@ import { buildThreadItemFilter } from '../utils/threadItemFilter';
 import { highlightMatch } from '../utils/highlightMatch';
 import { useThreadHistory } from '../hooks/useThreadHistory';
 import { useThreadHistoryScroll } from '../hooks/useThreadHistoryScroll';
+import { useRenameField } from '../hooks/useRenameField';
+import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { ChipButton } from './agentRuns/requestChips/ChipButton';
@@ -21,7 +23,7 @@ import { CSSIcon, CSSItemTypeIcon } from './icons/zotero';
 import ThreadFilterMenu from './ui/menus/ThreadFilterMenu';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import ThreadRunIndicator, { StopChatButton, UnseenMark } from './ThreadRunIndicator';
-import { runActivityByThreadAtom, threadRunStatus, threadRunStatusLabel, unseenChatsAtom, unseenLabel } from '../atoms/runActivity';
+import { runActivityByThreadAtom, threadRowMarks, unseenChatsAtom } from '../atoms/runActivity';
 
 interface ThreadListViewProps {
     isWindow?: boolean;
@@ -70,10 +72,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
 
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState('');
-    // Where the caret was in the rename field: a row that moves to another
-    // group while it is renamed is mounted again there, caret and all.
-    const renameSelection = useRef<[number, number] | null>(null);
-    const renameInput = useRef<HTMLInputElement | null>(null);
+    const renameField = useRenameField();
     const [isSavingRename, setIsSavingRename] = useState(false);
     const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
 
@@ -137,7 +136,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     };
 
     const handleStartRename = (threadId: string, currentName: string) => {
-        renameSelection.current = null;
+        renameField.begin();
         setEditingThreadId(threadId);
         setEditingName(currentName || 'Unnamed conversation');
     };
@@ -158,6 +157,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
 
     const handleRenameKeyDown = (e: React.KeyboardEvent, threadId: string) => {
         e.stopPropagation();
+        if (isImeKeyEvent(e.nativeEvent)) return;
         if (e.key === 'Enter') {
             e.preventDefault();
             handleConfirmRename(threadId);
@@ -237,9 +237,15 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
             zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId,
         });
         const pinPending = history.isPinPending(thread.id);
-        const status = threadRunStatus(activityByThread.get(thread.id), thread.awaitingInput);
-        const statusLabel = threadRunStatusLabel(status);
-        const unseen = unseenChats[thread.id];
+        const { status, unseen, words } = threadRowMarks(activityByThread.get(thread.id), unseenChats[thread.id], thread.awaitingInput);
+        const label = [
+            threadName,
+            formatTimeAgo(thread.updatedAt),
+            isCurrent && 'current chat',
+            thread.isPinned && 'pinned',
+            ...words,
+            isForeign && FOREIGN_THREAD_TITLE,
+        ].filter(Boolean).join(', ');
 
         return (
             <div
@@ -248,7 +254,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 className={`thread-list-item ${isEditing ? 'thread-list-item-editing' : ''} ${isHovered ? 'thread-list-item-hovered' : ''}`}
                 role={isEditing ? undefined : 'button'}
                 tabIndex={isEditing ? undefined : 0}
-                aria-label={isEditing ? undefined : `${threadName}, ${formatTimeAgo(thread.updatedAt)}${isCurrent ? ', current chat' : ''}${thread.isPinned ? ', pinned' : ''}${statusLabel ? `, ${statusLabel}` : ''}${unseen ? `, ${unseenLabel(unseen).toLowerCase()}` : ''}${isForeign ? `, ${FOREIGN_THREAD_TITLE}` : ''}`}
+                aria-label={isEditing ? undefined : label}
                 onClick={() => {
                     if (!isEditing) {
                         handleSelectThread(thread);
@@ -273,18 +279,14 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                             type="text"
                             className="thread-rename-input"
                             value={editingName}
-                            ref={(input) => {
-                                // Mounted again in another group: the caret goes back.
-                                if (input && input !== renameInput.current && renameSelection.current) {
-                                    input.setSelectionRange(...renameSelection.current);
-                                }
-                                renameInput.current = input;
+                            ref={renameField.ref}
+                            onSelect={e => renameField.track(e.currentTarget)}
+                            onChange={e => {
+                                renameField.track(e.currentTarget);
+                                setEditingName(e.currentTarget.value);
                             }}
-                            onSelect={e => { renameSelection.current = [e.currentTarget.selectionStart ?? 0, e.currentTarget.selectionEnd ?? 0]; }}
-                            onChange={e => setEditingName(e.target.value)}
                             onKeyDown={e => handleRenameKeyDown(e, thread.id)}
                             onClick={e => e.stopPropagation()}
-                            autoFocus
                         />
                     ) : (
                         <div className="thread-list-item-title">

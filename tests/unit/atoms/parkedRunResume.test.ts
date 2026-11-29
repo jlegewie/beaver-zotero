@@ -99,7 +99,7 @@ import {
     resumeLiveCardsAtom,
 } from '../../../src/services/agentRuns/parkedRuns';
 import { threadAdmissionAtom, threadConflictAtom } from '../../../src/services/agentRuns/threadAdmission';
-import { threadNavigationSeqAtom } from '../../../react/atoms/threads';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { selectedModelAtom } from '../../../react/atoms/models';
 import { sessionAtom } from '../../../react/atoms/auth';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';

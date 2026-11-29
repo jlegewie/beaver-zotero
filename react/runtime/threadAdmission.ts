@@ -11,7 +11,7 @@ import {
     reattachResolutionAtom,
     runReplacementNotesAtom,
 } from "@beaver/agent-core/run-state/runResolution";
-import { threadNavigationSeqAtom } from "../atoms/threads";
+import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 import { accountGenerationAtom } from "../atoms/profile";
 import { store } from "../store";
 import type { WindowRuntime } from "../../src/runtime/instance";

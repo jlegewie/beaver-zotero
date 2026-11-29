@@ -1,9 +1,7 @@
 export interface ThreadClaim {
     readonly generation: number;
-    /** Who holds the claim: a run session (`session:<id>`). */
+    /** Who holds the claim: a run session (`session:<id>`). Its claims end when it ends (`detach`). */
     readonly ownerId: string;
-    /** What the claim acts for: the same run session. Its claims end when it ends (`detach`). */
-    readonly windowId: string;
     readonly threadId: string;
     readonly token: number;
 }
@@ -14,7 +12,6 @@ export interface DeletionReservation {
     readonly token: number;
 }
 export interface ThreadPresenceSnapshot {
-    revision: number;
     claims: ThreadClaim[];
     history: Record<string, number>;
     deleted: string[];
@@ -24,31 +21,22 @@ export interface ThreadPresenceSnapshot {
 export class ThreadPresence {
     private generation = 0;
     private sequence = 0;
-    private revision = 0;
     private claims = new Map<string, ThreadClaim>();
     private history = new Map<string, number>();
     private deleted = new Set<string>();
     /** Chats being deleted, by reservation token: no new claim on them. */
     private deleting = new Map<string, number>();
     private listeners = new Set<(snapshot: ThreadPresenceSnapshot) => void>();
+
     /**
-     * Windows and claim holders that detached: a late claim of theirs
-     * (from work of theirs still settling) is refused. A holder whose end
-     * `holderEnded` reports is not recorded here: its creator refuses for it,
-     * so a run session that ended adds nothing that lasts.
+     * `holderEnded` tells whether a holder has ended (a run session that left
+     * its registry): its claims no longer count, and a late claim from its
+     * work still settling is refused.
      */
-    private closed = new Set<string>();
-
-    /** `holderEnded` tells whether a holder ended without a record here (a run session's). */
     constructor(private readonly holderEnded: (holder: string) => boolean = () => false) {}
-
-    private isClosed(holder: string): boolean {
-        return this.closed.has(holder) || this.holderEnded(holder);
-    }
 
     getSnapshot(): ThreadPresenceSnapshot {
         return {
-            revision: this.revision,
             claims: [...this.claims.values()].map((value) => ({ ...value })),
             history: Object.fromEntries(this.history),
             deleted: [...this.deleted],
@@ -64,7 +52,6 @@ export class ThreadPresence {
         };
     }
     private publish(): void {
-        this.revision++;
         for (const listener of [...this.listeners]) {
             try {
                 listener(this.getSnapshot());
@@ -83,14 +70,13 @@ export class ThreadPresence {
         this.publish();
     }
     claim(
-        windowId: string,
+        ownerId: string,
         threadId: string,
         generation: number,
-        ownerId: string = windowId,
     ): ThreadClaim | null {
         if (
             generation !== this.generation ||
-            this.isClosed(windowId) ||
+            this.holderEnded(ownerId) ||
             this.deleted.has(threadId) ||
             this.deleting.has(threadId) ||
             this.claims.has(threadId)
@@ -98,7 +84,6 @@ export class ThreadPresence {
             return null;
         const claim = {
             ownerId,
-            windowId,
             threadId,
             generation,
             token: ++this.sequence,
@@ -143,7 +128,7 @@ export class ThreadPresence {
     owns(claim: ThreadClaim): boolean {
         return (
             claim.generation === this.generation &&
-            !this.isClosed(claim.windowId) &&
+            !this.holderEnded(claim.ownerId) &&
             this.claims.get(claim.threadId)?.token === claim.token
         );
     }
@@ -171,14 +156,16 @@ export class ThreadPresence {
         this.history.set(threadId, (this.history.get(threadId) ?? 0) + 1);
         this.publish();
     }
-    detach(windowId: string): void {
-        if (!this.holderEnded(windowId)) this.closed.add(windowId);
+    /** `ownerId` ended: its claims go. */
+    detach(ownerId: string): void {
+        let changed = false;
         for (const [id, claim] of this.claims) {
-            if (claim.windowId !== windowId) continue;
+            if (claim.ownerId !== ownerId) continue;
             this.claims.delete(id);
             this.history.set(id, (this.history.get(id) ?? 0) + 1);
+            changed = true;
         }
-        this.publish();
+        if (changed) this.publish();
     }
     dispose(): void {
         this.listeners.clear();
@@ -186,6 +173,5 @@ export class ThreadPresence {
         this.history.clear();
         this.deleted.clear();
         this.deleting.clear();
-        this.closed.clear();
     }
 }

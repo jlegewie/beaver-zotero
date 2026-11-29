@@ -14,30 +14,21 @@ const thread = { id: 'thread-1', name: 'Reading list', isPinned: false };
 
 const mocks = vi.hoisted(() => ({
     history: null as any,
-    /** Chats with a response going. */
-    running: new Set<string>(),
-    /** Chats not seen since their response ended. */
-    unseen: {} as Record<string, string>,
-    unseenAtom: { unseen: true },
+    /** Holds the run activity and unseen chats the rows read. */
+    store: null as any,
     stopChat: vi.fn(),
 }));
 
-vi.mock('jotai', () => ({
-    useAtomValue: (atom: unknown) => (atom === mocks.unseenAtom ? mocks.unseen : null),
-    useSetAtom: () => vi.fn(),
-}));
-vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
-vi.mock('../../../react/atoms/runActivity', async () => {
-    const { awaitingInputLabel } = await import('../../../src/services/threads/awaitingInput');
+vi.mock('jotai', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('jotai')>();
     return {
-        useThreadRunStatus: (id: string, awaiting?: any) => (mocks.running.has(id)
-            ? { kind: 'running' }
-            : awaiting ? { kind: 'awaiting', awaiting } : null),
-        threadRunStatusLabel: (status: any) => (!status ? '' : status.kind === 'running' ? 'responding' : awaitingInputLabel(status.awaiting).toLowerCase()),
-        unseenChatsAtom: mocks.unseenAtom,
-        unseenLabel: (outcome: string) => (outcome === 'failed' ? "Couldn't finish" : outcome === 'interrupted' ? 'Stopped before it finished' : 'New response'),
+        ...actual,
+        // Real atoms read the test's store; the stand-ins of mocked modules read nothing.
+        useAtomValue: (atom: any) => (typeof atom?.read === 'function' ? mocks.store.get(atom) : null),
+        useSetAtom: () => vi.fn(),
     };
 });
+vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
 vi.mock('../../../react/utils/threadActions', () => ({ stopChatFromList: mocks.stopChat }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
 vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {} }));
@@ -59,6 +50,14 @@ vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({ default: () => null }
 vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({ default: ({ children }: any) => children }));
 
 import WindowNav from '../../../react/components/window/WindowNav';
+import { createStore } from 'jotai';
+import { runActivityAtom, unseenChatsAtom } from '../../../react/atoms/runActivity';
+
+/** The chats with a response going. */
+const setRunning = (...threadIds: string[]) => mocks.store.set(runActivityAtom, threadIds.map((threadId, i) => ({
+    threadId, sessionId: `s-${threadId}`, awaiting: null, startedAt: i, working: true,
+})));
+const setUnseen = (unseen: Record<string, string>) => mocks.store.set(unseenChatsAtom, unseen);
 
 const makeHistory = (overrides: Record<string, unknown> = {}) => {
     const history: Record<string, any> = {
@@ -111,8 +110,7 @@ const placeMenuButton = () => {
 
 beforeEach(() => {
     mocks.history = makeHistory();
-    mocks.running = new Set();
-    mocks.unseen = {};
+    mocks.store = createStore();
 });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
 
@@ -203,7 +201,7 @@ describe('chats that need the user, and chats responding', () => {
     const waiting = { id: 'thread-4', name: 'Pick a colour', isPinned: false, awaitingInput: { ask_user_question: 1 } };
 
     it('lists them first, waiting chats above responding ones, above pinned and recent chats, as the sidebar does', () => {
-        mocks.running.add('thread-3');
+        setRunning('thread-3');
         mocks.history = makeHistory({
             listed: { needsInput: [waiting], responding: [responding], pinned: [pinned], groups: [{ label: 'Today', threads: [thread] }] },
         });
@@ -216,7 +214,7 @@ describe('chats that need the user, and chats responding', () => {
     });
 
     it('offers Stop on a responding row only, which stops that chat without opening it', () => {
-        mocks.running.add('thread-3');
+        setRunning('thread-3');
         mocks.history = makeHistory({
             listed: { needsInput: [waiting], responding: [responding], pinned: [], groups: [] },
         });
@@ -233,7 +231,7 @@ describe('chats that need the user, and chats responding', () => {
 
 describe('a chat whose response ended while no window showed it', () => {
     it('is bold until opened, and its label says how the response ended', () => {
-        mocks.unseen = { 'thread-1': 'failed' };
+        setUnseen({ 'thread-1': 'failed' });
         render();
 
         expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
@@ -242,7 +240,7 @@ describe('a chat whose response ended while no window showed it', () => {
     });
 
     it('carries no other mark when it finished', () => {
-        mocks.unseen = { 'thread-1': 'finished' };
+        setUnseen({ 'thread-1': 'finished' });
         render();
 
         expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
@@ -265,14 +263,14 @@ describe('renaming a chat', () => {
     const rerender = () => act(() => root.render(React.createElement(WindowNav, { collapsed: false })));
 
     it('keeps what was typed when the row moves to another group while it is renamed', async () => {
-        mocks.running.add('thread-1');
+        setRunning('thread-1');
         mocks.history = makeHistory({ listed: { needsInput: [], responding: [thread], pinned: [], groups: [] } });
         render();
         act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
         type(renameInput()!, 'Reading list, drafts');
 
         // Its response finished: the row leaves Responding for its date group.
-        mocks.running.delete('thread-1');
+        setRunning();
         mocks.history = makeHistory({ listed: { needsInput: [], responding: [], pinned: [], groups: [{ label: 'Today', threads: [thread] }] } });
         rerender();
         await act(() => new Promise((resolve) => setTimeout(resolve, 0)));

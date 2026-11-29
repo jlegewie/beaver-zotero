@@ -32,7 +32,6 @@ vi.mock('../../../react/atoms/profile', async () => {
 });
 vi.mock('../../../react/atoms/threads', async () => ({
     loadThreadAtom: (await import('jotai')).atom(null, () => undefined),
-    threadNavigationSeqAtom: (await import('jotai')).atom(0),
 }));
 vi.mock('../../../react/atoms/auth', async () => ({ userIdAtom: (await import('jotai')).atom('user') }));
 vi.mock('../../../react/events/eventManager', () => ({ eventManager: { dispatch: (...args: any[]) => state.dispatch(...args) } }));

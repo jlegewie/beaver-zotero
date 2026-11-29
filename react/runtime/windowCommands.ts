@@ -12,7 +12,8 @@ import {
     composerDraftAtom,
     hasComposerDraftAtom,
 } from "../atoms/messageComposition";
-import { loadThreadAtom, threadNavigationSeqAtom } from "../atoms/threads";
+import { loadThreadAtom } from "../atoms/threads";
+import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 import { stopFollowingMessageBox } from "../atoms/unsentMessages";
 import { userIdAtom } from "../atoms/auth";
 import { getHostWindow } from "./windowRuntime";
@@ -62,11 +63,14 @@ async function openChat(request: { threadId: string }, reveal: boolean) {
         draftEdited = true;
     });
     try {
+        // Nothing is replaced once the window moves on, nor, for another
+        // chat, once the user edits the draft.
         const current = () =>
             !closing() &&
             generation === getCredentialGeneration() &&
             navigation === store.get(threadNavigationSeqAtom) &&
             destination === store.get(currentThreadIdAtom);
+        const canCommit = () => current() && (sameChat || !draftEdited);
 
         win.focus();
         store.set(isThreadListViewAtom, false);
@@ -74,14 +78,11 @@ async function openChat(request: { threadId: string }, reveal: boolean) {
         await waitForSurface(win, 0);
         if (!current()) return { ok: false, canceled: true };
         eventManager.dispatch("focusInput", {});
-        const draftUnchanged = () => !draftEdited;
-        if (!sameChat && !draftUnchanged())
-            return { ok: false, canceled: true };
+        if (!canCommit()) return { ok: false, canceled: true };
         if (!sameChat && store.get(hasComposerDraftAtom)) {
             // The composer focus handler defers focus until its surface has mounted.
             await waitForSurface(win, 75);
-            if (!current() || !draftUnchanged())
-                return { ok: false, canceled: true };
+            if (!canCommit()) return { ok: false, canceled: true };
             const choice = Zotero.Prompt.confirm({
                 window: win,
                 title: "Open chat",
@@ -95,11 +96,10 @@ async function openChat(request: { threadId: string }, reveal: boolean) {
             if (choice !== 0) return { ok: false, canceled: true };
             // The user discarded the draft: it is not kept for its chat either.
             stopFollowingMessageBox();
+            if (!canCommit()) return { ok: false, canceled: true };
         }
         // A response going in this window's chat, or in the one opened,
         // goes on: the window shows the opened chat's session.
-        const canCommit = () => current() && (sameChat || draftUnchanged());
-        if (!canCommit()) return { ok: false, canceled: true };
         if (reveal && sameChat) return { ok: true, activeRunId: store.get(activeRunAtom)?.id ?? null };
         const loaded = await store.set(loadThreadAtom, {
             threadId: request.threadId,

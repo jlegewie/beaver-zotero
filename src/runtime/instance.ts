@@ -163,7 +163,6 @@ export class BeaverInstance {
         if (!runtime || runtime.status === 'closing') return false;
         runtime.status = 'closing';
         this.refreshContext();
-        Zotero.Beaver?.presence?.detach(runtime.id);
         for (const unsubscribe of this.subscriptions.get(runtime) ?? []) unsubscribe();
         this.subscriptions.delete(runtime);
         return true;

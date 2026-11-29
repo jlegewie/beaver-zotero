@@ -30,9 +30,7 @@ vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: {} })
 vi.mock('../../../react/atoms/runActivity', () => ({
     runActivityByThreadAtom: mocks.activity,
     unseenChatsAtom: mocks.unseen,
-    threadRunStatus: () => null,
-    threadRunStatusLabel: () => '',
-    unseenLabel: () => '',
+    threadRowMarks: () => ({ status: null, unseen: undefined, words: [] }),
 }));
 vi.mock('../../../react/utils/formatTimeAgo', () => ({ formatTimeAgo: () => 'now' }));
 vi.mock('../../../react/utils/threadItemFilter', () => ({ buildThreadItemFilter: vi.fn() }));
@@ -124,5 +122,18 @@ describe('the sidebar chat list', () => {
         expect(input.value).toBe('Reading list, drafts');
         expect(input.ownerDocument.activeElement).toBe(input);
         expect([input.selectionStart, input.selectionEnd]).toEqual([7, 7]);
+    });
+
+    it('leaves Enter and Escape to an input method composing text', () => {
+        mocks.history = makeHistory({ needsInput: [], responding: [], pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
+        render();
+        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename thread"]')!.click());
+        const input = container.querySelector<HTMLInputElement>('.thread-rename-input')!;
+
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })); });
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true })); });
+
+        expect(mocks.history.renameThread).not.toHaveBeenCalled();
+        expect(container.querySelector('.thread-rename-input')).not.toBeNull();
     });
 });
