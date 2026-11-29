@@ -24,7 +24,7 @@ import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agen
 import { toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ExecutedAction } from '@beaver/agent-core/protocol/agentProtocol';
-import { agentActionsService, type AckActionLink, type AckActionsResponse } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { agentActionsService, type AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
 import type { RequestOptions } from '@beaver/agent-core/transport/apiService';
 import { sessionAction } from './sessionActions';
 import {
@@ -284,17 +284,46 @@ export function showServerStates(get: Getter, set: Setter, states: ServerActionS
     })));
 }
 
+/** The code of the error an acknowledgement the server answered without recording anything rejects with. */
+export const ACK_NOT_RECORDED = 'ack_not_recorded';
+
+/**
+ * Show applied actions the server did not record as failed, keeping their
+ * results: the change is in the library, so the action offers to undo it (an
+ * error with a result, as a failed undo has) and never to apply it a second
+ * time. The result goes to the server with the error, so its record guards a
+ * later apply from any window or device too. Resolves once the server answered.
+ */
+export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[]): Promise<unknown> {
+    const message = 'Added to your library, but Beaver could not record it';
+    const details = { error_code: ACK_NOT_RECORDED };
+    const results = new Map(links.map((link) => [link.action_id, link.result_data]));
+    changeEach(get, set, (action) => results.has(action.id)
+        ? { ...action, status: 'error' as ActionStatus, result_data: results.get(action.id), error_message: message, error_details: details }
+        : action);
+    return Promise.all(links.map((link) => sendChange(set, [link.action_id], () => agentActionsService.updateAction(link.action_id, {
+        status: 'error',
+        error_message: message,
+        error_details: details,
+        result_data: link.result_data,
+    })).catch((error) => {
+        logger(`showNotRecorded: failed to persist the result of action ${link.action_id}: ${error}`, 1);
+    })));
+}
+
 /**
  * Record a user's apply with its result data, in the session and on the
- * server.
+ * server; resolves to the ids the server recorded (`recorded`) and the links
+ * it reports an error for (`notRecorded`), which the caller shows.
  *
  * Sent with `onlyUnapplied`, so the server keeps the result of an action
  * already applied elsewhere (another device) instead of replacing it. Each
- * action it left alone is then shown the way the server has it. `request`
- * bounds or guards the request.
+ * action it left alone is then shown the way the server has it; it is in
+ * neither list. An answer that recorded nothing (`success: false`) rejects
+ * with `ACK_NOT_RECORDED`. `request` bounds or guards the request.
  */
-export const ackAgentActionsAtom = sessionAction('ackAgentActions',
-    async (get, set, runId: string, links: AckActionLink[], request?: RequestOptions): Promise<AckActionsResponse | undefined> => {
+export const ackAgentActionsAtom = atom(null,
+    async (get, set, runId: string, links: AckActionLink[], request?: RequestOptions): Promise<{ recorded: string[]; notRecorded: AckActionLink[] }> => {
         const ids = links.map((link) => link.action_id);
         changeEach(get, set, (action) => {
             const link = links.find((candidate) => candidate.action_id === action.id);
@@ -304,9 +333,10 @@ export const ackAgentActionsAtom = sessionAction('ackAgentActions',
                 : action;
         });
         const response = await sendChange(set, ids, () => agentActionsService.acknowledgeActions(runId, links, { ...request, onlyUnapplied: true }));
+        const errors = response.errors ?? [];
         if (!response.success) {
-            logger(`ackAgentActions: failed to acknowledge actions for run ${runId}: ${response.errors.map((error) => error.detail).join(', ')}`, 1);
-            return undefined;
+            logger(`ackAgentActions: the server recorded none of the actions of run ${runId}: ${errors.map((error) => error.detail).join(', ')}`, 1);
+            throw Object.assign(new Error('The server did not record the applied changes'), { code: ACK_NOT_RECORDED });
         }
         const skipped = response.skipped ?? [];
         // The write in Zotero went through, but the server already had a
@@ -314,12 +344,20 @@ export const ackAgentActionsAtom = sessionAction('ackAgentActions',
         for (const entry of skipped) {
             logger(`ackAgentActions: action ${entry.action_id} was not recorded; the server has it as ${entry.status ?? 'missing'}`, 1);
         }
+        for (const error of errors) {
+            logger(`ackAgentActions: action ${error.action_id} was not recorded: ${error.detail}`, 1);
+        }
         showServerStates(get, set, skipped.flatMap((entry) => entry.status ? [{ ...entry, status: entry.status }] : []));
-        return response;
+        const errored = new Set(errors.map((error) => String(error.action_id)));
+        const skippedIds = new Set(skipped.map((entry) => String(entry.action_id)));
+        return {
+            recorded: ids.filter((id) => !skippedIds.has(id) && !errored.has(id)),
+            notRecorded: links.filter((link) => errored.has(link.action_id)),
+        };
     });
 
 /** Show actions failed, in the session and on the server; resolves once the server answered. */
-export const setAgentActionsToErrorAtom = sessionAction('setAgentActionsToError',
+export const setAgentActionsToErrorAtom = atom(null,
     (get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>): Promise<unknown> => {
         changeEach(get, set, (action) => actionIds.includes(action.id)
             ? {
@@ -346,7 +384,7 @@ export const setAgentActionsToErrorAtom = sessionAction('setAgentActionsToError'
     });
 
 /** Reject an action, in the session and on the server; resolves once the server answered. */
-export const rejectAgentActionAtom = sessionAction('rejectAgentAction', (get, set, actionId: string): Promise<unknown> => {
+export const rejectAgentActionAtom = atom(null, (get, set, actionId: string): Promise<unknown> => {
     changeEach(get, set, (action) => action.id === actionId
         ? { ...action, status: 'rejected' as ActionStatus, result_data: undefined, error_message: undefined }
         : action);
@@ -360,7 +398,7 @@ export const rejectAgentActionAtom = sessionAction('rejectAgentAction', (get, se
 });
 
 /** Show an action undone, in the session and on the server; resolves once the server answered. */
-export const undoAgentActionAtom = sessionAction('markAgentActionUndone', (get, set, actionId: string): Promise<unknown> => {
+export const undoAgentActionAtom = atom(null, (get, set, actionId: string): Promise<unknown> => {
     changeEach(get, set, (action) => {
         if (action.id !== actionId) return action;
         // Preserve undo-critical fields from result_data into proposed_data before

@@ -7,17 +7,10 @@ import {
     agentActionsForToolcallAtom,
     isAnnotationAgentAction,
     isNoteAnnotationAgentAction,
-    ackAgentActionsAtom,
-    setAgentActionsToErrorAtom,
-    rejectAgentActionAtom,
-    undoAgentActionAtom,
-    withoutActionsAppliedElsewhereAtom,
 } from '../../../agents/agentActions';
-import { AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { AnnotationResultData } from '@beaver/agent-core/types/agentActions/annotations';
-import { applyAnnotation, deleteAnnotationFromReader } from '../../../utils/annotationActions';
-import { getCurrentPage, getCurrentReaderAndWaitForView, navigateToAnnotation, navigateToPage } from '../../../utils/readerUtils';
-import { currentReaderAttachmentKeyAtom } from '../../../atoms/messageComposition';
+import { annotationPageIndexes } from '../../../utils/annotationActions';
+import { getCurrentPage, getCurrentReader, navigateToAnnotation } from '../../../utils/readerUtils';
 import { isLibraryEditable, shortItemTitle } from '../../../../src/utils/zoteroUtils';
 import { ZoteroReader } from '../../../utils/annotationUtils';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -39,14 +32,20 @@ import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import { inFlightProgressMessage } from './agentActionViewHelpers';
 import {
     annotationAttachmentTitleAtom,
-    annotationBusyAtom,
     annotationPanelStateAtom,
     defaultAnnotationPanelState,
     setAnnotationAttachmentTitleAtom,
-    setAnnotationBusyStateAtom,
     setAnnotationPanelStateAtom,
     toggleAnnotationPanelVisibilityAtom
 } from '../../../atoms/messageUIState';
+import {
+    actionInSession,
+    applyAgentActionsAtom,
+    chatAtClick,
+    inFlightAgentActionIdsAtom,
+    rejectAgentActionsAtom,
+    undoAgentActionsAtom,
+} from '../agentActionExecution';
 import { isNoteAnnotationToolResult, isHighlightAnnotationToolResult } from '@beaver/agent-core/run-state/toolResultTypes';
 
 // =============================================================================
@@ -67,31 +66,6 @@ type AnnotationAgentAction = AgentAction & {
     result_data?: AnnotationResultData;
 };
 
-function toPageIndex(value: unknown): number | undefined {
-    if (typeof value === 'number') {
-        return Number.isFinite(value) ? value : undefined;
-    }
-    if (typeof value === 'string' && value.trim() !== '') {
-        const parsed = Number(value);
-        return Number.isFinite(parsed) ? parsed : undefined;
-    }
-    return undefined;
-}
-
-function getHighlightPageIndexes(annotation: AnnotationAgentAction): number[] {
-    const locations = annotation.proposed_data.highlight_locations;
-    if (!Array.isArray(locations) || locations.length === 0) return [];
-
-    return locations
-        .map((loc) => toPageIndex(loc?.page_idx ?? loc?.page_index ?? loc?.pageIdx ?? loc?.pageIndex))
-        .filter((idx): idx is number => typeof idx === 'number');
-}
-
-function getNotePageIndex(annotation: AnnotationAgentAction): number | undefined {
-    const pos = annotation.proposed_data.note_position;
-    return toPageIndex(pos?.page_index ?? pos?.page_idx ?? pos?.pageIndex);
-}
-
 async function delay(ms: number): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -103,10 +77,7 @@ async function navigateToNewlyAppliedAnnotation(
 ): Promise<void> {
     try {
         if (reader) {
-            const pageIndexes = isNoteAnnotationAgentAction(annotation)
-                ? [getNotePageIndex(annotation)]
-                : getHighlightPageIndexes(annotation);
-            const targetPageIndex = pageIndexes.find((idx): idx is number => typeof idx === 'number');
+            const targetPageIndex = annotationPageIndexes(annotation as any)[0];
             const currentPageNumber = getCurrentPage(reader as any);
             const currentPageIndex = typeof currentPageNumber === 'number' ? currentPageNumber - 1 : null;
             const shouldPreNavigateToPage = typeof targetPageIndex === 'number'
@@ -375,11 +346,6 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
     );
     const totalAnnotations = annotations.length;
 
-    // Current reader state
-    const currentReaderAttachmentKey = useAtomValue(currentReaderAttachmentKeyAtom);
-    const isAttachmentOpen = annotations.some(
-        (action) => action.proposed_data.attachment_key === currentReaderAttachmentKey
-    );
     const readOnlyLibrary = annotations.some((action) => {
         // Resolve through the device-portable library_ref (legacy library_id
         // fallback) so a cross-device group annotation is gated on the library it
@@ -393,20 +359,18 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
     // UI state from atoms (shared across panes)
     const panelStates = useAtomValue(annotationPanelStateAtom);
     const panelState = panelStates[toolCallId] ?? defaultAnnotationPanelState;
-    const { resultsVisible, isApplying: isApplyingAnnotations } = panelState;
-    const busyStateMap = useAtomValue(annotationBusyAtom);
-    const busyState = busyStateMap[toolCallId] ?? {};
+    const { resultsVisible } = panelState;
+    // The annotations an operation is writing, from this window or another one.
+    const inFlight = useAtomValue(inFlightAgentActionIdsAtom);
+    const isApplyingAnnotations = annotations.some((annotation) => inFlight.has(annotation.id));
     const attachmentTitle = useAtomValue(useMemo(() => annotationAttachmentTitleAtom(toolCallId), [toolCallId]));
 
     // State management atoms
-    const ackAgentActions = useSetAtom(ackAgentActionsAtom);
-    const withoutActionsAppliedElsewhere = useSetAtom(withoutActionsAppliedElsewhereAtom);
-    const setAgentActionsToError = useSetAtom(setAgentActionsToErrorAtom);
-    const rejectAgentAction = useSetAtom(rejectAgentActionAtom);
-    const undoAgentAction = useSetAtom(undoAgentActionAtom);
+    const applyAgentActions = useSetAtom(applyAgentActionsAtom);
+    const undoAgentActions = useSetAtom(undoAgentActionsAtom);
+    const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
     const toggleAnnotationPanelVisibility = useSetAtom(toggleAnnotationPanelVisibilityAtom);
     const setAnnotationPanelState = useSetAtom(setAnnotationPanelStateAtom);
-    const setAnnotationBusy = useSetAtom(setAnnotationBusyStateAtom);
     const setAnnotationAttachmentTitle = useSetAtom(setAnnotationAttachmentTitleAtom);
 
     // Local UI state
@@ -454,116 +418,27 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
     }, [canToggleResults, toolCallId, toggleAnnotationPanelVisibility]);
 
     /**
-     * Apply annotations to the PDF
+     * Add annotations to the PDF, as an operation of the chat's session: this
+     * window's reader places them (it opens their PDF first), and every window
+     * shows them in progress. `annotationId` adds that one only.
      */
     const handleApplyAnnotations = useCallback(async (annotationId?: string) => {
-        if (annotations.length === 0) return;
-        setAnnotationPanelState({ key: toolCallId, updates: { isApplying: true } });
-
+        const toApply = annotations.filter((a) => a.status !== 'applied' && (!annotationId || a.id === annotationId));
+        if (toApply.length === 0) return;
+        const chat = chatAtClick();
         try {
-            const isSingleApply = Boolean(annotationId);
-
-            // Open attachment if not already open
-            if (!isAttachmentOpen) {
-                const firstAnnotation = annotations[0];
-                const resolvedAttachment = await resolveItemReference({
-                    library_ref: firstAnnotation.proposed_data.library_ref,
-                    library_id: firstAnnotation.proposed_data.library_id,
-                    zotero_key: firstAnnotation.proposed_data.attachment_key,
-                });
-
-                if (resolvedAttachment.status !== 'found') {
-                    const message = resolvedAttachment.status === 'library_unavailable'
-                        ? "The attachment's library isn't available on this computer"
-                        : 'Attachment not found';
-                    setAgentActionsToError(annotations.map((a) => a.id), message, {
-                        error_name: 'AttachmentNotFoundError',
-                    });
-                    setAnnotationPanelState({ key: toolCallId, updates: { isApplying: false } });
-                    return;
-                }
-                const attachmentItem = resolvedAttachment.item;
-
-                // Calculate the page to navigate to
-                const pageIndexes = annotations
-                    .flatMap((a) => (isNoteAnnotationAgentAction(a) ? [getNotePageIndex(a)] : getHighlightPageIndexes(a)))
-                    .filter((idx): idx is number => typeof idx === 'number');
-                const minPageIndex = pageIndexes.length > 0 ? Math.min(...pageIndexes) : 0;
-
-                await navigateToPage(attachmentItem.id, minPageIndex + 1);
-            }
-
-            // Get reader
-            const reader = await getCurrentReaderAndWaitForView(undefined, true) as ZoteroReader | undefined;
-            if (!reader) {
-                setAnnotationPanelState({ key: toolCallId, updates: { isApplying: false } });
-                return;
-            }
-
-            // Filter annotations to apply, leaving out any applied in another
-            // window or on another device since this one loaded them.
-            const annotationsToApply = await withoutActionsAppliedElsewhere(runId, annotations.filter((a) => {
-                if (a.status === 'applied') return false;
-                if (annotationId && a.id !== annotationId) return false;
-                return true;
-            }));
-
-            if (annotationsToApply.length === 0) {
-                setAnnotationPanelState({ key: toolCallId, updates: { isApplying: false } });
-                return;
-            }
-
-            // Apply annotations in parallel
-            const results: (AckActionLink | null)[] = await Promise.all(
-                annotationsToApply.map(async (annotation) => {
-                    try {
-                        const result: AnnotationResultData = await applyAnnotation(annotation as any, reader);
-                        logger(`AnnotationToolCallView: applied annotation ${annotation.id}`, 1);
-                        return { action_id: annotation.id, result_data: result } as AckActionLink;
-                    } catch (error: any) {
-                        const errorMessage = error?.message || 'Failed to apply annotation';
-                        logger(`AnnotationToolCallView: failed to apply ${annotation.id}: ${errorMessage}`, 1);
-                        setAgentActionsToError([annotation.id], errorMessage, {
-                            stack_trace: error?.stack || '',
-                            error_name: error?.name,
-                        });
-                        return null;
-                    }
-                })
-            );
-
-            // Acknowledge successful applications
-            const successful = results.filter((r): r is AckActionLink => r !== null);
-            if (successful.length > 0) {
-                await ackAgentActions(runId, successful);
-            }
-
-            // Show results and mark complete
-            setAnnotationPanelState({ key: toolCallId, updates: { resultsVisible: true, isApplying: false } });
-
-            // Navigate to the newly applied annotation(s)
-            if (successful.length > 0) {
-                if (isSingleApply && annotationId) {
-                    const ack = successful.find((s) => s.action_id === annotationId);
-                    const targetAnnotation = annotations.find((a) => a.id === annotationId);
-                    // Type guard to ensure result_data has the required shape for annotations
-                    if (ack?.result_data && 'zotero_key' in ack.result_data && targetAnnotation) {
-                        await navigateToNewlyAppliedAnnotation(reader, targetAnnotation, ack.result_data as AnnotationResultData);
-                    }
-                } else {
-                    const firstSuccess = successful[0];
-                    const targetAnnotation = annotations.find((a) => a.id === firstSuccess.action_id);
-                    // Type guard to ensure result_data has the required shape for annotations
-                    if (firstSuccess?.result_data && 'zotero_key' in firstSuccess.result_data && targetAnnotation) {
-                        await navigateToNewlyAppliedAnnotation(reader, targetAnnotation, firstSuccess.result_data as AnnotationResultData);
-                    }
-                }
+            const { applied } = await applyAgentActions({ actions: toApply, runId, chat });
+            setAnnotationPanelState({ key: toolCallId, updates: { resultsVisible: true } });
+            // Show the annotation added: the one clicked, else the first.
+            const target = annotations.find((a) => a.id === (annotationId ?? applied[0]));
+            const result = target && applied.includes(target.id) ? actionInSession(chat, target.id)?.result_data : undefined;
+            if (target && result?.zotero_key) {
+                await navigateToNewlyAppliedAnnotation(getCurrentReader() as ZoteroReader | undefined, target, result as AnnotationResultData);
             }
         } catch (error) {
             logger(`AnnotationToolCallView: unexpected error: ${error}`, 1);
-            setAnnotationPanelState({ key: toolCallId, updates: { isApplying: false } });
         }
-    }, [annotations, isAttachmentOpen, runId, toolCallId, ackAgentActions, withoutActionsAppliedElsewhere, setAgentActionsToError, setAnnotationPanelState]);
+    }, [annotations, runId, toolCallId, applyAgentActions, setAnnotationPanelState]);
 
     /**
      * Handle clicking on an annotation - navigate if applied, re-add if not
@@ -589,24 +464,14 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
      * Delete or reject an annotation
      */
     const handleDelete = useCallback(async (annotation: AnnotationAgentAction) => {
-        setAnnotationBusy({ key: toolCallId, annotationId: annotation.id, isBusy: true });
-        try {
-            if (annotation.status === 'applied' && annotation.result_data?.zotero_key) {
-                await deleteAnnotationFromReader(annotation as any);
-                undoAgentAction(annotation.id);
-            } else {
-                rejectAgentAction(annotation.id);
-            }
-        } catch (error: any) {
-            const errorMessage = error?.message || 'Failed to delete annotation';
-            setAgentActionsToError([annotation.id], errorMessage, {
-                stack_trace: error?.stack || '',
-                error_name: error?.name,
+        if (annotation.status === 'applied' && annotation.result_data?.zotero_key) {
+            await undoAgentActions({ actions: [annotation] }).catch((error) => {
+                logger(`AnnotationToolCallView: undo failed: ${error}`, 1);
             });
-        } finally {
-            setAnnotationBusy({ key: toolCallId, annotationId: annotation.id, isBusy: false });
+        } else {
+            rejectAgentActions({ actions: [annotation] });
         }
-    }, [toolCallId, rejectAgentAction, undoAgentAction, setAgentActionsToError, setAnnotationBusy]);
+    }, [rejectAgentActions, undoAgentActions]);
 
     /**
      * Re-add an annotation
@@ -619,11 +484,8 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
      * Reject all pending annotations
      */
     const handleRejectAll = useCallback(() => {
-        const pendingAnnotations = annotations.filter(
-            (a) => a.status === 'pending' || a.status === 'error'
-        );
-        pendingAnnotations.forEach((a) => rejectAgentAction(a.id));
-    }, [annotations, rejectAgentAction]);
+        rejectAgentActions({ actions: annotations.filter((a) => a.status === 'pending' || a.status === 'error') });
+    }, [annotations, rejectAgentActions]);
 
     // Determine icon based on state
     const getIcon = () => {
@@ -748,7 +610,7 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
                         <AnnotationListItem
                             key={annotation.id}
                             annotation={annotation}
-                            isBusy={Boolean(busyState[annotation.id])}
+                            isBusy={inFlight.has(annotation.id)}
                             onClick={handleAnnotationClick}
                             onDelete={handleDelete}
                             onReAdd={handleReAdd}

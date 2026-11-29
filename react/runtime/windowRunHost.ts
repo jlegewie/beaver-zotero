@@ -40,6 +40,7 @@ import { maybeShowCitationTipAtom } from '../atoms/citationTip';
 import { preloadPageLabelsForCitations } from '../utils/pageLabels';
 import { markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
+import { writeAnnotationsInReader } from '../utils/annotationActions';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import { clearDiffPreviewNoteKey, refreshNotePreviews, showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import { processToolReturnResults } from '../agents/toolResultProcessing';
@@ -548,6 +549,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
             if (actionIds) void dismissEditNotePreviewOf(actionIds);
             else void dismissDiffPreview();
         },
+        writeAnnotations: (actions) => writeAnnotationsInReader(actions),
         reloadThread: (threadId, userId) =>
             view.set(loadThreadAtom, { user_id: userId, threadId, preserveDraft: true }),
         dropPromptEditDrafts: (gate, runIds) => {

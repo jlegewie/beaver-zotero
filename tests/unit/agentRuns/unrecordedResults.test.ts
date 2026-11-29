@@ -25,7 +25,7 @@ import {
     undoAgentActionAtom,
     withUnrecordedResults,
 } from '../../../src/services/agentRuns/chatAgentActions';
-import { withoutActionsAppliedElsewhereAtom } from '../../../src/services/agentRuns/agentActionOperations';
+import { withoutActionsAppliedElsewhere } from '../../../src/services/agentRuns/agentActionOperations';
 import { installWindowStoreRunSession } from '../../helpers/windowRunSession';
 
 /** The store of a chat's session, which every window that shows the chat renders. */
@@ -289,7 +289,7 @@ describe('results of writes that never reached the server', () => {
         const pending = { ...unconfirmed, status: 'pending', error_details: undefined };
         const chat = chatSession();
         chat.set(threadAgentActionsAtom, [pending]);
-        const free = await chat.set(withoutActionsAppliedElsewhereAtom, 'run-1', [pending]);
+        const free = await withoutActionsAppliedElsewhere(chat.get, chat.set, 'run-1', [pending]);
         expect(free).toEqual([]);
         expect(read).not.toHaveBeenCalled();
         expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
@@ -357,7 +357,7 @@ describe('results of writes that never reached the server', () => {
             });
             const chat = chatSession();
             chat.set(threadAgentActionsAtom, [pending]);
-            expect(await chat.set(withoutActionsAppliedElsewhereAtom, 'run-1', [pending])).toEqual([]);
+            expect(await withoutActionsAppliedElsewhere(chat.get, chat.set, 'run-1', [pending])).toEqual([]);
             expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
         });
 

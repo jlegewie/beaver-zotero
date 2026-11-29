@@ -13,9 +13,11 @@
  * with the window (its owner), leaving the action as it was.
  *
  * What only the window knows is passed in with the request (merge choices,
- * an import's target, the citation mappings of a note), and the one dialog an
+ * an item's target, the citation mappings of a note), and the one dialog an
  * undo may ask (overwrite fields the user changed since) shows in the window
- * that pressed Undo (`RunHost.confirmOverwrite`).
+ * that pressed Undo (`RunHost.confirmOverwrite`). The older per-annotation
+ * types are placed by a PDF reader, so the window that pressed Apply writes
+ * them, when the operation asks it to (`RunHost.writeAnnotations`).
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -23,9 +25,12 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
+import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
+import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { agentActionsService, type AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
 import type { Getter, Setter } from 'jotai/vanilla';
 import type { OperationContext } from '../agentDataProvider/operationContext';
+import { checkLibraryExcluded } from '../agentDataProvider/utils';
 import type { LibraryOperationMap, LibraryOperationName } from '../libraryOperations';
 import type { MutationOptions } from '../libraryMutations';
 import type { UndoResult } from '../manualActions/editMetadataActions';
@@ -33,15 +38,17 @@ import { refreshMergeProposal } from '../duplicates/merge';
 import { withMergeChoices } from '../duplicates/mergeChoices';
 import { isTransientNetworkError } from '../threads/isTransientNetworkError';
 import { getUserFacingErrorMessage } from '../../utils/userFacingError';
+import { resolveLibraryRef } from '../../utils/libraryIdentity';
 import type { ExternalRefContext } from '../../utils/noteCitationExpand';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import {
+    ACK_NOT_RECORDED,
     ackAgentActionsAtom,
-    agentActionsInProgressAtom,
     claimAgentActions,
     getThreadIdForRun,
     releaseAgentActions,
     rejectAgentActionAtom,
+    showNotRecorded,
     setAgentActionsToErrorAtom,
     showServerStates,
     threadAgentActionsAtom,
@@ -190,8 +197,7 @@ function toFailures(actions: AgentAction[], error: string, errorDetails?: Record
 }
 
 /**
- * Report an action type this executor cannot handle. The legacy per-annotation
- * types still apply through their own surfaces.
+ * Report an action type this executor cannot handle.
  *
  * Reported as per-action failures rather than an empty success, so a caller that
  * hands over a wider set of actions than the in-stream card can tell "applied
@@ -232,27 +238,32 @@ function isUndoable(action: AgentAction): boolean {
         || (action.status === 'error' && action.result_data != null);
 }
 
-/** The ids an acknowledgement recorded, leaving out the ones the server already had a result for. */
-function recordedIds(actionIds: string[], response: { skipped?: Array<{ action_id: string }> } | undefined): string[] {
-    const skipped = new Set((response?.skipped ?? []).map((entry) => entry.action_id));
-    return actionIds.filter((id) => !skipped.has(id));
-}
-
 /**
  * Record an apply's results on the server (`ackAgentActionsAtom`) and return
  * the ids recorded.
  *
  * The write is in Zotero by now. When the request gets no answer from the
  * server or one that says it could not take it now (a network failure, the
- * deadline passing, a server error, a rate limit: `isTransientNetworkError`),
- * or is not sent because the account changed, the results go to the instance's kept results
+ * deadline passing, a server error, a rate limit: `isTransientNetworkError`;
+ * an answer that recorded nothing: `ACK_NOT_RECORDED`), or is not sent
+ * because the account changed, the results go to the instance's kept results
  * (`UnrecordedResults`), which show them applied with Undo, store them across
  * a restart and send them until the server has them, under its own rule for
  * account and library scope. Only when every action still waited for its
  * record as the request went out: the server records a kept result only then,
- * so a re-apply of an undone, rejected or failed action fails as before.
+ * so a re-apply of an undone, rejected or failed action fails as before; one
+ * the server answered without recording shows its result as not recorded
+ * (`showNotRecorded`), to undo rather than apply again; so does one the
+ * server reports an error for. `notRecorded` replaces that for a caller that
+ * wrote nothing.
  */
-async function acknowledgeApply(scope: OperationScope, runId: string, threadId: string | undefined, links: AckActionLink[]): Promise<string[]> {
+async function acknowledgeApply(
+    scope: OperationScope,
+    runId: string,
+    threadId: string | undefined,
+    links: AckActionLink[],
+    notRecorded: (links: AckActionLink[]) => void = (unrecorded) => void showNotRecorded(scope.get, scope.set, unrecorded),
+): Promise<string[]> {
     const { get, set } = scope;
     const ids = links.map((link) => link.action_id);
     const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
@@ -264,9 +275,17 @@ async function acknowledgeApply(scope: OperationScope, runId: string, threadId: 
     };
     try {
         assertSameAccount();
-        return recordedIds(ids, await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch: assertSameAccount }));
-    } catch (error) {
-        if (!awaiting || !(isTransientNetworkError(error) || stoppedQuietly(error))) throw error;
+        const answer = await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch: assertSameAccount });
+        if (answer.notRecorded.length > 0) notRecorded(answer.notRecorded);
+        return answer.recorded;
+    } catch (error: any) {
+        const unanswered = isTransientNetworkError(error) || error?.code === ACK_NOT_RECORDED;
+        if (!awaiting && error?.code === ACK_NOT_RECORDED) {
+            // The server will not record it from the kept results either.
+            notRecorded(links);
+            return [];
+        }
+        if (!awaiting || !(unanswered || stoppedQuietly(error))) throw error;
         const kept = unrecordedResults();
         // Kept before `record` first waits; it then shows and sends them.
         void kept.record({
@@ -297,6 +316,11 @@ type Persist = (update: Promise<unknown>) => void;
  * longer has (a retry removed its run while the request was on its way) is
  * left out.
  *
+ * A note preview opened for one of the actions it takes closes in every
+ * window that shows the chat, as the operation starts: it shows a proposal
+ * that is being applied, undone or rejected. A preview of other edits stays;
+ * a write to a note still closes every preview of that note first.
+ *
  * None starts while a retry of the chat commits (`retryPendingRunIdAtom`):
  * the retry may be removing the action's run, after it read which of the
  * removed actions to undo. A retry, in turn, does not start on runs with an
@@ -320,6 +344,7 @@ async function withClaimed<R>(
             : 'agentActionOperations: skipped, another operation is already writing these actions, or the chat no longer has them', 1);
         return none(ids);
     }
+    session.host.dismissDiffPreview(granted);
     const updates: Promise<unknown>[] = [];
     try {
         return await operation(actions.filter((action) => granted.includes(action.id)), (update) => updates.push(update));
@@ -344,7 +369,7 @@ async function withClaimed<R>(
  * A failed read keeps every action: the acknowledgement's own guard still
  * keeps the server's record intact.
  */
-async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: string, actions: AgentAction[]): Promise<AgentAction[]> {
+export async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: string, actions: AgentAction[]): Promise<AgentAction[]> {
     const session = sessionOf(get);
     // Zotero applied them already, whatever copy of the action the window
     // pressed. Checked again after the read, which a result kept meanwhile
@@ -407,13 +432,6 @@ async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: s
 }
 
 /**
- * `withoutActionsAppliedElsewhere`, for the cards that apply their actions
- * themselves (the legacy item and annotation cards, a reference's Import).
- */
-export const withoutActionsAppliedElsewhereAtom = sessionAction('withoutActionsAppliedElsewhere',
-    (get, set, runId: string, actions: AgentAction[]): Promise<AgentAction[]> => withoutActionsAppliedElsewhere(get, set, runId, actions));
-
-/**
  * The actions still to undo, by the server's current record. One the server
  * has without a live result (undone, rejected: changed on another device
  * since the chat read it) is left out and shown the way the server has it, so
@@ -472,7 +490,11 @@ export const sessionApplyAgentActionsAtom = sessionAction('applyAgentActions',
         const threadId = getThreadIdForRun(get, runId);
         const scope = operationScope(get, set, inputs);
         return withClaimed<ApplyAgentActionsResult>(get, set, actions, (inProgress) => ({ applied: [], failed: [], inProgress }), async (claimed, persist) => {
-            const current = await withoutActionsAppliedElsewhere(get, set, runId, claimed);
+            // One the session has with a change in the library already (e.g.
+            // linked to the user's item) is left alone, whatever copy the window pressed.
+            const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
+            const free = claimed.filter((action) => !hasLiveResult(shown.get(action.id) ?? action));
+            const current = await withoutActionsAppliedElsewhere(get, set, runId, free);
             if (current.length === 0) return { applied: [], failed: [] };
             return applyClaimed(scope, current, runId, threadId, skipStaleCheck, persist);
         });
@@ -486,7 +508,7 @@ async function applyClaimed(
     skipStaleCheck: boolean,
     persist: Persist,
 ): Promise<ApplyAgentActionsResult> {
-    const { set, session, run, inputs } = scope;
+    const { set, session, inputs } = scope;
     const applied: string[] = [];
     const failed: AgentActionFailure[] = [];
     let actions = claimed;
@@ -500,35 +522,21 @@ async function applyClaimed(
         actions = actions.map((candidate) => withMergeChoices(candidate, inputs.mergeChoices?.[candidate.id]));
         attempted = actions;
         const action = actions[0];
-        if (actionType === 'create_item' || actionType === 'import_item') {
-            // An unconfirmed action may already be in the library, so a batch
-            // applied around it leaves it alone.
+        if (isBatchType(actionType)) {
+            // One with a change in the library (applied, or written but not
+            // recorded), or unconfirmed (it may be), is left alone.
             const actionsToApply = actions.filter(
-                (candidate) => candidate.status !== 'applied' && !isUnconfirmedAction(candidate),
+                (candidate) => !hasLiveResult(candidate) && !isUnconfirmedAction(candidate),
             );
             if (actionsToApply.length === 0) return { applied, failed };
             attempted = actionsToApply;
 
-            const options = {
-                runId,
-                threadId,
-                onAttachmentResolved: (payload: Parameters<typeof emitAttachmentResolved>[1]) => {
-                    if (!session.ended && scope.sameAccount()) emitAttachmentResolved(session.agentService, payload);
-                },
-            };
-            const batchResult = actionType === 'import_item'
-                ? await run('executeImportItemActions', [actionsToApply, { ...options, ...inputs.importTarget }])
-                : await run('executeCreateItemActions', [actionsToApply, options]);
+            const batchResult = await applyBatch(scope, actionType, actionsToApply, runId, threadId);
             if (batchResult.successes.length > 0) {
-                const recorded = new Set(await acknowledgeApply(scope, runId, threadId, batchResult.successes.map((success) => ({
-                    action_id: success.action.id,
-                    result_data: success.result,
-                }))));
-                logger(`agentActionOperations: Applied ${batchResult.successes.length} ${actionType} actions`, 1);
-
+                // In the library now, recorded or not: every place that lists
+                // the reference shows it there at once, so none offers to
+                // import it again while the acknowledgement is out.
                 for (const success of batchResult.successes) {
-                    if (!recorded.has(success.action.id)) continue;
-                    applied.push(success.action.id);
                     const externalId = itemActionExternalId(success.action);
                     if (externalId) {
                         session.host.markExternalReferenceImported(set, externalId, {
@@ -538,11 +546,23 @@ async function applyClaimed(
                         });
                     }
                 }
+                const recorded = new Set(await acknowledgeApply(scope, runId, threadId, batchResult.successes.map((success) => ({
+                    action_id: success.action.id,
+                    result_data: success.result,
+                }))));
+                logger(`agentActionOperations: Applied ${batchResult.successes.length} ${actionType} actions`, 1);
+                applied.push(...batchResult.successes.map((success) => success.action.id).filter((id) => recorded.has(id)));
             }
 
             for (const failure of batchResult.failures) {
                 persist(set(setAgentActionsToErrorAtom, [failure.action.id], failure.error, failure.errorDetails));
                 failed.push({ actionId: failure.action.id, error: failure.error, errorDetails: failure.errorDetails });
+                // An import that found its work in the library shows it there wherever it is listed.
+                const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
+                const externalId = itemActionExternalId(failure.action);
+                if (failure.errorDetails?.error_code === 'already_in_library' && existing?.zotero_key && externalId) {
+                    session.host.markExternalReferenceImported(set, externalId, existing);
+                }
             }
             if (batchResult.failures.length > 0) {
                 logger(`agentActionOperations: Failed to apply ${batchResult.failures.length} ${actionType} actions`, 1);
@@ -577,6 +597,77 @@ async function applyClaimed(
     return { applied, failed };
 }
 
+/** The action types applied as a batch of actions, each on its own. */
+function isBatchType(actionType: string): boolean {
+    return actionType === 'create_item' || actionType === 'import_item' || isReaderAnnotationType(actionType);
+}
+
+/** The older per-annotation types, whose position only the PDF reader can place. */
+function isReaderAnnotationType(actionType: string): boolean {
+    return actionType === 'highlight_annotation' || actionType === 'note_annotation';
+}
+
+interface BatchApplyResult {
+    successes: Array<{ action: AgentAction; result: any }>;
+    failures: Array<{ action: AgentAction; error: string; errorDetails?: Record<string, any> }>;
+}
+
+/**
+ * Apply the actions of a batch type. An item names its library or goes to
+ * the one shown in the window that pressed Apply (`importTarget`).
+ */
+async function applyBatch(
+    scope: OperationScope,
+    actionType: string,
+    actions: AgentAction[],
+    runId: string,
+    threadId: string | undefined,
+): Promise<BatchApplyResult> {
+    const { session, run, inputs } = scope;
+    if (isReaderAnnotationType(actionType)) return writeInReader(scope, actions);
+    const options = {
+        runId,
+        threadId,
+        ...inputs.importTarget,
+        onAttachmentResolved: (payload: Parameters<typeof emitAttachmentResolved>[1]) => {
+            if (!session.ended && scope.sameAccount()) emitAttachmentResolved(session.agentService, payload);
+        },
+    };
+    return actionType === 'import_item'
+        ? run('executeImportItemActions', [actions, options])
+        : run('executeCreateItemActions', [actions, options]);
+}
+
+/**
+ * Create annotations of the older per-annotation types. The PDF reader places
+ * them, so the window that pressed Apply writes them in its reader
+ * (`RunHost.writeAnnotations`); the operation holds the actions meanwhile and
+ * records what was written, as for any other type. Nothing is written once
+ * the account changed, nor in a library excluded from Beaver, and nothing is
+ * recorded once that window is gone.
+ */
+async function writeInReader(scope: OperationScope, actions: AgentAction[]): Promise<BatchApplyResult> {
+    if (!scope.sameAccount()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
+    const failures: BatchApplyResult['failures'] = [];
+    const allowed = actions.filter((action) => {
+        const libraryId = resolveLibraryRef(action.proposed_data ?? {});
+        const excluded = libraryId != null ? checkLibraryExcluded(libraryId) : null;
+        if (excluded) failures.push({ action, error: excluded.message, errorDetails: { error_code: 'library_excluded' } });
+        return !excluded;
+    });
+    if (allowed.length === 0) return { successes: [], failures };
+    const written = await scope.session.host.writeAnnotations(scope.windowId, allowed);
+    if (!written) throw Object.assign(new Error('The window closed before the annotations were written'), { code: 'operation_cancelled' });
+    const byId = new Map(allowed.map((action) => [action.id, action]));
+    return {
+        successes: written.successes.flatMap(({ actionId, result }) => (byId.has(actionId) ? [{ action: byId.get(actionId)!, result }] : [])),
+        failures: [
+            ...failures,
+            ...written.failures.flatMap(({ actionId, error, errorDetails }) => (byId.has(actionId) ? [{ action: byId.get(actionId)!, error, errorDetails }] : [])),
+        ],
+    };
+}
+
 /** Apply one action of a single-action type; undefined for a type with no executor. */
 async function applyOne(
     scope: OperationScope,
@@ -603,6 +694,48 @@ async function applyOne(
         default: return undefined;
     }
 }
+
+/**
+ * Record a pending create_item as applied by the item already in the library
+ * that its card found for the reference: nothing is written, and the action
+ * takes that item as its result. Resolves to whether it was recorded. An
+ * import_item never adopts an existing item (its undo would erase the user's
+ * own item), so only create_item is taken.
+ */
+export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
+    async (get, set, { action, runId, item }: { action: AgentAction; runId: string; item: ZoteroItemReference }): Promise<boolean> => {
+        if (normalizeActionType(action.action_type) !== 'create_item') return false;
+        const threadId = getThreadIdForRun(get, runId);
+        const scope = operationScope(get, set, {});
+        return withClaimed(get, set, [action], () => false, async (claimed) => {
+            // Pending as the session has it now, not as the card saw it: a
+            // rejection made meanwhile in another window stands.
+            const stillPending = (candidate: AgentAction) =>
+                get(threadAgentActionsAtom).find((shown) => shown.id === candidate.id)?.status === 'pending';
+            const current = (await withoutActionsAppliedElsewhere(get, set, runId, claimed.filter(stillPending))).filter(stillPending);
+            if (current.length === 0) return false;
+            const externalId = itemActionExternalId(action);
+            if (externalId) scope.session.host.markExternalReferenceImported(set, externalId, item);
+            // The item's PDF is whatever it has already: no fetch is scheduled.
+            const result: CreateItemResultData = {
+                library_id: item.library_id,
+                zotero_key: item.zotero_key,
+                library_ref: item.library_ref,
+                attachment_status: 'none',
+            };
+            try {
+                // A link the server did not record stays applied here: it
+                // points at the user's own item, so there is nothing to remove
+                // and nothing to create again, and the server, which still has
+                // it pending, has it linked again on the next load.
+                const recorded = await acknowledgeApply(scope, runId, threadId, [{ action_id: action.id, result_data: result }], () => {});
+                return recorded.length > 0;
+            } catch (error) {
+                logger(`agentActionOperations: recording action ${action.id} as the existing item ${item.library_id}-${item.zotero_key} failed: ${error}`, 1);
+                return false;
+            }
+        });
+    });
 
 // =============================================================================
 // Undo
@@ -740,13 +873,9 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
  * overwrite the `rejected` status with `applied` — the rejection silently
  * lost while the change stayed in the library. Skipping leaves the action to
  * settle into its applied state, where Undo reverses it in one more click.
- *
- * A note preview of a rejected edit closes in every window that shows the
- * chat; a preview of other edits stays.
  */
 export const sessionRejectAgentActionsAtom = sessionAction('rejectAgentActions', async (get, set, actions: AgentAction[]): Promise<void> => {
     await withClaimed(get, set, actions, () => undefined, async (claimed, persist) => {
-        sessionOf(get).host.dismissDiffPreview(claimed.map((action) => action.id));
         for (const action of claimed) persist(set(rejectAgentActionAtom, action.id));
     });
 });

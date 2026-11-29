@@ -25,11 +25,9 @@ import {
     isManageTagsAgentAction,
     isOrganizeItemsAgentAction,
 } from '@beaver/agent-core/agents/agentActionTypes';
-import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { LibraryOperationMap, LibraryOperationName } from '../libraryOperations';
 import type { MutationOptions } from '../libraryMutations';
-import { resolveItemReference } from '../../utils/libraryIdentity';
 
 export interface UndoContext {
     /** Queue options of the undos: their owner and when they stop being current. */
@@ -46,7 +44,7 @@ type RunOperation = <K extends LibraryOperationName>(name: K, args: Parameters<L
  * annotations). Returns false for any other type, without undoing it.
  */
 export async function undoByOneOperation(action: AgentAction, run: RunOperation, noteContext: () => OperationContext): Promise<boolean> {
-    if (isCreateAnnotationsAgentAction(action)) await run('undoCreateAnnotationsAction', [action]);
+    if (isCreateAnnotationsAgentAction(action) || isAnnotationAgentAction(action)) await run('undoCreateAnnotationsAction', [action]);
     else if (isEditNoteAgentAction(action)) await run('undoEditNoteAction', [action, noteContext()]);
     else if (isEditNoteBatchAgentAction(action)) await run('undoEditNoteBatchAction', [action]);
     else if (isCreateCollectionAgentAction(action)) await run('undoCreateCollectionAction', [action]);
@@ -100,13 +98,6 @@ export async function undoAppliedActions(actions: AgentAction[], context: UndoCo
                 // Preserve fields the user manually modified after apply, as
                 // the other edit-action retry paths do.
                 await run('undoEditAnnotationsAction', [action, false]);
-            } else if (isAnnotationAgentAction(action)) {
-                const ref = action.result_data as ZoteroItemReference | undefined;
-                if (!ref) continue;
-                const resolved = await resolveItemReference(ref);
-                // Not a queued operation: check the session is still current itself.
-                context.mutation.assertCurrent?.();
-                if (resolved.status === 'found') await resolved.item.eraseTx();
             } else if (isEditMetadataAgentAction(action)) {
                 // false = preserve fields the user manually modified after apply
                 await run('undoEditMetadataAction', [action, false]);

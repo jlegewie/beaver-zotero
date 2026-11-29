@@ -5,9 +5,11 @@ import type { AgentAction } from '../../agents/agentActions';
 import { mergeItemsChoicesAtom } from '../../atoms/mergeItemsChoices';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../../src/services/agentRuns/sessionPort';
-import { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
+import { agentActionsInProgressAtom, threadAgentActionsAtom } from '../../../src/services/agentRuns/chatAgentActions';
+import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import {
     sessionApplyAgentActionsAtom,
+    sessionLinkExistingItemAtom,
     sessionRefreshMergeProposalsAtom,
     sessionRejectAgentActionsAtom,
     sessionUndoAgentActionsAtom,
@@ -17,9 +19,9 @@ import {
     type UndoAgentActionsResult,
 } from '../../../src/services/agentRuns/agentActionOperations';
 import { sessionStoreOf } from '../../runtime/runSessionStore';
+import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
 import { captureImportTarget } from '../../utils/importItemActions';
 import { isStaleMergeProposal } from './components/mergeItemsErrors';
-import { dismissActiveEditNotePreview } from './editNotePreviewLifecycle';
 
 export type {
     AgentActionFailure,
@@ -77,17 +79,20 @@ function mergeChoicesOf(choices: Record<string, MergeItemsChoices>, actions: Age
     return Object.fromEntries(actions.flatMap((action) => (choices[action.id] ? [[action.id, choices[action.id]]] : [])));
 }
 
+const isItemAction = (actionType: string) =>
+    actionType === 'import_item' || actionType === 'create_item' || actionType === 'create_items';
+
 /**
- * What this window adds to an operation on `actions` (an import's target
- * only to an apply). A note edit's live preview is dismissed first, as
- * before any write to the note.
+ * What this window adds to an operation on `actions`: to an apply, the
+ * reviewed merge choices and an item's target; to both, a note's citation
+ * mappings. The session closes the note previews of the actions it takes,
+ * in every window.
  */
 async function windowInputs(get: Getter, actions: AgentAction[], apply: boolean): Promise<ActionWindowInputs> {
     const actionType = actions[0]?.action_type ?? '';
-    if (actionType === 'edit_note' || actionType === 'edit_note_batch') await dismissActiveEditNotePreview();
     return {
-        mergeChoices: mergeChoicesOf(get(mergeItemsChoicesAtom), actions),
-        ...(apply && actionType === 'import_item' ? { importTarget: await captureImportTarget() } : {}),
+        ...(apply ? { mergeChoices: mergeChoicesOf(get(mergeItemsChoicesAtom), actions) } : {}),
+        ...(apply && isItemAction(actionType) ? { importTarget: await captureImportTarget() } : {}),
         ...(isNoteAction(actionType) ? {
             references: {
                 externalRefs: get(externalReferenceMappingAtom),
@@ -140,6 +145,33 @@ export const rejectAgentActionsAtom = atom(
         void sessionStoreOf(getSessionPort()).set(sessionRejectAgentActionsAtom, actions);
     },
 );
+
+/**
+ * Record a pending create_item as applied by an item already in the library
+ * (`sessionLinkExistingItemAtom`). Resolves to whether it was recorded.
+ */
+export const linkExistingItemAtom = atom(
+    null,
+    (_get, _set, input: { action: AgentAction; runId: string; item: ZoteroItemReference }): Promise<boolean> =>
+        sessionStoreOf(getSessionPort()).set(sessionLinkExistingItemAtom, input),
+);
+
+/** Action `actionId` as the session of `chat` holds it now, e.g. with the result an apply recorded. */
+export function actionInSession(chat: SessionPort, actionId: string): AgentAction | undefined {
+    return (sessionStoreOf(chat).get(threadAgentActionsAtom) as AgentAction[]).find((action) => action.id === actionId);
+}
+
+/**
+ * Select the item that action `actionId` of `chat` created, once applied, in
+ * the library view of this window's context.
+ */
+export async function selectAppliedItem(chat: SessionPort, actionId: string): Promise<void> {
+    const result = actionInSession(chat, actionId)?.result_data;
+    if (!result?.zotero_key) return;
+    const item = await Zotero.Items.getByLibraryAndKeyAsync(result.library_id, result.zotero_key);
+    const contextWindow = tryGetWindowRuntime()?.contextWindow;
+    if (item && contextWindow && !contextWindow.closed) contextWindow.ZoteroPane?.selectItem(item.id);
+}
 
 /**
  * Propose stale merges again: the same members and reviewed choices, with the

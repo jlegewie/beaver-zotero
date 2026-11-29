@@ -85,6 +85,15 @@ export interface CommandInputs {
     confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
 }
 
+/**
+ * What a window wrote in its PDF reader for annotations of the older
+ * per-annotation types (`RunHost.writeAnnotations`), by action id.
+ */
+export interface ReaderAnnotationWrite {
+    successes: Array<{ actionId: string; result: Record<string, any> }>;
+    failures: Array<{ actionId: string; error: string; errorDetails?: Record<string, any> }>;
+}
+
 export interface RunHost {
     // --- Window inputs -----------------------------------------------------
 
@@ -132,6 +141,13 @@ export interface RunHost {
     notePreviewReleased(): void;
     /** Close the note diff previews; with `actionIds`, only one that shows an edit of them. */
     dismissDiffPreview(actionIds?: readonly string[]): void;
+    /**
+     * Create the annotations of `actions` (older per-annotation types) in the
+     * PDF reader of window `windowId` (without one, a window that shows the
+     * chat), which places them, opening their PDF there first. Null once that
+     * window is gone: what it wrote is unknown.
+     */
+    writeAnnotations(windowId: string | null, actions: AgentAction[]): Promise<ReaderAnnotationWrite | null>;
     /** Reload the chat from the server; resolves once the load has finished. */
     reloadThread(threadId: string, userId: string): Promise<unknown>;
     /** Forget edits the user started on prompts of runs that were removed. */

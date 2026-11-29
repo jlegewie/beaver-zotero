@@ -20,6 +20,11 @@ vi.mock('../../../react/utils/importItemActions', () => ({
     captureImportTarget: vi.fn(async () => ({ libraryId: 1, collectionId: null })),
 }));
 
+vi.mock('../../../react/utils/annotationActions', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    writeAnnotationsInReader: vi.fn(),
+}));
+
 vi.mock('../../../src/services/duplicates/merge', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     refreshMergeProposal: vi.fn(),
@@ -34,6 +39,8 @@ vi.mock('@beaver/agent-core/transport/clients/agentActionsService', () => ({
 }));
 
 import { refreshMergeProposal } from '../../../src/services/duplicates/merge';
+import { writeAnnotationsInReader } from '../../../react/utils/annotationActions';
+import { captureImportTarget } from '../../../react/utils/importItemActions';
 import { dismissActiveEditNotePreview, dismissEditNotePreviewOf } from '../../../react/host/zotero/editNotePreviewLifecycle';
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { agentService } from '@beaver/agent-core/transport/agentService';
@@ -54,6 +61,7 @@ import {
     chatAtClick,
     inFlightAgentActionIdsAtom,
     isWrittenElsewhere,
+    linkExistingItemAtom,
     refreshMergeProposalsAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
@@ -62,9 +70,12 @@ import {
 /** The library operations the session runs, by name. */
 const operations = {
     executeEditNoteAction: vi.fn(),
+    undoEditNoteAction: vi.fn(),
     executeEditNoteBatchAction: vi.fn(),
     executeCreateItemActions: vi.fn(),
     undoCreateItemActions: vi.fn(),
+    executeImportItemActions: vi.fn(),
+    undoCreateAnnotationsAction: vi.fn(),
     executeCreateNoteAction: vi.fn(),
     executeMergeItemsAction: vi.fn(),
 };
@@ -192,6 +203,20 @@ describe('rejecting a note edit', () => {
         store.set(rejectAgentActionsAtom, { actions: [pending] });
 
         await vi.waitFor(() => expect(store.get(threadAgentActionsAtom)[0].status).toBe('rejected'));
+        expect(dismissEditNotePreviewOf).toHaveBeenCalledExactlyOnceWith([pending.id]);
+        expect(dismissActiveEditNotePreview).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['applying', (store: ReturnType<typeof createStore>, edit: AgentAction) => store.set(applyAgentActionsAtom, { actions: [edit], runId: 'run-1' })],
+        ['undoing', (store: ReturnType<typeof createStore>, edit: AgentAction) => store.set(undoAgentActionsAtom, { actions: [{ ...edit, status: 'applied', result_data: { zotero_key: 'NOTE1' } }] })],
+    ])('closes the note preview of that edit in every window when %s it too, and no other preview', async (_label, operate) => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValue({ library_id: 1, zotero_key: 'NOTE1' });
+
+        await operate(store, pending);
+
         expect(dismissEditNotePreviewOf).toHaveBeenCalledExactlyOnceWith([pending.id]);
         expect(dismissActiveEditNotePreview).not.toHaveBeenCalled();
     });
@@ -952,5 +977,272 @@ describe('an action another operation is writing', () => {
         await store.set(applyAgentActionsAtom, { actions: [busy, free], runId: 'run-1' });
 
         expect(operations.executeCreateItemActions.mock.calls[0][0].map((candidate: AgentAction) => candidate.id)).toEqual([free.id]);
+    });
+});
+
+describe('an acknowledgement the server answers without recording', () => {
+    const result = { library_id: 1, zotero_key: 'NOTEKEY1' };
+
+    beforeEach(() => {
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
+    });
+
+    it('keeps the result of an action that waited for its record, as when the server does not answer', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        vi.mocked(agentActionsService.acknowledgeActions)
+            .mockResolvedValueOnce({ success: false, run_id: 'run-1', updated: 0, errors: [{ action_id: pending.id, code: 'not_found', detail: 'gone' }] })
+            .mockResolvedValueOnce({ success: true, run_id: 'run-1', updated: 1, errors: [], skipped: [] });
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(applied).toEqual({ applied: [pending.id], failed: [] });
+        // Sent again by the kept results, until the server has it.
+        await vi.waitFor(() => expect(agentActionsService.acknowledgeActions).toHaveBeenCalledTimes(2));
+        expect(vi.mocked(agentActionsService.acknowledgeActions).mock.calls[1][2]).toMatchObject({ onlyUndecided: true });
+    });
+
+    it('shows a re-apply, which the kept results could not record either, failed with its result to undo', async () => {
+        const undone: AgentAction = { ...action(), status: 'undone' };
+        const store = chatWith([undone]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValueOnce({ success: false, run_id: 'run-1', updated: 0, errors: [] });
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [undone], runId: 'run-1' });
+
+        expect(applied.applied).toEqual([]);
+        expect(kept.get(undone.id)).toBeUndefined();
+        // In the library: undone from here, never applied a second time.
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: result, error_details: { error_code: 'ack_not_recorded' } });
+        expect(agentActionsService.updateAction).toHaveBeenCalledWith(undone.id, expect.objectContaining({ status: 'error', result_data: result }));
+    });
+
+    it('does not report as applied an action of a batch the server reports an error for', async () => {
+        const first = createItemAction('a', { status: 'pending', result_data: undefined });
+        const second = createItemAction('b', { status: 'pending', result_data: undefined });
+        const store = chatWith([first, second]);
+        operations.executeCreateItemActions.mockResolvedValueOnce({
+            successes: [
+                { action: first, result: { library_id: 1, zotero_key: 'KEY-a' } },
+                { action: second, result: { library_id: 1, zotero_key: 'KEY-b' } },
+            ],
+            failures: [],
+        } as any);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValueOnce({
+            success: true, run_id: 'run-1', updated: 1, errors: [{ action_id: 'b', code: 'not_found', detail: 'gone' }],
+        });
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [first, second], runId: 'run-1' });
+
+        expect(applied.applied).toEqual(['a']);
+        const shown = store.get(threadAgentActionsAtom);
+        expect(shown[0].status).toBe('applied');
+        expect(shown[1]).toMatchObject({ status: 'error', result_data: { zotero_key: 'KEY-b' }, error_details: { error_code: 'ack_not_recorded' } });
+    });
+
+    it('does not create an item a second time for an action whose item is in the library but not recorded', async () => {
+        const notRecorded = createItemAction('a', {
+            status: 'error',
+            result_data: { library_id: 1, zotero_key: 'KEY-a' },
+            error_details: { error_code: 'ack_not_recorded' },
+        });
+        const store = chatWith([notRecorded]);
+
+        await store.set(applyAgentActionsAtom, { actions: [notRecorded], runId: 'run-1' });
+
+        expect(operations.executeCreateItemActions).not.toHaveBeenCalled();
+    });
+});
+
+describe('items a window imports', () => {
+    beforeEach(() => {
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
+        vi.mocked(captureImportTarget).mockResolvedValue({ libraryId: 1, collectionId: 7 });
+    });
+
+    it.each(['create_item', 'import_item'])('go to the library and collection the window shows when a %s names none', async (actionType) => {
+        const pending = createItemAction('a', { action_type: actionType, status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+        const execute = actionType === 'import_item' ? operations.executeImportItemActions : operations.executeCreateItemActions;
+        execute.mockResolvedValueOnce({ successes: [], failures: [] });
+
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(execute.mock.calls[0][1]).toMatchObject({ libraryId: 1, collectionId: 7 });
+    });
+
+    it('shows an import in the library wherever the reference is listed before the server records it', async () => {
+        const pending: AgentAction = {
+            ...createItemAction('a', { status: 'pending', result_data: undefined }),
+            action_type: 'import_item',
+            proposed_data: { source: { kind: 'external', external_id: 'W7' } },
+        };
+        const store = chatWith([pending]);
+        const written = { library_id: 1, zotero_key: 'NEWKEY12', library_ref: 'u' };
+        operations.executeImportItemActions.mockResolvedValueOnce({ successes: [{ action: pending, result: written }], failures: [] });
+        let finishAck!: (response: any) => void;
+        vi.mocked(agentActionsService.acknowledgeActions).mockImplementationOnce(() => new Promise((resolve) => { finishAck = resolve; }));
+
+        const applying = store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+        await vi.waitFor(() => expect(finishAck).toBeTypeOf('function'));
+
+        expect(store.get(externalReferenceItemMappingAtom).W7).toEqual(written);
+        finishAck({ success: true, run_id: 'run-1', updated: 1, errors: [], skipped: [] });
+        expect((await applying).applied).toEqual(['a']);
+    });
+
+    it('shows an import that found its work in the library there wherever the reference is listed', async () => {
+        const pending: AgentAction = {
+            ...createItemAction('a', { status: 'pending', result_data: undefined }),
+            action_type: 'import_item',
+            proposed_data: { source: { kind: 'external', external_id: 'W9' } },
+        };
+        const store = chatWith([pending]);
+        const existing = { library_id: 1, zotero_key: 'MINE1234', library_ref: 'u' };
+        operations.executeImportItemActions.mockResolvedValueOnce({
+            successes: [],
+            failures: [{ action: pending, error: 'Already in your library', errorDetails: { error_code: 'already_in_library', existing_item: existing } }],
+        });
+
+        const result = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(result.failed.map((failure) => failure.actionId)).toEqual(['a']);
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('error');
+        expect(store.get(externalReferenceItemMappingAtom).W9).toEqual(existing);
+    });
+});
+
+describe('a proposed item the library has already', () => {
+    const existing = { library_id: 1, zotero_key: 'MINE1234', library_ref: 'u' };
+
+    beforeEach(() => {
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [], skipped: [] });
+    });
+
+    it('records a create_item applied by that item, writing nothing', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+
+        expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(true);
+
+        expect(operations.executeCreateItemActions).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'MINE1234', attachment_status: 'none' } });
+    });
+
+    it('never adopts it for an import_item, whose undo would erase the user\'s own item', async () => {
+        const pending = createItemAction('a', { action_type: 'import_item', status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+
+        expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(false);
+
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('pending');
+    });
+
+    it('stays applied, not failed, when the server does not record the link, and is never created by a later apply', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValueOnce({
+            success: true, run_id: 'run-1', updated: 0, errors: [{ action_id: 'a', code: 'not_found', detail: 'gone' }],
+        });
+
+        expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(false);
+
+        const linked = store.get(threadAgentActionsAtom)[0];
+        expect(linked).toMatchObject({ status: 'applied', result_data: { zotero_key: 'MINE1234' } });
+        expect(linked.error_message).toBeUndefined();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+        // Add all, from a card that still saw it pending: nothing is created.
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+        expect(operations.executeCreateItemActions).not.toHaveBeenCalled();
+    });
+
+    it('leaves an action another window rejected after the card saw it pending', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([{ ...pending, status: 'rejected' }]);
+
+        expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(false);
+
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('rejected');
+    });
+
+    it('is recorded once when several cards find it at the same time', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+
+        const [first, second] = await Promise.all([
+            store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing }),
+            store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing }),
+        ]);
+
+        expect([first, second]).toEqual([true, false]);
+        expect(agentActionsService.acknowledgeActions).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('annotations of the older per-annotation types', () => {
+    const highlight = (id: string, overrides: Partial<AgentAction> = {}): AgentAction => ({
+        id,
+        run_id: 'run-1',
+        toolcall_id: 'call-highlights',
+        action_type: 'highlight_annotation',
+        status: 'pending',
+        proposed_data: { title: id, library_id: 1, attachment_key: 'PDF12345', highlight_locations: [] },
+        ...overrides,
+    } as AgentAction);
+
+    beforeEach(() => {
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [], skipped: [] });
+        (globalThis as any).Zotero.Libraries = { get: () => ({ libraryID: 1 }), userLibraryID: 1 };
+    });
+
+    it('are written by the window\'s reader while the session holds them, and recorded as any apply is', async () => {
+        const first = highlight('h1');
+        const second = highlight('h2');
+        const store = chatWith([first, second]);
+        let held: ReadonlySet<string> | undefined;
+        vi.mocked(writeAnnotationsInReader).mockImplementationOnce(async () => {
+            held = store.get(inFlightAgentActionIdsAtom);
+            return {
+                successes: [{ actionId: 'h1', result: { library_id: 1, zotero_key: 'ANNOT001', attachment_key: 'PDF12345' } }],
+                failures: [{ actionId: 'h2', error: 'Reader changed to another attachment' }],
+            };
+        });
+
+        const result = await store.set(applyAgentActionsAtom, { actions: [first, second], runId: 'run-1' });
+
+        expect(held).toEqual(new Set(['h1', 'h2']));
+        expect(result.applied).toEqual(['h1']);
+        expect(result.failed.map((failure) => failure.actionId)).toEqual(['h2']);
+        const shown = store.get(threadAgentActionsAtom);
+        expect(shown[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'ANNOT001' } });
+        expect(shown[1]).toMatchObject({ status: 'error', error_message: 'Reader changed to another attachment' });
+        expect(store.get(inFlightAgentActionIdsAtom).size).toBe(0);
+    });
+
+    it('are not written in a library excluded from Beaver', async () => {
+        const pending = highlight('h1');
+        const store = chatWith([pending]);
+        (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
+
+        const result = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(writeAnnotationsInReader).not.toHaveBeenCalled();
+        expect(result.failed[0]).toMatchObject({ actionId: 'h1', errorDetails: { error_code: 'library_excluded' } });
+    });
+
+    it('are undone in the plugin realm, by erasing the annotation the action created', async () => {
+        const applied = highlight('h1', { status: 'applied', result_data: { library_id: 1, zotero_key: 'ANNOT001', attachment_key: 'PDF12345' } });
+        const store = chatWith([applied]);
+
+        const result = await store.set(undoAgentActionsAtom, { actions: [applied] });
+
+        expect(operations.undoCreateAnnotationsAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'h1' }));
+        expect(result.undone).toEqual(['h1']);
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('undone');
     });
 });

@@ -41,7 +41,7 @@ import { undoAppliedActions } from './undoAppliedActions';
 import { copyIn } from './copyIn';
 import type { UnrecordedResults } from './unrecordedResults';
 import type { UnsentNotice } from './unsentMessages';
-import { runEffect, type RunHost, type RunNotice, type RunWarningInput, type UndoConfirmResult } from './runHost';
+import { runEffect, type ReaderAnnotationWrite, type RunHost, type RunNotice, type RunWarningInput, type UndoConfirmResult } from './runHost';
 import { DETACHED, type Detached } from './windowLifetimes';
 import { logger } from '@beaver/agent-core/platform/logger';
 
@@ -79,6 +79,8 @@ export interface RunViewer extends NotificationTarget {
     showNotePreviews(): void;
     /** Close the window's note diff preview; with `actionIds`, only if it shows an edit of them. */
     dismissDiffPreview(actionIds?: readonly string[]): void;
+    /** Create the annotations of `actions` (older per-annotation types) in the window's PDF reader. */
+    writeAnnotations(actions: AgentAction[]): Promise<ReaderAnnotationWrite>;
     reloadThread(threadId: string, userId: string): Promise<unknown>;
     dropPromptEditDrafts(gate: RunGate, runIds: readonly string[]): void;
     backendReachable(): void;
@@ -238,6 +240,10 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         approvalsCleared: () => each((viewer) => viewer.approvalsCleared()),
         notePreviewReleased: () => each((viewer) => viewer.showNotePreviews()),
         dismissDiffPreview: (actionIds) => each((viewer) => viewer.dismissDiffPreview(actionIds)),
+        writeAnnotations: async (windowId, actions) => {
+            const viewer = windowId ? target.viewer(windowId) : primary();
+            return viewer ? copyIn(await fromViewer(viewer, viewer.writeAnnotations(actions), null)) : null;
+        },
         reloadThread: (threadId, userId) => all((viewer) => viewer.reloadThread(threadId, userId)),
         dropPromptEditDrafts: (set, runIds) => each((viewer) => viewer.dropPromptEditDrafts(gate(set), runIds)),
         backendReachable: () => {

@@ -83,6 +83,9 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
         && action.error_details?.existing_item?.zotero_key
         ? action.error_details.existing_item as ZoteroItemReference
         : null;
+    // Failed but in the library: written and not recorded, or its removal
+    // failed. It is offered for removal, never created a second time.
+    const failedInLibrary = action.status === 'error' && !!action.result_data?.zotero_key;
     const setIsDetailsVisible = useSetAtom(isExternalReferenceDetailsDialogVisibleAtom);
     const setSelectedReference = useSetAtom(selectedExternalReferenceAtom);
     const checkReference = useSetAtom(checkExternalReferenceAtom);
@@ -97,8 +100,8 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
 
     // Determine effective item reference based on action status
     const getEffectiveItemRef = useCallback((): ZoteroItemReference | null => {
-        // If applied, use result_data
-        if (action.status === 'applied' && action.result_data?.zotero_key) {
+        // If applied (or failed with the item in the library), use result_data
+        if ((action.status === 'applied' || failedInLibrary) && action.result_data?.zotero_key) {
             return {
                 library_id: action.result_data.library_id,
                 zotero_key: action.result_data.zotero_key,
@@ -107,7 +110,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
         }
         // Otherwise use existing library match if found
         return existingItemRef ?? existingFromError;
-    }, [action.status, action.result_data, existingItemRef, existingFromError]);
+    }, [action.status, action.result_data, existingItemRef, existingFromError, failedInLibrary]);
 
     const effectiveItemRef = getEffectiveItemRef();
 
@@ -231,7 +234,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const showCitedBy = item.citation_count !== undefined && item.citation_count !== null && isOpenAlexWorkId(item.source_id);
 
     // Determine which buttons to show based on status
-    const showRevealButton = action.status === 'applied' || (action.status === 'pending' && existingItemRef) || !!existingFromError;
+    const showRevealButton = action.status === 'applied' || failedInLibrary || (action.status === 'pending' && existingItemRef) || !!existingFromError;
     const showAddButton = (action.status === 'pending' && !existingItemRef && !isCheckingLibrary) 
         || action.status === 'rejected' 
         || action.status === 'undone';
@@ -302,7 +305,21 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 <Spinner className="scale-12 -mr-1" />
             )}
 
-            {action.status === 'error' && !existingFromError && !isUnconfirmedAction(action) && !isLoading && (
+            {failedInLibrary && !isLoading && (
+                <Tooltip content="Remove from library" singleLine>
+                    <IconButton
+                        variant={buttonVariant}
+                        icon={AlertIcon}
+                        className={`font-color-secondary ${className}`}
+                        iconClassName="scale-90"
+                        ariaLabel="Remove from library"
+                        onClick={onReject}
+                        style={{ padding: '2px' }}
+                    />
+                </Tooltip>
+            )}
+
+            {action.status === 'error' && !failedInLibrary && !existingFromError && !isUnconfirmedAction(action) && !isLoading && (
                 <Tooltip content="Retry creating item" singleLine>
                     <IconButton
                         variant={buttonVariant}

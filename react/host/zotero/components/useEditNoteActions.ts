@@ -45,7 +45,6 @@ import {
     type EditNoteRowDescriptor,
 } from '../../../components/agentRuns/editNoteShared';
 import type { EditNoteOperation } from '@beaver/agent-core/types/agentActions/editNote';
-import { dismissActiveEditNotePreview } from '../editNotePreviewLifecycle';
 import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
 
 /** What a row reads in place of its own selectors when the group supplies them. */
@@ -390,8 +389,8 @@ export function useEditNoteActions({
     const handleRejectPending = useCallback(() => {
         if (!action || isProcessing) return;
         setClickedButton('reject');
-        // The shared atom checks the in-flight claim atomically before
-        // rejecting and dismisses any active note-edit preview.
+        // The session checks the in-flight claim atomically before
+        // rejecting, and closes the note preview of the edit in every window.
         rejectAgentActions({ actions: [action] });
         setTimeout(() => setClickedButton(null), 100);
     }, [action, isProcessing, rejectAgentActions]);

@@ -2559,7 +2559,7 @@ describe('the instance\'s run sessions', () => {
 
         const settling = port.reconcileThread();
         // Rejected in a window while the history was on its way.
-        port.set('rejectAgentAction', 'action-1');
+        port.set('rejectAgentActions', [pending]);
         answer({ runs: [saved], citations: [], agentActions: [pending], tailRunId: 'saved', activity: { state: 'idle', run_id: null } });
 
         expect(await settling).toBe(true);
@@ -2573,9 +2573,10 @@ describe('the instance\'s run sessions', () => {
         runs.attachWindow('window-2', viewer());
         const first = runs.open('window-1', 'thread-1');
         const second = runs.open('window-2', 'thread-1');
-        first.set('threadAgentActions', [{ id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} }]);
+        const pending = { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} };
+        first.set('threadAgentActions', [pending]);
 
-        second.set('rejectAgentAction', 'action-1');
+        second.set('rejectAgentActions', [pending]);
 
         expect(first.get('threadAgentActions')).toEqual([expect.objectContaining({ id: 'action-1', status: 'rejected' })]);
         expect(first.get('threadAgentActions')).toBe(second.get('threadAgentActions'));

@@ -25,7 +25,7 @@ import {
     undoAgentActionAtom,
     upsertAgentActionsAtom,
 } from '../../../src/services/agentRuns/chatAgentActions';
-import { sessionUndoAgentActionsAtom, withoutActionsAppliedElsewhereAtom } from '../../../src/services/agentRuns/agentActionOperations';
+import { sessionUndoAgentActionsAtom, withoutActionsAppliedElsewhere } from '../../../src/services/agentRuns/agentActionOperations';
 import { installWindowStoreRunSession } from '../../helpers/windowRunSession';
 
 type Copy = 'pending' | 'unconfirmed' | 'applied' | 'undone' | 'rejected' | 'error';
@@ -310,7 +310,7 @@ describe('a stale copy pressed anyway', () => {
         vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([{ ...action('applied') }] as any);
         const chat = chatSession();
         chat.set(threadAgentActionsAtom, [action('undone')]);
-        expect(await chat.set(withoutActionsAppliedElsewhereAtom, 'run-1', [action('undone')])).toEqual([]);
+        expect(await withoutActionsAppliedElsewhere(chat.get, chat.set, 'run-1', [action('undone')])).toEqual([]);
         expect(chat.get(threadAgentActionsAtom)[0].status).toBe('applied');
     });
 });

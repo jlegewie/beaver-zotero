@@ -817,7 +817,7 @@ describe('undoAgentActionAtom', () => {
     it('leaves the executable payload untouched', async () => {
         const { createStore } = await import('jotai');
         const { threadAgentActionsAtom, undoAgentActionAtom } = await import(
-            '../../../react/agents/agentActions'
+            '../../../src/services/agentRuns/chatAgentActions'
         );
 
         const { installWindowStoreRunSession } = await import('../../helpers/windowRunSession');

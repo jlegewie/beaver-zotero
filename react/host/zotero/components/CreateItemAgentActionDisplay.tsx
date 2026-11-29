@@ -1,6 +1,5 @@
-import { tryGetWindowRuntime } from '../../../runtime/windowRuntime';
 import React, { useState, useCallback, useRef } from 'react';
-import { useSetAtom, useAtomValue, useStore } from 'jotai';
+import { useSetAtom, useAtomValue } from 'jotai';
 import {
     Spinner,
     AlertIcon,
@@ -13,36 +12,28 @@ import {
 } from '../../../components/icons/icons';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import { applyCreateItemData } from '../../../utils/addItemActions';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { resolveItemReference } from '../../../../src/utils/libraryIdentity';
-import { notifyReferenceUnavailable } from '../sourceActions';
 import {
     ItemCreatingAgentAction,
     isImportItemAgentAction,
-    itemActionExternalId,
-    ackAgentActionsAtom,
-    setAgentActionsToErrorAtom,
-    rejectAgentActionAtom,
-    undoAgentActionAtom,
-    withoutActionsAppliedElsewhereAtom,
 } from '../../../agents/agentActions';
-import { AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
-import { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import { executeImportItemActions, undoImportItemActions } from '../../../utils/importItemActions';
 import { importActionReference } from '../../../utils/importItemDisplay';
 import {
-    annotationBusyAtom,
     annotationPanelStateAtom,
     defaultAnnotationPanelState,
-    setAnnotationBusyStateAtom,
-    setAnnotationPanelStateAtom,
     toggleAnnotationPanelVisibilityAtom
 } from '../../../atoms/messageUIState';
-import { markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from '../../../atoms/externalReferences';
-import { getThreadIdForRun } from '../agentActionExecution';
+import {
+    applyAgentActionsAtom,
+    chatAtClick,
+    inFlightAgentActionIdsAtom,
+    linkExistingItemAtom,
+    rejectAgentActionsAtom,
+    selectAppliedItem,
+    undoAgentActionsAtom,
+} from '../agentActionExecution';
 import { ToolDisplayFooter } from '../../../components/messages/ToolDisplayFooter';
 import AgentActionItemButtons from './AgentActionItemButtons';
 import { isUnconfirmedAction } from './reviewChangeRows';
@@ -158,12 +149,14 @@ const CreateItemListItem: React.FC<CreateItemListItemProps> = ({
 };
 
 /**
- * A failed action the user can retry or dismiss. An import that found its work
- * already in the library is settled: the row offers the existing item instead.
+ * A failed action the user can retry or dismiss. One with its item in the
+ * library (not recorded, or its removal failed) offers removal instead, and an
+ * import that found its work already in the library offers the existing item.
  * One whose outcome is unknown may already be in the library.
  */
 function isRetryable(action: ItemCreatingAgentAction): boolean {
     return action.status === 'error'
+        && !action.result_data?.zotero_key
         && action.error_details?.error_code !== 'already_in_library'
         && !isUnconfirmedAction(action);
 }
@@ -192,10 +185,10 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
     // UI state for collapsible item list
     const panelStates = useAtomValue(annotationPanelStateAtom);
     const panelState = panelStates[groupId] ?? defaultAnnotationPanelState;
-    const { resultsVisible, isApplying } = panelState;
-    const busyStateMap = useAtomValue(annotationBusyAtom);
-    const busyState = busyStateMap[groupId] ?? {};
-    const anyBusy = Object.values(busyState).some((isBusy) => isBusy);
+    const { resultsVisible } = panelState;
+    // The actions an operation is writing, from this window or another one.
+    const inFlight = useAtomValue(inFlightAgentActionIdsAtom);
+    const anyBusy = actions.some((action) => inFlight.has(action.id));
 
     // Track hover states for UI interactions
     const [isButtonHovered, setIsButtonHovered] = useState(false);
@@ -204,18 +197,10 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
     // Track which actions have been auto-acknowledged to prevent duplicates
     const autoAcknowledgedRef = useRef<Set<string>>(new Set());
 
-    // Agent actions state management
-    const ackAgentActions = useSetAtom(ackAgentActionsAtom);
-    const rejectAgentAction = useSetAtom(rejectAgentActionAtom);
-    const setAgentActionsToError = useSetAtom(setAgentActionsToErrorAtom);
-    const undoAgentAction = useSetAtom(undoAgentActionAtom);
-    const markExternalReferenceImported = useSetAtom(markExternalReferenceImportedAtom);
-    const markExternalReferenceDeleted = useSetAtom(markExternalReferenceDeletedAtom);
-    const withoutActionsAppliedElsewhere = useSetAtom(withoutActionsAppliedElsewhereAtom);
-    // Read at the click: the thread that owns this run scopes import paths and
-    // routes the background PDF fetch's attachment_resolved event, whichever
-    // thread is in view by then.
-    const store = useStore();
+    const applyAgentActions = useSetAtom(applyAgentActionsAtom);
+    const undoAgentActions = useSetAtom(undoAgentActionsAtom);
+    const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
+    const linkExistingItem = useSetAtom(linkExistingItemAtom);
     const referenceMapping = useAtomValue(externalReferenceMappingAtom);
     const referenceFor = useCallback((action: ItemCreatingAgentAction): ExternalReference => (
         isImportItemAgentAction(action)
@@ -225,8 +210,6 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
 
     // Panel state management
     const togglePanelVisibility = useSetAtom(toggleAnnotationPanelVisibilityAtom);
-    const setPanelState = useSetAtom(setAnnotationPanelStateAtom);
-    const setBusyState = useSetAtom(setAnnotationBusyStateAtom);
 
     const totalItems = actions.length;
 
@@ -234,7 +217,6 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
     const somePending = actions.some((action) => action.status === 'pending');
     const someErrors = actions.some(isRetryable);
     const appliedCount = actions.filter((action) => action.status === 'applied').length;
-    const rejectedCount = actions.filter((action) => action.status === 'rejected' || action.status === 'undone').length;
     const pendingCount = actions.filter((action) => action.status === 'pending').length;
     const allErrors = actions.every((action) => action.status === 'error');
 
@@ -246,327 +228,70 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
     }, [groupId, totalItems, togglePanelVisibility]);
 
     /**
-     * Handle existing library match - auto-acknowledge the action
+     * A pending item the library has already: record the action as applied by
+     * that item, nothing created. Offered for a create_item only: an
+     * import_item never adopts an existing item, whose undo would erase it.
      */
-    const handleExistingMatch = useCallback(async (action: ItemCreatingAgentAction, itemRef: ZoteroItemReference) => {
-        // An import_item never adopts an existing item: acknowledging it would
-        // make undo erase the user's own item.
-        if (isImportItemAgentAction(action)) return;
+    const handleExistingMatch = useCallback((action: ItemCreatingAgentAction, itemRef: ZoteroItemReference) => {
         // Prevent duplicate auto-acknowledges
         if (autoAcknowledgedRef.current.has(action.id)) {
             return;
         }
         autoAcknowledgedRef.current.add(action.id);
-
         logger(`handleExistingMatch: Auto-acknowledging action ${action.id} with existing item ${itemRef.library_id}-${itemRef.zotero_key}`, 1);
-
-        // Update external reference cache
-        const externalId = itemActionExternalId(action);
-        if (externalId) {
-            markExternalReferenceImported(externalId, itemRef);
-        }
-
-        // Acknowledge the action with the existing item reference.
-        // The matched library item already exists, so the PDF state is
-        // whatever it is on disk; we leave attachment_status as 'none' here
-        // and let any subsequent lookup observe the current state. (No new
-        // bg fetch is scheduled when we auto-acknowledge an existing match.)
-        const resultData: CreateItemResultData = {
-            library_id: itemRef.library_id,
-            zotero_key: itemRef.zotero_key,
-            library_ref: itemRef.library_ref,
-            attachment_status: 'none',
-        };
-
-        await ackAgentActions(runId, [{
-            action_id: action.id,
-            result_data: resultData
-        }]);
-    }, [ackAgentActions, markExternalReferenceImported, runId]);
+        void linkExistingItem({ action, runId, item: itemRef });
+    }, [linkExistingItem, runId]);
 
     /**
-     * Apply a single create item action
+     * Apply `toApply`, one type at a time, as operations of the chat's
+     * session (create_item and import_item proposals share the card), and
+     * select the item created when there is one.
      */
-    /**
-     * Create the item for one import_item action: resolved at this click, written
-     * into the library being viewed. A work already in the library fails the
-     * action (nothing is adopted); the card then shows it as already there.
-     * `threadId` is the run's thread, read at the click.
-     */
-    const applyImportItems = useCallback(async (actions: ItemCreatingAgentAction[], threadId: string | undefined): Promise<AckActionLink[]> => {
-        const batch = await executeImportItemActions(actions, { runId, threadId });
-        for (const failure of batch.failures) {
-            const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
-            const externalId = itemActionExternalId(failure.action);
-            if (failure.errorDetails?.error_code === 'already_in_library' && existing && externalId) {
-                markExternalReferenceImported(externalId, existing);
-            }
-            setAgentActionsToError([failure.action.id], failure.error, failure.errorDetails);
-        }
-        return batch.successes.map((success) => {
-            const externalId = itemActionExternalId(success.action);
-            if (externalId) {
-                markExternalReferenceImported(externalId, {
-                    library_id: success.result.library_id,
-                    zotero_key: success.result.zotero_key,
-                    library_ref: success.result.library_ref,
-                });
-            }
-            return { action_id: success.action.id, result_data: success.result } as AckActionLink;
-        });
-    }, [markExternalReferenceImported, runId, setAgentActionsToError]);
-
-    /**
-     * Apply a single create item action
-     */
-    const handleApplyItem = useCallback(async (action: ItemCreatingAgentAction) => {
-        setBusyState({ key: groupId, annotationId: action.id, isBusy: true });
-
+    const apply = useCallback(async (toApply: ItemCreatingAgentAction[]) => {
+        const chat = chatAtClick();
+        const applied: string[] = [];
         try {
-            const threadId = getThreadIdForRun(store.get, runId);
-            // Applied in another window or on another device since this one
-            // loaded it: shown as the server has it instead of created twice.
-            const [current] = await withoutActionsAppliedElsewhere(runId, [action]);
-            if (!current) return;
-            let result: CreateItemResultData;
-            if (isImportItemAgentAction(action)) {
-                const [link] = await applyImportItems([action], threadId);
-                if (!link) return;
-                result = link.result_data as CreateItemResultData;
-            } else {
-                // Create the item in Zotero with full post-processing.
-                // applyCreateItemData handles library/collection resolution internally.
-                // Thread action/run/thread IDs so the background PDF fetch can emit
-                // attachment_resolved back to this thread on completion.
-                result = await applyCreateItemData(action.proposed_data, {
-                    actionId: action.id,
-                    runId,
-                    threadId,
-                });
-
-                // Update external reference cache
-                if (action.proposed_data.item.source_id) {
-                    markExternalReferenceImported(action.proposed_data.item.source_id, {
-                        library_id: result.library_id,
-                        zotero_key: result.zotero_key,
-                        library_ref: result.library_ref,
-                    });
-                }
+            for (const actionType of new Set(toApply.map((action) => action.action_type))) {
+                const group = toApply.filter((action) => action.action_type === actionType);
+                applied.push(...(await applyAgentActions({ actions: group, runId, chat })).applied);
             }
-
-            logger(`handleApplyItem: created item ${action.id}: ${JSON.stringify(result)}`, 1);
-
-            // Acknowledge the action with result data
-            await ackAgentActions(runId, [{
-                action_id: action.id,
-                result_data: result
-            }]);
-
-            // Select the newly created item in Zotero (single item import)
-            const newItem = await Zotero.Items.getByLibraryAndKeyAsync(result.library_id, result.zotero_key);
-            if (newItem) {
-                const contextWindow = tryGetWindowRuntime()?.contextWindow;
-                const ZoteroPane = contextWindow && !contextWindow.closed ? contextWindow.ZoteroPane : undefined;
-                if (ZoteroPane) {
-                    ZoteroPane.selectItem(newItem.id);
-                }
-            }
-
-        } catch (error: any) {
-            const errorMessage = error?.message || 'Failed to create item';
-            logger(`handleApplyItem: failed to create item ${action.id}: ${errorMessage}`, 1);
-            setAgentActionsToError([action.id], errorMessage, {
-                stack_trace: error?.stack || '',
-                error_name: error?.name,
-            });
-        } finally {
-            setBusyState({ key: groupId, annotationId: action.id, isBusy: false });
-        }
-    }, [ackAgentActions, applyImportItems, groupId, markExternalReferenceImported, runId, store, setBusyState, setAgentActionsToError, withoutActionsAppliedElsewhere]);
-
-    /**
-     * Apply all pending items
-     * Process in smaller batches to avoid overwhelming the system
-     */
-    const handleApplyAll = useCallback(async () => {
-        if (actions.length === 0) return;
-        setPanelState({ key: groupId, updates: { isApplying: true } });
-
-        try {
-            const threadId = getThreadIdForRun(store.get, runId);
-            // Leaves out what was applied in another window or on another
-            // device since this one loaded it.
-            const actionsToApply = await withoutActionsAppliedElsewhere(runId, actions.filter(
-                action => action.status === 'pending' || isRetryable(action)
-            )) as ItemCreatingAgentAction[];
-
-            if (actionsToApply.length === 0) {
-                setPanelState({ key: groupId, updates: { isApplying: false } });
-                return;
-            }
-
-            // Mark all items as busy before starting
-            actionsToApply.forEach(action => {
-                setBusyState({ key: groupId, annotationId: action.id, isBusy: true });
-            });
-
-            // Process items in smaller batches to avoid timeouts
-            // Maximum 3 concurrent imports to prevent overwhelming the system
-            const BATCH_SIZE = 3;
-            const applyResults: (AckActionLink | null)[] = [];
-
-            // import_item actions resolve and write in one plugin-realm batch.
-            const importActions = actionsToApply.filter(isImportItemAgentAction);
-            if (importActions.length > 0) {
-                try {
-                    applyResults.push(...await applyImportItems(importActions, threadId));
-                } finally {
-                    importActions.forEach((action) => setBusyState({ key: groupId, annotationId: action.id, isBusy: false }));
-                }
-            }
-            const legacyActions = actionsToApply.filter((action) => !isImportItemAgentAction(action));
-
-            for (let i = 0; i < legacyActions.length; i += BATCH_SIZE) {
-                const batch = legacyActions.slice(i, i + BATCH_SIZE);
-                logger(`handleApplyAll: Processing batch ${i / BATCH_SIZE + 1} of ${Math.ceil(legacyActions.length / BATCH_SIZE)} (${batch.length} items)`, 1);
-                
-                const batchResults = await Promise.all(
-                    batch.map(async (action) => {
-                        try {
-                            // Create the item in Zotero with full post-processing.
-                            // Pass action/run/thread IDs so the background PDF
-                            // fetch can emit attachment_resolved back to this thread.
-                            if (isImportItemAgentAction(action)) return null;
-                            const result: CreateItemResultData = await applyCreateItemData(action.proposed_data, {
-                                actionId: action.id,
-                                runId,
-                                threadId,
-                            });
-
-                            // Update external reference cache
-                            if (action.proposed_data.item.source_id) {
-                                markExternalReferenceImported(action.proposed_data.item.source_id, {
-                                    library_id: result.library_id,
-                                    zotero_key: result.zotero_key,
-                                    library_ref: result.library_ref,
-                                });
-                            }
-
-                            logger(`handleApplyAll: created item ${action.id}: ${JSON.stringify(result)}`, 1);
-                            return {
-                                action_id: action.id,
-                                result_data: result
-                            } as AckActionLink;
-                        } catch (error: any) {
-                            const errorMessage = error?.message || 'Failed to create item';
-                            logger(`handleApplyAll: failed to create item ${action.id}: ${errorMessage}`, 1);
-                            setAgentActionsToError([action.id], errorMessage, {
-                                stack_trace: error?.stack || '',
-                                error_name: error?.name,
-                            });
-                            return null;
-                        } finally {
-                            // Clear busy state for this item
-                            setBusyState({ key: groupId, annotationId: action.id, isBusy: false });
-                        }
-                    })
-                );
-                
-                applyResults.push(...batchResults);
-            }
-
-            // Acknowledge successfully created items
-            const successfulResults = applyResults.filter((result): result is AckActionLink => result !== null);
-            if (successfulResults.length > 0) {
-                await ackAgentActions(runId, successfulResults);
-                
-                // If only one item was imported, select it in Zotero
-                if (successfulResults.length === 1) {
-                    const data = successfulResults[0].result_data as CreateItemResultData;
-                    const newItem = await Zotero.Items.getByLibraryAndKeyAsync(data.library_id, data.zotero_key);
-                    if (newItem) {
-                        const contextWindow = tryGetWindowRuntime()?.contextWindow;
-                        const ZoteroPane = contextWindow && !contextWindow.closed ? contextWindow.ZoteroPane : undefined;
-                        if (ZoteroPane) {
-                            ZoteroPane.selectItem(newItem.id);
-                        }
-                    }
-                }
-            }
-
-            setPanelState({ key: groupId, updates: { isApplying: false } });
-
+            if (applied.length === 1) await selectAppliedItem(chat, applied[0]);
         } catch (error) {
-            logger(`handleApplyAll: unexpected error: ${error}`, 1);
-            setPanelState({ key: groupId, updates: { isApplying: false } });
+            logger(`CreateItemAgentActionDisplay: apply failed: ${error}`, 1);
         }
-    }, [ackAgentActions, actions, applyImportItems, groupId, markExternalReferenceImported, runId, store, setPanelState, setAgentActionsToError, setBusyState, withoutActionsAppliedElsewhere]);
+    }, [applyAgentActions, runId]);
+
+    const handleApplyItem = useCallback((action: ItemCreatingAgentAction) => apply([action]), [apply]);
+
+    const handleApplyAll = useCallback(() => apply(actions.filter(
+        (action) => action.status === 'pending' || isRetryable(action),
+    )), [actions, apply]);
 
     /**
-     * Handle rejecting an item (for pending items) or deleting (for applied items)
+     * Reject a proposed item, or remove an item already created (applied, or
+     * failed with the item in the library).
      */
-    const handleReject = useCallback(async (action: ItemCreatingAgentAction) => {
-        setBusyState({ key: groupId, annotationId: action.id, isBusy: true });
-        try {
-            if (action.status !== 'applied' || !action.result_data?.zotero_key) {
-                // Item not created yet - just mark as rejected
-                rejectAgentAction(action.id);
-            } else if (isImportItemAgentAction(action)) {
-                const batch = await undoImportItemActions([action]);
-                if (batch.failures.length > 0) throw new Error(batch.failures[0].error);
-                const externalId = itemActionExternalId(action);
-                if (externalId) markExternalReferenceDeleted(externalId);
-                undoAgentAction(action.id);
-            } else {
-                // Delete the item from Zotero. Resolve through the device-portable
-                // library_ref so a group item created on another computer maps to the
-                // right local library instead of a stale device-local library_id.
-                const resolved = await resolveItemReference({
-                    library_ref: action.result_data.library_ref,
-                    library_id: action.result_data.library_id,
-                    zotero_key: action.result_data.zotero_key,
-                });
-                if (resolved.status === 'library_unavailable') {
-                    // The item is in a library this computer doesn't have (e.g. an
-                    // unjoined group). We can't delete it here, and marking it undone
-                    // would misrepresent the applied state on other devices.
-                    notifyReferenceUnavailable('item', 'library_unavailable');
-                    return;
-                }
-                if (resolved.status === 'found') {
-                    await Zotero.DB.executeTransaction(async () => {
-                        await resolved.item.eraseTx();
-                    });
-                }
-                undoAgentAction(action.id);
-            }
-        } catch (error: any) {
-            const errorMessage = error?.message || 'Failed to delete item';
-            setAgentActionsToError([action.id], errorMessage, {
-                stack_trace: error?.stack || '',
-                error_name: error?.name,
+    const handleReject = useCallback((action: ItemCreatingAgentAction) => {
+        if ((action.status === 'applied' || action.status === 'error') && action.result_data?.zotero_key) {
+            void undoAgentActions({ actions: [action] }).catch((error) => {
+                logger(`CreateItemAgentActionDisplay: undo failed: ${error}`, 1);
             });
-        } finally {
-            setBusyState({ key: groupId, annotationId: action.id, isBusy: false });
+        } else {
+            rejectAgentActions({ actions: [action] });
         }
-    }, [groupId, markExternalReferenceDeleted, rejectAgentAction, setBusyState, setAgentActionsToError, undoAgentAction]);
+    }, [rejectAgentActions, undoAgentActions]);
 
     /**
      * Reject all pending items
      */
     const handleRejectAll = useCallback(() => {
-        const pendingActions = actions.filter(
-            action => action.status === 'pending' || isRetryable(action)
-        );
-        pendingActions.forEach(action => {
-            rejectAgentAction(action.id);
-        });
-    }, [actions, rejectAgentAction]);
+        rejectAgentActions({ actions: actions.filter((action) => action.status === 'pending' || isRetryable(action)) });
+    }, [actions, rejectAgentActions]);
 
     // Determine which icon to show
     const getIcon = () => {
         if (isButtonHovered && totalItems > 0) return ArrowRightIcon;
-        if (isApplying || anyBusy) return Spinner;
+        if (anyBusy) return Spinner;
         if (resultsVisible) return ArrowDownIcon;
         if (allErrors) return AlertIcon;
         if (totalItems === 0) return AlertIcon;
@@ -594,9 +319,9 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
     const isButtonDisabled = !hasItemsToShow;
 
     // Determine when to show apply button
-    const showApplyButton = (somePending || someErrors) && !isApplying;
+    const showApplyButton = (somePending || someErrors) && !anyBusy;
     // An unconfirmed item offers nothing to click; this says what to do.
-    const unconfirmedNote = isApplying ? null : unconfirmedCaption(actions);
+    const unconfirmedNote = anyBusy ? null : unconfirmedCaption(actions);
 
     return (
         <div
@@ -671,7 +396,7 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
                             key={action.id}
                             action={action}
                             reference={referenceFor(action)}
-                            isBusy={Boolean(busyState[action.id])}
+                            isBusy={inFlight.has(action.id)}
                             onApply={handleApplyItem}
                             onReject={handleReject}
                             onExistingMatch={handleExistingMatch}

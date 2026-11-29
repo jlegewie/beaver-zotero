@@ -422,7 +422,6 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
             }
 
             if (reapplicableActions.length === 0) return;
-            await dismissActiveEditNotePreview();
 
             let refusedAsStale = false;
             for (const action of reapplicableActions) {
@@ -545,7 +544,6 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         setIsLocallyProcessing(true);
         setClickedButton('applyAnyway');
         try {
-            await dismissActiveEditNotePreview();
             for (const action of staleProposalActions) {
                 const result = await applyAgentActions({ actions: [action], runId, skipStaleCheck: true, chat });
                 if (isWrittenElsewhere(result, action.id)) break;
@@ -577,8 +575,6 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
 
         const newFailures: Record<string, string> = {};
         try {
-            await dismissActiveEditNotePreview();
-
             for (const action of [...appliedActions].reverse()) {
                 const result = await undoAgentActions({ actions: [action], chat });
                 // Newest first: one another window is undoing stops the older ones.
@@ -621,8 +617,6 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         setIsLocallyProcessing(true);
         setClickedButton('retry');
         try {
-            await dismissActiveEditNotePreview();
-
             // Undo retries have the same dependency ordering as Undo All:
             // newest edit first, so an older edit is never reverted through a
             // newer edit that is still applied. Apply retries retain their

@@ -186,6 +186,8 @@ export interface CreateItemApplyOptions {
     /** Called when the background PDF fetch for the new item settles. */
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
     timing?: TimingAccumulator;
+    /** Where an item whose proposal names no library goes, in place of the user's library. */
+    target?: { libraryId: number; collectionId: number | null };
 }
 
 /**
@@ -207,7 +209,9 @@ export async function applyCreateItem(
 
     // Resolve target library: use provided ID, resolve name, or default to user's main library
     const libResolveStart = Date.now();
-    const targetResolution = resolveWriteTargetLibrary(proposedData);
+    const targetResolution = options.target
+        ? { ok: true as const, libraryID: options.target.libraryId }
+        : resolveWriteTargetLibrary(proposedData);
     ta.record('resolve_library_ms', Date.now() - libResolveStart);
     if (!targetResolution.ok) {
         const { error, error_code } = writeTargetLibraryError(targetResolution);
@@ -230,6 +234,7 @@ export async function applyCreateItem(
         const result: CreateItemResultData = await ta.track('apply_ms', () =>
             applyCreateItemData(proposedData, {
                 libraryId: library_id,
+                collectionId: options.target?.collectionId ?? undefined,
                 skipUrlTranslation: Number.isFinite(ctx.timeoutSeconds),
                 timing: ta,
                 actionId: options.actionId,

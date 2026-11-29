@@ -30,15 +30,6 @@ export async function captureImportTarget(): Promise<{ libraryId: number; collec
     return { libraryId: libraryId!, collectionId: collectionId ?? null };
 }
 
-export async function executeImportItemActions(
-    actions: Parameters<typeof operations.executeImportItemActions>[0],
-    options: ExecuteOptions = {},
-): ReturnType<typeof operations.executeImportItemActions> {
-    const owner = captureWindowMutationOptions();
-    const resolved = await withContextTarget({ ...options, onAttachmentResolved: captureAttachmentCompletion() });
-    return runWindowOperation('executeImportItemActions', [actions, resolved], owner);
-}
-
 /**
  * Import an external record with no pending action (a result row's Import)
  * into the library and collection being viewed. The backend prepares the
@@ -51,12 +42,4 @@ export async function importExternalReference(
     const owner = captureWindowMutationOptions();
     const resolved = await withContextTarget({ ...options, onAttachmentResolved: captureAttachmentCompletion() });
     return runWindowOperation('importExternalReference', [externalId, resolved], owner);
-}
-
-export function undoImportItemActions(...args: Parameters<typeof operations.undoImportItemActions>): ReturnType<typeof operations.undoImportItemActions> {
-    return runWindowOperation('undoImportItemActions', args);
-}
-
-export function undoImportItemAction(...args: Parameters<typeof operations.undoImportItemAction>): ReturnType<typeof operations.undoImportItemAction> {
-    return runWindowOperation('undoImportItemAction', args);
 }

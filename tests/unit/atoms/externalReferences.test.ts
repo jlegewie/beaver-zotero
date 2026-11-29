@@ -29,7 +29,7 @@ vi.mock("@beaver/agent-core/platform/logger", () => ({
   logger: vi.fn(),
 }));
 
-import { checkExternalReferencesAtom } from "../../../react/atoms/externalReferences";
+import { checkExternalReferencesAtom, markExternalReferenceImportedAtom } from "../../../react/atoms/externalReferences";
 import { externalReferenceItemMappingAtom } from "@beaver/agent-core/citations/externalReferences";
 import type { ExternalReference } from "@beaver/agent-core/types/externalReferences";
 
@@ -53,6 +53,20 @@ describe("checkExternalReferencesAtom", () => {
       },
     }));
     mocks.loadFullItemDataWithAllTypes.mockResolvedValue(undefined);
+  });
+
+  it("keeps an import marked while the lookup ran over the lookup's stale \"not in library\"", async () => {
+    const store = createStore();
+    const imported = { library_id: 7, zotero_key: "NEWKEY12", library_ref: "u" };
+    // The import lands while the library search is still out.
+    mocks.findExistingReference.mockImplementationOnce(async () => {
+      store.set(markExternalReferenceImportedAtom, "W555", imported);
+      return null;
+    });
+
+    await store.set(checkExternalReferencesAtom, [{ source: "openalex", source_id: "W555", title: "Paper" } as ExternalReference]);
+
+    expect(store.get(externalReferenceItemMappingAtom).W555).toEqual(imported);
   });
 
   it("lets library_ref win over a stale numeric id when prioritizing personal items", async () => {

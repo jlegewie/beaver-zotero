@@ -32,15 +32,9 @@ export {
     clearAllPendingApprovalsAtom,
 } from '../../src/services/agentRuns/pendingApprovals';
 // The chat's agent actions are run session state too: the window renders its
-// copy of them, and changes them through the session.
-export {
-    threadAgentActionsAtom,
-    ackAgentActionsAtom,
-    setAgentActionsToErrorAtom,
-    rejectAgentActionAtom,
-    undoAgentActionAtom,
-} from '../../src/services/agentRuns/chatAgentActions';
-export { withoutActionsAppliedElsewhereAtom } from '../../src/services/agentRuns/agentActionOperations';
+// copy of them, and changes them through the session's operations
+// (`host/zotero/agentActionExecution.ts`).
+export { threadAgentActionsAtom } from '../../src/services/agentRuns/chatAgentActions';
 
 // =============================================================================
 // Applied Action Validation

@@ -1,5 +1,5 @@
 import { BoundingBox, CoordOrigin, PageLocation, convertBoundingBoxToBottomLeft, toZoteroRectFromBBox } from '@beaver/agent-core/types/citations';
-import { getCurrentReader, getCurrentReaderAndWaitForView } from './readerUtils';
+import { getCurrentReader, getCurrentReaderAndWaitForView, navigateToPage } from './readerUtils';
 import { ZoteroReader } from './annotationUtils';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPageViewportInfo, isPDFDocumentAvailable, waitForPDFDocument, applyRotationToBoundingBox } from './pdfUtils';
@@ -7,26 +7,15 @@ import { isLibraryEditable } from '../../src/utils/zoteroUtils';
 import { resolveBeaverAnnotationColor } from '../../src/constants/annotations';
 import { markBeaverAnnotationWriteByKey } from '../../src/services/annotations/beaverAnnotationRegistry';
 import { AnnotationProposedAction, isHighlightAnnotationAction, isNoteAnnotationAction, AnnotationResultData } from '@beaver/agent-core/types/agentActions/base';
-import { libraryRefForLibraryID, resolveLibraryRef } from '../../src/utils/libraryIdentity';
+import { libraryRefForLibraryID, resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
+import type { ReaderAnnotationWrite } from '../../src/services/agentRuns/runHost';
+import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 
 
 const NOTE_RECT_SIZE = 18;
 
 function resolveHighlightColor(color?: string | null): string {
     return resolveBeaverAnnotationColor(color);
-}
-
-async function getAttachmentItem(
-    libraryId: number,
-    attachmentKey: string
-): Promise<Zotero.Item | null> {
-    return (await Zotero.Items.getByLibraryAndKeyAsync(libraryId, attachmentKey)) || null;
-}
-
-function isReaderForAttachment(reader: ZoteroReader | null, attachment: Zotero.Item): boolean {
-    if (!reader) return false;
-    if (!attachment.id) return false;
-    return (reader as any).itemID === attachment.id;
 }
 
 function isReaderForAttachmentKey(reader: ZoteroReader | null, attachmentKey: string): boolean {
@@ -358,41 +347,66 @@ export async function applyAnnotation(
     }
 }
 
-export async function deleteAnnotationFromReader(
-    annotation: AnnotationProposedAction
-): Promise<void> {
-    if (!annotation.result_data?.zotero_key) {
-        throw new Error('Annotation key missing for deletion');
-    }
+/** The pages an annotation proposal lies on, 0-based (as `toAgentAction` normalized them). */
+export function annotationPageIndexes(annotation: AnnotationProposedAction): number[] {
+    const pages = isNoteAnnotationAction(annotation)
+        ? [annotation.proposed_data.note_position?.page_index]
+        : ((annotation.proposed_data as { highlight_locations?: Array<{ page_idx?: number }> }).highlight_locations ?? []).map((loc) => loc?.page_idx);
+    return pages.filter((page): page is number => typeof page === 'number' && Number.isFinite(page));
+}
 
-    // Resolve the annotation's library through library_ref (with legacy
-    // library_id fallback) so undo targets the right library even when this
-    // device numbers a group library differently than the applying device.
-    const resolvedLibraryId = resolveLibraryRef(annotation.result_data);
-    if (!resolvedLibraryId) {
-        logger('deleteAnnotationFromReader: annotation library is not available on this computer', 1);
-        return;
-    }
-
-    const reader = getCurrentReader() as ZoteroReader | null;
-    const attachmentItem = await getAttachmentItem(
-        resolvedLibraryId,
-        annotation.result_data.attachment_key
-    );
-    if (reader && attachmentItem && isReaderForAttachment(reader, attachmentItem)) {
-        const iframeWindow = (reader as any)?._internalReader?._iframeWindow;
-        if (iframeWindow) {
-            await (reader as any)._internalReader.unsetAnnotations(
-                Components.utils.cloneInto([annotation.result_data.zotero_key], iframeWindow)
-            );
+/**
+ * Create the annotations of `annotations` (older per-annotation types, all on
+ * one attachment) in this window's PDF reader, opening the attachment at the
+ * first page they lie on unless the reader shows it already. Each one is
+ * written on its own: one failing leaves the others. Nothing is written
+ * without a reader.
+ */
+export async function writeAnnotationsInReader(actions: readonly AgentAction[]): Promise<ReaderAnnotationWrite> {
+    const annotations = actions as unknown as AnnotationProposedAction[];
+    const written: ReaderAnnotationWrite = { successes: [], failures: [] };
+    const first = annotations[0];
+    if (!first) return written;
+    const attachmentKey = first.proposed_data.attachment_key;
+    const shown = getCurrentReader() as ZoteroReader | undefined;
+    if ((shown as any)?._item?.key !== attachmentKey) {
+        const attachment = await resolveItemReference({
+            library_ref: first.proposed_data.library_ref,
+            library_id: first.proposed_data.library_id,
+            zotero_key: attachmentKey,
+        });
+        if (attachment.status !== 'found') {
+            const error = attachment.status === 'library_unavailable'
+                ? "The attachment's library isn't available on this computer"
+                : 'Attachment not found';
+            written.failures = annotations.map((annotation) => ({
+                actionId: annotation.id,
+                error,
+                errorDetails: { error_name: 'AttachmentNotFoundError' },
+            }));
+            return written;
         }
+        const pages = annotations.flatMap(annotationPageIndexes);
+        await navigateToPage(attachment.item.id, (pages.length > 0 ? Math.min(...pages) : 0) + 1);
     }
-
-    const annotationItem = await Zotero.Items.getByLibraryAndKeyAsync(
-        resolvedLibraryId,
-        annotation.result_data.zotero_key
-    );
-    if (annotationItem) {
-        await annotationItem.eraseTx();
+    const reader = await getCurrentReaderAndWaitForView(undefined, true) as ZoteroReader | undefined;
+    if (!reader) return written;
+    // In the order of `annotations`, whichever write finishes first.
+    type Outcome = { success: ReaderAnnotationWrite['successes'][number] } | { failure: ReaderAnnotationWrite['failures'][number] };
+    const outcomes = await Promise.all(annotations.map(async (annotation): Promise<Outcome> => {
+        try {
+            return { success: { actionId: annotation.id, result: await applyAnnotation(annotation, reader) } };
+        } catch (error: any) {
+            return { failure: {
+                actionId: annotation.id,
+                error: error?.message || 'Failed to apply annotation',
+                errorDetails: { stack_trace: error?.stack || '', error_name: error?.name },
+            } };
+        }
+    }));
+    for (const outcome of outcomes) {
+        if ('success' in outcome) written.successes.push(outcome.success);
+        else written.failures.push(outcome.failure);
     }
+    return written;
 }

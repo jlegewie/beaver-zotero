@@ -94,14 +94,18 @@ import {
     wsErrorAtom,
 } from '../../../react/atoms/agentRunAtoms';
 import {
-    ackAgentActionsAtom,
     pendingApprovalsAtom,
-    setAgentActionsToErrorAtom,
     threadAgentActionsAtom,
     resumeUnrecordedResultsAtom,
-    undoAgentActionAtom,
 } from '../../../react/agents/agentActions';
-import { beginAgentActionsReadAtom, applyLoadedAgentActionsAtom, showUnrecordedResultsAtom } from '../../../src/services/agentRuns/chatAgentActions';
+import {
+    ackAgentActionsAtom,
+    beginAgentActionsReadAtom,
+    applyLoadedAgentActionsAtom,
+    setAgentActionsToErrorAtom,
+    showUnrecordedResultsAtom,
+    undoAgentActionAtom,
+} from '../../../src/services/agentRuns/chatAgentActions';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { sessionAtom } from '../../../react/atoms/auth';
@@ -714,7 +718,7 @@ describe('a run reattaching after its connection dropped', () => {
                 }, { userId: null, libraries: [] });
                 await vi.advanceTimersByTimeAsync(0);
 
-                store.set(undoAgentActionAtom, 'action-1');
+                chatStore().set(undoAgentActionAtom, 'action-1');
                 await vi.advanceTimersByTimeAsync(60_000);
                 await recording;
 
@@ -745,7 +749,7 @@ describe('a run reattaching after its connection dropped', () => {
                 }, { userId: null, libraries: [] });
                 await vi.advanceTimersByTimeAsync(0);
 
-                store.set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed', { stage: 'undo' });
+                chatStore().set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed', { stage: 'undo' });
 
                 // Left to the acknowledgement, which gives the server the
                 // result to retry the undo by.
@@ -812,7 +816,7 @@ describe('a run reattaching after its connection dropped', () => {
                     runId: 'run-1',
                     actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }],
                 }, { userId: null, libraries: [42] });
-                store.set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed');
+                chatStore().set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed');
 
                 expect(ack).not.toHaveBeenCalled();
                 expect(update).not.toHaveBeenCalled();
@@ -842,7 +846,7 @@ describe('a run reattaching after its connection dropped', () => {
             }, { userId: null, libraries: [] });
             await vi.waitFor(() => expect(ack).toHaveBeenCalled());
 
-            store.set(undoAgentActionAtom, 'action-1');
+            chatStore().set(undoAgentActionAtom, 'action-1');
             respond({ success: true, run_id: 'run-1', updated: 1, errors: [] });
             await recording;
 
@@ -930,7 +934,7 @@ describe('a run reattaching after its connection dropped', () => {
             }, { userId: null, libraries: [] });
             await vi.waitFor(() => expect(ack).toHaveBeenCalled());
 
-            store.set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed');
+            chatStore().set(setAgentActionsToErrorAtom, ['action-1'], 'Undo failed');
             respond({ success: true, run_id: 'run-1', updated: 1, errors: [] });
             await recording;
 
@@ -954,7 +958,7 @@ describe('a run reattaching after its connection dropped', () => {
             }, { userId: null, libraries: [] });
             await vi.waitFor(() => expect(ack).toHaveBeenCalled());
 
-            store.set(undoAgentActionAtom, 'action-1');
+            chatStore().set(undoAgentActionAtom, 'action-1');
             respond({ success: true, run_id: 'run-1', updated: 1, errors: [] });
             await recording;
 
@@ -1053,7 +1057,7 @@ describe('a run reattaching after its connection dropped', () => {
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
 
-            await store.set(ackAgentActionsAtom, 'run-1', [
+            await chatStore().set(ackAgentActionsAtom, 'run-1', [
                 { action_id: 'action-1', result_data: { collection_key: 'ABCD1234' } as any },
             ]);
 

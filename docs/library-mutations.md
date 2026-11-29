@@ -41,17 +41,23 @@ a bounded time (`endRuns` in `src/hooks.ts`), and the account is disposed only a
 A chat's agent actions belong to its run session (`src/services/agentRuns/chatAgentActions.ts`).
 Apply, Undo, Reject and a merge refresh run as operations of that session
 (`src/services/agentRuns/agentActionOperations.ts`): the window that starts one passes data
-(the merge choices it reviewed, an import's target, its citation mappings), and the
-operation writes the library and records the result in the plugin realm. Its writes are
+(the merge choices it reviewed, an item's target, its citation mappings), and the
+operation writes the library and records the result in the plugin realm. Every surface
+that applies, undoes or rejects an action goes through them; the only write a window
+makes is the one the older per-annotation types need from its PDF reader, which the
+operation asks of the window that pressed Apply (`RunHost.writeAnnotations`) while it
+holds the actions, and then records as any other. Its writes are
 owned by that window, so a write still queued when the window closes is cancelled and the
 action stays as it was; a write that started settles and is recorded. While an operation
 runs, the session holds the action's id: another Apply, Undo or Reject, from any window,
 leaves it alone, every window shows it in progress, and the session does not end before the
 operation does. None starts once the instance shuts down, or while a retry of the chat commits;
 a retry or edited message that would remove a run with an action in progress is refused, in
-the window that pressed it, before anything changes. An Apply whose result the server never
-answered for (network failure, timeout, server error) is kept with the run writes' unrecorded
-results (`unrecordedResults.ts`), when the action still waited for its record. An undo that would overwrite
+the window that pressed it, before anything changes. An operation closes a note preview
+opened for one of its actions in every window that shows the chat. An Apply whose result
+the server never answered for (network failure, timeout, server error) or answered without
+recording anything is kept with the run writes' unrecorded results (`unrecordedResults.ts`),
+when the action still waited for its record. An undo that would overwrite
 fields the user changed since asks in the window that pressed Undo; with that window gone,
 the fields stay as the user has them.
 

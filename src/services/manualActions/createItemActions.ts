@@ -23,21 +23,35 @@ interface ExecuteCreateItemActionOptions {
     runId?: string;
     threadId?: string;
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
+    /** Target library from the UI context, for actions that name none (citation imports). */
+    libraryId?: number;
+    /** Selected collection from the UI context, with `libraryId`. */
+    collectionId?: number | null;
+}
+
+function namesLibrary(data: CreateItemProposedData): boolean {
+    return !!data.library_ref || (typeof data.library_id === 'number' && data.library_id > 0) || !!data.library_name;
 }
 
 /**
  * Apply a stored create_item action through the shared executor
  * (`applyCreateItem`). There is no drift check: a new item overwrites nothing.
+ * The action's own library wins; the UI context applies only when it names none.
  */
 export async function executeCreateItemAction(
     action: AgentAction,
     opts?: ExecuteCreateItemActionOptions,
 ): Promise<CreateItemResultData> {
-    return applyCreateItem(action.proposed_data as CreateItemProposedData, unboundedExecutionContext(), {
+    const data = action.proposed_data as CreateItemProposedData;
+    const target = !namesLibrary(data) && opts?.libraryId !== undefined
+        ? { libraryId: opts.libraryId, collectionId: opts.collectionId ?? null }
+        : undefined;
+    return applyCreateItem(data, unboundedExecutionContext(), {
         actionId: action.id,
         onAttachmentResolved: opts?.onAttachmentResolved,
         runId: opts?.runId,
         threadId: opts?.threadId,
+        target,
     });
 }
 
@@ -66,8 +80,11 @@ export async function undoCreateItemAction(action: AgentAction): Promise<void> {
     const resolved = await resolveItemReference(resultData);
 
     if (resolved.status === 'library_unavailable') {
+        // The item stays in a library this computer does not have (e.g. a
+        // group it has not joined): the undo fails, so the action is not
+        // shown undone while the item is still there on other devices.
         logger(`undoCreateItemAction: Library unavailable for ${resultData.library_ref || resultData.library_id}-${resultData.zotero_key}`, 1);
-        return;
+        throw Object.assign(new Error("The item's library isn't available on this computer"), { code: 'library_unavailable' });
     }
 
     if (resolved.status === 'not_found') {
