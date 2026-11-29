@@ -169,7 +169,7 @@ describe('a message whose chat turns out to be deleted', () => {
         expect(other.messageNotSent).not.toHaveBeenCalled();
         // The window's send ending after it, in whatever window state, is not
         // given back to the box, and adds nothing.
-        if (ctx.token) expect(port.sendNotInstalled(ctx.token, true, null)).toBe(false);
+        if (ctx.token) expect(port.sendNotInstalled(ctx.token, true)).toBe(false);
         expect(runs.listUnsentMessages()).toHaveLength(1);
     });
 
@@ -180,7 +180,7 @@ describe('a message whose chat turns out to be deleted', () => {
         // The send's admission read found the chat gone; the report waits until the session unwound.
         session.chatGoneOnServer = { threadId: THREAD, generation: repo.stamp().generation, error: new ApiError(404, 'Not Found', 'Thread not found') };
         // Not the box's again, though the window shows the chat.
-        expect(port.sendNotInstalled(token, true, null)).toBe(false);
+        expect(port.sendNotInstalled(token, true)).toBe(false);
         expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
         session.hooks?.lifecycleChanged();
         await flush();
@@ -207,7 +207,7 @@ describe('a message whose chat turns out to be deleted', () => {
         const token = port.beginSend(draft)!;
         await port.withThreadWriter(async () => undefined, { sendToken: token });
         expect(port.sendRefusal(token)).toMatchObject({ title: 'This chat is busy' });
-        expect(port.sendNotInstalled(token, true, null)).toBe(false);
+        expect(port.sendNotInstalled(token, true)).toBe(false);
         expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
         settle();
         await deleting;
@@ -267,7 +267,7 @@ describe('a message whose chat turns out to be deleted', () => {
             expect(outcome).toBe('refused');
             expect(api.truncateThread).not.toHaveBeenCalled();
             // The window clears its stash and does not reopen the editor.
-            expect(port.sendNotInstalled(token, true, null, { silent: true })).toBe(false);
+            expect(port.sendNotInstalled(token, true, { silent: true })).toBe(false);
             expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
         });
     });

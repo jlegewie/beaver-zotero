@@ -1,7 +1,7 @@
 # Thread state across windows
 
 The plugin instance owns `threads` (metadata and query cache) and `presence`
-(viewers, active writers, and history invalidation). Each renderer subscribes
+(active writers, deleted chats, and history invalidation). Each renderer subscribes
 before mounting and projects plain snapshots into its own atom graph. Drafts and
 attachments stay local to that renderer.
 

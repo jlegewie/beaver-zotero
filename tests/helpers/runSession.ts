@@ -42,8 +42,9 @@ export function chatStore(): Store {
         return getRunSession().store;
     } catch {
         const session = new RunSession(createStore(), { close: vi.fn() } as unknown as AgentService, fakeRunHost());
-        installRunSession(session);
-        attachRunProjection(createSessionPort(session), windowStore, sessionStateAtoms(), () => null);
+        const port = createSessionPort(session);
+        installRunSession(session, port);
+        attachRunProjection(port, windowStore, sessionStateAtoms(), () => null);
         return getRunSession().store;
     }
 }
@@ -61,6 +62,6 @@ export function installStoreRunSession(
         options.agentService ?? ({ close: vi.fn() } as unknown as AgentService),
         fakeRunHost(options.host),
     );
-    installRunSession(session);
+    installRunSession(session, createSessionPort(session));
     return session;
 }

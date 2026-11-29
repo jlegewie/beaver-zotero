@@ -49,7 +49,6 @@ import { stopTableTabProbe } from "./ui/tableTabProbe";
 import { cancelAllActiveTasks } from "./utils/backgroundTasks";
 import { InstanceAgentRuns } from "./services/agentRuns/registry";
 import { registerZoteroBusyContext, stopBusyContextHeartbeat } from "./services/busyContext";
-import { registerZoteroSyncPause } from "./services/syncPause";
 import { compareVersions } from "./utils/compareVersions";
 import { configurePDFForBeaver } from "./utils/configurePDFForBeaver";
 import { initLocale } from "./utils/locale";
@@ -557,9 +556,8 @@ async function onStartup() {
     addon.account.start();
     addon.localEndpoints ??= new InstanceLocalEndpoints();
     addon.localEndpoints.start(addon.account, addon.preferences);
-    // Chat runs execute here; register the transport seams they read.
+    // Chat runs execute here; register the transport seam they read.
     registerZoteroBusyContext();
-    registerZoteroSyncPause();
     addon.agentRuns ??= new InstanceAgentRuns();
     addon.agentRuns.start(addon.account);
     addon.tableFills ??= createInstanceTableFills();
@@ -722,7 +720,6 @@ function onStandaloneWindowUnload(win: Window): void {
     addon.mutations.cancelOwner(runtime.id);
     const previews = restoreClosingNotePreviews(runtime);
     detachFromAgentRuns(win);
-    addon.syncPause.releaseOwnerRuns(runtime.id);
     BeaverUIFactory.closeWindowsRenderedBy(win);
     BeaverUIFactory.removeChatPanel(win);
     handOverNotePreview(previews);
@@ -929,14 +926,6 @@ async function onMainWindowUnload(
             win.__beaverStopBusyHeartbeat?.();
         } catch (e) {
             ztoolkit.log(`stopBusyHeartbeat: ${e}`);
-        }
-
-        // Release the sync pauses this window's own library writes hold
-        // (a run's are its session's, released when the run ends).
-        try {
-            if (runtime) addon.syncPause.releaseOwnerRuns(runtime.id);
-        } catch (e) {
-            ztoolkit.log(`releaseOwnerRuns: ${e}`);
         }
 
         // Preferences borrows this renderer and must unmount before its owner.

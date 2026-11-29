@@ -110,8 +110,7 @@ describe('a window showing a chat deleted in this Zotero', () => {
             threads: { subscribe: () => () => {}, rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() },
             presence: {
                 subscribe: () => () => {},
-                view: vi.fn(),
-                getSnapshot: () => ({ revision: 0, claims: [], viewers: [], history: {}, deleted: [] }),
+                getSnapshot: () => ({ revision: 0, claims: [], history: {}, deleted: [] }),
             },
             runtime: {
                 subscribeWindow: (_runtime: unknown, name: string, listener: (detail: unknown) => void) => {
@@ -161,8 +160,7 @@ describe('a message box in a chat another device deleted', () => {
             threads: { subscribe: () => () => {}, rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() },
             presence: {
                 subscribe: () => () => {},
-                view: vi.fn(),
-                getSnapshot: () => ({ revision: 0, claims: [], viewers: [], history: {}, deleted: [] }),
+                getSnapshot: () => ({ revision: 0, claims: [], history: {}, deleted: [] }),
             },
             runtime: {
                 subscribeWindow: (_runtime: unknown, name: string, listener: (detail: unknown) => void) => {

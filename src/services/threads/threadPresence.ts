@@ -16,7 +16,6 @@ export interface DeletionReservation {
 export interface ThreadPresenceSnapshot {
     revision: number;
     claims: ThreadClaim[];
-    viewers: Array<{ windowId: string; threadId: string }>;
     history: Record<string, number>;
     deleted: string[];
 }
@@ -27,14 +26,13 @@ export class ThreadPresence {
     private sequence = 0;
     private revision = 0;
     private claims = new Map<string, ThreadClaim>();
-    private viewers = new Map<string, string>();
     private history = new Map<string, number>();
     private deleted = new Set<string>();
     /** Chats being deleted, by reservation token: no new claim on them. */
     private deleting = new Map<string, number>();
     private listeners = new Set<(snapshot: ThreadPresenceSnapshot) => void>();
     /**
-     * Windows and claim holders that detached: a late view or claim of theirs
+     * Windows and claim holders that detached: a late claim of theirs
      * (from work of theirs still settling) is refused. A holder whose end
      * `holderEnded` reports is not recorded here: its creator refuses for it,
      * so a run session that ended adds nothing that lasts.
@@ -52,10 +50,6 @@ export class ThreadPresence {
         return {
             revision: this.revision,
             claims: [...this.claims.values()].map((value) => ({ ...value })),
-            viewers: [...this.viewers].map(([windowId, threadId]) => ({
-                windowId,
-                threadId,
-            })),
             history: Object.fromEntries(this.history),
             deleted: [...this.deleted],
         };
@@ -86,14 +80,6 @@ export class ThreadPresence {
         this.history.clear();
         this.deleted.clear();
         this.deleting.clear();
-        this.viewers.clear();
-        this.publish();
-    }
-    view(windowId: string, threadId: string | null): void {
-        if (this.isClosed(windowId)) return;
-        if (threadId === (this.viewers.get(windowId) ?? null)) return;
-        if (threadId) this.viewers.set(windowId, threadId);
-        else this.viewers.delete(windowId);
         this.publish();
     }
     claim(
@@ -187,7 +173,6 @@ export class ThreadPresence {
     }
     detach(windowId: string): void {
         if (!this.holderEnded(windowId)) this.closed.add(windowId);
-        this.viewers.delete(windowId);
         for (const [id, claim] of this.claims) {
             if (claim.windowId !== windowId) continue;
             this.claims.delete(id);
@@ -198,7 +183,6 @@ export class ThreadPresence {
     dispose(): void {
         this.listeners.clear();
         this.claims.clear();
-        this.viewers.clear();
         this.history.clear();
         this.deleted.clear();
         this.deleting.clear();

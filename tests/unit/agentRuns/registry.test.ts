@@ -67,6 +67,10 @@ const flush = async () => {
 
 const streaming = (id = 'run-1') => ({ id, status: 'in_progress', model_messages: [] }) as unknown as AgentRun;
 
+/** The id of the session of `threadId` in the registry, or null when it has none. */
+const chatSession = (runs: InstanceAgentRuns, threadId: string) =>
+    runs.list().find((entry) => entry.threadId === threadId)?.sessionId ?? null;
+
 /** The server admitted the run `port`'s session is running (its `thread` event): a response runs. */
 const admitted = (runs: InstanceAgentRuns, port: { sessionId: string }) => {
     (runs as any).sessions.get(port.sessionId).session.admissions++;
@@ -162,7 +166,7 @@ describe('the instance\'s run sessions', () => {
         const fresh = runs.open('window-1', null);
         expect(fresh.sessionId).not.toBe(first.sessionId);
         expect(runs.list().find((entry) => entry.sessionId === first.sessionId)?.viewers).toEqual(['window-2']);
-        expect(runs.sessionForThread('thread-1')?.sessionId).toBe(first.sessionId);
+        expect(chatSession(runs, 'thread-1')).toBe(first.sessionId);
     });
 
     it('keeps a session with a run going when its window opens another chat, and ends it once the run is over', async () => {
@@ -171,11 +175,11 @@ describe('the instance\'s run sessions', () => {
         port.set('activeRun', streaming());
         runs.open('window-1', 'thread-2');
         await flush();
-        expect(runs.sessionForThread('thread-1')?.sessionId).toBe(port.sessionId);
+        expect(chatSession(runs, 'thread-1')).toBe(port.sessionId);
 
         port.set('activeRun', { ...streaming(), status: 'completed' });
         await flush();
-        expect(runs.sessionForThread('thread-1')).toBeNull();
+        expect(chatSession(runs, 'thread-1')).toBeNull();
         expect(beaver().mutations.cancelOwner).toHaveBeenCalledWith(`run:${port.sessionId}`);
         expect(beaver().syncPause.releaseOwnerRuns).toHaveBeenCalledWith(`run:${port.sessionId}`);
     });
@@ -184,7 +188,7 @@ describe('the instance\'s run sessions', () => {
         runs.attachWindow('window-1', viewer());
         const port = runs.open('window-1', 'thread-1');
         runs.open('window-1', 'thread-2');
-        expect(runs.sessionForThread('thread-1')).toBeNull();
+        expect(chatSession(runs, 'thread-1')).toBeNull();
         expect(runs.portOf(port.sessionId)).toBeNull();
     });
 
@@ -519,7 +523,7 @@ describe('the instance\'s run sessions', () => {
             await flush();
             runs.open('window-1', 'thread-2');
             await flush();
-            expect(runs.sessionForThread('thread-1')).toBeNull();
+            expect(chatSession(runs, 'thread-1')).toBeNull();
             expect(sender.messageNotSent).not.toHaveBeenCalled();
             expect(runs.listMessagesOnCards()).toEqual([]);
             expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('lost');
@@ -778,7 +782,7 @@ describe('the instance\'s run sessions', () => {
                 await flush();
                 runs.open('window-1', 'thread-5');
                 await flush();
-                expect(runs.sessionForThread('thread-4')).toBeNull();
+                expect(chatSession(runs, 'thread-4')).toBeNull();
                 expect(sender.messageNotSent).not.toHaveBeenCalled();
                 expect(runs.listMessagesOnCards()).toEqual([]);
                 expect(runs.takeUnsentMessage('window-1', 'thread-4')?.content).toBe('stopped');
@@ -871,13 +875,13 @@ describe('the instance\'s run sessions', () => {
         const sender = viewer();
         runs.attachWindow('window-1', sender);
         const port = runs.open('window-1', 'thread-1');
-        port.sendNotInstalled(port.beginSend(draftOf('in the box'))!, true, null);
+        port.sendNotInstalled(port.beginSend(draftOf('in the box'))!, true);
         expect(runs.listUnsentMessages()).toEqual([]);
-        port.sendNotInstalled(port.beginSend(draftOf('left behind'))!, false, null);
+        port.sendNotInstalled(port.beginSend(draftOf('left behind'))!, false);
         expect(sender.messageNotSent).toHaveBeenCalledOnce();
         expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('left behind');
         // Stopped by the user: kept without a word.
-        port.sendNotInstalled(port.beginSend(draftOf('stopped'))!, false, null, { silent: true });
+        port.sendNotInstalled(port.beginSend(draftOf('stopped'))!, false, { silent: true });
         expect(sender.messageNotSent).toHaveBeenCalledOnce();
         expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('stopped');
     });
@@ -888,10 +892,10 @@ describe('the instance\'s run sessions', () => {
         const token = port.beginSend(draftOf('resolving'))!;
         runs.open('window-1', 'thread-2');
         await flush();
-        expect(runs.sessionForThread('thread-1')?.sessionId).toBe(port.sessionId);
-        port.sendNotInstalled(token, false, 'Too many chats are responding');
+        expect(chatSession(runs, 'thread-1')).toBe(port.sessionId);
+        port.sendNotInstalled(token, false);
         await flush();
-        expect(runs.sessionForThread('thread-1')).toBeNull();
+        expect(chatSession(runs, 'thread-1')).toBeNull();
         expect(runs.takeUnsentMessage('window-1', 'thread-1')?.content).toBe('resolving');
     });
 
@@ -1110,7 +1114,7 @@ describe('the instance\'s run sessions', () => {
             port.beginSend(draftOf('preparing'));
             runs.open('window-1', 'thread-2');
             await flush();
-            expect(runs.sessionForThread('thread-1')?.sessionId).toBe(port.sessionId);
+            expect(chatSession(runs, 'thread-1')).toBe(port.sessionId);
             publish(2);
             await flush();
             expect(runs.portOf(port.sessionId)).toBeNull();
@@ -2363,7 +2367,7 @@ describe('the instance\'s run sessions', () => {
         expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'kept' })]);
         expect(sender.messageNotSent).not.toHaveBeenCalled();
         // The window's send, settling late, finds nothing to give back.
-        port.sendNotInstalled(token, false, null);
+        port.sendNotInstalled(token, false);
         await flush();
         expect(sender.messageNotSent).not.toHaveBeenCalled();
         expect(runs.listUnsentMessages()).toHaveLength(1);

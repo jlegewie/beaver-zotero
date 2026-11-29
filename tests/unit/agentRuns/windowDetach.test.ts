@@ -393,7 +393,7 @@ describe('a window that closes', () => {
             expect(port.hasWriter()).toBe(false);
             expect(port.isBusy()).toBe(false);
             // A window still open puts its stopped message back in its box itself.
-            if (!closed.has('window-1')) port.sendNotInstalled(token, true, null, { silent: true });
+            if (!closed.has('window-1')) port.sendNotInstalled(token, true, { silent: true });
             await flush();
             expect(runs.listUnsentMessages()).toEqual(closed.has('window-1')
                 ? [expect.objectContaining({ threadId: 'thread-1', content: 'stopped on its way' })]
@@ -465,7 +465,7 @@ describe('a window that closes', () => {
             // The retry with the edit replaces run-1 with run-2.
             port.set('activeRun', { id: 'run-2', status: 'in_progress', model_messages: [] });
             session.hooks.messageRetried('run-1', 'run-2', 'window-1', { content: 'the edited question, as sent' }, token);
-            port.sendNotInstalled(token, true, null, { silent: true });
+            port.sendNotInstalled(token, true, { silent: true });
             expect(messagesOnTheirWay(runs).get(token)).toMatchObject({ runId: 'run-2', draft: expect.objectContaining({ content: 'the edited question, as sent' }) });
             closeWindow();
             await flush();
@@ -479,7 +479,7 @@ describe('a window that closes', () => {
             runs.attachWindow('window-1', viewer());
             const port = runs.open('window-1', 'thread-1');
             const token = port.beginEdit(edit)!;
-            port.sendNotInstalled(token, true, null, { silent: true });
+            port.sendNotInstalled(token, true, { silent: true });
             closeWindow();
             await flush();
             expect(messagesOnTheirWay(runs).has(token)).toBe(false);

@@ -188,18 +188,19 @@ describe('syncPause', () => {
     });
 });
 
-it('closing one window retains another run and an executing write', async () => {
+it('ending one run session retains another session\'s run and an executing write', async () => {
     vi.useFakeTimers();
     try {
         const resume = vi.fn();
         const service = await loadSyncPause(() => resume);
-        service.pauseSyncForMutatingRun('chat:A:run-1');
-        service.pauseSyncForMutatingRun('chat:B:run-2');
+        service.pauseSyncForMutatingRun('chat:run:A:run-1');
+        service.pauseSyncForMutatingRun('chat:run:B:1:run-2');
         service.pauseSyncForMutatingRun('mutation:1');
-        service.releaseOwnerRuns('A');
+        service.releaseOwnerRuns('run:A');
         await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
         expect(resume).not.toHaveBeenCalled();
-        service.releaseOwnerRuns('B');
+        // Under every owner the session had.
+        service.releaseOwnerRuns('run:B');
         await vi.advanceTimersByTimeAsync(service.SAFETY_IDLE_MS - service.RELEASE_DEBOUNCE_MS - 1);
         expect(resume).not.toHaveBeenCalled();
         service.scheduleResumeAfterRun('mutation:1');
@@ -409,7 +410,7 @@ describe('syncPause against a Zotero-like sync runner', () => {
     }
 
     type Service = Awaited<ReturnType<typeof load>>;
-    const OWNER = 'chat:W1:run-1';
+    const OWNER = 'chat:run:s1:run-1';
     const loggedError = (service: Service) => service.logger.mock.calls.some((call) => call.at(-1) === 1);
 
     /** Each way the last owner lets go. Resolves once the release has happened. */
@@ -418,8 +419,8 @@ describe('syncPause against a Zotero-like sync runner', () => {
             service.scheduleResumeAfterRun(OWNER);
             await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
         }],
-        ['its window closes or its session ends', async (service) => {
-            service.releaseOwnerRuns('W1');
+        ['its run session ends', async (service) => {
+            service.releaseOwnerRuns('run:s1');
             await vi.advanceTimersByTimeAsync(service.RELEASE_DEBOUNCE_MS);
         }],
         ['an immediate release (account or scope change, disable, update, uninstall, quit)', async (service) => {
@@ -589,14 +590,14 @@ describe('syncPause against a Zotero-like sync runner', () => {
         const fake = createZoteroLikeRunner();
         const service = await load(fake);
 
-        service.pauseSyncForMutatingRun('chat:W1:run-1');
-        service.pauseSyncForMutatingRun('chat:W2:run-2');
+        service.pauseSyncForMutatingRun('chat:run:s1:run-1');
+        service.pauseSyncForMutatingRun('chat:run:s2:run-2');
         service.pauseSyncForMutatingRun('mutation:7');
         expect(fake.runner.delayIndefinite).toHaveBeenCalledTimes(1);
         void fake.runner.sync();
 
-        service.scheduleResumeAfterRun('chat:W1:run-1');
-        service.releaseOwnerRuns('W2');
+        service.scheduleResumeAfterRun('chat:run:s1:run-1');
+        service.releaseOwnerRuns('run:s2');
         await vi.advanceTimersByTimeAsync(30_000);
         expect(fake.syncStarts).toEqual([]);
 

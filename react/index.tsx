@@ -22,7 +22,6 @@ import { registerTableLocalCommands } from '../src/services/artifacts/tableStore
 import { activateStoredCitation } from './host/zotero/citationActivation';
 import { handleAgentActionExecuteRequest } from '../src/services/agentDataProvider/handleAgentActionExecuteRequest';
 import { registerZoteroBusyContext } from '../src/services/busyContext';
-import { registerZoteroSyncPause } from '../src/services/syncPause';
 import { registerZoteroClientIdentity } from '../src/services/zoteroClientIdentity';
 import { configurePDFForBeaver } from '../src/utils/configurePDFForBeaver';
 import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
@@ -142,12 +141,9 @@ setCredentialAdapter({
 });
 
 // Register the Zotero busy-context snapshot attached to outgoing WS
-// diagnostics, and the sync-pause resume handler released when a mutating
-// data request settles. Both are optional niceties (diagnostics, and
-// suppressing Zotero's own sync) rather than requirements for a correct
-// agent run, but the Zotero plugin always provides them.
+// diagnostics: an optional nicety rather than a requirement for a correct
+// agent run, but the Zotero plugin always provides it.
 registerZoteroBusyContext();
-registerZoteroSyncPause();
 
 /**
  * Initializes hooks once per main-window renderer and populates its local store.

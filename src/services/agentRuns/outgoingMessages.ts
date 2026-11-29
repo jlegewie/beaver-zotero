@@ -67,7 +67,7 @@ export interface WindowMessages {
     /** An edited message is on its way (`SessionPort.beginEdit`); returns its token. */
     beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
     /** It ended before its run was installed (`SessionPort.sendNotInstalled`); returns whether it is the window's to put back. */
-    notInstalled(token: string, inMessageBox: boolean, reason: string | null, silent: boolean): boolean;
+    notInstalled(token: string, inMessageBox: boolean, silent: boolean): boolean;
     /** Why the chat refused it, when it did. */
     refusal(token: string): Refusal | null;
     /** Whether it may still go on its way (`SessionPort.sendGoesOn`). */
@@ -287,7 +287,7 @@ export class OutgoingMessages {
         return {
             begin: (draft) => this.begin(chat, holder, draft),
             beginEdit: (prompt) => this.begin(chat, holder, draftFromPrompt(prompt)),
-            notInstalled: (token, inMessageBox, reason, silent) => this.notInstalled(chat, token, inMessageBox, reason, silent),
+            notInstalled: (token, inMessageBox, silent) => this.notInstalled(chat, token, inMessageBox, silent),
             refusal: (token) => this.onItsWay(token)?.refusal ?? null,
             goesOn: (token) => this.goesOn(token),
             cancel: (token) => {
@@ -581,13 +581,13 @@ export class OutgoingMessages {
      * shows its chat (`inMessageBox`), and its chat is not gone or going;
      * otherwise it is given back here.
      */
-    private notInstalled(chat: MessageChat, token: string, inMessageBox: boolean, reason: string | null, silent: boolean): boolean {
+    private notInstalled(chat: MessageChat, token: string, inMessageBox: boolean, silent: boolean): boolean {
         const message = this.records.get(token);
         let mine = false;
         if (message?.phase === 'preparing') {
             mine = inMessageBox && !chatGoing(chat.session, message.chat.threadId ?? '');
             if (mine) this.records.delete(token);
-            else void this.giveBack(message, silent ? 'quiet' : 'tell', reason ?? message.refusal?.title ?? null);
+            else void this.giveBack(message, silent ? 'quiet' : 'tell', message.refusal?.title ?? null);
         }
         this.host.release(chat, token);
         return mine;

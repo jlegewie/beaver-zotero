@@ -302,8 +302,10 @@ export class UnrecordedResults {
         if (!awaitsRecord(action)) return action;
         const kept = this.get(action.id);
         if (kept) return withKeptResult(action, kept);
-        const settled = this.settledStates().get(action.id);
-        return settled ? withServerState(action, settled.state) : action;
+        const settled = this.settledLately.get(action.id);
+        if (!settled || settled.until <= Date.now() || settled.userId !== signedInUserId()) return action;
+        // A copy for the window, as `settledStates` gives.
+        return withServerState(action, JSON.parse(JSON.stringify(settled.state)) as Partial<AgentAction>);
     }
 
     /**

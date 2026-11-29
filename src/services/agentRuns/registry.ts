@@ -582,12 +582,6 @@ export class InstanceAgentRuns {
         return this.views.get(windowId) ?? null;
     }
 
-    /** The session of `threadId`, if one is in the registry. */
-    sessionForThread(threadId: string): SessionPort | null {
-        const entry = this.byThread.get(threadId);
-        return entry ? entry.port : null;
-    }
-
     /**
      * The window closed: it views nothing any more and its viewer is gone.
      * Its sessions go on; one with nothing to do leaves the registry. What
@@ -937,18 +931,15 @@ export class InstanceAgentRuns {
 
     /**
      * The chats with a run going, and whether the limit on chats working at
-     * once is reached: the same rule `capacityRefusal` applies to a chat that
-     * is not working itself.
+     * once is reached (`workingChats`).
      */
     activitySnapshot(): RunActivitySnapshot {
         const entries: RunActivity[] = [];
-        let workingCount = 0;
+        const workingNow = this.workingChats();
         for (const entry of this.sessions.values()) {
             // A previous account's chat, or a deleted one, still settling.
-            if (revoked(entry)) continue;
-            const isWorking = working(entry.session);
-            if (isWorking) workingCount++;
-            if (!entry.busy) continue;
+            if (revoked(entry) || !entry.busy) continue;
+            const isWorking = workingNow.has(entry);
             entries.push({
                 threadId: entry.session.store.get(currentThreadIdAtom),
                 sessionId: entry.session.id,
@@ -960,7 +951,16 @@ export class InstanceAgentRuns {
                 working: isWorking,
             });
         }
-        return { entries, atCapacity: workingCount >= this.capacity };
+        return { entries, atCapacity: workingNow.size >= this.capacity };
+    }
+
+    /**
+     * The sessions the limit on chats at once counts: those working
+     * (`working`), except a previous account's chat or a deleted one still
+     * settling.
+     */
+    private workingChats(): Set<SessionEntry> {
+        return new Set([...this.sessions.values()].filter((entry) => !revoked(entry) && working(entry.session)));
     }
 
     /**
@@ -1435,10 +1435,7 @@ export class InstanceAgentRuns {
         // A chat that is working holds a slot already; one waiting on the
         // user or a fill takes one again for a new response.
         if (working(entry.session)) return null;
-        let running = 0;
-        for (const other of this.sessions.values()) {
-            if (other !== entry && !revoked(other) && working(other.session)) running++;
-        }
+        const running = this.workingChats().size;
         if (running < this.capacity) return null;
         return { title: CAPACITY_TITLE, text: capacityText(running, purpose) };
     }

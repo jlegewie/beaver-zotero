@@ -7,16 +7,13 @@ beforeEach(() => {
     presence.reset(3);
 });
 describe("instance thread admission", () => {
-    it("admits exactly one simultaneous writer while keeping both viewers", async () => {
-        presence.view("a", "thread");
-        presence.view("b", "thread");
+    it("admits exactly one simultaneous writer", async () => {
         const claims = await Promise.all(
             ["a", "b"].map((id) =>
                 Promise.resolve().then(() => presence.claim(id, "thread", 3)),
             ),
         );
         expect(claims.filter(Boolean)).toHaveLength(1);
-        expect(presence.getSnapshot().viewers).toHaveLength(2);
         for (const phase of [
             "prepare",
             "connect",
@@ -100,7 +97,7 @@ describe("instance thread admission", () => {
         expect(writer.ownsWriter(b, successor)).toBe(false);
     });
 
-    it("keeps no record of a holder whose end its creator knows, and still refuses its late claims and views", () => {
+    it("keeps no record of a holder whose end its creator knows, and still refuses its late claims", () => {
         const ended = new Set<string>();
         const bounded = new ThreadPresence((holder) => ended.has(holder));
         bounded.reset(3);
@@ -118,8 +115,7 @@ describe("instance thread admission", () => {
         // A late claim of an ended session is refused, and so is one it held.
         expect(bounded.claim("session:s0", "t0", 3, "session:s0")).toBeNull();
         expect(bounded.owns(claims[199]!)).toBe(false);
-        bounded.view("session:s5", "t5");
-        bounded.view("window-a", "t5");
-        expect(bounded.getSnapshot().viewers).toEqual([]);
+        // A detached window's late claim is refused too.
+        expect(bounded.claim("window-a", "t5", 3)).toBeNull();
     });
 });

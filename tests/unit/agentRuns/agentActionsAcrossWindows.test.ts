@@ -12,7 +12,7 @@ vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth
 import { createStore } from 'jotai';
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { RunSession, installRunSession } from '../../../src/services/agentRuns/runSession';
-import '../../../src/services/agentRuns/sessionPort';
+import { createSessionPort } from '../../../src/services/agentRuns/sessionPort';
 import { createViewerRunHost } from '../../../src/services/agentRuns/runViewer';
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
@@ -47,7 +47,7 @@ describe('a change to an action in one window', () => {
             unrecorded: () => new UnrecordedResults(),
         }));
         // The first window's code reaches the session through its port.
-        installRunSession(session);
+        installRunSession(session, createSessionPort(session));
         for (const window of [first, second]) window.set(threadAgentActionsAtom, [applied, pending]);
     });
 

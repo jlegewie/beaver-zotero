@@ -125,7 +125,6 @@ describe("shared thread cache", () => {
         api.deleteThread.mockReturnValue(pending.promise);
         const operation = repo.deleteThread("t", "a", 0);
         await vi.waitFor(() => expect(api.deleteThread).toHaveBeenCalledWith("t"));
-        Zotero.Beaver.presence.view("b", "t");
         Zotero.Beaver.presence.detach("a");
         pending.resolve();
         await operation;

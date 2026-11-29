@@ -30,7 +30,6 @@ import {
 export const threadPresenceAtom = atom<ThreadPresenceSnapshot>({
     revision: 0,
     claims: [],
-    viewers: [],
     history: {},
     deleted: [],
 });
@@ -88,7 +87,6 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
     const view = () => {
         const id = store.get(currentThreadIdAtom);
         store.set(closeOtherChatNoticesAtom, id);
-        instance.presence.view(runtime.id, id);
         runSessionStore().set(
             viewedHistoryRevisionAtom,
             id ? (instance.presence.getSnapshot().history[id] ?? 0) : 0,

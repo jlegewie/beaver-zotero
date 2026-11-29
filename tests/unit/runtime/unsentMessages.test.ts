@@ -371,7 +371,7 @@ describe('a message that was not sent', () => {
         const composer = readComposerDraft(store.get);
         const ticket = { port, navigation: store.get(threadNavigationSeqAtom), generation: getCredentialGeneration(), composer, draft: composer, fromComposer: true, inputs: {}, accepted: false, revocations: 0, refusalBefore: null, stopsBefore: 0 } as any;
         expect(await sendFromTicket(store.get, store.set, ticket, async () => {})).toBe(false);
-        expect(port.sendNotInstalled).toHaveBeenCalledExactlyOnceWith('send:1', true, null, { silent: false });
+        expect(port.sendNotInstalled).toHaveBeenCalledExactlyOnceWith('send:1', true, { silent: false });
         expect(port.keepUnsentMessage).not.toHaveBeenCalled();
         expect(store.get(currentMessageContentAtom)).toBe('');
         expect(store.get(popupMessagesAtom)).toEqual([]);
@@ -398,7 +398,7 @@ describe('a message that was not sent', () => {
         const sent = await sendFromTicket(store.get, store.set, ticket, async () => { generation = 2; });
         expect(sent).toBe(false);
         // The instance stops following it, so it holds its chat no longer; nothing goes back to a box.
-        expect(port.sendNotInstalled).toHaveBeenCalledExactlyOnceWith('send:1', true, null, { silent: true });
+        expect(port.sendNotInstalled).toHaveBeenCalledExactlyOnceWith('send:1', true, { silent: true });
         expect(port.keepUnsentMessage).not.toHaveBeenCalled();
         expect(store.get(popupMessagesAtom)).toEqual([]);
     });

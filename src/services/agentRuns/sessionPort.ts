@@ -28,7 +28,7 @@ import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import { copyIn } from './copyIn';
 import { jobWaitAtom } from './jobWait';
 import { runEffect } from './runHost';
-import { setLocalSessionPortFactory, type RunSession } from './runSession';
+import type { RunSession } from './runSession';
 import type { UnsentDraft } from './unsentMessages';
 import type { RunViewer } from './runViewer';
 import type { SeenAgentAction } from './sessionAgentActions';
@@ -154,10 +154,10 @@ export interface SessionPort {
      * the window shows its chat (`inMessageBox`), the instance still follows
      * the send, and its chat is not gone or being deleted. Otherwise the
      * instance gives it back itself (to its chat, or for a new chat once its
-     * chat is gone); `silent` after the user's own Stop, without telling the
-     * window.
+     * chat is gone), telling the window why the chat refused it if it did;
+     * `silent` after the user's own Stop, without telling the window.
      */
-    sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null, options?: { silent?: boolean }): boolean;
+    sendNotInstalled(token: string, inMessageBox: boolean, options?: { silent?: boolean }): boolean;
     /**
      * Whether send `token` may still go on its way: the instance follows it,
      * the user did not stop it, and its window has not closed before its run
@@ -360,7 +360,7 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         keepUnsentMessage: (draft, reason, keepOptions) => messages().keepUnsent(copyIn(draft), reason, !!keepOptions?.silent),
         beginSend: (draft) => messages().begin(copyIn(draft)),
         beginEdit: (prompt) => messages().beginEdit(copyIn(prompt)),
-        sendNotInstalled: (token, inMessageBox, reason, sendOptions) => messages().notInstalled(token, inMessageBox, reason, !!sendOptions?.silent),
+        sendNotInstalled: (token, inMessageBox, sendOptions) => messages().notInstalled(token, inMessageBox, !!sendOptions?.silent),
         sendGoesOn: (token) => goesOn(token),
         cancelSend: (token) => messages().cancel(token),
         emitAttachmentResolved: (payload) => emitAttachmentResolved(session.agentService, copyIn(payload)),
@@ -369,5 +369,3 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         debugTransport: () => session.agentService,
     };
 }
-
-setLocalSessionPortFactory((session) => createSessionPort(session));

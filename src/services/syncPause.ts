@@ -1,7 +1,4 @@
 import { logger } from '@beaver/agent-core/platform/logger';
-import {
-    setSyncPauseResumeHandler,
-} from '@beaver/agent-core/transport/agentDataDispatch';
 
 export const RELEASE_DEBOUNCE_MS = 1000;
 /**
@@ -237,7 +234,7 @@ export function createSyncPauseService() {
         };
     }
 
-    /** Release the pauses of an owner's runs: a window's, or a run session's (`run:<id>`). */
+    /** Release the pauses of a run session's runs (`run:<id>`), under every owner the session had. */
     function releaseOwnerRuns(owner: string): void {
         for (const active of activeOwners.keys()) {
             if (active.startsWith(`chat:${owner}:`)) scheduleResumeAfterRun(active);
@@ -265,8 +262,4 @@ export function resumeSyncNow(...args: Parameters<ReturnType<typeof createSyncPa
 
 export function isSyncPaused(...args: Parameters<ReturnType<typeof createSyncPauseService>["isSyncPaused"]>): ReturnType<ReturnType<typeof createSyncPauseService>["isSyncPaused"]> {
     return Zotero.Beaver.syncPause.isSyncPaused(...args);
-}
-
-export function registerZoteroSyncPause(): void {
-    setSyncPauseResumeHandler(scheduleResumeAfterRun);
 }

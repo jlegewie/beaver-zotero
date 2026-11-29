@@ -330,6 +330,11 @@ describe('results of writes that never reached the server', () => {
             const undone = { ...pending, status: 'undone' };
             expect(results.latest(undone)).toBe(undone);
             expect(chatActionsAsShown([pending], [{ action: undone, partial: false }], new Set(['run-1']))[0].status).toBe('undone');
+            // Each window gets a copy of the server's record.
+            expect(results.latest(pending).result_data).not.toBe(results.latest(pending).result_data);
+            // Only while a read from before may still be shown.
+            await vi.advanceTimersByTimeAsync(3 * 60_000);
+            expect(results.latest(pending)).toBe(pending);
         });
     });
 });

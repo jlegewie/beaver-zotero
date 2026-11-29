@@ -230,7 +230,6 @@ export class RunSession {
 let installed: RunSession | null = null;
 let installedPort: SessionPort | null = null;
 let beforeFirstUse: (() => void) | null = null;
-let localPortFactory: ((session: RunSession) => SessionPort) | null = null;
 
 function prepareFirstUse(): void {
     if (!beforeFirstUse) return;
@@ -241,33 +240,22 @@ function prepareFirstUse(): void {
 
 /**
  * Make `session`, created in this realm, the one window code here talks to,
- * through `port` (by default a port of its own, which follows no messages).
- * Unit tests run a window and its session in one realm this way; a Zotero
- * window installs the port of its plugin-realm session instead
+ * through `port`. Unit tests run a window and its session in one realm this
+ * way; a Zotero window installs the port of its plugin-realm session instead
  * (`installSessionPort`). `beforeFirstUse` runs once, when the session is
  * first asked for.
  */
-export function installRunSession(session: RunSession, options?: { port?: SessionPort; beforeFirstUse?: () => void }): void {
+export function installRunSession(session: RunSession, port: SessionPort, options?: { beforeFirstUse?: () => void }): void {
     installed = session;
-    installedPort = options?.port ?? null;
-    beforeFirstUse = options?.beforeFirstUse ?? null;
-}
-
-/**
- * Make `port` the session window code in this realm talks to. `beforeFirstUse`
- * runs once, when the port is first asked for: the window attaches its
- * projection there, after the modules that define the session's state have
- * loaded.
- */
-export function installSessionPort(port: SessionPort, options?: { beforeFirstUse?: () => void }): void {
-    installed = null;
     installedPort = port;
     beforeFirstUse = options?.beforeFirstUse ?? null;
 }
 
-/** Set by `sessionPort.ts`, so a session installed in this realm gets a port. */
-export function setLocalSessionPortFactory(factory: (session: RunSession) => SessionPort): void {
-    localPortFactory = factory;
+/** Make `port` the session window code in this realm talks to. */
+export function installSessionPort(port: SessionPort): void {
+    installed = null;
+    installedPort = port;
+    beforeFirstUse = null;
 }
 
 /**
@@ -284,10 +272,7 @@ export function getRunSession(): RunSession {
 /** The port of the session this realm's window code talks to. */
 export function getSessionPort(): SessionPort {
     prepareFirstUse();
-    if (installedPort) return installedPort;
-    if (!installed) throw new Error('No run session is installed');
-    if (!localPortFactory) throw new Error('Session ports are not loaded');
-    installedPort = localPortFactory(installed);
+    if (!installedPort) throw new Error('No run session is installed');
     return installedPort;
 }
 

@@ -40,7 +40,6 @@ const REQUIRED_REGISTRATIONS = [
     'setSupabaseClientProvider',
     'setCredentialAdapter',
     'registerZoteroBusyContext',
-    'registerZoteroSyncPause',
 ];
 
 /** Source lines with no leading whitespace, i.e. statements that run on import. */

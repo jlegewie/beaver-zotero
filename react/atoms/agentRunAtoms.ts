@@ -311,7 +311,7 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     if (ticket.accepted) return true;
     if (ticket.generation !== getCredentialGeneration()) {
         // Another account's message: dropped, nothing put back or kept.
-        ticket.port.sendNotInstalled(sendToken, true, null, { silent: true });
+        ticket.port.sendNotInstalled(sendToken, true, { silent: true });
         return false;
     }
     // Why this send was refused, when the chat said so.
@@ -322,7 +322,7 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     // window shows its chat, and not once it gave the message up (its chat
     // is gone or being deleted). Otherwise the instance keeps it for its chat,
     // or for a new chat, itself.
-    const inMessageBox = ticket.port.sendNotInstalled(sendToken, stillShown(ticket), reason?.title ?? null, { silent: stopped });
+    const inMessageBox = ticket.port.sendNotInstalled(sendToken, stillShown(ticket), { silent: stopped });
     if (inMessageBox) {
         // Back after whatever the box holds by now, which is kept too; the
         // restore says so when the two joined.

@@ -40,8 +40,7 @@ export function installLocalRunSession(): RunSession {
     localRuns.attachWindow(LOCAL_WINDOW_ID, createWindowRunViewer(store));
     const port = localRuns.open(LOCAL_WINDOW_ID, null);
     const session = (localRuns as unknown as { sessions: Map<string, { session: RunSession }> }).sessions.get(port.sessionId)!.session;
-    installRunSession(session, {
-        port,
+    installRunSession(session, port, {
         // Projected on first use rather than here: the atoms it applies are
         // defined by modules that import this one.
         beforeFirstUse: () => projectRunSession(port),
