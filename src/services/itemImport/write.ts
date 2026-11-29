@@ -30,6 +30,7 @@ import type {
 import { logger } from '@beaver/agent-core/platform/logger';
 import { cancelTasksForItem, generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTasks';
 import { libraryRefForLibraryID, resolveItemReference, resolveLibraryRef, resolveWriteTargetLibrary } from '../../utils/libraryIdentity';
+import { loadHiddenBrowserPage } from '../../utils/hiddenBrowser';
 import { createProvenanceNote } from '../../utils/noteProvenance';
 import { getPref } from '../../utils/prefs';
 import type { TimingAccumulator } from '../../utils/timing';
@@ -295,7 +296,7 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
                 // `load` returns false when navigation fails and throws on an error status.
                 let loaded: boolean;
                 try {
-                    loaded = await browser.load(url, { requireSuccessfulStatus: true });
+                    loaded = await loadHiddenBrowserPage(browser, url, { requireSuccessfulStatus: true });
                 } catch (error) {
                     if (blocked()) throw blockedFailure();
                     throw snapshotFailure(`Page did not load: ${(error as any)?.message ?? error}`, 'page_load_failed');

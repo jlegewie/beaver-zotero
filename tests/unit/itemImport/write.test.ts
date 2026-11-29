@@ -736,6 +736,19 @@ describe('writeImportItem attachments', () => {
             expect(payload).toMatchObject({ attachmentStatus: 'available', accessMethod: 'snapshot' });
             expect(payload.failureReason).toBeUndefined();
         });
+
+        it('captures the snapshot when the load returns nothing, as on Zotero 7', async () => {
+            mocks.createGuardedBrowser.mockResolvedValue({
+                browser: { load: vi.fn(async () => undefined), destroy: vi.fn() },
+                release: vi.fn(),
+                blocked: () => false,
+            });
+            Z.Attachments.importFromDocument = vi.fn(async () => makeSavedItem({ id: 701, key: 'SNAP0002' }));
+            Z.Items.getByLibraryAndKeyAsync = vi.fn(async () => saved);
+            const payload = await runSnapshot();
+            expect(payload).toMatchObject({ attachmentStatus: 'available', accessMethod: 'snapshot' });
+            expect(payload.failureReason).toBeUndefined();
+        });
     });
 
     it('treats an unset automaticSnapshots preference as on and false as off', async () => {
