@@ -29,10 +29,8 @@ import type { RequestOptions } from '@beaver/agent-core/transport/apiService';
 import { sessionAction } from './sessionActions';
 import {
     awaitsRecord,
-    signedInUserId,
     unrecordedResults,
     withKeptResult,
-    withServerState,
     type UnrecordedResult,
     type UnrecordedResultsEvent,
 } from './unrecordedResults';
@@ -263,8 +261,8 @@ export function updateAgentActions(get: Getter, set: Setter, updates: AgentActio
     changeEach(get, set, (action) => (byId.has(action.id) ? { ...action, ...byId.get(action.id)! } : action));
 }
 
-/** A state of an action the server answered with. */
-export interface ServerActionState {
+/** A state of an action: as the server answered with it, or as a write sets it. */
+export interface ActionState {
     action_id: string;
     status: ActionStatus;
     result_data?: Record<string, any> | null;
@@ -272,16 +270,20 @@ export interface ServerActionState {
     error_details?: Record<string, any> | null;
 }
 
-/** Show actions the way the server has them. */
-export function showServerStates(get: Getter, set: Setter, states: ServerActionState[]): void {
+/** Show actions in these states: each field set, since the server omits empty ones. */
+export function showActionStates(get: Getter, set: Setter, states: ActionState[]): void {
     if (states.length === 0) return;
-    updateAgentActions(get, set, states.map((state) => ({
-        id: state.action_id,
-        status: state.status,
-        result_data: state.result_data ?? undefined,
-        error_message: state.error_message ?? undefined,
-        error_details: state.error_details ?? undefined,
-    })));
+    const byId = new Map(states.map((state) => [state.action_id, state]));
+    changeEach(get, set, (action) => {
+        const state = byId.get(action.id);
+        return state ? {
+            ...action,
+            status: state.status,
+            result_data: state.result_data ?? undefined,
+            error_message: state.error_message ?? undefined,
+            error_details: state.error_details ?? undefined,
+        } : action;
+    });
 }
 
 /** The code of the error an acknowledgement the server answered without recording anything rejects with. */
@@ -325,13 +327,8 @@ export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[]
 export const ackAgentActionsAtom = atom(null,
     async (get, set, runId: string, links: AckActionLink[], request?: RequestOptions): Promise<{ recorded: string[]; notRecorded: AckActionLink[] }> => {
         const ids = links.map((link) => link.action_id);
-        changeEach(get, set, (action) => {
-            const link = links.find((candidate) => candidate.action_id === action.id);
-            return link
-                // A retried apply leaves the failure behind.
-                ? { ...action, status: 'applied' as ActionStatus, result_data: link.result_data, error_message: undefined, error_details: undefined }
-                : action;
-        });
+        // A retried apply leaves the failure behind.
+        showActionStates(get, set, links.map((link) => ({ action_id: link.action_id, status: 'applied', result_data: link.result_data })));
         const response = await sendChange(set, ids, () => agentActionsService.acknowledgeActions(runId, links, { ...request, onlyUnapplied: true }));
         const errors = response.errors ?? [];
         if (!response.success) {
@@ -347,7 +344,7 @@ export const ackAgentActionsAtom = atom(null,
         for (const error of errors) {
             logger(`ackAgentActions: action ${error.action_id} was not recorded: ${error.detail}`, 1);
         }
-        showServerStates(get, set, skipped.flatMap((entry) => entry.status ? [{ ...entry, status: entry.status }] : []));
+        showActionStates(get, set, skipped.flatMap((entry) => entry.status ? [{ ...entry, status: entry.status }] : []));
         const errored = new Set(errors.map((error) => String(error.action_id)));
         const skippedIds = new Set(skipped.map((entry) => String(entry.action_id)));
         return {
@@ -489,27 +486,21 @@ function actionFromExecute(
  * `actions`, with each action whose result the server has yet to record (the
  * instance keeps it, `unrecordedResults`) shown as applied, so its card offers
  * Undo instead of Apply; and, for the runs in `runIds`, with one the chat
- * does not have added. An action applied without asking reaches the client
- * only with its result, so one whose result was lost is in the chat only as
- * the server stored it before the execute, or not at all.
+ * does not have added. `entries` are the signed-in account's. An action
+ * applied without asking reaches the client only with its result, so one
+ * whose result was lost is in the chat only as the server stored it before
+ * the execute, or not at all.
  */
 function overlayUnrecordedResults(
     actions: AgentAction[],
     entries: ReadonlyMap<string, UnrecordedResult>,
     runIds: ReadonlySet<string>,
 ): AgentAction[] {
-    // Only the signed-in account's results: another account's stay unseen.
-    const userId = signedInUserId();
-    const current = (id: string) => {
-        const entry = entries.get(id);
-        return entry && entry.userId === userId ? entry : null;
-    };
-    const overlaid = actions.map((action) => withKeptResult(action, current(action.id)));
+    const overlaid = actions.map((action) => withKeptResult(action, entries.get(action.id)));
     const known = new Set(actions.map((action) => action.id));
     const added: AgentAction[] = [];
-    for (const id of entries.keys()) {
-        const entry = current(id);
-        if (known.has(id) || !entry || !runIds.has(entry.runId)) continue;
+    for (const [id, entry] of entries) {
+        if (known.has(id) || !runIds.has(entry.runId)) continue;
         const action = actionFromExecute(id, entry.runId, entry.executed, entry.resultData);
         if (action) added.push(action);
     }
@@ -539,14 +530,13 @@ export const showUnrecordedResultsAtom = atom(null, async (get, set, event: Unre
         writeActions(get, set, (prev) => overlayUnrecordedResults(prev, new Map(event.entries), new Set([event.runId])));
         return;
     }
-    const states = new Map(event.states);
+    const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
     const untouched = new Set(event.untouched);
-    changeEach(get, set, (action) => {
-        const state = states.get(action.id);
-        const asShown = action.status === 'applied' || awaitsRecord(action);
-        return state && asShown && untouched.has(action.id) ? withServerState(action, state) : action;
-    });
-    await showStoredActions(get, set, event.runId, [...states.keys()], event.replace);
+    showActionStates(get, set, event.states.filter((state) => {
+        const action = shown.get(state.action_id);
+        return !!action && untouched.has(action.id) && (action.status === 'applied' || awaitsRecord(action));
+    }));
+    await showStoredActions(get, set, event.runId, event.states.map((state) => state.action_id), event.replace);
 });
 
 /**

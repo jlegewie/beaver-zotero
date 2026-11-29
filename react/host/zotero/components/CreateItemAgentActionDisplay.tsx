@@ -27,13 +27,13 @@ import {
 } from '../../../atoms/messageUIState';
 import {
     applyAgentActionsAtom,
-    chatAtClick,
-    inFlightAgentActionIdsAtom,
+    agentActionsInProgressAtom,
     linkExistingItemAtom,
     rejectAgentActionsAtom,
     selectAppliedItem,
     undoAgentActionsAtom,
 } from '../agentActionExecution';
+import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { ToolDisplayFooter } from '../../../components/messages/ToolDisplayFooter';
 import AgentActionItemButtons from './AgentActionItemButtons';
 import { isUnconfirmedAction } from './reviewChangeRows';
@@ -187,7 +187,7 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
     const panelState = panelStates[groupId] ?? defaultAnnotationPanelState;
     const { resultsVisible } = panelState;
     // The actions an operation is writing, from this window or another one.
-    const inFlight = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlight = useAtomValue(agentActionsInProgressAtom);
     const anyBusy = actions.some((action) => inFlight.has(action.id));
 
     // Track hover states for UI interactions
@@ -248,7 +248,7 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
      * select the item created when there is one.
      */
     const apply = useCallback(async (toApply: ItemCreatingAgentAction[]) => {
-        const chat = chatAtClick();
+        const chat = getSessionPort();
         const applied: string[] = [];
         try {
             for (const actionType of new Set(toApply.map((action) => action.action_type))) {

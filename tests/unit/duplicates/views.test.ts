@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("../../../react/host/zotero/agentActionExecution", async () => {
     const { atom } = await import("jotai");
-    return { inFlightAgentActionIdsAtom: atom(new Set<string>()) };
+    return { agentActionsInProgressAtom: atom(new Set<string>()) };
 });
 import {
     MergeItemsPreview,

@@ -3,9 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
     getActionLabel,
     getActionTitle,
-    hasFailedUndo,
 } from "../../../react/host/zotero/components/agentActionViewHelpers";
-import type { AgentAction } from "@beaver/agent-core/agents/agentActionTypes";
+import { errorKeepsChange, isUndoable, type AgentAction } from "@beaver/agent-core/agents/agentActionTypes";
 
 /**
  * `edit_annotations` and `delete_annotations` are two tools sharing one action
@@ -83,7 +82,7 @@ describe("annotation action labels", () => {
     });
 });
 
-describe("hasFailedUndo", () => {
+describe("errorKeepsChange", () => {
     const errored = (overrides: Partial<AgentAction> = {}): AgentAction => ({
         id: "a1",
         run_id: "run-1",
@@ -96,26 +95,24 @@ describe("hasFailedUndo", () => {
 
     // Retry has to know which direction failed, and only an applied action ever
     // carries result_data — a successful undo clears it.
-    it("is true for an errored action that still carries a result", () => {
-        expect(hasFailedUndo([errored({ result_data: { zotero_key: "ABC" } })])).toBe(true);
+    it("is true for an errored action that still carries a result, which an undo reverses", () => {
+        const failedUndo = errored({ result_data: { zotero_key: "ABC" } });
+        expect(errorKeepsChange(failedUndo)).toBe(true);
+        expect(isUndoable(failedUndo)).toBe(true);
     });
 
-    it("is false for a failed apply, which never produced a result", () => {
-        expect(hasFailedUndo([errored()])).toBe(false);
-        expect(hasFailedUndo([errored({ result_data: null as any })])).toBe(false);
+    it("is false for a failed apply, which never produced a result and has nothing to undo", () => {
+        expect(errorKeepsChange(errored())).toBe(false);
+        expect(errorKeepsChange(errored({ result_data: null as any }))).toBe(false);
+        expect(isUndoable(errored())).toBe(false);
     });
 
     it("is false when nothing errored", () => {
-        expect(hasFailedUndo([errored({ status: "applied", result_data: { zotero_key: "ABC" } })])).toBe(false);
-        expect(hasFailedUndo([errored({ status: "undone" })])).toBe(false);
-        expect(hasFailedUndo([])).toBe(false);
-    });
-
-    it("finds the failed undo in a batch that also has failed applies", () => {
-        expect(hasFailedUndo([
-            errored(),
-            errored({ id: "a2", result_data: { zotero_key: "ABC" } }),
-        ])).toBe(true);
+        const applied = errored({ status: "applied", result_data: { zotero_key: "ABC" } });
+        expect(errorKeepsChange(applied)).toBe(false);
+        expect(isUndoable(applied)).toBe(true);
+        expect(errorKeepsChange(errored({ status: "undone" }))).toBe(false);
+        expect(isUndoable(errored({ status: "undone" }))).toBe(false);
     });
 });
 

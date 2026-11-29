@@ -22,7 +22,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isUndoable, isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -50,11 +50,11 @@ import {
     rejectAgentActionAtom,
     showNotRecorded,
     setAgentActionsToErrorAtom,
-    showServerStates,
+    showActionStates,
     threadAgentActionsAtom,
     undoAgentActionAtom,
     updateAgentActions,
-    type ServerActionState,
+    type ActionState,
 } from './chatAgentActions';
 import { retryPendingRunIdAtom } from './runEngine';
 import { sessionOf, type RunSession } from './runSession';
@@ -80,7 +80,6 @@ export interface ApplyAgentActionsResult {
 export interface UndoAgentActionsResult {
     undone: string[];
     failed: AgentActionFailure[];
-    fatalError?: string;
     /** Left alone: another operation is writing them. */
     inProgress?: string[];
 }
@@ -202,9 +201,7 @@ function toFailures(actions: AgentAction[], error: string, errorDetails?: Record
  * Reported as per-action failures rather than an empty success, so a caller that
  * hands over a wider set of actions than the in-stream card can tell "applied
  * nothing" from "nothing to apply". The action records are left alone: nothing
- * was attempted, so nothing failed in Zotero. `fatalError` stays unset on
- * purpose — the in-stream card reads it to switch Retry over to undo, and this
- * is not a failed attempt it could retry.
+ * was attempted, so nothing failed in Zotero, and an apply's `fatalError` stays unset.
  */
 function unsupportedActionTypeFailures(actions: AgentAction[], actionType: string, operation: 'apply' | 'undo'): AgentActionFailure[] {
     const message = `No ${operation} executor for action type '${actionType}'`;
@@ -214,28 +211,11 @@ function unsupportedActionTypeFailures(actions: AgentAction[], actionType: strin
 
 /**
  * Whether the server's record of an action holds a change of its own in the
- * library, which a new apply must not replace: an applied action, or a failed
- * undo (an error that kept its result). Mirrors the server's `only_unapplied`
- * guard, which also lets an unconfirmed action through.
+ * library, which a new apply must not replace. Mirrors the server's
+ * `only_unapplied` guard, which also lets an unconfirmed action through.
  */
-function hasLiveResult(action: Pick<AgentAction, 'status' | 'result_data' | 'error_details'>): boolean {
-    if (action.status === 'applied') return true;
-    return action.status === 'error'
-        && action.result_data != null
-        && !isUnconfirmedAction(action as AgentAction);
-}
-
-/**
- * Whether an action still has a change in Zotero that an undo can reverse.
- *
- * `applied` is the ordinary case. An `error` that kept its `result_data` is a
- * failed undo — the change is still in the library, and the surfaces offer
- * "Retry Undo" for it, so it has to survive the filter that a retry passes
- * through. A failed *apply* clears `result_data` and is correctly excluded.
- */
-function isUndoable(action: AgentAction): boolean {
-    return action.status === 'applied'
-        || (action.status === 'error' && action.result_data != null);
+function hasLiveResult(action: AgentAction | ActionState): boolean {
+    return isUndoable(action) && !isUnconfirmedAction(action);
 }
 
 /**
@@ -359,76 +339,71 @@ async function withClaimed<R>(
 // =============================================================================
 
 /**
- * The actions still free to apply, by the server's current record. One that
- * was applied elsewhere since the chat loaded it (another device) is left out
- * and shown the way the server has it, so applying from a stale view does not
- * write the change a second time. One whose result the instance keeps
- * (`unrecordedResults`) is applied in Zotero already: it is left out too, and
- * shown applied.
- *
- * A failed read keeps every action: the acknowledgement's own guard still
- * keeps the server's record intact.
+ * The server's current record of the actions of `runIds`, by action id. A run
+ * that could not be read adds nothing: its actions are written as the chat
+ * has them, and the server's own guard keeps its record intact.
  */
-export async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: string, actions: AgentAction[]): Promise<AgentAction[]> {
-    const session = sessionOf(get);
-    // Zotero applied them already, whatever copy of the action the window
-    // pressed. Checked again after the read, which a result kept meanwhile
-    // may have overtaken.
-    const withoutKept = (list: AgentAction[]): AgentAction[] => {
-        const results = unrecordedResults();
-        const kept = list.filter((action) => awaitsRecord(action) && !!results.get(action.id));
-        if (kept.length === 0) return list;
-        for (const action of kept) logger(`agentActionOperations: action ${action.id} is applied in Zotero already; not applying it again`, 1);
-        updateAgentActions(get, set, kept.map((action) => ({
-            id: action.id,
-            status: 'applied' as ActionStatus,
-            result_data: results.get(action.id)!.resultData,
-            error_message: undefined,
-            error_details: undefined,
-        })));
-        return list.filter((action) => !kept.includes(action));
-    };
-    actions = withoutKept(actions);
+async function serverRecords(runIds: string[]): Promise<Map<string, ActionState>> {
+    const records = new Map<string, ActionState>();
+    await Promise.all([...new Set(runIds)].map(async (runId) => {
+        try {
+            for (const record of await agentActionsService.getActionsForRun(runId)) {
+                records.set(String(record.id), { ...record, action_id: String(record.id), status: record.status as ActionStatus });
+            }
+        } catch (error) {
+            logger(`agentActionOperations: could not read run ${runId}: ${error}`, 1);
+        }
+    }));
+    return records;
+}
+
+/**
+ * `actions` without those whose result the instance keeps (`unrecordedResults`):
+ * Zotero applied them already, whatever copy of the action the window pressed.
+ * They are shown applied.
+ */
+function withoutKept(get: Getter, set: Setter, actions: AgentAction[]): AgentAction[] {
+    const results = unrecordedResults();
+    const kept = actions.filter((action) => awaitsRecord(action) && !!results.get(action.id));
+    if (kept.length === 0) return actions;
+    for (const action of kept) logger(`agentActionOperations: action ${action.id} is applied in Zotero already; not applying it again`, 1);
+    showActionStates(get, set, kept.map((action) => ({ action_id: action.id, status: 'applied', result_data: results.get(action.id)!.resultData })));
+    return actions.filter((action) => !kept.includes(action));
+}
+
+/**
+ * The actions of `runId` still free to apply, by the server's current record.
+ * One applied elsewhere since the chat loaded it (another device) is left out
+ * and shown the way the server has it, so applying from a stale view does not
+ * write the change a second time. So is one whose result the instance keeps,
+ * checked before the read and again after it, which a result kept meanwhile
+ * may have overtaken.
+ */
+async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: string, actions: AgentAction[]): Promise<AgentAction[]> {
+    actions = withoutKept(get, set, actions);
     if (actions.length === 0) return actions;
-    let serverActions: Awaited<ReturnType<typeof agentActionsService.getActionsForRun>>;
-    try {
-        serverActions = await agentActionsService.getActionsForRun(runId);
-    } catch (error) {
-        logger(`agentActionOperations: could not read run ${runId}: ${error}`, 1);
-        return withoutKept(actions);
-    }
-    const byId = new Map(serverActions.map((serverAction) => [String(serverAction.id), serverAction]));
-    const appliedElsewhere = actions.flatMap((action) => {
-        const serverAction = byId.get(action.id);
-        if (!serverAction || !hasLiveResult(serverAction as Pick<AgentAction, 'status' | 'result_data' | 'error_details'>)) return [];
-        return [{ action, serverAction }];
+    const records = await serverRecords([runId]);
+    const appliedElsewhere = actions.filter((action) => {
+        const record = records.get(action.id);
+        return !!record && hasLiveResult(record);
     });
-    if (appliedElsewhere.length === 0) return withoutKept(actions);
-    for (const { action, serverAction } of appliedElsewhere) {
-        logger(`agentActionOperations: action ${action.id} is already ${serverAction.status} on the server; not applying it again`, 1);
-    }
-    showServerStates(get, set, appliedElsewhere.map(({ action, serverAction }) => ({
-        action_id: action.id,
-        status: serverAction.status as ActionStatus,
-        result_data: serverAction.result_data,
-        error_message: serverAction.error_message,
-        error_details: serverAction.error_details,
-    })));
-    // An imported reference also shows as in the library wherever it is
-    // listed, so no other button offers to import it again.
-    for (const { action, serverAction } of appliedElsewhere) {
+    for (const action of appliedElsewhere) {
+        const record = records.get(action.id)!;
+        logger(`agentActionOperations: action ${action.id} is already ${record.status} on the server; not applying it again`, 1);
+        // An imported reference also shows as in the library wherever it is
+        // listed, so no other button offers to import it again.
         const externalId = itemActionExternalId(action);
-        const result = serverAction.result_data;
+        const result = record.result_data;
         if (externalId && typeof result?.zotero_key === 'string') {
-            session.host.markExternalReferenceImported(set, externalId, {
+            sessionOf(get).host.markExternalReferenceImported(set, externalId, {
                 library_id: result.library_id,
                 zotero_key: result.zotero_key,
                 library_ref: result.library_ref,
             });
         }
     }
-    const skippedIds = new Set(appliedElsewhere.map(({ action }) => action.id));
-    return withoutKept(actions.filter((action) => !skippedIds.has(action.id)));
+    showActionStates(get, set, appliedElsewhere.map((action) => records.get(action.id)!));
+    return withoutKept(get, set, actions.filter((action) => !appliedElsewhere.includes(action)));
 }
 
 /**
@@ -437,37 +412,19 @@ export async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, r
  * since the chat read it) is left out and shown the way the server has it, so
  * a stale Undo does not undo the change again. One the server still has
  * waiting for its record (a result the instance keeps) is undone: Zotero has
- * the write. A failed read keeps every action, as Apply's does.
+ * the write.
  */
-async function withoutActionsUndoneElsewhere(scope: OperationScope, actions: AgentAction[]): Promise<AgentAction[]> {
-    const { get, set } = scope;
-    const runIds = [...new Set(actions.map((action) => action.run_id))];
-    const changed: AgentAction[] = [];
-    const states: ServerActionState[] = [];
-    const reads = await Promise.all(runIds.map((runId) => agentActionsService.getActionsForRun(runId).catch((error) => {
-        logger(`agentActionOperations: could not read run ${runId}: ${error}`, 1);
-        return null;
-    })));
-    for (const [index, runId] of runIds.entries()) {
-        const serverActions = reads[index];
-        if (!serverActions) continue;
-        const byId = new Map(serverActions.map((serverAction) => [String(serverAction.id), serverAction]));
-        for (const action of actions.filter((candidate) => candidate.run_id === runId)) {
-            const serverAction = byId.get(action.id) as Pick<AgentAction, 'status' | 'result_data' | 'error_message' | 'error_details'> | undefined;
-            if (!serverAction || awaitsRecord(serverAction as AgentAction) || hasLiveResult(serverAction)) continue;
-            logger(`agentActionOperations: action ${action.id} is ${serverAction.status} on the server; not undoing it again`, 1);
-            changed.push(action);
-            states.push({
-                action_id: action.id,
-                status: serverAction.status,
-                result_data: serverAction.result_data,
-                error_message: serverAction.error_message,
-                error_details: serverAction.error_details,
-            });
-        }
+async function withoutActionsUndoneElsewhere(get: Getter, set: Setter, actions: AgentAction[]): Promise<AgentAction[]> {
+    const records = await serverRecords(actions.map((action) => action.run_id));
+    const undoneElsewhere = actions.filter((action) => {
+        const record = records.get(action.id);
+        return !!record && !awaitsRecord(record) && !hasLiveResult(record);
+    });
+    for (const action of undoneElsewhere) {
+        logger(`agentActionOperations: action ${action.id} is ${records.get(action.id)!.status} on the server; not undoing it again`, 1);
     }
-    showServerStates(get, set, states);
-    return actions.filter((action) => !changed.includes(action));
+    showActionStates(get, set, undoneElsewhere.map((action) => records.get(action.id)!));
+    return actions.filter((action) => !undoneElsewhere.includes(action));
 }
 
 // =============================================================================
@@ -751,7 +708,7 @@ export const sessionUndoAgentActionsAtom = sessionAction('undoAgentActions',
         if (actions.length === 0) return { undone: [], failed: [] };
         const scope = operationScope(get, set, inputs);
         return withClaimed<UndoAgentActionsResult>(get, set, actions, (inProgress) => ({ undone: [], failed: [], inProgress }), async (claimed, persist) => {
-            const current = await withoutActionsUndoneElsewhere(scope, claimed);
+            const current = await withoutActionsUndoneElsewhere(get, set, claimed);
             if (current.length === 0) return { undone: [], failed: [] };
             return undoClaimed(scope, current, persist);
         });
@@ -853,10 +810,7 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
         if (undoableActions.length > 0) {
             persist(set(setAgentActionsToErrorAtom, undoableActions.map((candidate) => candidate.id), errorMessage, errorDetails));
         }
-        // Only a thrown failure sets fatalError — callers use it to point
-        // Retry back at undo instead of re-applying. Per-action batch
-        // failures above must not set it.
-        return { undone: [], failed: toFailures(actions, errorMessage, errorDetails), fatalError: errorMessage };
+        return { undone: [], failed: toFailures(actions, errorMessage, errorDetails) };
     }
 
     return { undone, failed };

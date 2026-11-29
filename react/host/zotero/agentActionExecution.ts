@@ -5,7 +5,7 @@ import type { AgentAction } from '../../agents/agentActions';
 import { mergeItemsChoicesAtom } from '../../atoms/mergeItemsChoices';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../../src/services/agentRuns/sessionPort';
-import { agentActionsInProgressAtom, threadAgentActionsAtom } from '../../../src/services/agentRuns/chatAgentActions';
+import { threadAgentActionsAtom } from '../../../src/services/agentRuns/chatAgentActions';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import {
     sessionApplyAgentActionsAtom,
@@ -29,7 +29,7 @@ export type {
     RefreshMergeProposalsResult,
     UndoAgentActionsResult,
 } from '../../../src/services/agentRuns/agentActionOperations';
-export { getThreadIdForRun } from '../../../src/services/agentRuns/chatAgentActions';
+export { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
 
 /**
  * Apply / undo / reject for stored agent actions, as write atoms so any
@@ -42,34 +42,6 @@ export { getThreadIdForRun } from '../../../src/services/agentRuns/chatAgentActi
  * shows another chat or closes meanwhile. `chat` names that session for an
  * operation that is one of several started by one click.
  */
-
-/**
- * Action ids an operation is writing, in this window or another one: the
- * session's (`agentActionsInProgressAtom`), as this window shows them.
- *
- * A terminal run's pending action is offered by every surface that can reach it —
- * the in-stream card and the changes card both show Apply, and so does every
- * window that shows the chat — and an action stays `pending` until its write
- * finishes and the ack lands. Surfaces read this to disable their controls, and
- * the session skips an action an operation already holds, so a second click
- * never duplicates the mutation, and a reject never lands on an action whose
- * write is still running.
- */
-export const inFlightAgentActionIdsAtom = agentActionsInProgressAtom;
-
-/**
- * Whether an operation left `actionId` because another one is writing it,
- * rather than because it is settled already. A group that writes its actions
- * in order (the edits of one note) stops there: the ones after it depend on it.
- */
-export function isWrittenElsewhere(result: { inProgress?: string[] }, actionId: string): boolean {
-    return !!result.inProgress?.includes(actionId);
-}
-
-/** The session of the chat this window shows: operations started now go to it. */
-export function chatAtClick(): SessionPort {
-    return getSessionPort();
-}
 
 const isNoteAction = (actionType: string) =>
     actionType === 'edit_note' || actionType === 'edit_note_batch' || actionType === 'create_note';

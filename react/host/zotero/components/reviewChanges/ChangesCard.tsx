@@ -10,7 +10,7 @@ import {
 } from '../../../../atoms/messageUIState';
 import {
     applyAgentActionsAtom,
-    inFlightAgentActionIdsAtom,
+    agentActionsInProgressAtom,
     rejectAgentActionsAtom,
 } from '../../agentActionExecution';
 import {
@@ -80,7 +80,7 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
     // in-stream card for the same tool call). Whether *this* card is running a bulk
     // apply stays local — a shared flag left set by a pane that went away would
     // disable the card for good, since loading a thread does not reset it.
-    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
     const writingRows = rows.filter((row) => row.actions.some((action) => inFlightActionIds.has(action.id)));
     const hasWritingRow = writingRows.length > 0;
     const hasPendingRows = hasPendingReviewRows(rows);

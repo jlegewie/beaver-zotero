@@ -28,6 +28,7 @@ import { pendingQuestionsAtom, type PendingQuestion } from '@beaver/agent-core/r
 import type { AskUserQuestionAnswer } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PendingApproval } from '@beaver/agent-ui/host';
 import { pendingApprovalsAtom } from '../../agents/agentActions';
+import { isUndoable } from '@beaver/agent-core/agents/agentActionTypes';
 import { useStopRun } from '../../hooks/useStopRun';
 import { useVisibleReconnect } from '../../hooks/useVisibleReconnect';
 import { useReattachResolutionView } from '../agentRuns/RunResolutionNotices';
@@ -305,8 +306,7 @@ function useCreditControls(confirmation: PendingCreditConfirmation | null) {
 /** The row's label and title, worded as the sidebar's artifacts list words them. */
 function describeArtifact(row: ReviewRow): { label: string; title: string | null } {
     const [first] = row.actions;
-    const isInEffect = row.actions.some((action) => action.status === 'applied'
-        || (action.status === 'error' && action.result_data != null));
+    const isInEffect = row.actions.some(isUndoable);
     return {
         label: getActionLabel(row.actionType, first.proposed_data, isInEffect),
         title: getActionTitle(row.actionType, first.proposed_data, null, row.actions),

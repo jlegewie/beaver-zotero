@@ -6,6 +6,7 @@ import { toolResultAtom } from '@beaver/agent-core/run-state/atoms';
 import {
     AgentAction,
     agentActionsForToolcallAtom,
+    errorKeepsChange,
     noPendingApprovalsCoveredCountAtom,
     pendingApprovalsCoveredByFullAccessCountAtom,
     removePendingApprovalAtom,
@@ -29,7 +30,7 @@ import {
 } from '../../../atoms/messageUIState';
 import {
     applyAgentActionsAtom,
-    inFlightAgentActionIdsAtom,
+    agentActionsInProgressAtom,
     refreshMergeProposalsAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
@@ -79,7 +80,6 @@ import {
     actionCardProgressMessage,
     createdItemsFullText,
     createItemsFullTextSummary,
-    hasFailedUndo,
     getStatusConfig,
     STALE_APPLY_ANYWAY_TOOLTIP,
     staleProposalDetail,
@@ -196,7 +196,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
 
     const [isProcessingApproval, setIsProcessingApproval] = useState(false);
     const [isProcessingAction, setIsProcessingAction] = useState(false);
-    const [isUndoError, setIsUndoError] = useState(false);
     const [isExternallyProcessing, setIsExternallyProcessing] = useState(false);
     const [clickedButton, setClickedButton] = useState<'approve' | 'applyAnyway' | 'reject' | 'undo' | 'refresh' | null>(null);
     const prevPendingApprovalRef = useRef<PendingApproval | null>(pendingApproval);
@@ -372,7 +371,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     // An answer to this parked card is on its way to the run that resumes it.
     const isParkedAnswerPending = useAtomValue(pendingParkedAnswerIdsAtom).has(toolcallId);
     // An operation on these actions is running, started here or in another window.
-    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
     const isWriting = actions.some((candidate) => inFlightActionIds.has(candidate.id));
     const isProcessing = isProcessingApproval || isProcessingAction || isExternallyProcessing || isParkedAnswerPending || isWriting;
     const actionDisplayStatus = action ? getCreateAnnotationsDisplayStatus(action) : null;
@@ -395,9 +394,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
             ? { ...baseConfig, showRetry: false }
             : baseConfig;
     const showRefresh = isStaleMerge && !isConfirmAction && status === 'error';
-    // Read off the records, like the Library changes row, so the choice between
-    // re-applying and retrying undo survives a remount.
-    const isUndoRetry = isUndoError || hasFailedUndo(actions);
+    const isUndoRetry = actions.some(errorKeepsChange);
 
     // Every action on this card has settled, but the tool call has not returned:
     // the backend is still working on it (`create_items` holds its result while
@@ -517,7 +514,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     const applyActions = useCallback(async (skipStaleCheck: boolean) => {
         if (actions.length === 0 || isProcessing) return;
 
-        setIsUndoError(false);
         setIsProcessingAction(true);
         setClickedButton(skipStaleCheck ? 'applyAnyway' : 'approve');
         try {
@@ -548,8 +544,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         setIsProcessingAction(true);
         setClickedButton('undo');
         try {
-            const result = await undoAgentActions({ actions });
-            if (result.fatalError) setIsUndoError(true);
+            await undoAgentActions({ actions });
         } finally {
             setIsProcessingAction(false);
             setClickedButton(null);
@@ -571,7 +566,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
 
     const handleRetry = useCallback(async () => {
         if (isUndoRetry) {
-            setIsUndoError(false);
             await handleUndo();
         } else {
             await handleApplyPending();

@@ -38,6 +38,7 @@ import type { ExecutedAction, WSUndeliveredActionsInfo } from '@beaver/agent-cor
 import { agentActionsService, type AckActionLink, type AckSkippedAction } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { assertCredentialGeneration, getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { getSearchableLibraryIds, isLibraryAccessReady } from '../agentDataProvider/utils';
+import type { ActionState } from './chatAgentActions';
 import { getPref, setPref } from '../../utils/prefs';
 
 /**
@@ -124,8 +125,8 @@ export type UnrecordedResultsEvent =
         kind: 'settled';
         runId: string;
         threadId: string | null;
-        /** Each action as the server now has it, by id. */
-        states: Array<[string, Partial<AgentAction>]>;
+        /** Each action as the server now has it. */
+        states: ActionState[];
         /** Actions nothing changed while the request was out: only these take their state. */
         untouched: string[];
         /** Actions built from their execute request, to replace with the server's copy. */
@@ -133,7 +134,7 @@ export type UnrecordedResultsEvent =
     };
 
 /** The signed-in account's user, whose kept results are shown and sent. */
-export function signedInUserId(): string | null {
+function signedInUserId(): string | null {
     return Zotero.Beaver?.account?.getSnapshot().session?.user?.id ?? null;
 }
 
@@ -173,7 +174,7 @@ function admissible(entry: UnrecordedResult, judge: RunScope): boolean {
 }
 
 /** Whether nothing has settled `action` since it was sent to Zotero: it waits for its result to be recorded. */
-export function awaitsRecord(action: AgentAction): boolean {
+export function awaitsRecord(action: Pick<AgentAction, 'status'> & { error_details?: Record<string, any> | null }): boolean {
     return action.status === 'pending' || isUnconfirmedAction(action);
 }
 
@@ -189,17 +190,6 @@ export function withKeptResult(action: AgentAction, entry: UnrecordedResult | nu
         result_data: entry.resultData,
         error_message: undefined,
         error_details: undefined,
-    };
-}
-
-/** `action` as the server has it: each field set, since a copied state omits empty ones. */
-export function withServerState(action: AgentAction, state: Partial<AgentAction>): AgentAction {
-    return {
-        ...action,
-        status: state.status ?? action.status,
-        result_data: state.result_data ?? undefined,
-        error_message: state.error_message ?? undefined,
-        error_details: state.error_details ?? undefined,
     };
 }
 
@@ -258,11 +248,13 @@ export class UnrecordedResults {
         // Reported as the instance shut down (a write that settled late):
         // stored for the next start, which shows and sends it.
         if (this.disposed) return;
-        await this.tell({ kind: 'recorded', runId: info.runId, threadId: threadId ?? null, entries: kept });
+        const userId = signedInUserId();
+        const shown = kept.filter(([, entry]) => entry.userId === userId);
+        if (shown.length > 0) await this.tell({ kind: 'recorded', runId: info.runId, threadId: threadId ?? null, entries: shown });
         await this.send(info.runId);
     }
 
-    /** The signed-in account's kept results. */
+    /** The signed-in account's kept results: the only ones shown and sent. */
     entries(): Map<string, UnrecordedResult> {
         const userId = signedInUserId();
         return new Map([...this.results].filter(([, entry]) => entry.userId === userId));
@@ -331,9 +323,7 @@ export class UnrecordedResults {
      */
     resume(): void {
         this.retryNow();
-        const userId = signedInUserId();
-        const runIds = [...this.results.values()].filter((entry) => entry.userId === userId).map((entry) => entry.runId);
-        for (const runId of new Set(runIds)) void this.send(runId);
+        for (const runId of new Set([...this.entries().values()].map((entry) => entry.runId))) void this.send(runId);
     }
 
     /** Re-send waiting results now, e.g. once the backend answered again. */
@@ -424,7 +414,7 @@ export class UnrecordedResults {
         for (let attempt = 0; !this.disposed; attempt++) {
             // Another account's results stay kept, for when it signs in again.
             const now = currentRunScope();
-            const entries = [...this.results].filter(([, entry]) => entry.runId === runId && entry.userId === now.userId);
+            const entries = [...this.entries()].filter(([, entry]) => entry.runId === runId);
             const generation = getCredentialGeneration();
             const known = entries.filter(([, entry]) => !entry.unknownToServer);
             const sendable = known.filter(([, entry]) => mayLeaveComputer(entry, now));
@@ -486,21 +476,15 @@ export class UnrecordedResults {
         skipped: AckSkippedAction[],
         sent: Array<[string, UnrecordedResult]>,
     ): Promise<void> {
-        const states = new Map<string, Partial<AgentAction>>(links.map((link) => [link.action_id, {
+        const states = new Map<string, ActionState>(links.map((link) => [link.action_id, {
+            action_id: link.action_id,
             status: 'applied',
             result_data: link.result_data,
-            error_message: undefined,
-            error_details: undefined,
         }]));
         const missing = new Set<string>();
         for (const left of skipped) {
             if (left.status) {
-                states.set(left.action_id, {
-                    status: left.status,
-                    result_data: left.result_data ?? undefined,
-                    error_message: left.error_message ?? undefined,
-                    error_details: left.error_details ?? undefined,
-                } as Partial<AgentAction>);
+                states.set(left.action_id, { ...left, status: left.status });
             } else {
                 states.delete(left.action_id);
                 missing.add(left.action_id);
@@ -523,7 +507,7 @@ export class UnrecordedResults {
             kind: 'settled',
             runId,
             threadId: sent.find(([, entry]) => entry.threadId)?.[1].threadId ?? null,
-            states: [...states],
+            states: [...states.values()],
             untouched,
             replace,
         });

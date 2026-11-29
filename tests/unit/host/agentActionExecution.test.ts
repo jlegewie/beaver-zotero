@@ -50,7 +50,7 @@ import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agen
 import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { isStaleProposal, staleProposalError } from '../../../src/services/manualActions/staleProposal';
 import { mergeItemsChoicesAtom } from '../../../react/atoms/mergeItemsChoices';
-import { RunSession, installRunSession } from '../../../src/services/agentRuns/runSession';
+import { RunSession, getSessionPort, installRunSession } from '../../../src/services/agentRuns/runSession';
 import { createSessionPort } from '../../../src/services/agentRuns/sessionPort';
 import { createViewerRunHost } from '../../../src/services/agentRuns/runViewer';
 import { ACK_TIMEOUT_MS, UnrecordedResults, unrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
@@ -58,9 +58,6 @@ import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
 import { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
 import {
     applyAgentActionsAtom,
-    chatAtClick,
-    inFlightAgentActionIdsAtom,
-    isWrittenElsewhere,
     linkExistingItemAtom,
     refreshMergeProposalsAtom,
     rejectAgentActionsAtom,
@@ -171,7 +168,7 @@ describe('note-edit action execution', () => {
 
         // Let the operation reach the note write, then reject meanwhile.
         await vi.waitFor(() => expect(finishApply).toBeTypeOf('function'));
-        expect(store.get(inFlightAgentActionIdsAtom).has(pendingAction.id)).toBe(true);
+        expect(store.get(agentActionsInProgressAtom).has(pendingAction.id)).toBe(true);
         store.set(rejectAgentActionsAtom, { actions: [pendingAction] });
         expect(store.get(threadAgentActionsAtom)[0].status).toBe('pending');
 
@@ -179,7 +176,7 @@ describe('note-edit action execution', () => {
         await applyPromise;
 
         expect(store.get(threadAgentActionsAtom)[0].status).toBe('applied');
-        expect(store.get(inFlightAgentActionIdsAtom).has(pendingAction.id)).toBe(false);
+        expect(store.get(agentActionsInProgressAtom).has(pendingAction.id)).toBe(false);
     });
 });
 
@@ -373,7 +370,7 @@ describe('refreshing a stale merge proposal', () => {
         expect(refreshed.proposed_data).toEqual(fresh);
         expect(refreshed.error_message).toBeUndefined();
         expect(refreshed.error_details).toBeUndefined();
-        expect(store.get(inFlightAgentActionIdsAtom).size).toBe(0);
+        expect(store.get(agentActionsInProgressAtom).size).toBe(0);
     });
 
     it('applies the refreshed proposal, not the stale one', async () => {
@@ -559,7 +556,7 @@ describe('an apply whose result the transport refuses because the account change
         expect(result.applied).toEqual([]);
         expect(result.fatalError).toBeUndefined();
         expect(agentActionsService.updateAction).not.toHaveBeenCalled();
-        expect(store.get(inFlightAgentActionIdsAtom).size).toBe(0);
+        expect(store.get(agentActionsInProgressAtom).size).toBe(0);
         // The previous account's result is not kept for the account signed in now.
         signedIn = 'user-1';
         expect(kept.get(pending.id)).toBeUndefined();
@@ -629,7 +626,7 @@ describe('an apply whose acknowledgement gets no answer from the server', () => 
             const applying = store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
             await vi.advanceTimersByTimeAsync(ACK_TIMEOUT_MS);
             expect((await applying).applied).toEqual([pending.id]);
-            expect(store.get(inFlightAgentActionIdsAtom).size).toBe(0);
+            expect(store.get(agentActionsInProgressAtom).size).toBe(0);
             // Kept, and sent again for the server to record.
             expect(vi.mocked(agentActionsService.acknowledgeActions).mock.calls[1]?.[2]).toMatchObject({ onlyUndecided: true });
         } finally {
@@ -931,7 +928,7 @@ describe('a change made after the window moved to another chat', () => {
     it('goes to the chat of a group\'s click when the group names it', async () => {
         const pending = action();
         const clicked = chatWith([pending]);
-        const chat = chatAtClick();
+        const chat = getSessionPort();
         const later = chatWith([]);
         operations.executeEditNoteAction.mockResolvedValueOnce({ library_id: 1, zotero_key: 'NOTEKEY9' } as any);
 
@@ -957,14 +954,14 @@ describe('an action another operation is writing', () => {
         store.set(agentActionsInProgressAtom, new Set([busy.id]));
 
         const refused = await store.set(applyAgentActionsAtom, { actions: [busy], runId: 'run-1' });
-        expect(isWrittenElsewhere(refused, busy.id)).toBe(true);
+        expect(refused.inProgress).toContain(busy.id);
         // Applied on another device since: left out, but not written elsewhere now.
         vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{ ...settled, status: 'applied', result_data: { zotero_key: 'X' } }] as any);
         const skipped = await store.set(applyAgentActionsAtom, { actions: [settled], runId: 'run-1' });
         expect(skipped.applied).toEqual([]);
-        expect(isWrittenElsewhere(skipped, settled.id)).toBe(false);
+        expect(skipped.inProgress ?? []).not.toContain(settled.id);
         // The other operation still holds its action.
-        expect(store.get(inFlightAgentActionIdsAtom)).toEqual(new Set([busy.id]));
+        expect(store.get(agentActionsInProgressAtom)).toEqual(new Set([busy.id]));
     });
 
     it('is left out of an apply, without failing the rest', async () => {
@@ -1206,7 +1203,7 @@ describe('annotations of the older per-annotation types', () => {
         const store = chatWith([first, second]);
         let held: ReadonlySet<string> | undefined;
         vi.mocked(writeAnnotationsInReader).mockImplementationOnce(async () => {
-            held = store.get(inFlightAgentActionIdsAtom);
+            held = store.get(agentActionsInProgressAtom);
             return {
                 successes: [{ actionId: 'h1', result: { library_id: 1, zotero_key: 'ANNOT001', attachment_key: 'PDF12345' } }],
                 failures: [{ actionId: 'h2', error: 'Reader changed to another attachment' }],
@@ -1221,7 +1218,7 @@ describe('annotations of the older per-annotation types', () => {
         const shown = store.get(threadAgentActionsAtom);
         expect(shown[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'ANNOT001' } });
         expect(shown[1]).toMatchObject({ status: 'error', error_message: 'Reader changed to another attachment' });
-        expect(store.get(inFlightAgentActionIdsAtom).size).toBe(0);
+        expect(store.get(agentActionsInProgressAtom).size).toBe(0);
     });
 
     it('are not written in a library excluded from Beaver', async () => {

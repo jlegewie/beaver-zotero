@@ -4,6 +4,7 @@ import { AgentRunStatus, ToolCallPart } from '@beaver/agent-core/agents/types';
 import {
     AgentAction,
     agentActionsForToolcallAtom,
+    errorKeepsChange,
     pendingApprovalForToolcallAtom,
     removePendingApprovalAtom,
 } from '../../../agents/agentActions';
@@ -24,12 +25,12 @@ import {
 } from '../../../utils/noteEditorDiffPreview';
 import { isDiffPreviewLive } from '../../../utils/diffPreviewCoordinator';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { PreviewData, STATUS_CONFIGS, buildPreviewData, getStatusConfig, hasFailedUndo } from './agentActionViewHelpers';
+import { PreviewData, STATUS_CONFIGS, buildPreviewData, getStatusConfig } from './agentActionViewHelpers';
 import { useApprovalRecovery } from './useApprovalRecovery';
 import { isStaleNoteEdit } from './editNoteErrors';
 import {
     applyAgentActionsAtom,
-    inFlightAgentActionIdsAtom,
+    agentActionsInProgressAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
 } from '../agentActionExecution';
@@ -183,7 +184,7 @@ export function useEditNoteActions({
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
-    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
     const isRunPending = useAtomValue(isWSChatPendingAtom);
 
     const actions = precomputed?.actions
@@ -412,7 +413,7 @@ export function useEditNoteActions({
                 logger(`useEditNoteActions: Undone ${action.action_type} action ${action.id}`, 1);
                 return;
             }
-            const errorMessage = result.failed[0]?.error ?? result.fatalError;
+            const errorMessage = result.failed[0]?.error;
             // Undone elsewhere already, or another window is undoing it: nothing failed.
             if (!errorMessage) return;
             logger(`useEditNoteActions: Failed to undo edit_note action ${action.id}: ${errorMessage}`, 1);
@@ -428,7 +429,7 @@ export function useEditNoteActions({
     }, [action, isProcessing, onUndoErrorChange, toolcallId, undoAgentActions]);
 
     const handleRetry = useCallback(async () => {
-        if (action && hasFailedUndo([action])) {
+        if (action && errorKeepsChange(action)) {
             await handleUndo();
             return;
         }

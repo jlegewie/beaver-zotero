@@ -25,7 +25,7 @@ import {
     undoAgentActionAtom,
     upsertAgentActionsAtom,
 } from '../../../src/services/agentRuns/chatAgentActions';
-import { sessionUndoAgentActionsAtom, withoutActionsAppliedElsewhere } from '../../../src/services/agentRuns/agentActionOperations';
+import { sessionApplyAgentActionsAtom, sessionUndoAgentActionsAtom } from '../../../src/services/agentRuns/agentActionOperations';
 import { installWindowStoreRunSession } from '../../helpers/windowRunSession';
 
 type Copy = 'pending' | 'unconfirmed' | 'applied' | 'undone' | 'rejected' | 'error';
@@ -48,6 +48,14 @@ function chatSession() {
     const chat = createStore();
     installWindowStoreRunSession(chat);
     return chat;
+}
+
+/** Press Apply on `actions` in the chat; resolves to the library writes it ran. */
+async function pressApply(chat: ReturnType<typeof createStore>, actions: any[]) {
+    const run = vi.fn(async () => ({ library_id: 1, zotero_key: 'WRITTEN1' }));
+    (globalThis as any).Zotero.Beaver.libraryOperations = { run };
+    await chat.set(sessionApplyAgentActionsAtom, { actions, runId: 'run-1' });
+    return run.mock.calls;
 }
 
 let results: UnrecordedResults;
@@ -310,7 +318,7 @@ describe('a stale copy pressed anyway', () => {
         vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([{ ...action('applied') }] as any);
         const chat = chatSession();
         chat.set(threadAgentActionsAtom, [action('undone')]);
-        expect(await withoutActionsAppliedElsewhere(chat.get, chat.set, 'run-1', [action('undone')])).toEqual([]);
+        expect(await pressApply(chat, [action('undone')])).toEqual([]);
         expect(chat.get(threadAgentActionsAtom)[0].status).toBe('applied');
     });
 });

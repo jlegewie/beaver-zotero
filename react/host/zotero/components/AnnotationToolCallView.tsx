@@ -41,11 +41,11 @@ import {
 import {
     actionInSession,
     applyAgentActionsAtom,
-    chatAtClick,
-    inFlightAgentActionIdsAtom,
+    agentActionsInProgressAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
 } from '../agentActionExecution';
+import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { isNoteAnnotationToolResult, isHighlightAnnotationToolResult } from '@beaver/agent-core/run-state/toolResultTypes';
 
 // =============================================================================
@@ -361,7 +361,7 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
     const panelState = panelStates[toolCallId] ?? defaultAnnotationPanelState;
     const { resultsVisible } = panelState;
     // The annotations an operation is writing, from this window or another one.
-    const inFlight = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlight = useAtomValue(agentActionsInProgressAtom);
     const isApplyingAnnotations = annotations.some((annotation) => inFlight.has(annotation.id));
     const attachmentTitle = useAtomValue(useMemo(() => annotationAttachmentTitleAtom(toolCallId), [toolCallId]));
 
@@ -425,7 +425,7 @@ export const AnnotationToolCallView: React.FC<AnnotationToolCallViewProps> = ({ 
     const handleApplyAnnotations = useCallback(async (annotationId?: string) => {
         const toApply = annotations.filter((a) => a.status !== 'applied' && (!annotationId || a.id === annotationId));
         if (toApply.length === 0) return;
-        const chat = chatAtClick();
+        const chat = getSessionPort();
         try {
             const { applied } = await applyAgentActions({ actions: toApply, runId, chat });
             setAnnotationPanelState({ key: toolCallId, updates: { resultsVisible: true } });

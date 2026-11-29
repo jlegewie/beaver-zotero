@@ -25,7 +25,7 @@ import {
     undoAgentActionAtom,
     withUnrecordedResults,
 } from '../../../src/services/agentRuns/chatAgentActions';
-import { withoutActionsAppliedElsewhere } from '../../../src/services/agentRuns/agentActionOperations';
+import { sessionApplyAgentActionsAtom } from '../../../src/services/agentRuns/agentActionOperations';
 import { installWindowStoreRunSession } from '../../helpers/windowRunSession';
 
 /** The store of a chat's session, which every window that shows the chat renders. */
@@ -33,6 +33,14 @@ function chatSession() {
     const chat = createStore();
     installWindowStoreRunSession(chat);
     return chat;
+}
+
+/** Press Apply on `actions` in the chat; resolves to the library writes it ran. */
+async function pressApply(chat: ReturnType<typeof createStore>, actions: any[]) {
+    const run = vi.fn(async () => ({ library_id: 1, zotero_key: 'WRITTEN1' }));
+    (globalThis as any).Zotero.Beaver.libraryOperations = { run };
+    await chat.set(sessionApplyAgentActionsAtom, { actions, runId: 'run-1' });
+    return run.mock.calls;
 }
 
 const info = {
@@ -289,8 +297,7 @@ describe('results of writes that never reached the server', () => {
         const pending = { ...unconfirmed, status: 'pending', error_details: undefined };
         const chat = chatSession();
         chat.set(threadAgentActionsAtom, [pending]);
-        const free = await withoutActionsAppliedElsewhere(chat.get, chat.set, 'run-1', [pending]);
-        expect(free).toEqual([]);
+        expect(await pressApply(chat, [pending])).toEqual([]);
         expect(read).not.toHaveBeenCalled();
         expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
     });
@@ -357,7 +364,7 @@ describe('results of writes that never reached the server', () => {
             });
             const chat = chatSession();
             chat.set(threadAgentActionsAtom, [pending]);
-            expect(await withoutActionsAppliedElsewhere(chat.get, chat.set, 'run-1', [pending])).toEqual([]);
+            expect(await pressApply(chat, [pending])).toEqual([]);
             expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'NOTE1234' } });
         });
 

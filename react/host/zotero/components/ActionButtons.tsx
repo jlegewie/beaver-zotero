@@ -43,7 +43,8 @@ import { isOpenAlexWorkId } from '@beaver/agent-core/citations/externalRecords';
 import { primaryExternalUrl } from '@beaver/agent-core/citations/externalRecordDisplay';
 import { trialDetails, workDetails } from '@beaver/agent-core/types/externalReferences';
 import { currentThreadIdAtom } from '../../../atoms/threads';
-import { applyAgentActionsAtom, chatAtClick, inFlightAgentActionIdsAtom, selectAppliedItem } from '../agentActionExecution';
+import { applyAgentActionsAtom, agentActionsInProgressAtom, selectAppliedItem } from '../agentActionExecution';
+import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { searchableLibraryIdsAtom } from '../../../atoms/profile';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { ExternalReferenceActionMode, ExternalReferenceActionsProps } from '@beaver/agent-ui/host/types';
@@ -98,7 +99,7 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
     // or window, whatever it shows meanwhile (an apply shows it applied before
     // the server records it).
     const proposalInFlight = useAtomValue(useMemo(() => atom((get) => {
-        const inFlight = get(inFlightAgentActionIdsAtom);
+        const inFlight = get(agentActionsInProgressAtom);
         return !!item.source_id && inFlight.size > 0 && get(threadAgentActionsAtom).some((action) =>
             inFlight.has(action.id) && isItemCreatingAgentAction(action) && itemActionExternalId(action) === item.source_id);
     }), [item.source_id]));
@@ -131,7 +132,7 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
             // applied, or why it failed.
             const matchingAction = item.source_id ? getPendingCreateItemAction(item.source_id) : null;
             if (matchingAction) {
-                const chat = chatAtClick();
+                const chat = getSessionPort();
                 const result = await applyAgentActions({ actions: [matchingAction], runId: matchingAction.run_id, chat });
                 const failure = result.failed[0];
                 if (result.applied.length > 0) {
