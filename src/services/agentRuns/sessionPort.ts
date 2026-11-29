@@ -20,6 +20,7 @@ import type { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
+import type { Refusal, WindowMessages } from './outgoingMessages';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { isRunActive } from '@beaver/agent-core/agents/types';
@@ -60,12 +61,10 @@ export interface WriterScope {
     beginPending(): void;
     /**
      * Start the run of an assembled message. `onAccepted` runs once the run is
-     * installed. A session with a registry gives a message the server
-     * refuses back to its chat itself (`RunSession.messageOutcome`); only a
-     * session installed in the window's own realm (unit tests) uses what
-     * `onAccepted` returns to put the composer back.
+     * installed, unless the window closed meanwhile. A message the server
+     * refuses goes back to its chat through the instance (`OutgoingMessages`).
      */
-    startMessageRun(submission: MessageSubmission, onAccepted?: () => (() => void) | undefined): Promise<void>;
+    startMessageRun(submission: MessageSubmission, onAccepted?: () => void): Promise<void>;
 }
 
 export interface SessionPort {
@@ -122,27 +121,24 @@ export interface SessionPort {
      * whether it was refused.
      */
     refuseAtCapacity(sendToken?: string | null): boolean;
-    /** Why the chat last refused to start writing, as it told the windows that view it; null when it did not. */
-    lastRefusal(): { title: string; text: string } | null;
-    /** Why the chat refused send `token`, when it did (`RunSession.messageRefused`). */
-    sendRefusal(token: string): { title: string; text: string } | null;
+    /** Why the chat refused send `token`, when it did (`SessionMessages.refused`). */
+    sendRefusal(token: string): Refusal | null;
     /** How many Stops the session was asked for: one asked while a message is prepared is the user's, and stops it quietly. */
     stops(): number;
     /**
      * Keep a message the window sent that never got to the server, for its
      * chat: the window that sent it is told, and the chat's message box gets
-     * it back when a window opens the chat. Returns false where no instance
-     * keeps messages (the window then keeps the draft itself).
+     * it back when a window opens the chat.
      */
-    keepUnsentMessage(draft: UnsentDraft, reason: string | null, options?: { silent?: boolean }): boolean;
+    keepUnsentMessage(draft: UnsentDraft, reason: string | null, options?: { silent?: boolean }): void;
     /**
      * A message of the window is on its way, with what its message box held:
      * the instance follows it until its outcome is known, and gives it back
      * to its chat if it is not sent, also once the window has closed. Returns
      * the send's token for the submission (`sendToken`) and
-     * `sendNotInstalled`, or null where no instance follows sends.
+     * `sendNotInstalled`.
      */
-    beginSend(draft: UnsentDraft): string | null;
+    beginSend(draft: UnsentDraft): string;
     /**
      * An edited message is sent (`prompt`: its text and chips as the user
      * left them): the instance follows it from the click, as it follows a
@@ -151,7 +147,7 @@ export interface SessionPort {
      * `sendNotInstalled` when the edit stays with it; once the session has
      * the edit, the session follows it.
      */
-    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string | null;
+    beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
     /**
      * The send of `beginSend` ended before its run was installed. Returns
      * whether its message is the window's to put back in its message box:
@@ -159,7 +155,7 @@ export interface SessionPort {
      * the send, and its chat is not gone or being deleted. Otherwise the
      * instance gives it back itself (to its chat, or for a new chat once its
      * chat is gone); `silent` after the user's own Stop, without telling the
-     * window. Without an instance, returns `inMessageBox`.
+     * window.
      */
     sendNotInstalled(token: string, inMessageBox: boolean, reason: string | null, options?: { silent?: boolean }): boolean;
     /**
@@ -229,8 +225,6 @@ function copyArgs(args: unknown[]): unknown[] {
 
 /** How a window's port reports to the registry. */
 export interface SessionPortOptions {
-    /** Whether the window that holds the port still views the session; a composer restore without a registry is dropped once it does not. */
-    viewerAttached?: () => boolean;
     /** Whether the window that holds the port sent the session's latest message. */
     isOrigin?: () => boolean;
     /** The window issued a command: the session's dialogs show there. */
@@ -240,24 +234,11 @@ export interface SessionPortOptions {
      * go there, and runs the session starts on its own use `model`.
      */
     onSend?: (model: ModelConfig | null) => void;
-    /** Keep a message of the window that never got to the server (`keepUnsentMessage`). */
-    onKeepUnsent?: (draft: UnsentDraft, reason: string | null, silent: boolean) => void;
-    /** A message of the window is on its way (`beginSend`); returns its token. */
-    beginSend?: (draft: UnsentDraft) => string;
-    /** An edited message of the window is on its way (`beginEdit`); returns its token. */
-    beginEdit?: (prompt: { content?: string; attachments?: MessageAttachment[] }) => string;
-    /** The run of send `token` is installed. */
-    sendInstalled?: (token: string, runId: string) => void;
-    /** The send ended before its run was installed (`sendNotInstalled`); returns whether the message is the window's to put back. */
-    sendNotInstalled?: (token: string, inMessageBox: boolean, reason: string | null, silent: boolean) => boolean;
     /**
-     * Whether send `token` may still go on its way (`SessionPort.sendGoesOn`).
-     * A send that may not claims no writer, changes nothing of its chat and
-     * installs no run.
+     * The window's messages in the session's chat (`OutgoingMessages`). A port
+     * without them (the registry's own) sends no message of a window.
      */
-    sendGoesOn?: (token: string) => boolean;
-    /** The user stopped send `token` (`SessionPort.cancelSend`). */
-    cancelSend?: (token: string) => void;
+    messages?: WindowMessages;
     /** The window that holds the port, as the viewer it registered: it already shows its own changes. */
     viewer?: () => RunViewer | null;
     /**
@@ -268,8 +249,6 @@ export interface SessionPortOptions {
     untilDetached?: <T>(promise: Promise<T>) => Promise<T | Detached>;
     /** Whether the window that holds the port has detached. */
     detached?: () => boolean;
-    /** Why the chat refused send `token` (`SessionPort.sendRefusal`). */
-    sendRefusal?: (token: string) => { title: string; text: string } | null;
 }
 
 const canceled = (message: string) => Object.assign(new Error(message), { code: 'thread_operation_canceled' });
@@ -277,9 +256,12 @@ const canceled = (message: string) => Object.assign(new Error(message), { code: 
 /** The port of `session` for one window. */
 export function createSessionPort(session: RunSession, options: SessionPortOptions = {}): SessionPort {
     const { store } = session;
-    const viewerAttached = options.viewerAttached ?? (() => true);
     const command = (): void => options.onCommand?.();
-    const goesOn = (token: string | null | undefined): boolean => !token || !options.sendGoesOn || options.sendGoesOn(token);
+    const messages = (): WindowMessages => {
+        if (!options.messages) throw new Error('This port sends no message of a window');
+        return options.messages;
+    };
+    const goesOn = (token: string | null | undefined): boolean => !token || !options.messages || options.messages.goesOn(token);
     const detached = (): boolean => !!options.detached?.();
     return {
         sessionId: session.id,
@@ -343,19 +325,8 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
                         if (!goesOn(copied.sendToken)) throw canceled('The message no longer goes');
                         options.onSend?.(copied.model);
                         started = startMessageRun(session, store.get, guardedSessionSet, copied, () => {
-                            // The message's run is installed; the server has yet to admit it.
-                            const runId = (store.get(activeRunAtom) as { id?: string } | null)?.id;
-                            if (copied.sendToken && runId) options.sendInstalled?.(copied.sendToken, runId);
                             // A window that closed meanwhile has no message box to clear.
-                            const restore = detached() ? undefined : onAccepted?.();
-                            if (!restore) return undefined;
-                            // With a registry the session gives a refused message
-                            // back itself (`pendingMessage`), and the socket keeps
-                            // no window callback.
-                            if (session.messageOutcome) return () => {};
-                            return () => {
-                                if (viewerAttached()) restore();
-                            };
+                            if (!detached()) onAccepted?.();
                         });
                         return started;
                     },
@@ -384,20 +355,14 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
             command();
             return refuseAtCapacity(session, 'message', sendToken ?? null);
         },
-        lastRefusal: () => session.lastRefusal,
-        sendRefusal: (token) => options.sendRefusal?.(token) ?? null,
+        sendRefusal: (token) => messages().refusal(token),
         stops: () => session.stops,
-        keepUnsentMessage: (draft, reason, keepOptions) => {
-            if (!options.onKeepUnsent) return false;
-            options.onKeepUnsent(copyIn(draft), reason, !!keepOptions?.silent);
-            return true;
-        },
-        beginSend: (draft) => options.beginSend?.(copyIn(draft)) ?? null,
-        beginEdit: (prompt) => options.beginEdit?.(copyIn(prompt)) ?? null,
-        sendNotInstalled: (token, inMessageBox, reason, sendOptions) =>
-            options.sendNotInstalled ? options.sendNotInstalled(token, inMessageBox, reason, !!sendOptions?.silent) : inMessageBox,
+        keepUnsentMessage: (draft, reason, keepOptions) => messages().keepUnsent(copyIn(draft), reason, !!keepOptions?.silent),
+        beginSend: (draft) => messages().begin(copyIn(draft)),
+        beginEdit: (prompt) => messages().beginEdit(copyIn(prompt)),
+        sendNotInstalled: (token, inMessageBox, reason, sendOptions) => messages().notInstalled(token, inMessageBox, reason, !!sendOptions?.silent),
         sendGoesOn: (token) => goesOn(token),
-        cancelSend: (token) => options.cancelSend?.(token),
+        cancelSend: (token) => messages().cancel(token),
         emitAttachmentResolved: (payload) => emitAttachmentResolved(session.agentService, copyIn(payload)),
         notePreviewReleased: () => session.host.notePreviewReleased(),
         agentActionsChanged: (actions) => session.host.agentActionsChangedInWindow(copyIn(actions), options.viewer?.() ?? null),

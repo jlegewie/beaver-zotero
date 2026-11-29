@@ -11,7 +11,7 @@
  * started with; the atoms, the store and the retry loop are the real thing.
  */
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { localRuns } from '../../helpers/localRunSession';
 import { atom } from 'jotai';
 
 import type { ConnectionFailureEvidence } from '@beaver/agent-core/transport/connectionFailure';
@@ -443,14 +443,17 @@ describe('a run reattaching after its connection dropped', () => {
         let unrecorded: UnrecordedResults;
         beforeEach(() => {
             unrecorded = new UnrecordedResults((event) => applyUnrecordedResultsEvent(store.get, store.set, event));
+            const instanceRecord = localRuns.unrecorded;
+            (localRuns as { unrecorded: UnrecordedResults }).unrecorded = unrecorded;
             (globalThis as any).Zotero.Beaver = {
                 ...((globalThis as any).Zotero.Beaver ?? {}),
-                agentRuns: { unrecorded },
+                agentRuns: localRuns,
                 libraryScopeInitialized: true,
                 searchableLibraryIds: [1],
             };
             onTestFinished(() => {
                 unrecorded.dispose();
+                (localRuns as { unrecorded: UnrecordedResults }).unrecorded = instanceRecord;
                 delete (globalThis as any).Zotero.Beaver.agentRuns;
             });
         });

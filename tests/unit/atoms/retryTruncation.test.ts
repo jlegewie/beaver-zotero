@@ -20,8 +20,8 @@ import { isProfileLoadedAtom } from '../../../react/atoms/profile';
  * (`startRegenerateRun` / `startAutoRetryRun` + `truncateThreadOnServer`), so
  * these tests drive the public atoms of each surface.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import '../../helpers/localRunSession';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { LOCAL_WINDOW_ID, localRuns } from '../../helpers/localRunSession';
 
 const {
     connectMock,
@@ -110,6 +110,7 @@ import { threadAgentActionsAtom } from '../../../react/agents/agentActions';
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import type { PopupMessage } from '../../../react/types/popupMessage';
 import { newThreadAtom, threadNavigationSeqAtom } from '../../../react/atoms/threads';
+import { threadNavigationSettledAtom } from '../../../react/atoms/threadNavigation';
 import {
     autoRetryErroredRunAtom,
     isWSChatPendingAtom,
@@ -241,6 +242,7 @@ describe('retry via synchronous truncation', () => {
         // The session undoes through the instance's library operations.
         (globalThis as any).Zotero.Beaver = {
             ...((globalThis as any).Zotero.Beaver ?? {}),
+            agentRuns: localRuns,
             libraryOperations: {
                 run: (name: string, args: unknown[]) =>
                     name === 'undoEditMetadataAction' ? undoEditMetadataMock(...args)
@@ -274,6 +276,7 @@ describe('retry via synchronous truncation', () => {
         store.set(popupMessagesAtom, []);
         chatStore().set(retryPendingRunIdAtom, null);
         store.set(threadNavigationSeqAtom, 0);
+        store.set(threadNavigationSettledAtom, 0);
     });
 
     describe("stop-and-retry settlement", () => {
@@ -290,7 +293,7 @@ describe('retry via synchronous truncation', () => {
             (Zotero as any).Beaver = {
                 ...(Zotero as any).Beaver,
                 presence,
-                threads: { invalidateViews: vi.fn() },
+                threads: { invalidateViews: vi.fn(), rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() },
             };
             historyMock.mockImplementation(async () => ({
                 runs: store.get(threadRunsAtom),
@@ -343,18 +346,19 @@ describe('retry via synchronous truncation', () => {
             expect(threadRunIds()).toEqual(["a"]);
         });
         describe("a message that failed before the server took it", () => {
-            const retried = vi.fn();
+            let retried: MockInstance;
+            let commandWindow: MockInstance;
             beforeEach(() => {
                 chatStore().set(threadRunsAtom, [makeRun("a")]);
                 chatStore().set(activeRunAtom, makeRun("local", { status: "error" }));
                 chatStore().set(threadAdmissionAtom, { threadId: "thread-1", tailRunId: "a", activity: { state: "idle", run_id: null } });
                 historyMock.mockResolvedValue({ runs: [makeRun("a")], tail_run_id: "a", activity: { state: "idle", run_id: null } });
-                getRunSession().messageRetried = retried;
-                getRunSession().commandWindow = () => "window-1";
+                retried = vi.spyOn(getRunSession().hooks!, "messageRetried");
+                commandWindow = vi.spyOn(getRunSession().hooks!, "commandWindow").mockReturnValue("window-1");
             });
             afterEach(() => {
-                getRunSession().messageRetried = null;
-                getRunSession().commandWindow = null;
+                retried.mockRestore();
+                commandWindow.mockRestore();
             });
             it.each([
                 ["Retry", () => store.set(regenerateFromRunAtom, { runId: "local" }), "window-1"],
@@ -596,11 +600,12 @@ describe('retry via synchronous truncation', () => {
             expect(connectMock).toHaveBeenCalledOnce();
         });
         describe("when too many chats are working", () => {
+            let capacity: MockInstance;
             beforeEach(() => {
-                getRunSession().capacityRefusal = (purpose) => ({ title: "Too many responses at once", text: `refused: ${purpose}` });
+                capacity = vi.spyOn(getRunSession().hooks!, "capacityRefusal").mockImplementation((purpose) => ({ title: "Too many responses at once", text: `refused: ${purpose}` }));
             });
             afterEach(() => {
-                getRunSession().capacityRefusal = null;
+                capacity.mockRestore();
             });
             it.each([
                 ["a retry", () => store.set(regenerateFromRunAtom, { runId: "b" }), "refused: retry"],
@@ -647,7 +652,7 @@ describe('retry via synchronous truncation', () => {
             expect(threadRunIds()).toEqual(["a", "b", "live"]);
             expect(loadThreadRunsMock).toHaveBeenCalledTimes(1);
         });
-        it("records a chat the server no longer has and unwinds the retry, reporting nothing itself", async () => {
+        it("records a chat the server no longer has and unwinds the retry, leaving its report to the registry", async () => {
             const beaver = (globalThis as any).Zotero.Beaver;
             const saved = { threads: beaver.threads, agentRuns: beaver.agentRuns, runtime: beaver.runtime };
             const threads = new ThreadRepository();
@@ -663,9 +668,10 @@ describe('retry via synchronous truncation', () => {
             }
 
             expect(truncateMock).toHaveBeenCalled();
-            // The registry takes the chat down the deletion path (`chatGone.test.ts`).
-            expect(session.chatGoneOnServer).toEqual({ threadId: "thread-1", generation: threads.stamp().generation, error: gone });
-            expect(recordNotFound).not.toHaveBeenCalled();
+            // The registry, not the retry, takes the chat down the deletion
+            // path once the retry has unwound (`chatGone.test.ts`).
+            expect(recordNotFound).toHaveBeenCalledExactlyOnceWith("thread-1", threads.stamp().generation, gone);
+            expect(session.chatGoneOnServer).toBeNull();
             expect(sessionBusy(session)).toBe(false);
             expect(session.retryCommit).toBeNull();
             expect(store.get(retryPendingRunIdAtom)).toBeNull();
@@ -849,23 +855,29 @@ describe('retry via synchronous truncation', () => {
     });
 
     it("restores only the normal send that receives an admission conflict", async () => {
+        initializeWindowRuntime({ id: LOCAL_WINDOW_ID, status: "ready", hostWindow: Zotero.getMainWindow() } as any);
         store.set(currentMessageContentAtom, "original draft");
         await store.set(sendWSMessageAtom, "expanded prompt", { fromComposer: true });
         const callbacks = connectMock.mock.calls.at(-1)![1];
         expect(store.get(currentMessageContentAtom)).toBe("");
         callbacks.onError({ type: "thread_tail_mismatch", run_id: store.get(activeRunAtom)!.id, error: "Changed" });
-        expect(store.get(currentMessageContentAtom)).toBe("original draft");
         expect(store.get(isWSChatPendingAtom)).toBe(false);
+        // Given back to its chat, which the window shows: back in the box.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(store.get(currentMessageContentAtom)).toBe("original draft");
     });
-    it.each(["run", "ordinary error", "cancellation"])("invalidates restoration after %s", async (transition) => {
-        chatStore().set(activeRunAtom, makeRun("restore", { status: "in_progress" }));
-        const restore = vi.fn();
-        const callbacks = createWSCallbacks(chatStore().set, () => null, restore);
-        if (transition === "run") chatStore().set(activeRunAtom, makeRun("different", { status: "in_progress" }));
-        if (transition === "ordinary error") callbacks.onError!({ type: "connection_error", error: "Offline" } as any);
-        if (transition === "cancellation") await store.set(closeWSConnectionAtom);
-        callbacks.onError!({ type: "thread_tail_mismatch", run_id: "restore", error: "Changed" } as any);
-        expect(restore).not.toHaveBeenCalled();
+    it.each(["another run is shown", "an ordinary error settled it", "a Stop settled it"])("gives nothing back on a refusal once %s", async (transition) => {
+        store.set(currentMessageContentAtom, "original draft");
+        await store.set(sendWSMessageAtom, "expanded prompt", { fromComposer: true });
+        const callbacks = connectMock.mock.calls.at(-1)![1];
+        const runId = store.get(activeRunAtom)!.id;
+        const refused = vi.spyOn(getRunSession().hooks!.messages, "refusedByServer");
+        if (transition === "another run is shown") chatStore().set(activeRunAtom, makeRun("different", { status: "in_progress" }));
+        if (transition === "an ordinary error settled it") callbacks.onError({ type: "server_error", run_id: runId, error: "Failed" });
+        if (transition === "a Stop settled it") await store.set(closeWSConnectionAtom);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        callbacks.onError({ type: "thread_tail_mismatch", run_id: runId, error: "Changed" });
+        expect(refused).not.toHaveBeenCalled();
     });
 
     describe('new-run continuation offers', () => {

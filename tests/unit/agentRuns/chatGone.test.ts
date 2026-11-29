@@ -75,7 +75,7 @@ const states: Array<[string, SessionState]> = [
         return () => {
             session.retryCommit = null;
             port.set('retryPendingRunId', null);
-            session.lifecycleListener?.();
+            session.hooks?.lifecycleChanged();
         };
     }],
     ['stopping', (port, session) => {
@@ -84,7 +84,7 @@ const states: Array<[string, SessionState]> = [
         session.connectLoopsInFlight = 1;
         return () => {
             session.connectLoopsInFlight = 0;
-            session.lifecycleListener?.();
+            session.hooks?.lifecycleChanged();
         };
     }],
 ];
@@ -171,9 +171,7 @@ describe('a chat found gone on the server', () => {
         function sendInto(port: SessionPort, session: any, content: string, runId: string) {
             const token = port.beginSend({ ...draft, content })!;
             port.set('activeRun', streaming(runId));
-            (runs as any).sends.get(token).runId = runId;
-            session.pendingMessage = { token, runId };
-            runs.release(token, port.sessionId);
+            session.hooks.messages.installed(token, runId);
         }
 
         const answers: Array<[string, (port: SessionPort, session: any) => void]> = [
@@ -189,7 +187,7 @@ describe('a chat found gone on the server', () => {
             start(port, session);
 
             await port.withThreadWriter(async () => {
-                createWSCallbacks(session.store.set, undefined, undefined, session)
+                createWSCallbacks(session.store.set, undefined, session)
                     .onError({ type: 'thread_not_found', message: 'This chat is no longer available.', run_id: 'run-2', try_auto_resume: true } as any);
             });
             await flush();

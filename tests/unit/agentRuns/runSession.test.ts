@@ -106,8 +106,8 @@ describe('two run sessions in one realm', () => {
     });
 
     it('streams each session into its own store', async () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, undefined, a.session);
-        const callbacksB = createWSCallbacks(b.store.set, undefined, undefined, b.session);
+        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
+        const callbacksB = createWSCallbacks(b.store.set, undefined, b.session);
 
         await callbacksA.onPart?.(textPart('run-a', 'from A'));
         await callbacksB.onPart?.(textPart('run-b', 'from B'));
@@ -119,7 +119,7 @@ describe('two run sessions in one realm', () => {
     });
 
     it('reaches only its own host', () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, undefined, a.session);
+        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
 
         callbacksA.onReady?.({} as never);
 
@@ -130,8 +130,8 @@ describe('two run sessions in one realm', () => {
     });
 
     it('revokes only its own callbacks', async () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, undefined, a.session);
-        const callbacksB = createWSCallbacks(b.store.set, undefined, undefined, b.session);
+        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
+        const callbacksB = createWSCallbacks(b.store.set, undefined, b.session);
 
         // What abandoning a run locally does to the callbacks created before it.
         a.session.writerCallbackEpoch++;
@@ -143,7 +143,7 @@ describe('two run sessions in one realm', () => {
     });
 
     it('keeps the actions its events start in its own store', () => {
-        const callbacksA = createWSCallbacks(a.store.set, undefined, undefined, a.session);
+        const callbacksA = createWSCallbacks(a.store.set, undefined, a.session);
 
         // Marking an approval stale is an action of its own, started by the event.
         callbacksA.onDeferredApprovalStale?.({ action_id: 'action-1', reason: 'timeout' } as never);

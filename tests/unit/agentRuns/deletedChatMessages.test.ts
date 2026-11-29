@@ -63,16 +63,12 @@ const states: Array<[string, (ctx: Ctx) => void]> = [
     ['installed, not yet admitted', (ctx) => {
         ctx.token = ctx.port.beginSend(draft);
         ctx.port.set('activeRun', streaming('run-1'));
-        (ctx.runs as any).sends.get(ctx.token).runId = 'run-1';
-        ctx.session.pendingMessage = { token: ctx.token, runId: 'run-1' };
-        ctx.runs.release(ctx.token!, ctx.port.sessionId);
+        ctx.session.hooks.messages.installed(ctx.token, 'run-1');
     }],
     ['on a failed run\'s card', (ctx) => {
         ctx.token = ctx.port.beginSend(draft);
         ctx.port.set('activeRun', streaming('run-1'));
-        (ctx.runs as any).sends.get(ctx.token).runId = 'run-1';
-        ctx.session.pendingMessage = { token: ctx.token, runId: 'run-1' };
-        ctx.runs.release(ctx.token!, ctx.port.sessionId);
+        ctx.session.hooks.messages.installed(ctx.token, 'run-1');
         ctx.port.set('activeRun', streaming('run-1', 'error'));
     }],
     ['kept for the chat', (ctx) => {
@@ -90,7 +86,7 @@ const discoveries: Array<[string, boolean, boolean, (ctx: Ctx) => Promise<unknow
     }],
     ['an operation of its session (a send, Retry, an edit) found it gone', false, true, async (ctx) => {
         ctx.session.chatGoneOnServer = { threadId: THREAD, generation: ctx.repo.stamp().generation, error: new ApiError(404, 'Not Found', 'Thread not found') };
-        ctx.session.lifecycleListener?.();
+        ctx.session.hooks?.lifecycleChanged();
     }],
 ];
 
@@ -186,7 +182,7 @@ describe('a message whose chat turns out to be deleted', () => {
         // Not the box's again, though the window shows the chat.
         expect(port.sendNotInstalled(token, true, null)).toBe(false);
         expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
-        session.lifecycleListener?.();
+        session.hooks?.lifecycleChanged();
         await flush();
         expect(presence.isDeleted(THREAD)).toBe(true);
         expect(runs.listUnsentMessages()).toHaveLength(1);
@@ -290,7 +286,7 @@ describe('a message whose chat turns out to be deleted', () => {
         await flush();
         session.retryCommit = null;
         port.set('retryPendingRunId', null);
-        session.lifecycleListener?.();
+        session.hooks?.lifecycleChanged();
         await deleting;
         await flush();
 

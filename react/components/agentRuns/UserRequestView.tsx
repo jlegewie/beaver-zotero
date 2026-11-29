@@ -563,7 +563,7 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         // stashed). Returns false once the instance has it instead: the
         // session took it, or its chat is gone or being deleted and the
         // instance keeps it for a new chat.
-        const keptHere = () => (editToken ? port.sendNotInstalled(editToken, true, null, { silent: true }) : true);
+        const keptHere = () => port.sendNotInstalled(editToken, true, null, { silent: true });
         const result = await buildEditedPromptActions({
             pills,
             persistedActions: userPrompt.actions,

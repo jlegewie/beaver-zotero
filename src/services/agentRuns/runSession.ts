@@ -24,6 +24,7 @@ import {
     type StreamActivityTracker,
 } from '@beaver/agent-core/run-state/streamActivity';
 import type { RunHost } from './runHost';
+import type { Refusal, SessionMessages } from './outgoingMessages';
 import type { SessionPort } from './sessionPort';
 import type { WriterLease } from './threadWriter';
 
@@ -41,11 +42,28 @@ const ownSessionAtom = atom<RunSession | null>(null);
  */
 export type WriterPurpose = 'message' | 'retry' | 'edit' | 'continue' | 'answer' | 'automatic';
 
-/** A window's message whose run is installed, until the server admits it (`pendingMessage`). */
-export interface PendingMessage {
-    /** The send as the registry follows it (`SessionPort.beginSend`). */
-    token: string;
-    runId: string;
+/** What the registry is told of, and asked by, a session it holds (`RunSession.hooks`). */
+export interface SessionHooks {
+    /**
+     * Something outside the session's store that decides whether it is busy
+     * changed (its writer claim, connect loops, a retry commit, a resume being
+     * started): the registry follows it at once.
+     */
+    lifecycleChanged(): void;
+    /** Why the session may not start writing now (too many runs at once), or null. Asked before it claims its chat. */
+    capacityRefusal(purpose: WriterPurpose): Refusal | null;
+    /** The window whose command the session is handling now, if a window issued one. */
+    commandWindow(): string | null;
+    /**
+     * A retry replaced run `runId` with `replacementRunId`, which asks the
+     * same message again (an automatic retry or the Retry button), or the
+     * edit of it the user sent (`editedPrompt`); `retriedBy` is the window
+     * that pressed the button; `editToken` is the edit's send as the window
+     * began it (`SessionPort.beginEdit`).
+     */
+    messageRetried(runId: string, replacementRunId: string, retriedBy: string | null, editedPrompt: BeaverAgentPrompt | null, editToken: string | null): void;
+    /** The windows' messages in the session's chat, from the click until the server admits each one (`OutgoingMessages`). */
+    readonly messages: SessionMessages;
 }
 
 /** A retry committing its removal, and whether the user pressed Stop meanwhile. */
@@ -146,62 +164,8 @@ export class RunSession {
     /** Set once the session has left its registry; it starts nothing afterwards. */
     ended = false;
 
-    /**
-     * Called when something outside the session's store that decides whether
-     * it is busy changes (its writer claim, connect loops, a retry commit, a
-     * resume being started), so the registry follows it at once. Set by the
-     * registry.
-     */
-    lifecycleListener: (() => void) | null = null;
-
-    /**
-     * Why the session may not start writing now (too many runs at once), or
-     * null. Asked before the session claims its chat. Set by the registry.
-     */
-    capacityRefusal: ((purpose: WriterPurpose) => { title: string; text: string } | null) | null = null;
-
-    /** Why the session last refused to start writing (`withThreadWriter`), until it next tries. */
-    lastRefusal: { title: string; text: string } | null = null;
-
-    /**
-     * Told why the chat refused a window's message (`sendToken`), as its
-     * notice says: the reason belongs to that message. Set by the registry.
-     */
-    messageRefused: ((sendToken: string, refusal: { title: string; text: string }) => void) | null = null;
-
-    /**
-     * Whether the instance still follows a window's message or edit
-     * (`sendToken`): one its chat gave up goes no further. Set by the registry.
-     */
-    messageGoesOn: ((sendToken: string) => boolean) | null = null;
-
-    /**
-     * The message whose run is installed but not yet admitted by the server
-     * (past its claim and tail check: the `thread` event). Cleared when the
-     * server admits or refuses it; a run that fails meanwhile leaves it to the
-     * registry, which settles it.
-     */
-    pendingMessage: PendingMessage | null = null;
-
-    /**
-     * Told when the server admits or refuses the pending message (`reason`
-     * says why it refused). Set by the registry, which takes a refused
-     * message's run out of the chat; without one, the window that sent a
-     * refused message restores its own message box.
-     */
-    messageOutcome: ((message: PendingMessage, outcome: 'admitted' | 'refused', reason: string | null) => void) | null = null;
-
-    /**
-     * Told when a retry replaces run `runId` with `replacementRunId`, which
-     * asks the same message again (an automatic retry or the Retry button),
-     * or the edit of it the user sent (`editedPrompt`); `retriedBy` is the
-     * window that pressed the button; `editToken` is the edit's send as the
-     * window began it (`SessionPort.beginEdit`). Set by the registry.
-     */
-    messageRetried: ((runId: string, replacementRunId: string, retriedBy: string | null, editedPrompt: BeaverAgentPrompt | null, editToken?: string | null) => void) | null = null;
-
-    /** The window whose command the session is handling now, if a window issued one. Set by the registry. */
-    commandWindow: (() => string | null) | null = null;
+    /** Set by the registry while it holds the session; cleared as the session ends. */
+    hooks: SessionHooks | null = null;
 
     /**
      * The chat turned out to be gone on the server in the middle of an
@@ -276,15 +240,16 @@ function prepareFirstUse(): void {
 }
 
 /**
- * Make `session`, created in this realm, the one window code here talks to.
+ * Make `session`, created in this realm, the one window code here talks to,
+ * through `port` (by default a port of its own, which follows no messages).
  * Unit tests run a window and its session in one realm this way; a Zotero
  * window installs the port of its plugin-realm session instead
  * (`installSessionPort`). `beforeFirstUse` runs once, when the session is
  * first asked for.
  */
-export function installRunSession(session: RunSession, options?: { beforeFirstUse?: () => void }): void {
+export function installRunSession(session: RunSession, options?: { port?: SessionPort; beforeFirstUse?: () => void }): void {
     installed = session;
-    installedPort = null;
+    installedPort = options?.port ?? null;
     beforeFirstUse = options?.beforeFirstUse ?? null;
 }
 

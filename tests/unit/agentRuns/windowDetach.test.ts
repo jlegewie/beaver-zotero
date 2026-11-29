@@ -41,6 +41,7 @@ import { fakeViewer } from '../../helpers/runViewer';
 import type { RunViewer } from '../../../src/services/agentRuns/runViewer';
 import type { SessionPort, WriterScope } from '../../../src/services/agentRuns/sessionPort';
 import { ThreadPresence } from '../../../src/services/threads/threadPresence';
+import { installedMessage, messageRecords, messagesOnTheirWay } from '../../helpers/outgoingMessages';
 
 /** A window's viewer whose methods are `vi.fn()`s, except those given. */
 const viewer = fakeViewer;
@@ -262,7 +263,7 @@ describe('a window that closes', () => {
 
     describe('with another window sending in the same chat', () => {
         type Stage = 'resolving' | 'preparing' | 'installed' | 'admitted';
-        const sends = () => (runs as any).sends as Map<string, { windowId: string | null; runId: string | null }>;
+        const sends = () => messagesOnTheirWay(runs);
 
         /** Window `windowId` sends in chat 1 and gets as far as `stage`. */
         async function sendTo(port: SessionPort, windowId: string, stage: Stage, content: string) {
@@ -463,15 +464,15 @@ describe('a window that closes', () => {
             const session = sessionOf(port);
             // The retry with the edit replaces run-1 with run-2.
             port.set('activeRun', { id: 'run-2', status: 'in_progress', model_messages: [] });
-            session.messageRetried('run-1', 'run-2', 'window-1', { content: 'the edited question, as sent' }, token);
+            session.hooks.messageRetried('run-1', 'run-2', 'window-1', { content: 'the edited question, as sent' }, token);
             port.sendNotInstalled(token, true, null, { silent: true });
-            expect((runs as any).sends.get(token)).toMatchObject({ runId: 'run-2', draft: expect.objectContaining({ content: 'the edited question, as sent' }) });
+            expect(messagesOnTheirWay(runs).get(token)).toMatchObject({ runId: 'run-2', draft: expect.objectContaining({ content: 'the edited question, as sent' }) });
             closeWindow();
             await flush();
             expect(runs.listUnsentMessages()).toEqual([]);
             // The server admits it: nothing is followed any more.
-            session.messageOutcome(session.pendingMessage, 'admitted', null);
-            expect((runs as any).sends.has(token)).toBe(false);
+            session.hooks.messages.admitted(session.hooks.messages.pendingRunId());
+            expect(messagesOnTheirWay(runs).has(token)).toBe(false);
         });
 
         it('drops the edit\'s record when it stays in its window (refused, or the window opened another chat)', async () => {
@@ -481,7 +482,7 @@ describe('a window that closes', () => {
             port.sendNotInstalled(token, true, null, { silent: true });
             closeWindow();
             await flush();
-            expect((runs as any).sends.has(token)).toBe(false);
+            expect(messagesOnTheirWay(runs).has(token)).toBe(false);
             expect(runs.listUnsentMessages()).toEqual([]);
         });
     });

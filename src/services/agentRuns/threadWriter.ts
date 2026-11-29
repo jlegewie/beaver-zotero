@@ -64,7 +64,7 @@ export function acquireWriter(
     if (!claim) return null;
     session.writerLease = { claim, preparing: 0 };
     session.writerSeq++;
-    session.lifecycleListener?.();
+    session.hooks?.lifecycleChanged();
     return session.writerLease;
 }
 
@@ -84,7 +84,7 @@ export function releaseWriter(session: RunSession, value = session.writerLease):
     session.writerLease = undefined; // Revoke callbacks before notifying viewers.
     Zotero.Beaver.presence.release(value.claim);
     Zotero.Beaver.threads.invalidateViews();
-    session.lifecycleListener?.();
+    session.hooks?.lifecycleChanged();
 }
 
 export function assertWriter(session: RunSession, value: WriterLease | undefined): void {

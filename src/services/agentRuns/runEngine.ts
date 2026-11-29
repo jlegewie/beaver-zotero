@@ -483,14 +483,14 @@ async function emptyHistoryMeansGone(session: RunSession, threadId: string): Pro
 function beginRetryCommit(session: RunSession, runId: string): RetryCommit {
     const commit: RetryCommit = { runId, stopRequested: false };
     session.retryCommit = commit;
-    session.lifecycleListener?.();
+    session.hooks?.lifecycleChanged();
     return commit;
 }
 
 function endRetryCommit(session: RunSession, commit: RetryCommit | undefined): void {
     if (!commit || session.retryCommit !== commit) return;
     session.retryCommit = null;
-    session.lifecycleListener?.();
+    session.hooks?.lifecycleChanged();
 }
 
 /**
@@ -898,7 +898,7 @@ async function startAutoRetryRunOwned(
 
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
-        session.messageRetried?.(rootRun.id, newRun.id, null, null, null);
+        session.hooks?.messageRetried(rootRun.id, newRun.id, null, null, null);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -1277,10 +1277,8 @@ function applyRunCitations(
 export function createWSCallbacks(
     set: Setter,
     connectAttempts: () => number | null = () => null,
-    restoreComposer?: () => void,
     session: RunSession = getRunSession(),
 ): WSCallbacks {
-    const composerRunId = session.store.get(activeRunAtom)?.id;
     const generation = getCredentialGeneration();
     /** The chat store's generation when the request began, for a "chat not found" answer. */
     const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
@@ -1400,7 +1398,7 @@ export function createWSCallbacks(
      */
     const startReattach = (runId: string) => {
         session.connectLoopsInFlight++;
-        session.lifecycleListener?.();
+        session.hooks?.lifecycleChanged();
         void reattachWithRetry({
             service: session.agentService,
             runId,
@@ -1416,7 +1414,7 @@ export function createWSCallbacks(
             })
             .finally(() => {
                 session.connectLoopsInFlight--;
-                session.lifecycleListener?.();
+                session.hooks?.lifecycleChanged();
             });
     };
 
@@ -1669,11 +1667,7 @@ export function createWSCallbacks(
             const run = session.store.get(activeRunAtom);
             // Past the claim and tail check: the server has the message.
             session.admissions++;
-            const pending = session.pendingMessage;
-            if (pending && pending.runId === run?.id) {
-                session.pendingMessage = null;
-                session.messageOutcome?.(pending, 'admitted', null);
-            }
+            session.hooks?.messages.admitted(run?.id ?? null);
             const admission = session.store.get(threadAdmissionAtom);
             if (run) {
                 // The thread is claimed, but its run may not have been inserted yet.
@@ -1691,7 +1685,6 @@ export function createWSCallbacks(
 
         onDone: () => {
             logger('WS onDone: Request fully complete', 1);
-            restoreComposer = undefined;
             const completed = session.store.get(activeRunAtom);
             if (completed?.thread_id)
                 setAdmission(set, completed.thread_id, completed.id, "idle");
@@ -1737,8 +1730,6 @@ export function createWSCallbacks(
 
         onError: (event: WSErrorEvent) => {
             logger('WS onError:', event, 1);
-            const restore = restoreComposer;
-            restoreComposer = undefined;
             const chatGone = isThreadNotFound(event);
             if (chatGone) {
                 // The chat was deleted on another device: recorded on the
@@ -1761,12 +1752,11 @@ export function createWSCallbacks(
                     setAdmission(set, id, session.store.get(threadAdmissionAtom)?.tailRunId ?? null, 'unknown');
                 // The message the server refused goes back to its chat's
                 // message box, to be sent again once the chat is refreshed: a
-                // pending message (also a retried one), or the composer's.
+                // window's message whose run is installed (also a retried one).
                 const shownRunId = session.store.get(activeRunAtom)?.id;
-                const refusedRunId = session.pendingMessage?.runId
-                    ?? (restore ? composerRunId : undefined);
+                const refusedRunId = session.hooks?.messages.pendingRunId();
                 if (refusedRunId && refusedRunId === shownRunId && (!event.run_id || event.run_id === refusedRunId)) {
-                    returnPendingMessage(session, restore, refusalReason(event));
+                    session.hooks?.messages.refusedByServer(refusalReason(event));
                 }
             }
             const errorRunId = resolveErrorRunId(event, session.store.get(activeRunAtom));
@@ -2254,14 +2244,13 @@ async function executeWSRequest(
     request: AgentRunRequest,
     get: Getter,
     set: Setter,
-    restoreComposer?: () => void,
 ): Promise<void> {
     assertWriter(session, currentWriter(session));
     const admission = get(threadAdmissionAtom);
     if (request.thread_id && admission?.threadId !== request.thread_id) {
-        // The chat's Refresh reads its admission again.
+        // The chat's Refresh reads its admission again; the message goes back to its chat.
         set(threadConflictAtom, 'thread_admission_unavailable');
-        returnPendingMessage(session, restoreComposer, 'Refresh the chat before sending again');
+        session.hooks?.messages.refusedByServer('Refresh the chat before sending again');
         throw new Error("Refresh the chat before sending again.");
     }
     request.expected_tail_run_id = request.thread_id
@@ -2345,14 +2334,14 @@ async function executeWSRequest(
         void handoff.then(endHandoff);
     }
 
-    const callbacks = createWSCallbacks(set, () => attemptsMade, restoreComposer, session);
+    const callbacks = createWSCallbacks(set, () => attemptsMade, session);
     callbacks.shouldSendRequest = () => {
         if (sendable()) return true;
         withdraw();
         return false;
     };
     session.connectLoopsInFlight++;
-    session.lifecycleListener?.();
+    session.hooks?.lifecycleChanged();
     const result = await connectWithRetry({
         service: session.agentService,
         request,
@@ -2383,7 +2372,7 @@ async function executeWSRequest(
         isStillWanted: ownsLiveRun,
     }).finally(() => {
         session.connectLoopsInFlight--;
-        session.lifecycleListener?.();
+        session.hooks?.lifecycleChanged();
         // Also when the request was abandoned during the wait.
         endHandoff();
     });
@@ -2452,18 +2441,6 @@ function refusalReason(event: WSErrorEvent): string {
 }
 
 /**
- * The server refused the message before admitting it: give it back to its
- * chat, through the registry (which follows the send and takes the refused
- * run out of the chat), or without one to the sending window's message box.
- */
-function returnPendingMessage(session: RunSession, restoreComposer: (() => void) | undefined, reason: string | null): void {
-    const pending = session.pendingMessage;
-    session.pendingMessage = null;
-    if (pending && session.messageOutcome) session.messageOutcome(pending, 'refused', reason);
-    else restoreComposer?.();
-}
-
-/**
  * Start the run for a message the window assembled.
  *
  * Flow:
@@ -2476,15 +2453,16 @@ function returnPendingMessage(session: RunSession, restoreComposer: (() => void)
  * 7. "done" event → move activeRun to threadRuns, close connection
  *
  * `onAccepted` runs once the run is installed, before it connects: the window
- * clears its composer there, and returns how to put the draft back if the
- * server refuses the run.
+ * clears its composer there. From then on the window's message
+ * (`sendToken`) is the chat's installed message, which the server admits or
+ * refuses (`SessionMessages`).
  */
 export async function startMessageRun(
     session: RunSession,
     get: Getter,
     set: Setter,
     submission: MessageSubmission,
-    onAccepted?: () => (() => void) | undefined,
+    onAccepted?: () => void,
 ): Promise<void> {
     const { prompt, threadId, userId, model, modelOptions, customInstructions, runIdOverride, permissionsOverride } = submission;
 
@@ -2508,12 +2486,12 @@ export async function startMessageRun(
 
     // Set active run - UI now shows user message + spinner
     set(activeRunAtom, run);
-    session.pendingMessage = submission.sendToken ? { token: submission.sendToken, runId: run.id } : null;
+    if (submission.sendToken) session.hooks?.messages.installed(submission.sendToken, run.id);
     const writer = currentWriter(session);
-    const restoreComposer = onAccepted?.();
+    onAccepted?.();
 
     try {
-        await executeWSRequest(session, run, request, get, set, restoreComposer);
+        await executeWSRequest(session, run, request, get, set);
     } catch (error) {
         // The run never got going. Its chat is settled here, not by the window
         // that sent the message, which may have closed by now. A writer lost
@@ -2552,7 +2530,7 @@ interface RegenerateRunOptions {
     failureMessage: string;
     /** The model of the window that pressed the button, when it read it before preparing the command. */
     model?: ModelConfig | null;
-    /** The window that pressed the button (`RunSession.commandWindow`). */
+    /** The window that pressed the button (`SessionHooks.commandWindow`). */
     retriedBy?: string | null;
 }
 
@@ -2812,7 +2790,7 @@ async function startRegenerateRunOwned(
         }
         // An edited message the instance no longer follows (its chat gave it
         // up while the user confirmed) changes nothing of the chat.
-        if (options.editToken && !session.messageGoesOn?.(options.editToken)) return;
+        if (options.editToken && !session.hooks?.messages.goesOn(options.editToken)) return;
 
         // Commit the removal on the backend before anything local changes.
         // The retry control's spinner and the composer's pending flag cover
@@ -2921,7 +2899,7 @@ async function startRegenerateRunOwned(
         set(activeRunAtom, newRun);
         // The same message asked again is followed as the message it
         // replaces was; an edited one replaces it.
-        session.messageRetried?.(targetRun.id, newRun.id, options.retriedBy ?? null, editedPrompt ?? null, options.editToken ?? null);
+        session.hooks?.messageRetried(targetRun.id, newRun.id, options.retriedBy ?? null, editedPrompt ?? null, options.editToken ?? null);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -3409,7 +3387,7 @@ export const beginApprovalVerdictAtom = sessionAction('beginApprovalVerdict',(ge
     set(approvalVerdictInFlightAtom, true);
     // The window that answers holds the claim; it goes when that window closes.
     const session = sessionOf(get);
-    session.verdictWindow = session.commandWindow?.() ?? null;
+    session.verdictWindow = session.hooks?.commandWindow() ?? null;
     return true;
 });
 
@@ -3857,7 +3835,7 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
     }
 
     session.parkedResumeStarting = true;
-    session.lifecycleListener?.();
+    session.hooks?.lifecycleChanged();
     let started = false;
     // An answer continues its run whatever the number of chats working; so
     // does a fill's result, whose session held no slot while it waited.
@@ -3867,7 +3845,7 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
             startParkedResumeOwned(session, get, guardedSet, open, answers, jobCallId, inputs), session, 'answer')) ?? false;
     } finally {
         session.parkedResumeStarting = false;
-        session.lifecycleListener?.();
+        session.hooks?.lifecycleChanged();
         if (!started) {
             // Nothing was sent: the cards are still open, and answerable again.
             set(parkedAnswersInFlightAtom, new Set<string>());
@@ -4006,10 +3984,9 @@ export function messageParksResume(get: Getter): boolean {
  */
 export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',async (get, set, sendToken: string | null = null): Promise<boolean> => {
     const session = sessionOf(get);
-    session.lastRefusal = null;
     if (!messageParksResume(get)) return true;
     // The window whose message this is: only it is told why it was not sent.
-    const sender = session.commandWindow?.() ?? null;
+    const sender = session.hooks?.commandWindow() ?? null;
     if (session.parkingResumeForMessage) return false;
     const runId = parkableRunId(get, session);
     if (!runId) {
@@ -4067,10 +4044,10 @@ async function startAutoRetryRun(session: RunSession, get: Getter, set: Setter, 
 async function startRegenerateRun(session: RunSession, get: Getter, set: Setter, runId: string, options: RegenerateRunOptions): Promise<RunCommandOutcome> {
     const inputs = { ...session.host.commandInputs({ retry: true }), ...(options.model !== undefined ? { model: options.model } : {}) };
     // Read as the command starts: the window that pressed the button.
-    const retriedBy = session.commandWindow?.() ?? null;
+    const retriedBy = session.hooks?.commandWindow() ?? null;
     // An edited message goes on only while the instance still follows it.
     const editToken = options.editToken;
-    const goesOn = editToken ? () => session.messageGoesOn?.(editToken) ?? true : undefined;
+    const goesOn = editToken ? () => session.hooks?.messages.goesOn(editToken) ?? true : undefined;
     const done = await withThreadWriter(set, async guardedSet => {
         await startRegenerateRunOwned(session, get, guardedSet, runId, { ...options, retriedBy }, inputs);
         return true;
@@ -4092,7 +4069,7 @@ function settleWriter(session: RunSession, get: Getter, writer: WriterLease | un
  */
 export function capacityRefusalFor(session: RunSession, purpose: WriterPurpose): RunNotice | null {
     if (!COUNTED_PURPOSES.has(purpose)) return null;
-    const refusal = session.capacityRefusal?.(purpose);
+    const refusal = session.hooks?.capacityRefusal(purpose);
     return refusal ? { type: 'warning', title: refusal.title, text: refusal.text, expire: true, duration: 6000 } : null;
 }
 
@@ -4100,22 +4077,20 @@ const COUNTED_PURPOSES = new Set<WriterPurpose>(['message', 'retry', 'edit', 'co
 
 /**
  * Refuse to start writing: say why, and remember it for the message it
- * refuses (`sendToken`, `RunSession.messageRefused`; `lastRefusal` without a
- * registry). Only the window whose command is refused (`issuer`) says why:
- * it holds the message, edit or retry the notice is about. A command of the
- * session's own (`issuer` null) is explained in every window that shows the
- * chat.
+ * refuses (`sendToken`, `SessionMessages.refused`). Only the window whose
+ * command is refused (`issuer`) says why: it holds the message, edit or retry
+ * the notice is about. A command of the session's own (`issuer` null) is
+ * explained in every window that shows the chat.
  */
 function refuseWriter(session: RunSession, set: Setter, notice: RunNotice, issuer: string | null, sendToken: string | null = null): undefined {
-    session.lastRefusal = { title: notice.title, text: notice.text };
-    if (sendToken) session.messageRefused?.(sendToken, { title: notice.title, text: notice.text });
+    if (sendToken) session.hooks?.messages.refused(sendToken, { title: notice.title, text: notice.text });
     session.host.notify(set, notice, issuer ?? undefined);
     return undefined;
 }
 
 /** The window that issued the command now starting `purpose`, or null for a command of the session's own. */
 function issuerOf(session: RunSession, purpose: WriterPurpose): string | null {
-    return purpose === 'automatic' ? null : session.commandWindow?.() ?? null;
+    return purpose === 'automatic' ? null : session.hooks?.commandWindow() ?? null;
 }
 
 /**
@@ -4124,7 +4099,6 @@ function issuerOf(session: RunSession, purpose: WriterPurpose): string | null {
  * message that first parks the chat's resume). Returns whether it refused.
  */
 export function refuseAtCapacity(session: RunSession, purpose: WriterPurpose, sendToken: string | null = null): boolean {
-    session.lastRefusal = null;
     const notice = capacityRefusalFor(session, purpose);
     if (notice) refuseWriter(session, session.store.set, notice, issuerOf(session, purpose), sendToken);
     return !!notice;
@@ -4158,7 +4132,6 @@ export async function withThreadWriter<T>(
     const get = session.store.get;
     const id = get(currentThreadIdAtom);
     const presence = Zotero.Beaver?.presence;
-    session.lastRefusal = null;
     // Read now: another window may issue a command while this one waits.
     const issuer = issuerOf(session, purpose);
     if (

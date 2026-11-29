@@ -111,8 +111,8 @@ export interface SendTicket {
     accepted: boolean;
     /** The message's run, once installed. */
     runId?: string;
-    /** The send as the instance follows it (`SessionPort.beginSend`). */
-    sendToken?: string | null;
+    /** The send as the instance follows it (`SessionPort.beginSend`), once begun (`sendFromTicket`). */
+    sendToken?: string;
     /** The limit let the message through before it parked the chat's resume: it is not refused for it after. */
     capacityChecked?: boolean;
     /**
@@ -121,8 +121,6 @@ export interface SendTicket {
      * message is not sent.
      */
     revocations: number;
-    /** The chat's refusal before this send, to tell a refusal of this send from an earlier one. */
-    refusalBefore: { title: string; text: string } | null;
     /** The chat's Stops before this send, to tell that the user stopped it. */
     stopsBefore: number;
     /** The user pressed Stop for this message while it was on its way (`stopMessageOnItsWayAtom`). */
@@ -211,7 +209,6 @@ export function captureSend(get: Getter, message: string, fromComposer?: boolean
         inputs,
         accepted: false,
         revocations: Zotero.Beaver?.libraryRevocations ?? 0,
-        refusalBefore: port.lastRefusal(),
         stopsBefore: port.stops(),
         canceled: false,
     };
@@ -300,7 +297,8 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     if (ticket.fromComposer) stopFollowingMessageBox();
     // The instance follows the message until its outcome is known, also
     // should this window close meanwhile.
-    ticket.sendToken = ticket.port.beginSend(toUnsentDraft(ticket.draft));
+    const sendToken = ticket.port.beginSend(toUnsentDraft(ticket.draft));
+    ticket.sendToken = sendToken;
     // A message of the box's own takes it along; any other leaves it as it is.
     if (ticket.fromComposer) emptyMessageBox(set);
     try {
@@ -313,23 +311,18 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     if (ticket.accepted) return true;
     if (ticket.generation !== getCredentialGeneration()) {
         // Another account's message: dropped, nothing put back or kept.
-        if (ticket.sendToken) ticket.port.sendNotInstalled(ticket.sendToken, true, null, { silent: true });
+        ticket.port.sendNotInstalled(sendToken, true, null, { silent: true });
         return false;
     }
-    // Why this send was refused, when the chat said so: kept with the send
-    // itself where an instance follows it.
-    const lastRefusal = ticket.port.lastRefusal();
-    const reason = ticket.sendToken
-        ? ticket.port.sendRefusal(ticket.sendToken)
-        : lastRefusal && lastRefusal !== ticket.refusalBefore ? lastRefusal : null;
+    // Why this send was refused, when the chat said so.
+    const reason = ticket.port.sendRefusal(sendToken);
     // A Stop is the user's own doing: the message is kept without a word.
     const stopped = stoppedSince(ticket);
-    // The instance decides whether it is the box's again: not once it gave
-    // the message up (its chat is gone or being deleted), when it keeps it
-    // for a new chat itself.
-    const inMessageBox = ticket.sendToken
-        ? ticket.port.sendNotInstalled(ticket.sendToken, stillShown(ticket), reason?.title ?? null, { silent: stopped })
-        : stillShown(ticket);
+    // The instance decides whether it is the box's again: only while the
+    // window shows its chat, and not once it gave the message up (its chat
+    // is gone or being deleted). Otherwise the instance keeps it for its chat,
+    // or for a new chat, itself.
+    const inMessageBox = ticket.port.sendNotInstalled(sendToken, stillShown(ticket), reason?.title ?? null, { silent: stopped });
     if (inMessageBox) {
         // Back after whatever the box holds by now, which is kept too; the
         // restore says so when the two joined.
@@ -338,9 +331,6 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         followMessageBox(ticket.port, ticket.generation);
         // Otherwise a refusal said why already, and a Stop is the user's own doing.
         if (!joined && !reason && !stopped) set(addPopupMessageAtom, messageBackNotice());
-    }
-    if (!ticket.sendToken && !inMessageBox && !ticket.port.keepUnsentMessage(toUnsentDraft(ticket.draft), reason?.title ?? null, { silent: stopped })) {
-        logger('sendWSMessageAtom: a message that was not sent could not be kept', 1);
     }
     return false;
 }
@@ -815,8 +805,6 @@ const sendWSMessage = async (
             }, () => {
                 ticket.accepted = true;
                 ticket.runId = (port.get('activeRun') as AgentRun | null)?.id;
-                const draft = ticket.draft;
-                return () => { set(restoreUnsentDraftAtom, { draft: toUnsentDraft(draft), items: draft.items, readerItem: draft.readerAction?.item ?? null }); };
             });
         } catch (error) {
             if (accountGeneration !== getCredentialGeneration()) return;

@@ -111,8 +111,8 @@ import { currentMessageContentAtom } from '../../../react/atoms/messageCompositi
 
 /** Too many other chats are working: the limit refuses what it counts. */
 function atCapacity(): void {
-    getRunSession().capacityRefusal = (purpose) => ({ title: 'Too many responses at once', text: `refused: ${purpose}` });
-    onTestFinished(() => { getRunSession().capacityRefusal = null; });
+    const capacity = vi.spyOn(getRunSession().hooks!, 'capacityRefusal').mockImplementation((purpose) => ({ title: 'Too many responses at once', text: `refused: ${purpose}` }));
+    onTestFinished(() => { capacity.mockRestore(); });
 }
 
 const THREAD = 'thread-1';

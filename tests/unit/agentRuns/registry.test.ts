@@ -46,6 +46,7 @@ import { createViewerRunHost, type RunViewer } from '../../../src/services/agent
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 import { ThreadPresence } from '../../../src/services/threads/threadPresence';
 import { sessionOwner } from '../../../src/services/agentRuns/sessionPort';
+import { installedMessage, messageRecords, messagesOnTheirWay } from '../../helpers/outgoingMessages';
 
 /** A window's viewer whose methods are `vi.fn()`s, except those given. */
 const viewer = fakeViewer;
@@ -282,7 +283,7 @@ describe('the instance\'s run sessions', () => {
         waiting[3].set('pendingBatchApprovals', new Map([['b1', { id: 'b1' }]]));
         const next = runs.acquire('holder-thread-5', 'thread-5');
         await flush();
-        expect(session(next).capacityRefusal('message')).toBeNull();
+        expect(session(next).hooks.capacityRefusal('message')).toBeNull();
 
         // A run waiting live on the fill it started holds no slot while the fill runs.
         let fill = { state: 'running' };
@@ -292,16 +293,16 @@ describe('the instance\'s run sessions', () => {
         filling.set('activeRun', streaming('run-6'));
         filling.set('jobWait', { threadId: 'thread-6', runId: 'run-6', toolCallId: 'call-1', jobId: 'job-1' });
         await flush();
-        expect(session(next).capacityRefusal('message')).toBeNull();
+        expect(session(next).hooks.capacityRefusal('message')).toBeNull();
         // Once the fill is done the run works again, and counts.
         fill = { state: 'done' };
-        expect(session(next).capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
+        expect(session(next).hooks.capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
 
         // An answered card puts its chat back to work.
         fill = { state: 'running' };
         waiting[0].set('pendingApprovals', new Map());
         await flush();
-        expect(session(next).capacityRefusal('message')?.text).toContain('Another chat is responding');
+        expect(session(next).hooks.capacityRefusal('message')?.text).toContain('Another chat is responding');
     });
 
     it('counts a resume that still applies its answers, though the parked run\'s other cards show', async () => {
@@ -312,7 +313,7 @@ describe('the instance\'s run sessions', () => {
         resume.set('parkedAnswersInFlight', new Set(['call-1']));
         const next = (runs as any).sessions.get(runs.acquire('holder-2', 'thread-2').sessionId).session;
         await flush();
-        expect(next.capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
+        expect(next.hooks.capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
         // Its answer applied, it waits on the card again: it holds no slot.
         resume.set('activeRun', {
             ...streaming('resume-1'),
@@ -320,7 +321,7 @@ describe('the instance\'s run sessions', () => {
             model_messages: [{ kind: 'request', parts: [{ part_kind: 'tool-return', tool_call_id: 'call-1', tool_name: 'x', content: 'ok' }] }],
         });
         await flush();
-        expect(next.capacityRefusal('message')).toBeNull();
+        expect(next.hooks.capacityRefusal('message')).toBeNull();
     });
 
     it('says what the limit refused: a message, a retry, an edited message or a continuation', async () => {
@@ -329,11 +330,11 @@ describe('the instance\'s run sessions', () => {
         working.set('activeRun', streaming());
         const refused = (runs as any).sessions.get(runs.acquire('holder-2', 'thread-2').sessionId).session;
         await flush();
-        expect(refused.capacityRefusal('message').text).toContain('Your message is kept.');
-        expect(refused.capacityRefusal('retry').text).toContain('this response was not retried');
-        expect(refused.capacityRefusal('retry').text).not.toContain('message is kept');
-        expect(refused.capacityRefusal('edit').text).toContain('Your edit is kept.');
-        expect(refused.capacityRefusal('continue').text).toContain('this response was not continued');
+        expect(refused.hooks.capacityRefusal('message').text).toContain('Your message is kept.');
+        expect(refused.hooks.capacityRefusal('retry').text).toContain('this response was not retried');
+        expect(refused.hooks.capacityRefusal('retry').text).not.toContain('message is kept');
+        expect(refused.hooks.capacityRefusal('edit').text).toContain('Your edit is kept.');
+        expect(refused.hooks.capacityRefusal('continue').text).toContain('this response was not continued');
     });
 
     it('says which run-session owners can no longer act: an ended session\'s, and those a stop replaced', () => {
@@ -443,7 +444,7 @@ describe('the instance\'s run sessions', () => {
         runs.open('window-1', 'thread-2');
         const draft = { content: 'hello', pills: [], items: [{ libraryId: 1, key: 'ITEM0001' }], automaticItemKeys: [], collections: [], automaticCollections: [], views: [], files: [], readerAction: null };
 
-        expect(port.keepUnsentMessage(draft, null)).toBe(true);
+        port.keepUnsentMessage(draft, null);
         expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith({ sessionId: port.sessionId, threadId: 'thread-1', threadName: 'Methods', reason: null });
         // Kept with no window showing the chat; the next window that opens it takes it.
         expect(runs.takeUnsentMessage('window-2', 'thread-2')).toBeNull();
@@ -469,10 +470,8 @@ describe('the instance\'s run sessions', () => {
         const session = (runs as any).sessions.get(port.sessionId).session;
         const token = port.beginSend(draftOf(content))!;
         port.set('activeRun', streaming(runId));
-        (runs as any).sends.get(token).runId = runId;
-        session.pendingMessage = { token, runId };
         // Installed: the send no longer holds the session.
-        runs.release(token, port.sessionId);
+        session.hooks.messages.installed(token, runId);
         return { port, session, token };
     }
 
@@ -598,10 +597,10 @@ describe('the instance\'s run sessions', () => {
             await flush();
             // Retry replaces the failed run with one that asks the message again.
             port.set('activeRun', streaming('run-2'));
-            session.messageRetried('run-1', 'run-2');
-            expect(session.pendingMessage).toEqual({ token, runId: 'run-2' });
+            session.hooks.messageRetried('run-1', 'run-2');
+            expect(installedMessage(runs, session)).toEqual({ token, runId: 'run-2' });
             expect(runs.listMessagesOnCards()).toEqual([]);
-            session.messageOutcome(session.pendingMessage, 'admitted', null);
+            session.hooks.messages.admitted(session.hooks.messages.pendingRunId());
             port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
             runs.open('window-1', 'thread-2');
             await flush();
@@ -618,7 +617,7 @@ describe('the instance\'s run sessions', () => {
             await flush();
             port.set('threadRuns', []);
             port.set('activeRun', streaming('run-2'));
-            session.messageRetried('run-1', 'run-2');
+            session.hooks.messageRetried('run-1', 'run-2');
             fail(port, 'run-2');
             await flush();
             expect(runs.listMessagesOnCards()).toEqual([expect.objectContaining({ runId: 'run-2', content: 'lost' })]);
@@ -636,7 +635,7 @@ describe('the instance\'s run sessions', () => {
             fail(port, 'run-1');
             await flush();
             port.set('activeRun', streaming('run-2'));
-            session.messageRetried('run-1', 'run-2');
+            session.hooks.messageRetried('run-1', 'run-2');
             port.set('activeRun', null);
             await flush();
             expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'thread-1' }));
@@ -658,9 +657,9 @@ describe('the instance\'s run sessions', () => {
                 fail(port, 'run-1');
                 await flush();
                 port.set('activeRun', streaming('run-2'));
-                session.messageRetried('run-1', 'run-2', 'window-1', edit);
-                expect(session.pendingMessage).toEqual({ token: expect.any(String), runId: 'run-2' });
-                session.messageOutcome(session.pendingMessage, 'admitted', null);
+                session.hooks.messageRetried('run-1', 'run-2', 'window-1', edit);
+                expect(installedMessage(runs, session)).toEqual({ token: expect.any(String), runId: 'run-2' });
+                session.hooks.messages.admitted(session.hooks.messages.pendingRunId());
                 port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
                 runs.open('window-1', 'thread-2');
                 await flush();
@@ -680,7 +679,7 @@ describe('the instance\'s run sessions', () => {
                 await flush();
                 port.set('threadRuns', []);
                 port.set('activeRun', streaming('run-2'));
-                session.messageRetried('run-1', 'run-2', 'window-1', edit);
+                session.hooks.messageRetried('run-1', 'run-2', 'window-1', edit);
                 fail(port, 'run-2');
                 await flush();
                 expect(runs.listMessagesOnCards()).toEqual([expect.objectContaining({ runId: 'run-2', content: 'rewritten' })]);
@@ -704,7 +703,7 @@ describe('the instance\'s run sessions', () => {
                 const session = (runs as any).sessions.get(port.sessionId).session;
                 port.set('threadRuns', [{ ...streaming('run-0'), status: 'completed' }]);
                 port.set('activeRun', streaming('run-2'));
-                session.messageRetried('run-0', 'run-2', 'window-1', edit);
+                session.hooks.messageRetried('run-0', 'run-2', 'window-1', edit);
                 // The window had moved on when it failed.
                 runs.open('window-1', 'thread-2');
                 fail(port, 'run-2');
@@ -767,7 +766,7 @@ describe('the instance\'s run sessions', () => {
                 expect(runs.listMessagesOnCards()).toEqual([
                     { threadId: 'thread-4', sessionId: port.sessionId, runId: 'run-4', content: 'stopped', seen: true },
                 ]);
-                expect((runs as any).sends.size).toBe(0);
+                expect(messagesOnTheirWay(runs).size).toBe(0);
             });
 
             it('goes back to its chat\'s message box quietly once the session ends without a retry', async () => {
@@ -823,10 +822,10 @@ describe('the instance\'s run sessions', () => {
                 stop(port, 'run-4');
                 await flush();
                 port.set('activeRun', streaming('run-5'));
-                session.messageRetried('run-4', 'run-5', 'window-1');
-                expect(session.pendingMessage).toEqual({ token, runId: 'run-5' });
+                session.hooks.messageRetried('run-4', 'run-5', 'window-1');
+                expect(installedMessage(runs, session)).toEqual({ token, runId: 'run-5' });
                 expect(runs.listMessagesOnCards()).toEqual([]);
-                session.messageOutcome(session.pendingMessage, 'admitted', null);
+                session.hooks.messages.admitted(session.hooks.messages.pendingRunId());
                 port.set('activeRun', { ...streaming('run-5'), status: 'completed' });
                 runs.open('window-1', 'thread-5');
                 await flush();
@@ -855,13 +854,13 @@ describe('the instance\'s run sessions', () => {
         const sender = viewer();
         runs.attachWindow('window-1', sender);
         const admitted = sentMessage('window-1', 'thread-1', 'admitted', 'run-1');
-        admitted.session.messageOutcome(admitted.session.pendingMessage, 'admitted', null);
-        expect((runs as any).sends.size).toBe(0);
+        admitted.session.hooks.messages.admitted(admitted.session.hooks.messages.pendingRunId());
+        expect(messagesOnTheirWay(runs).size).toBe(0);
 
         // Refused (an admission conflict): back in the message box, with
         // the reason, and its run out of the chat, so it is not also on a card.
         const refused = sentMessage('window-1', 'thread-2', 'busy', 'run-2');
-        refused.session.messageOutcome(refused.session.pendingMessage, 'refused', 'This chat is busy');
+        refused.session.hooks.messages.refusedByServer('This chat is busy');
         expect(sender.messageNotSent).toHaveBeenCalledWith({ sessionId: refused.port.sessionId, threadId: 'thread-2', threadName: null, reason: 'This chat is busy' });
         expect(runs.takeUnsentMessage('window-1', 'thread-2')?.content).toBe('busy');
         expect(refused.port.get('activeRun')).toBeNull();
@@ -1055,8 +1054,7 @@ describe('the instance\'s run sessions', () => {
             runs.attachWindow('window-1', sender);
             const history = await serverHistory();
             const { session } = sentMessage('window-1', 'thread-1', 'admitted first', 'run-1');
-            session.messageOutcome(session.pendingMessage, 'admitted', null);
-            session.pendingMessage = null;
+            session.hooks.messages.admitted(session.hooks.messages.pendingRunId());
             runs.closeAll('Library access changed');
             await flush();
             expect(history).not.toHaveBeenCalled();
@@ -1148,7 +1146,7 @@ describe('the instance\'s run sessions', () => {
             let refusal: unknown = null;
             const outcome = await port.withThreadWriter(async (scope) => {
                 // The message goes back (the account changed) while it is prepared.
-                (runs as any).sends.delete(token);
+                messageRecords(runs).delete(token);
                 try {
                     await scope.startMessageRun({ prompt: { content: '/summarize' }, threadId: 'thread-1', userId: 'user-1', model: null, modelOptions: {}, sendToken: token } as any);
                 } catch (error) {
@@ -1165,12 +1163,11 @@ describe('the instance\'s run sessions', () => {
         it('goes on as sent when its window closes once its run is installed, and is not kept', async () => {
             const { port, token } = preparing();
             port.set('activeRun', streaming('run-1'));
-            (runs as any).sends.get(token).runId = 'run-1';
-            runs.release(token, port.sessionId);
+            (runs as any).sessions.get(port.sessionId).session.hooks.messages.installed(token, 'run-1');
             runs.detachWindow('window-1');
             await flush();
             expect(runs.listUnsentMessages()).toEqual([]);
-            expect((runs as any).sends.has(token)).toBe(true);
+            expect(messagesOnTheirWay(runs).has(token)).toBe(true);
         });
     });
 
@@ -1214,7 +1211,7 @@ describe('the instance\'s run sessions', () => {
         await serverHistory();
         saved.port.set('activeRun', { ...streaming('run-1'), status: 'completed' });
         edited.port.set('activeRun', streaming('run-3'));
-        edited.session.messageRetried('run-2', 'run-3', 'window-2', { content: 'the edit' });
+        edited.session.hooks.messageRetried('run-2', 'run-3', 'window-2', { content: 'the edit' });
         runs.closeAll('Library access changed');
         expect(runs.listMessagesOnCards()).toEqual([]);
         await flush();
@@ -1236,8 +1233,8 @@ describe('the instance\'s run sessions', () => {
         runs.detachWindow('window-1');
         // Window 2 presses Retry; the server refuses the retry.
         other.set('activeRun', streaming('run-2'));
-        session.messageRetried('run-1', 'run-2', 'window-2');
-        session.messageOutcome(session.pendingMessage, 'refused', 'This chat is busy');
+        session.hooks.messageRetried('run-1', 'run-2', 'window-2');
+        session.hooks.messages.refusedByServer('This chat is busy');
         expect(second.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'thread-1', reason: 'This chat is busy' }));
         expect(other.get('activeRun')).toBeNull();
     });
@@ -1280,9 +1277,9 @@ describe('the instance\'s run sessions', () => {
         waiting.set('pendingApprovals', new Map([['a1', { actionId: 'a1' }]]));
         await flush();
         // A retry or a message in the waiting chat starts a new response: it needs a slot.
-        expect(session(waiting).capacityRefusal('retry')).toMatchObject({ title: 'Too many chats are responding' });
+        expect(session(waiting).hooks.capacityRefusal('retry')).toMatchObject({ title: 'Too many chats are responding' });
         // The working chat holds its slot already.
-        expect(session(other).capacityRefusal('retry')).toBeNull();
+        expect(session(other).hooks.capacityRefusal('retry')).toBeNull();
     });
 
     it('lists a chat that counts toward the limit as responding, though cards of its parked run still show', async () => {
@@ -1365,7 +1362,7 @@ describe('the instance\'s run sessions', () => {
             await flush();
             expect(runs.activitySnapshot().entries).toEqual([]);
             session.connectLoopsInFlight = 0;
-            session.lifecycleListener();
+            session.hooks.lifecycleChanged();
             await flush();
 
             expect(runs.listUnseen()).toEqual({});
@@ -1383,18 +1380,18 @@ describe('the instance\'s run sessions', () => {
         const entry = (runs as any).sessions.get(port.sessionId);
         entry.originWindowId = 'window-1';
 
-        entry.session.messageRetried('run-1', 'run-2', 'window-2', null);
+        entry.session.hooks.messageRetried('run-1', 'run-2', 'window-2', null);
         entry.session.host.openCreatedTable('u-TABLE001', 'run-2', 'call-1');
 
         expect(retrier.openCreatedTable).toHaveBeenCalledOnce();
         expect(sender.openCreatedTable).not.toHaveBeenCalled();
         // An automatic retry has no window of its own: the sender's stays.
-        entry.session.messageRetried('run-2', 'run-3', null, null);
+        entry.session.hooks.messageRetried('run-2', 'run-3', null, null);
         expect(entry.originWindowId).toBe('window-2');
         // A window that pressed Retry and closed before the retry was in place gets nothing.
         runs.detachWindow('window-2');
         entry.originWindowId = 'window-1';
-        entry.session.messageRetried('run-3', 'run-4', 'window-2', null);
+        entry.session.hooks.messageRetried('run-3', 'run-4', 'window-2', null);
         entry.session.host.openCreatedTable('u-TABLE002', 'run-4', 'call-2');
         expect(sender.openCreatedTable).not.toHaveBeenCalled();
     });
@@ -1489,7 +1486,7 @@ describe('the instance\'s run sessions', () => {
             await flush();
             expect(published.at(-1)).toMatchObject({ name: 'agent-runs:activity', detail: { atCapacity: true } });
             const idle = (runs as any).sessions.get(runs.acquire('holder-4', 'thread-4').sessionId).session;
-            expect(idle.capacityRefusal('message')).not.toBeNull();
+            expect(idle.hooks.capacityRefusal('message')).not.toBeNull();
 
             // A change of the limit is told at once.
             runs.setCapacity(3);
@@ -1586,7 +1583,7 @@ describe('the instance\'s run sessions', () => {
             port.set('threadRuns', [{ ...streaming('run-1'), status: 'completed' }]);
             await flush();
             runs.open('window-1', 'thread-2');
-            session.messageOutcome(session.pendingMessage, 'refused', 'This chat changed elsewhere');
+            session.hooks.messages.refusedByServer('This chat changed elsewhere');
             await flush();
             expect(runs.listUnseen()).toEqual({});
             expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'not sent' })]);
@@ -1612,7 +1609,7 @@ describe('the instance\'s run sessions', () => {
             await flush();
             runs.open('window-1', 'thread-2');
             admitted(runs, port);
-            session.messageOutcome(session.pendingMessage, 'admitted', null);
+            session.hooks.messages.admitted(session.hooks.messages.pendingRunId());
             port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
             await flush();
             expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
@@ -1831,7 +1828,7 @@ describe('the instance\'s run sessions', () => {
             function settle(port: { sessionId: string }) {
                 const session = sessionOf(port);
                 session.connectLoopsInFlight = 0;
-                session.lifecycleListener();
+                session.hooks.lifecycleChanged();
             }
             beforeEach(() => { vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {}); });
 
@@ -2286,7 +2283,7 @@ describe('the instance\'s run sessions', () => {
             // The run's socket is open, with its callbacks.
             const service = session.agentService as any;
             service.ws = { readyState: 1, close: vi.fn() };
-            service.callbacks = createWSCallbacks(session.store.set, undefined, undefined, session);
+            service.callbacks = createWSCallbacks(session.store.set, undefined, session);
             expect(runs.list()[0].busy).toBe(true);
 
             generation = 2;
@@ -2345,12 +2342,14 @@ describe('the instance\'s run sessions', () => {
         vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
         const sender = viewer();
         runs.attachWindow('window-1', sender);
-        const port = runs.open('window-1', 'thread-1');
+        // A message whose run failed before the server took it, on its card.
+        const { port } = sentMessage('window-1', 'thread-1', 'on a card', 'run-0');
+        fail(port, 'run-0');
+        await flush();
+        expect(runs.listMessagesOnCards()).toEqual([expect.objectContaining({ runId: 'run-0', content: 'on a card' })]);
         port.set('activeRun', streaming('run-1'));
         const token = port.beginSend(draftOf('on its way'))!;
         port.keepUnsentMessage(draftOf('kept'), null);
-        const entry = (runs as any).sessions.get(port.sessionId);
-        (runs as any).onCard.set('send:card', { entry, windowId: 'window-1', draft: draftOf('on a card'), runId: 'run-0', reason: null, seen: true });
         await flush();
         vi.mocked(sender.messageNotSent).mockClear();
 
@@ -2359,7 +2358,7 @@ describe('the instance\'s run sessions', () => {
 
         expect(runs.list()).toEqual([]);
         expect(runs.listMessagesOnCards()).toEqual([]);
-        expect((runs as any).sends.size).toBe(0);
+        expect(messagesOnTheirWay(runs).size).toBe(0);
         // The message kept stays kept for the chat; nothing else went back to a box.
         expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'kept' })]);
         expect(sender.messageNotSent).not.toHaveBeenCalled();

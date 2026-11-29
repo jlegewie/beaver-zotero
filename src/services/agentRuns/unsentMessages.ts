@@ -7,8 +7,8 @@
  * connection failed before the server took it), its text and attachments go
  * back to that chat's message box. Only a message known not to have been sent
  * is kept here: the registry follows each send until its outcome is known
- * (`InstanceAgentRuns.beginSend`). A window that still shows the chat puts
- * them back at once. Otherwise the instance keeps them here, with no window
+ * (`OutgoingMessages`). A window that still shows the chat puts them back at
+ * once. Otherwise the instance keeps them here, with no window
  * too, until a window opens the chat (`take`), and tells the window that sent
  * the message. A message whose chat is deleted is kept for a new chat
  * instead, as a message typed in a new chat is.
