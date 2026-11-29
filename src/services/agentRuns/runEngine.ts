@@ -33,7 +33,7 @@ import { viewedHistoryRevisionAtom } from './threadAdmission';
 import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { currentRunScope } from './unrecordedResults';
 import { getSearchIndexState } from '../searchIndexState';
-import { atom, Getter, Setter, type WritableAtom } from 'jotai/vanilla';
+import { atom, Getter, Setter } from 'jotai/vanilla';
 import { CONNECT_MAX_ATTEMPTS, connectWithRetry, reattachWithRetry } from '@beaver/agent-core/transport/connectWithRetry';
 import { reportConnectionFailure } from '@beaver/agent-core/transport/clients/diagnosticsService';
 import {
@@ -174,33 +174,14 @@ import {
 import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { appendRunIfMissing, continuationOfferFor, findResumeChainRoot, findRunForResume, hasOnlyThinkingParts, lingeringCompletedRun, resolveErrorRunId, toRunError } from '@beaver/agent-core/run-state/runResumeHelpers';
 import { prewarmMuPDFWorker } from '../../beaver-extract';
-import { getRunSession, getSessionPort, ownSessionOf, sessionOf, type RetryCommit, type RunSession, type WriterPurpose } from './runSession';
-import { registerSessionAction } from './sessionActions';
+import { getRunSession, sessionOf, type RetryCommit, type RunSession, type WriterPurpose } from './runSession';
+import { sessionAction } from './sessionActions';
+import { addAgentActionsAtom, beginAgentActionsRead, removeRunAgentActionsAtom, threadAgentActionsAtom, upsertAgentActionsAtom, type AgentActionsRead } from './chatAgentActions';
 import type { CommandInputs, RunNotice, UndoConfirmResult } from './runHost';
 
 // =============================================================================
 // Helper Functions
 // =============================================================================
-
-/**
- * An action atom that runs on a session's store. Called on the session's own
- * store (by the engine), its body runs there and finds the session with
- * `sessionOf(get)`; each of its writes is a write of that store, so viewers
- * see it as it happens. Called on any other store (a window's), it asks the
- * session installed for that window's realm to run it, by `name`.
- */
-function sessionAction<Args extends unknown[], Result>(
-    name: string,
-    write: (get: Getter, set: Setter, ...args: Args) => Result,
-): WritableAtom<null, Args, Result> {
-    const action = atom(null, (get, _set, ...args: Args) => {
-        const own = ownSessionOf(get);
-        if (!own) return getSessionPort().set(name, ...args) as Result;
-        return write(own.store.get, own.store.set, ...args);
-    });
-    registerSessionAction(name, action as WritableAtom<unknown, any[], unknown>);
-    return action;
-}
 
 /**
  * Get the user's API key for a model.
@@ -873,7 +854,7 @@ async function startAutoRetryRunOwned(
             await session.host.cleanupTemporaryAnnotations(logPrefix);
 
             set(threadRunsAtom, prev => prev.filter(r => !runIdsToRemove.includes(r.id)));
-            session.host.removeRunActions(set, runIdsToRemove);
+            set(removeRunAgentActionsAtom, runIdsToRemove);
             set(citationsAtom, prev => prev.filter(c => !runIdsToRemove.includes(c.run_id ?? '')));
             session.host.citationsChanged(set);
         }
@@ -1623,7 +1604,7 @@ export function createWSCallbacks(
             if (event.agent_actions && event.agent_actions.length > 0) {
                 logger(`WS onRunComplete: Processing ${event.agent_actions.length} agent actions`, 1);
                 const actions = event.agent_actions.map(toAgentAction);
-                session.host.addAgentActions(set, actions);
+                set(addAgentActionsAtom, actions);
                 await session.host.prepareAgentActions(actions);
             }
 
@@ -1905,7 +1886,7 @@ export function createWSCallbacks(
                 actionsCount: event.actions.length,
             }, 1);
             const actions = event.actions.map(toAgentAction);
-            session.host.upsertAgentActions(set, actions);
+            set(upsertAgentActionsAtom, actions);
 
             // Mark external references as imported for applied item-creating actions
             // This handles cases where actions are applied via PendingActionsBar
@@ -2663,12 +2644,15 @@ async function startRegenerateRunOwned(
             const deadline = Date.now() + 130000;
             let delay = 250;
             let settledHistory: Awaited<ReturnType<typeof readAdmissionHistory>>;
+            let settledRead: AgentActionsRead;
             for (;;) {
+                const read = beginAgentActionsRead(get, set);
                 const history = await readAdmissionHistory(settlementThreadId, true);
                 if (!current()) return;
                 setAdmission(set, settlementThreadId, history.tail_run_id, history.activity, undefined, waitReason);
                 if (history.activity.state !== 'active') {
                     settledHistory = history;
+                    settledRead = read;
                     break;
                 }
                 if (Date.now() >= deadline)
@@ -2682,7 +2666,7 @@ async function startRegenerateRunOwned(
             if (settledHistory.runs?.length === 0 && settledHistory.tail_run_id === null && localHistory.length > 0
                 && await emptyHistoryMeansGone(session, settlementThreadId)) return;
             if (!current()) return;
-            if (!(await reconcileThread(session, get, set, current, settledHistory))) return;
+            if (!(await reconcileThread(session, get, set, current, settledHistory, settledRead))) return;
             threadRuns = get(threadRunsAtom);
             const persisted = new Set(threadRuns.map(run => run.id));
             persistedRunIds = persisted;
@@ -2776,7 +2760,7 @@ async function startRegenerateRunOwned(
         }
 
         // Find applied actions for runs being removed
-        const allAgentActions = inputs.agentActions();
+        const allAgentActions = get(threadAgentActionsAtom);
         const actionsInRemovedRuns = allAgentActions.filter(a => runIdsToRemove.includes(a.run_id));
 
         // Prompt the user to confirm undoing applied actions. The dialog is
@@ -2856,7 +2840,7 @@ async function startRegenerateRunOwned(
         );
 
         // Clear agent actions for removed runs
-        session.host.removeRunActions(set, runIdsToRemove);
+        set(removeRunAgentActionsAtom, runIdsToRemove);
 
         // Drop stashed edits for removed runs; those messages are gone.
         session.host.dropPromptEditDrafts(set, runIdsToRemove);
@@ -4065,7 +4049,7 @@ async function startAutoRetryRun(session: RunSession, get: Getter, set: Setter, 
 }
 
 async function startRegenerateRun(session: RunSession, get: Getter, set: Setter, runId: string, options: RegenerateRunOptions): Promise<RunCommandOutcome> {
-    const inputs = { ...session.host.commandInputs({ retry: true }), ...(options.model !== undefined ? { model: options.model } : {}) };
+    const inputs = { ...session.host.commandInputs(), ...(options.model !== undefined ? { model: options.model } : {}) };
     // Read as the command starts: the window that pressed the button.
     const retriedBy = session.hooks?.commandWindow() ?? null;
     // An edited message goes on only while the instance still follows it.

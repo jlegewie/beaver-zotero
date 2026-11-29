@@ -1,5 +1,4 @@
 import { withMergeChoicesForDisplay } from '../../../atoms/mergeItemsChoices';
-import { getHostWindow } from '../../../runtime/windowRuntime';
 import React from 'react';
 import { AgentAction, isCreateAnnotationsAgentAction } from '../../../agents/agentActions';
 import type { PendingApproval } from '@beaver/agent-ui/host';
@@ -33,29 +32,6 @@ import { parseItemReference } from '@beaver/agent-core/identity/libraryRef';
 export { isStaleProposal };
 
 export type ActionStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'error';
-
-/**
- * Prompt user to confirm overwriting manually modified fields during undo.
- * Returns true if user confirms, false otherwise.
- */
-export function confirmOverwriteManualChanges(modifiedFields: string[], win = getHostWindow()): boolean {
-    const fieldList = modifiedFields.join(', ');
-    const title = 'Overwrite manual changes?';
-    const message = modifiedFields.length === 1
-        ? `The field "${fieldList}" has been manually modified since the edit was applied. Do you want to overwrite your changes and revert to the original value?`
-        : `The following fields have been manually modified since the edit was applied: ${fieldList}. Do you want to overwrite your changes and revert to the original values?`;
-
-    const buttonIndex = Zotero.Prompt.confirm({
-        window: win,
-        title,
-        text: message,
-        button0: Zotero.Prompt.BUTTON_TITLE_YES,
-        button1: Zotero.Prompt.BUTTON_TITLE_NO,
-        defaultButton: 1,
-    });
-
-    return buttonIndex === 0;
-}
 
 /** Tools that should remain expanded after approval resolves (never auto-collapse) */
 export const NEVER_AUTO_COLLAPSE_TOOLS = new Set(['create_note', 'create_highlight_annotations', 'create_note_annotations']);

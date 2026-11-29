@@ -96,13 +96,12 @@ import {
 import {
     ackAgentActionsAtom,
     pendingApprovalsAtom,
-    applyUnrecordedResultsEvent,
     setAgentActionsToErrorAtom,
     threadAgentActionsAtom,
     resumeUnrecordedResultsAtom,
     undoAgentActionAtom,
-    withUnrecordedResults,
 } from '../../../react/agents/agentActions';
+import { beginAgentActionsReadAtom, applyLoadedAgentActionsAtom, showUnrecordedResultsAtom } from '../../../src/services/agentRuns/chatAgentActions';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { sessionAtom } from '../../../react/atoms/auth';
@@ -119,6 +118,13 @@ import { reattachResolutionAtom } from '@beaver/agent-core/run-state/runResoluti
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import { chatStore } from '../../helpers/runSession';
 import { UnrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
+
+/** A load of the chat that read `actions` (of run-1) from the server, shown in its session. */
+const loadThread = atom(null, (_get, set, actions: any[]) => {
+    const chat = chatStore();
+    chat.set(applyLoadedAgentActionsAtom, actions, chat.set(beginAgentActionsReadAtom), ['run-1']);
+    set(resumeUnrecordedResultsAtom);
+});
 
 const DROP: ConnectionFailureEvidence = {
     stage: 'mid_run',
@@ -442,7 +448,7 @@ describe('a run reattaching after its connection dropped', () => {
         // The instance's record, shown in this window as the instance publishes it.
         let unrecorded: UnrecordedResults;
         beforeEach(() => {
-            unrecorded = new UnrecordedResults((event) => applyUnrecordedResultsEvent(store.get, store.set, event));
+            unrecorded = new UnrecordedResults((event) => chatStore().set(showUnrecordedResultsAtom, event));
             const instanceRecord = localRuns.unrecorded;
             (localRuns as { unrecorded: UnrecordedResults }).unrecorded = unrecorded;
             (globalThis as any).Zotero.Beaver = {
@@ -489,7 +495,7 @@ describe('a run reattaching after its connection dropped', () => {
                 .mockResolvedValue({ success: true, run_id: 'run', updated: 1, errors: [] } as any);
             const callbacks = await startRun();
             const runId = store.get(activeRunAtom)!.id;
-            store.set(threadAgentActionsAtom, [
+            chatStore().set(threadAgentActionsAtom, [
                 { id: 'action-1', run_id: runId, action_type: 'create_collection', status: 'pending', proposed_data: {} } as any,
             ]);
             dropConnection(callbacks);
@@ -513,7 +519,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('shows actions the server left alone as the server has them', async () => {
-            store.set(threadAgentActionsAtom, ['action-1', 'action-2', 'action-3', 'action-4', 'action-5'].map((id) => (
+            chatStore().set(threadAgentActionsAtom, ['action-1', 'action-2', 'action-3', 'action-4', 'action-5'].map((id) => (
                 { id, run_id: 'run-1', action_type: 'create_collection', status: 'pending', proposed_data: {} } as any
             )));
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({
@@ -560,7 +566,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('loads a recorded action applied without asking, which the window never received', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             chatStore().set(threadRunsAtom, [{ id: 'run-1' } as any]);
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
@@ -583,7 +589,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('shows a pending card as applied, with its result, while the action is being recorded', async () => {
-            store.set(threadAgentActionsAtom, [
+            chatStore().set(threadAgentActionsAtom, [
                 { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} } as any,
             ]);
             vi.useFakeTimers();
@@ -612,7 +618,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('shows an action applied without asking from its execute request until it is recorded', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             chatStore().set(threadRunsAtom, [{ id: 'run-1' } as any]);
             vi.useFakeTimers();
             try {
@@ -655,11 +661,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('shows the result over the server\'s unconfirmed copy when the thread loads, and records it at once', async () => {
-            store.set(threadAgentActionsAtom, []);
-            const loadThread = atom(null, (get, set, actions: any[]) => {
-                set(threadAgentActionsAtom, withUnrecordedResults(actions, new Set(['run-1'])));
-                set(resumeUnrecordedResultsAtom);
-            });
+            chatStore().set(threadAgentActionsAtom, []);
             vi.useFakeTimers();
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
@@ -699,7 +701,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('does not record an action undone before its result was recorded', async () => {
-            store.set(threadAgentActionsAtom, [
+            chatStore().set(threadAgentActionsAtom, [
                 { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} } as any,
             ]);
             vi.useFakeTimers();
@@ -730,7 +732,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('keeps the result of an action whose undo failed before its result was recorded', async () => {
-            store.set(threadAgentActionsAtom, [
+            chatStore().set(threadAgentActionsAtom, [
                 { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} } as any,
             ]);
             vi.useFakeTimers();
@@ -767,7 +769,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('keeps an action built from its execute request that changed while the stored copy loaded', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             chatStore().set(threadRunsAtom, [{ id: 'run-1' } as any]);
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
@@ -785,7 +787,7 @@ describe('a run reattaching after its connection dropped', () => {
             await vi.waitFor(() => expect(load).toHaveBeenCalled());
 
             // Undone and applied again, creating a new note.
-            store.set(threadAgentActionsAtom, (prev) => prev.map((action) => (
+            chatStore().set(threadAgentActionsAtom, (prev) => prev.map((action) => (
                 { ...action, status: 'applied', result_data: { zotero_key: 'NEW12345' } }
             )));
             respond([{ id: 'action-1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'create_note', status: 'applied', proposed_data: {}, result_data: { zotero_key: 'OLD12345' } }]);
@@ -798,7 +800,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('does not send the result with a failed undo once a library was excluded', async () => {
-            store.set(threadAgentActionsAtom, [
+            chatStore().set(threadAgentActionsAtom, [
                 { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} } as any,
             ]);
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
@@ -821,7 +823,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('keeps an action built from its execute request that was undone while it was being recorded', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             chatStore().set(threadRunsAtom, [{ id: 'run-1' } as any]);
             let respond!: (value: any) => void;
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
@@ -852,13 +854,9 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('tries again when the thread loads after recording gave up', async () => {
-            store.set(threadAgentActionsAtom, [
+            chatStore().set(threadAgentActionsAtom, [
                 { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} } as any,
             ]);
-            const loadThread = atom(null, (get, set, actions: any[]) => {
-                set(threadAgentActionsAtom, withUnrecordedResults(actions, new Set(['run-1'])));
-                set(resumeUnrecordedResultsAtom);
-            });
             vi.useFakeTimers();
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
@@ -886,17 +884,13 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('keeps showing an applied action the server has no record of when the thread loads again', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             chatStore().set(threadRunsAtom, [{ id: 'run-1' } as any]);
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({
                 success: true, run_id: 'run-1', updated: 0, errors: [],
                 skipped: [{ action_id: 'action-1', status: null, result_data: null }],
             } as any);
             const load = vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([]);
-            const loadThread = atom(null, (get, set, actions: any[]) => {
-                set(threadAgentActionsAtom, withUnrecordedResults(actions, new Set(['run-1'])));
-                set(resumeUnrecordedResultsAtom);
-            });
             await unrecorded.record({
                 runId: 'run-1',
                 actions: [{
@@ -918,7 +912,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('keeps a failed undo made while the action was being recorded', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             chatStore().set(threadRunsAtom, [{ id: 'run-1' } as any]);
             let respond!: (value: any) => void;
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
@@ -947,7 +941,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('leaves an undo made while the acknowledgement was out', async () => {
-            store.set(threadAgentActionsAtom, [
+            chatStore().set(threadAgentActionsAtom, [
                 { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} } as any,
             ]);
             let respond!: (value: any) => void;
@@ -970,7 +964,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('does not dispatch for an account that changed while the request waited', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             let generation = 1;
             let userId = 'user-a';
             setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
@@ -1001,7 +995,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('keeps the data on this computer once a library is excluded after the run started', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')
                 .mockResolvedValue({ success: true, run_id: 'run', updated: 1, errors: [] } as any);
 
@@ -1016,7 +1010,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('stops retrying once another account signs in', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             let generation = 1;
             let userId = 'user-a';
             setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
@@ -1047,7 +1041,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('clears the failure from an action applied on a retry', async () => {
-            store.set(threadAgentActionsAtom, [{
+            chatStore().set(threadAgentActionsAtom, [{
                 id: 'action-1',
                 run_id: 'run-1',
                 action_type: 'create_collection',
@@ -1072,7 +1066,7 @@ describe('a run reattaching after its connection dropped', () => {
         });
 
         it('retries an acknowledgement that does not reach the backend', async () => {
-            store.set(threadAgentActionsAtom, []);
+            chatStore().set(threadAgentActionsAtom, []);
             vi.useFakeTimers();
             try {
                 const ack = vi.spyOn(agentActionsService, 'acknowledgeActions')

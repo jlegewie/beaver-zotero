@@ -271,7 +271,7 @@ describe('retry via synchronous truncation', () => {
         chatStore().set(currentThreadIdAtom, "thread-1");
         chatStore().set(activeRunAtom, null);
         chatStore().set(threadRunsAtom, []);
-        store.set(threadAgentActionsAtom, []);
+        chatStore().set(threadAgentActionsAtom, []);
         chatStore().set(citationsAtom, []);
         store.set(popupMessagesAtom, []);
         chatStore().set(retryPendingRunIdAtom, null);
@@ -693,7 +693,7 @@ describe('retry via synchronous truncation', () => {
             expect(threadRunIds()).toEqual(["a", "b", "live", "unseen"]);
         });
         it("leaves the follow-up stopped when the undo confirmation is canceled", async () => {
-            store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit("action", "b")]);
+            chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit("action", "b")]);
             promptConfirmMock.mockReturnValue(1);
             await store.set(regenerateFromRunAtom, { runId: "b" });
             expect(cancelMock).toHaveBeenCalledOnce();
@@ -784,7 +784,7 @@ describe('retry via synchronous truncation', () => {
             });
 
             it("finishes the confirmed undo before applying a Stop pressed during it", async () => {
-                store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit("edit", "b")]);
+                chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit("edit", "b")]);
                 promptConfirmMock.mockReturnValue(0);
                 truncateMock.mockResolvedValue(okReport(["b"]));
                 undoEditMetadataMock.mockImplementation(async () => {
@@ -987,7 +987,7 @@ describe('retry via synchronous truncation', () => {
 
     it('cancel in the confirm dialog aborts with no POST and no local change', async () => {
         chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('b')]);
-        store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'b')]);
+        chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'b')]);
         promptConfirmMock.mockReturnValue(1); // cancel
 
         await store.set(regenerateFromRunAtom, { runId: 'b' });
@@ -1004,7 +1004,7 @@ describe('retry via synchronous truncation', () => {
         chatStore().set(threadRunsAtom, [makeRun('a')]);
         chatStore().set(activeRunAtom, makeRun('b', { status: 'in_progress' }));
         chatStore().set(isWSChatPendingAtom, true);
-        store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-b', 'b')]);
+        chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-b', 'b')]);
         chatStore().set(citationsAtom, [{ run_id: 'b' } as any]);
         promptConfirmMock.mockReturnValue(0);
         truncateMock.mockImplementation(async (_thread, ids, tail) => {
@@ -1113,7 +1113,7 @@ describe('retry via synchronous truncation', () => {
     it('offers to undo an applied duplicate merge and undoes it on confirm', async () => {
         chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('b')]);
         const merge = makeAppliedMerge('merge-1', 'b');
-        store.set(threadAgentActionsAtom, [merge]);
+        chatStore().set(threadAgentActionsAtom, [merge]);
         promptConfirmMock.mockReturnValue(0); // Undo && Retry
         truncateMock.mockImplementation(async (_thread, ids) => okReport(ids));
 
@@ -1157,7 +1157,7 @@ describe('retry via synchronous truncation', () => {
 
         it('notes that tables are kept when the dialog lists other changes', async () => {
             chatStore().set(threadRunsAtom, [makeRun('a'), makeTableRun('b')]);
-            store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit('edit-1', 'b')]);
+            chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('edit-1', 'b')]);
             truncateMock.mockImplementation(async (_thread, ids) => okReport(ids));
 
             await store.set(regenerateFromRunAtom, { runId: 'b' });
@@ -1171,7 +1171,7 @@ describe('retry via synchronous truncation', () => {
         it('leaves the note out when no removed run wrote a table', async () => {
             // The kept run wrote a table; only the removed runs count.
             chatStore().set(threadRunsAtom, [makeTableRun('a'), makeRun('b')]);
-            store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit('edit-1', 'b')]);
+            chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('edit-1', 'b')]);
             truncateMock.mockImplementation(async (_thread, ids) => okReport(ids));
 
             await store.set(regenerateFromRunAtom, { runId: 'b' });
@@ -1194,7 +1194,7 @@ describe('retry via synchronous truncation', () => {
     it('undoes a merge in reverse order with the other applied actions', async () => {
         chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('b')]);
         const edit = { ...makeAppliedMetadataEdit('edit-1', 'b'), created_at: '2026-10-02T10:00:01Z' };
-        store.set(threadAgentActionsAtom, [makeAppliedMerge('merge-1', 'b', '2026-10-02T10:00:00Z'), edit]);
+        chatStore().set(threadAgentActionsAtom, [makeAppliedMerge('merge-1', 'b', '2026-10-02T10:00:00Z'), edit]);
         promptConfirmMock.mockReturnValue(0); // Undo && Retry
         truncateMock.mockImplementation(async (_thread, ids) => okReport(ids));
         const order: string[] = [];
@@ -1208,7 +1208,7 @@ describe('retry via synchronous truncation', () => {
 
     it('on success the order is POST, undo, local removal, then send', async () => {
         chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('b'), makeRun('c')]);
-        store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'b')]);
+        chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'b')]);
         promptConfirmMock.mockReturnValue(0); // Undo && Retry
 
         const order: string[] = [];
@@ -1302,7 +1302,7 @@ describe('retry via synchronous truncation', () => {
         // the POSTed removed set (the backend persisted it).
         chatStore().set(threadRunsAtom, [makeRun('a')]);
         chatStore().set(activeRunAtom, makeRun('failed', { status: 'error' }));
-        store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'failed')]);
+        chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'failed')]);
         promptConfirmMock.mockReturnValue(2); // Retry without undoing
         truncateMock.mockResolvedValue(okReport(['failed']));
 
@@ -1334,7 +1334,7 @@ describe('retry via synchronous truncation', () => {
             chatStore().set(threadRunsAtom, [makeRun('a')]);
             chatStore().set(activeRunAtom, makeRun('failed', { status: 'error' }));
             // Applied actions stay in place on auto-retry: no dialog, no undo.
-            store.set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'failed')]);
+            chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit('act-1', 'failed')]);
             truncateMock.mockResolvedValue(okReport(['failed']));
 
             await store.set(autoRetryErroredRunAtom, 'failed');

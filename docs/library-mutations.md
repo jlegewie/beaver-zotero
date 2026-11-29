@@ -38,11 +38,18 @@ must not race a still-running save and release the lock early. Plugin disposal c
 admission and awaits active work before disposing shared resources; a quit awaits it for
 a bounded time (`endRuns` in `src/hooks.ts`), and the account is disposed only after.
 
-While a window applies, undoes or refreshes an agent action, it holds the action's id in
-`Zotero.Beaver.agentRuns.actionClaims` (`src/services/agentRuns/actionClaims.ts`), which
-grants each id to one window at a time. Another window's Apply, Undo or Reject leaves a
-claimed action alone, and every window shows it in progress. A window's claims are freed
-when its operation ends, when it closes, when the account changes and at shutdown.
+A chat's agent actions belong to its run session (`src/services/agentRuns/chatAgentActions.ts`).
+Apply, Undo, Reject and a merge refresh run as operations of that session
+(`src/services/agentRuns/agentActionOperations.ts`): the window that starts one passes data
+(the merge choices it reviewed, an import's target, its citation mappings), and the
+operation writes the library and records the result in the plugin realm. Its writes are
+owned by that window, so a write still queued when the window closes is cancelled and the
+action stays as it was; a write that started settles and is recorded. While an operation
+runs, the session holds the action's id: another Apply, Undo or Reject, from any window,
+leaves it alone, every window shows it in progress, and the session does not end before the
+operation does. None starts once the instance shuts down. An undo that would overwrite
+fields the user changed since asks in the window that pressed Undo; with that window gone,
+the fields stay as the user has them.
 
 `syncPause` owns independent tokens for chat runs and executing mutations. A run's
 token is released once its run is no longer pending, and when its session ends; window

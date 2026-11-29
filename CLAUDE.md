@@ -306,9 +306,12 @@ read/modify/write sequences. Window closure cancels queued owner work; active wr
 retain their lock and sync hold until settlement. Note writes render Markdown inside
 the operation (`exporter.renderNoteMarkdown`); keep asynchronous preview restoration
 in the plugin realm. Table writes and shadow restores use the same service and acquire
-table locks after the instance queue. A window applying or undoing an agent action claims its id in
-the instance (`addon.agentRuns.actionClaims`), so no other window starts on it meanwhile; every
-window shows a claimed action in progress. See [library mutation ownership](docs/library-mutations.md).
+table locks after the instance queue. A chat's agent actions are its run session's state:
+Apply, Undo, Reject and a merge refresh are named operations of that session
+(`src/services/agentRuns/agentActionOperations.ts`), which a window starts with data. The
+session holds an action while one runs, so no second one starts on it and every window shows
+it in progress; the window's closing cancels only its write still queued. See
+[library mutation ownership](docs/library-mutations.md).
 
 ### Window lifecycle (close window ≠ quit app)
 

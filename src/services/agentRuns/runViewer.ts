@@ -2,8 +2,8 @@
  * The windows that view a session, as the session's host reaches them.
  *
  * A session lives in the plugin realm. What belongs to a window (the selected
- * model, popups and dialogs, agent actions, display enrichment, effects that
- * target that window) is its viewer's, registered by the window when it
+ * model, popups and dialogs, display enrichment, effects that target that
+ * window) is its viewer's, registered by the window when it
  * attaches and revoked when it closes. Any number of windows view a session,
  * and it may have none. The session's host (`createViewerRunHost`) forwards
  * to them and does without them: inputs fall back to the session's own,
@@ -38,7 +38,6 @@ import {
     type NotificationTarget,
 } from '../systemNotifications';
 import { undoAppliedActions } from './undoAppliedActions';
-import { SessionAgentActions } from './sessionAgentActions';
 import { copyIn } from './copyIn';
 import type { UnrecordedResults } from './unrecordedResults';
 import type { UnsentNotice } from './unsentMessages';
@@ -54,7 +53,6 @@ export interface RunViewer extends NotificationTarget {
     getModel(): ModelConfig | null;
     getUserId(): string | null;
     actionChanges(actionId: string): MergeItemsChoices | undefined;
-    agentActions(): AgentAction[];
     /** External-reference mappings of the chat, for operations of its runs. */
     externalReferences(): ExternalRefContext;
 
@@ -63,6 +61,8 @@ export interface RunViewer extends NotificationTarget {
     addWarning(gate: RunGate, warning: RunWarningInput): void;
     reportMissingZoteroData(gate: RunGate, event: WSMissingZoteroDataEvent): void;
     confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
+    /** Whether an undo may overwrite the fields the user changed since the action was applied. */
+    confirmOverwrite(modifiedFields: string[]): boolean;
     /**
      * A message this window sent was not sent and is kept for its chat
      * (`InstanceAgentRuns.takeUnsentMessage`): put it back in the message box
@@ -87,15 +87,8 @@ export interface RunViewer extends NotificationTarget {
     preloadPageLabels(citations: Citation[]): Promise<PageLabelsByAttachmentId>;
     mergePageLabels(labels: PageLabelsByAttachmentId): void;
     markExternalReferenceImported(gate: RunGate, externalId: string, ref: ZoteroItemReference): void;
+    markExternalReferenceDeleted(gate: RunGate, externalId: string): void;
     cleanupTemporaryAnnotations(logPrefix: string): Promise<void>;
-
-    // --- Agent actions (window state) ---------------------------------------
-    addAgentActions(gate: RunGate, actions: AgentAction[]): void;
-    upsertAgentActions(gate: RunGate, actions: AgentAction[]): void;
-    removeRunActions(gate: RunGate, runIds: readonly string[]): void;
-    replaceAgentActions(gate: RunGate, actions: AgentAction[], runIds: ReadonlySet<string>): void;
-    /** Another window that shows the chat changed these actions: show them as it has them. */
-    showAgentActions(actions: AgentAction[]): void;
 
     // --- Display enrichment and once-only window effects --------------------
     enrichToolCall(part: ToolCallPart): Promise<void> | undefined;
@@ -203,30 +196,15 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         if (notificationTarget.hostWindow()) show(notificationTarget);
     };
     const accountUserId = (): string | null => Zotero.Beaver?.account?.getSnapshot().session?.user.id ?? null;
-    /** The chat's actions as they changed while the session lived. */
-    const seen = new SessionAgentActions();
-    /** Keep a run's change of the chat's actions, as long as the run owns the chat. */
-    const see = (set: Setter, change: () => void): void => {
-        try {
-            runEffect(set, change);
-        } catch (error) {
-            logger(`agentRuns: keeping a run's agent actions failed: ${error}`, 1);
-        }
-    };
     return {
         getUserId: () => primary()?.getUserId() ?? accountUserId(),
-        commandInputs: ({ retry = false } = {}) => {
+        commandInputs: () => {
             // Read now, while the window that issued the command still shows
             // the chat: it may show another by the time they are used.
             const issuer = primary();
-            const agentActions = retry && issuer ? copyIn(issuer.agentActions()) : [];
             return {
                 model: copyIn(issuer?.getModel()) ?? target.model(),
                 userId: issuer?.getUserId() ?? accountUserId(),
-                agentActions: () => {
-                    const viewer = primary();
-                    return viewer ? copyIn(viewer.agentActions()) : agentActions;
-                },
                 confirmUndo: (actions, removedRuns, win) => {
                     const asker = primary() ?? (issuer?.hostWindow() ? issuer : null);
                     return asker?.confirmUndo(actions, removedRuns, win) ?? 'cancel';
@@ -234,6 +212,10 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             };
         },
         actionChanges: (actionId) => copyIn(primary()?.actionChanges(actionId)),
+        confirmOverwrite: (windowId, modifiedFields) => {
+            const viewer = windowId ? target.viewer(windowId) : primary();
+            return viewer?.confirmOverwrite(modifiedFields) ?? false;
+        },
 
         notify: (set, notice, windowId) => each(
             (viewer) => viewer.notify(gate(set), { ...notice, threadId: notice.threadId ?? target.threadId() }),
@@ -272,6 +254,8 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         mergePageLabels: (labels) => each((viewer) => viewer.mergePageLabels(labels)),
         markExternalReferenceImported: (set, externalId, ref) =>
             each((viewer) => viewer.markExternalReferenceImported(gate(set), externalId, ref)),
+        markExternalReferenceDeleted: (set, externalId) =>
+            each((viewer) => viewer.markExternalReferenceDeleted(gate(set), externalId)),
         undoAppliedActions: (actions) => {
             const generation = Zotero.Beaver?.account?.getGeneration();
             return undoAppliedActions(actions, {
@@ -296,29 +280,6 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         },
         cleanupTemporaryAnnotations: (logPrefix) => all((viewer) => viewer.cleanupTemporaryAnnotations(logPrefix)),
 
-        addAgentActions: (set, actions) => {
-            see(set, () => seen.replace(actions));
-            each((viewer) => viewer.addAgentActions(gate(set), actions));
-        },
-        upsertAgentActions: (set, actions) => {
-            see(set, () => seen.upsert(actions));
-            each((viewer) => viewer.upsertAgentActions(gate(set), actions));
-        },
-        removeRunActions: (set, runIds) => {
-            see(set, () => seen.removeRuns(runIds));
-            each((viewer) => viewer.removeRunActions(gate(set), runIds));
-        },
-        replaceAgentActions: (set, actions, runIds) => {
-            see(set, () => seen.reset(actions));
-            each((viewer) => viewer.replaceAgentActions(gate(set), actions, runIds));
-        },
-        seenAgentActions: (since) => seen.list(since),
-        agentActionsChangedInWindow: (actions, source) => {
-            seen.replace(actions);
-            each((viewer) => {
-                if (viewer !== source) viewer.showAgentActions(actions);
-            });
-        },
         // Kept by the instance, with no window too, and shown in every window.
         recordUndeliveredActions: (info, runScope) => void target.unrecorded().record(info, runScope, target.threadId()),
 

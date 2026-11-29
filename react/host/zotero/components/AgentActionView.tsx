@@ -1,4 +1,3 @@
-import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 import { getMergedItemReference } from '../../../atoms/mergeItemsChoices';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
@@ -30,6 +29,7 @@ import {
 } from '../../../atoms/messageUIState';
 import {
     applyAgentActionsAtom,
+    inFlightAgentActionIdsAtom,
     refreshMergeProposalsAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
@@ -218,7 +218,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const refreshMergeProposals = useSetAtom(refreshMergeProposalsAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
-    const surfaceWindow = useSurfaceWindow();
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
 
     // Shared with the terminal review row for this tool call. The run belongs
@@ -372,7 +371,10 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
 
     // An answer to this parked card is on its way to the run that resumes it.
     const isParkedAnswerPending = useAtomValue(pendingParkedAnswerIdsAtom).has(toolcallId);
-    const isProcessing = isProcessingApproval || isProcessingAction || isExternallyProcessing || isParkedAnswerPending;
+    // An operation on these actions is running, started here or in another window.
+    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const isWriting = actions.some((candidate) => inFlightActionIds.has(candidate.id));
+    const isProcessing = isProcessingApproval || isProcessingAction || isExternallyProcessing || isParkedAnswerPending || isWriting;
     const actionDisplayStatus = action ? getCreateAnnotationsDisplayStatus(action) : null;
     const status: ActionStatus | 'awaiting' = (isAwaitingApproval || isProcessing)
         ? 'awaiting'
@@ -546,7 +548,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         setIsProcessingAction(true);
         setClickedButton('undo');
         try {
-            const result = await undoAgentActions({ actions, window: surfaceWindow });
+            const result = await undoAgentActions({ actions });
             if (result.fatalError) setIsUndoError(true);
         } finally {
             setIsProcessingAction(false);

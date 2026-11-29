@@ -31,8 +31,6 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { FeatureCreditGrant } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
-import type { RunViewer } from './runViewer';
-import type { SeenAgentAction } from './sessionAgentActions';
 import type { RunScope } from './unrecordedResults';
 
 const runEffectAtom = atom(null, (_get, _set, effect: () => void) => {
@@ -79,11 +77,6 @@ export interface CommandInputs {
     model: ModelConfig | null;
     userId: string | null;
     /**
-     * The chat's agent actions: from a window that shows the chat, else, for
-     * a retry, as they were when it was issued.
-     */
-    agentActions(): AgentAction[];
-    /**
      * Ask whether to undo the applied actions among `actions`, which belong
      * to the runs a retry removes: in a window that shows the chat, else in
      * the one that issued the retry while it is open; 'cancel' without one.
@@ -97,13 +90,16 @@ export interface RunHost {
 
     /** The signed-in user. */
     getUserId(): string | null;
-    /**
-     * The inputs of the command being issued now, for use after it awaits
-     * (`CommandInputs`); a `retry` keeps the chat's agent actions too.
-     */
-    commandInputs(options?: { retry?: boolean }): CommandInputs;
+    /** The inputs of the command being issued now, for use after it awaits (`CommandInputs`). */
+    commandInputs(): CommandInputs;
     /** Choices the user made on a merge-items approval card. */
     actionChanges(actionId: string): MergeItemsChoices | undefined;
+    /**
+     * Ask, in window `windowId` while it is open, whether an undo may
+     * overwrite the fields the user changed since the action was applied
+     * (`modifiedFields`); false without that window.
+     */
+    confirmOverwrite(windowId: string | null, modifiedFields: string[]): boolean;
 
     // --- Notices and dialogs -----------------------------------------------
 
@@ -153,30 +149,14 @@ export interface RunHost {
     /** Keep preloaded page labels for rendering. Render state, not chat history. */
     mergePageLabels(labels: PageLabelsByAttachmentId): void;
     markExternalReferenceImported(set: Setter, externalId: string, ref: ZoteroItemReference): void;
+    /** An imported external reference was undone: it is no longer in the library. */
+    markExternalReferenceDeleted(set: Setter, externalId: string): void;
     /** Undo applied actions, newest first. */
     undoAppliedActions(actions: AgentAction[]): Promise<void>;
     cleanupTemporaryAnnotations(logPrefix: string): Promise<void>;
 
-    // --- Agent actions (window state) ------------------------------------------
-
-    addAgentActions(set: Setter, actions: AgentAction[]): void;
-    upsertAgentActions(set: Setter, actions: AgentAction[]): void;
-    /** Drop the actions of runs a retry removed. */
-    removeRunActions(set: Setter, runIds: readonly string[]): void;
-    /** Replace the chat's actions with saved ones, keeping results not yet recorded. */
-    replaceAgentActions(set: Setter, actions: AgentAction[], runIds: ReadonlySet<string>): void;
     /** Applied in Zotero, but the result never reached the server: record it. */
     recordUndeliveredActions(info: WSUndeliveredActionsInfo, runScope: RunScope): void;
-    /**
-     * The chat's actions that changed at or after `since` (ms) while the
-     * session lived, for a window that opens the chat (`SessionAgentActions`).
-     */
-    seenAgentActions(since: number): SeenAgentAction[];
-    /**
-     * A window changed these actions (applied, undone, rejected): keep them,
-     * and show them in every other window that shows the chat.
-     */
-    agentActionsChangedInWindow(actions: AgentAction[], source: RunViewer | null): void;
 
     // --- Display enrichment and once-only window effects --------------------
 

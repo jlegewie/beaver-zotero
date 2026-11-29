@@ -54,8 +54,8 @@ import type { ExternalRefContext } from '../../utils/noteCitationExpand';
 import { libraryRefForLibraryID, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { forgetInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { pendingApprovalsAtom } from './pendingApprovals';
-import { UnrecordedResults } from './unrecordedResults';
-import { ACTION_CLAIMS_EVENT, ActionClaims } from './actionClaims';
+import { UnrecordedResults, type UnrecordedResultsEvent } from './unrecordedResults';
+import { agentActionsInProgressAtom, showUnrecordedResultsAtom } from './chatAgentActions';
 import { UNSENT_MESSAGES_EVENT, type UnsentDraft } from './unsentMessages';
 import { OutgoingMessages } from './outgoingMessages';
 import { WindowLifetimes } from './windowLifetimes';
@@ -227,6 +227,7 @@ const WATCHED_ATOMS = [
     pendingBatchApprovalsAtom,
     pendingTableCardsAtom,
     pendingCreditConfirmationsAtom,
+    agentActionsInProgressAtom,
 ] as const;
 
 /** Open cards of a session's live run, counted by the kinds `awaiting_input` uses. */
@@ -406,9 +407,7 @@ function apiAttachments(input: unknown): MessageAttachment[] {
 
 export class InstanceAgentRuns {
     /** Results of the sessions' writes that never reached the server, kept with no window too. */
-    readonly unrecorded = new UnrecordedResults();
-    /** The agent actions a window is applying or undoing, so no other window starts on them. */
-    readonly actionClaims = new ActionClaims((actionIds) => Zotero.Beaver?.runtime?.publish(ACTION_CLAIMS_EVENT, actionIds));
+    readonly unrecorded = new UnrecordedResults((event) => this.showUnrecordedResults(event));
     /** The messages windows send, until each one's outcome is known, and those given back unsent. */
     private readonly messages = new OutgoingMessages({
         viewer: (windowId) => this.viewers.get(windowId) ?? null,
@@ -473,7 +472,6 @@ export class InstanceAgentRuns {
                 // Another account's chats: its unsent messages go, not back
                 // to a box, and its Stops hold no delete of the next account.
                 this.messages.forgetAll();
-                this.actionClaims.clear();
                 this.recentStops.clear();
                 for (const { session } of this.sessions.values()) session.lastStopAt = 0;
                 this.closeAll('Account changed', 'account');
@@ -588,7 +586,9 @@ export class InstanceAgentRuns {
      * the window held of them goes with it: its holds on sessions (a chat it
      * was loading), the claim of an approval verdict it was answering, and
      * every wait on one of its promises (`WindowLifetimes`), so a message it
-     * was preparing ends, and a run it started goes on as the session's.
+     * was preparing ends, and a run it started goes on as the session's. An
+     * operation on agent actions it started goes on in the session; its
+     * library writes still queued are cancelled with the window.
      */
     detachWindow(windowId: string): void {
         const viewed = this.views.get(windowId);
@@ -616,7 +616,6 @@ export class InstanceAgentRuns {
         if (viewed) this.drop(viewed, windowId);
         this.viewers.delete(windowId);
         this.messages.unsent.windowClosed(windowId);
-        this.actionClaims.windowDetached(windowId);
         this.lifetimes.detach(windowId);
     }
 
@@ -799,8 +798,6 @@ export class InstanceAgentRuns {
         if (this.stopped) return null;
         this.closing = true;
         this.stopped = true;
-        // No window applies or undoes an agent action any more.
-        this.actionClaims.dispose();
         const entries = [...this.sessions.values()];
         const ordered = [...entries.filter((entry) => this.shown(entry)), ...entries.filter((entry) => !this.shown(entry))];
         for (const entry of ordered) {
@@ -1193,7 +1190,6 @@ export class InstanceAgentRuns {
                 detached: () => !this.lifetimes.isOpen(windowId),
             } : {}),
             messages: this.messages.forWindow(entry, holder),
-            viewer: () => (entry.holders.has(holder) ? this.viewers.get(holder) ?? null : null),
             onCommand: () => {
                 if (this.viewers.has(holder)) entry.issuerWindowId = holder;
             },
@@ -1272,7 +1268,9 @@ export class InstanceAgentRuns {
         const ended = !busy && entry.busy;
         entry.busy = busy;
         if (ended) this.responseEnded(entry);
-        if (!busy && entry.holders.size === 0) {
+        // An operation on its agent actions ends in the session too.
+        const writingActions = session.store.get(agentActionsInProgressAtom).size > 0;
+        if (!busy && !writingActions && entry.holders.size === 0) {
             this.messages.sessionEnds(entry);
             this.end(entry);
         }
@@ -1374,6 +1372,21 @@ export class InstanceAgentRuns {
         if (!key) return;
         if (pending) syncPause.cancelScheduledResume(key);
         else syncPause.scheduleResumeAfterRun(key);
+    }
+
+    /**
+     * Show what the instance did with kept write results in the chat of
+     * their run: the sessions whose chat holds the run, or is its thread (a
+     * session loading the chat holds no run yet).
+     */
+    private showUnrecordedResults(event: UnrecordedResultsEvent): Promise<unknown> {
+        const shown = [...this.sessions.values()].filter(({ session, threadId }) => {
+            const { get } = session.store;
+            return (!!event.threadId && threadId === event.threadId)
+                || get(activeRunAtom)?.id === event.runId
+                || get(threadRunsAtom).some((run) => run.id === event.runId);
+        });
+        return Promise.all(shown.map(({ session }) => session.store.set(showUnrecordedResultsAtom, event)));
     }
 
     /** Take the chat an operation of `session` found gone on the server down the deletion path, once. */

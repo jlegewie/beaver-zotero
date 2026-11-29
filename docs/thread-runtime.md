@@ -7,7 +7,7 @@ attachments stay local to that renderer.
 
 Runs execute in the plugin realm, in run sessions `addon.agentRuns` keeps, one per
 chat that a window shows or that has a run going. A session holds the chat's run
-history, streamed parts, cards and transport in a private store. Each window views
+history, streamed parts, cards, agent actions and transport in a private store. Each window views
 the session of the chat it shows and projects that state onto its own atoms,
 applying streamed text once per animation frame; several windows can view one
 session. What a window passes in (a message it assembled, a command) is copied
@@ -85,6 +85,9 @@ on.
 
 Every window that shows a chat shows its one session, so any of them can stop
 the run or answer its cards; a card answered in one window is gone in the others.
+An action applied, undone or rejected in one window shows so in all of them, and
+a load of the chat keeps the session's copy of an action changed after its read
+began, or still on its way to the server.
 A chat whose history changed in this instance outside the session shown (a
 deletion, say) must be refreshed before another send. Refreshing reads persisted
 history without clearing the composer or attachments; an invalidation arriving

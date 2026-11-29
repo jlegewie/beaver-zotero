@@ -29,6 +29,8 @@ import {
     runReplacementNotesAtom,
 } from "@beaver/agent-core/run-state/runResolution";
 import { syncParkedCardsAtom } from "./parkedRuns";
+import { applyLoadedAgentActionsAtom, beginAgentActionsRead, type AgentActionsRead } from "./chatAgentActions";
+import { unrecordedResults } from "./unrecordedResults";
 import type { RunSession } from "./runSession";
 import type { ChatLoadError } from "../threads/chatLoadError";
 import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
@@ -153,8 +155,9 @@ export function mergeLocalFailures(local: AgentRun[], saved: AgentRun[]): AgentR
 
 /**
  * Refresh only persisted history. Composer state and navigation are untouched.
- * `get` and `set` are the session's store; the window's agent actions and
- * tool-return display are updated through its host.
+ * `get` and `set` are the session's store; the window's tool-return display is
+ * updated through its host. `history`, read already, comes with the ticket
+ * its read took as it began (`readTicket`).
  */
 export async function reconcileThread(
     session: RunSession,
@@ -162,9 +165,11 @@ export async function reconcileThread(
     set: Setter,
     isCurrent: () => boolean,
     history?: ThreadRunsResponse,
+    readTicket?: AgentActionsRead,
 ): Promise<boolean> {
     const id = get(currentThreadIdAtom);
     if (!id) return false;
+    const ticket = history && readTicket ? readTicket : beginAgentActionsRead(get, set);
     const guardedSet = ((...args: any[]) =>
         isCurrent() ? (set as any)(...args) : undefined) as Setter;
     const loaded = await loadThreadRuns(id, {
@@ -219,14 +224,16 @@ export async function reconcileThread(
     if (!keepLocal) set(activeRunAtom, null);
     // The saved history may end on a parked run, or no longer does.
     set(syncParkedCardsAtom);
-    session.host.replaceAgentActions(
-        set,
+    set(
+        applyLoadedAgentActionsAtom,
         loaded.agentActions ?? [],
-        new Set([
+        ticket,
+        [
             ...loaded.runs.map((run) => run.id),
             ...(keepLocal && local ? [local.id] : []),
-        ]),
+        ],
     );
+    unrecordedResults().resume();
     set(citationsAtom, loaded.citations);
     set(
         viewedHistoryRevisionAtom,

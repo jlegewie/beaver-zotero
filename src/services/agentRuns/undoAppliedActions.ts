@@ -38,6 +38,27 @@ export interface UndoContext {
     noteContext(): OperationContext;
 }
 
+type RunOperation = <K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>) => ReturnType<LibraryOperationMap[K]>;
+
+/**
+ * Undo `action` when its type is undone by one library operation that asks
+ * nothing (notes, collections, organizing, tags, merges, created
+ * annotations). Returns false for any other type, without undoing it.
+ */
+export async function undoByOneOperation(action: AgentAction, run: RunOperation, noteContext: () => OperationContext): Promise<boolean> {
+    if (isCreateAnnotationsAgentAction(action)) await run('undoCreateAnnotationsAction', [action]);
+    else if (isEditNoteAgentAction(action)) await run('undoEditNoteAction', [action, noteContext()]);
+    else if (isEditNoteBatchAgentAction(action)) await run('undoEditNoteBatchAction', [action]);
+    else if (isCreateCollectionAgentAction(action)) await run('undoCreateCollectionAction', [action]);
+    else if (isOrganizeItemsAgentAction(action)) await run('undoOrganizeItemsAction', [action]);
+    else if (isManageTagsAgentAction(action)) await run('undoManageTagsAction', [action]);
+    else if (isManageCollectionsAgentAction(action)) await run('undoManageCollectionsAction', [action]);
+    else if (isCreateNoteAgentAction(action)) await run('undoCreateNoteAction', [action]);
+    else if (action.action_type === 'merge_items') await run('undoMergeItemsAction', [action as Parameters<LibraryOperationMap['undoMergeItemsAction']>[0]]);
+    else return false;
+    return true;
+}
+
 /**
  * Undo all applied agent actions from removed runs in reverse chronological order.
  *
@@ -47,8 +68,7 @@ export interface UndoContext {
  * Per-action failures are logged and do not stop the loop.
  */
 export async function undoAppliedActions(actions: AgentAction[], context: UndoContext): Promise<void> {
-    const run = <K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>) =>
-        Zotero.Beaver.libraryOperations.run(name, args, context.mutation);
+    const run: RunOperation = (name, args) => Zotero.Beaver.libraryOperations.run(name, args, context.mutation);
 
     // Filter applied actions, keeping their original array position as the
     // tiebreaker for chronological ordering.
@@ -75,9 +95,8 @@ export async function undoAppliedActions(actions: AgentAction[], context: UndoCo
 
     for (const { action } of indexed) {
         try {
-            if (isCreateAnnotationsAgentAction(action)) {
-                await run('undoCreateAnnotationsAction', [action]);
-            } else if (isEditAnnotationsAgentAction(action)) {
+            if (await undoByOneOperation(action, run, context.noteContext)) continue;
+            if (isEditAnnotationsAgentAction(action)) {
                 // Preserve fields the user manually modified after apply, as
                 // the other edit-action retry paths do.
                 await run('undoEditAnnotationsAction', [action, false]);
@@ -91,26 +110,10 @@ export async function undoAppliedActions(actions: AgentAction[], context: UndoCo
             } else if (isEditMetadataAgentAction(action)) {
                 // false = preserve fields the user manually modified after apply
                 await run('undoEditMetadataAction', [action, false]);
-            } else if (isEditNoteAgentAction(action)) {
-                await run('undoEditNoteAction', [action, context.noteContext()]);
-            } else if (isEditNoteBatchAgentAction(action)) {
-                await run('undoEditNoteBatchAction', [action]);
             } else if (isCreateItemAgentAction(action)) {
                 await run('undoCreateItemAction', [action]);
             } else if (isImportItemAgentAction(action)) {
                 await run('undoImportItemAction', [action]);
-            } else if (isCreateCollectionAgentAction(action)) {
-                await run('undoCreateCollectionAction', [action]);
-            } else if (isOrganizeItemsAgentAction(action)) {
-                await run('undoOrganizeItemsAction', [action]);
-            } else if (isManageTagsAgentAction(action)) {
-                await run('undoManageTagsAction', [action]);
-            } else if (isManageCollectionsAgentAction(action)) {
-                await run('undoManageCollectionsAction', [action]);
-            } else if (isCreateNoteAgentAction(action)) {
-                await run('undoCreateNoteAction', [action]);
-            } else if (action.action_type === 'merge_items') {
-                await run('undoMergeItemsAction', [action as Parameters<LibraryOperationMap['undoMergeItemsAction']>[0]]);
             }
         } catch (error) {
             logger(`undoAppliedActions: Failed to undo action ${action.id} (${action.action_type}): ${error}`, 1);

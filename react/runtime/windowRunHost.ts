@@ -1,7 +1,7 @@
 /**
  * A Zotero renderer as a viewer of run sessions: what a session reaches in a
- * window that shows its chat (selections, popups and dialogs, agent actions,
- * display enrichment of stream events, and the window-side effects of a run).
+ * window that shows its chat (selections, popups and dialogs, display
+ * enrichment of stream events, and the window-side effects of a run).
  */
 
 import type { createStore, Setter } from 'jotai';
@@ -38,7 +38,7 @@ import { recordFeatureCreditGrantAtom } from '../atoms/featureCreditRuns';
 import { backendHighTokenUsageRunsAtom } from '../atoms/messageUIState';
 import { maybeShowCitationTipAtom } from '../atoms/citationTip';
 import { preloadPageLabelsForCitations } from '../utils/pageLabels';
-import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
+import { markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import { clearDiffPreviewNoteKey, refreshNotePreviews, showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
@@ -54,12 +54,6 @@ import { wasItemAddedBeforeLastSync } from '../utils/sourceUtils';
 import { getAppliedPdfAnnotationCount } from '../agents/agentActionCounts';
 import {
     AgentAction,
-    addAgentActionsAtom,
-    upsertAgentActionsAtom,
-    threadAgentActionsAtom,
-    resumeUnrecordedResultsAtom,
-    withUnrecordedResults,
-    withAgentActionsReplaced,
     isAnnotationAgentAction,
     isEditAnnotationsAgentAction,
     isEditMetadataAgentAction,
@@ -209,6 +203,29 @@ function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], removedR
     return 'cancel';
 }
 
+
+/**
+ * Prompt user to confirm overwriting manually modified fields during undo.
+ * Returns true if user confirms, false otherwise.
+ */
+function confirmOverwriteManualChanges(modifiedFields: string[], win: Window): boolean {
+    const fieldList = modifiedFields.join(', ');
+    const title = 'Overwrite manual changes?';
+    const message = modifiedFields.length === 1
+        ? `The field "${fieldList}" has been manually modified since the edit was applied. Do you want to overwrite your changes and revert to the original value?`
+        : `The following fields have been manually modified since the edit was applied: ${fieldList}. Do you want to overwrite your changes and revert to the original values?`;
+
+    const buttonIndex = Zotero.Prompt.confirm({
+        window: win,
+        title,
+        text: message,
+        button0: Zotero.Prompt.BUTTON_TITLE_YES,
+        button1: Zotero.Prompt.BUTTON_TITLE_NO,
+        defaultButton: 1,
+    });
+
+    return buttonIndex === 0;
+}
 
 // =============================================================================
 // Missing Zotero Data Handling
@@ -477,7 +494,6 @@ export function createWindowRunViewer(view: Store): RunViewer {
         getModel: () => view.get(selectedModelAtom),
         getUserId: () => view.get(userIdAtom),
         actionChanges: (actionId: string) => view.get(mergeItemsChoicesAtom)[actionId],
-        agentActions: () => view.get(threadAgentActionsAtom),
         externalReferences: () => ({
             externalRefs: view.get(externalReferenceMappingAtom),
             externalItemMapping: view.get(externalReferenceItemMappingAtom),
@@ -507,6 +523,10 @@ export function createWindowRunViewer(view: Store): RunViewer {
             );
         },
         confirmUndo: (actions, removedRuns, win) => confirmUndoAppliedActions(actions, removedRuns, win),
+        confirmOverwrite: (modifiedFields) => {
+            const runtime = tryGetWindowRuntime(true);
+            return !!runtime && !runtime.hostWindow.closed && confirmOverwriteManualChanges(modifiedFields, runtime.hostWindow);
+        },
         messageNotSent: (notice) => {
             // After the current task: the window may be switching chats right
             // now. Not once another account signed in: its chat is not theirs.
@@ -556,6 +576,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
         mergePageLabels: (labels) => view.set(mergePageLabelsByAttachmentIdAtom, labels),
         markExternalReferenceImported: (gate, externalId, ref: ZoteroItemReference) =>
             windowSet(gate)(markExternalReferenceImportedAtom, externalId, ref),
+        markExternalReferenceDeleted: (gate, externalId) => windowSet(gate)(markExternalReferenceDeletedAtom, externalId),
         cleanupTemporaryAnnotations: async (logPrefix) => {
             // Reader-only citation highlights go before the runs that created them.
             try {
@@ -564,16 +585,6 @@ export function createWindowRunViewer(view: Store): RunViewer {
                 logger(`${logPrefix}: Error cleaning up temporary annotations: ${error}`);
             }
         },
-
-        addAgentActions: (gate, actions) => windowSet(gate)(addAgentActionsAtom, actions),
-        upsertAgentActions: (gate, actions) => windowSet(gate)(upsertAgentActionsAtom, actions),
-        removeRunActions: (gate, runIds) =>
-            windowSet(gate)(threadAgentActionsAtom, (prev) => prev.filter((action) => !runIds.includes(action.run_id))),
-        replaceAgentActions: (gate, actions, runIds) => gate(() => {
-            view.set(threadAgentActionsAtom, withUnrecordedResults(actions, runIds));
-            view.set(resumeUnrecordedResultsAtom);
-        }),
-        showAgentActions: (actions) => view.set(threadAgentActionsAtom, (prev) => withAgentActionsReplaced(prev, actions)),
 
         enrichToolCall: (part) => {
             const itemReferences = extractZoteroReferencesFromToolCall(part);

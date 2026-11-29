@@ -5,10 +5,10 @@
  * its result reached the server, which then keeps the action unconfirmed,
  * with no result to undo it by. The instance keeps each such result, whether
  * or not a window shows the chat, and sends it until the server has it
- * (`record`). Until then every window shows the kept result over the server's
- * copy of the action (`entries`, and the `UNRECORDED_RESULTS_EVENT` it
- * publishes), so the action shows as applied, with Undo, and is never offered
- * to be applied a second time.
+ * (`record`). Until then the chat shows the kept result over the server's
+ * copy of the action (`get`, and the event it reports to the chat's session),
+ * so the action shows as applied, with Undo, and is never offered to be
+ * applied a second time.
  *
  * The server records a result only while nothing has decided the action
  * since, so an undo, rejection or newer apply made meanwhile, in any window,
@@ -39,9 +39,6 @@ import { assertCredentialGeneration, getCredentialGeneration } from '@beaver/age
 import { getSearchableLibraryIds, isLibraryAccessReady } from '../agentDataProvider/utils';
 import { getPref, setPref } from '../../utils/prefs';
 
-/** Published to every window when a result is kept, and when the server has recorded results. */
-export const UNRECORDED_RESULTS_EVENT = 'agent-runs:unrecorded-results';
-
 /**
  * Delays before re-sending results that did not reach the backend; the last
  * one repeats.
@@ -56,13 +53,6 @@ const ACK_GIVE_UP_MS = 30 * 60_000;
 
 /** Bound on one acknowledgement, so a stalled request still reaches its retry. */
 const ACK_TIMEOUT_MS = 20_000;
-
-/**
- * How long the server's answer for a result stays known after it was
- * recorded: a load of the thread already under way then may still bring the
- * copy from before (`settledStates`).
- */
-const SETTLED_KEEP_MS = 2 * 60_000;
 
 /** At most this many results are stored across restarts, the newest. */
 const MAX_STORED = 50;
@@ -116,27 +106,23 @@ function isStoredResult(value: unknown): value is [string, UnrecordedResult] {
         && Number.isFinite(entry.keptAt);
 }
 
-/** The server's answer for a result it recorded lately (`settledStates`). */
-export interface SettledResult {
-    /** The action as the server now has it. */
-    state: Partial<AgentAction>;
-    runId: string;
-    /** The request that applied it, to show an action the load's copy of the thread did not have. */
-    executed?: ExecutedAction;
-}
-
-/** What windows apply to the actions they show (`UNRECORDED_RESULTS_EVENT`). */
+/**
+ * What the chat of a run's results shows of them (`showUnrecordedResultsAtom`),
+ * reported to the sessions whose chat holds the run, or is `threadId`.
+ */
 export type UnrecordedResultsEvent =
     | {
         /** Results kept for `runId`: show them over the server's copy. */
         kind: 'recorded';
         runId: string;
+        threadId: string | null;
         entries: Array<[string, UnrecordedResult]>;
     }
     | {
         /** The server answered for `runId`'s results. */
         kind: 'settled';
         runId: string;
+        threadId: string | null;
         /** Each action as the server now has it, by id. */
         states: Array<[string, Partial<AgentAction>]>;
         /** Actions nothing changed while the request was out: only these take their state. */
@@ -192,7 +178,7 @@ export function awaitsRecord(action: AgentAction): boolean {
 
 /**
  * `action` with the result Zotero applied for it, which the server has yet
- * to record: shown applied, with Undo (see `UnrecordedResults.latest`).
+ * to record: shown applied, with Undo.
  */
 export function withKeptResult(action: AgentAction, entry: UnrecordedResult | null | undefined): AgentAction {
     if (!entry || !awaitsRecord(action)) return action;
@@ -216,19 +202,12 @@ export function withServerState(action: AgentAction, state: Partial<AgentAction>
     };
 }
 
-/** Publishes to every window; a window applies the event to the chat it shows. */
-function publishToWindows(event: UnrecordedResultsEvent): void {
-    Zotero.Beaver?.runtime?.publish(UNRECORDED_RESULTS_EVENT, event);
-}
-
 export class UnrecordedResults {
     private readonly results = new Map<string, UnrecordedResult>();
     /** Runs whose results are being sent, and until when. */
     private readonly sending = new Map<string, Promise<void>>();
     /** Wakes each send waiting to be retried. */
     private readonly wakers = new Set<() => void>();
-    /** The server's answer for each result recorded lately, by action id. */
-    private readonly settledLately = new Map<string, SettledResult & { userId: string | null; until: number }>();
     private disposed = false;
     /** The account whose results are kept: the one signed in, or the last one that was. */
     private owner: string | null = null;
@@ -236,12 +215,13 @@ export class UnrecordedResults {
     private ownerScope: number[] | null = null;
 
     /**
-     * `publish` tells the windows; what it returns is awaited, so a single
-     * realm can apply the event before `record` resolves. `storage` keeps the
-     * results across restarts; null keeps them in memory only.
+     * `publish` tells the chat of the run (the registry shows the event in
+     * its session); what it returns is awaited, so the chat shows the event
+     * before `record` resolves. `storage` keeps the results across restarts;
+     * null keeps them in memory only.
      */
     constructor(
-        private readonly publish: (event: UnrecordedResultsEvent) => unknown = publishToWindows,
+        private readonly publish: (event: UnrecordedResultsEvent) => unknown = () => {},
         private readonly storage: UnrecordedResultStorage | null = prefStorage,
     ) {
         this.load();
@@ -276,50 +256,14 @@ export class UnrecordedResults {
         // Reported as the instance shut down (a write that settled late):
         // stored for the next start, which shows and sends it.
         if (this.disposed) return;
-        await this.tell({ kind: 'recorded', runId: info.runId, entries: kept });
+        await this.tell({ kind: 'recorded', runId: info.runId, threadId: threadId ?? null, entries: kept });
         await this.send(info.runId);
     }
 
-    /** The signed-in account's kept results, as copies for a window. */
+    /** The signed-in account's kept results. */
     entries(): Map<string, UnrecordedResult> {
         const userId = signedInUserId();
-        const own = [...this.results].filter(([, entry]) => entry.userId === userId);
-        return new Map(JSON.parse(JSON.stringify(own)) as Array<[string, UnrecordedResult]>);
-    }
-
-    /**
-     * `action` as the instance knows it now: which copy of an action wins.
-     * What Zotero did is newer than any copy of the action that still waits
-     * for its record (`awaitsRecord`), wherever that copy came from (a read
-     * of the chat, a session's record of its runs' updates, another window).
-     * Over such a copy, the result the instance keeps wins (Zotero applied
-     * it; the server has yet to record it), and once the server recorded it,
-     * the server's answer (`settledStates`), for as long as a read from
-     * before may still be shown. A copy that settled otherwise (undone,
-     * rejected) stands. Returns `action` itself when nothing newer is known.
-     */
-    latest(action: AgentAction): AgentAction {
-        if (!awaitsRecord(action)) return action;
-        const kept = this.get(action.id);
-        if (kept) return withKeptResult(action, kept);
-        const settled = this.settledLately.get(action.id);
-        if (!settled || settled.until <= Date.now() || settled.userId !== signedInUserId()) return action;
-        // A copy for the window, as `settledStates` gives.
-        return withServerState(action, JSON.parse(JSON.stringify(settled.state)) as Partial<AgentAction>);
-    }
-
-    /**
-     * The server's answer for results it recorded lately, as copies for a
-     * window: a load that began before then shows the action this way.
-     */
-    settledStates(): Map<string, SettledResult> {
-        const now = Date.now();
-        const userId = signedInUserId();
-        for (const [id, settled] of this.settledLately) if (settled.until <= now) this.settledLately.delete(id);
-        const states = [...this.settledLately]
-            .filter(([, settled]) => settled.userId === userId)
-            .map(([id, { state, runId, executed }]) => [id, { state, runId, executed }]);
-        return new Map(JSON.parse(JSON.stringify(states)) as Array<[string, SettledResult]>);
+        return new Map([...this.results].filter(([, entry]) => entry.userId === userId));
     }
 
     /** The kept result of `actionId`, if the signed-in account has one. */
@@ -336,10 +280,7 @@ export class UnrecordedResults {
     /** Stop keeping `actionIds` without storing; returns whether any was kept. */
     private drop(actionIds: readonly string[]): boolean {
         let changed = false;
-        for (const id of actionIds) {
-            changed = this.results.delete(id) || changed;
-            this.settledLately.delete(id);
-        }
+        for (const id of actionIds) changed = this.results.delete(id) || changed;
         return changed;
     }
 
@@ -405,7 +346,6 @@ export class UnrecordedResults {
      */
     dispose(): void {
         this.disposed = true;
-        this.settledLately.clear();
         this.retryNow();
     }
 
@@ -458,7 +398,7 @@ export class UnrecordedResults {
         try {
             await this.publish(event);
         } catch (error) {
-            logger(`unrecordedResults: a window failed to show results of run ${event.runId}: ${error}`, 1);
+            logger(`unrecordedResults: the chat failed to show results of run ${event.runId}: ${error}`, 1);
         }
     }
 
@@ -473,7 +413,7 @@ export class UnrecordedResults {
 
     /**
      * Acknowledge `runId`'s kept results, retrying until it lands, and tell
-     * the windows how the server then has each action. Each attempt sends
+     * the chat how the server then has each action. Each attempt sends
      * what is still kept, so an action undone meanwhile is left as the undo
      * recorded it.
      */
@@ -570,13 +510,6 @@ export class UnrecordedResults {
             .filter(([id, entry]) => entry.executed?.toolcallId && untouched.includes(id))
             .map(([id]) => id);
         let changed = this.drop(links.map((link) => link.action_id).filter((id) => !missing.has(id)));
-        const until = Date.now() + SETTLED_KEEP_MS;
-        for (const [id, entry] of sent) {
-            const state = states.get(id);
-            if (state && untouched.includes(id)) {
-                this.settledLately.set(id, { state, runId: entry.runId, executed: entry.executed, userId: entry.userId, until });
-            }
-        }
         for (const id of missing) {
             const entry = this.results.get(id);
             if (!entry) continue;
@@ -587,6 +520,7 @@ export class UnrecordedResults {
         await this.tell({
             kind: 'settled',
             runId,
+            threadId: sent.find(([, entry]) => entry.threadId)?.[1].threadId ?? null,
             states: [...states],
             untouched,
             replace,
@@ -614,5 +548,5 @@ let fallback: UnrecordedResults | null = null;
  * run registry keeps its own.
  */
 export function unrecordedResults(): UnrecordedResults {
-    return Zotero.Beaver?.agentRuns?.unrecorded ?? (fallback ??= new UnrecordedResults(publishToWindows, null));
+    return Zotero.Beaver?.agentRuns?.unrecorded ?? (fallback ??= new UnrecordedResults(() => {}, null));
 }

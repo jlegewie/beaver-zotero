@@ -153,21 +153,27 @@ const undoAgentActionWriteMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
     return {
-        threadAgentActionsAtom: atom<unknown[]>([]),
+        // Session state, which the window reaches by name.
+        threadAgentActionsAtom: (await import('../../../src/services/agentRuns/chatAgentActions')).threadAgentActionsAtom,
         isCreateItemAgentAction: vi.fn(() => false),
         isImportItemAgentAction: vi.fn(() => false),
         validateAppliedAgentAction: (...args: unknown[]) => validateAppliedAgentActionMock(...args),
-        undoAgentActionAtom: atom(null, (_get: unknown, _set: unknown, actionId: string) => {
-            undoAgentActionWriteMock(actionId);
-        }),
         // Session state: the session's own action, which the window reaches by name.
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
-        withUnrecordedResults: (actions: unknown[]) => actions,
-        chatActionsAsShown: (actions: unknown[]) => actions,
         resumeUnrecordedResultsAtom: atom(null, () => {}),
     };
 });
+
+// An action the load finds reverted is shown undone, and the server told.
+vi.mock('@beaver/agent-core/transport/clients/agentActionsService', () => ({
+    agentActionsService: {
+        updateAction: vi.fn(async (actionId: string, update: { status?: string }) => {
+            if (update.status === 'undone') undoAgentActionWriteMock(actionId);
+            return {};
+        }),
+    },
+}));
 
 vi.mock('@beaver/agent-core/run-state/pendingQuestions', async (importOriginal) => {
     const { atom } = await import('jotai');

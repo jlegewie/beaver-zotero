@@ -56,7 +56,7 @@ import { getApplicationStateProvider } from './applicationState';
 import { uint8ArrayToBase64 } from '../utils/fileUtils';
 import { userIdAtom } from './auth';
 import { sanitizeMessageFiltersForSearchableLibraries } from '../utils/messageFilters';
-import { clearAgentActionsAtom, resetAgentActionSelectorCaches } from '../agents/agentActions';
+import { resetAgentActionSelectorCaches, threadAgentActionsAtom } from '../agents/agentActions';
 import { clearParkedAnswersAtom } from '../../src/services/agentRuns/parkedRuns';
 import { clearWarningsAtom } from './warnings';
 import { clearRunApprovalPolicyAtom } from '../../src/services/agentRuns/runApprovalPolicy';
@@ -869,7 +869,7 @@ export const clearThreadAtom = atom(null, (_get, set) => {
     chat.set(currentThreadIdAtom, null);
     chat.set(resetWSStateAtom);
     // Clear agent actions, citations, and warnings for the thread
-    set(clearAgentActionsAtom);
+    chat.set(threadAgentActionsAtom, []);
     chat.set(citationsAtom, []);
     set(resetCitationMarkersAtom);  // Reset citation markers for cleared thread
     resetRunSelectorCaches();  // Drop scoped run selectors keyed by the cleared thread's runs

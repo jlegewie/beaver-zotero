@@ -23,10 +23,13 @@ import {
     pendingApprovalsForToolcallsAtom,
     resetAgentActionSelectorCaches,
     threadAgentActionsAtom,
-    updateAgentActionsAtom,
-    upsertAgentActionsAtom,
     type AgentAction,
 } from '../../../react/agents/agentActions';
+import { upsertAgentActionsAtom } from '../../../src/services/agentRuns/chatAgentActions';
+
+/** A run's status update of one action, as the session applies it. */
+const statusUpdate = (store: ReturnType<typeof createStore>, id: string, status: string) =>
+    store.set(upsertAgentActionsAtom, [{ ...store.get(threadAgentActionsAtom).find((candidate) => candidate.id === id)!, status } as AgentAction]);
 import type { PendingApproval } from '@beaver/agent-ui/host';
 
 const action = (id: string, toolcallId: string, runId = 'run-1'): AgentAction => ({
@@ -64,7 +67,7 @@ describe('scoped agent action selectors', () => {
         store.sub(selector, listener);
         const before = store.get(selector);
 
-        store.set(updateAgentActionsAtom, [{ id: 'b1', status: 'applied' }]);
+        statusUpdate(store, 'b1', 'applied');
         store.set(upsertAgentActionsAtom, [action('c1', 'call-3')]);
 
         expect(store.get(selector)).toBe(before);
@@ -78,7 +81,7 @@ describe('scoped agent action selectors', () => {
         const listener = vi.fn();
         store.sub(selector, listener);
 
-        store.set(updateAgentActionsAtom, [{ id: 'a1', status: 'applied' }]);
+        statusUpdate(store, 'a1', 'applied');
 
         expect(listener).toHaveBeenCalledTimes(1);
         expect(store.get(selector)[0].status).toBe('applied');
@@ -102,10 +105,10 @@ describe('scoped agent action selectors', () => {
         const listener = vi.fn();
         store.sub(selector, listener);
 
-        store.set(updateAgentActionsAtom, [{ id: 'c1', status: 'applied' }]);
+        statusUpdate(store, 'c1', 'applied');
         expect(listener).not.toHaveBeenCalled();
 
-        store.set(updateAgentActionsAtom, [{ id: 'b1', status: 'applied' }]);
+        statusUpdate(store, 'b1', 'applied');
         expect(listener).toHaveBeenCalledTimes(1);
     });
 
@@ -186,7 +189,7 @@ describe('scoped agent action selectors', () => {
 
         resetAgentActionSelectorCaches();
         const after = agentActionsForToolcallAtom('call-1');
-        store.set(updateAgentActionsAtom, [{ id: 'a1', status: 'applied' }]);
+        statusUpdate(store, 'a1', 'applied');
 
         expect(after).not.toBe(before);
         expect(store.get(before)[0].status).toBe('applied');

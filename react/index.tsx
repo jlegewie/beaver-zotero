@@ -28,9 +28,7 @@ import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
 import type { AgentAction } from './agents/agentActions';
 import { attachWindowRunSession } from './runtime/windowRunSession';
 import { attachRunActivityProjection } from './runtime/runActivityProjection';
-import { attachActionClaimsProjection } from './runtime/actionClaimsProjection';
 import { attachUnsentNoticeProjection } from './runtime/unsentNoticeProjection';
-import { attachUnrecordedResultsProjection } from './runtime/unrecordedResultsProjection';
 import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
 import { buildZoteroApplicationState } from './atoms/applicationState';
 import { sessionAtom } from './atoms/auth';
@@ -370,9 +368,7 @@ export function initializeRuntime(runtime: WindowRuntime) {
     if (runtime.kind === "table") return;
     attachThreadProjection(runtime);
     attachRunActivityProjection(runtime);
-    attachActionClaimsProjection(runtime);
     attachUnsentNoticeProjection(runtime);
-    attachUnrecordedResultsProjection(runtime);
     attachDeferredDiffPreview(runtime);
     attachThreadAdmission(runtime);
 }

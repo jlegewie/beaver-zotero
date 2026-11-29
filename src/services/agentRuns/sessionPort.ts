@@ -17,7 +17,6 @@
  */
 
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
-import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { Refusal, WindowMessages } from './outgoingMessages';
@@ -30,8 +29,6 @@ import { jobWaitAtom } from './jobWait';
 import { runEffect } from './runHost';
 import type { RunSession } from './runSession';
 import type { UnsentDraft } from './unsentMessages';
-import type { RunViewer } from './runViewer';
-import type { SeenAgentAction } from './sessionAgentActions';
 import { sessionAtomByName } from './sessionState';
 import { currentWriter, ownsWriter } from './threadWriter';
 import { DETACHED, type Detached } from './windowLifetimes';
@@ -94,12 +91,6 @@ export interface SessionPort {
     retryCommitInFlight(logPrefix: string): boolean;
     messageParksResume(): boolean;
     isApprovalAnswerHeld(actionId: string): boolean;
-    /**
-     * The chat's agent actions that changed at or after `since` (ms) while
-     * the session lived (by its runs, or in a window), as copies: a window
-     * that opens the chat shows them over the copies its read could miss.
-     */
-    seenAgentActions(since: number): SeenAgentAction[];
 
     // --- Commands ----------------------------------------------------------
     /**
@@ -169,11 +160,6 @@ export interface SessionPort {
     /** Report a resolved attachment to the backend on the session's socket. */
     emitAttachmentResolved(payload: AttachmentResolvedPayload): void;
     /**
-     * The window changed these agent actions of the chat (applied, undone,
-     * rejected): every other window that shows the chat shows them so too.
-     */
-    agentActionsChanged(actions: AgentAction[]): void;
-    /**
      * The window, which no longer shows the chat, closed its note preview of
      * the chat's pending edits: the windows that show the chat may show it.
      */
@@ -239,8 +225,6 @@ export interface SessionPortOptions {
      * without them (the registry's own) sends no message of a window.
      */
     messages?: WindowMessages;
-    /** The window that holds the port, as the viewer it registered: it already shows its own changes. */
-    viewer?: () => RunViewer | null;
     /**
      * A promise of the window that holds the port, or `DETACHED` once that
      * window has detached (`WindowLifetimes.race`). Absent for a holder that
@@ -280,7 +264,6 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         retryCommitInFlight: (logPrefix) => retryCommitInFlight(store.get, logPrefix),
         messageParksResume: () => messageParksResume(store.get),
         isApprovalAnswerHeld: (actionId) => session.agentService.isApprovalAnswerHeld(actionId),
-        seenAgentActions: (since) => session.host.seenAgentActions(since) ?? [],
 
         reconcileThread: () => settleBlockedThread(session),
         clearSettlingThreads: () => session.settlingThreads.clear(),
@@ -365,7 +348,6 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         cancelSend: (token) => messages().cancel(token),
         emitAttachmentResolved: (payload) => emitAttachmentResolved(session.agentService, copyIn(payload)),
         notePreviewReleased: () => session.host.notePreviewReleased(),
-        agentActionsChanged: (actions) => session.host.agentActionsChangedInWindow(copyIn(actions), options.viewer?.() ?? null),
         debugTransport: () => session.agentService,
     };
 }

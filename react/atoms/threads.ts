@@ -12,7 +12,7 @@ import {
 } from "./ui";
 
 import { citationsAtom, citationMapAtom, resetCitationMarkersAtom, mergePageLabelsByAttachmentIdAtom, processCitationsAtom } from "@beaver/agent-core/citations/atoms";
-import { CHANGE_IN_FLIGHT_MS } from '../../src/services/agentRuns/sessionAgentActions';
+import { applyLoadedAgentActionsAtom, beginAgentActionsReadAtom, loadedAgentActionsAtom, undoRevertedAgentActionAtom, type AgentActionsRead } from '../../src/services/agentRuns/chatAgentActions';
 import { runSessionStore, sessionStoreOf } from '../runtime/runSessionStore';
 import { prepareChatSession, showChatSession, type PendingChatSession } from '../runtime/windowRunSession';
 import { maybeShowCitationTipAtom } from "./citationTip";
@@ -39,13 +39,11 @@ import { clearParkedAnswersAtom, syncParkedCardsAtom } from "../../src/services/
 import { AgentRun, isRunActive } from "@beaver/agent-core/agents/types";
 import { 
     threadAgentActionsAtom,
-    chatActionsAsShown,
     resumeUnrecordedResultsAtom,
     isCreateItemAgentAction, 
     isImportItemAgentAction,
     AgentAction, 
     validateAppliedAgentAction, 
-    undoAgentActionAtom,
     clearAllPendingApprovalsAtom,
     resetAgentActionSelectorCaches,
 } from "../agents/agentActions";
@@ -288,7 +286,7 @@ export const newThreadAtom = atom(
             // Clear agent-based atoms
             chat.set(threadRunsAtom, []);
             chat.set(activeRunAtom, null);
-            set(threadAgentActionsAtom, []);
+            chat.set(threadAgentActionsAtom, []);
             chat.set(clearAllPendingApprovalsAtom);
             chat.set(clearAllPendingQuestionsAtom);
             chat.set(clearAllPendingCreditConfirmationsAtom);
@@ -376,18 +374,6 @@ async function followSessionRuns(loadedToolReturns: ReadonlySet<string>, set: Se
         fail(error);
     }
 }
-
-/**
- * Undo `validated`, found reverted in Zotero, unless the action changed since
- * it was validated (another window applied it again): a staged load undoes
- * only when it commits.
- */
-const undoValidatedActionAtom = atom(null, (get, set, validated: AgentAction) => {
-    const current = get(threadAgentActionsAtom).find((action) => action.id === validated.id);
-    if (!current || current.status !== validated.status
-        || JSON.stringify(current.result_data ?? null) !== JSON.stringify(validated.result_data ?? null)) return;
-    set(undoAgentActionAtom, validated.id);
-});
 
 /**
  * Atom to load a thread
@@ -575,22 +561,38 @@ export const loadThreadAtom = atom(
                 isRunActive(active) || (holdsChat && isUnsavedFailure(active, savedIds)) ? active : null);
         };
         /**
-         * When the load's read began, less the time a change may still have
-         * been on its way to the server: changes the session saw since then
-         * may be missing from what it read.
+         * The ticket of the load's read of the chat's history, taken as the
+         * read begins (`beginAgentActionsRead`): an action the session
+         * changed since keeps its copy, and a read that began before the
+         * last one shown changes nothing.
          */
-        let changesSince = 0;
-        /** The chat's actions as the window shows them: those loaded, with what the read may have missed. */
-        const effectiveActions = (loadedActions: AgentAction[], runs: AgentRun[]): AgentAction[] =>
-            chatActionsAsShown(loadedActions, port.seenAgentActions(changesSince), shownRunIds(runs));
+        let actionsRead: AgentActionsRead = { read: 0, since: 0 };
         /**
-         * Set the chat's actions once the load commits (a staged load does
-         * that later, and a result may be recorded or an action changed
-         * meanwhile), with the results the server had yet to record.
+         * Show the loaded actions in the session once the load commits (a
+         * staged load does that later, and a result may be recorded or an
+         * action changed meanwhile), with the results the server had yet to
+         * record.
          */
         const setLoadedActions = (loadedActions: AgentAction[], runs: AgentRun[]) => {
-            set(threadAgentActionsAtom, () => effectiveActions(loadedActions, runs));
+            const apply = () => writeChat(applyLoadedAgentActionsAtom, loadedActions, actionsRead, [...shownRunIds(runs)]);
+            if (canCommit) staged.push(apply);
+            else apply();
             set(resumeUnrecordedResultsAtom);
+        };
+        /**
+         * The actions the window will show: those `setLoadedActions` wrote,
+         * or the session's own while the load only observes it; for a
+         * staged load, those it will write as it commits.
+         */
+        const shownActions = (loadedActions: AgentAction[], runs: AgentRun[]): AgentAction[] =>
+            canCommit && !observing
+                ? chat.set(loadedAgentActionsAtom, loadedActions, actionsRead, [...shownRunIds(runs)]) as AgentAction[]
+                : chat.get(threadAgentActionsAtom) as AgentAction[];
+        /** Undo an action found reverted in Zotero, in the session (once the load commits). */
+        const undoReverted = (action: AgentAction) => {
+            const undo = () => chat.set(undoRevertedAgentActionAtom, action);
+            if (canCommit) staged.push(undo);
+            else undo();
         };
 
         /**
@@ -615,7 +617,7 @@ export const loadThreadAtom = atom(
                 if (!isCurrent()) return;
                 if (validity === 'invalid') {
                     logger(`loadThreadAtom: undoing agent action ${action.id} because it is not valid`, 1);
-                    set(undoValidatedActionAtom, action);
+                    undoReverted(action);
                 } else if (validity === 'unverifiable') {
                     logger(`loadThreadAtom: agent action ${action.id} references a library not available on this device; leaving status unchanged`, 1);
                 }
@@ -690,7 +692,7 @@ export const loadThreadAtom = atom(
 
             // Load agent runs with actions from the backend, and hydrate each
             // tool return as the shared loader walks the runs.
-            changesSince = Date.now() - CHANGE_IN_FLIGHT_MS;
+            actionsRead = chat.set(beginAgentActionsReadAtom) as AgentActionsRead;
             let history: ThreadRunsResponse | undefined;
             if (!leaving) {
                 history = await agentRunService.getThreadRuns(threadId, true);
@@ -802,7 +804,7 @@ export const loadThreadAtom = atom(
 
                 setLoadedActions(agent_actions || [], runs);
 
-                if (!(await checkShownActions(effectiveActions(agent_actions || [], runs)))) return false;
+                if (!(await checkShownActions(shownActions(agent_actions || [], runs)))) return false;
                 
                 if (!isCurrent()) return false;
                 // Check for create_item agent actions and populate external reference cache
@@ -835,7 +837,7 @@ export const loadThreadAtom = atom(
                 setLoadedRuns([]);
                 setLoadedActions([], []);
                 chatSet(citationsAtom, []);
-                if (!(await checkShownActions(effectiveActions([], [])))) return false;
+                if (!(await checkShownActions(shownActions([], [])))) return false;
             }
 
             // Resolve thread name if fetched asynchronously
@@ -867,7 +869,7 @@ export const loadThreadAtom = atom(
                 resetThreadSelectorCaches();
                 chatSet(threadRunsAtom, []);
                 chatSet(activeRunAtom, null);
-                set(threadAgentActionsAtom, []);
+                chatSet(threadAgentActionsAtom, []);
                 chatSet(citationsAtom, []);
             } else {
                 logger(`loadThreadAtom: Failed to load thread ${threadId}: ${error}`, 1);

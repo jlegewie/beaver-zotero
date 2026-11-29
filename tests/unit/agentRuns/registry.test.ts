@@ -37,7 +37,6 @@ vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     resolveClientIdentity: () => ({ frontendVersion: '0.0.0-test', clientType: 'zotero-plugin', clientFeatures: [], zoteroInstance: {} }),
 }));
 
-import { createStore } from 'jotai/vanilla';
 import { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
@@ -111,27 +110,69 @@ describe('the instance\'s run sessions', () => {
 
     afterEach(() => vi.restoreAllMocks());
 
-    it('grants each agent action to one window at a time, and frees what a window holds when it closes or the account changes', () => {
-        const { account, publish } = fakeAccount();
-        runs.start(account);
-        const claims = runs.actionClaims;
-        expect(claims.tryClaim(['a1', 'a2'], 'window-1')).toEqual(['a1', 'a2']);
-        expect(claims.tryClaim(['a2', 'a3'], 'window-2')).toEqual(['a3']);
-        const lastClaims = () => published.filter((event) => event.name === 'agent-actions:claims').at(-1)?.detail;
-        expect(lastClaims()).toEqual(['a1', 'a2', 'a3']);
+    describe('an operation on an agent action', () => {
+        const action = { id: 'action-1', run_id: 'run-1', action_type: 'create_collection', status: 'pending', proposed_data: {} } as any;
+        let finish: (result: unknown) => void;
+        let write: ReturnType<typeof vi.fn>;
 
-        runs.attachWindow('window-1', viewer());
-        runs.detachWindow('window-1');
-        expect(claims.held()).toEqual(['a3']);
-        publish(2);
-        expect(claims.held()).toEqual([]);
-        expect(lastClaims()).toEqual([]);
+        beforeEach(async () => {
+            const { agentActionsService } = await import('@beaver/agent-core/transport/clients/agentActionsService');
+            vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([]);
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({ success: true, errors: [] } as any);
+            write = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+            beaver().libraryOperations.run = write;
+            runs.attachWindow('window-1', viewer());
+            runs.attachWindow('window-2', viewer());
+        });
 
-        // Zotero quits: nothing is held, and nothing is granted any more.
-        claims.tryClaim(['a4'], 'window-2');
-        runs.shutdown('Zotero quitting');
-        expect(claims.held()).toEqual([]);
-        expect(claims.tryClaim(['a5'], 'window-2')).toEqual([]);
+        it('runs once at a time, and every window on the chat shows it in progress', async () => {
+            const first = runs.open('window-1', 'thread-1');
+            const second = runs.open('window-2', 'thread-1');
+            first.set('threadAgentActions', [action]);
+
+            const applying = first.set('applyAgentActions', { actions: [action], runId: 'run-1' }) as Promise<unknown>;
+            await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+            expect(second.get('agentActionsInProgress')).toEqual(new Set(['action-1']));
+            // The other window's Apply and Undo leave it alone.
+            expect(await second.set('applyAgentActions', { actions: [action], runId: 'run-1' })).toEqual({ applied: [], failed: [], inProgress: ['action-1'] });
+            expect(await second.set('undoAgentActions', { actions: [{ ...action, status: 'applied' }] })).toEqual({ undone: [], failed: [], inProgress: ['action-1'] });
+            expect(write).toHaveBeenCalledOnce();
+            // Its library write is the window's: a write still queued goes when that window closes.
+            expect(write.mock.calls[0][2]).toMatchObject({ owner: 'window-1' });
+
+            finish({ collection_key: 'COLL0001' });
+            expect(await applying).toEqual({ applied: ['action-1'], failed: [] });
+            expect(second.get('threadAgentActions')).toEqual([expect.objectContaining({ status: 'applied', result_data: { collection_key: 'COLL0001' } })]);
+            expect(second.get('agentActionsInProgress')).toEqual(new Set());
+        });
+
+        it('goes on when the window that started it closes, and the session stays until it ends', async () => {
+            const { agentActionsService } = await import('@beaver/agent-core/transport/clients/agentActionsService');
+            const first = runs.open('window-1', 'thread-1');
+            first.set('threadAgentActions', [action]);
+            const applying = first.set('applyAgentActions', { actions: [action], runId: 'run-1' }) as Promise<unknown>;
+            await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+
+            runs.detachWindow('window-1');
+            await flush();
+            expect(chatSession(runs, 'thread-1')).not.toBeNull();
+
+            finish({ collection_key: 'COLL0001' });
+            expect(await applying).toEqual({ applied: ['action-1'], failed: [] });
+            // The write's result reached the server.
+            expect(agentActionsService.acknowledgeActions).toHaveBeenCalledWith('run-1', [{ action_id: 'action-1', result_data: { collection_key: 'COLL0001' } }], expect.objectContaining({ onlyUnapplied: true }));
+            await flush();
+            expect(chatSession(runs, 'thread-1')).toBeNull();
+        });
+
+        it('does not start once the instance shut down', async () => {
+            const first = runs.open('window-1', 'thread-1');
+            first.set('threadAgentActions', [action]);
+            runs.shutdown('Zotero quitting');
+
+            expect(await first.set('applyAgentActions', { actions: [action], runId: 'run-1' })).toEqual({ applied: [], failed: [], inProgress: ['action-1'] });
+            expect(write).not.toHaveBeenCalled();
+        });
     });
 
     it('sends the write results kept for an account once it signs in and its library scope is known, after dropping what the scope no longer covers', () => {
@@ -2611,24 +2652,45 @@ describe('the instance\'s run sessions', () => {
         expect((port.get('activeRun') as AgentRun).id).toBe('run-new');
     });
 
-    it('shows a change a window makes to an action in every other window on the chat, and keeps it for one that opens the chat later', () => {
-        const first = viewer();
-        const second = viewer();
-        runs.attachWindow('window-1', first);
-        runs.attachWindow('window-2', second);
+    it('keeps an action changed after the history it settles the chat against was read', async () => {
+        const { agentActionsService } = await import('@beaver/agent-core/transport/clients/agentActionsService');
+        vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
+        runs.attachWindow('window-1', viewer());
         const port = runs.open('window-1', 'thread-1');
-        runs.open('window-2', 'thread-1');
-        const undone = { id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'undone', proposed_data: {} } as any;
+        const pending = { id: 'action-1', run_id: 'saved', action_type: 'create_note', status: 'pending', proposed_data: {} };
+        const saved = { id: 'saved', status: 'completed', model_messages: [] };
+        port.set('threadRuns', [saved]);
+        port.set('threadAgentActions', [pending]);
+        port.set('threadAdmission', { threadId: 'thread-1', tailRunId: 'saved', activity: { state: 'unknown', run_id: null } });
+        let answer!: (history: unknown) => void;
+        loadThreadRunsMock.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
 
-        port.agentActionsChanged([undone]);
+        const settling = port.reconcileThread();
+        // Rejected in a window while the history was on its way.
+        port.set('rejectAgentAction', 'action-1');
+        answer({ runs: [saved], citations: [], agentActions: [pending], tailRunId: 'saved', activity: { state: 'idle', run_id: null } });
 
-        expect(second.showAgentActions).toHaveBeenCalledExactlyOnceWith([undone]);
-        // The window that made the change shows it already.
-        expect(first.showAgentActions).not.toHaveBeenCalled();
+        expect(await settling).toBe(true);
+        expect(port.get('threadAgentActions')).toEqual([expect.objectContaining({ id: 'action-1', status: 'rejected' })]);
+    });
+
+    it('holds one copy of a chat\'s actions, which every window on the chat shows, and one that opens it later', async () => {
+        const { agentActionsService } = await import('@beaver/agent-core/transport/clients/agentActionsService');
+        vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
+        runs.attachWindow('window-1', viewer());
+        runs.attachWindow('window-2', viewer());
+        const first = runs.open('window-1', 'thread-1');
+        const second = runs.open('window-2', 'thread-1');
+        first.set('threadAgentActions', [{ id: 'action-1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: {} }]);
+
+        second.set('rejectAgentAction', 'action-1');
+
+        expect(first.get('threadAgentActions')).toEqual([expect.objectContaining({ id: 'action-1', status: 'rejected' })]);
+        expect(first.get('threadAgentActions')).toBe(second.get('threadAgentActions'));
         runs.attachWindow('window-3', viewer());
-        expect(runs.open('window-3', 'thread-1').seenAgentActions(0)).toEqual([{ action: undone, partial: false }]);
+        expect(runs.open('window-3', 'thread-1').get('threadAgentActions')).toBe(first.get('threadAgentActions'));
         // Another chat's session knows nothing of it.
-        expect(runs.open('window-3', 'thread-2').seenAgentActions(0)).toEqual([]);
+        expect(runs.open('window-3', 'thread-2').get('threadAgentActions')).toEqual([]);
     });
 
     it('reports a session\'s state for diagnostics', () => {
@@ -2668,10 +2730,10 @@ describe('the host of a session', () => {
     it('does without a window: inputs fall back to the session\'s, effects are dropped', async () => {
         const host = hostFor([]);
         expect(host.getUserId()).toBe('account-user');
-        const inputs = host.commandInputs({ retry: true });
+        const inputs = host.commandInputs();
         expect(inputs.model).toEqual({ id: 'session-model' });
-        expect(inputs.agentActions()).toEqual([]);
         expect(inputs.confirmUndo([], [])).toBe('cancel');
+        expect(host.confirmOverwrite(null, ['title'])).toBe(false);
         const part = { part_kind: 'tool-return' } as any;
         expect(await host.upgradeToolReturn(part, null)).toBe(part);
     });
@@ -2680,7 +2742,6 @@ describe('the host of a session', () => {
         let shown = true;
         const pressing = viewer({
             getModel: () => ({ id: 'pressed-model' }) as any,
-            agentActions: () => [{ id: 'action-1' }] as any,
             hostWindow: () => ({}) as any,
             confirmUndo: vi.fn(() => 'undo' as const),
         });
@@ -2694,90 +2755,30 @@ describe('the host of a session', () => {
             model: () => null,
             unrecorded: () => new UnrecordedResults(),
         });
-        const inputs = host.commandInputs({ retry: true });
+        const inputs = host.commandInputs();
         // The window opens another chat right after pressing Retry.
         shown = false;
         expect(host.commandInputs().model).toBeNull();
         expect(inputs.model).toEqual({ id: 'pressed-model' });
         expect(inputs.userId).toBe('user-1');
-        expect(inputs.agentActions()).toEqual([{ id: 'action-1' }]);
         expect(inputs.confirmUndo([], [])).toBe('undo');
         expect(pressing.confirmUndo).toHaveBeenCalledOnce();
     });
 
-    it('copies what a window hands it into the instance: the model, the actions and the merge choices', async () => {
+    it('copies what a window hands it into the instance: the model and the merge choices', async () => {
         const { runInNewContext } = await import('node:vm');
         const foreign = <T>(source: string): T => runInNewContext(`(${source})`) as T;
         const pressing = viewer({
             getModel: () => foreign<any>(`{ id: 'pressed-model' }`),
-            agentActions: () => foreign<any>(`[{ id: 'action-1' }]`),
             actionChanges: () => foreign<any>(`{ keep: 'ITEM0001' }`),
         });
         const host = hostFor([pressing]);
-        const inputs = host.commandInputs({ retry: true });
-        for (const value of [inputs.model, inputs.agentActions(), inputs.agentActions()[0], host.actionChanges('action-1')]) {
+        const inputs = host.commandInputs();
+        for (const value of [inputs.model, host.actionChanges('action-1')]) {
             expect([Object.prototype, Array.prototype]).toContain(Object.getPrototypeOf(value));
         }
         expect(inputs.model).toEqual({ id: 'pressed-model' });
         expect(host.actionChanges('action-1')).toEqual({ keep: 'ITEM0001' });
-    });
-
-    describe('an action Zotero applied whose result the server has yet to record', () => {
-        const pending = { id: 'action-1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'create_note', status: 'pending', proposed_data: { title: 'Notes' } } as any;
-        /** A run's setter whose effects run now: the run still owns the chat. */
-        const runNow = ((_atom: unknown, effect: () => void) => effect()) as any;
-
-        /** A host whose session saw `seen` change, with `unrecorded` keeping results. */
-        function seenBy(unrecorded: UnrecordedResults, seen: (host: ReturnType<typeof createViewerRunHost>) => void) {
-            const host = createViewerRunHost({
-                viewers: () => [],
-                origin: () => null,
-                issuer: () => null,
-                owner: () => 'run:s1',
-                threadId: () => 'thread-1',
-                live: () => true,
-                model: () => null,
-                unrecorded: () => unrecorded,
-            });
-            seen(host);
-            return host;
-        }
-
-        async function keptResult() {
-            const { agentActionsService } = await import('@beaver/agent-core/transport/clients/agentActionsService');
-            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-            const unrecorded = new UnrecordedResults(() => {});
-            onTestFinished(() => unrecorded.dispose());
-            void unrecorded.record({ runId: 'run-1', actions: [{ actionId: 'action-1', resultData: { zotero_key: 'NOTE1234' } }] }, { userId: 'account-user', libraries: [] });
-            await flush();
-            return unrecorded;
-        }
-
-        /** As a window that opens the chat shows the action: its read (`loaded`), with what the session saw. */
-        async function shownBy(unrecorded: UnrecordedResults, host: ReturnType<typeof createViewerRunHost>, loaded: any[]) {
-            (globalThis as any).Zotero.Beaver.agentRuns = { unrecorded };
-            onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.agentRuns; });
-            const { chatActionsAsShown } = await import('../../../react/agents/agentActions');
-            return chatActionsAsShown(loaded, host.seenAgentActions(0), new Set(['run-1']));
-        }
-
-        it.each([
-            ['the run\'s update before the result was lost', (host: any) => host.upsertAgentActions(runNow, [pending])],
-            ['a whole copy the run completed with', (host: any) => host.addAgentActions(runNow, [pending])],
-            ['a copy another window showed', (host: any) => host.agentActionsChangedInWindow([pending], null)],
-        ])('shows as applied to a window that opens the chat, over %s', async (_name, see) => {
-            const unrecorded = await keptResult();
-            const shown = await shownBy(unrecorded, seenBy(unrecorded, see), [pending]);
-            expect(shown).toEqual([expect.objectContaining({ id: 'action-1', status: 'applied', result_data: { zotero_key: 'NOTE1234' } })]);
-        });
-
-        it('leaves a copy that settled since (undone in a window) as it is', async () => {
-            const unrecorded = await keptResult();
-            const host = seenBy(unrecorded, (h: any) => h.agentActionsChangedInWindow([{ ...pending, status: 'undone' }], null));
-            expect((await shownBy(unrecorded, host, [pending]))[0].status).toBe('undone');
-        });
-
-
     });
 
     it('notifies once however many windows show the run, for the window that shows it', () => {
@@ -2844,29 +2845,26 @@ describe('the host of a session', () => {
         expect(showing.showNotePreviews).toHaveBeenCalledOnce();
     });
 
-    it('keeps the chat\'s actions as its runs change them, for a window that opens the chat later', () => {
-        const host = hostFor([]);
-        const { set } = createStore();
-        const pending = { id: 'a1', run_id: 'run-1', action_type: 'create_note', status: 'pending', proposed_data: { title: 'Notes' } } as any;
+    it('asks the window that pressed Undo whether to overwrite fields the user changed since', () => {
+        const pressing = viewer({ confirmOverwrite: vi.fn(() => true) });
+        const other = viewer({ confirmOverwrite: vi.fn(() => false) });
+        const host = createViewerRunHost({
+            viewers: () => [other, pressing],
+            origin: () => other,
+            issuer: () => other,
+            viewer: (windowId) => (windowId === 'pressing' ? pressing : null),
+            owner: () => 'run:s1',
+            threadId: () => 'thread-1',
+            live: () => true,
+            model: () => null,
+            unrecorded: () => new UnrecordedResults(),
+        });
 
-        host.addAgentActions(set, [pending]);
-        // A status update without the action's data.
-        host.upsertAgentActions(set, [{ ...pending, status: 'applied', proposed_data: {}, result_data: { zotero_key: 'NOTE1234' } }]);
-        expect(host.seenAgentActions(0)).toEqual([{ action: { ...pending, status: 'applied', result_data: { zotero_key: 'NOTE1234' } }, partial: false }]);
-        // Only changes from when a read could have missed them.
-        expect(host.seenAgentActions(Date.now() + 1)).toEqual([]);
-
-        // A retry removed the run.
-        host.removeRunActions(set, ['run-1']);
-        expect(host.seenAgentActions(0)).toEqual([]);
-
-        // A status update of an action the session never had whole.
-        host.upsertAgentActions(set, [{ ...pending, status: 'applied', proposed_data: {} }]);
-        expect(host.seenAgentActions(0)).toEqual([{ action: { ...pending, status: 'applied', proposed_data: {} }, partial: true }]);
-
-        // Settled against the server: its copies stand.
-        host.replaceAgentActions(set, [pending], new Set(['run-1']));
-        expect(host.seenAgentActions(0)).toEqual([{ action: pending, partial: false }]);
+        expect(host.confirmOverwrite('pressing', ['title'])).toBe(true);
+        expect(pressing.confirmOverwrite).toHaveBeenCalledExactlyOnceWith(['title']);
+        expect(other.confirmOverwrite).not.toHaveBeenCalled();
+        // Closed meanwhile: the fields stay as the user has them.
+        expect(host.confirmOverwrite('closed', ['title'])).toBe(false);
     });
 
     it('undoes a retry\'s applied actions as the session\'s library operations, newest first', async () => {

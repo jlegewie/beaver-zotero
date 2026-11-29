@@ -820,7 +820,9 @@ describe('undoAgentActionAtom', () => {
             '../../../react/agents/agentActions'
         );
 
+        const { installWindowStoreRunSession } = await import('../../helpers/windowRunSession');
         const store = createStore();
+        installWindowStoreRunSession(store);
         const before = appliedEdit().proposed_data;
         store.set(threadAgentActionsAtom, [appliedEdit()]);
         store.set(undoAgentActionAtom, 'action-1');

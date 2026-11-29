@@ -4,7 +4,6 @@ import { AgentRunStatus, ToolCallPart } from '@beaver/agent-core/agents/types';
 import { getToolCallStatus, toolResultsForCallsAtom } from '@beaver/agent-core/run-state/atoms';
 import {
     AgentAction,
-    actionChangeScope,
     agentActionsForToolcallsAtom,
     noPendingApprovalsCoveredCountAtom,
     pendingApprovalsAtom,
@@ -74,6 +73,7 @@ import { isStaleProposal, STALE_APPLY_ANYWAY_TOOLTIP, staleProposalDetail, wasRe
 import { StaleProposalNote } from './StaleProposalNote';
 import {
     applyAgentActionsAtom,
+    chatAtClick,
     inFlightAgentActionIdsAtom,
     isWrittenElsewhere,
     rejectAgentActionsAtom,
@@ -392,8 +392,8 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
 
     const handleApplyAll = useCallback(async () => {
         if (isProcessing) return;
-        // The group's edits report to the chat shown at this click, whatever it shows later.
-        const scope = actionChangeScope(reapplicableActions);
+        // The group's edits go to the chat shown at this click, whatever it shows later.
+        const chat = chatAtClick();
         setIsLocallyProcessing(true);
         setClickedButton('approve');
         const shouldWaitForExternalProcessing = hasPendingApprovals && isRunPending;
@@ -426,7 +426,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
 
             let refusedAsStale = false;
             for (const action of reapplicableActions) {
-                const result = await applyAgentActions({ actions: [action], runId, scope });
+                const result = await applyAgentActions({ actions: [action], runId, chat });
                 // The edits go on in order: one another window is writing stops the rest.
                 if (isWrittenElsewhere(result, action.id)) break;
                 if (result.applied.includes(action.id)) {
@@ -541,13 +541,13 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     // proposed, after the user saw that it did.
     const handleApplyAnyway = useCallback(async () => {
         if (isProcessing || staleProposalActions.length === 0) return;
-        const scope = actionChangeScope(staleProposalActions);
+        const chat = chatAtClick();
         setIsLocallyProcessing(true);
         setClickedButton('applyAnyway');
         try {
             await dismissActiveEditNotePreview();
             for (const action of staleProposalActions) {
-                const result = await applyAgentActions({ actions: [action], runId, skipStaleCheck: true, scope });
+                const result = await applyAgentActions({ actions: [action], runId, skipStaleCheck: true, chat });
                 if (isWrittenElsewhere(result, action.id)) break;
                 if (result.applied.includes(action.id)) {
                     logger(`EditNoteGroupView: Applied ${action.action_type} action ${action.id} despite note changes`, 1);
@@ -563,7 +563,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         if (isProcessing) return;
         const appliedActions = allActions.filter((a) => a.status === 'applied');
         if (appliedActions.length === 0) return;
-        const scope = actionChangeScope(appliedActions);
+        const chat = chatAtClick();
 
         setIsLocallyProcessing(true);
         setClickedButton('undo');
@@ -580,7 +580,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
             await dismissActiveEditNotePreview();
 
             for (const action of [...appliedActions].reverse()) {
-                const result = await undoAgentActions({ actions: [action], scope });
+                const result = await undoAgentActions({ actions: [action], chat });
                 // Newest first: one another window is undoing stops the older ones.
                 if (isWrittenElsewhere(result, action.id)) break;
                 if (result.undone.includes(action.id)) {
@@ -616,7 +616,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
 
     const handleRetryAll = useCallback(async () => {
         if (isProcessing || errorActions.length === 0) return;
-        const scope = actionChangeScope(errorActions);
+        const chat = chatAtClick();
 
         setIsLocallyProcessing(true);
         setClickedButton('retry');
@@ -630,7 +630,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
             const { undoActions, applyActions } = getEditNoteRetryOrder(errorActions);
 
             for (const action of undoActions) {
-                const result = await undoAgentActions({ actions: [action], scope });
+                const result = await undoAgentActions({ actions: [action], chat });
                 if (isWrittenElsewhere(result, action.id)) break;
                 const toolcallId = action.toolcall_id;
                 // Undone elsewhere already, or another window is undoing it: nothing failed.
@@ -657,7 +657,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
             }
 
             for (const action of applyActions) {
-                const result = await applyAgentActions({ actions: [action], runId, scope });
+                const result = await applyAgentActions({ actions: [action], runId, chat });
                 if (isWrittenElsewhere(result, action.id)) break;
                 if (result.applied.includes(action.id)) {
                     logger(`EditNoteGroupView: Retried + applied ${action.action_type} action ${action.id}`, 1);

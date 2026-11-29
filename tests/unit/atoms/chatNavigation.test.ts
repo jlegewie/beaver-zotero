@@ -9,7 +9,6 @@ import { createThreadStore as createStore } from '../../helpers/threadRepository
 
 const attachCollectionsMock = vi.hoisted(() => vi.fn());
 const citationSteps = vi.hoisted(() => [] as string[]);
-const undone = vi.hoisted(() => [] as string[]);
 const cancelMock = vi.hoisted(() => vi.fn());
 const parkRunMock = vi.hoisted(() => vi.fn(async () => 'ended'));
 const getThreadRunsMock = vi.hoisted(() => vi.fn());
@@ -150,17 +149,13 @@ vi.mock('../../../src/services/agentRuns/parkedRuns', async (importOriginal) => 
 
 vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
-    const { withSeenAgentActions } = await import('../../../src/services/agentRuns/sessionAgentActions');
     return {
-        threadAgentActionsAtom: atom<unknown[]>([]),
-        withUnrecordedResults: vi.fn((actions: unknown[]) => actions),
-        // The window's composition, with no kept results.
-        chatActionsAsShown: vi.fn((loaded: any[], seen: any[], runIds: Set<string>) => withSeenAgentActions(loaded, seen, runIds)),
+        // Session state, which the window reaches by name.
+        threadAgentActionsAtom: (await import('../../../src/services/agentRuns/chatAgentActions')).threadAgentActionsAtom,
         resumeUnrecordedResultsAtom: atom(null, () => {}),
         isCreateItemAgentAction: vi.fn(() => false),
         isImportItemAgentAction: vi.fn(() => false),
         validateAppliedAgentAction: vi.fn(async () => 'valid' as const),
-        undoAgentActionAtom: atom(null, (_get: unknown, _set: unknown, id: string) => { undone.push(id); }),
         // Session state: the session's own action, which the window reaches by name.
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
@@ -211,7 +206,9 @@ import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import { historyLoadedAtom } from '../../../src/services/agentRuns/threadAdmission';
 import { isLibraryTabAtom, isWebSearchEnabledAtom } from '../../../react/atoms/ui';
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
-import { chatActionsAsShown, threadAgentActionsAtom, validateAppliedAgentAction } from '../../../react/agents/agentActions';
+import { threadAgentActionsAtom, validateAppliedAgentAction } from '../../../react/agents/agentActions';
+import { upsertAgentActionsAtom } from '../../../src/services/agentRuns/chatAgentActions';
+import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { processToolReturnResults } from '../../../react/agents/toolResultProcessing';
 import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
@@ -380,12 +377,10 @@ describe('chat navigation', () => {
         };
 
         it('shows the run\'s actions, references and citation numbers as the window that was there all along has them', async () => {
-            // The session saw an action of the saved run applied, and the live
-            // run create one the server had no row for when the load read it.
+            // The session has an action of the saved run applied, and one the
+            // live run created that the server had no row for when the load read it.
             const seen = [action('a1', 'run-1', 'applied'), action('a2', 'run-2', 'applied')];
-            const seenSince = vi.fn(() => seen.map((entry) => ({ action: entry, partial: false })) as any);
-            installStoreRunSession(store, { agentService, host: { seenAgentActions: seenSince } });
-            const loadStarted = Date.now();
+            store.set(threadAgentActionsAtom, seen as any);
             store.set(currentThreadIdAtom, 'thread-1');
             store.set(threadRunsAtom, [saved] as any);
             store.set(activeRunAtom, live as any);
@@ -397,15 +392,12 @@ describe('chat navigation', () => {
 
             expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
 
+            // The session's copies, which the load only observes.
             expect(store.get(threadAgentActionsAtom)).toEqual(seen);
-            // Changes the read could have missed: those since shortly before it began.
-            expect(seenSince.mock.calls[0][0]).toBeGreaterThanOrEqual(loadStarted - 20_000);
-            expect(seenSince.mock.calls[0][0]).toBeLessThanOrEqual(Date.now() - 20_000);
-            // Validated as the window shows it, not as the read had it.
+            // Validated as the window shows them, not as the read had them.
             expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen[0]);
             expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen[1]);
-            // The read and the session's changes meet in one place.
-            expect(chatActionsAsShown).toHaveBeenCalledWith([action('a1', 'run-1', 'pending')], expect.any(Array), expect.any(Set));
+            expect(validateAppliedAgentAction).not.toHaveBeenCalledWith(action('a1', 'run-1', 'pending'));
             // The live run is the session's, left as it is.
             expect(store.get(activeRunAtom)).toBe(live);
             // Its tool returns from before the window opened the chat.
@@ -434,18 +426,23 @@ describe('chat navigation', () => {
         ['undoes an action found reverted in Zotero', false, ['a1']],
         ['leaves alone an action another window applied again before the load committed', true, []],
     ])('%s', async (_label, reapplied, expected) => {
-        const applied = (key: string) => ({ action: { id: 'a1', run_id: 'run-1', action_type: 'create_note', status: 'applied', proposed_data: {}, result_data: { zotero_key: key } }, partial: false });
-        let calls = 0;
-        installStoreRunSession(store, { agentService, host: { seenAgentActions: () => [applied(reapplied && ++calls > 1 ? 'NEW00000' : 'OLD00000')] as any } });
+        vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
+        const applied = (key: string) => ({ id: 'a1', run_id: 'run-1', action_type: 'create_note', status: 'applied', proposed_data: {}, result_data: { zotero_key: key } });
+        store.set(threadAgentActionsAtom, [applied('OLD00000')] as any);
         store.set(currentThreadIdAtom, 'thread-1');
         const saved = { id: 'run-1', status: 'completed', model_messages: [], user_prompt: { content: 'x' } };
-        getThreadRunsMock.mockResolvedValue({ runs: [saved], agent_actions: [], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
-        vi.mocked(validateAppliedAgentAction).mockResolvedValueOnce('invalid');
-        undone.length = 0;
+        getThreadRunsMock.mockResolvedValue({ runs: [saved], agent_actions: [applied('OLD00000')], tail_run_id: 'run-1', activity: { state: 'idle', run_id: null } });
+        vi.mocked(validateAppliedAgentAction).mockImplementationOnce(async () => {
+            // Applied again in another window while the load validated it.
+            if (reapplied) store.set(upsertAgentActionsAtom, [applied('NEW00000')] as any);
+            return 'invalid';
+        });
 
         expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
 
-        expect(undone).toEqual(expected);
+        const shown = store.get(threadAgentActionsAtom)[0];
+        expect(shown.status === 'undone' ? ['a1'] : []).toEqual(expected);
+        if (reapplied) expect(shown.result_data).toEqual({ zotero_key: 'NEW00000' });
     });
 
     describe('the active run a load finds in the session', () => {
@@ -462,21 +459,18 @@ describe('chat navigation', () => {
             expect(store.get(threadRunsAtom).map((run) => run.id)).toEqual(['run-1']);
         });
 
-        it('shows the actions the session saw and the results it keeps for a chat the server has no runs of yet', async () => {
+        it('shows the actions the session has for a chat the server has no runs of yet', async () => {
             const seen = { id: 'a1', run_id: 'run-9', action_type: 'create_note', status: 'applied', proposed_data: {} };
-            installStoreRunSession(store, { agentService, host: { seenAgentActions: () => [{ action: seen, partial: false }] as any } });
+            store.set(threadAgentActionsAtom, [seen] as any);
             store.set(currentThreadIdAtom, 'thread-1');
             store.set(activeRunAtom, { id: 'run-9', status: 'in_progress', model_messages: [], user_prompt: { content: 'x' } } as any);
             getThreadRunsMock.mockResolvedValue({ runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'active', run_id: 'run-9' } });
-            vi.mocked(chatActionsAsShown).mockClear();
 
             expect(await store.set(loadThreadAtom, { ...loadArgs, canCommit: () => true })).toBe(true);
 
             expect(store.get(threadAgentActionsAtom)).toEqual([seen]);
             // Checked against Zotero though the server had no row for it.
             expect(validateAppliedAgentAction).toHaveBeenCalledWith(seen);
-            // The server had no row for it (none read).
-            expect(chatActionsAsShown).toHaveBeenCalledWith([], expect.any(Array), new Set(['run-9']));
         });
     });
 
