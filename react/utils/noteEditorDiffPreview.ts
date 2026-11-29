@@ -144,6 +144,8 @@ export interface DiffPreviewOptions {
      * edit-note components only.
      */
     onAction?: (action: 'approve' | 'reject') => void;
+    /** The agent actions whose edits it shows: rejecting one closes it (`isDiffPreviewOf`). */
+    actionIds?: readonly string[];
 }
 
 interface DiffPreviewState {
@@ -200,7 +202,7 @@ let activeTeardown: Promise<void> | null = null;
  * Marker for a showDiffPreview call whose async setup is still running (the
  * preview is not yet active). Lets callers abort an in-flight show.
  */
-let pendingShow: { key: string } | null = null;
+let pendingShow: { key: string; actionIds?: readonly string[] } | null = null;
 
 /**
  * Generation counter: incremented on every show/dismiss to abort stale async calls.
@@ -325,7 +327,7 @@ export async function showDiffPreview(
 ): Promise<boolean> {
     const noteKey = `${libraryId}-${zoteroKey}`;
     let myRelease: (() => void) | undefined;
-    let myPendingShow: { key: string } | null = null;
+    let myPendingShow: typeof pendingShow = null;
     try {
         if (edits.length === 0) {
             logger(`showDiffPreview: aborting for ${noteKey}, edits array is empty`, 1);
@@ -353,7 +355,7 @@ export async function showDiffPreview(
 
         // Mark this show as in flight so callers can abort it (see
         // pendingShow). Cleared in the finally block below.
-        myPendingShow = { key: noteKey };
+        myPendingShow = { key: noteKey, actionIds: options?.actionIds };
         pendingShow = myPendingShow;
 
         // Dismiss any existing preview
@@ -613,7 +615,7 @@ export async function showDiffPreview(
                     // otherwise it could resurrect a preview, with a stale
                     // action callback, after the approval was applied or
                     // rejected elsewhere.
-                    const myBounce = { key: `${lib}-${key}` };
+                    const myBounce = { key: `${lib}-${key}`, actionIds: showOptions?.actionIds };
                     const dismissal = dismissDiffPreview();
                     pendingShow = myBounce;
                     const genAfterDismiss = generation;
@@ -670,6 +672,12 @@ export async function showDiffPreview(
  */
 export function isDiffPreviewPendingFor(libraryId: number, zoteroKey: string): boolean {
     return pendingShow?.key === `${libraryId}-${zoteroKey}`;
+}
+
+/** Whether the active or pending preview shows an edit of one of `actionIds`. */
+export function isDiffPreviewOf(actionIds: readonly string[]): boolean {
+    const shown = [...(activePreview?.showOptions?.actionIds ?? []), ...(pendingShow?.actionIds ?? [])];
+    return shown.some((id) => actionIds.includes(id));
 }
 
 /**

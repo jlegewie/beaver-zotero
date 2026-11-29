@@ -25,6 +25,7 @@ import { toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agent
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ExecutedAction } from '@beaver/agent-core/protocol/agentProtocol';
 import { agentActionsService, type AckActionLink, type AckActionsResponse } from '@beaver/agent-core/transport/clients/agentActionsService';
+import type { RequestOptions } from '@beaver/agent-core/transport/apiService';
 import { sessionAction } from './sessionActions';
 import {
     awaitsRecord,
@@ -289,10 +290,11 @@ export function showServerStates(get: Getter, set: Setter, states: ServerActionS
  *
  * Sent with `onlyUnapplied`, so the server keeps the result of an action
  * already applied elsewhere (another device) instead of replacing it. Each
- * action it left alone is then shown the way the server has it.
+ * action it left alone is then shown the way the server has it. `request`
+ * bounds or guards the request.
  */
 export const ackAgentActionsAtom = sessionAction('ackAgentActions',
-    async (get, set, runId: string, links: AckActionLink[]): Promise<AckActionsResponse | undefined> => {
+    async (get, set, runId: string, links: AckActionLink[], request?: RequestOptions): Promise<AckActionsResponse | undefined> => {
         const ids = links.map((link) => link.action_id);
         changeEach(get, set, (action) => {
             const link = links.find((candidate) => candidate.action_id === action.id);
@@ -301,7 +303,7 @@ export const ackAgentActionsAtom = sessionAction('ackAgentActions',
                 ? { ...action, status: 'applied' as ActionStatus, result_data: link.result_data, error_message: undefined, error_details: undefined }
                 : action;
         });
-        const response = await sendChange(set, ids, () => agentActionsService.acknowledgeActions(runId, links, { onlyUnapplied: true }));
+        const response = await sendChange(set, ids, () => agentActionsService.acknowledgeActions(runId, links, { ...request, onlyUnapplied: true }));
         if (!response.success) {
             logger(`ackAgentActions: failed to acknowledge actions for run ${runId}: ${response.errors.map((error) => error.detail).join(', ')}`, 1);
             return undefined;

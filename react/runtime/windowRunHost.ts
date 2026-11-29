@@ -46,6 +46,7 @@ import { processToolReturnResults } from '../agents/toolResultProcessing';
 import { upgradeToolReturn } from '../compat/legacyToolResults';
 import { loadItemDataForAgentActions } from '../utils/agentActionUtils';
 import { openCreatedTable } from '../host/zotero/tables';
+import { dismissEditNotePreviewOf } from '../host/zotero/editNotePreviewLifecycle';
 import { loadFullItemDataWithAllTypes, safeIsInTrash } from '../../src/utils/zoteroUtils';
 import { resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { agentItemFilterAsync } from '../../src/utils/agentItemSupport';
@@ -543,7 +544,10 @@ export function createWindowRunViewer(view: Store): RunViewer {
             clearDiffPreviewNoteKey();
         },
         showNotePreviews: () => showDiffPreviewsOfShownChat(),
-        dismissDiffPreview: () => dismissDiffPreview(),
+        dismissDiffPreview: (actionIds) => {
+            if (actionIds) void dismissEditNotePreviewOf(actionIds);
+            else void dismissDiffPreview();
+        },
         reloadThread: (threadId, userId) =>
             view.set(loadThreadAtom, { user_id: userId, threadId, preserveDraft: true }),
         dropPromptEditDrafts: (gate, runIds) => {

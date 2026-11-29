@@ -130,14 +130,13 @@ export const undoAgentActionsAtom = atom(
     },
 );
 
-/** Reject the given agent actions, skipping any whose write is already running. */
+/**
+ * Reject the given agent actions, skipping any whose write is already running.
+ * The session closes a note preview of a rejected edit in every window.
+ */
 export const rejectAgentActionsAtom = atom(
     null,
-    (get, _set, { actions }: { actions: AgentAction[] }): void => {
-        const writing = get(inFlightAgentActionIdsAtom);
-        if (actions.some((action) => !writing.has(action.id) && (action.action_type === 'edit_note' || action.action_type === 'edit_note_batch'))) {
-            void dismissActiveEditNotePreview();
-        }
+    (_get, _set, { actions }: { actions: AgentAction[] }): void => {
         void sessionStoreOf(getSessionPort()).set(sessionRejectAgentActionsAtom, actions);
     },
 );

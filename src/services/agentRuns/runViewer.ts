@@ -77,7 +77,8 @@ export interface RunViewer extends NotificationTarget {
     approvalsCleared(): void;
     /** Show the note previews of the pending edits of the chat the window shows. */
     showNotePreviews(): void;
-    dismissDiffPreview(): void;
+    /** Close the window's note diff preview; with `actionIds`, only if it shows an edit of them. */
+    dismissDiffPreview(actionIds?: readonly string[]): void;
     reloadThread(threadId: string, userId: string): Promise<unknown>;
     dropPromptEditDrafts(gate: RunGate, runIds: readonly string[]): void;
     backendReachable(): void;
@@ -236,7 +237,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         approvalsRemoved: (removed) => each((viewer) => viewer.approvalsRemoved(removed)),
         approvalsCleared: () => each((viewer) => viewer.approvalsCleared()),
         notePreviewReleased: () => each((viewer) => viewer.showNotePreviews()),
-        dismissDiffPreview: () => each((viewer) => viewer.dismissDiffPreview()),
+        dismissDiffPreview: (actionIds) => each((viewer) => viewer.dismissDiffPreview(actionIds)),
         reloadThread: (threadId, userId) => all((viewer) => viewer.reloadThread(threadId, userId)),
         dropPromptEditDrafts: (set, runIds) => each((viewer) => viewer.dropPromptEditDrafts(gate(set), runIds)),
         backendReachable: () => {

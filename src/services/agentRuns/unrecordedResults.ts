@@ -3,7 +3,8 @@
  *
  * A run's connection can be lost right after Zotero applied a write and before
  * its result reached the server, which then keeps the action unconfirmed,
- * with no result to undo it by. The instance keeps each such result, whether
+ * with no result to undo it by; so can the request that records a user's
+ * Apply of an action still pending. The instance keeps each such result, whether
  * or not a window shows the chat, and sends it until the server has it
  * (`record`). Until then the chat shows the kept result over the server's
  * copy of the action (`get`, and the event it reports to the chat's session),
@@ -52,7 +53,7 @@ const ACK_RETRY_MS = [2_000, 5_000, 15_000, 30_000];
 const ACK_GIVE_UP_MS = 30 * 60_000;
 
 /** Bound on one acknowledgement, so a stalled request still reaches its retry. */
-const ACK_TIMEOUT_MS = 20_000;
+export const ACK_TIMEOUT_MS = 20_000;
 
 /** At most this many results are stored across restarts, the newest. */
 const MAX_STORED = 50;
@@ -230,7 +231,8 @@ export class UnrecordedResults {
     /**
      * Keep the results of a run's actions that never reached the server, show
      * them in every window, and send them until the server has them. Resolves
-     * once sent, or given up on for now.
+     * once sent, or given up on for now; the results it keeps are kept before
+     * it first waits, so `get` has them as soon as it returns.
      */
     async record(info: WSUndeliveredActionsInfo, runScope: RunScope, threadId?: string | null): Promise<void> {
         // Reported after its chat was deleted: the server has nothing to record it on.

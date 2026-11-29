@@ -309,8 +309,8 @@ in the plugin realm. Table writes and shadow restores use the same service and a
 table locks after the instance queue. A chat's agent actions are its run session's state:
 Apply, Undo, Reject and a merge refresh are named operations of that session
 (`src/services/agentRuns/agentActionOperations.ts`), which a window starts with data. The
-session holds an action while one runs, so no second one starts on it and every window shows
-it in progress; the window's closing cancels only its write still queued. See
+session holds an action while one runs, so no second one starts on it, no retry removes its
+run, and every window shows it in progress; the window's closing cancels only its write still queued. See
 [library mutation ownership](docs/library-mutations.md).
 
 ### Window lifecycle (close window ≠ quit app)

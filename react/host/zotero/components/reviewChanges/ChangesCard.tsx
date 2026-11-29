@@ -83,17 +83,6 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
     const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
     const writingRows = rows.filter((row) => row.actions.some((action) => inFlightActionIds.has(action.id)));
     const hasWritingRow = writingRows.length > 0;
-    // The executor claims a row for an undo the same way it claims one for an
-    // apply, so the claim alone cannot name the operation — the row's own
-    // statuses have to. A row is being undone only if it has an applied action
-    // and nothing that would make the write an apply instead: a pending action
-    // is one the ✓ is writing now, and an error with no result is a failed apply
-    // whose Try Again re-applies (an error that kept its result is a failed
-    // undo, whose retry undoes again).
-    const isUndoingRow = writingRows.some((row) =>
-        row.actions.some((action) => action.status === 'applied')
-        && !row.actions.some((action) => action.status === 'pending'
-            || (action.status === 'error' && action.result_data == null)));
     const hasPendingRows = hasPendingReviewRows(rows);
 
     // Row order is fixed when the card mounts, to the undecided-first order
@@ -188,8 +177,10 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
     const headingTrail = isBulkRunning
         ? `applying ${Math.min(bulkProgress.done + 1, bulkProgress.total)} of ${bulkProgress.total}`
         // A write started elsewhere (the in-stream card, another pane) disables
-        // this card's buttons, so the header has to say why.
-        : hasWritingRow ? (isUndoingRow ? 'undoing…' : 'applying…') : trail;
+        // this card's buttons, so the header has to say why. The claim does not
+        // name the operation, and an apply shows its action applied while its
+        // result is still being recorded, so the word fits an apply and an undo.
+        : hasWritingRow ? 'updating…' : trail;
     // A row applying on its own must finish before a bulk run starts, or the same
     // tool call would be written to Zotero twice. Disabled rather than unmounted:
     // the buttons keep their place, and a write that never reports back leaves the

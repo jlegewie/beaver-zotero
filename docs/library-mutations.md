@@ -47,7 +47,11 @@ owned by that window, so a write still queued when the window closes is cancelle
 action stays as it was; a write that started settles and is recorded. While an operation
 runs, the session holds the action's id: another Apply, Undo or Reject, from any window,
 leaves it alone, every window shows it in progress, and the session does not end before the
-operation does. None starts once the instance shuts down. An undo that would overwrite
+operation does. None starts once the instance shuts down, or while a retry of the chat commits;
+a retry or edited message that would remove a run with an action in progress is refused, in
+the window that pressed it, before anything changes. An Apply whose result the server never
+answered for (network failure, timeout, server error) is kept with the run writes' unrecorded
+results (`unrecordedResults.ts`), when the action still waited for its record. An undo that would overwrite
 fields the user changed since asks in the window that pressed Undo; with that window gone,
 the fields stay as the user has them.
 

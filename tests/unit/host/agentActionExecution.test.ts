@@ -13,6 +13,7 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 vi.mock('../../../react/host/zotero/editNotePreviewLifecycle', () => ({
     dismissActiveEditNotePreview: vi.fn().mockResolvedValue(undefined),
+    dismissEditNotePreviewOf: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('../../../react/utils/importItemActions', () => ({
@@ -33,8 +34,10 @@ vi.mock('@beaver/agent-core/transport/clients/agentActionsService', () => ({
 }));
 
 import { refreshMergeProposal } from '../../../src/services/duplicates/merge';
+import { dismissActiveEditNotePreview, dismissEditNotePreviewOf } from '../../../react/host/zotero/editNotePreviewLifecycle';
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { agentService } from '@beaver/agent-core/transport/agentService';
+import { ApiError, RequestTimeoutError, ServerError, SessionRefreshError } from '@beaver/agent-core/types/apiErrors';
 import { threadAgentActionsAtom } from '../../../react/agents/agentActions';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
@@ -43,7 +46,7 @@ import { mergeItemsChoicesAtom } from '../../../react/atoms/mergeItemsChoices';
 import { RunSession, installRunSession } from '../../../src/services/agentRuns/runSession';
 import { createSessionPort } from '../../../src/services/agentRuns/sessionPort';
 import { createViewerRunHost } from '../../../src/services/agentRuns/runViewer';
-import { unrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
+import { ACK_TIMEOUT_MS, UnrecordedResults, unrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
 import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
 import { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
 import {
@@ -96,12 +99,27 @@ function chatWith(actions: AgentAction[]) {
     return store;
 }
 
+/** The instance's kept write results, fresh for each test. */
+let kept: UnrecordedResults;
+
+/** Who is signed in: what `account.getSnapshot` reports. */
+let signedIn: string | null;
+
+/** The account's generation, which a sign-in of another account advances. */
+let accountGeneration: number;
+
 beforeEach(() => {
     vi.clearAllMocks();
     for (const operation of Object.values(operations)) operation.mockReset();
+    kept = new UnrecordedResults(() => {}, null);
+    signedIn = 'user-1';
+    accountGeneration = 1;
     (globalThis as any).Zotero.Beaver = {
         ...((globalThis as any).Zotero.Beaver ?? {}),
-        account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: 'user-1' } } }) },
+        agentRuns: { unrecorded: kept },
+        libraryScopeInitialized: true,
+        searchableLibraryIds: [1],
+        account: { getGeneration: () => accountGeneration, getSnapshot: () => ({ session: signedIn ? { user: { id: signedIn } } : null }) },
         libraryOperations: {
             run: vi.fn((name: keyof typeof operations, args: unknown[]) => {
                 const operation = operations[name] as (...a: unknown[]) => unknown;
@@ -111,6 +129,8 @@ beforeEach(() => {
         },
     };
 });
+
+afterEach(() => kept.dispose());
 
 const action = (): AgentAction => ({
     id: 'note-edit-1',
@@ -149,6 +169,43 @@ describe('note-edit action execution', () => {
 
         expect(store.get(threadAgentActionsAtom)[0].status).toBe('applied');
         expect(store.get(inFlightAgentActionIdsAtom).has(pendingAction.id)).toBe(false);
+    });
+});
+
+describe('an action the chat no longer has', () => {
+    it('is not applied: a retry removed its run while the request was on its way', async () => {
+        const removed = action();
+        const store = chatWith([]);
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [removed], runId: 'run-1' });
+
+        expect(applied).toEqual({ applied: [], failed: [], inProgress: [] });
+        expect(operations.executeEditNoteAction).not.toHaveBeenCalled();
+    });
+});
+
+describe('rejecting a note edit', () => {
+    it('closes the note preview of that edit in every window that shows the chat, and no other preview', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+
+        store.set(rejectAgentActionsAtom, { actions: [pending] });
+
+        await vi.waitFor(() => expect(store.get(threadAgentActionsAtom)[0].status).toBe('rejected'));
+        expect(dismissEditNotePreviewOf).toHaveBeenCalledExactlyOnceWith([pending.id]);
+        expect(dismissActiveEditNotePreview).not.toHaveBeenCalled();
+    });
+
+    it('leaves the preview of an edit another operation is writing', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        store.set(agentActionsInProgressAtom, new Set([pending.id]));
+
+        store.set(rejectAgentActionsAtom, { actions: [pending] });
+        await Promise.resolve();
+
+        expect(dismissEditNotePreviewOf).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('pending');
     });
 });
 
@@ -459,13 +516,18 @@ describe('an apply whose result the transport refuses because the account change
         vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
     });
 
+    const accountChangesTo = (next: string | null) => {
+        vi.mocked(agentActionsService.acknowledgeActions).mockImplementationOnce(async () => {
+            signedIn = next;
+            throw Object.assign(new Error('The account changed during this operation'), { code: 'ACCOUNT_CHANGED' });
+        });
+    };
+
     it('ends quietly: nothing more is sent for the action under the new account', async () => {
         const pending = action();
         const store = chatWith([pending]);
         operations.executeEditNoteAction.mockResolvedValueOnce({ library_id: 1, zotero_key: 'NOTEKEY1' });
-        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(
-            Object.assign(new Error('The account changed during this operation'), { code: 'ACCOUNT_CHANGED' }),
-        );
+        accountChangesTo('user-2');
 
         const result = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
 
@@ -473,6 +535,203 @@ describe('an apply whose result the transport refuses because the account change
         expect(result.fatalError).toBeUndefined();
         expect(agentActionsService.updateAction).not.toHaveBeenCalled();
         expect(store.get(inFlightAgentActionIdsAtom).size).toBe(0);
+        // The previous account's result is not kept for the account signed in now.
+        signedIn = 'user-1';
+        expect(kept.get(pending.id)).toBeUndefined();
+    });
+
+    it("keeps the result for the account that applied it when it signed out, as a run's own write", async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValueOnce({ library_id: 1, zotero_key: 'NOTEKEY1' });
+        accountChangesTo(null);
+
+        const result = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(result.applied).toEqual([]);
+        expect(result.fatalError).toBeUndefined();
+        signedIn = 'user-1';
+        expect(kept.get(pending.id)?.resultData).toEqual({ library_id: 1, zotero_key: 'NOTEKEY1' });
+    });
+});
+
+describe('an apply whose acknowledgement gets no answer from the server', () => {
+    const networkError = () => new SessionRefreshError('Network request failed', 0, 'Network Error');
+    const result = { library_id: 1, zotero_key: 'NOTEKEY1' };
+
+    beforeEach(() => {
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([]);
+    });
+
+    it.each([
+        ['a network failure', networkError],
+        ['a timeout', () => new RequestTimeoutError('Request timed out after 20000ms')],
+        ['a server error', () => new ServerError('Server error: 502 - Bad Gateway')],
+        ['a rate limit, which recorded nothing', () => new ApiError(429, 'Too Many Requests')],
+    ])('keeps the result after %s: applied with Undo, and sent until the server has it', async (_label, failure) => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        vi.mocked(agentActionsService.acknowledgeActions)
+            .mockRejectedValueOnce(failure())
+            .mockResolvedValueOnce({ success: true, run_id: 'run-1', updated: 1, errors: [], skipped: [] });
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(applied).toEqual({ applied: [pending.id], failed: [] });
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: result });
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+        // Sent again, recorded only while nothing decided the action since.
+        await vi.waitFor(() => expect(agentActionsService.acknowledgeActions).toHaveBeenCalledTimes(2));
+        expect(vi.mocked(agentActionsService.acknowledgeActions).mock.calls[1]).toEqual([
+            'run-1',
+            [{ action_id: pending.id, result_data: result }],
+            expect.objectContaining({ onlyUndecided: true }),
+        ]);
+        await vi.waitFor(() => expect(kept.get(pending.id)).toBeUndefined());
+    });
+
+    it('gives up on a stalled acknowledgement at its deadline and keeps the result', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        // The server never answers: only the request's own deadline ends the wait.
+        vi.mocked(agentActionsService.acknowledgeActions).mockImplementationOnce((_runId, _links, options) => new Promise((_resolve, reject) => {
+            if (options?.timeoutMs) setTimeout(() => reject(new RequestTimeoutError(`Request timed out after ${options.timeoutMs}ms`)), options.timeoutMs);
+        }));
+        vi.useFakeTimers();
+        try {
+            const applying = store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+            await vi.advanceTimersByTimeAsync(ACK_TIMEOUT_MS);
+            expect((await applying).applied).toEqual([pending.id]);
+            expect(store.get(inFlightAgentActionIdsAtom).size).toBe(0);
+            // Kept, and sent again for the server to record.
+            expect(vi.mocked(agentActionsService.acknowledgeActions).mock.calls[1]?.[2]).toMatchObject({ onlyUndecided: true });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("does not send the result under an account that signed in during the write", async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockImplementationOnce(async () => {
+            accountGeneration = 2;
+            signedIn = 'user-2';
+            return result;
+        });
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(applied.applied).toEqual([]);
+        expect(applied.fatalError).toBeUndefined();
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        // Another account's result is not kept for it.
+        expect(kept.get(pending.id)).toBeUndefined();
+    });
+
+    it('keeps the result for its account when it signed out during the write, and leaves the card as it was', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockImplementationOnce(async () => {
+            accountGeneration = 2;
+            signedIn = null;
+            return result;
+        });
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(applied.applied).toEqual([]);
+        expect(applied.fatalError).toBeUndefined();
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0].status).not.toBe('error');
+        signedIn = 'user-1';
+        expect(kept.get(pending.id)?.resultData).toEqual(result);
+    });
+
+    it('does not dispatch the acknowledgement once another account signed in while it waited', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        // The account changes while the request waits on authentication;
+        // the transport asks the guard right before it dispatches.
+        vi.mocked(agentActionsService.acknowledgeActions).mockImplementationOnce(async (_runId, _links, options) => {
+            accountGeneration = 2;
+            signedIn = 'user-2';
+            options?.assertDispatch?.();
+            return { success: true, run_id: 'run-1', updated: 1, errors: [], skipped: [] };
+        });
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(applied.applied).toEqual([]);
+        expect(applied.fatalError).toBeUndefined();
+        expect(kept.get(pending.id)).toBeUndefined();
+    });
+
+    it('keeps the results of a batch whose actions all waited for their record', async () => {
+        const first = createItemAction('a', { status: 'pending', result_data: undefined });
+        const second = createItemAction('b', { status: 'pending', result_data: undefined });
+        const store = chatWith([first, second]);
+        operations.executeCreateItemActions.mockResolvedValueOnce({
+            successes: [
+                { action: first, result: { library_id: 1, zotero_key: 'KEY-a' } },
+                { action: second, result: { library_id: 1, zotero_key: 'KEY-b' } },
+            ],
+            failures: [],
+        } as any);
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValue(networkError());
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [first, second], runId: 'run-1' });
+
+        expect(applied.applied).toEqual(['a', 'b']);
+        expect(kept.get('a')?.resultData).toEqual({ library_id: 1, zotero_key: 'KEY-a' });
+        expect(kept.get('b')?.resultData).toEqual({ library_id: 1, zotero_key: 'KEY-b' });
+        kept.forget(['a', 'b']);
+    });
+
+    it('fails as before for a re-apply of an action the server has decided, which it would not record', async () => {
+        const undone: AgentAction = { ...action(), status: 'undone' };
+        const store = chatWith([undone]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(networkError());
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [undone], runId: 'run-1' });
+
+        expect(applied.applied).toEqual([]);
+        expect(applied.fatalError).toBeTruthy();
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('error');
+        expect(kept.get(undone.id)).toBeUndefined();
+    });
+
+    it('fails as before when the server refused the acknowledgement', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(new ApiError(422, 'Unprocessable Entity'));
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(applied.applied).toEqual([]);
+        expect(applied.fatalError).toBeTruthy();
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('error');
+        expect(kept.get(pending.id)).toBeUndefined();
+    });
+
+    it('fails as before when a library left the scope since the apply started', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockImplementationOnce(async () => {
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
+            return result;
+        });
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(networkError());
+
+        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(applied.applied).toEqual([]);
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('error');
+        expect(kept.get(pending.id)).toBeUndefined();
     });
 });
 

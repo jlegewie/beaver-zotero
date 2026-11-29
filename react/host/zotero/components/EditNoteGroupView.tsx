@@ -719,6 +719,9 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         const edits = hasPendingApprovals
             ? buildPreviewableEditOperations(pendingApprovalsForGroup.map((pending) => pending.actionData))
             : buildPreviewableEditOperations(reapplicableActions.map((action) => action.proposed_data));
+        const actionIds = hasPendingApprovals
+            ? pendingApprovalsForGroup.map((pending) => pending.actionId)
+            : reapplicableActions.map((action) => action.id);
         if (edits.length === 0) {
             logger(`EditNoteGroupView: handlePreviewInEditor — no previewable edits for ${noteKeyLabel}`, 1);
             return;
@@ -731,7 +734,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
                 } else {
                     handleRejectAll();
                 }
-            });
+            }, actionIds);
         } catch (error: any) {
             const errorMessage = error?.message || 'Unknown error';
             const stackTrace = error?.stack || '';

@@ -136,6 +136,8 @@ import { currentNoteItemAtom } from '../../../react/atoms/zoteroContext';
 
 import { ApiError, ServerError } from '@beaver/agent-core/types/apiErrors';
 import { chatStore } from '../../helpers/runSession';
+import { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
+import { sessionApplyAgentActionsAtom } from '../../../src/services/agentRuns/agentActionOperations';
 
 function makeRun(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
     return {
@@ -1488,6 +1490,68 @@ describe('retry via synchronous truncation', () => {
             await store.set(resumeFromRunAtom, 'failed');
 
             expect(connectMock).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('an action being applied or undone in a run a retry would remove', () => {
+        beforeEach(() => {
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('b')]);
+            chatStore().set(threadAgentActionsAtom, [
+                { ...makeAppliedMetadataEdit('act-a', 'a'), status: 'pending' },
+                { ...makeAppliedMetadataEdit('act-b', 'b'), status: 'pending' },
+            ]);
+            truncateMock.mockImplementation(async (_thread, ids) => okReport(ids));
+        });
+
+        it.each([
+            ['Retry', () => store.set(regenerateFromRunAtom, { runId: 'b' })],
+            ['an edited message', () => store.set(regenerateWithEditedPromptAtom, { runId: 'b', editedPrompt: { content: 'rewritten' } as any })],
+        ])('refuses %s before anything changes, and lets it through once the write ended', async (_name, retry) => {
+            chatStore().set(agentActionsInProgressAtom, new Set(['act-b']));
+
+            expect(await retry()).toBe('refused');
+
+            expect(promptConfirmMock).not.toHaveBeenCalled();
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(threadRunIds()).toEqual(['a', 'b']);
+            expect(store.get(retryPendingRunIdAtom)).toBeNull();
+            expect(store.get(isWSChatPendingAtom)).toBe(false);
+            expect(popupTitles()).toContain('Changes still being applied');
+
+            chatStore().set(agentActionsInProgressAtom, new Set());
+            expect(await retry()).toBe('done');
+            expect(truncateMock).toHaveBeenCalledWith('thread-1', ['b'], 'a');
+        });
+
+        it('refuses a retry of an earlier run, which removes the later one too', async () => {
+            chatStore().set(agentActionsInProgressAtom, new Set(['act-b']));
+
+            await store.set(regenerateFromRunAtom, { runId: 'a' });
+
+            expect(truncateMock).not.toHaveBeenCalled();
+        });
+
+        it('goes ahead while an action of a run it keeps is being written', async () => {
+            chatStore().set(agentActionsInProgressAtom, new Set(['act-a']));
+
+            await store.set(regenerateFromRunAtom, { runId: 'b' });
+
+            expect(truncateMock).toHaveBeenCalledWith('thread-1', ['b'], 'a');
+            chatStore().set(agentActionsInProgressAtom, new Set());
+        });
+
+        it('starts no Apply, Undo or Reject while a retry commits', async () => {
+            let attempt!: Promise<unknown>;
+            truncateMock.mockImplementation(async (_thread, ids) => {
+                const [pending] = chatStore().get(threadAgentActionsAtom);
+                attempt = chatStore().set(sessionApplyAgentActionsAtom, { actions: [pending], runId: 'a' });
+                return okReport(ids);
+            });
+
+            await store.set(regenerateFromRunAtom, { runId: 'b' });
+
+            expect(await attempt).toEqual({ applied: [], failed: [], inProgress: ['act-a'] });
+            expect(chatStore().get(agentActionsInProgressAtom).size).toBe(0);
         });
     });
 

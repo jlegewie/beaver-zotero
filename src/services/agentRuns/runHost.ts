@@ -130,7 +130,8 @@ export interface RunHost {
      * pending edits: another window that shows the chat may show it now.
      */
     notePreviewReleased(): void;
-    dismissDiffPreview(): void;
+    /** Close the note diff previews; with `actionIds`, only one that shows an edit of them. */
+    dismissDiffPreview(actionIds?: readonly string[]): void;
     /** Reload the chat from the server; resolves once the load has finished. */
     reloadThread(threadId: string, userId: string): Promise<unknown>;
     /** Forget edits the user started on prompts of runs that were removed. */

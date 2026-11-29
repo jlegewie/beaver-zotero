@@ -176,7 +176,7 @@ import { appendRunIfMissing, continuationOfferFor, findResumeChainRoot, findRunF
 import { prewarmMuPDFWorker } from '../../beaver-extract';
 import { getRunSession, sessionOf, type RetryCommit, type RunSession, type WriterPurpose } from './runSession';
 import { sessionAction } from './sessionActions';
-import { addAgentActionsAtom, beginAgentActionsRead, removeRunAgentActionsAtom, threadAgentActionsAtom, upsertAgentActionsAtom, type AgentActionsRead } from './chatAgentActions';
+import { addAgentActionsAtom, agentActionsInProgressAtom, beginAgentActionsRead, removeRunAgentActionsAtom, threadAgentActionsAtom, upsertAgentActionsAtom, type AgentActionsRead } from './chatAgentActions';
 import type { CommandInputs, RunNotice, UndoConfirmResult } from './runHost';
 
 // =============================================================================
@@ -4055,10 +4055,45 @@ async function startRegenerateRun(session: RunSession, get: Getter, set: Setter,
     const editToken = options.editToken;
     const goesOn = editToken ? () => session.hooks?.messages.goesOn(editToken) ?? true : undefined;
     const done = await withThreadWriter(set, async guardedSet => {
+        // Checked in the same task that marks the retry pending, after which
+        // no Apply, Undo or Reject starts (`withClaimed`).
+        if (retryRemovesActionInProgress(get, runId, options.walkResumeChain)) {
+            logger(`${options.logPrefix}: Refused — an action of a run it would remove is being written`, 1);
+            refuseWriter(session, set, {
+                type: 'info',
+                title: 'Changes still being applied',
+                text: 'Try again once Beaver has finished applying or undoing the changes of this response.',
+                expire: true,
+            }, retriedBy);
+            return false;
+        }
         await startRegenerateRunOwned(session, get, guardedSet, runId, { ...options, retriedBy }, inputs);
         return true;
     }, session, options.editedPrompt ? 'edit' : 'retry', false, goesOn);
     return done ? 'done' : 'refused';
+}
+
+/**
+ * Whether a retry of `runId` would remove a run with an action an operation
+ * of the session is applying, undoing or refreshing (`agentActionsInProgressAtom`):
+ * the run (or, with `walkResumeChain`, the root of its resume chain) and every
+ * run after it, the active one included. Its undo confirmation would read
+ * such an action before its write settled, and the write could land after
+ * the server deleted the action.
+ */
+function retryRemovesActionInProgress(get: Getter, runId: string, walkResumeChain: boolean): boolean {
+    const inProgress = get(agentActionsInProgressAtom);
+    if (inProgress.size === 0) return false;
+    const activeRun = get(activeRunAtom);
+    const runs = activeRun ? appendRunIfMissing(get(threadRunsAtom), activeRun) : get(threadRunsAtom);
+    let index = runs.findIndex((run) => run.id === runId);
+    if (index < 0) return false;
+    if (walkResumeChain) {
+        const rootIndex = runs.findIndex((run) => run.id === findResumeChainRoot(runs[index], runs).id);
+        if (rootIndex >= 0) index = rootIndex;
+    }
+    const removed = new Set(runs.slice(index).map((run) => run.id));
+    return get(threadAgentActionsAtom).some((action) => removed.has(action.run_id) && inProgress.has(action.id));
 }
 
 function settleWriter(session: RunSession, get: Getter, writer: WriterLease | undefined): void {

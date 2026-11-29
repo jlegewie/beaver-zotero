@@ -77,10 +77,12 @@ async function waitForNoteEditorReady(libraryId: number, zoteroKey: string): Pro
     });
 }
 
+/** Show `edits` in the note's editor; `actionIds` are the actions they come from. */
 export async function showEditNotePreviewForEdits(
     target: EditNoteResolvedTarget,
     edits: EditOperation[],
     onAction: (bannerAction: 'approve' | 'reject') => void,
+    actionIds: readonly string[],
 ): Promise<boolean> {
     if (!isDiffPreviewLive()) {
         logger(`showEditNotePreviewForEdits: diff preview not live (kill switch off or Zotero 7), aborting`, 1);
@@ -92,6 +94,7 @@ export async function showEditNotePreviewForEdits(
         onAction: (bannerAction) => {
             onAction(bannerAction === 'approve' ? 'approve' : 'reject');
         },
+        actionIds,
     });
 }
 

@@ -69,6 +69,7 @@ import {
     setOnBannerAction,
     isDiffPreviewPendingFor,
     isDiffPreviewPending,
+    isDiffPreviewOf,
     takePreviewRefusedDuringWrite,
 } from '../../../react/utils/noteEditorDiffPreview';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -629,6 +630,27 @@ describe('showDiffPreview approveAll revision-guard flow', () => {
         expect(onBanner).not.toHaveBeenCalled();
         expect(isDiffPreviewPendingFor(1, 'NOTE0001')).toBe(false);
         expect(isDiffPreviewPending()).toBe(false);
+    });
+
+    it('says which actions it shows, also while it is rendered again', async () => {
+        vi.useFakeTimers();
+        const h = makeHarness(NOTE);
+        setOnBannerAction(vi.fn());
+
+        expect(await showDiffPreview(1, 'NOTE0001', EDITS, { actionIds: ['edit-1'] })).toBe(true);
+        expect(isDiffPreviewOf(['edit-1', 'edit-9'])).toBe(true);
+        expect(isDiffPreviewOf(['edit-2'])).toBe(false);
+
+        // The note changed under it: the re-render waiting for the teardown shows the same actions.
+        h.setNoteHtml('<div data-schema-version="9"><p>Intro. Alpha paragraph body text.</p></div>');
+        h.wrapped.__beaverPreviewAction = 'approveAll';
+        await vi.advanceTimersByTimeAsync(250);
+        expect(isDiffPreviewPending()).toBe(true);
+        expect(isDiffPreviewOf(['edit-1'])).toBe(true);
+
+        void dismissDiffPreview();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(isDiffPreviewOf(['edit-1'])).toBe(false);
     });
 
     it('detects drift that lands during the async preview setup (baseline captured with the snapshot)', async () => {

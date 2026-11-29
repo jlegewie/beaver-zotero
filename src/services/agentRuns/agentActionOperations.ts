@@ -23,7 +23,7 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
-import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { agentActionsService, type AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
 import type { Getter, Setter } from 'jotai/vanilla';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { LibraryOperationMap, LibraryOperationName } from '../libraryOperations';
@@ -31,6 +31,7 @@ import type { MutationOptions } from '../libraryMutations';
 import type { UndoResult } from '../manualActions/editMetadataActions';
 import { refreshMergeProposal } from '../duplicates/merge';
 import { withMergeChoices } from '../duplicates/mergeChoices';
+import { isTransientNetworkError } from '../threads/isTransientNetworkError';
 import { getUserFacingErrorMessage } from '../../utils/userFacingError';
 import type { ExternalRefContext } from '../../utils/noteCitationExpand';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
@@ -43,13 +44,15 @@ import {
     rejectAgentActionAtom,
     setAgentActionsToErrorAtom,
     showServerStates,
+    threadAgentActionsAtom,
     undoAgentActionAtom,
     updateAgentActions,
     type ServerActionState,
 } from './chatAgentActions';
+import { retryPendingRunIdAtom } from './runEngine';
 import { sessionOf, type RunSession } from './runSession';
 import { sessionAction } from './sessionActions';
-import { awaitsRecord, unrecordedResults } from './unrecordedResults';
+import { ACK_TIMEOUT_MS, awaitsRecord, currentRunScope, unrecordedResults, type RunScope } from './unrecordedResults';
 import { undoByOneOperation } from './undoAppliedActions';
 
 export interface AgentActionFailure {
@@ -128,6 +131,8 @@ interface OperationScope {
     noteContext(threadId?: string): OperationContext;
     /** Whether the account the operation started under is still signed in. */
     sameAccount(): boolean;
+    /** The account and searchable libraries as the operation started: its writes were gated by them. */
+    runScope: RunScope;
     run<K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>): ReturnType<LibraryOperationMap[K]>;
 }
 
@@ -161,6 +166,7 @@ function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): O
         }),
         run: (name, args) => Zotero.Beaver.libraryOperations.run(name, args, mutation),
         sameAccount: current,
+        runScope: currentRunScope(),
     };
 }
 
@@ -232,6 +238,53 @@ function recordedIds(actionIds: string[], response: { skipped?: Array<{ action_i
     return actionIds.filter((id) => !skipped.has(id));
 }
 
+/**
+ * Record an apply's results on the server (`ackAgentActionsAtom`) and return
+ * the ids recorded.
+ *
+ * The write is in Zotero by now. When the request gets no answer from the
+ * server or one that says it could not take it now (a network failure, the
+ * deadline passing, a server error, a rate limit: `isTransientNetworkError`),
+ * or is not sent because the account changed, the results go to the instance's kept results
+ * (`UnrecordedResults`), which show them applied with Undo, store them across
+ * a restart and send them until the server has them, under its own rule for
+ * account and library scope. Only when every action still waited for its
+ * record as the request went out: the server records a kept result only then,
+ * so a re-apply of an undone, rejected or failed action fails as before.
+ */
+async function acknowledgeApply(scope: OperationScope, runId: string, threadId: string | undefined, links: AckActionLink[]): Promise<string[]> {
+    const { get, set } = scope;
+    const ids = links.map((link) => link.action_id);
+    const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
+    const awaiting = ids.every((id) => !!shown.get(id) && awaitsRecord(shown.get(id)!));
+    // Never under another account's credentials, or none: checked now and
+    // again right before the request is dispatched.
+    const assertSameAccount = () => {
+        if (!scope.sameAccount()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
+    };
+    try {
+        assertSameAccount();
+        return recordedIds(ids, await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch: assertSameAccount }));
+    } catch (error) {
+        if (!awaiting || !(isTransientNetworkError(error) || stoppedQuietly(error))) throw error;
+        const kept = unrecordedResults();
+        // Kept before `record` first waits; it then shows and sends them.
+        void kept.record({
+            runId,
+            actions: links.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
+        }, scope.runScope, threadId ?? null).catch((recordError) => {
+            logger(`agentActionOperations: keeping the results of run ${runId} failed: ${recordError}`, 1);
+        });
+        if (stoppedQuietly(error)) {
+            logger(`agentActionOperations: wrote ${ids.length} action(s) of run ${runId}, but the account changed before the result was sent; kept only while that account is the one followed`, 1);
+            throw error;
+        }
+        if (!ids.every((id) => kept.get(id))) throw error;
+        logger(`agentActionOperations: the server did not answer for ${ids.length} applied action(s) of run ${runId}; kept until it records them`, 1);
+        return ids;
+    }
+}
+
 /** Hands the operation a status update it sent to the server (`withClaimed`). */
 type Persist = (update: Promise<unknown>) => void;
 
@@ -240,7 +293,14 @@ type Persist = (update: Promise<unknown>) => void;
  * holding them until it ends and the status updates it sent (`persist`)
  * have reached the server: an operation that starts next reads the server's
  * record of them. `none` is the result when another operation holds them
- * all, or the session takes no more operations.
+ * all, or the session takes no more operations. An action the session no
+ * longer has (a retry removed its run while the request was on its way) is
+ * left out.
+ *
+ * None starts while a retry of the chat commits (`retryPendingRunIdAtom`):
+ * the retry may be removing the action's run, after it read which of the
+ * removed actions to undo. A retry, in turn, does not start on runs with an
+ * action held here (`retryRemovesActionInProgress`).
  */
 async function withClaimed<R>(
     get: Getter,
@@ -250,10 +310,15 @@ async function withClaimed<R>(
     operation: (claimed: AgentAction[], persist: Persist) => Promise<R>,
 ): Promise<R> {
     const session = sessionOf(get);
-    const granted = closed(session) ? [] : claimAgentActions(get, set, actions.map((action) => action.id));
+    const retrying = !!get(retryPendingRunIdAtom);
+    const held = new Set(get(threadAgentActionsAtom).map((action) => action.id));
+    const ids = actions.map((action) => action.id).filter((id) => held.has(id));
+    const granted = closed(session) || retrying ? [] : claimAgentActions(get, set, ids);
     if (granted.length === 0) {
-        logger('agentActionOperations: skipped, another operation is already writing these actions', 1);
-        return none(actions.map((action) => action.id));
+        logger(retrying
+            ? 'agentActionOperations: skipped, a retry of the chat is removing runs'
+            : 'agentActionOperations: skipped, another operation is already writing these actions, or the chat no longer has them', 1);
+        return none(ids);
     }
     const updates: Promise<unknown>[] = [];
     try {
@@ -455,13 +520,12 @@ async function applyClaimed(
                 ? await run('executeImportItemActions', [actionsToApply, { ...options, ...inputs.importTarget }])
                 : await run('executeCreateItemActions', [actionsToApply, options]);
             if (batchResult.successes.length > 0) {
-                const response = await set(ackAgentActionsAtom, runId, batchResult.successes.map((success) => ({
+                const recorded = new Set(await acknowledgeApply(scope, runId, threadId, batchResult.successes.map((success) => ({
                     action_id: success.action.id,
                     result_data: success.result,
-                })));
+                }))));
                 logger(`agentActionOperations: Applied ${batchResult.successes.length} ${actionType} actions`, 1);
 
-                const recorded = new Set(recordedIds(batchResult.successes.map((success) => success.action.id), response));
                 for (const success of batchResult.successes) {
                     if (!recorded.has(success.action.id)) continue;
                     applied.push(success.action.id);
@@ -488,14 +552,13 @@ async function applyClaimed(
             if (result === undefined) {
                 return { applied, failed: unsupportedActionTypeFailures(actions, actionType, 'apply') };
             }
-            const response = await set(ackAgentActionsAtom, runId, [{ action_id: action.id, result_data: result }]);
-            applied.push(...recordedIds([action.id], response));
+            applied.push(...await acknowledgeApply(scope, runId, threadId, [{ action_id: action.id, result_data: result }]));
             logger(`agentActionOperations: Applied ${actionType} action ${action.id}`, 1);
         }
     } catch (error: any) {
         const errorMessage = getUserFacingErrorMessage(error, 'Failed to apply action');
         if (stoppedQuietly(error)) {
-            logger(`agentActionOperations: apply not attempted: ${errorMessage}`, 1);
+            logger(`agentActionOperations: apply stopped, nothing recorded: ${errorMessage}`, 1);
             return { applied: [], failed: toFailures(attempted, errorMessage) };
         }
         const stackTrace = error?.stack || '';
@@ -677,9 +740,13 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
  * overwrite the `rejected` status with `applied` — the rejection silently
  * lost while the change stayed in the library. Skipping leaves the action to
  * settle into its applied state, where Undo reverses it in one more click.
+ *
+ * A note preview of a rejected edit closes in every window that shows the
+ * chat; a preview of other edits stays.
  */
 export const sessionRejectAgentActionsAtom = sessionAction('rejectAgentActions', async (get, set, actions: AgentAction[]): Promise<void> => {
     await withClaimed(get, set, actions, () => undefined, async (claimed, persist) => {
+        sessionOf(get).host.dismissDiffPreview(claimed.map((action) => action.id));
         for (const action of claimed) persist(set(rejectAgentActionAtom, action.id));
     });
 });
