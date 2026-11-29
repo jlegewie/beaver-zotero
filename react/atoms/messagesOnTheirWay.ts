@@ -11,13 +11,11 @@ import { shownSessionIdAtom } from './runActivity';
 
 /** A message on its way, as Stop reaches it. */
 export interface MessageOnItsWay {
-    /** The user pressed Stop for it: it is not sent, wherever it is on its way. */
-    canceled: boolean;
     /** Its run, once installed. */
     runId?: string;
-    /** The send as the instance follows it, and the port of its chat, which records the Stop for both realms. */
-    sendToken?: string | null;
-    port?: { cancelSend(token: string): void };
+    /** The send as the instance follows it, and the port of its chat, which records the Stop. */
+    sendToken?: string;
+    port: { cancelSend(token: string): void };
 }
 
 export const messagesOnTheirWayAtom = atom<ReadonlyMap<string, MessageOnItsWay>>(new Map());
@@ -38,8 +36,7 @@ export const stopMessageOnItsWayAtom = atom(null, (get, set): boolean => {
     const shown = get(shownSessionIdAtom);
     const message = shown ? get(messagesOnTheirWayAtom).get(shown) : undefined;
     if (!message) return false;
-    message.canceled = true;
-    if (message.sendToken) message.port?.cancelSend(message.sendToken);
+    if (message.sendToken) message.port.cancelSend(message.sendToken);
     if (message.runId) void set(closeWSConnectionAtom, message.runId);
     return true;
 });

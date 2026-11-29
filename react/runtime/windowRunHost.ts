@@ -21,12 +21,10 @@ import { collectTableArtifacts } from '@beaver/agent-core/run-state/tableResults
 import { getHostWindow, tryGetWindowRuntime } from './windowRuntime';
 import { selectedModelAtom } from '../atoms/models';
 import { userIdAtom } from '../atoms/auth';
-import { isLoadingThreadAtom, loadThreadAtom, newThreadAtom } from '../atoms/threads';
-import { messageBackNotice, takeUnsentMessageAtom, unsentNoticeId } from '../atoms/unsentMessages';
-import { getSessionPort } from '../../src/services/agentRuns/runSession';
-import { threadNavigationSeqAtom, threadNavigationSettledAtom } from '../atoms/threadNavigation';
-import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
-import type { UnsentNotice } from '../../src/services/agentRuns/unsentMessages';
+import { loadThreadAtom, newThreadAtom } from '../atoms/threads';
+import { takeUnsentMessageAtom, unsentNoticeId } from '../atoms/unsentMessages';
+import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
+import { unsentWhy, type UnsentNotice } from '../../src/services/agentRuns/unsentMessages';
 import { mergeItemsChoicesAtom } from '../atoms/mergeItemsChoices';
 import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
 import { POPUP_MESSAGE_DURATION } from '../types/popupMessage';
@@ -403,50 +401,21 @@ async function handleMissingZoteroData(
 
 type Store = ReturnType<typeof createStore>;
 
-/** Whether `view` shows a new chat with nothing in it yet. */
-function showsEmptyNewChat(view: Store): boolean {
-    return !view.get(currentThreadIdAtom) && !view.get(activeRunAtom) && view.get(threadRunsAtom).length === 0;
-}
-
-/** Why a message is kept for a new chat: the chat it was typed in was deleted. */
-function deletedChatReason({ name, deletedHere }: NonNullable<UnsentNotice['deletedChat']>): string {
-    const chat = name?.trim() ? `“${name.trim()}”` : 'The chat';
-    return `${chat} was deleted${deletedHere === false ? ' on another device' : ''}.`;
-}
-
 /**
  * A message this window sent was not sent, and is kept for its chat (for a
  * new chat when its chat was deleted). Put it back in the message box when
- * the window shows that chat, else say so, with a button that opens the chat
- * (which puts it back there).
+ * the window shows that chat (a window showing it may take it first:
+ * `attachUnsentNoticeProjection`), else say so, with a button that opens the
+ * chat (which puts it back there).
  */
-async function messageNotSent(view: Store, { sessionId, threadId, threadName, reason, quiet, deletedChat }: UnsentNotice, generation: number): Promise<void> {
-    // Nothing of an account is said once another signed in.
-    const sameAccount = () => generation === getCredentialGeneration();
-    // The window shows the message's chat: that chat, or for a message typed
-    // in a new chat, the new chat it shows its failed message in (its
-    // session, still unnamed), or an empty new chat.
-    const shown = threadId
-        ? view.get(currentThreadIdAtom) === threadId
-        : (getSessionPort().sessionId === sessionId && !view.get(currentThreadIdAtom)) || showsEmptyNewChat(view);
-    const why = deletedChat ? `${deletedChatReason(deletedChat)} ` : reason ? `${reason}. ` : '';
-    // A window opening a chat clears its message box once there, and the
-    // chat it opens takes its message then.
-    const settled = view.get(threadNavigationSeqAtom) === view.get(threadNavigationSettledAtom) && !view.get(isLoadingThreadAtom);
-    if (quiet) {
-        if (shown && settled) await view.set(takeUnsentMessageAtom, threadId);
-        return;
-    }
-    const taken = shown && settled && await view.set(takeUnsentMessageAtom, threadId);
-    if (!sameAccount()) return;
-    if (taken) {
-        // The one notice of a message back in the box, with why.
-        view.set(addPopupMessageAtom, messageBackNotice(why));
-        return;
-    }
-    // Taken meanwhile by another window, or dropped: there is nothing to say.
+async function messageNotSent(view: Store, { threadId, threadName, reason, deletedChat }: UnsentNotice, generation: number): Promise<void> {
+    if (await view.set(takeUnsentMessageAtom, threadId)) return;
+    // Nothing of an account is said once another signed in; nor of a message
+    // taken meanwhile by another window, or dropped.
+    if (generation !== getCredentialGeneration()) return;
     const runtime = tryGetWindowRuntime(true);
     if (runtime && !Zotero.Beaver?.agentRuns?.peekUnsentMessage(runtime.id, threadId)) return;
+    const why = unsentWhy(reason, deletedChat);
     const name = threadName?.trim() ? `“${threadName.trim()}”` : 'that chat';
     view.set(addPopupMessageAtom, {
         // One per chat, closed once its message is back in a message box,
@@ -454,7 +423,6 @@ async function messageNotSent(view: Store, { sessionId, threadId, threadName, re
         id: unsentNoticeId(threadId),
         type: 'warning',
         title: 'Message not sent',
-        unsentReason: why,
         text: threadId
             ? `${why}Your message in ${name} is back in that chat's message box.`
             : deletedChat
@@ -535,7 +503,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
             const generation = getCredentialGeneration();
             void Promise.resolve().then(() => {
                 if (generation === getCredentialGeneration()) return messageNotSent(view, notice, generation);
-            }).catch((error) => logger(`unsentMessages: putting a message back failed: ${error}`, 1));
+            }).catch((error) => logger(`unsentMessages: telling a message was not sent failed: ${error}`, 1));
         },
 
         approvalRequested: (event) => refreshNotePreviews([pendingApprovalFromRequest(event)]),

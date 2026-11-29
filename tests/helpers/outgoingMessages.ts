@@ -6,15 +6,14 @@ import type { InstanceAgentRuns } from '../../src/services/agentRuns/registry';
 
 export interface MessageRecord {
     token: string;
-    phase: 'preparing' | 'installed' | 'card' | 'lookup';
+    phase: 'preparing' | 'installed' | 'card';
     chat: { session: unknown };
     windowId: string | null;
     draft: { content: string };
     runId: string | null;
     ended: boolean;
-    refusal: { title: string; text: string } | null;
+    refusal: string | null;
     seen: boolean;
-    threadId: string | null;
 }
 
 /** Every message `runs` follows, by send token. */

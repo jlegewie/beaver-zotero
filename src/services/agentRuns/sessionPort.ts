@@ -19,7 +19,7 @@
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
-import type { Refusal, WindowMessages } from './outgoingMessages';
+import type { NotInstalled, WindowMessages } from './outgoingMessages';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { isRunActive } from '@beaver/agent-core/agents/types';
@@ -112,8 +112,6 @@ export interface SessionPort {
      * whether it was refused.
      */
     refuseAtCapacity(sendToken?: string | null): boolean;
-    /** Why the chat refused send `token`, when it did (`SessionMessages.refused`). */
-    sendRefusal(token: string): Refusal | null;
     /** How many Stops the session was asked for: one asked while a message is prepared is the user's, and stops it quietly. */
     stops(): number;
     /**
@@ -141,14 +139,15 @@ export interface SessionPort {
     beginEdit(prompt: { content?: string; attachments?: MessageAttachment[] }): string;
     /**
      * The send of `beginSend` ended before its run was installed. Returns
-     * whether its message is the window's to put back in its message box:
-     * the window shows its chat (`inMessageBox`), the instance still follows
-     * the send, and its chat is not gone or being deleted. Otherwise the
-     * instance gives it back itself (to its chat, or for a new chat once its
-     * chat is gone), telling the window why the chat refused it if it did;
-     * `silent` after the user's own Stop, without telling the window.
+     * whether its message is the window's to put back in its message box
+     * (`inMessageBox`): the window shows its chat, the instance still follows
+     * the send, and its chat is not gone or being deleted; and why the chat
+     * refused it, when it did. Otherwise the instance gives it back itself (to
+     * its chat, or for a new chat once its chat is gone), telling the window
+     * why the chat refused it if it did; `silent` after the user's own Stop,
+     * without a word.
      */
-    sendNotInstalled(token: string, inMessageBox: boolean, options?: { silent?: boolean }): boolean;
+    sendNotInstalled(token: string, inMessageBox: boolean, options?: { silent?: boolean }): NotInstalled;
     /**
      * Whether send `token` may still go on its way: the instance follows it,
      * the user did not stop it, and its window has not closed before its run
@@ -338,7 +337,6 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
             command();
             return refuseAtCapacity(session, 'message', sendToken ?? null);
         },
-        sendRefusal: (token) => messages().refusal(token),
         stops: () => session.stops,
         keepUnsentMessage: (draft, reason, keepOptions) => messages().keepUnsent(copyIn(draft), reason, !!keepOptions?.silent),
         beginSend: (draft) => messages().begin(copyIn(draft)),

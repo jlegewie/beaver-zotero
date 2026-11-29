@@ -17,7 +17,6 @@
 
 import { atom, type createStore, type Getter } from 'jotai/vanilla';
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
-import type { BeaverAgentPrompt } from '@beaver/agent-core/agents/types';
 import {
     createStreamActivityTracker,
     streamQuietAtom,
@@ -56,12 +55,11 @@ export interface SessionHooks {
     commandWindow(): string | null;
     /**
      * A retry replaced run `runId` with `replacementRunId`, which asks the
-     * same message again (an automatic retry or the Retry button), or the
-     * edit of it the user sent (`editedPrompt`); `retriedBy` is the window
-     * that pressed the button; `editToken` is the edit's send as the window
-     * began it (`SessionPort.beginEdit`).
+     * same message again (an automatic retry or the Retry button), or an
+     * edit of it the user sent (`edited`, followed as a send is:
+     * `messages.installed`); `retriedBy` is the window that pressed the button.
      */
-    messageRetried(runId: string, replacementRunId: string, retriedBy: string | null, editedPrompt: BeaverAgentPrompt | null, editToken: string | null): void;
+    messageRetried(runId: string, replacementRunId: string, retriedBy: string | null, edited: boolean): void;
     /** The windows' messages in the session's chat, from the click until the server admits each one (`OutgoingMessages`). */
     readonly messages: SessionMessages;
 }

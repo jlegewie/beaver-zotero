@@ -950,7 +950,7 @@ export class InstanceAgentRuns {
             lifecycleChanged: () => this.scheduleRefresh(),
             capacityRefusal: (purpose) => this.capacityRefusal(created, purpose),
             commandWindow: () => created.issuerWindowId,
-            messageRetried: (runId, replacementRunId, retriedBy, editedPrompt, editToken) => {
+            messageRetried: (runId, replacementRunId, retriedBy, edited) => {
                 // Told, if the retry is refused, is the window that retried it;
                 // what the response does once only (opening a table it creates)
                 // happens there too.
@@ -958,7 +958,7 @@ export class InstanceAgentRuns {
                 // An automatic retry keeps the sender's window; a window that
                 // pressed Retry and closed since gets nothing.
                 if (retriedBy) created.originWindowId = retrier;
-                this.messages.retried(created, runId, replacementRunId, retrier, editedPrompt, editToken);
+                this.messages.retried(created, runId, replacementRunId, retrier, edited);
             },
             messages: this.messages.forSession(created),
         };

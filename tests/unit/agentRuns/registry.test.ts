@@ -440,11 +440,14 @@ describe('the instance\'s run sessions', () => {
         const firstToken = firstPort.beginSend(draftOf('first'))!;
         const secondToken = secondPort.beginSend(draftOf('second'))!;
         await secondPort.withThreadWriter(async () => undefined, { sendToken: secondToken });
-        expect(secondPort.sendRefusal(secondToken)).toMatchObject({ title: 'Too many chats are responding' });
+        const refusal = (token: string) => messageRecords(runs).get(token)?.refusal ?? null;
+        expect(refusal(secondToken)).toBe('Too many chats are responding');
         // Not the first window's reason, whatever command comes next.
-        expect(firstPort.sendRefusal(firstToken)).toBeNull();
+        expect(refusal(firstToken)).toBeNull();
         await firstPort.withThreadWriter(async () => undefined);
-        expect(secondPort.sendRefusal(secondToken)).toMatchObject({ title: 'Too many chats are responding' });
+        expect(refusal(secondToken)).toBe('Too many chats are responding');
+        // Read once, with the message, as it ends.
+        expect(secondPort.sendNotInstalled(secondToken, true)).toEqual({ inMessageBox: true, refused: true });
 
         // A notice for the window that pressed Retry reaches it after it left the chat.
         runs.open('window-2', 'thread-3');
@@ -490,10 +493,10 @@ describe('the instance\'s run sessions', () => {
         const draft = { content: 'hello', pills: [], items: [{ libraryId: 1, key: 'ITEM0001' }], automaticItemKeys: [], collections: [], automaticCollections: [], views: [], files: [], readerAction: null };
 
         port.keepUnsentMessage(draft, null);
-        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith({ sessionId: port.sessionId, threadId: 'thread-1', threadName: 'Methods', reason: null });
-        // Kept with no window showing the chat; the next window that opens it takes it.
+        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith({ threadId: 'thread-1', threadName: 'Methods', reason: null });
+        // Kept with no window showing the chat; the next window that opens it takes it, and says it is back.
         expect(runs.takeUnsentMessage('window-2', 'thread-2')).toBeNull();
-        expect(runs.takeUnsentMessage('window-2', 'thread-1')).toEqual(draft);
+        expect(runs.takeUnsentMessage('window-2', 'thread-1')).toEqual({ ...draft, notice: '' });
         expect(runs.takeUnsentMessage('window-1', 'thread-1')).toBeNull();
     });
 
@@ -518,6 +521,15 @@ describe('the instance\'s run sessions', () => {
         // Installed: the send no longer holds the session.
         session.hooks.messages.installed(token, runId);
         return { port, session, token };
+    }
+
+    /** An edit of run `from`'s message, begun in `port`'s window, sent as run `to` in its place. */
+    function editedRetry(port: any, session: any, from: string, to: string, retriedBy: string | null, prompt: any) {
+        const token = port.beginEdit(prompt);
+        port.set('activeRun', streaming(to));
+        session.hooks.messages.installed(token, to, prompt);
+        session.hooks.messageRetried(from, to, retriedBy, true);
+        return token;
     }
 
     /** The server's history of a chat: `runIds` saved. */
@@ -616,7 +628,7 @@ describe('the instance\'s run sessions', () => {
             expect(runs.takeUnsentMessage('window-1', null)?.content).toBe('first question');
         });
 
-        it('is offered to a window that opened the chat again while the server was asked, quietly', async () => {
+        it('is kept quietly for its chat when its window opened the chat again while the server was asked, for that window to take', async () => {
             const sender = viewer();
             runs.attachWindow('window-1', sender);
             let answer!: (value: unknown) => void;
@@ -627,10 +639,12 @@ describe('the instance\'s run sessions', () => {
             await flush();
             runs.open('window-1', 'thread-2');
             await flush();
-            const reopened = runs.open('window-1', 'thread-1');
+            runs.open('window-1', 'thread-1');
             answer({ runs: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
             await flush();
-            expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: reopened.sessionId, threadId: 'thread-1', quiet: true }));
+            expect(sender.messageNotSent).not.toHaveBeenCalled();
+            // Published: a window that shows the chat takes it (`attachUnsentNoticeProjection`).
+            expect(published.filter(({ name }) => name === 'agent-runs:unsent').at(-1)?.detail).toEqual([{ threadId: 'thread-1', windowId: 'window-1' }]);
             expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'lost' })]);
         });
 
@@ -701,9 +715,8 @@ describe('the instance\'s run sessions', () => {
                 const { port, session } = sentMessage('window-1', 'thread-1', 'lost', 'run-1');
                 fail(port, 'run-1');
                 await flush();
-                port.set('activeRun', streaming('run-2'));
-                session.hooks.messageRetried('run-1', 'run-2', 'window-1', edit);
-                expect(installedMessage(runs, session)).toEqual({ token: expect.any(String), runId: 'run-2' });
+                const token = editedRetry(port, session, 'run-1', 'run-2', 'window-1', edit);
+                expect(installedMessage(runs, session)).toEqual({ token, runId: 'run-2' });
                 session.hooks.messages.admitted(session.hooks.messages.pendingRunId());
                 port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
                 runs.open('window-1', 'thread-2');
@@ -723,8 +736,7 @@ describe('the instance\'s run sessions', () => {
                 fail(port, 'run-1');
                 await flush();
                 port.set('threadRuns', []);
-                port.set('activeRun', streaming('run-2'));
-                session.hooks.messageRetried('run-1', 'run-2', 'window-1', edit);
+                editedRetry(port, session, 'run-1', 'run-2', 'window-1', edit);
                 fail(port, 'run-2');
                 await flush();
                 expect(runs.listMessagesOnCards()).toEqual([expect.objectContaining({ runId: 'run-2', content: 'rewritten' })]);
@@ -747,8 +759,7 @@ describe('the instance\'s run sessions', () => {
                 const port = runs.open('window-1', 'thread-1');
                 const session = (runs as any).sessions.get(port.sessionId).session;
                 port.set('threadRuns', [{ ...streaming('run-0'), status: 'completed' }]);
-                port.set('activeRun', streaming('run-2'));
-                session.hooks.messageRetried('run-0', 'run-2', 'window-1', edit);
+                editedRetry(port, session, 'run-0', 'run-2', 'window-1', edit);
                 // The window had moved on when it failed.
                 runs.open('window-1', 'thread-2');
                 fail(port, 'run-2');
@@ -906,7 +917,7 @@ describe('the instance\'s run sessions', () => {
         // the reason, and its run out of the chat, so it is not also on a card.
         const refused = sentMessage('window-1', 'thread-2', 'busy', 'run-2');
         refused.session.hooks.messages.refusedByServer('This chat is busy');
-        expect(sender.messageNotSent).toHaveBeenCalledWith({ sessionId: refused.port.sessionId, threadId: 'thread-2', threadName: null, reason: 'This chat is busy' });
+        expect(sender.messageNotSent).toHaveBeenCalledWith({ threadId: 'thread-2', threadName: null, reason: 'This chat is busy' });
         expect(runs.takeUnsentMessage('window-1', 'thread-2')?.content).toBe('busy');
         expect(refused.port.get('activeRun')).toBeNull();
         expect(runs.listMessagesOnCards()).toEqual([]);
@@ -1255,8 +1266,7 @@ describe('the instance\'s run sessions', () => {
         // A Retry found the response saved on the server; an edit replaced the other.
         await serverHistory();
         saved.port.set('activeRun', { ...streaming('run-1'), status: 'completed' });
-        edited.port.set('activeRun', streaming('run-3'));
-        edited.session.hooks.messageRetried('run-2', 'run-3', 'window-2', { content: 'the edit' });
+        editedRetry(edited.port, edited.session, 'run-2', 'run-3', 'window-2', { content: 'the edit' });
         runs.closeAll('Library access changed');
         expect(runs.listMessagesOnCards()).toEqual([]);
         await flush();
@@ -1425,18 +1435,18 @@ describe('the instance\'s run sessions', () => {
         const entry = (runs as any).sessions.get(port.sessionId);
         entry.originWindowId = 'window-1';
 
-        entry.session.hooks.messageRetried('run-1', 'run-2', 'window-2', null);
+        entry.session.hooks.messageRetried('run-1', 'run-2', 'window-2', false);
         entry.session.host.openCreatedTable('u-TABLE001', 'run-2', 'call-1');
 
         expect(retrier.openCreatedTable).toHaveBeenCalledOnce();
         expect(sender.openCreatedTable).not.toHaveBeenCalled();
         // An automatic retry has no window of its own: the sender's stays.
-        entry.session.hooks.messageRetried('run-2', 'run-3', null, null);
+        entry.session.hooks.messageRetried('run-2', 'run-3', null, false);
         expect(entry.originWindowId).toBe('window-2');
         // A window that pressed Retry and closed before the retry was in place gets nothing.
         runs.detachWindow('window-2');
         entry.originWindowId = 'window-1';
-        entry.session.hooks.messageRetried('run-3', 'run-4', 'window-2', null);
+        entry.session.hooks.messageRetried('run-3', 'run-4', 'window-2', false);
         entry.session.host.openCreatedTable('u-TABLE002', 'run-4', 'call-2');
         expect(sender.openCreatedTable).not.toHaveBeenCalled();
     });

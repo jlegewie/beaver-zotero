@@ -20,7 +20,7 @@ import { isProfileLoadedAtom } from '../../../react/atoms/profile';
  * (`startRegenerateRun` / `startAutoRetryRun` + `truncateThreadOnServer`), so
  * these tests drive the public atoms of each surface.
  */
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import { LOCAL_WINDOW_ID, localRuns } from '../../helpers/localRunSession';
 
 const {
@@ -369,12 +369,18 @@ describe('retry via synchronous truncation', () => {
                 await retry();
                 const replacement = store.get(activeRunAtom)!;
                 expect(replacement.id).not.toBe("local");
-                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy, null, null);
+                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement.id, retriedBy, false);
             });
-            it("is replaced by an edited message, which the session is given to follow", async () => {
-                await store.set(regenerateWithEditedPromptAtom, { runId: "local", editedPrompt: { content: "rewritten" } as any });
+            it("is replaced by an edited message, which the session follows as it follows a send", async () => {
+                const { messages } = getRunSession().hooks!;
+                const goesOn = vi.spyOn(messages, "goesOn").mockReturnValue(true);
+                const installed = vi.spyOn(messages, "installed");
+                onTestFinished(() => { goesOn.mockRestore(); installed.mockRestore(); });
+                await store.set(regenerateWithEditedPromptAtom, { runId: "local", editedPrompt: { content: "rewritten" } as any, editToken: "send:edit" });
                 expect(sentRequest().user_prompt.content).toBe("rewritten");
-                expect(retried).toHaveBeenCalledExactlyOnceWith("local", store.get(activeRunAtom)!.id, "window-1", expect.objectContaining({ content: "rewritten" }), null);
+                const replacement = store.get(activeRunAtom)!.id;
+                expect(installed).toHaveBeenCalledExactlyOnceWith("send:edit", replacement, expect.objectContaining({ content: "rewritten" }));
+                expect(retried).toHaveBeenCalledExactlyOnceWith("local", replacement, "window-1", true);
             });
         });
         it("auto-retry resends the feature task the failed run was sent for", async () => {

@@ -17,6 +17,8 @@ import { InstanceAgentRuns } from '../../src/services/agentRuns/registry';
 import { installRunSession, type RunSession } from '../../src/services/agentRuns/runSession';
 import { createWindowRunViewer } from '../../react/runtime/windowRunHost';
 import { projectRunSession } from '../../react/runtime/windowRunSession';
+import { followUnsentMessages } from '../../react/runtime/unsentNoticeProjection';
+import { tryGetWindowRuntime } from '../../react/runtime/windowRuntime';
 import { messageRecords } from './outgoingMessages';
 
 /** The window the registry knows the renderer as. */
@@ -35,6 +37,11 @@ export const localRuns = new InstanceAgentRuns({
         return agentService;
     },
 });
+
+// The renderer follows where the registry keeps unsent messages, as it does
+// through the instance's notifications in Zotero (`attachUnsentNoticeProjection`).
+(localRuns as unknown as { messages: { unsent: { changed: (kept: unknown) => void } } }).messages.unsent.changed =
+    (kept) => followUnsentMessages(JSON.parse(JSON.stringify(kept)), tryGetWindowRuntime(true)?.id ?? LOCAL_WINDOW_ID);
 
 export function installLocalRunSession(): RunSession {
     localRuns.attachWindow(LOCAL_WINDOW_ID, createWindowRunViewer(store));

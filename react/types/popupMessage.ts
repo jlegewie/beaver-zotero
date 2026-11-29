@@ -60,8 +60,6 @@ export interface PopupMessage {
      * chat, unless it offers an action (`button`) (`closeOtherChatNoticesAtom`).
      */
     chatId?: string;
-    /** For a "Message not sent" notice: why the message was not sent, as its text words it. */
-    unsentReason?: string;
     /** @deprecated Use steps for new version messages */
     featureList?: PopupMessageFeature[];
     learnMoreUrl?: string;

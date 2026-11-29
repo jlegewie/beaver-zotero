@@ -464,7 +464,8 @@ describe('a window that closes', () => {
             const session = sessionOf(port);
             // The retry with the edit replaces run-1 with run-2.
             port.set('activeRun', { id: 'run-2', status: 'in_progress', model_messages: [] });
-            session.hooks.messageRetried('run-1', 'run-2', 'window-1', { content: 'the edited question, as sent' }, token);
+            session.hooks.messages.installed(token, 'run-2', { content: 'the edited question, as sent' });
+            session.hooks.messageRetried('run-1', 'run-2', 'window-1', true);
             port.sendNotInstalled(token, true, { silent: true });
             expect(messagesOnTheirWay(runs).get(token)).toMatchObject({ runId: 'run-2', draft: expect.objectContaining({ content: 'the edited question, as sent' }) });
             closeWindow();

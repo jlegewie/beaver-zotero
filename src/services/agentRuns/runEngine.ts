@@ -879,7 +879,7 @@ async function startAutoRetryRunOwned(
 
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
-        session.hooks?.messageRetried(rootRun.id, newRun.id, null, null, null);
+        session.hooks?.messageRetried(rootRun.id, newRun.id, null, false);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -2882,8 +2882,9 @@ async function startRegenerateRunOwned(
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
         // The same message asked again is followed as the message it
-        // replaces was; an edited one replaces it.
-        session.hooks?.messageRetried(targetRun.id, newRun.id, options.retriedBy ?? null, editedPrompt ?? null, options.editToken ?? null);
+        // replaces was; an edited one replaces it, followed as a send is.
+        if (options.editToken) session.hooks?.messages.installed(options.editToken, newRun.id, editedPrompt);
+        session.hooks?.messageRetried(targetRun.id, newRun.id, options.retriedBy ?? null, !!editedPrompt);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -4084,7 +4085,7 @@ const COUNTED_PURPOSES = new Set<WriterPurpose>(['message', 'retry', 'edit', 'co
  * explained in every window that shows the chat.
  */
 function refuseWriter(session: RunSession, set: Setter, notice: RunNotice, issuer: string | null, sendToken: string | null = null): undefined {
-    if (sendToken) session.hooks?.messages.refused(sendToken, { title: notice.title, text: notice.text });
+    if (sendToken) session.hooks?.messages.refused(sendToken, notice.title);
     session.host.notify(set, notice, issuer ?? undefined);
     return undefined;
 }

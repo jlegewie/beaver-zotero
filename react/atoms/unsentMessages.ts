@@ -14,7 +14,6 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { messagesOnTheirWayAtom } from './messagesOnTheirWay';
-import { popupMessagesAtom } from './ui';
 import type { SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { ExternalFileRecord } from '../../src/services/database';
 import type { UnsentDraft, UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
@@ -121,28 +120,25 @@ export async function hydrateDraft(draft: UnsentDraft): Promise<HydratedDraft> {
  */
 export const MESSAGE_BACK_NOTICE_ID = 'message-back-in-box';
 
-/** The notice that a message that was not sent is back in the message box (`why`: its reason, if said). */
-export function messageBackNotice(why = '') {
-    return { id: MESSAGE_BACK_NOTICE_ID, type: 'warning' as const, title: 'Message not sent', text: `${why}Your message is back in the message box.`, expire: true };
-}
-
 /**
  * Put a draft that was not sent back in the message box, after what it
  * holds: text after its text (unless the box holds that text already),
  * attachments beside its own. Every path that gives a message back to a
- * message box comes through here. When the box then holds more than one
- * message's text (the draft joined text already there, or it was merged from
- * several while kept), the user is told, whatever the path; returns whether
- * it did.
+ * message box comes through here, and this is where the user is told it is
+ * back: when the draft says so (`UnsentDraft.notice`, with why), or when the
+ * box then holds more than one message's text (the draft joined text already
+ * there, or it was merged from several while kept).
  */
-export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft): boolean => {
+export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft): void => {
     const content = get(currentMessageContentAtom);
     const joined = !!draft.content.trim() && (!!draft.merged || (!!content.trim() && content.trim() !== draft.content.trim()));
     if (content.trim() !== draft.content.trim()) {
         set(currentMessageContentAtom, [content, draft.content].filter((text) => text.trim()).join('\n\n'));
         set(currentMessagePillsAtom, [...get(currentMessagePillsAtom), ...(draft.pills as SlashCommandDescriptor[])]);
     }
-    if (joined) set(addPopupMessageAtom, messageBackNotice());
+    if (joined || draft.notice !== undefined) {
+        set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Message not sent', text: `${draft.notice ?? ''}Your message is back in the message box.`, expire: true });
+    }
 
     const items = get(currentMessageItemsAtom);
     const present = new Set(items.map((item) => itemKey(itemRef(item))));
@@ -183,16 +179,16 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
             ...(readerAction.location ? { location: readerAction.location as never } : {}),
         });
     }
-    return joined;
 });
 
 /**
  * Put the message kept for `threadId` (null: a new chat) back in this
  * window's message box, as the window shows that chat. Its items are looked
  * up first; it is taken only if the window still shows the chat by then, and
- * stays kept otherwise. A message of a deleted chat goes only into a new
- * chat with nothing in it and no message of its own on its way. Resolves to
- * whether one was put back.
+ * stays kept otherwise. A message for a new chat goes only into the unnamed
+ * chat it was typed in (`UnsentDraft.sessionId`), or into a new chat with
+ * nothing in it and no message of its own on its way; a message of a deleted
+ * chat only into the latter. Resolves to whether one was put back.
  */
 export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: string | null): Promise<boolean> => {
     const runtime = tryGetWindowRuntime();
@@ -200,7 +196,7 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
     if (!runtime || !registry) return false;
     const navigation = get(threadNavigationSeqAtom);
     // A chat still being opened clears its message box once there, and takes the message then.
-    if (navigation !== get(threadNavigationSettledAtom)) return false;
+    if (navigation !== get(threadNavigationSettledAtom) || get(currentThreadIdAtom) !== threadId) return false;
     // Looked up again if another message was kept meanwhile.
     for (let attempt = 0; attempt < 3; attempt++) {
         const draft = registry.peekUnsentMessage(runtime.id, threadId);
@@ -211,18 +207,17 @@ export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: strin
         // new chat a later message started is named without a navigation).
         if (runtime.status === 'closing' || get(threadNavigationSeqAtom) !== navigation) return false;
         if (get(currentThreadIdAtom) !== threadId) return false;
-        if (draft.fromDeletedChat && (get(activeRunAtom) || get(threadRunsAtom).length > 0 || get(messagesOnTheirWayAtom).has(getSessionPort().sessionId))) return false;
+        if (!threadId) {
+            const shown = getSessionPort().sessionId;
+            const ownChat = !draft.fromDeletedChat && draft.sessionId === shown;
+            const emptyNewChat = !get(activeRunAtom) && get(threadRunsAtom).length === 0 && !get(messagesOnTheirWayAtom).has(shown);
+            if (!ownChat && !emptyNewChat) return false;
+        }
         if (registry.peekUnsentMessage(runtime.id, threadId) !== draft) continue;
-        // Read before the take, which closes the notice in every window.
-        const noticeId = unsentNoticeId(threadId);
-        const notice = get(popupMessagesAtom).find((popup) => popup.id === noticeId);
         registry.takeUnsentMessage(runtime.id, threadId);
         logger(`unsentMessages: restoring a message that was not sent in ${threadId ?? 'a new chat'}`, 1);
         set(restoreUnsentDraftAtom, hydrated);
-        set(removePopupMessageAtom, noticeId);
-        // Its notice said where the message waits, and may have shown only
-        // for a moment (a load of the chat took it): say that it is back.
-        if (notice) set(addPopupMessageAtom, messageBackNotice(notice.unsentReason ?? ''));
+        set(removePopupMessageAtom, unsentNoticeId(threadId));
         followMessageBox(getSessionPort(), getCredentialGeneration());
         return true;
     }

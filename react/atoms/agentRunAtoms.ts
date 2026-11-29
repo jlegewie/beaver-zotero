@@ -10,7 +10,7 @@
  */
 
 import { atom, Getter, Setter } from 'jotai';
-import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
+import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ChargingPermissions } from '@beaver/agent-core/protocol/agentProtocol';
 import { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
@@ -69,7 +69,7 @@ import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { store as windowStore } from '../store';
 import { threadNavigationSeqAtom } from './threadNavigation';
 import type { SessionPort, WriterScope } from '../../src/services/agentRuns/sessionPort';
-import { followMessageBox, messageBackNotice, restoreUnsentDraftAtom, stopFollowingMessageBox, toUnsentDraft } from './unsentMessages';
+import { followMessageBox, restoreUnsentDraftAtom, stopFollowingMessageBox, toUnsentDraft } from './unsentMessages';
 import { messagesOnTheirWayAtom, withMessageOnItsWay } from './messagesOnTheirWay';
 import { sessionAtomName } from '../../src/services/agentRuns/sessionState';
 import { runSessionStore } from '../runtime/runSessionStore';
@@ -123,8 +123,6 @@ export interface SendTicket {
     revocations: number;
     /** The chat's Stops before this send, to tell that the user stopped it. */
     stopsBefore: number;
-    /** The user pressed Stop for this message while it was on its way (`stopMessageOnItsWayAtom`). */
-    canceled: boolean;
 }
 
 /**
@@ -210,7 +208,6 @@ export function captureSend(get: Getter, message: string, fromComposer?: boolean
         accepted: false,
         revocations: Zotero.Beaver?.libraryRevocations ?? 0,
         stopsBefore: port.stops(),
-        canceled: false,
     };
 }
 
@@ -238,9 +235,13 @@ function stillShown(ticket: SendTicket): boolean {
 
 export { sendingInShownChatAtom, stopMessageOnItsWayAtom } from './messagesOnTheirWay';
 
-/** Whether the user stopped the message of `ticket`: its own Stop, or a Stop of its chat. */
+/**
+ * Whether the message of `ticket` went no further: its own Stop
+ * (`SessionPort.cancelSend`), a Stop of its chat, or the instance no longer
+ * following it.
+ */
 function stoppedSince(ticket: SendTicket): boolean {
-    return ticket.canceled || ticket.port.stops() !== ticket.stopsBefore;
+    return !ticket.port.sendGoesOn(ticket.sendToken) || ticket.port.stops() !== ticket.stopsBefore;
 }
 
 /**
@@ -262,7 +263,7 @@ export function assertSendGoesOn(ticket: SendTicket): void {
 
 /** Whether the message of `ticket` may still go on its way (`assertSendGoesOn`). */
 function sendGoesOn(ticket: SendTicket): boolean {
-    return !stoppedSince(ticket) && ticket.generation === getCredentialGeneration() && ticket.port.sendGoesOn(ticket.sendToken);
+    return !stoppedSince(ticket) && ticket.generation === getCredentialGeneration();
 }
 
 /** The message box, emptied: the message it held is on its way. */
@@ -309,28 +310,21 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
         set(messagesOnTheirWayAtom, withMessageOnItsWay(chat, null));
     }
     if (ticket.accepted) return true;
-    if (ticket.generation !== getCredentialGeneration()) {
-        // Another account's message: dropped, nothing put back or kept.
-        ticket.port.sendNotInstalled(sendToken, true, { silent: true });
-        return false;
-    }
-    // Why this send was refused, when the chat said so.
-    const reason = ticket.port.sendRefusal(sendToken);
     // A Stop is the user's own doing: the message is kept without a word.
     const stopped = stoppedSince(ticket);
     // The instance decides whether it is the box's again: only while the
     // window shows its chat, and not once it gave the message up (its chat
-    // is gone or being deleted). Otherwise the instance keeps it for its chat,
-    // or for a new chat, itself.
-    const inMessageBox = ticket.port.sendNotInstalled(sendToken, stillShown(ticket), { silent: stopped });
+    // is gone or being deleted, or another account signed in). Otherwise the
+    // instance keeps it for its chat, or for a new chat, itself.
+    const { inMessageBox, refused } = ticket.port.sendNotInstalled(sendToken, stillShown(ticket), { silent: stopped });
     if (inMessageBox) {
-        // Back after whatever the box holds by now, which is kept too; the
-        // restore says so when the two joined.
+        // Back after whatever the box holds by now, which is kept too. The
+        // restore says it is back, unless a refusal said why already or the
+        // user stopped it.
         const draft = ticket.draft;
-        const joined = set(restoreUnsentDraftAtom, { draft: toUnsentDraft(draft), items: draft.items, readerItem: draft.readerAction?.item ?? null });
+        const notice = refused || stopped ? undefined : '';
+        set(restoreUnsentDraftAtom, { draft: { ...toUnsentDraft(draft), notice }, items: draft.items, readerItem: draft.readerAction?.item ?? null });
         followMessageBox(ticket.port, ticket.generation);
-        // Otherwise a refusal said why already, and a Stop is the user's own doing.
-        if (!joined && !reason && !stopped) set(addPopupMessageAtom, messageBackNotice());
     }
     return false;
 }
@@ -461,16 +455,13 @@ const sendWSMessage = async (
         message: string,
         options?: SendWSMessageOptions,
     ) => {
-        // The chat was checked meanwhile.
+        // The chat was checked meanwhile. From here on, every wait is
+        // followed by this check before anything is written: the message may
+        // have been stopped, its window closed, or another account signed
+        // in meanwhile.
         assertSendGoesOn(ticket);
         const { port, inputs } = ticket;
         const accountGeneration = ticket.generation;
-        const inAccount = (target: Setter): Setter => ((...args: Parameters<Setter>) => {
-            assertCredentialGeneration(accountGeneration);
-            return target(...args);
-        }) as Setter;
-        set = inAccount(set);
-        sessionSet = inAccount(sessionSet);
         // The message box and the window's context are the chat's only while
         // the window shows it.
         const composerSet = ((...args: Parameters<Setter>) => {
@@ -559,19 +550,14 @@ const sendWSMessage = async (
         if (allNoteItems.length > 0) {
             await Promise.all(allNoteItems.map(item => item.loadDataType('note')));
         }
-        // After every wait below, before anything is written: the message may
-        // have been stopped, or its window closed, meanwhile.
-        assertSendGoesOn(ticket);
         const regularItems = selectedItems.filter(item => item.isRegularItem());
         if (regularItems.length > 0) {
             await Zotero.Items.loadDataTypes(regularItems, ['itemData', 'creators']);
         }
-        assertSendGoesOn(ticket);
         const attachmentItems = selectedItems.filter(item => item.isAttachment());
         if (attachmentItems.length > 0) {
             await Zotero.Items.loadDataTypes(attachmentItems, ['itemData']);
         }
-        assertSendGoesOn(ticket);
         const attachmentParentItemsById = new Map<number, Zotero.Item>();
         for (const attachment of attachmentItems) {
             const parent = attachment.parentItem;
@@ -581,7 +567,6 @@ const sendWSMessage = async (
         if (attachmentParentItems.length > 0) {
             await Zotero.Items.loadDataTypes(attachmentParentItems, ['itemData', 'creators']);
         }
-        assertSendGoesOn(ticket);
 
         let attachments: MessageAttachment[] =
             (await Promise.all(selectedItems.map(item => toValidatedMessageAttachment(item))))
@@ -656,7 +641,6 @@ const sendWSMessage = async (
                 if (readerAttachment.parentItem) {
                     await Zotero.Items.loadDataTypes([readerAttachment.parentItem], ['itemData', 'creators']);
                 }
-                assertSendGoesOn(ticket);
                 // The tab context is attached automatically, so a table that
                 // stopped being sendable since it became the context (corrupt,
                 // write pending, newly cites an excluded library) is dropped
@@ -731,7 +715,6 @@ const sendWSMessage = async (
                 return collection ? serializeCollection(collection) : null;
             }))).filter((collection): collection is ZoteroCollection => collection !== null)
             : null;
-        assertSendGoesOn(ticket);
         const filterTags = filterState.tagSelections.length > 0
             ? filterState.tagSelections.map(tag => ({ ...tag }))
             : null;
@@ -775,23 +758,19 @@ const sendWSMessage = async (
                 sessionSet(currentThreadNameAtom, message.substring(0, 35));
             }
 
-            assertCredentialGeneration(accountGeneration);
             // A library left the searchable scope since the message was sent:
             // what was read for it may name the library, and it does not go.
             if ((Zotero.Beaver?.libraryRevocations ?? 0) !== ticket.revocations) {
                 logger('sendWSMessageAtom: the library scope changed while the message was prepared; not sent', 1);
-                sessionSet(isWSChatPendingAtom, false);
                 return;
             }
             // Get user ID for the run
             const userId = inputs.userId;
             if (!userId) {
                 logger('User ID not found', 1);
-                sessionSet(isWSChatPendingAtom, false);
                 return;
             }
 
-            assertSendGoesOn(ticket);
             await scope.startMessageRun({
                 prompt: userPrompt,
                 threadId,
@@ -807,30 +786,24 @@ const sendWSMessage = async (
                 ticket.runId = (port.get('activeRun') as AgentRun | null)?.id;
             });
         } catch (error) {
-            if (accountGeneration !== getCredentialGeneration()) return;
-            if ((error as { code?: string } | null)?.code === 'thread_operation_canceled') {
-                // The chat stopped being this send's to write (its writer
-                // lease ended): nothing was sent, and the chat is free.
-                sessionSet(isWSChatPendingAtom, false);
-                return;
-            }
-            // Catch any unexpected errors during message preparation
+            // Once its run is installed, the engine settles the chat
+            // (`startMessageRun`); another account's chat is not written.
+            if (ticket.accepted || accountGeneration !== getCredentialGeneration()) return;
+            // The chat stopped being this send's to write (its writer lease
+            // ended): nothing was sent, and the chat is free.
+            if ((error as { code?: string } | null)?.code === 'thread_operation_canceled') return;
             logger('sendWSMessageAtom: Unexpected error:', error, 1);
             // A message that no longer goes shows nothing of its failure.
-            if (!sendGoesOn(ticket)) {
-                sessionSet(isWSChatPendingAtom, false);
-                return;
-            }
+            if (!sendGoesOn(ticket)) return;
             sessionSet(wsErrorAtom, {
                 event: 'error',
                 type: 'preparation_error',
                 message: error instanceof Error ? error.message : 'Failed to prepare message',
                 is_retryable: true,
             });
-            // Only this message's run: one the chat shows from before (a
-            // failed message's card) stays.
-            if (ticket.runId) sessionSet(activeRunAtom, (prev: AgentRun | null) => (prev?.id === ticket.runId ? null : prev));
-            sessionSet(isWSChatPendingAtom, false);
+        } finally {
+            // A message that did not go leaves the chat free.
+            if (!ticket.accepted && accountGeneration === getCredentialGeneration()) sessionSet(isWSChatPendingAtom, false);
         }
     };
 

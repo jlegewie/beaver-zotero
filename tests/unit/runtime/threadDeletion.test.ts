@@ -150,7 +150,7 @@ describe('a message box in a chat another device deleted', () => {
             return navigation;
         });
         listeners = new Map();
-        kept = new UnsentMessages();
+        kept = new UnsentMessages(() => {});
         zotero().Beaver = {
             ...(zotero().Beaver ?? {}),
             agentRuns: {
@@ -259,9 +259,10 @@ describe('a message box in a chat another device deleted', () => {
         });
 
         it('says the message was not sent when the chat was deleted in this Zotero', async () => {
-            kept.keep({ threadId: null, windowId: 'window-1', draft: draftOf('Sent just before the deletion') });
+            // The instance says why with the message it keeps (`UnsentDraft.notice`).
+            kept.keep({ threadId: null, windowId: 'window-1', draft: { ...draftOf('Sent just before the deletion'), notice: '“Methods” was deleted. ' } });
             listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: true });
-            await vi.waitFor(() => expect(store.get(popupMessagesAtom).map((message) => message.text)).toContain('This chat was deleted. Your message is back in the message box.'));
+            await vi.waitFor(() => expect(store.get(popupMessagesAtom).map((message) => message.text)).toContain('“Methods” was deleted. Your message is back in the message box.'));
             expect(store.get(currentMessageContentAtom)).toBe('Sent just before the deletion');
             expect(notices()).toHaveLength(0);
         });

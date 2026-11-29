@@ -165,11 +165,11 @@ describe('a message whose chat turns out to be deleted', () => {
         // Its window, while open, is told where the message is (a window that
         // moves to a new chat takes it there, which closes the notice).
         const told = (sender.messageNotSent as ReturnType<typeof vi.fn>).mock.calls.filter(([notice]) => notice.deletedChat);
-        expect(told).toEqual(where === 'closed' ? [] : [[expect.objectContaining({ sessionId: '', threadId: null, deletedChat: { name: 'Methods review', deletedHere } })]]);
+        expect(told).toEqual(where === 'closed' ? [] : [[expect.objectContaining({ threadId: null, deletedChat: { name: 'Methods review', deletedHere } })]]);
         expect(other.messageNotSent).not.toHaveBeenCalled();
         // The window's send ending after it, in whatever window state, is not
         // given back to the box, and adds nothing.
-        if (ctx.token) expect(port.sendNotInstalled(ctx.token, true)).toBe(false);
+        if (ctx.token) expect(port.sendNotInstalled(ctx.token, true).inMessageBox).toBe(false);
         expect(runs.listUnsentMessages()).toHaveLength(1);
     });
 
@@ -180,7 +180,7 @@ describe('a message whose chat turns out to be deleted', () => {
         // The send's admission read found the chat gone; the report waits until the session unwound.
         session.chatGoneOnServer = { threadId: THREAD, generation: repo.stamp().generation, error: new ApiError(404, 'Not Found', 'Thread not found') };
         // Not the box's again, though the window shows the chat.
-        expect(port.sendNotInstalled(token, true)).toBe(false);
+        expect(port.sendNotInstalled(token, true).inMessageBox).toBe(false);
         expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
         session.hooks?.lifecycleChanged();
         await flush();
@@ -206,12 +206,39 @@ describe('a message whose chat turns out to be deleted', () => {
         // Sent while the delete is out: refused ("This chat is busy"), and not the box's again.
         const token = port.beginSend(draft)!;
         await port.withThreadWriter(async () => undefined, { sendToken: token });
-        expect(port.sendRefusal(token)).toMatchObject({ title: 'This chat is busy' });
-        expect(port.sendNotInstalled(token, true)).toBe(false);
+        expect(port.sendNotInstalled(token, true)).toEqual({ inMessageBox: false, refused: true });
         expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
         settle();
         await deleting;
         expect(runs.listUnsentMessages()).toHaveLength(1);
+    });
+
+    it.each([
+        ['found deleted on the server', async () => { repo.markThreadDeleted(THREAD); }, false],
+        ['deleted in this Zotero, the delete failing', async () => {
+            api.deleteThread.mockRejectedValueOnce(new Error('offline'));
+            await repo.deleteThread(THREAD, 'window-2', 0).catch(() => undefined);
+        }, true],
+    ] as Array<[string, () => Promise<void>, boolean]>)('a message whose saved-run lookup is out when its chat is %s goes to a new chat once the server answers', async (_how, giveUp, deletedHere) => {
+        let answer!: (history: unknown) => void;
+        vi.spyOn(agentRunService, 'getThreadRuns').mockImplementation(() => new Promise((resolve) => { answer = resolve; }) as never);
+        const port = runs.open('window-1', THREAD);
+        const ctx: Ctx = { runs, repo, port, session: (runs as any).sessions.get(port.sessionId).session, token: null };
+        states.find(([state]) => state === 'on a failed run\'s card')![1](ctx);
+        await flush();
+        // Its window leaves: the session ends without its card, and asks the server about the run.
+        runs.open('window-1', 'another-chat');
+        await flush();
+        expect(runs.listMessagesOnCards()).toEqual([]);
+        expect(runs.listUnsentMessages()).toEqual([]);
+
+        await giveUp();
+        await flush();
+        expect(runs.listUnsentMessages()).toEqual([]);
+        answer({ runs: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
+        await flush();
+        expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
+        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: null, deletedChat: { name: 'Methods review', deletedHere } }));
     });
 
     describe.each([
@@ -221,27 +248,6 @@ describe('a message whose chat turns out to be deleted', () => {
             await repo.deleteThread(THREAD, 'window-2', 0).catch(() => undefined);
         }],
     ] as Array<[string, () => Promise<void>]>)('when its chat is %s, nothing of the message stays in the chat', (_how, giveUp) => {
-        it('a message whose saved-run lookup is still out goes to a new chat at once, and the late answer changes nothing', async () => {
-            let answer!: (history: unknown) => void;
-            vi.spyOn(agentRunService, 'getThreadRuns').mockImplementation(() => new Promise((resolve) => { answer = resolve; }) as never);
-            const port = runs.open('window-1', THREAD);
-            const ctx: Ctx = { runs, repo, port, session: (runs as any).sessions.get(port.sessionId).session, token: null };
-            states.find(([state]) => state === 'on a failed run\'s card')![1](ctx);
-            await flush();
-            // Its window leaves: the session ends without its card, and asks the server about the run.
-            runs.open('window-1', 'another-chat');
-            await flush();
-            expect(runs.listMessagesOnCards()).toEqual([]);
-            expect(runs.listUnsentMessages()).toEqual([]);
-
-            await giveUp();
-            await flush();
-            expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
-            answer({ runs: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
-            await flush();
-            expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
-            expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: null, deletedChat: expect.any(Object) }));
-        });
 
         it('a failed run\'s card leaves the chat with its message, so no Retry of it remains', async () => {
             const port = runs.open('window-1', THREAD);
@@ -267,7 +273,7 @@ describe('a message whose chat turns out to be deleted', () => {
             expect(outcome).toBe('refused');
             expect(api.truncateThread).not.toHaveBeenCalled();
             // The window clears its stash and does not reopen the editor.
-            expect(port.sendNotInstalled(token, true, { silent: true })).toBe(false);
+            expect(port.sendNotInstalled(token, true, { silent: true }).inMessageBox).toBe(false);
             expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
         });
     });
