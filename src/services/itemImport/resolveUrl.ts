@@ -22,6 +22,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { urlNamesPdf } from '@beaver/agent-core/identity/webPages';
 import { translatorAttachments } from './resolveIdentifier';
 import { systemDelay } from '../../utils/systemTimers';
+import { loadHiddenBrowserPage } from '../../utils/hiddenBrowser';
 import { loadWebTranslationModules, pluginTimers, withTimeout } from './zoteroApis';
 
 export type UrlTranslation =
@@ -321,7 +322,7 @@ export async function translateUrl(url: string, budgetMs: number): Promise<UrlTr
             ({ browser, release, blocked } = guarded);
             let loaded: boolean;
             try {
-                loaded = await browser.load(url, { requireSuccessfulStatus: true });
+                loaded = await loadHiddenBrowserPage(browser, url, { requireSuccessfulStatus: true });
             } catch (error: any) {
                 if (blocked()) {
                     return { ok: false, code: 'url_not_allowed', message: 'The page redirected to a local or private-network address.' };
