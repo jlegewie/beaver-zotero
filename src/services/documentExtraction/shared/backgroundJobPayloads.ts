@@ -8,6 +8,8 @@ export interface IndexBackgroundJobMetadata {
   prepare_cache?: boolean;
   /** Semantic OCR admission intent; absent legacy values remain backfill. */
   request_context?: "interactive" | "backfill";
+  /** An OCR ticket a read waits on; it needs the OCR entitlement only. */
+  on_read?: boolean;
   /** Frozen remote identity for cleanup, independent of later account/library changes. */
   index_account_id?: string;
   /** Diagnostic label only; all removals check whether membership is still wanted. */

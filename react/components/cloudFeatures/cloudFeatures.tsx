@@ -1,5 +1,6 @@
 import React from 'react';
 import { Icon, PdfIcon, BookSearchIcon } from '../icons/icons';
+import { ExternalLink } from '../preferences/components/SettingsElements';
 
 /**
  * Copy shared by every surface that asks for cloud consent (the welcome popup
@@ -10,13 +11,18 @@ export const CLOUD_FEATURES = [
         icon: BookSearchIcon,
         title: 'Search inside every PDF and EPUB',
         description: 'Full-text search finds passages across your whole library.',
+        credit: false,
     },
     {
         icon: PdfIcon,
         title: 'Read scanned PDFs',
         description: 'OCR makes scans and image-only PDFs readable, so Beaver can quote and cite them.',
+        credit: true,
     },
 ];
+
+/** Attribution for Beaver's OCR engine, shown with the OCR feature. */
+const OCR_CREDIT_URL = 'https://www.datalab.to';
 
 export const CLOUD_FEATURES_TITLE = 'Full-text search and OCR';
 
@@ -54,6 +60,11 @@ export function CloudFeatureList(): React.ReactElement {
                     <div className="display-flex flex-col gap-0">
                         <span className="font-color-primary text-base font-medium">{feature.title}</span>
                         <span className="font-color-secondary text-sm">{feature.description}</span>
+                        {feature.credit && (
+                            <span className="text-sm font-color-tertiary">
+                                Powered by <ExternalLink href={OCR_CREDIT_URL}>Datalab</ExternalLink>
+                            </span>
+                        )}
                     </div>
                 </div>
             ))}

@@ -2,9 +2,10 @@
 
 /**
  * Identity of the OCR engine generation that produces a result. Bump this when
- * the OCR engine changes enough to reprocess terminal no-text results.
+ * the OCR engine changes enough to reprocess terminal no-text results: failures
+ * recorded under an earlier identity no longer block a new attempt.
  */
-export const OCR_ENGINE_VERSION = 'ocrmypdf-1';
+export const OCR_ENGINE_VERSION = 'indra-1.2';
 
 /** Loop-guard terminal codes recorded in `document_processing_failures`. */
 export const OCR_TERMINAL_NO_TEXT = 'ocr_no_text';
@@ -24,6 +25,26 @@ export const OCR_API_PREFIX = '/api/v1/ocr';
 export const OCR_POLL_INITIAL_MS = 2_000;
 export const OCR_POLL_MAX_MS = 15_000;
 export const OCR_POLL_BACKOFF = 1.5;
+/** Polling cadence cap while a read waits for an OCR job. */
+export const OCR_POLL_INTERACTIVE_MS = 2_000;
+
+/**
+ * How long a read waits for OCR of a scan before it answers "being prepared".
+ *
+ * The OCR service finishes a warm 1-6 page scan in about 4 s, 20-30 pages in
+ * 11-16 s and 83 pages in about 18 s; a cold instance adds 12-15 s. 60 s covers
+ * a cold start on a document of up to about 100 pages, plus upload, download
+ * and local re-extraction, while a long book (449 pages took about 2 min) falls
+ * back instead of holding a tool call for minutes. Each read also stops waiting
+ * early enough to answer within its own request deadline.
+ */
+export const OCR_READ_WAIT_BUDGET_MS = 60_000;
+
+/**
+ * Time a read keeps back from its request deadline after the OCR wait, to read
+ * the prepared text from the cache and send it.
+ */
+export const OCR_READ_RESPONSE_RESERVE_MS = 5_000;
 
 /**
  * Wall-clock budget for slot-free OCR backend polling. It stays below the

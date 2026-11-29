@@ -478,6 +478,7 @@ export class InstanceAccount {
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
             beaver.hasOcrAccess,
+            beaver.hasOcrEntitlement,
             beaver.hasSearchIndexAccess,
         ]);
         const previouslySearchable = beaver.searchableLibraryIds ?? [];
@@ -501,8 +502,8 @@ export class InstanceAccount {
             && getPref("backgroundProcessingEnabled") !== true) {
             setPref("backgroundProcessingEnabled", true);
         }
-        beaver.hasOcrAccess =
-            accepted && !!this.snapshot.session && !!profile?.has_ocr_access;
+        beaver.hasOcrEntitlement = !!this.snapshot.session && !!profile?.has_ocr_access;
+        beaver.hasOcrAccess = accepted && beaver.hasOcrEntitlement;
         beaver.hasSearchIndexAccess =
             accepted && !!this.snapshot.session && !!profile?.has_search_index_access;
         beaver.libraryScopeInitialized =
@@ -515,6 +516,7 @@ export class InstanceAccount {
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
             beaver.hasOcrAccess,
+            beaver.hasOcrEntitlement,
             beaver.hasSearchIndexAccess,
         ]);
         if (previous !== next) {

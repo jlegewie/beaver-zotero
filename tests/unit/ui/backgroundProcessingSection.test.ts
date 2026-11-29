@@ -716,11 +716,11 @@ it('names only the entitled features in the locked description', async () => {
     store.set(hasOcrAccessAtom as any, true);
     await withView(store, async container => {
         expect(container.textContent).toContain('Process Files in the Background');
-        expect(container.textContent).toContain('Required for OCR.');
+        expect(container.textContent).toContain('Required for OCR of scans ahead of time.');
         expect(container.textContent).not.toContain('full-text search');
         expect((container.querySelector('input[type="checkbox"]') as HTMLInputElement).disabled).toBe(true);
         await act(async () => store.set(hasSearchIndexAccessAtom as any, true));
         expect(container.textContent).toContain('Keep Full-Text Search Up to Date');
-        expect(container.textContent).toContain('Required for full-text search and OCR.');
+        expect(container.textContent).toContain('Required for full-text search and OCR of scans ahead of time.');
     });
 });

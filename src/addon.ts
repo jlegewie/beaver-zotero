@@ -19,6 +19,7 @@ import { ItemImportService } from './services/itemImport/service';
 import { InstanceExport } from './services/export/instanceExport';
 import { InstanceImages } from './services/images/instanceImages';
 import { NotePreviews } from './services/notePreviews';
+import { OcrCompletionSignals } from './services/ocr/ocrCompletion';
 import { AIProvider } from "./services/OpenAIProvider";
 import { createSyncPauseService } from './services/syncPause';
 import { createZToolkit } from "./utils/ztoolkit";
@@ -77,8 +78,12 @@ class Addon {
     public processingReconciler?: ReconcilerService;
     public newItemWatcher?: NewItemWatcher;
     public pluginVersion?: typeof version;
-    /** Instance-owned OCR entitlement */
+    /** OCR entitlement with cloud-preparation consent; gates background OCR. */
     public hasOcrAccess: boolean = false;
+    /** OCR entitlement alone; gates OCR that a read of a scan starts. */
+    public hasOcrEntitlement: boolean = false;
+    /** Completion signals for attachments' OCR jobs, which reads wait on. */
+    public readonly ocrCompletions = new OcrCompletionSignals();
     /** Instance-owned cloud search-index entitlement */
     public hasSearchIndexAccess: boolean = false;
     public searchableLibraryIds: number[] = [];

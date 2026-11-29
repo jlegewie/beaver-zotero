@@ -28,6 +28,17 @@ individual operations within those jobs and interactive requests. The existing
 idle, sync, priority, startup-delay, busy,
 preference, access and entitlement gates still apply with zero main windows.
 
+A read that finds a scan starts OCR itself. It queues (or joins) the
+attachment's on-demand OCR ticket, marked `on_read`, and waits on the
+attachment's completion signal (`addon.ocrCompletions`), which the dispatcher
+settles when the job leaves the queue. The wait holds no MuPDF worker, MuPDF
+lane or queue slot, and ends at `OCR_READ_WAIT_BUDGET_MS`, before the request's
+own deadline, or when the run stops; the job keeps running and a later read
+finds the text cached or joins the same wait. Read tickets need only the OCR
+entitlement (`hasOcrEntitlement`) and the library scope. Background OCR also
+needs the cloud-preparation consent (`hasOcrAccess`) and background processing;
+without the consent, the OCR lane claims only read tickets.
+
 The instance also owns metadata embedding scans and their item observer,
 remote-reference sweeps, exclusion cleanup, notification claims and background
 status reads. Renderers subscribe to embedding/status changes and issue explicit

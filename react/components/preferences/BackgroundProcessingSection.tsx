@@ -197,7 +197,7 @@ function describeSetting(
     if (!locked) {
         return { title, description: 'Process files ahead of time while your computer is idle for faster responses.' };
     }
-    const features = [hasSearchAccess && 'full-text search', hasOcrAccess && 'OCR']
+    const features = [hasSearchAccess && 'full-text search', hasOcrAccess && 'OCR of scans ahead of time']
         .filter((feature): feature is string => Boolean(feature))
         .join(' and ');
     return {

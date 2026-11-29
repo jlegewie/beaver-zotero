@@ -14,6 +14,7 @@ import { libraryRefForLibraryID, modelObjectId } from '../../utils/libraryIdenti
 import { safeAttachmentFilename } from '../../utils/attachmentFiles';
 import { createAbortController } from '../../utils/abortController';
 import { MAX_INTERACTIVE_PDF_TIMEOUT_SECONDS } from '../agentDataProvider/timeout';
+import { scanStatusReason } from '../ocr/ocrOnRead';
 
 export interface AttachmentInfoOptions {
     parentItemId?: string | null;
@@ -152,7 +153,7 @@ function statusFromCachedPdf(
         return { page_count: null, status: 'unreadable', status_code: 'pdf_invalid' };
     }
     if (record.errorCode === 'no_text_layer') {
-        return { page_count: record.pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: 'This scan is not prepared yet. Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR.' };
+        return { page_count: record.pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: scanStatusReason() };
     }
     return { page_count: record.pageCount, status: 'readable' };
 }
@@ -324,7 +325,7 @@ async function resolvePdfInfo(
         );
         if (ocrAnalysis.needsOCR) {
             await cache?.putErrorMetadata({ item: attachment, filePath: availability.filePath, sourceSizeBytes, contentType: availability.contentType, errorCode: 'no_text_layer', pageCount, pageLabels, pages: pages ?? null });
-            return { page_count: pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: 'This scan is not prepared yet. Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR.' };
+            return { page_count: pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: scanStatusReason() };
         }
 
         await cache?.putMetadata({

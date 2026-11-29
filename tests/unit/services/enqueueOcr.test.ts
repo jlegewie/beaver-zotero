@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-import { enqueueOcrJob, maybeEnqueueOcrJob } from '../../../src/services/ocr/enqueueOcr';
+import { enqueueOcrJob, maybeEnqueueOcrJob, requestOcrTicket } from '../../../src/services/ocr/enqueueOcr';
 import { BeaverDB } from '../../../src/services/database';
 import { MockDBConnection } from '../../mocks/mockDBConnection';
 import {
@@ -395,6 +395,151 @@ it.each(['normal', 'same-priority', 'insert-race'])('persists semantic promotion
         await enqueueOcrJob({ ...args(), priority: OCR_PRIORITY_BACKFILL });
         expect((await reopened.peekBackgroundJobs())[0].payload?.request_context).toBe('interactive');
     } finally {
+        await connection.closeDatabase();
+    }
+});
+
+describe('OCR tickets for reads', () => {
+    it('queues a read ticket on the entitlement alone, without the cloud-preparation consent', async () => {
+        setupBeaver(false);
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        expect(await requestOcrTicket({ ...args(), onRead: true, priority: OCR_PRIORITY_BACKFILL, requestContext: 'backfill' }))
+            .toEqual({ status: 'queued' });
+        expect(enqueueBackgroundJob).toHaveBeenCalledWith(expect.objectContaining({
+            priority: OCR_PRIORITY_ON_DEMAND,
+            payload: expect.objectContaining({ request_context: 'interactive', on_read: true }),
+        }));
+    });
+
+    it('does not queue a background ticket without the consent', async () => {
+        setupBeaver(false);
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        expect(await requestOcrTicket(args())).toEqual({ status: 'skipped', reason: 'no_access' });
+        expect(enqueueBackgroundJob).not.toHaveBeenCalled();
+    });
+
+    it('does not queue a read ticket without the entitlement', async () => {
+        setupBeaver(true);
+        (Zotero.Beaver as any).hasOcrEntitlement = false;
+        expect(await requestOcrTicket({ ...args(), onRead: true })).toEqual({ status: 'skipped', reason: 'no_access' });
+        expect(promote).not.toHaveBeenCalled();
+    });
+
+    it('keeps an excluded library out of read tickets', async () => {
+        setupBeaver(false);
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).searchableLibraryIds = [2];
+        const item = makeItem();
+        let hashed = false;
+        Object.defineProperty(item, 'attachmentHash', { get: () => { hashed = true; return 'hash123'; } });
+        expect(await requestOcrTicket({ ...args(), item, onRead: true })).toEqual({ status: 'skipped', reason: 'out_of_scope' });
+        expect(promote).not.toHaveBeenCalled();
+        expect(hashed).toBe(false);
+        expect(enqueueBackgroundJob).not.toHaveBeenCalled();
+    });
+
+    it('reports a recorded permanent failure with its reason', async () => {
+        setupBeaver(false);
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        isPermFailed.mockResolvedValue(true);
+        expect(await requestOcrTicket({ ...args(), onRead: true }))
+            .toEqual({ status: 'failed', reason: 'OCR produced no usable text layer' });
+        expect(enqueueBackgroundJob).not.toHaveBeenCalled();
+    });
+
+    it.each(['existing', 'insert-race'])('marks an %s backfill ticket as a read ticket', async (scenario) => {
+        setupBeaver(false);
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        const connection = new MockDBConnection();
+        const db = new BeaverDB(connection);
+        try {
+            await db.initDatabase('0.99.0');
+            (Zotero.Beaver as any).db = db;
+            const seed = () => db.enqueueBackgroundJob({
+                jobType: 'document_ocr', libraryId: 1, zoteroKey: 'AAAAAAAA',
+                contentKind: 'pdf', payloadKind: 'structured', priority: OCR_PRIORITY_BACKFILL,
+                payload: { content_kind: 'pdf', maxPages: null, timeoutSeconds: 120, request_context: 'backfill' },
+                now: Date.now(),
+            });
+            if (scenario === 'existing') await seed();
+            else {
+                vi.spyOn(db, 'promotePendingBackgroundJob').mockImplementationOnce(async () => {
+                    await seed();
+                    return { exists: false, promoted: false };
+                });
+            }
+            expect(await requestOcrTicket({ ...args(), onRead: true })).toEqual({ status: 'queued' });
+            const [job] = await db.peekBackgroundJobs();
+            expect(job).toMatchObject({ priority: OCR_PRIORITY_ON_DEMAND,
+                payload: { request_context: 'interactive', on_read: true } });
+            // Promotion keeps the row's parked visibility.
+            expect(job.availableAt).toBeLessThanOrEqual(Date.now());
+            // A later background enqueue keeps the read's marker.
+            setupBeaverDb(db);
+            await enqueueOcrJob({ ...args(), priority: OCR_PRIORITY_BACKFILL });
+            expect((await db.peekBackgroundJobs())[0].payload?.on_read).toBe(true);
+
+            // Without the consent the dispatcher claims only read tickets.
+            expect(await db.claimNextBackgroundJob(Date.now(), 1000, undefined, ['document_ocr'], { onReadOnly: true }))
+                .toMatchObject({ zoteroKey: 'AAAAAAAA' });
+        } finally {
+            await connection.closeDatabase();
+        }
+    });
+
+    it('leaves background tickets unclaimed when only read tickets may run', async () => {
+        setupBeaver(true);
+        const connection = new MockDBConnection();
+        const db = new BeaverDB(connection);
+        try {
+            await db.initDatabase('0.99.0');
+            (Zotero.Beaver as any).db = db;
+            await enqueueOcrJob({ ...args(), priority: OCR_PRIORITY_ON_DEMAND, requestContext: 'interactive' });
+            expect(await db.claimNextBackgroundJob(Date.now(), 1000, undefined, ['document_ocr'], { onReadOnly: true }))
+                .toBeNull();
+            expect(await db.claimNextBackgroundJob(Date.now(), 1000, undefined, ['document_ocr']))
+                .toMatchObject({ zoteroKey: 'AAAAAAAA' });
+        } finally {
+            await connection.closeDatabase();
+        }
+    });
+});
+
+/** Give the background enqueue path consent while keeping the real database. */
+function setupBeaverDb(db: BeaverDB) {
+    (Zotero.Beaver as any).hasOcrAccess = true;
+    (Zotero.Beaver as any).db = db;
+}
+
+it('enqueues a new ticket when the existing one retires during promotion', async () => {
+    setupBeaver(false);
+    (Zotero.Beaver as any).hasOcrEntitlement = true;
+    const connection = new MockDBConnection();
+    const db = new BeaverDB(connection);
+    try {
+        await db.initDatabase('0.99.0');
+        (Zotero.Beaver as any).db = db;
+        await db.enqueueBackgroundJob({
+            jobType: 'document_ocr', libraryId: 1, zoteroKey: 'AAAAAAAA',
+            contentKind: 'pdf', payloadKind: 'structured', priority: OCR_PRIORITY_BACKFILL,
+            payload: { content_kind: 'pdf', maxPages: null, timeoutSeconds: 120, prepare_cache: true }, now: Date.now(),
+        });
+        // The budget-limited ticket retires between the read and the write.
+        const queryAsync = connection.queryAsync.bind(connection);
+        let retired = false;
+        vi.spyOn(connection, 'queryAsync').mockImplementation(async (sql: string, ...rest: any[]) => {
+            if (!retired && /UPDATE background_jobs SET priority = MIN/.test(sql)) {
+                retired = true;
+                await queryAsync('DELETE FROM background_jobs');
+            }
+            return (queryAsync as any)(sql, ...rest);
+        });
+        expect(await requestOcrTicket({ ...args(), onRead: true })).toEqual({ status: 'queued' });
+        expect(retired).toBe(true);
+        const [job] = await db.peekBackgroundJobs();
+        expect(job).toMatchObject({ priority: OCR_PRIORITY_ON_DEMAND, payload: { on_read: true } });
+    } finally {
+        vi.restoreAllMocks();
         await connection.closeDatabase();
     }
 });

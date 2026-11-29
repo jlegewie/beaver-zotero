@@ -68,6 +68,7 @@ import {
 } from './planner';
 import { classifyFillError, fillRequestBody, type SerializedFillDocument } from './tableFillApi';
 import { AgentTableFills } from './agentFill';
+import { createAbortController } from '../../utils/abortController';
 
 /** A table as the store returns it. */
 export interface TableFillTableRead {
@@ -100,7 +101,8 @@ export interface TableFillDeps {
      * library Beaver may not read (item ids, citation tags, library refs).
      */
     contextSendable(value: unknown): boolean;
-    readDocument(documentId: string): Promise<TableFillDocumentRead>;
+    /** `signal` aborts when the job stops; it ends a wait for the document's OCR. */
+    readDocument(documentId: string, signal?: AbortSignal): Promise<TableFillDocumentRead>;
     pricing(): Promise<TableFillPricing>;
     fill(body: string, assertDispatch: () => void): Promise<TableFillResponse>;
     commit(
@@ -255,6 +257,8 @@ class FillJob {
     private unreported = 0;
     private balanceAtStart: number | null;
     private stopReason?: TableFillNotStartedReason;
+    /** Aborted by `stop()`, so a row's document read stops waiting for OCR. */
+    private readonly stopped = createAbortController();
     /**
      * Plugin shutdown abandoned the job. From then on it has no effect
      * outside itself: its shutdown flush saves the answers already queued,
@@ -527,9 +531,17 @@ class FillJob {
         this.assertMaySend(planned);
         // Reading the document is local and free; whether the row is still
         // wanted is decided after it, at the last moment before paying.
-        const read =
-            planned.mode === 'document' && planned.document ? await this.deps.readDocument(planned.document.id) : null;
+        const read = planned.mode === 'document' && planned.document
+            ? await this.deps.readDocument(planned.document.id, this.stopped.signal)
+            : null;
         this.assertMaySend(planned);
+        // A stop cut the document's OCR wait short: the row stays not started
+        // rather than failing on a scan whose text is still being prepared.
+        if (read && !read.ok && read.code === 'no_text_layer' && read.contentKind === 'pdf'
+            && this.stopped.signal.aborted) {
+            this.addNotStarted(this.stopReason ?? 'stopped', 1);
+            return;
+        }
         const row = await this.stillWanted(planned);
         if (!row) {
             this.addNotStarted('changed', 1);
@@ -864,6 +876,7 @@ class FillJob {
     stop(reason: TableFillNotStartedReason = 'stopped'): void {
         if (this.state === 'done') return;
         if (!this.stopReason) this.stopReason = reason;
+        this.stopped.abort();
         if (this.state === 'running') this.state = 'stopping';
         this.addNotStarted(reason, this.queue.length);
         this.queue = [];
