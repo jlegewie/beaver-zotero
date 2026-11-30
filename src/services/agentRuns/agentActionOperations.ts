@@ -207,7 +207,8 @@ function hasLiveResult(action: AgentAction | ActionState): boolean {
 
 /**
  * Record an apply's results on the server (`ackAgentActionsAtom`) and return
- * the ids recorded.
+ * the ids the server recorded, or, when the results went to the kept results
+ * instead, the ids kept there to be sent later.
  *
  * The write is in Zotero by now. When the request gets no answer from the
  * server or one that says it could not take it now (a network failure, the
@@ -218,7 +219,7 @@ function hasLiveResult(action: AgentAction | ActionState): boolean {
  * a restart and send them until the server has them, under its own rule for
  * account and library scope. Only when every action still waited for its
  * record as the request went out: the server records a kept result only then,
- * so a re-apply of an undone, rejected or failed action fails as before; one
+ * so a re-apply of an undone, rejected or failed action is not kept; one
  * the server answered without recording shows its result as not recorded
  * (`showNotRecorded`), to undo rather than apply again; so does one the
  * server reports an error for. `notRecorded` replaces that for a caller that
@@ -618,7 +619,8 @@ async function applyOne(
 /**
  * Record a pending create_item as applied by the item already in the library
  * that its card found for the reference: nothing is written, and the action
- * takes that item as its result. Resolves to whether it was recorded. An
+ * takes that item as its result. Resolves to whether the server recorded it
+ * or it was kept to be sent later (`acknowledgeApply`). An
  * import_item never adopts an existing item (its undo would erase the user's
  * own item), so only create_item is taken.
  */

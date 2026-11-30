@@ -5,11 +5,12 @@
  * its result reached the server, which then keeps the action unconfirmed,
  * with no result to undo it by; so can the request that records a user's
  * Apply of an action still pending. The instance keeps each such result, whether
- * or not a window shows the chat, and sends it until the server has it
- * (`record`). Until then the chat shows the kept result over the server's
- * copy of the action (`get`, and the event it reports to the chat's session),
- * so the action shows as applied, with Undo, and is never offered to be
- * applied a second time.
+ * or not a window shows the chat, and sends it (`record`), retrying for up to
+ * 30 minutes per run; loading the chat or signing in sends it again
+ * (`resume`). Until the server has it, the chat shows the kept result over the
+ * server's copy of the action (`get`, and the event it reports to the chat's
+ * session), so in this instance the action shows as applied, with Undo, and
+ * is not offered to be applied again.
  *
  * The server records a result only while nothing has decided the action
  * since, so an undo, rejection or newer apply made meanwhile, in any window,
@@ -28,7 +29,8 @@
  * still in that account's scope. Signing out and back in keeps it. A
  * different account signing in drops the others' results (`keepOnly`), and a
  * report that arrives later for a replaced account is dropped too; a library
- * leaving the scope drops the results that touch it (`dropExcluded`). Only
+ * leaving the scope drops every result whose run started with that library
+ * searchable, whether or not its write touched it (`dropExcluded`). Only
  * the signed-in account's results are shown and sent.
  */
 

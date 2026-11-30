@@ -82,7 +82,9 @@ export interface HistoryLoadRequest {
 
 /**
  * Whether a load of the session's chat succeeded once: a later read that
- * fails, or one that began earlier and fails late, leaves the history shown.
+ * fails, or one that began earlier and fails late, then shows no load failure.
+ * A read that finds the chat gone (404) still clears the shown history and
+ * takes the chat down the deletion path.
  */
 export const historyLoadedAtom = atom(false);
 /** Whether `snapshot` blocks `threadId` on the server: a run still active there, or not known to have ended. */

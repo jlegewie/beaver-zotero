@@ -232,10 +232,10 @@ export class ThreadRepository {
     }
     /**
      * Whether a response to a request sent under `generation` (`stamp()`)
-     * may still change the repository: the account is the same, and the
-     * instance has not begun to shut down. An update replaces the instance,
-     * whose disposal starts a new generation, so a late answer to the old
-     * one changes nothing either.
+     * may still change the repository: the repository's generation is
+     * unchanged (an account change or this repository's disposal starts a new
+     * one), and the run registry is not shut down. Once shutdown has cleared
+     * `addon.agentRuns`, only the generation guards, until disposal bumps it.
      */
     private owns(generation: number): boolean {
         return generation === this.generation && !Zotero.Beaver?.agentRuns?.isShutDown();

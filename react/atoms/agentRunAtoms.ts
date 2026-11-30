@@ -289,10 +289,12 @@ export async function sendFromTicket(get: Getter, set: Setter, ticket: SendTicke
     if (ticket.accepted) return true;
     // A stopped message is kept without a notice.
     const stopped = stoppedSince(ticket);
-    // The instance decides whether it is the box's again: only while the
-    // window shows its chat, and not once it gave the message up (its chat
-    // is gone or being deleted, or another account signed in). Otherwise the
-    // instance keeps it for its chat, or for a new chat, itself.
+    // The instance decides whether it is the box's again: only while it still
+    // follows the send as preparing, the window shows its chat, and the chat
+    // is not gone or being deleted. A preparing send it does not hand back is
+    // kept by the instance for its chat, or for a new chat. One it no longer
+    // follows (an account change dropped it) or follows past preparing
+    // (installed, on a card) is not restored anywhere from here.
     const { inMessageBox, refused } = ticket.port.sendNotInstalled(sendToken, stillShown(ticket), { silent: stopped });
     if (inMessageBox) {
         // Appended after the box's current content. Announce the restore

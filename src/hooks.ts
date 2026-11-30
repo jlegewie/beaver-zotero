@@ -178,8 +178,8 @@ function disposeAgentRuns(reason: string): void {
 /**
  * Let the writes in flight settle before runs end at a quit or shutdown:
  * the fill jobs stop and flush their last commits, which need the mutation
- * queue, before the queue closes. Never throws: whatever fails here, the runs
- * are ended afterwards.
+ * queue, before the queue closes. Never throws. `endRuns` waits on this only
+ * up to its deadline, so the runs may end while it is still settling.
  */
 async function settleWritesForShutdown(label: string): Promise<void> {
     const fills = addon.tableFills;

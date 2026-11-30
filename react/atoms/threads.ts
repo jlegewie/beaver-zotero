@@ -525,9 +525,10 @@ export const loadThreadAtom = atom(
         }
 
         /**
-         * The runs the window shows once the load commits: those it loaded,
-         * and the session's (a running chat's live runs, which the load only
-         * observes).
+         * The runs whose actions the load keeps: those it loaded, plus every
+         * run the session holds when this is called (its history and active
+         * slot, including unsaved failure cards). Read at call time, so it may
+         * include an ended active run that a staged commit later drops.
          */
         const shownRunIds = (runs: AgentRun[]): Set<string> => {
             const active = chat.get(activeRunAtom);

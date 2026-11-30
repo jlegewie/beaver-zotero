@@ -33,9 +33,10 @@ export const threadDeletedAtom = atom((get) => {
     return !!id && get(threadPresenceAtom).deleted.includes(id);
 });
 /**
- * The open chat's history changed in this instance since the window loaded
- * it, by something other than the session it shows (a deletion, a write
- * this window's session did not make).
+ * The open chat's history revision in this instance moved since the window
+ * loaded it, while the session the window shows holds no claim on the chat.
+ * A deletion moves it, and so does releasing any claim on the chat, even one
+ * whose writer changed nothing; changes on other devices do not.
  */
 export const threadHistoryStaleAtom = atom((get) => {
     const id = get(currentThreadIdAtom);
