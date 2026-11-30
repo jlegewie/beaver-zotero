@@ -594,6 +594,7 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
             schedulePdfFetchTask(libraryID, item.key, {
                 pdfCandidates: candidates,
                 guardedOnly,
+                oaStatus: plan.oa_status,
                 actionId: options.actionId,
                 runId: options.runId,
                 threadId: options.threadId ?? undefined,

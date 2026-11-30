@@ -23,6 +23,12 @@ export interface PdfFetchOptions {
      */
     guardedOnly?: boolean;
     /**
+     * OpenAlex open-access status of the work when the backend made the
+     * proposal. `closed` skips the backend's open-access copy, which works
+     * rated paywalled have not had. Absent when unknown.
+     */
+    oaStatus?: string | null;
+    /**
      * Optional correlation IDs. When provided, the background task emits an
      * attachment_resolved ws event on completion (success or failure) so the
      * backend can update the matching agent action and surface the result to

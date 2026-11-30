@@ -175,6 +175,12 @@ export interface ImportItemProposedData {
     snapshot_url?: string;
     pdf_candidates?: PdfCandidate[];
     /**
+     * OpenAlex open-access status of the work (`gold`, `green`, `hybrid`,
+     * `bronze`, `diamond`, `closed`); absent when unknown. PDF discovery skips
+     * Beaver's server copy for `closed`.
+     */
+    oa_status?: string | null;
+    /**
      * Files the record names, attached in this order after the item is
      * written. Absent or null: no known files, so PDF discovery runs. `[]`: the
      * record has no files.
