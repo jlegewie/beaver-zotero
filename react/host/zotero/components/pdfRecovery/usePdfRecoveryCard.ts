@@ -1,0 +1,190 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useAtomValue } from 'jotai';
+import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isImportItemAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { logger } from '@beaver/agent-core/platform/logger';
+import { filterPdfAttachments } from '../../../../../src/utils/attachmentFiles';
+import { getItemDisplayName } from '../../../../../src/utils/itemDisplayName';
+import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
+import { canOpenCheckWindow } from '../../../../../src/services/pdfRecovery/checkWindow';
+import { itemPageUrl } from '../../../../../src/services/pdfRecovery/itemPage';
+import {
+    PDF_RECOVERY_CHANGED_EVENT,
+    type PdfRecoveryJobSnapshot,
+} from '../../../../../src/services/pdfRecovery/service';
+import { recoverableImportSite, type PdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
+import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
+import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
+import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
+import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper } from './pdfRecoveryCardModel';
+
+/** An item an answer imported whose PDF its site's check may have stopped. */
+interface RecoveryCandidate {
+    libraryRef?: string | null;
+    libraryId?: number | null;
+    itemKey: string;
+}
+
+export interface PdfRecoveryCardData {
+    site: PdfRecoverySite;
+    model: PdfRecoveryCardModel;
+}
+
+/**
+ * The answer's imports a recovery site's check may have stopped: applied,
+ * open access, on a tested site. From the run history only; whether each one
+ * still lacks a PDF is a local question, asked by `describePapers`.
+ */
+export function recoveryCandidates(actions: AgentAction[]): { site: PdfRecoverySite; items: RecoveryCandidate[] } | null {
+    let site: PdfRecoverySite | undefined;
+    const items: RecoveryCandidate[] = [];
+    for (const action of actions) {
+        if (!isImportItemAgentAction(action) || action.status !== 'applied') continue;
+        const result = action.result_data;
+        const actionSite = recoverableImportSite(action.proposed_data);
+        if (!actionSite || !result?.zotero_key) continue;
+        // One card per answer; v1 has a single site.
+        site ??= actionSite;
+        if (actionSite !== site) continue;
+        items.push({
+            libraryRef: result.library_ref ?? action.proposed_data.library_ref,
+            libraryId: result.library_id ?? action.proposed_data.library_id,
+            itemKey: result.zotero_key,
+        });
+    }
+    return site && items.length > 0 ? { site, items } : null;
+}
+
+/** "Kim et al. 2025 · Energy Reports" */
+function paperMeta(item: Zotero.Item): string {
+    const venue = (item.getField('publicationTitle') as string) || '';
+    return [getItemDisplayName(item), venue].filter(Boolean).join(' · ');
+}
+
+/** Whether Beaver may save a file into the library: searchable for this account, and writable. */
+function libraryAcceptsFiles(libraryId: number): boolean {
+    const library = Zotero.Libraries.get(libraryId);
+    return !!Zotero.Beaver.libraryScopeInitialized
+        && !!Zotero.Beaver.searchableLibraryIds?.includes(libraryId)
+        && !!library && library.editable && library.filesEditable !== false;
+}
+
+/**
+ * The candidates as the library has them now. Items that are gone, or in a
+ * library Beaver may not write, are left out; the rest say whether they
+ * still need a PDF.
+ */
+async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecoveryPaper[]> {
+    const papers: PdfRecoveryPaper[] = [];
+    for (const candidate of candidates) {
+        const libraryId = resolveLibraryRef({ library_ref: candidate.libraryRef, library_id: candidate.libraryId });
+        if (libraryId == null || !libraryAcceptsFiles(libraryId)) continue;
+        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, candidate.itemKey);
+        if (!item || item.deleted || !item.isRegularItem()) continue;
+        await Zotero.Items.loadDataTypes([item], ['itemData', 'creators', 'childItems']);
+        const hasPdf = (await filterPdfAttachments(item.getAttachments())).length > 0;
+        const fetching = getTasksForItem(libraryId, candidate.itemKey)
+            .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
+        papers.push({
+            libraryId,
+            itemKey: candidate.itemKey,
+            title: item.getDisplayTitle() || 'Untitled',
+            meta: paperMeta(item),
+            pageUrl: itemPageUrl(item) ?? undefined,
+            needsPdf: !hasPdf && !fetching,
+        });
+    }
+    return papers;
+}
+
+/**
+ * Everything the PDF recovery card under an answer needs: the answer's
+ * papers whose PDF a site's check stopped, as the library has them now, and
+ * the job getting them, if one ran this session, as the card's model. Null
+ * when the card has nothing to show.
+ *
+ * Derived, never stored: from the import actions in the run history (which
+ * carry each work's open-access status and site) and a look at the library,
+ * repeated when the library, its searchable scope, a PDF download or the job
+ * changes. A reopened thread shows the card exactly while a paper still lacks
+ * its PDF.
+ *
+ * @param key The answer's first run id, which keys its recovery job.
+ */
+export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction[]): PdfRecoveryCardData | null {
+    const candidates = useMemo(() => (canOpenCheckWindow() ? recoveryCandidates(actions) : null), [actions]);
+    const [papers, setPapers] = useState<PdfRecoveryPaper[]>([]);
+    const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
+    const [revision, setRevision] = useState(0);
+    // A library leaving or rejoining the searchable scope changes which papers qualify.
+    const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
+
+    // The job, from the plugin's published snapshots.
+    useEffect(() => {
+        if (!key || !candidates) return;
+        setJob(Zotero.Beaver.pdfRecovery?.job(key) ?? null);
+        const runtime = tryGetWindowRuntime();
+        if (!runtime) return;
+        return Zotero.Beaver.runtime.subscribeWindow(runtime, PDF_RECOVERY_CHANGED_EVENT, (snapshot: PdfRecoveryJobSnapshot) => {
+            // A PDF the job adds reaches the papers through the item observer below.
+            if (snapshot?.key === key) setJob(snapshot);
+        });
+    }, [key, candidates]);
+
+    // Re-read the library when a candidate or one of its attachments changes,
+    // or a PDF download for a candidate settles.
+    useEffect(() => {
+        if (!candidates) return;
+        const keys = new Set(candidates.items.map((item) => item.itemKey));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const changed = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => setRevision((value) => value + 1), 250);
+        };
+        const concerns = (id: number, extra?: { key?: string }): boolean => {
+            const item = Zotero.Items.get(id) as Zotero.Item | false;
+            // A deleted item is gone from the cache; its key is in the event data.
+            if (!item) return !!extra?.key && keys.has(extra.key);
+            if (keys.has(item.key)) return true;
+            const parent = item.parentItemID ? Zotero.Items.get(item.parentItemID) as Zotero.Item | false : false;
+            return !!parent && keys.has(parent.key);
+        };
+        const observer = Zotero.Notifier.registerObserver(
+            {
+                notify: (event: string, _type: string, ids: Array<number | string>, extraData: Record<string, any>) => {
+                    if (event === 'refresh') return;
+                    if (ids.some((id) => concerns(Number(id), extraData?.[id]))) changed();
+                },
+            },
+            ['item'],
+            'beaver-pdf-recovery',
+        );
+        const unsubscribeTasks = subscribeToTasks((task) => {
+            if (task.type === 'pdf_fetch' && task.itemKey && keys.has(task.itemKey)) changed();
+        });
+        return () => {
+            clearTimeout(timer);
+            Zotero.Notifier.unregisterObserver(observer);
+            unsubscribeTasks();
+        };
+    }, [candidates]);
+
+    useEffect(() => {
+        if (!candidates) {
+            setPapers([]);
+            return;
+        }
+        let cancelled = false;
+        describePapers(candidates.items)
+            .then((next) => { if (!cancelled) setPapers(next); })
+            .catch((error) => logger(`usePdfRecoveryCard: ${error}`, 2));
+        return () => { cancelled = true; };
+    }, [candidates, revision, searchableLibraryIds]);
+
+    const model = useMemo(
+        () => (candidates && key ? pdfRecoveryCardModel(candidates.site.name, papers, job) : null),
+        [candidates, key, papers, job],
+    );
+    // Null while there is nothing to show, so the answer's review block can tell.
+    return candidates && model ? { site: candidates.site, model } : null;
+}

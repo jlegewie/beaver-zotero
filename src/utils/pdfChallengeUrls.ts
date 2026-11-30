@@ -8,6 +8,9 @@
  * Refuse those URLs via `onBeforeRequest` (a throw skips the URL). Only
  * challenge-table entries with a `captchaLocator` can open a window; hosts
  * without one (PMC, WorldCat) stay in the hidden browser and are left alone.
+ * A PDF recovery site (`services/pdfRecovery/sites.ts`) that a download
+ * recently got through to is let through, spaced out, to Zotero's hidden
+ * browser.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -51,4 +54,19 @@ export function refuseCaptchaChallengeUrls(url: string): void {
         logger(`pdfChallengeUrls: skipping ${url} — it would open a CAPTCHA window`, 2);
         throw new ChallengeUrlSkipped(url);
     }
+}
+
+/**
+ * `onBeforeRequest` hook for unattended downloads that never open a window
+ * (`shouldDisplayCaptcha: false`): like {@link refuseCaptchaChallengeUrls},
+ * except that a PDF recovery site a download recently got through to goes
+ * through, the download's first request to it after waiting its turn there.
+ *
+ * @param pacedHosts One per download: the sites it already waited for.
+ */
+export async function admitChallengeUrl(url: string, pacedHosts?: Set<string>): Promise<void> {
+    if (!isCaptchaChallengeUrl(url)) return;
+    // Throws when no download got through to the site lately, or it is busy.
+    if (await Zotero.Beaver?.pdfRecovery?.reserveSiteRequest(url, pacedHosts)) return;
+    refuseCaptchaChallengeUrls(url);
 }

@@ -1,0 +1,126 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
+vi.mock('../../../react/runtime/backgroundTasks', () => ({ getTasksForItem: () => [], subscribeToTasks: () => () => {} }));
+vi.mock('../../../react/runtime/windowRuntime', () => ({ tryGetWindowRuntime: () => undefined }));
+
+import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import type { PdfRecoveryJobSnapshot } from '../../../src/services/pdfRecovery/service';
+import {
+    pdfRecoveryCardModel,
+    type PdfRecoveryPaper,
+} from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
+import { recoveryCandidates } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
+
+const paper = (itemKey: string, needsPdf = true): PdfRecoveryPaper => ({
+    libraryId: 1,
+    itemKey,
+    title: `Paper ${itemKey}`,
+    meta: 'Kim et al. 2025 · Energy Reports',
+    needsPdf,
+});
+
+const job = (phase: PdfRecoveryJobSnapshot['phase'], states: string[], extra: Partial<PdfRecoveryJobSnapshot> = {}): PdfRecoveryJobSnapshot => ({
+    key: 'run-1',
+    site: { host: 'www.sciencedirect.com', name: 'ScienceDirect' },
+    phase,
+    items: states.map((state, index) => ({ libraryId: 1, itemKey: String.fromCharCode(65 + index), state: state as any })),
+    ...extra,
+});
+
+function importAction(overrides: Record<string, any> = {}): AgentAction {
+    return {
+        id: overrides.id ?? 'action-1',
+        action_type: 'import_item',
+        status: overrides.status ?? 'applied',
+        proposed_data: {
+            source: { kind: 'identifier' },
+            oa_status: 'gold',
+            publisher_host: 'www.sciencedirect.com',
+            library_ref: 'u',
+            ...overrides.proposed_data,
+        },
+        result_data: overrides.result_data === null ? undefined : {
+            library_id: 1,
+            zotero_key: 'KEY1',
+            attachment_status: 'failed',
+            ...overrides.result_data,
+        },
+    } as unknown as AgentAction;
+}
+
+describe('pdfRecoveryCardModel', () => {
+    it('offers the papers that still need a PDF', () => {
+        const model = pdfRecoveryCardModel('ScienceDirect', [paper('A'), paper('B'), paper('C', false)], null)!;
+        expect(model).toMatchObject({
+            state: 'offer',
+            headline: '2 PDFs need a quick check',
+            condition: 'Open access · ScienceDirect',
+            button: 'get',
+        });
+        expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B']);
+        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], null)!.headline).toBe('1 PDF needs a quick check');
+    });
+
+    it('shows nothing when no paper needs a PDF and no job ran', () => {
+        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A', false)], null)).toBeNull();
+        expect(pdfRecoveryCardModel('ScienceDirect', [], null)).toBeNull();
+    });
+
+    it('offers again, with the reason, after an unfinished check', () => {
+        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], job('interrupted', ['waiting'], { interruption: 'check_timeout' }))!)
+            .toMatchObject({ state: 'offer', message: "The check wasn't completed." });
+        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], job('cancelled', ['waiting']))!.message).toBeUndefined();
+    });
+
+    it('waits for the check without text buttons', () => {
+        const model = pdfRecoveryCardModel('ScienceDirect', [paper('A')], job('checking', ['waiting']))!;
+        expect(model).toMatchObject({
+            state: 'checking',
+            headline: 'Waiting for the ScienceDirect check',
+            condition: 'Complete it in the window that opened',
+        });
+        expect(model.button).toBeUndefined();
+    });
+
+    it('shows each paper while downloading, unfolded', () => {
+        const model = pdfRecoveryCardModel('ScienceDirect', [paper('A'), paper('B'), paper('C')], job('downloading', ['added', 'downloading', 'waiting']))!;
+        expect(model).toMatchObject({
+            state: 'downloading',
+            headline: 'Downloading 3 PDFs',
+            condition: '1 of 3 added',
+            progress: { done: 1, total: 3 },
+        });
+        expect(model.rows.map((row) => row.condition)).toEqual(['PDF added', 'Downloading', 'Waiting']);
+    });
+
+    it('is a receipt once done, and offers Try again for the papers that failed', () => {
+        const done = pdfRecoveryCardModel('ScienceDirect', [], job('done', ['added', 'added']))!;
+        expect(done).toMatchObject({ state: 'done', headline: 'Added 2 PDFs' });
+        expect(done.button).toBeUndefined();
+        expect(done.warning).toBeUndefined();
+        const partial = pdfRecoveryCardModel('ScienceDirect', [], job('done', ['added', 'failed', 'added']))!;
+        expect(partial).toMatchObject({ headline: 'Added 2 of 3 PDFs', warning: "1 didn't download", button: 'retry' });
+        expect(partial.rows[1].warning).toBe("ScienceDirect didn't send the PDF");
+        expect(pdfRecoveryCardModel('ScienceDirect', [], job('done', ['failed']))!.headline).toBe('No PDFs added');
+    });
+});
+
+describe('recoveryCandidates', () => {
+    it('takes applied open-access imports on a tested site', () => {
+        const result = recoveryCandidates([
+            importAction(),
+            importAction({ id: 'green', proposed_data: { oa_status: 'green' }, result_data: { zotero_key: 'K2' } }),
+            importAction({ id: 'other', proposed_data: { publisher_host: 'www.cell.com' }, result_data: { zotero_key: 'K3' } }),
+            importAction({ id: 'pending', status: 'pending', result_data: { zotero_key: 'K4' } }),
+            importAction({ id: 'none', result_data: null }),
+        ]);
+        expect(result?.site.host).toBe('www.sciencedirect.com');
+        expect(result?.items).toEqual([{ libraryRef: 'u', libraryId: 1, itemKey: 'KEY1' }]);
+    });
+
+    it('is null for an answer without such imports', () => {
+        expect(recoveryCandidates([importAction({ proposed_data: { oa_status: 'closed' } })])).toBeNull();
+        expect(recoveryCandidates([])).toBeNull();
+    });
+});

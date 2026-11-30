@@ -3294,6 +3294,13 @@ export const CLIENT_FEATURES = {
      * leaves the parked run open when the resume is stopped before it runs.
      */
     STOP_CLOSES_PARKED_RUN: 'stop_closes_parked_run',
+    /**
+     * The client offers to recover the PDFs of open-access imports a site's
+     * human check stopped (`publisher_host`, `oa_status` on `import_item`),
+     * in a card under the answer. With it, the `create_items` result tells the
+     * model about that card instead of leaving the PDFs unexplained.
+     */
+    PDF_RECOVERY: 'pdf_recovery',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

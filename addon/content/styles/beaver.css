@@ -1681,6 +1681,12 @@
     color: var(--fill-tertiary);
 }
 
+/* A follow-up on what the run did (missing PDFs), not an artifact: its glyphs,
+   and those of the cards unfolded under it, blend in. */
+[id^="beaver-pane-"] .run-artifact-quiet .run-artifact-glyph {
+    color: var(--fill-secondary);
+}
+
 /* A group's cards, unfolded under it: indented so their glyphs sit under
    the group's lines, each divided from the next. */
 [id^="beaver-pane-"] .run-artifact-members {

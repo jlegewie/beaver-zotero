@@ -6,7 +6,9 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { isPdfDocument } from '../../utils/attachmentFiles';
+import { filterPdfAttachments } from '../../utils/attachmentFiles';
+
+export { filterPdfAttachments };
 import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTasks';
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
@@ -61,18 +63,20 @@ function guardedPdfSource(candidates: PdfCandidate[]): PdfSource {
 }
 
 /**
- * Filter attachment IDs to return only PDF attachments.
+ * A check that throws once a PDF may no longer be saved into `libraryId` for
+ * this account: the account changed, or the library is excluded, gone or
+ * read-only.
  */
-export async function filterPdfAttachments(attachmentIds: number[]): Promise<Zotero.Item[]> {
-    if (!attachmentIds || attachmentIds.length === 0) return [];
-    
-    const attachments = await Promise.all(
-        attachmentIds.map(id => Zotero.Items.getAsync(id))
-    );
-    
-    return attachments.filter((a): a is Zotero.Item => 
-        a && !a.deleted && isPdfDocument(a)
-    );
+export function pdfSaveAccessCheck(libraryId: number): () => void {
+    const generation = Zotero.Beaver.account?.getGeneration();
+    return () => {
+        const library = Zotero.Libraries.get(libraryId);
+        if (generation !== Zotero.Beaver.account?.getGeneration()) throw new Error('Account changed');
+        if (!Zotero.Beaver.libraryScopeInitialized || !Zotero.Beaver.searchableLibraryIds?.includes(libraryId)
+            || !library || !library.editable || library.filesEditable === false) {
+            throw new Error('Library is excluded or unavailable');
+        }
+    };
 }
 
 /** Schedule PDF discovery outside the mutation queue and coordinate only its attachment save. */
@@ -83,14 +87,7 @@ export function schedulePdfFetchTask(
 ): void {
     const taskId = generateTaskId('pdf_fetch', libraryId, itemKey);
     const generation = Zotero.Beaver.account?.getGeneration();
-    const assertAccess = () => {
-        const library = Zotero.Libraries.get(libraryId);
-        if (generation !== Zotero.Beaver.account?.getGeneration()) throw new Error('Account changed');
-        if (!Zotero.Beaver.libraryScopeInitialized || !Zotero.Beaver.searchableLibraryIds?.includes(libraryId)
-            || !library || !library.editable || library.filesEditable === false) {
-            throw new Error('Library is excluded or unavailable');
-        }
-    };
+    const assertAccess = pdfSaveAccessCheck(libraryId);
 
     scheduleBackgroundTask(
         taskId,
@@ -146,7 +143,8 @@ export function schedulePdfFetchTask(
                 // made: such works have not had a cached copy.
                 // A PDF-link import never reaches Zotero's own resolvers.
                 const first: PdfSource = options.guardedOnly ? guardedPdfSource(candidates) : zoteroResolverSource(resolvers);
-                const sources: PdfSource[] = options.oaStatus === 'closed' ? [first] : [first, downloadServerPdf];
+                // TEMP-TEST(test-beaver) M1: no server copy, so ScienceDirect-only papers end without a PDF.
+                const sources: PdfSource[] = options.oaStatus === 'closed' || true ? [first] : [first, downloadServerPdf];
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
                     attachedPdf = outcome.attachment;

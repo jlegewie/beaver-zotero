@@ -132,6 +132,8 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // answers.
 // stop_closes_parked_run is declaration-only because an older client keeps the
 // parked cards of a resume stopped before it ran, and would answer a closed run.
+// pdf_recovery is declaration-only because only a client that renders the
+// recovery card can be named in the create_items result.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -171,6 +173,7 @@ const DECLARATION_ONLY_FEATURES = [
     'background_jobs',
     'table_fill_trial',
     'stop_closes_parked_run',
+    'pdf_recovery',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every
@@ -254,10 +257,27 @@ describe('client feature declaration (Lane C)', () => {
         vi.stubEnv('NODE_ENV', 'production');
         vi.stubEnv('BUILD_ENV', '');
 
+        // A Zotero that can show the PDF recovery check (Zotero 9 and later).
+        const zotero = (globalThis as any).Zotero;
+        const saved = { VersionHeader: zotero.VersionHeader, openInViewer: zotero.openInViewer };
+        zotero.VersionHeader = { getPlainFirefoxUA: () => 'Mozilla/5.0' };
+        zotero.openInViewer = () => null;
+        onTestFinished(() => Object.assign(zotero, saved));
+
         const { registerZoteroClientIdentity } = await import('../../../src/services/zoteroClientIdentity');
         registerZoteroClientIdentity();
 
         expect(resolveClientIdentity().clientFeatures.slice().sort()).toEqual(EXPECTED_DECLARED_FEATURES);
+    });
+
+    it('leaves out pdf_recovery on a Zotero that cannot show the check window', async () => {
+        const zotero = (globalThis as any).Zotero;
+        expect(zotero.VersionHeader?.getPlainFirefoxUA).toBeUndefined();
+        const { registerZoteroClientIdentity } = await import('../../../src/services/zoteroClientIdentity');
+        registerZoteroClientIdentity();
+        const declared = resolveClientIdentity().clientFeatures;
+        expect(declared).not.toContain('pdf_recovery');
+        expect(declared).toContain('item_import_v2');
     });
 
     it('declares citation_v2 so streaming run_complete events serialize as v2', () => {

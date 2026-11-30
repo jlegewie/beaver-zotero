@@ -28,6 +28,7 @@ import { BeaverDB } from "./services/database";
 import { DocumentCache } from "./services/documentCache";
 import { createInstanceAccount } from './services/instanceAccount';
 import { createInstanceTableFills } from './services/tableFills';
+import { createInstancePdfRecovery } from './services/pdfRecovery';
 import { InstancePreferences } from './services/instancePreferences';
 import { registerBeaverProtocolHandler, unregisterBeaverProtocolHandler } from "./services/protocolHandler";
 import { BeaverUIFactory } from "./ui/ui";
@@ -111,6 +112,13 @@ async function disposeTableFills(): Promise<void> {
             : Promise.resolve();
     }
     await tableFillsDisposal;
+}
+
+/** Close any check window and stop the PDF recovery jobs. */
+function disposePdfRecovery(): void {
+    const recovery = addon.pdfRecovery;
+    addon.pdfRecovery = undefined;
+    try { recovery?.dispose(); } catch (error) { ztoolkit.log(`disposePdfRecovery: ${error}`); }
 }
 
 function stopLocalIngress(): void {
@@ -410,6 +418,7 @@ async function onStartup() {
         tableFillsDisposal = undefined;
         addon.tableFills = createInstanceTableFills();
     }
+    addon.pdfRecovery ??= createInstancePdfRecovery();
     ztoolkit.log(`Plugin version: ${version}`);
 
     // -------- Initialize database --------
@@ -1092,6 +1101,7 @@ async function disposeAppServices(): Promise<void> {
             ztoolkit.log(`onAppShutdown: ${label} failed:`, error);
         }
     };
+    disposePdfRecovery();
     if (tableFillsPending()) await disposeTableFills();
     await addon.mutations.dispose();
     addon.syncPause.resumeSyncNow();
@@ -1126,6 +1136,7 @@ async function disposePlugin(): Promise<void> {
     unwatchMainWindows();
     addon.itemImport.dispose();
     addon.images.dispose();
+    disposePdfRecovery();
     if (tableFillsPending()) await disposeTableFills();
     await addon.mutations.dispose();
     addon.syncPause.resumeSyncNow();

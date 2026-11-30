@@ -17,6 +17,8 @@ import ChangesCard from './reviewChanges/ChangesCard';
 import { useArtifactRows, useChangesRows, useEditedNoteArtifacts } from './reviewChanges/useRunActionRows';
 import { useTableArtifactRows } from './reviewChanges/useTableArtifactRows';
 import { toolCallOrder } from './reviewChanges/runArtifacts';
+import PdfRecoveryCard from './pdfRecovery/PdfRecoveryCard';
+import { usePdfRecoveryCard } from './pdfRecovery/usePdfRecoveryCard';
 
 interface AgentActionsReviewProps {
     /** The one or more runs that make up a single answer. */
@@ -49,7 +51,8 @@ export function withoutDuplicateWebPages(
 /**
  * Displays agent actions for one terminal answer: what it produced (notes and
  * tables), then the imports it suggests, then one card containing every
- * library change it proposed, pending or settled. A continued answer spans
+ * library change it proposed, pending or settled, then the PDFs its imports
+ * could still get once the user passes a site's check. A continued answer spans
  * several runs, but is still one answer and therefore gets one review block.
  *
  * The three are disjoint by construction, so an answer's work is never
@@ -70,6 +73,10 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
     const editedNotes = useEditedNoteArtifacts(runIds, order);
     const tableRows = useTableArtifactRows(runs);
     const lastRun = runs[runs.length - 1];
+    // Keyed by the first run: a continued answer keeps its recovery job.
+    const recoveryKey = runs[0]?.id;
+    const answerActions = React.useMemo(() => actionsByRun.flat(), [actionsByRun]);
+    const pdfRecovery = usePdfRecoveryCard(recoveryKey, answerActions);
 
     // Citation imports retain their per-run control because that component's
     // mutations are scoped to a run. The library changes below are aggregated.
@@ -110,6 +117,7 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
         && artifactRows.length === 0
         && editedNotes.length === 0
         && tableRows.length === 0
+        && !pdfRecovery
     ) {
         return null;
     }
@@ -127,6 +135,8 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
                 />
             ))}
             {showChangesCard && <ChangesCard runId={lastRun.id} rows={changesRows} />}
+            {/* Under the items the answer added: the PDFs a site's check kept from them. */}
+            {pdfRecovery && recoveryKey && <PdfRecoveryCard cardKey={recoveryKey} data={pdfRecovery} />}
         </div>
     );
 };

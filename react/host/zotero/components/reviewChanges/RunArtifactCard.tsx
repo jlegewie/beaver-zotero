@@ -24,6 +24,8 @@ export interface RunArtifactCardProps {
     expanded?: boolean;
     /** The artifact is gone: line two in grey, nothing to press. */
     muted?: boolean;
+    /** Not an artifact but a follow-up on one: glyphs in grey, so the card does not stand out. */
+    quiet?: boolean;
     /** Drawn along the card's top edge (a fill's progress). */
     top?: React.ReactNode;
     /** The card's buttons, at the right. Clicks on them never reach the card. */
@@ -48,6 +50,7 @@ export const RunArtifactCard: React.FC<RunArtifactCardProps> = ({
     activateLabel,
     expanded,
     muted = false,
+    quiet = false,
     top,
     actions,
     message,
@@ -85,7 +88,7 @@ export const RunArtifactCard: React.FC<RunArtifactCardProps> = ({
 
     return (
         <div
-            className={`run-artifact${interactive ? ' run-artifact-interactive' : ''}${muted ? ' run-artifact-muted' : ''}`}
+            className={`run-artifact${interactive ? ' run-artifact-interactive' : ''}${muted ? ' run-artifact-muted' : ''}${quiet ? ' run-artifact-quiet' : ''}`}
             onClick={handleClick}
         >
             {top}

@@ -21,7 +21,12 @@ vi.mock('../../../src/services/pdfAttachmentFetch', () => ({
     zoteroResolverSource: mocks.zoteroResolverSource,
 }));
 vi.mock('../../../src/services/serverPdfSource', () => ({ downloadServerPdf: mocks.downloadServerPdf }));
-vi.mock('../../../src/utils/attachmentFiles', () => ({ isPdfDocument: mocks.isPdfDocument }));
+vi.mock('../../../src/utils/attachmentFiles', () => ({
+    filterPdfAttachments: async (ids: number[]) => {
+        const items = await Promise.all((ids ?? []).map((id) => Zotero.Items.getAsync(id)));
+        return items.filter((item: any) => item && !item.deleted && mocks.isPdfDocument(item));
+    },
+}));
 vi.mock('../../../src/services/itemImport/pdfLinkImport', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../src/services/itemImport/pdfLinkImport')>()),
     downloadPdfLink: mocks.downloadPdfLink,

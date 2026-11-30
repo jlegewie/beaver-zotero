@@ -181,6 +181,13 @@ export interface ImportItemProposedData {
      */
     oa_status?: string | null;
     /**
+     * Host of the site that serves the work's full text at the publisher
+     * (`www.sciencedirect.com`), from OpenAlex; absent when unknown. Together
+     * with `oa_status`, decides whether a missing PDF can be recovered after
+     * the user passes the site's check.
+     */
+    publisher_host?: string | null;
+    /**
      * Files the record names, attached in this order after the item is
      * written. Absent or null: no known files, so PDF discovery runs. `[]`: the
      * record has no files.

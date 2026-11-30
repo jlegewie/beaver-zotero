@@ -8,11 +8,32 @@ import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFill
  * it.
  */
 export function FillProgressRule({ job }: { job: TableFillJobSnapshot }): React.ReactElement {
-    const total = job.rows_total;
-    const done = job.rows_done;
-    const stopping = job.state === 'stopping';
+    return (
+        <ProgressRule
+            done={job.rows_done}
+            total={job.rows_total}
+            failed={job.rows_failed}
+            stopping={job.state === 'stopping'}
+            label={`${job.rows_done} of ${job.rows_total} items filled`}
+        />
+    );
+}
+
+/**
+ * A progress rule along the top edge of a run card: work done in blue, work
+ * that failed in orange, a sweep until the first piece finishes, faded while
+ * stopping.
+ */
+export function ProgressRule({ done, total, failed = 0, stopping = false, label }: {
+    done: number;
+    total: number;
+    failed?: number;
+    stopping?: boolean;
+    /** The rule's accessible value, e.g. "2 of 5 items filled". */
+    label: string;
+}): React.ReactElement {
     const share = total > 0 ? (done / total) * 100 : 0;
-    const failedShare = total > 0 ? (Math.min(job.rows_failed, done) / total) * 100 : 0;
+    const failedShare = total > 0 ? (Math.min(failed, done) / total) * 100 : 0;
     return (
         <div
             className={`table-fill-progress-rule${stopping ? ' table-fill-progress-rule-stopping' : ''}`}
@@ -20,7 +41,7 @@ export function FillProgressRule({ job }: { job: TableFillJobSnapshot }): React.
             aria-valuemin={0}
             aria-valuemax={total}
             aria-valuenow={done}
-            aria-valuetext={`${done} of ${total} items filled`}
+            aria-valuetext={label}
         >
             {done === 0 && !stopping ? (
                 <div className="batch-progress-indeterminate" />
