@@ -16,8 +16,7 @@ import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '
 import { isSidebarVisibleAtom } from '../atoms/ui';
 import { chatFillsAtom } from '@beaver/agent-core/run-state/tableChatFills';
 import { mergePageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
-import type { AgentRun } from '@beaver/agent-core/agents/types';
-import { collectTableArtifacts } from '@beaver/agent-core/run-state/tableResults';
+import { zoteroDialogs } from '../host/zotero/dialogs';
 import { getHostWindow, tryGetWindowRuntime } from './windowRuntime';
 import { selectedModelAtom } from '../atoms/models';
 import { userIdAtom } from '../atoms/auth';
@@ -112,6 +111,10 @@ function appliedActionsByKind(actions: AgentAction[]): ActionsToUndo {
     };
 }
 
+/** Why a retry of a response that wrote tables asks first. */
+const TABLES_NOTE = 'This response created or filled tables. Retrying leaves those tables unchanged, '
+    + 'but Beaver might create or fill a table again. To go back, use Version history in the table.';
+
 /**
  * Prompt user to confirm undoing applied agent actions during regeneration.
  * Shows a combined dialog listing all types of changes that will be undone.
@@ -119,18 +122,12 @@ function appliedActionsByKind(actions: AgentAction[]): ActionsToUndo {
  * or 'cancel' to abort regeneration entirely.
  *
  * Table changes are never undone here: a fill's answers cost credits, and each
- * table keeps its own version history. `tablesChanged` only adds a note saying
- * so, since the dialog otherwise reads as undoing everything the response did.
+ * table keeps its own version history. A retry that removes runs which wrote
+ * tables still asks, since the retried response may write them again.
  */
-function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult {
+function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult {
     const actions = appliedActionsByKind(actionsInRemovedRuns);
     const { annotations, annotationEdits, metadataEdits, noteEdits, createItems, createCollections, organizeItems, manageTags, manageCollections, createNotes, mergeItems } = actions;
-    const totalActions = annotations.length + annotationEdits.length + metadataEdits.length +
-                         noteEdits.length + createItems.length + createCollections.length + organizeItems.length +
-                         manageTags.length + manageCollections.length + createNotes.length + mergeItems.length;
-
-    if (totalActions === 0) return 'skip';
-    const tablesChanged = collectTableArtifacts(removedRuns).length > 0;
 
     // Build a list of changes
     const changeLines: string[] = [];
@@ -182,10 +179,14 @@ function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], removedR
         changeLines.push(`• ${mergeItems.length} duplicate merge${mergeItems.length === 1 ? '' : 's'}`);
     }
 
+    if (changeLines.length === 0) {
+        if (!tablesChanged) return 'skip';
+        const retry = zoteroDialogs.confirm({ title: 'Retry?', text: TABLES_NOTE, confirmLabel: 'Retry', window: win });
+        return retry ? 'skip' : 'cancel';
+    }
+
     const title = 'Retry?';
-    const tablesNote = tablesChanged
-        ? '\n\nChanges to tables are kept. To go back, use Version history in the table.'
-        : '';
+    const tablesNote = tablesChanged ? `\n\n${TABLES_NOTE}` : '';
     const message = `The following changes were applied and can be undone:\n\n${changeLines.join('\n')}${tablesNote}\n\nUndo them and retry, or retry without undoing?`;
 
     const buttonIndex = Zotero.Prompt.confirm({
@@ -437,7 +438,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
                 logger(`WS onMissingZoteroData: Failed to handle missing data: ${err}`, 1)
             );
         },
-        confirmUndo: (actions, removedRuns, win) => confirmUndoAppliedActions(actions, removedRuns, win),
+        confirmUndo: (actions, tablesChanged, win) => confirmUndoAppliedActions(actions, tablesChanged, win),
 
         approvalRequested: (event) => refreshNotePreviews([pendingApprovalFromRequest(event)]),
         approvalsRemoved: (removed) => refreshNotePreviews(removed),
