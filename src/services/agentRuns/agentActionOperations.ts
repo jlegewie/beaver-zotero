@@ -17,7 +17,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { isUndoable, isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -638,12 +638,14 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
             if (current.length === 0) return false;
             const externalId = itemActionExternalId(action);
             if (externalId) scope.session.host.markExternalReferenceImported(set, externalId, item);
-            // No PDF fetch is scheduled for an existing item.
+            // No PDF fetch is scheduled for an existing item, and its undo
+            // erases nothing (`linked`).
             const result: CreateItemResultData = {
                 library_id: item.library_id,
                 zotero_key: item.zotero_key,
                 library_ref: item.library_ref,
                 attachment_status: 'none',
+                linked: true,
             };
             try {
                 // A link the server did not record stays applied here: it
@@ -722,7 +724,9 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
                 undone.push(actionId);
                 const undoneAction = actionsToUndo.find((candidate) => candidate.id === actionId);
                 const externalId = undoneAction ? itemActionExternalId(undoneAction) : undefined;
-                if (externalId) session.host.markExternalReferenceDeleted(set, externalId);
+                // A linked item stays in the library, and so shown as there.
+                const kept = actionType === 'create_item' && isLinkedCreateItemResult(undoneAction?.result_data);
+                if (externalId && !kept) session.host.markExternalReferenceDeleted(set, externalId);
             }
             for (const failure of batchResult.failures) {
                 persist(set(setAgentActionsToErrorAtom, [failure.actionId], failure.error, failure.errorDetails));

@@ -54,7 +54,7 @@ it.each(['automatic', 'manual'])('resolves memberships before approval and prese
 
 it('fails the undo of an item in a library this computer does not have, erasing nothing', async () => {
     (Zotero as any).Groups.getLibraryIDFromGroupID = () => false;
-    await expect(undoCreateItemAction({ result_data: { library_ref: 'g999', library_id: 99, zotero_key: 'ITEMKEY1' } } as any))
+    await expect(undoCreateItemAction({ result_data: { library_ref: 'g999', library_id: 99, zotero_key: 'ITEMKEY1', attachment_status: 'pending' } } as any))
         .rejects.toMatchObject({ code: 'library_unavailable' });
 });
 

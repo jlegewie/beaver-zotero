@@ -1100,7 +1100,52 @@ describe('a proposed item the library has already', () => {
         expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(true);
 
         expect(operations.executeCreateItemActions).not.toHaveBeenCalled();
-        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'MINE1234', attachment_status: 'none' } });
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: { zotero_key: 'MINE1234', attachment_status: 'none', linked: true } });
+        expect(vi.mocked(agentActionsService.acknowledgeActions).mock.calls[0][1]).toEqual([
+            { action_id: 'a', result_data: expect.objectContaining({ zotero_key: 'MINE1234', linked: true }) },
+        ]);
+    });
+
+    it('keeps the link marked as linked when the server does not answer', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+        vi.mocked(agentActionsService.acknowledgeActions)
+            .mockReset()
+            .mockRejectedValueOnce(new SessionRefreshError('Network request failed', 0, 'Network Error'))
+            .mockImplementation(() => new Promise(() => {}));
+
+        expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(true);
+
+        expect(kept.get('a')?.resultData).toMatchObject({ zotero_key: 'MINE1234', linked: true });
+    });
+
+    it('is undone without showing the reference as gone from the library', async () => {
+        const linked = createItemAction('a', {
+            proposed_data: { item: { source_id: 'W5' } },
+            result_data: { ...existing, attachment_status: 'none', linked: true },
+        });
+        const store = chatWith([linked]);
+        store.set(externalReferenceItemMappingAtom, { W5: existing });
+        operations.undoCreateItemActions.mockResolvedValueOnce({ successes: ['a'], failures: [] });
+
+        expect((await store.set(undoAgentActionsAtom, { actions: [linked] })).undone).toEqual(['a']);
+
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('undone');
+        expect(store.get(externalReferenceItemMappingAtom).W5).toEqual(existing);
+    });
+
+    it('shows the reference as gone once an item the action created is undone', async () => {
+        const created = createItemAction('a', {
+            proposed_data: { item: { source_id: 'W5' } },
+            result_data: { ...existing, attachment_status: 'pending' },
+        });
+        const store = chatWith([created]);
+        store.set(externalReferenceItemMappingAtom, { W5: existing });
+        operations.undoCreateItemActions.mockResolvedValueOnce({ successes: ['a'], failures: [] });
+
+        await store.set(undoAgentActionsAtom, { actions: [created] });
+
+        expect(store.get(externalReferenceItemMappingAtom).W5).toBeNull();
     });
 
     it('never adopts it for an import_item, whose undo would erase the user\'s own item', async () => {
