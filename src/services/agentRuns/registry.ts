@@ -134,6 +134,8 @@ interface SessionEntry {
     startedAt: number;
     /** The session's `admissions` when its current work started: more since means a response ran. */
     admissionsAtStart: number;
+    /** The session's `admissions` when its current work last parked on a fill, or null. */
+    admissionsAtPark: number | null;
     /** What ended the session's work from outside, if anything did (`EndCause`). */
     endCause: EndCause | null;
     /** A window showed the session's chat when the instance began to shut down (`cutOff`). */
@@ -370,16 +372,13 @@ export class InstanceAgentRuns {
             }
             revocations = nextRevocations;
             generation = snapshot.generation;
-            // Unseen marks and kept write results belong to the account that
-            // made them. A restored session also starts a new generation, so
-            // compare users, not generations.
+            // Unseen marks belong to the account that made them. A restored
+            // session also starts a new generation, so compare users, not
+            // generations. Kept write results stay for their own account.
             const nextUserId = snapshot.session?.user?.id ?? null;
             if (nextUserId !== userId) {
                 userId = nextUserId;
-                if (userId) {
-                    this.unseen.keepOnly(userId);
-                    this.unrecorded.keepOnly(userId);
-                }
+                if (userId) this.unseen.keepOnly(userId);
                 this.publishUnseen();
             }
             // Send this account's kept write results once it is signed in and
@@ -882,6 +881,7 @@ export class InstanceAgentRuns {
             busy: false,
             startedAt: Date.now(),
             admissionsAtStart: 0,
+            admissionsAtPark: null,
             endCause: null,
             shownAtShutdown: false,
             syncPause: null,
@@ -895,6 +895,7 @@ export class InstanceAgentRuns {
             lifecycleChanged: () => this.scheduleRefresh(),
             capacityRefusal: (purpose) => this.capacityRefusal(created, purpose),
             commandWindow: () => created.issuerWindowId,
+            shown: () => this.shown(created),
             messageRetried: (runId, replacementRunId, retriedBy, edited) => {
                 // A refused retry's notice and once-only effects (opening a
                 // created table) go to the window that pressed Retry.
@@ -1000,9 +1001,11 @@ export class InstanceAgentRuns {
         if (busy && !entry.busy) {
             entry.startedAt = Date.now();
             entry.admissionsAtStart = session.admissions;
+            entry.admissionsAtPark = null;
             // New work: what ended the last is no longer its cause.
             latchEndCause(entry, null);
         }
+        if (busy && parkedOnJob(session)) entry.admissionsAtPark = session.admissions;
         const ended = !busy && entry.busy;
         entry.busy = busy;
         if (ended) this.responseEnded(entry);
@@ -1080,7 +1083,11 @@ export class InstanceAgentRuns {
         }
         const parked = parkedCards(session);
         Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
-        if (parked || cause?.kind === 'quiet' || this.shown(entry) || !responded) return;
+        // A chat parked on a fill lists as responding: a wait that ends with
+        // no resume since (the fill stopped, or its result dismissed) brings
+        // nothing new, and is marked as little as a Stop from a list.
+        const nothingSinceFill = entry.admissionsAtPark === session.admissions;
+        if (parked || cause?.kind === 'quiet' || this.shown(entry) || !responded || nothingSinceFill) return;
         this.markUnseen(threadId, outcomeOf(session));
     }
 

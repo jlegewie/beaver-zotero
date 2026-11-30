@@ -54,7 +54,7 @@ import {
 import { retryPendingRunIdAtom } from './runEngine';
 import { sessionOf, type RunSession } from './runSession';
 import { sessionAction } from './sessionActions';
-import { ACK_TIMEOUT_MS, awaitsRecord, currentRunScope, unrecordedResults, type RunScope } from './unrecordedResults';
+import { ACK_TIMEOUT_MS, awaitsRecord, currentRunScope, mayLeaveComputer, unrecordedResults, type RunScope } from './unrecordedResults';
 import { undoByOneOperation } from './undoAppliedActions';
 
 export interface AgentActionFailure {
@@ -218,19 +218,23 @@ function hasLiveResult(action: AgentAction | ActionState): boolean {
  * (`UnrecordedResults`), which show them applied with Undo, store them across
  * a restart and send them until the server has them, under its own rule for
  * account and library scope. Only when every action still waited for its
- * record as the request went out: the server records a kept result only then,
- * so a re-apply of an undone, rejected or failed action is not kept; one
- * the server answered without recording shows its result as not recorded
- * (`showNotRecorded`), to undo rather than apply again; so does one the
- * server reports an error for. `notRecorded` replaces that for a caller that
- * wrote nothing.
+ * record as the request went out: the server records a kept result only then.
+ * Every other failure (a re-apply of an undone, rejected or failed action, an
+ * error the server reports, a result the kept results refused) shows the
+ * result as not recorded (`showNotRecorded`): an error that keeps its result,
+ * on the server too, to undo rather than apply again. Only an account change
+ * records nothing. `notRecorded` replaces that for a caller that wrote
+ * nothing.
  */
 async function acknowledgeApply(
     scope: OperationScope,
     runId: string,
     threadId: string | undefined,
     links: AckActionLink[],
-    notRecorded: (links: AckActionLink[]) => void = (unrecorded) => void showNotRecorded(scope.get, scope.set, unrecorded),
+    notRecorded: (links: AckActionLink[]) => void = (unrecorded) => {
+        // The result leaves this computer only for the account and libraries the write was gated by.
+        void showNotRecorded(scope.get, scope.set, unrecorded, scope.sameAccount() && mayLeaveComputer(scope.runScope, currentRunScope()));
+    },
 ): Promise<string[]> {
     const { get, set } = scope;
     const ids = links.map((link) => link.action_id);
@@ -247,27 +251,29 @@ async function acknowledgeApply(
         return answer.recorded;
     } catch (error: any) {
         const unanswered = isTransientNetworkError(error) || error?.code === ACK_NOT_RECORDED;
-        if (!awaiting && error?.code === ACK_NOT_RECORDED) {
-            // The server would not record it from the kept results either.
-            notRecorded(links);
-            return [];
+        if (awaiting && (unanswered || stoppedQuietly(error))) {
+            const kept = unrecordedResults();
+            // `record` keeps the results synchronously, before its first await.
+            void kept.record({
+                runId,
+                actions: links.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
+            }, scope.runScope, threadId ?? null).catch((recordError) => {
+                logger(`agentActionOperations: keeping the results of run ${runId} failed: ${recordError}`, 1);
+            });
+            if (stoppedQuietly(error)) {
+                logger(`agentActionOperations: wrote ${ids.length} action(s) of run ${runId}, but the account changed before the result was sent; kept for that account`, 1);
+                throw error;
+            }
+            if (ids.every((id) => kept.get(id))) {
+                logger(`agentActionOperations: the server did not answer for ${ids.length} applied action(s) of run ${runId}; kept until it records them`, 1);
+                return ids;
+            }
         }
-        if (!awaiting || !(unanswered || stoppedQuietly(error))) throw error;
-        const kept = unrecordedResults();
-        // `record` keeps the results synchronously, before its first await.
-        void kept.record({
-            runId,
-            actions: links.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
-        }, scope.runScope, threadId ?? null).catch((recordError) => {
-            logger(`agentActionOperations: keeping the results of run ${runId} failed: ${recordError}`, 1);
-        });
-        if (stoppedQuietly(error)) {
-            logger(`agentActionOperations: wrote ${ids.length} action(s) of run ${runId}, but the account changed before the result was sent; kept only while that account is the one followed`, 1);
-            throw error;
-        }
-        if (!ids.every((id) => kept.get(id))) throw error;
-        logger(`agentActionOperations: the server did not answer for ${ids.length} applied action(s) of run ${runId}; kept until it records them`, 1);
-        return ids;
+        if (stoppedQuietly(error)) throw error;
+        // The write is in the library: never offer it to be applied again.
+        logger(`agentActionOperations: the result of ${ids.length} applied action(s) of run ${runId} was not recorded (${error?.message ?? error}); shown as an error that keeps it`, 1);
+        notRecorded(links);
+        return [];
     }
 }
 

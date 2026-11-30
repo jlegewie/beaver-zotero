@@ -2520,7 +2520,7 @@ async function startRegenerateRunOwned(
     runId: string,
     options: RegenerateRunOptions,
     inputs: CommandInputs,
-): Promise<void> {
+): Promise<'canceled' | void> {
     const { logPrefix, walkResumeChain, editedPrompt, failureMessage } = options;
     logger(`${logPrefix}: Regenerating from run ${runId}`, 1);
 
@@ -2754,7 +2754,7 @@ async function startRegenerateRunOwned(
         // undo, the host returns 'skip' without asking.
         const confirmResult: UndoConfirmResult = inputs.confirmUndo(actionsInRemovedRuns, removedRuns, options.window);
         if (confirmResult === 'cancel') {
-            return;
+            return 'canceled';
         }
         // The instance dropped the edited message while the user confirmed: change nothing.
         if (options.editToken && !session.hooks?.messages.goesOn(options.editToken)) return;
@@ -3692,11 +3692,17 @@ function fillResumesRun(get: Getter, wait: JobWait, snapshot: TableFillJobSnapsh
  * (they settle it) or the fill is still running. Once the fill has ended or is
  * gone, the wait stays only if its result can resume the parked run; a run
  * that ended any other way (an error, a lost connection) is never resumed.
+ *
+ * A run whose reattach failed may have parked on the fill on the server
+ * meanwhile. While a window showing the chat asks the server how it ended
+ * (`settlingThreads`), the wait stays, so a run reported parked resumes with
+ * the fill's result.
  */
 export function endFinishedJobWait(session: RunSession): boolean {
     const { get, set } = session.store;
     const wait = get(jobWaitAtom);
     if (!wait || parkedResumeBlocked(session, get) || session.connectLoopsInFlight > 0 || session.retryCommit) return false;
+    if (session.settlingThreads.has(wait.threadId) && session.hooks?.shown()) return false;
     const snapshot = Zotero.Beaver?.tableFills?.getJob(wait.jobId);
     if (snapshot && (snapshot.state !== 'done' || fillResumesRun(get, wait, snapshot))) return false;
     logger(`agentRuns: session ${session.id} stops waiting on fill ${wait.jobId}: its run can no longer be resumed`, 1);
@@ -3956,8 +3962,12 @@ export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',asy
     }
 });
 
-/** `refused`: the command changed nothing (chat busy, or too many chats working); else `done`. */
-export type RunCommandOutcome = 'refused' | 'done';
+/**
+ * `refused`: the command changed nothing (chat busy, or too many chats
+ * working); `canceled`: the user canceled it in its confirmation, and nothing
+ * changed either; else `done`.
+ */
+export type RunCommandOutcome = 'refused' | 'canceled' | 'done';
 
 async function startContinuationRun(session: RunSession, get: Getter, failedRunId: string, options: StartContinuationRunOptions): Promise<RunCommandOutcome> {
     const inputs = session.host.commandInputs();
@@ -3981,7 +3991,7 @@ async function startRegenerateRun(session: RunSession, get: Getter, set: Setter,
     // An edit proceeds only while the instance still tracks it.
     const editToken = options.editToken;
     const goesOn = editToken ? () => session.hooks?.messages.goesOn(editToken) ?? true : undefined;
-    const done = await withThreadWriter(session, async guardedSet => {
+    const outcome = await withThreadWriter(session, async (guardedSet): Promise<RunCommandOutcome> => {
         // Must run in the same task that marks the retry pending, after which
         // no Apply, Undo or Reject can start (`withClaimed`).
         if (retryRemovesActionInProgress(get, runId, options.walkResumeChain)) {
@@ -3992,12 +4002,11 @@ async function startRegenerateRun(session: RunSession, get: Getter, set: Setter,
                 text: 'Try again once Beaver has finished applying or undoing the changes of this response.',
                 expire: true,
             }, retriedBy);
-            return false;
+            return 'refused';
         }
-        await startRegenerateRunOwned(session, get, guardedSet, runId, { ...options, retriedBy }, inputs);
-        return true;
+        return await startRegenerateRunOwned(session, get, guardedSet, runId, { ...options, retriedBy }, inputs) ?? 'done';
     }, options.editedPrompt ? 'edit' : 'retry', false, goesOn);
-    return done ? 'done' : 'refused';
+    return outcome ?? 'refused';
 }
 
 /**

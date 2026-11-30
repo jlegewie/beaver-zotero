@@ -585,7 +585,13 @@ export class OutgoingMessages {
             threadId: null,
             threadName: null,
             reason: null,
-            deletedChat: { name: gone.name, deletedHere: gone.deletedHere },
+            deletedChat: {
+                threadId: gone.threadId,
+                name: gone.name,
+                deletedHere: gone.deletedHere,
+                // A delete here the server has not confirmed (under way, or failed).
+                unconfirmed: gone.deletedHere !== false && !Zotero.Beaver?.presence?.isDeleted(gone.threadId),
+            },
         }, from);
     }
 
@@ -596,7 +602,9 @@ export class OutgoingMessages {
      */
     private keepAndTell(message: UnsentMessage, notice: UnsentNotice | null, from?: string): void {
         const sender = message.windowId && this.host.viewer(message.windowId) ? message.windowId : null;
-        const draft = notice ? { ...message.draft, notice: unsentWhy(notice.reason, notice.deletedChat) } : message.draft;
+        const draft = notice
+            ? { ...message.draft, notice: unsentWhy(notice.reason, notice.deletedChat), ...(notice.deletedChat ? { deletedChat: { ...notice.deletedChat } } : {}) }
+            : message.draft;
         this.unsent.keep({ ...message, windowId: sender, draft }, from);
         if (!sender || !notice) return;
         try {

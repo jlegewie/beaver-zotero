@@ -20,18 +20,17 @@
  * The results are also stored in a preference, so a result Zotero applied as
  * it quit, or one the server never acknowledged before it quit, is shown and
  * sent after the next start, once its account is signed in. The stored copy
- * is bounded in number, age and size.
+ * is bounded in number, age and size. Each write merges what the preference
+ * holds, and loading a chat or signing in reads it again (`resume`): an
+ * instance of the plugin still shutting down as the next one starts (an
+ * update, a reload) may store a late result after the new one read it.
  *
  * One rule decides what is kept, stored and sent (`admissible`): a result
- * belongs to the account that ran it, and is kept only for the account this
- * instance follows (the one signed in, or with nobody signed in the last one
- * that was) and only while every library searchable when its run started is
- * still in that account's scope. Signing out and back in keeps it. A
- * different account signing in drops the others' results (`keepOnly`), and a
- * report that arrives later for a replaced account is dropped too; a library
- * leaving the scope drops every result whose run started with that library
- * searchable, whether or not its write touched it (`dropExcluded`). Only
- * the signed-in account's results are shown and sent.
+ * belongs to the account that ran it, and is shown and sent only while that
+ * account is signed in and every library searchable when its run started is
+ * still in its scope. It is kept across sign-out and other accounts signing
+ * in, and dropped only when a library of its run leaves its account's scope
+ * (`dropExcluded`), its chat is deleted, or it expires.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -147,20 +146,20 @@ export function currentRunScope(): RunScope {
  * result does not list the libraries it touched, so one excluded library
  * blocks all of it.
  */
-function mayLeaveComputer(entry: UnrecordedResult, now: RunScope): boolean {
+export function mayLeaveComputer(entry: RunScope, now: RunScope): boolean {
     const searchable = now.libraries;
     return entry.userId === now.userId && !!entry.libraries && !!searchable && entry.libraries.every((id) => searchable.includes(id));
 }
 
 /**
- * Whether a result may be kept under `judge`: same account, and every library
- * searchable at run start still in scope. An unknown account or scope rules
- * nothing out.
+ * Whether a result may be kept under `now`: every library searchable at run
+ * start is still in its account's scope. Only the signed-in account's scope is
+ * known, so another account's result, or any while the scope loads, is kept.
  */
-function admissible(entry: UnrecordedResult, judge: RunScope): boolean {
-    if (judge.userId !== null && entry.userId !== judge.userId) return false;
-    const scope = judge.libraries;
-    return !scope || !entry.libraries || entry.libraries.every((id) => scope.includes(id));
+function admissible(entry: UnrecordedResult, now: RunScope): boolean {
+    const scope = now.libraries;
+    if (!now.userId || entry.userId !== now.userId || !scope) return true;
+    return !entry.libraries || entry.libraries.every((id) => scope.includes(id));
 }
 
 /** Whether `action` is still undecided on the server, i.e. waiting for its result to be recorded. */
@@ -184,11 +183,9 @@ export class UnrecordedResults {
     private readonly results = new Map<string, UnrecordedResult>();
     private readonly sending = new Map<string, Promise<void>>();
     private readonly wakers = new Set<() => void>();
+    /** Results this instance stopped keeping, so a stored copy another instance wrote does not bring them back. */
+    private readonly forgotten = new Set<string>();
     private disposed = false;
-    /** The account whose results are kept: the signed-in one, or the last one. */
-    private owner: string | null = null;
-    /** The owner's last known searchable libraries. */
-    private ownerScope: number[] | null = null;
 
     /**
      * `publish` delivers events to the run's chat; it is awaited, so the chat
@@ -222,11 +219,14 @@ export class UnrecordedResults {
             threadId,
             keptAt,
         }]);
-        const judge = this.judge();
-        const kept = entries.filter(([, entry]) => admissible(entry, judge));
-        if (kept.length < entries.length) logger(`unrecordedResults: not keeping results of run ${info.runId}: its account or a library is no longer in scope`, 1);
+        const now = currentRunScope();
+        const kept = entries.filter(([, entry]) => admissible(entry, now));
+        if (kept.length < entries.length) logger(`unrecordedResults: not keeping results of run ${info.runId}: a library is no longer in scope`, 1);
         if (kept.length === 0) return;
-        for (const [id, entry] of kept) this.results.set(id, entry);
+        for (const [id, entry] of kept) {
+            this.results.set(id, entry);
+            this.forgotten.delete(id);
+        }
         this.store();
         // Reported during shutdown (a late write): stored for the next start.
         if (this.disposed) return;
@@ -254,36 +254,19 @@ export class UnrecordedResults {
     /** Stop keeping `actionIds` without storing; returns whether any was kept. */
     private drop(actionIds: readonly string[]): boolean {
         let changed = false;
-        for (const id of actionIds) changed = this.results.delete(id) || changed;
+        for (const id of actionIds) {
+            this.forgotten.add(id);
+            changed = this.results.delete(id) || changed;
+        }
         return changed;
     }
 
-    /** `userId` signed in: drop other accounts' results (`admissible`). */
-    keepOnly(userId: string): void {
-        if (this.owner !== userId) this.ownerScope = null;
-        this.owner = userId;
-        this.dropExcluded();
-    }
-
-    /** Drop results that are no longer `admissible` (another account's, or touching a library that left scope). */
+    /** Drop results that are no longer `admissible` (a library of their run left the signed-in account's scope). */
     dropExcluded(): void {
-        const judge = this.judge();
-        this.forget([...this.results].filter(([, entry]) => !admissible(entry, judge)).map(([id]) => id));
-    }
-
-    /**
-     * The account and scope to judge results by: the signed-in account and
-     * its scope, or the last known ones while nobody is signed in or the scope
-     * is loading.
-     */
-    private judge(): RunScope {
         const now = currentRunScope();
-        if (now.userId) {
-            if (now.userId !== this.owner) this.ownerScope = null;
-            this.owner = now.userId;
-            if (now.libraries) this.ownerScope = [...now.libraries];
-        }
-        return { userId: this.owner, libraries: this.ownerScope };
+        this.forget([...this.results].filter(([, entry]) => !admissible(entry, now)).map(([id]) => id));
+        // And from the stored copy, which may hold results this instance never loaded.
+        if (this.storedElsewhere().pruned) this.store();
     }
 
     /**
@@ -294,6 +277,8 @@ export class UnrecordedResults {
     forgetChat(threadId: string): void {
         const ids = [...this.results].filter(([, entry]) => entry.threadId === threadId).map(([id]) => id);
         this.forget(ids);
+        // And from the stored copy, which may hold its results this instance never loaded.
+        if (this.storedElsewhere().pruned) this.store();
     }
 
     /**
@@ -302,6 +287,17 @@ export class UnrecordedResults {
      * account may have signed in again.
      */
     resume(): void {
+        const loaded = this.load();
+        // Stored by another instance since this one started: shown at once,
+        // before the server has them, like a result kept here.
+        const userId = signedInUserId();
+        const byRun = new Map<string, Array<[string, UnrecordedResult]>>();
+        for (const loadedEntry of loaded) {
+            if (loadedEntry[1].userId === userId) byRun.set(loadedEntry[1].runId, [...(byRun.get(loadedEntry[1].runId) ?? []), loadedEntry]);
+        }
+        for (const [runId, entries] of byRun) {
+            void this.tell({ kind: 'recorded', runId, threadId: entries.find(([, entry]) => entry.threadId)?.[1].threadId ?? null, entries });
+        }
         this.retryNow();
         for (const runId of new Set([...this.entries().values()].map((entry) => entry.runId))) void this.send(runId);
     }
@@ -317,31 +313,53 @@ export class UnrecordedResults {
         this.retryNow();
     }
 
-    private load(): void {
-        if (!this.storage) return;
+    /** Keep the stored results this instance neither holds nor stopped keeping; returns them. */
+    private load(): Array<[string, UnrecordedResult]> {
+        const { entries: loaded, pruned } = this.storedElsewhere();
+        for (const [id, entry] of loaded) this.results.set(id, entry);
+        // Rewrite the stored copy without what was left out.
+        if (pruned) this.store();
+        return loaded;
+    }
+
+    /**
+     * Stored results, within the age bound, that this instance neither holds
+     * nor stopped keeping: those of the last start, or of another instance of
+     * the plugin. Those of a chat deleted since, or whose libraries left their
+     * account's scope, are left out, as they are from what this instance keeps.
+     */
+    private storedElsewhere(): { entries: Array<[string, UnrecordedResult]>; pruned: boolean } {
+        if (!this.storage) return { entries: [], pruned: false };
         try {
             const value: unknown = JSON.parse(this.storage.read() || '[]');
-            if (!Array.isArray(value)) return;
+            if (!Array.isArray(value)) return { entries: [], pruned: false };
             const oldest = Date.now() - MAX_STORED_AGE_MS;
-            for (const stored of value) {
-                if (isStoredResult(stored) && stored[1].keptAt! >= oldest) this.results.set(stored[0], stored[1]);
-            }
+            const now = currentRunScope();
+            const presence = Zotero.Beaver?.presence;
+            const unknown = value.filter((stored): stored is [string, UnrecordedResult] => isStoredResult(stored)
+                && stored[1].keptAt! >= oldest && !this.results.has(stored[0]) && !this.forgotten.has(stored[0]));
+            const entries = unknown.filter(([, entry]) => admissible(entry, now) && !(entry.threadId && presence?.isDeleted(entry.threadId)));
+            return { entries, pruned: entries.length < unknown.length };
         } catch (error) {
             logger(`unrecordedResults: reading the stored results failed: ${error}`, 1);
+            return { entries: [], pruned: false };
         }
     }
 
     /**
-     * Persist admissible results with a known account and scope, newest first,
-     * within the bounds. The only writer of the stored copy.
+     * Persist admissible results with a known account and scope, with those
+     * stored by another instance, newest first, within the bounds. The only
+     * writer of the stored copy.
      */
     private store(): void {
         if (!this.storage) return;
-        const judge = this.judge();
+        const now = currentRunScope();
         const oldest = Date.now() - MAX_STORED_AGE_MS;
-        const candidates = [...this.results]
+        const presence = Zotero.Beaver?.presence;
+        const candidates = [...this.results, ...this.storedElsewhere().entries]
             .filter(([, entry]) => entry.userId && entry.libraries && !entry.unknownToServer && (entry.keptAt ?? 0) >= oldest)
-            .filter(([, entry]) => admissible(entry, judge))
+            // A chat deleted since: also when an instance shutting down still holds its results.
+            .filter(([, entry]) => admissible(entry, now) && !(entry.threadId && presence?.isDeleted(entry.threadId)))
             .sort(([, a], [, b]) => (b.keptAt ?? 0) - (a.keptAt ?? 0));
         // Take the newest that fit; skip any single entry that is too large.
         const kept: Array<[string, UnrecordedResult]> = [];

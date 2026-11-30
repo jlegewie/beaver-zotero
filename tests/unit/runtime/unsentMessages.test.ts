@@ -153,7 +153,7 @@ describe('a message that was not sent', () => {
     describe('of a chat deleted since, kept for a new chat', () => {
         it('names the deleted chat in a notice of a window that shows another chat, whose button starts a new chat', async () => {
             kept.keep({ threadId: null, windowId: 'window-1', draft: draft() });
-            createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { name: 'Methods', deletedHere: false } });
+            createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-deleted', name: 'Methods', deletedHere: false } });
             await tick();
             expect(store.get(currentMessageContentAtom)).toBe('');
             expect(store.get(popupMessagesAtom)[0]).toMatchObject({
@@ -164,11 +164,81 @@ describe('a message that was not sent', () => {
             expect(kept.list()).toMatchObject([{ threadId: null }]);
         });
 
+        describe('in a window still showing the chat being deleted', () => {
+            let deletion: 'under way' | 'deleted' | 'failed';
+            let endDeletion: () => void;
+            const end = (outcome: 'deleted' | 'failed') => { deletion = outcome; endDeletion(); };
+            beforeEach(() => {
+                deletion = 'under way';
+                const ended = new Promise<void>((resolve) => { endDeletion = resolve; });
+                (globalThis as any).Zotero.Beaver.presence = {
+                    deletionEnded: () => ended,
+                    isDeleted: () => deletion === 'deleted',
+                };
+                onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.presence; });
+                kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ fromDeletedChat: true }) });
+            });
+            const notices = () => store.get(popupMessagesAtom).filter((popup) => popup.title === 'Message not sent');
+
+            it('says nothing once the delete went through: the new chat the window moves to takes the message and says so', async () => {
+                createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-1', name: 'Methods', deletedHere: true, unconfirmed: true } });
+                await tick();
+                expect(notices()).toEqual([]);
+                end('deleted');
+                await tick();
+                expect(notices()).toEqual([]);
+                expect(kept.list()).toMatchObject([{ threadId: null }]);
+            });
+
+            it('says where the message is when the window went to another chat before the delete went through', async () => {
+                createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-1', name: 'Methods', deletedHere: true, unconfirmed: true } });
+                await tick();
+                chatStore().set(currentThreadIdAtom, 'thread-2');
+                end('deleted');
+                await tick();
+                // The delete went through by the time the notice shows: it names the chat.
+                expect(notices()).toEqual([expect.objectContaining({ text: '“Methods” was deleted. Your message is in the message box of your next new chat.', button: expect.objectContaining({ text: 'New chat' }) })]);
+            });
+
+            it('says where the message is once the delete failed and the window stays on the chat', async () => {
+                createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-1', name: 'Methods', deletedHere: true, unconfirmed: true } });
+                await tick();
+                expect(notices()).toEqual([]);
+                end('failed');
+                await tick();
+                // The delete was under way when the message was kept, and failed: nothing says it was deleted.
+                expect(notices()).toEqual([expect.objectContaining({ text: 'Your message is in the message box of your next new chat.', button: expect.objectContaining({ text: 'New chat' }) })]);
+            });
+        });
+
+        it('says nothing of the deletion in a window showing another chat while the delete is still under way', async () => {
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draft() });
+            createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-deleted', name: 'Methods', deletedHere: true, unconfirmed: true } });
+            await tick();
+            expect(store.get(popupMessagesAtom)[0]).toMatchObject({ text: 'Your message is in the message box of your next new chat.', button: { text: 'New chat' } });
+        });
+
+        it.each([
+            ['went through', true, '“Methods” was deleted. Your message is back in the message box.'],
+            ['failed', false, 'Your message is back in the message box.'],
+        ])('names the deletion when put back in a new chat only if the delete under way as it was kept %s', async (_case, deleted, text) => {
+            (globalThis as any).Zotero.Beaver.presence = { isDeleted: () => deleted };
+            onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.presence; });
+            chatStore().set(currentThreadIdAtom, null);
+            kept.keep({ threadId: null, windowId: 'window-1', draft: draft({
+                fromDeletedChat: true,
+                notice: '',
+                deletedChat: { threadId: 'thread-deleted', name: 'Methods', deletedHere: true, unconfirmed: true },
+            }) });
+            expect(await store.set(takeUnsentMessageAtom, null)).toBe(true);
+            expect(store.get(popupMessagesAtom)).toEqual([expect.objectContaining({ title: 'Message not sent', text })]);
+        });
+
         it('goes straight into the message box of an empty new chat the window shows, which says so', async () => {
             chatStore().set(currentThreadIdAtom, null);
             kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ fromDeletedChat: true, notice: 'The chat was deleted. ' }) });
             publish(kept);
-            createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { name: null, deletedHere: null } });
+            createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-deleted', name: null, deletedHere: null } });
             await tick();
             expect(store.get(currentMessageContentAtom)).toBe('hello');
             expect(store.get(popupMessagesAtom)).toEqual([
@@ -196,7 +266,7 @@ describe('a message that was not sent', () => {
         onTestFinished(() => chatStore().set(activeRunAtom, null));
         kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ fromDeletedChat: true }) });
         publish(kept);
-        createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { name: 'Methods', deletedHere: false } });
+        createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-deleted', name: 'Methods', deletedHere: false } });
         await tick();
         expect(store.get(currentMessageContentAtom)).toBe('');
         expect(store.get(popupMessagesAtom)[0]).toMatchObject({ button: { text: 'New chat' } });

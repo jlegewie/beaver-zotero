@@ -24,6 +24,7 @@ import {
     isManageCollectionsAgentAction,
     isManageTagsAgentAction,
     isOrganizeItemsAgentAction,
+    isUndoable,
 } from '@beaver/agent-core/agents/agentActionTypes';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { LibraryOperationMap, LibraryOperationName } from '../libraryOperations';
@@ -57,7 +58,21 @@ export async function undoByOneOperation(action: AgentAction, run: RunOperation,
 }
 
 /**
- * Undo all applied agent actions from removed runs in reverse chronological order.
+ * Whether a retry that removes `action`'s run undoes it: its change is in the
+ * library (`isUndoable`, also an error that kept its result) and, for the
+ * annotation types, its result names what it created.
+ */
+export function retryUndoes(action: AgentAction): boolean {
+    if (!isUndoable(action)) return false;
+    // Judged on the result alone: the status was checked above.
+    const withResult = { ...action, status: 'applied' as const };
+    if (isCreateAnnotationsAgentAction(action)) return hasAppliedBulkAnnotations(withResult);
+    if (isAnnotationAgentAction(action)) return hasAppliedZoteroItem(withResult);
+    return true;
+}
+
+/**
+ * Undo the changes of removed runs (`retryUndoes`) in reverse chronological order.
  *
  * A single ordered loop is required because actions have cross-type dependencies.
  * Undoing in reverse chronological order restores the original state.
@@ -67,19 +82,11 @@ export async function undoByOneOperation(action: AgentAction, run: RunOperation,
 export async function undoAppliedActions(actions: AgentAction[], context: UndoContext): Promise<void> {
     const run: RunOperation = (name, args) => Zotero.Beaver.libraryOperations.run(name, args, context.mutation);
 
-    // Filter applied actions, keeping their original array position as the
-    // tiebreaker for chronological ordering.
+    // Keep each action's original array position as the tiebreaker for
+    // chronological ordering.
     const indexed = actions
         .map((action, index) => ({ action, index }))
-        .filter(({ action }) => {
-            if (isCreateAnnotationsAgentAction(action)) {
-                return hasAppliedBulkAnnotations(action);
-            }
-            if (isAnnotationAgentAction(action)) {
-                return hasAppliedZoteroItem(action);
-            }
-            return action.status === 'applied';
-        });
+        .filter(({ action }) => retryUndoes(action));
 
     // Sort reverse-chronologically by `created_at`, falling back to array
     // position (which reflects insertion order in the chat's actions).

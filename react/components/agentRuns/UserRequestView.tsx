@@ -611,9 +611,10 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         // Regeneration bailed out and this message is still the thread's. On
         // the committed path this component is already gone.
         setSubmittedPrompt(null);
-        // Refused before anything changed (the chat is busy, or too many
-        // chats are working): the edit goes back in the editor.
-        if (outcome === 'refused' && stays) {
+        // Refused or canceled before anything changed (the chat is busy, too
+        // many chats are working, or the user canceled the undo
+        // confirmation): the edit goes back in the editor.
+        if ((outcome === 'refused' || outcome === 'canceled') && stays) {
             setEditedContent(content);
             setEditedPills(pills);
             openEditSession();

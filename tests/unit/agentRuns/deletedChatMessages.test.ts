@@ -165,7 +165,7 @@ describe('a message whose chat turns out to be deleted', () => {
         // Its window, while open, is told where the message is (a window that
         // moves to a new chat takes it there, which closes the notice).
         const told = (sender.messageNotSent as ReturnType<typeof vi.fn>).mock.calls.filter(([notice]) => notice.deletedChat);
-        expect(told).toEqual(where === 'closed' ? [] : [[expect.objectContaining({ threadId: null, deletedChat: { name: 'Methods review', deletedHere } })]]);
+        expect(told).toEqual(where === 'closed' ? [] : [[expect.objectContaining({ threadId: null, deletedChat: { threadId: THREAD, name: 'Methods review', deletedHere, unconfirmed: deletedHere } })]]);
         expect(other.messageNotSent).not.toHaveBeenCalled();
         // The window's send ending after it, in whatever window state, is not
         // given back to the box, and adds nothing.
@@ -194,7 +194,7 @@ describe('a message whose chat turns out to be deleted', () => {
         repo.markThreadDeleted(THREAD);
         port.keepUnsentMessage(draft, 'This chat is busy');
         expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
-        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: null, deletedChat: { name: null, deletedHere: null } }));
+        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: null, deletedChat: { threadId: THREAD, name: null, deletedHere: null, unconfirmed: false } }));
     });
 
     it('a send refused while its chat is being deleted here goes to a new chat, not back to the box', async () => {
@@ -238,7 +238,7 @@ describe('a message whose chat turns out to be deleted', () => {
         answer({ runs: [], tail_run_id: null, activity: { state: 'idle', run_id: null } });
         await flush();
         expect(runs.listUnsentMessages()).toEqual([{ threadId: null, windowId: 'window-1', content: CONTENT, items: 0 }]);
-        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: null, deletedChat: { name: 'Methods review', deletedHere } }));
+        expect(sender.messageNotSent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: null, deletedChat: { threadId: THREAD, name: 'Methods review', deletedHere, unconfirmed: deletedHere } }));
     });
 
     describe.each([

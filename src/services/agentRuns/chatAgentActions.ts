@@ -266,17 +266,18 @@ export const ACK_NOT_RECORDED = 'ack_not_recorded';
 
 /**
  * Show applied actions the server did not record as failed, keeping their
- * results, so they offer Undo and never a second Apply. The result is sent
- * with the error, so the server's record guards a later apply from any device.
- * Resolves once the server answered.
+ * results, so they offer Undo and never a second Apply. With `send`, the
+ * result is sent with the error, so the server's record guards a later apply
+ * from any device. Resolves once the server answered.
  */
-export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[]): Promise<unknown> {
+export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[], send = true): Promise<unknown> {
     const message = 'Added to your library, but Beaver could not record it';
     const details = { error_code: ACK_NOT_RECORDED };
     const results = new Map(links.map((link) => [link.action_id, link.result_data]));
     changeEach(get, set, (action) => results.has(action.id)
         ? { ...action, status: 'error' as ActionStatus, result_data: results.get(action.id), error_message: message, error_details: details }
         : action);
+    if (!send) return Promise.resolve();
     return Promise.all(links.map((link) => sendChange(set, [link.action_id], () => agentActionsService.updateAction(link.action_id, {
         status: 'error',
         error_message: message,

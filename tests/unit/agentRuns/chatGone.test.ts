@@ -200,7 +200,7 @@ describe('a chat found gone on the server', () => {
             if (_case === 'a message the window sent') {
                 // Kept for a new chat, and its window told so.
                 expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: null, content: 'typed' })]);
-                expect(sender.messageNotSent).toHaveBeenCalledWith(expect.objectContaining({ deletedChat: { name: 'old', deletedHere: false } }));
+                expect(sender.messageNotSent).toHaveBeenCalledWith(expect.objectContaining({ deletedChat: expect.objectContaining({ name: 'old', deletedHere: false }) }));
             }
         });
     });

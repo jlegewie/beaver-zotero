@@ -12,7 +12,7 @@ import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agen
 import { messagesOnTheirWayAtom } from './messagesOnTheirWay';
 import type { SlashCommandDescriptor } from '@beaver/agent-ui/composer/slashCommands';
 import type { ExternalFileRecord } from '../../src/services/database';
-import type { UnsentDraft, UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
+import { restoredNotice, type UnsentDraft, type UnsentItemRef } from '../../src/services/agentRuns/unsentMessages';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { tryGetWindowRuntime } from '../runtime/windowRuntime';
@@ -127,8 +127,9 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
         set(currentMessageContentAtom, [content, draft.content].filter((text) => text.trim()).join('\n\n'));
         set(currentMessagePillsAtom, [...get(currentMessagePillsAtom), ...(draft.pills as SlashCommandDescriptor[])]);
     }
-    if (joined || draft.notice !== undefined) {
-        set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Message not sent', text: `${draft.notice ?? ''}Your message is back in the message box.`, expire: true });
+    const notice = restoredNotice(draft);
+    if (joined || notice !== undefined) {
+        set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Message not sent', text: `${notice ?? ''}Your message is back in the message box.`, expire: true });
     }
 
     const items = get(currentMessageItemsAtom);

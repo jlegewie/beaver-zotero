@@ -26,6 +26,8 @@ export class ThreadPresence {
     private deleted = new Set<string>();
     /** Chats being deleted, by reservation token: no new claim on them. */
     private deleting = new Map<string, number>();
+    /** Waiters for the end of each chat's deletion (`deletionEnded`). */
+    private deletionWaiters = new Map<string, Array<() => void>>();
     private listeners = new Set<(snapshot: ThreadPresenceSnapshot) => void>();
 
     /**
@@ -66,6 +68,7 @@ export class ThreadPresence {
         this.history.clear();
         this.deleted.clear();
         this.deleting.clear();
+        for (const threadId of [...this.deletionWaiters.keys()]) this.wakeDeletionWaiters(threadId);
         this.publish();
     }
     claim(
@@ -121,7 +124,24 @@ export class ThreadPresence {
     }
     /** End a deletion, successful or not; the chat is claimable again unless deleted. */
     endDeletion(reservation: DeletionReservation): void {
-        if (this.holdsDeletion(reservation)) this.deleting.delete(reservation.threadId);
+        if (!this.holdsDeletion(reservation)) return;
+        this.deleting.delete(reservation.threadId);
+        this.wakeDeletionWaiters(reservation.threadId);
+    }
+    /**
+     * Resolves once no delete of `threadId` is under way: at once if none is,
+     * else when it ends, successful or not (`isDeleted` tells which).
+     */
+    deletionEnded(threadId: string): Promise<void> {
+        if (!this.deleting.has(threadId)) return Promise.resolve();
+        return new Promise((resolve) => {
+            this.deletionWaiters.set(threadId, [...(this.deletionWaiters.get(threadId) ?? []), resolve]);
+        });
+    }
+    private wakeDeletionWaiters(threadId: string): void {
+        const waiters = this.deletionWaiters.get(threadId) ?? [];
+        this.deletionWaiters.delete(threadId);
+        for (const wake of waiters) wake();
     }
     owns(claim: ThreadClaim): boolean {
         return (

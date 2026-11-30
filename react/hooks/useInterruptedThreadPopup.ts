@@ -8,11 +8,11 @@ import { preferencesRevisionAtom } from '../atoms/preferences';
  * and shows a floating popup whose button reopens the thread.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { isAuthenticatedAtom, userIdAtom } from '../atoms/auth';
 import { currentThreadIdAtom } from '../atoms/threads';
-import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom } from '../atoms/floatingPopup';
+import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
 import { eventManager } from '../events/eventManager';
 import { ArrowRightIcon } from '../components/icons/icons';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -29,8 +29,20 @@ export function useInterruptedThreadPopup() {
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const floatingPopupMessages = useAtomValue(floatingPopupMessagesAtom);
     const addFloatingPopupMessage = useSetAtom(addFloatingPopupMessageAtom);
+    const removeFloatingPopupMessage = useSetAtom(removeFloatingPopupMessageAtom);
     const jotaiStore = useStore();
     const revision = useAtomValue(preferencesRevisionAtom);
+    /** The account whose chat the popup offers, while it is up. */
+    const shownFor = useRef<string | null>(null);
+
+    // The popup offers a chat of the account it was shown under: signing out,
+    // or another account signing in, closes it.
+    useEffect(() => {
+        if (shownFor.current === null || shownFor.current === userId) return;
+        shownFor.current = null;
+        removeFloatingPopupMessage(INTERRUPTED_THREAD_POPUP_ID);
+    }, [userId, removeFloatingPopupMessage]);
+
     useEffect(() => {
         if (jotaiStore.get(floatingPopupMessagesAtom).some(msg => msg.id === INTERRUPTED_THREAD_POPUP_ID)) return;
 
@@ -67,6 +79,7 @@ export function useInterruptedThreadPopup() {
         if (interrupted.threadId === currentThreadId) return;
 
         logger(`useInterruptedThreadPopup: Offering to reopen thread ${interrupted.threadId}`);
+        shownFor.current = userId;
 
         addFloatingPopupMessage({
             id: INTERRUPTED_THREAD_POPUP_ID,

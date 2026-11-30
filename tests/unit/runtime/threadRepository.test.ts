@@ -514,6 +514,80 @@ describe("shared thread cache", () => {
         expect(Zotero.Beaver.presence.isDeleted('t')).toBe(true);
     });
 
+    describe('a chat waiting for the user that the server no longer lists (deleted on another device)', () => {
+        const waiting = (id: string, updatedAt: string) => ({ ...entity, id, updatedAt, awaitingInput: { ask_user_question: 1 } });
+        const awaiting = (id: string) => repo.getSnapshot().entities.get(id)?.awaitingInput ?? null;
+
+        it('stops waiting once a first page that reaches back past it comes without it', async () => {
+            repo.upsertThreads({ threads: [waiting('gone', '2026-09-05'), waiting('older', '2026-08-01')], stamp: repo.stamp() });
+            api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: 't', has_more: true });
+
+            await repo.loadThreadPage({ ...params, force: true });
+            expect(awaiting('gone')).toBeNull();
+            // Older than the page's oldest row: it may be on a later page.
+            expect(awaiting('older')).toEqual({ ask_user_question: 1 });
+
+            // The whole list in one page: every chat it does not have is gone.
+            api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });
+            await repo.loadThreadPage({ ...params, force: true });
+            expect(awaiting('older')).toBeNull();
+        });
+
+        it('is left alone by a search, and by a page that returns it', async () => {
+            repo.upsertThreads({ threads: [waiting('gone', '2026-09-05')], stamp: repo.stamp() });
+            api.searchThreads = vi.fn().mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });
+            await repo.loadThreadPage({ ...params, key: 'u|search', query: 'old', force: true });
+            expect(awaiting('gone')).toEqual({ ask_user_question: 1 });
+
+            api.getPaginatedThreads.mockResolvedValue({ data: [{ ...row(), id: 'gone', updated_at: '2026-09-05', awaiting_input: { ask_user_question: 1 } }], next_cursor: null, has_more: false });
+            await repo.loadThreadPage({ ...params, force: true });
+            expect(awaiting('gone')).toEqual({ ask_user_question: 1 });
+        });
+
+        it('clears a chat started here once a page has returned it, then no longer does', async () => {
+            vi.useFakeTimers();
+            try {
+                repo.rememberNewChat('mine', 'Mine');
+                api.getPaginatedThreads.mockResolvedValue({ data: [{ ...row(), id: 'mine', updated_at: '2026-09-05' }], next_cursor: null, has_more: false });
+                await repo.loadThreadPage({ ...params, force: true });
+                repo.setAwaitingInput('mine', { ask_user_question: 1 });
+                vi.advanceTimersByTime(16_000);
+                // Deleted on another device.
+                api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });
+                await repo.loadThreadPage({ ...params, force: true });
+                expect(awaiting('mine')).toBeNull();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('clears a chat started here that a later page returned, once a first page no longer does', async () => {
+            vi.useFakeTimers();
+            try {
+                api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: 't', has_more: true });
+                await repo.loadThreadPage({ ...params, force: true });
+                repo.rememberNewChat('mine', 'Mine');
+                api.getPaginatedThreads.mockResolvedValue({ data: [{ ...row(), id: 'mine', updated_at: '2026-09-05' }], next_cursor: null, has_more: false });
+                await repo.loadMoreThreads({ key: params.key, query: '' });
+                repo.setAwaitingInput('mine', { ask_user_question: 1 });
+                vi.advanceTimersByTime(16_000);
+                api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });
+                await repo.loadThreadPage({ ...params, force: true });
+                expect(awaiting('mine')).toBeNull();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('is left alone while its parked cards were just set here', async () => {
+            repo.upsertThreads({ threads: [{ ...entity, id: 'parked', updatedAt: '2026-09-05' }], stamp: repo.stamp() });
+            repo.setAwaitingInput('parked', { ask_user_question: 1 });
+            api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });
+            await repo.loadThreadPage({ ...params, force: true });
+            expect(awaiting('parked')).toEqual({ ask_user_question: 1 });
+        });
+    });
+
     it('keeps the cards a chat parked on, set here, over a list load that read the chat before it parked', () => {
         vi.useFakeTimers();
         try {

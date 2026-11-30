@@ -7,6 +7,26 @@ beforeEach(() => {
     presence.reset(3);
 });
 describe("instance thread admission", () => {
+    it("tells waiters when a chat's delete ends, whatever its outcome, and at once when none is under way", async () => {
+        const presence = new ThreadPresence();
+        presence.reset(1);
+        let ended = false;
+        await presence.deletionEnded("t");
+        const reservation = presence.reserveDeletion("t", 1)!;
+        void presence.deletionEnded("t").then(() => { ended = true; });
+        await Promise.resolve();
+        expect(ended).toBe(false);
+        presence.endDeletion(reservation);
+        await Promise.resolve();
+        expect(ended).toBe(true);
+        // An account change ends every delete under way.
+        presence.reserveDeletion("u", 1);
+        let reset = false;
+        void presence.deletionEnded("u").then(() => { reset = true; });
+        presence.reset(2);
+        await Promise.resolve();
+        expect(reset).toBe(true);
+    });
     it("admits exactly one simultaneous writer", async () => {
         const claims = await Promise.all(
             ["a", "b"].map((id) =>

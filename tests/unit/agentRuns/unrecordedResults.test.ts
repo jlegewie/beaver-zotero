@@ -326,17 +326,22 @@ describe('results of writes that never reached the server', () => {
         }
     });
 
-    it('are not kept for an account another one replaced before they were reported', async () => {
+    it('reported once another account signed in are kept for the account that ran them, and shown and sent once it is back', async () => {
         let userId = 'user-b';
         (globalThis as any).Zotero.Beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
         try {
-            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] } as any);
             // The run started under user A; the report arrives once user B signed in.
             await results.record(info, { userId: 'user-a', libraries: [] });
             expect(ack).not.toHaveBeenCalled();
             expect(results.get('action-1')).toBeUndefined();
             expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('error');
+            // User A back: the card shows the write applied, and the result is recorded.
             userId = 'user-a';
+            expect(withUnrecordedResults([unconfirmed], new Set(['run-1']))[0].status).toBe('applied');
+            results.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(ack).toHaveBeenCalledExactlyOnceWith('run-1', [{ action_id: 'action-1', result_data: { zotero_key: 'NOTE1234' } }], expect.objectContaining({ onlyUndecided: true }));
             expect(results.get('action-1')).toBeUndefined();
         } finally {
             delete (globalThis as any).Zotero.Beaver.account;
@@ -444,51 +449,157 @@ describe('results of writes kept across a restart', () => {
         after.dispose();
     });
 
-    it('are dropped, never sent, once another account signs in', async () => {
+    it('stay stored and unsent while another account is signed in, and are sent once theirs signs in again', async () => {
         await keptAtQuit();
         const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
         userId = 'user-b';
+        (globalThis as any).Zotero.Beaver.searchableLibraryIds = [7];
         const after = new UnrecordedResults(() => {}, storage);
+        // Another account's scope says nothing about the result's libraries.
+        after.dropExcluded();
         after.resume();
         await vi.advanceTimersByTimeAsync(0);
         expect(ack).not.toHaveBeenCalled();
-        after.keepOnly('user-b');
-        expect(stored).toBe('');
+        expect(after.get('action-1')).toBeUndefined();
+        expect(JSON.parse(stored)).toHaveLength(1);
         userId = 'user-a';
+        (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
+        after.dropExcluded();
         after.resume();
         await vi.advanceTimersByTimeAsync(0);
-        expect(ack).not.toHaveBeenCalled();
+        expect(ack).toHaveBeenCalledOnce();
+        expect(stored).toBe('');
         after.dispose();
+    });
+
+    describe('stored by an instance of the plugin still shutting down as the next one started (an update, a reload)', () => {
+        const second = { runId: 'run-2', actions: [{ actionId: 'action-2', resultData: { zotero_key: 'NOTE5678' } }] };
+
+        it('survive the new instance\'s stores, and are sent once it loads a chat', async () => {
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const old = new UnrecordedResults(() => {}, storage);
+            old.dispose();
+            // The new instance reads the stored copy before the old one's late write.
+            const current = new UnrecordedResults(() => {}, storage);
+            await old.record(info, runScope(), 'thread-1');
+            void current.record(second, runScope(), 'thread-2');
+            await vi.advanceTimersByTimeAsync(0);
+            expect((JSON.parse(stored) as Array<[string]>).map(([id]) => id).sort()).toEqual(['action-1', 'action-2']);
+
+            vi.restoreAllMocks();
+            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
+            current.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(ack.mock.calls.map(([runId]) => runId).sort()).toEqual(['run-1', 'run-2']);
+            expect(stored).toBe('');
+            current.dispose();
+        });
+
+        it('are shown at once in the chat of their run when a chat load finds them', async () => {
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const old = new UnrecordedResults(() => {}, storage);
+            old.dispose();
+            const events: any[] = [];
+            const current = new UnrecordedResults((event) => { events.push(event); }, storage);
+            await old.record(info, runScope(), 'thread-1');
+            current.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(events[0]).toMatchObject({ kind: 'recorded', runId: 'run-1', threadId: 'thread-1', entries: [['action-1', expect.objectContaining({ resultData: { zotero_key: 'NOTE1234' } })]] });
+            current.dispose();
+        });
+
+        it.each([
+            ['their chat was deleted since', () => { (globalThis as any).Zotero.Beaver.presence = { isDeleted: (id: string) => id === 'thread-1' }; }],
+            ['their library was excluded since', () => { (globalThis as any).Zotero.Beaver.searchableLibraryIds = [2]; }],
+        ])('are neither loaded nor stored again when %s', async (_case, change) => {
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const old = new UnrecordedResults(() => {}, storage);
+            old.dispose();
+            const current = new UnrecordedResults(() => {}, storage);
+            await old.record(info, runScope(), 'thread-1');
+            change();
+            try {
+                current.resume();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(current.get('action-1')).toBeUndefined();
+                current.forget(['other']);
+                expect(stored).toBe('');
+            } finally {
+                delete (globalThis as any).Zotero.Beaver.presence;
+                (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
+                current.dispose();
+            }
+        });
+
+        it('are dropped from the stored copy when their chat is deleted, though the new instance never loaded them', async () => {
+            vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
+            const old = new UnrecordedResults(() => {}, storage);
+            old.dispose();
+            const current = new UnrecordedResults(() => {}, storage);
+            await old.record(info, runScope(), 'thread-1');
+            (globalThis as any).Zotero.Beaver.presence = { isDeleted: (id: string) => id === 'thread-1' };
+            try {
+                current.forgetChat('thread-1');
+                expect(stored).toBe('');
+                // The old instance, still holding it, stores a late result of another chat.
+                await old.record(second, runScope(), 'thread-2');
+                expect((JSON.parse(stored) as Array<[string]>).map(([id]) => id)).toEqual(['action-2']);
+            } finally {
+                delete (globalThis as any).Zotero.Beaver.presence;
+                current.dispose();
+            }
+        });
+
+        it('do not bring back a result the new instance has since had recorded', async () => {
+            await keptAtQuit();
+            // Both instances read the stored result; the new one has it recorded.
+            const old = new UnrecordedResults(() => {}, storage);
+            old.dispose();
+            const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
+            const current = new UnrecordedResults(() => {}, storage);
+            current.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(ack).toHaveBeenCalledOnce();
+            expect(stored).toBe('');
+
+            // The old instance stores a late result with its copy of the recorded one.
+            await old.record(second, runScope(), 'thread-2');
+            expect(JSON.parse(stored)).toHaveLength(2);
+            current.resume();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(ack.mock.calls.map(([runId]) => runId)).toEqual(['run-1', 'run-2']);
+            expect(stored).toBe('');
+            current.dispose();
+        });
     });
 
     describe('reported late, as a run ends after the account or the library scope changed', () => {
         it.each([
             ['the same account', 'still searchable', true],
             ['the same account', 'excluded since', false],
-            ['an account that replaced it', 'still searchable', false],
+            ['an account that replaced it', 'still searchable', true],
             ['an account that replaced it', 'excluded since', false],
             ['nobody, signed out since', 'still searchable', true],
             ['nobody, signed out since', 'excluded since', false],
-        ])('are kept and stored, with %s signed in and the library %s, only for the account that ran them in its scope', async (account, library, kept) => {
+        ])('with %s signed in and the library %s, are kept for the account that ran them only while its scope covers their libraries', async (account, library, kept) => {
             const results = new UnrecordedResults(() => {}, storage);
             vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
-            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1, 2];
-            results.keepOnly('user-a');
-            if (library === 'excluded since') {
-                (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
-                results.dropExcluded();
-            }
+            const scopeOfA = library === 'excluded since' ? [1] : [1, 2];
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = scopeOfA;
             if (account === 'an account that replaced it') {
                 userId = 'user-b';
-                results.keepOnly('user-b');
+                (globalThis as any).Zotero.Beaver.searchableLibraryIds = [3];
             }
             if (account === 'nobody, signed out since') userId = null;
 
             void results.record(info, { userId: 'user-a', libraries: [1, 2] }, 'thread-1');
             await vi.advanceTimersByTimeAsync(0);
 
-            expect(stored ? JSON.parse(stored) : []).toHaveLength(kept ? 1 : 0);
+            // The account that ran them signs in again; its scope is known.
             userId = 'user-a';
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = scopeOfA;
+            results.dropExcluded();
+            expect(stored ? JSON.parse(stored) : []).toHaveLength(kept ? 1 : 0);
             expect(!!results.get('action-1')).toBe(kept);
             results.dispose();
             (globalThis as any).Zotero.Beaver.searchableLibraryIds = [1];
@@ -500,7 +611,6 @@ describe('results of writes kept across a restart', () => {
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue(ok);
             const after = new UnrecordedResults(() => {}, storage);
             // Signed in, scope known: what it no longer covers goes, then the rest is sent.
-            after.keepOnly('user-a');
             after.dropExcluded();
             after.resume();
             await vi.advanceTimersByTimeAsync(0);

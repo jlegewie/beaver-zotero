@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
-import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isUndoable, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
@@ -520,7 +520,7 @@ describe('an apply whose result the transport refuses because the account change
         });
     };
 
-    it('ends quietly: nothing more is sent for the action under the new account', async () => {
+    it('ends quietly: nothing more is sent for the action under the new account, and the result is kept for the account that applied it', async () => {
         const pending = action();
         const store = chatWith([pending]);
         operations.executeEditNoteAction.mockResolvedValueOnce({ library_id: 1, zotero_key: 'NOTEKEY1' });
@@ -532,9 +532,12 @@ describe('an apply whose result the transport refuses because the account change
         expect(result.fatalError).toBeUndefined();
         expect(agentActionsService.updateAction).not.toHaveBeenCalled();
         expect(store.get(agentActionsInProgressAtom).size).toBe(0);
-        // The previous account's result is not kept for the account signed in now.
-        signedIn = 'user-1';
+        // Neither shown nor sent under the account signed in now.
         expect(kept.get(pending.id)).toBeUndefined();
+        // Back on the account that applied it: shown applied and sent, never applied again.
+        signedIn = 'user-1';
+        expect(kept.get(pending.id)).toMatchObject({ userId: 'user-1', resultData: { library_id: 1, zotero_key: 'NOTEKEY1' } });
+        kept.forget([pending.id]);
     });
 
     it("keeps the result for the account that applied it when it signed out, as a run's own write", async () => {
@@ -687,32 +690,30 @@ describe('an apply whose acknowledgement gets no answer from the server', () => 
         kept.forget(['a', 'b']);
     });
 
-    it('fails as before for a re-apply of an action the server has decided, which it would not record', async () => {
-        const undone: AgentAction = { ...action(), status: 'undone' };
-        const store = chatWith([undone]);
+    it.each([
+        ['a re-apply of an action the server has decided (undone)', 'undone', () => networkError()],
+        ['a re-apply of an action the server has decided (rejected)', 'rejected', () => networkError()],
+        ['an acknowledgement the server refused', 'pending', () => new ApiError(422, 'Unprocessable Entity')],
+    ] as const)('shows %s as an error that keeps its result, on the server too, so it is undone and never applied again', async (_case, status, failure) => {
+        const decided: AgentAction = { ...action(), status };
+        const store = chatWith([decided]);
         operations.executeEditNoteAction.mockResolvedValueOnce(result);
-        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(networkError());
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(failure());
 
-        const applied = await store.set(applyAgentActionsAtom, { actions: [undone], runId: 'run-1' });
+        const applied = await store.set(applyAgentActionsAtom, { actions: [decided], runId: 'run-1' });
 
         expect(applied.applied).toEqual([]);
-        expect(applied.fatalError).toBeTruthy();
-        expect(store.get(threadAgentActionsAtom)[0].status).toBe('error');
-        expect(kept.get(undone.id)).toBeUndefined();
-    });
+        const shown = store.get(threadAgentActionsAtom)[0];
+        expect(shown).toMatchObject({ status: 'error', result_data: result });
+        expect(isUndoable(shown)).toBe(true);
+        // The server's record keeps the result, so a reload offers Undo, not Apply.
+        expect(agentActionsService.updateAction).toHaveBeenCalledWith(decided.id, expect.objectContaining({ status: 'error', result_data: result }));
+        expect(kept.get(decided.id)).toBeUndefined();
 
-    it('fails as before when the server refused the acknowledgement', async () => {
-        const pending = action();
-        const store = chatWith([pending]);
-        operations.executeEditNoteAction.mockResolvedValueOnce(result);
-        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(new ApiError(422, 'Unprocessable Entity'));
-
-        const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
-
-        expect(applied.applied).toEqual([]);
-        expect(applied.fatalError).toBeTruthy();
-        expect(store.get(threadAgentActionsAtom)[0].status).toBe('error');
-        expect(kept.get(pending.id)).toBeUndefined();
+        // A second press of Apply writes nothing.
+        operations.executeEditNoteAction.mockClear();
+        await store.set(applyAgentActionsAtom, { actions: [shown], runId: 'run-1' });
+        expect(operations.executeEditNoteAction).not.toHaveBeenCalled();
     });
 
     it('fails as before when a library left the scope since the apply started', async () => {
@@ -727,8 +728,10 @@ describe('an apply whose acknowledgement gets no answer from the server', () => 
         const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
 
         expect(applied.applied).toEqual([]);
-        expect(store.get(threadAgentActionsAtom)[0].status).toBe('error');
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: result });
         expect(kept.get(pending.id)).toBeUndefined();
+        // The result of a library no longer searchable does not leave this computer.
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
     });
 });
 

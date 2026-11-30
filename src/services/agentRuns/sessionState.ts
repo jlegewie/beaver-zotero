@@ -36,7 +36,7 @@ import {
 import { clearAllPendingTableCardsAtom, pendingTableCardsAtom, tableCardDraftsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { reattachResolutionAtom, runReplacementNotesAtom } from '@beaver/agent-core/run-state/runResolution';
 import { streamQuietAtom } from '@beaver/agent-core/run-state/streamActivity';
-import { clearAllPendingApprovalsAtom, pendingApprovalsAtom, removePendingApprovalAtom } from './pendingApprovals';
+import { clearAllPendingApprovalsAtom, pendingApprovalsAtom, removePendingApprovalAtom, removePendingApprovalsAtom } from './pendingApprovals';
 import {
     clearParkedAnswersAtom,
     syncParkedCardsAtom,
@@ -147,6 +147,7 @@ function sessionWriteAtoms(): ReadonlyArray<readonly [string, SessionWriteAtom]>
     writeEntries ??= Object.entries({
         clearAllPendingApprovals: clearAllPendingApprovalsAtom,
         removePendingApproval: removePendingApprovalAtom,
+        removePendingApprovals: removePendingApprovalsAtom,
         clearAllPendingQuestions: clearAllPendingQuestionsAtom,
         clearAllPendingBatchApprovals: clearAllPendingBatchApprovalsAtom,
         clearAllPendingCreditConfirmations: clearAllPendingCreditConfirmationsAtom,

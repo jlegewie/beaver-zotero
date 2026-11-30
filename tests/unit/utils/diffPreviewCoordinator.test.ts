@@ -75,8 +75,9 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({
 
 // Mock agentActions — provide a real atom for pendingApprovalsAtom so the
 // coordinator can store.get / store.set it via the real Jotai store.
-vi.mock('../../../react/agents/agentActions', () => ({
+vi.mock('../../../react/agents/agentActions', async () => ({
     get pendingApprovalsAtom() { return testPendingApprovalsAtom.ref; },
+    removePendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).removePendingApprovalsAtom,
 }));
 
 // Mock sendApprovalResponseAtom — a real writable atom that records calls.
@@ -290,6 +291,23 @@ describe('diffPreviewCoordinator — handleBannerAction', () => {
             expect(remaining.has('a1')).toBe(false);
             expect(remaining.has('a2')).toBe(false);
             expect(remaining.has('b1')).toBe(true);
+        });
+
+        it('tells every window showing the chat that the answered edits are gone, so each closes its preview of the note', async () => {
+            const session = openChatSession();
+            storeRef.current = session.store;
+            const removed = vi.spyOn(session.host, 'approvalsRemoved');
+            seedApprovals(
+                makePendingApproval({ actionId: 'a1', library_id: 1, zotero_key: 'NOTE_A' }),
+                makePendingApproval({ actionId: 'a2', library_id: 1, zotero_key: 'NOTE_A' }),
+            );
+            await showPreviewOf(1, 'NOTE_A');
+            await capturedHandlers.bannerAction!('rejectAll');
+
+            // Once, with both: a window refreshes its preview from the final state.
+            expect(removed).toHaveBeenCalledOnce();
+            expect(removed.mock.calls[0][0].map((approval: any) => approval.actionId)).toEqual(['a1', 'a2']);
+            expect(storeRef.current.get(pendingApprovalsAtom).size).toBe(0);
         });
 
         it('scopes correctly across different libraries', async () => {

@@ -24,7 +24,7 @@ import { userIdAtom } from '../atoms/auth';
 import { loadThreadAtom, newThreadAtom } from '../atoms/threads';
 import { takeUnsentMessageAtom, unsentNoticeId } from '../atoms/unsentMessages';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { unsentWhy, type UnsentNotice } from '../../src/services/agentRuns/unsentMessages';
+import { deletionAsKnownNow, unsentWhy, type UnsentNotice } from '../../src/services/agentRuns/unsentMessages';
 import { mergeItemsChoicesAtom } from '../atoms/mergeItemsChoices';
 import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
 import { POPUP_MESSAGE_DURATION } from '../types/popupMessage';
@@ -68,10 +68,9 @@ import {
     isEditNoteAgentAction,
     isEditNoteBatchAgentAction,
     isCreateNoteAgentAction,
-    hasAppliedZoteroItem,
-    hasAppliedBulkAnnotations,
     isCreateAnnotationsAgentAction,
 } from '../agents/agentActions';
+import { retryUndoes } from '../../src/services/agentRuns/undoAppliedActions';
 
 /** Applied actions a retry would remove, by kind, for the undo confirmation. */
 interface ActionsToUndo {
@@ -88,15 +87,12 @@ interface ActionsToUndo {
     mergeItems: AgentAction[];
 }
 
-/** Sort the applied actions among `actions` by kind; the rest are left out. */
+/** Sort the actions among `actions` that a retry undoes (`retryUndoes`) by kind; the rest are left out. */
 function appliedActionsByKind(actions: AgentAction[]): ActionsToUndo {
-    const applied = (isKind: (action: AgentAction) => boolean) =>
-        actions.filter(action => isKind(action) && action.status === 'applied');
+    const undone = actions.filter(retryUndoes);
+    const applied = (isKind: (action: AgentAction) => boolean) => undone.filter(isKind);
     return {
-        annotations: actions.filter((action) =>
-            (isAnnotationAgentAction(action) && hasAppliedZoteroItem(action)) ||
-            (isCreateAnnotationsAgentAction(action) && hasAppliedBulkAnnotations(action))
-        ),
+        annotations: applied((action) => isAnnotationAgentAction(action) || isCreateAnnotationsAgentAction(action)),
         annotationEdits: applied(isEditAnnotationsAgentAction),
         metadataEdits: applied(isEditMetadataAgentAction),
         noteEdits: applied(isAnyEditNoteAgentAction),
@@ -134,7 +130,8 @@ function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], removedR
     const changeLines: string[] = [];
     if (annotations.length > 0) {
         const annotationCount = annotations.reduce(
-            (sum, action) => sum + getAppliedPdfAnnotationCount(action),
+            // Counted as applied: an error that kept its result is undone too.
+            (sum, action) => sum + getAppliedPdfAnnotationCount({ ...action, status: 'applied' }),
             0,
         );
         changeLines.push(`• ${annotationCount} PDF annotation${annotationCount === 1 ? '' : 's'}`);
@@ -408,13 +405,26 @@ type Store = ReturnType<typeof createStore>;
  * Another window showing the chat may take it first (`attachUnsentNoticeProjection`).
  */
 async function messageNotSent(view: Store, { threadId, threadName, reason, deletedChat }: UnsentNotice, generation: number): Promise<void> {
+    if (deletedChat && view.get(currentThreadIdAtom) === deletedChat.threadId) {
+        // The window still shows the chat whose delete gave the message up.
+        // Once deleted, the window moves to a new chat, which takes the message
+        // and says why (`attachThreadProjection`); only a delete that failed
+        // leaves it to this notice.
+        const presence = Zotero.Beaver?.presence;
+        await presence?.deletionEnded(deletedChat.threadId);
+        // Still on the chat (its move is on the way) or already moved to a
+        // new chat: that move takes the message. A window the user took to
+        // another chat meanwhile gets the notice.
+        const shown = view.get(currentThreadIdAtom);
+        if (presence?.isDeleted(deletedChat.threadId) && (shown === deletedChat.threadId || shown === null)) return;
+    }
     if (await view.set(takeUnsentMessageAtom, threadId)) return;
     // No notice after an account change, or once another window took the
     // message or it was dropped.
     if (generation !== getCredentialGeneration()) return;
     const runtime = tryGetWindowRuntime(true);
     if (runtime && !Zotero.Beaver?.agentRuns?.peekUnsentMessage(runtime.id, threadId)) return;
-    const why = unsentWhy(reason, deletedChat);
+    const why = unsentWhy(reason, deletedChat && deletionAsKnownNow(deletedChat));
     const name = threadName?.trim() ? `“${threadName.trim()}”` : 'that chat';
     view.set(addPopupMessageAtom, {
         // One per chat; closed once the message is back in any window's box

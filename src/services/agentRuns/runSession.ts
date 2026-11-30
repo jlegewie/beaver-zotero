@@ -48,6 +48,8 @@ export interface SessionHooks {
     capacityRefusal(purpose: WriterPurpose): Refusal | null;
     /** The window whose command the session is handling now, if a window issued one. */
     commandWindow(): string | null;
+    /** Whether a window shows the session's chat (and so reads how a run whose connection was lost ended). */
+    shown(): boolean;
     /**
      * A retry replaced run `runId` with `replacementRunId` (the same message,
      * or with `edited` the user's edit of it, followed like a send).

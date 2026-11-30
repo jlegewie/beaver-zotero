@@ -710,6 +710,15 @@ describe('retry via synchronous truncation', () => {
             expect(store.get(activeRunAtom)).toBeNull();
             expect(threadRunIds()).toEqual(["a", "b", "live"]);
         });
+        it("tells the edit that the undo confirmation was canceled, so its text goes back in the editor", async () => {
+            chatStore().set(threadAgentActionsAtom, [makeAppliedMetadataEdit("action", "b")]);
+            promptConfirmMock.mockReturnValue(1);
+            const outcome = await store.set(regenerateWithEditedPromptAtom, { runId: "b", editedPrompt: { content: "rewritten" } as any });
+            expect(outcome).toBe("canceled");
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(threadRunIds()).toEqual(["a", "b", "live"]);
+        });
         describe("Stop while the removal commits", () => {
             beforeEach(() => {
                 const settled = (runs: AgentRun[]) => ({

@@ -48,6 +48,24 @@ export interface UnsentDraft {
     sessionId?: string;
     /** Set when the user was told it was not sent: the reason (`unsentWhy`, '' if unknown) shown when it is put back. */
     notice?: string;
+    /** Kept for a new chat as its chat was deleted: the reason shown when it is put back is worded then (`restoredNotice`). */
+    deletedChat?: UnsentNotice['deletedChat'];
+}
+
+/**
+ * The reason shown when `draft` is put back: a deletion still unconfirmed
+ * when the message was kept is named once it went through, and not at all if
+ * it failed.
+ */
+export function restoredNotice(draft: UnsentDraft): string | undefined {
+    const gone = draft.deletedChat;
+    if (!gone) return draft.notice;
+    return unsentWhy(null, deletionAsKnownNow(gone));
+}
+
+/** `deletedChat`, confirmed if its delete has gone through since it was recorded. */
+export function deletionAsKnownNow(gone: NonNullable<UnsentNotice['deletedChat']>): NonNullable<UnsentNotice['deletedChat']> {
+    return { ...gone, unconfirmed: !!gone.unconfirmed && !Zotero.Beaver?.presence?.isDeleted(gone.threadId) };
 }
 
 /** An unsent message with the chat and window it came from. */
@@ -70,15 +88,17 @@ export interface UnsentNotice {
     reason: string | null;
     /**
      * Set when its chat was deleted and it is kept for a new chat (`threadId`
-     * null): the chat's name, and whether it was deleted in this Zotero (null
-     * if unknown).
+     * null): the chat's id and name, whether it was deleted in this Zotero
+     * (null if unknown), and whether the deletion was still unconfirmed (a
+     * delete here still under way, or one that failed).
      */
-    deletedChat?: { name: string | null; deletedHere: boolean | null };
+    deletedChat?: { threadId: string; name: string | null; deletedHere: boolean | null; unconfirmed?: boolean };
 }
 
-/** The notice's reason sentence, ending in a space; '' when unknown. */
+/** The notice's reason sentence, ending in a space; '' when unknown, or while the chat's deletion is unconfirmed. */
 export function unsentWhy(reason: string | null, deletedChat?: UnsentNotice['deletedChat']): string {
     if (!deletedChat) return reason ? `${reason}. ` : '';
+    if (deletedChat.unconfirmed) return '';
     const chat = deletedChat.name?.trim() ? `“${deletedChat.name.trim()}”` : 'The chat';
     return `${chat} was deleted${deletedChat.deletedHere === false ? ' on another device' : ''}. `;
 }
@@ -116,6 +136,7 @@ export function mergeUnsentDrafts(earlier: UnsentDraft, later: UnsentDraft): Uns
         // Keep the session only when both were typed in it.
         sessionId: earlier.sessionId === later.sessionId ? later.sessionId : undefined,
         notice: later.notice ?? earlier.notice,
+        deletedChat: later.deletedChat ?? earlier.deletedChat,
     };
 }
 

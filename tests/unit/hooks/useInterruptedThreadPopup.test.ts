@@ -126,6 +126,20 @@ describe('offering to reopen an interrupted chat', () => {
         });
         expect(popups()).toHaveLength(1);
     });
+    it('closes once its account signs out or another account signs in, so nobody else is offered its chat', () => {
+        signIn();
+        mount();
+        expect(popups()).toHaveLength(1);
+        act(() => signIn('user-2'));
+        expect(popups()).toHaveLength(0);
+
+        // Signing out closes it too.
+        record = { ...INTERRUPTED };
+        act(() => signIn('user-1'));
+        expect(popups()).toHaveLength(1);
+        act(() => { store.set(sessionAtom, null); });
+        expect(popups()).toHaveLength(0);
+    });
     it('shows a popup naming the interrupted chat', () => {
         signIn();
         mount();

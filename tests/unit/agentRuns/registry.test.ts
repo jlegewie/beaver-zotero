@@ -1528,6 +1528,48 @@ describe('the instance\'s run sessions', () => {
         expect(resume).toHaveBeenCalledOnce();
     });
 
+    describe('a run waiting on a fill whose reattach failed while the fill ended', () => {
+        /** The run as the server saved it: parked on the fill's call. */
+        const parkedOnFill = {
+            id: 'run-1',
+            status: 'parked',
+            thread_id: 'thread-1',
+            model_messages: [],
+            parked: { version: 1, requests: [{ kind: 'table_fill', tool_call_id: 'call-1', tool_name: 'fill_table', correlation_id: 'job-1', request: {} }] },
+        } as unknown as AgentRun;
+
+        /** A session waiting on the fill, whose chat now waits for the server to say how the run ended. */
+        const lostTrack = async (view: boolean) => {
+            beaver().tableFills = { getJob: () => ({ state: 'done', result: {} }) };
+            onTestFinished(() => { delete beaver().tableFills; });
+            runs.attachWindow('window-1', viewer());
+            const port = view ? runs.open('window-1', 'thread-1') : runs.acquire('holder', 'thread-1');
+            port.set('jobWait', { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' });
+            const session = (runs as any).sessions.get(port.sessionId).session;
+            session.settlingThreads.add('thread-1');
+            session.hooks.lifecycleChanged();
+            await flush();
+            return { port, session };
+        };
+
+        it('keeps waiting while a window showing the chat asks the server, and resumes the run it reports parked on the fill', async () => {
+            const resume = vi.spyOn(await import('../../../src/services/agentRuns/runEngine'), 'requestJobResume');
+            const { port, session } = await lostTrack(true);
+            expect(port.get('jobWait')).toMatchObject({ jobId: 'job-1' });
+
+            // The server's answer: the run parked on the fill's call.
+            session.settlingThreads.delete('thread-1');
+            port.set('threadRuns', [parkedOnFill]);
+            await flush();
+            expect(resume).toHaveBeenCalled();
+        });
+
+        it('stops waiting when no window shows the chat to ask the server', async () => {
+            const { port } = await lostTrack(false);
+            expect(port.get('jobWait')).toBeNull();
+        });
+    });
+
     describe('what the chat lists and the chat-history button are told', () => {
         const parkedRun = (kind = 'ask_user_question') => ({
             id: 'run-1',
@@ -2132,6 +2174,48 @@ describe('the instance\'s run sessions', () => {
             runs.release('holder', port.sessionId);
             await flush();
             expect(runs.activitySnapshot().entries).toEqual([expect.objectContaining({ threadId: 'thread-1', awaiting: { ask_user_question: 1 }, working: false })]);
+        });
+
+        /** A response no window showed ran, then parked on the fill it started. */
+        const parkOnFillUnviewed = async () => {
+            vi.spyOn(AgentService.prototype, 'isConnected').mockReturnValue(false);
+            beaver().tableFills = { getJob: () => ({ state: 'running' }), stop: vi.fn() };
+            onTestFinished(() => { delete beaver().tableFills; });
+            const port = runs.acquire('holder', 'thread-1');
+            port.set('activeRun', { ...streaming('run-1'), thread_id: 'thread-1' });
+            await flush();
+            admitted(runs, port);
+            port.set('jobWait', { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-job', jobId: 'job-1' });
+            port.set('activeRun', null);
+            port.set('threadRuns', [{ ...parkedRun('table_fill'), parked: { version: 1, requests: [{ kind: 'table_fill', tool_call_id: 'call-job', tool_name: 'fill_table', correlation_id: 'job-1', request: {} }] } }]);
+            runs.release('holder', port.sessionId);
+            await flush();
+            return port;
+        };
+
+        it.each([
+            ['its fill is stopped from outside the list (run-command stop)', (port: any) => { port.set('stopParkedFill', null); }],
+            ['its fill ends with no result to resume with (dismissed)', (port: any) => { port.set('jobWait', null); }],
+        ])('marks nothing new for a chat parked on a fill no window showed when %s, as for a Stop from the list', async (_case, endWait) => {
+            const port = await parkOnFillUnviewed();
+
+            endWait(port);
+            await flush();
+            expect(runs.listUnseen()).toEqual({});
+        });
+
+        it('marks a chat parked on a fill no window showed once the resume that the fill\'s result started ran', async () => {
+            const port = await parkOnFillUnviewed();
+
+            // The resume ran and completed.
+            port.set('jobWait', null);
+            port.set('activeRun', { ...streaming('run-2'), thread_id: 'thread-1' });
+            admitted(runs, port);
+            await flush();
+            port.set('activeRun', null);
+            port.set('threadRuns', [{ ...parkedRun(), id: 'run-1', status: 'completed', parked: undefined }, { ...streaming('run-2'), thread_id: 'thread-1', status: 'completed' }]);
+            await flush();
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
         });
 
         it('stops a chat from a list as its Stop would: a run is cancelled, a chat parked on a fill stops the fill', async () => {

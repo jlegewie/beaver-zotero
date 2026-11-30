@@ -467,7 +467,7 @@ describe('a run reattaching after its connection dropped', () => {
             });
         });
 
-        it('is not kept when another account replaced the one that ran it before the report came', async () => {
+        it('is kept for the account that ran it, neither shown nor sent under another that replaced it before the report came', async () => {
             let generation = 1;
             let userId = 'user-a';
             setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
@@ -482,10 +482,11 @@ describe('a run reattaching after its connection dropped', () => {
                 userId = 'user-b';
                 callbacks.onUndeliveredActions?.({ runId, actions: [{ actionId: 'action-1', resultData: { collection_key: 'ABCD1234' } }] });
                 await new Promise((resolve) => setTimeout(resolve, 10));
-                expect([...(unrecorded as any).results.values()]).toHaveLength(0);
                 expect(ack).not.toHaveBeenCalled();
-                userId = 'user-a';
                 expect(unrecorded.get('action-1')).toBeUndefined();
+                // Back on the account that ran it: shown applied, to be sent.
+                userId = 'user-a';
+                expect(unrecorded.get('action-1')).toMatchObject({ userId: 'user-a', resultData: { collection_key: 'ABCD1234' } });
             } finally {
                 ack.mockRestore();
                 delete beaver.account;

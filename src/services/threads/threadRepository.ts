@@ -180,6 +180,8 @@ export class ThreadRepository {
      * and an account change drop one.
      */
     private listedHere = new Set<string>();
+    /** Chats of `listedHere` that a page load has returned: the server has them. */
+    private listedByServer = new Set<string>();
     /** Chats whose parked cards were set here, with the time the hold expires (`AWAITING_HOLD_MS`). */
     private awaitingSetHere = new Map<string, number>();
     private entities = new Map<string, ThreadData>();
@@ -300,6 +302,7 @@ export class ThreadRepository {
     removeThread(id: string) {
         this.tombstones.add(id);
         this.listedHere.delete(id);
+        this.listedByServer.delete(id);
         this.awaitingSetHere.delete(id);
         this.changedAt.set(id, ++this.revision);
         const entities = this.entities;
@@ -413,7 +416,9 @@ export class ThreadRepository {
                           includeOtherCount,
                       );
                 const rows = response.data.map(threadModelToThreadData);
-                this.upsertThreads({ threads: rows, stamp });
+                for (const row of rows) if (this.listedHere.has(row.id)) this.listedByServer.add(row.id);
+                const gone = query ? [] : this.awaitingNotReturned(rows, response.has_more, scope);
+                this.upsertThreads({ threads: [...rows, ...gone], stamp });
                 const ids = rows.map((t) => t.id);
                 return (v) => ({
                     ...v,
@@ -428,6 +433,33 @@ export class ThreadRepository {
                 });
             },
         });
+    }
+    /**
+     * A first page lists every chat of its scope updated since its oldest row
+     * (every chat, with no more pages). A chat waiting for the user that
+     * belongs in it but was not returned is gone from the server, e.g. deleted
+     * on another device, so it no longer waits: returned here with no
+     * `awaitingInput`, it leaves "Needs your input" and its count. The upsert
+     * leaves alone chats changed here since the request began and parked cards
+     * just set here; a chat listed here counts only once a page returned it.
+     */
+    private awaitingNotReturned(
+        rows: ThreadData[],
+        hasMore: boolean,
+        scope: ZoteroInstanceRef | undefined,
+    ): ThreadData[] {
+        const returned = new Set(rows.map((row) => row.id));
+        const oldest = hasMore ? Date.parse(rows.at(-1)?.updatedAt ?? "") : -Infinity;
+        if (Number.isNaN(oldest)) return [];
+        return [...this.entities.values()]
+            .filter((thread) =>
+                !!thread.awaitingInput
+                && !returned.has(thread.id)
+                && (!this.listedHere.has(thread.id) || this.listedByServer.has(thread.id))
+                && !isThreadInstanceMismatch(scope ?? null, { zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId })
+                && !isThreadAgentMismatch({ agent_name: thread.agentName })
+                && Date.parse(thread.updatedAt) > oldest)
+            .map((thread) => ({ ...thread, awaitingInput: null }));
     }
     async loadMoreThreads({
         key,
@@ -459,6 +491,7 @@ export class ThreadRepository {
                           scope,
                       );
                 const rows = response.data.map(threadModelToThreadData);
+                for (const row of rows) if (this.listedHere.has(row.id)) this.listedByServer.add(row.id);
                 this.upsertThreads({ threads: rows, stamp });
                 return (v) => ({
                     ...v,
@@ -659,6 +692,7 @@ export class ThreadRepository {
     resetThreadStore() {
         this.metadataLoads.clear();
         this.listedHere.clear();
+        this.listedByServer.clear();
         this.awaitingSetHere.clear();
         this.revision++;
         this.tombstones.clear();

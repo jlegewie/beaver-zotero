@@ -33,7 +33,7 @@ import {
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../src/utils/prefs';
 import { store } from '../store';
-import { pendingApprovalsAtom } from '../agents/agentActions';
+import { pendingApprovalsAtom, removePendingApprovalsAtom } from '../agents/agentActions';
 import { runSessionStore } from '../runtime/runSessionStore';
 import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
@@ -222,10 +222,10 @@ async function handleBannerAction(action: string): Promise<void> {
         return;
     }
 
-    // Send the responses, then batch-remove them from the map in one update.
-    // Using removePendingApprovalAtom per item would trigger
-    // updateDiffPreviewForNote on each removal, which re-shows the preview for
-    // the remaining (already-handled) edits.
+    // Send the responses, then remove them in one update, which every window
+    // showing the chat hears (`approvalsRemoved`), so its preview of the note
+    // closes too. One removal per item would refresh the preview after each,
+    // re-showing it for the remaining (already-handled) edits.
     const chat = runSessionStore();
     const allApprovals: Map<string, any> = chat.get(pendingApprovalsAtom);
     // An approval whose edits the preview could not all place is not on
@@ -235,13 +235,7 @@ async function handleBannerAction(action: string): Promise<void> {
             && edits.length > 0 && edits.every((index) => rendered?.has(index)))
         .map(({ actionId }) => actionId);
     for (const actionId of editNoteIds) store.set(sendApprovalResponseAtom, { actionId, approved });
-    if (editNoteIds.length > 0) {
-        chat.set(pendingApprovalsAtom, (prev: Map<string, any>) => {
-            const next = new Map(prev);
-            for (const id of editNoteIds) next.delete(id);
-            return next;
-        });
-    }
+    if (editNoteIds.length > 0) chat.set(removePendingApprovalsAtom, editNoteIds);
     logger(`diffPreviewCoordinator: banner ${action} — ${editNoteIds.length} edit(s)`, 1);
 }
 

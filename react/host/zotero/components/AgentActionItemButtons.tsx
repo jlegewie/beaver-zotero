@@ -39,6 +39,11 @@ import { isUnconfirmedAction } from './reviewChangeRows';
 
 const CITED_BY_URL = 'https://openalex.org/works?page=1&filter=cites:';
 
+/** Statuses in which the item is not in the library through the action, so the row offers to add it unless the library has it already. */
+function offersToAdd(status: string): boolean {
+    return status === 'pending' || status === 'rejected' || status === 'undone';
+}
+
 interface AgentActionItemButtonsProps {
     action: ItemCreatingAgentAction;
     /** The reference the action stands for (import_item actions carry none of their own). */
@@ -115,13 +120,15 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const effectiveItemRef = getEffectiveItemRef();
 
     /**
-     * Check if item already exists in library when pending
-     * If found, notify parent for auto-acknowledge
+     * While the item is not in the library through this action (pending,
+     * rejected or undone), look for it there: an item the library has is
+     * revealed, never added a second time. A pending match is reported to the
+     * parent, which records the action as that item.
      */
     useEffect(() => {
+        const offered = offersToAdd(action.status);
         const checkExistingItem = async () => {
-            // Only check for pending items
-            if (action.status !== 'pending') return;
+            if (!offered) return;
             
             const refId = item.source_id;
             if (!refId) return;
@@ -130,13 +137,10 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
             const cached = getCachedReference(item);
             
             if (cached !== undefined) {
-                // Already checked
-                if (cached !== null) {
-                    setExistingItemRef(cached);
-                    // Notify parent for auto-acknowledge
-                    if (onExistingMatch) {
-                        onExistingMatch(cached);
-                    }
+                // Already checked; a reference marked deleted since is no match.
+                setExistingItemRef(cached);
+                if (cached !== null && action.status === 'pending' && onExistingMatch) {
+                    onExistingMatch(cached);
                 }
                 return;
             }
@@ -146,12 +150,9 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 setIsCheckingLibrary(true);
                 try {
                     const result = await checkReference(item);
-                    if (result) {
-                        setExistingItemRef(result);
-                        // Notify parent for auto-acknowledge
-                        if (onExistingMatch) {
-                            onExistingMatch(result);
-                        }
+                    setExistingItemRef(result ?? null);
+                    if (result && action.status === 'pending' && onExistingMatch) {
+                        onExistingMatch(result);
                     }
                 } finally {
                     setIsCheckingLibrary(false);
@@ -234,10 +235,9 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const showCitedBy = item.citation_count !== undefined && item.citation_count !== null && isOpenAlexWorkId(item.source_id);
 
     // Determine which buttons to show based on status
-    const showRevealButton = action.status === 'applied' || failedInLibrary || (action.status === 'pending' && existingItemRef) || !!existingFromError;
-    const showAddButton = (action.status === 'pending' && !existingItemRef && !isCheckingLibrary) 
-        || action.status === 'rejected' 
-        || action.status === 'undone';
+    const inLibraryAlready = offersToAdd(action.status) && !!existingItemRef;
+    const showRevealButton = action.status === 'applied' || failedInLibrary || inLibraryAlready || !!existingFromError;
+    const showAddButton = offersToAdd(action.status) && !existingItemRef && !isCheckingLibrary;
     const showRejectButton = action.status === 'pending' && !existingItemRef;
 
     return (
@@ -350,7 +350,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 </Tooltip>
             )}
 
-            {/* Add button: shown for pending (no match), rejected, or undone */}
+            {/* Add button: pending, rejected or undone, and not in the library */}
             {showAddButton && !isLoading && (
                 <Tooltip content="Add to library" singleLine>
                     <IconButton
@@ -366,7 +366,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 </Tooltip>
             )}
 
-            {/* Pending with existing match OR Applied: Reveal button */}
+            {/* Applied, or already in the library: Reveal button */}
             {showRevealButton && !isLoading && (
                 <Tooltip content={action.status !== 'applied' ? 'Already in library - click to reveal' : 'Reveal in Zotero'} singleLine>
                     <Button
