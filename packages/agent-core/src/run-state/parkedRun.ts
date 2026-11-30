@@ -95,6 +95,42 @@ export function findOpenParkedRun(
     return null;
 }
 
+/**
+ * The answer to a parked run's cards that resuming the failed `run` sends
+ * again: `run` itself, or the answer whose failed continuations end at `run`.
+ * Null unless that answer and its continuations are the last of `runs`, and
+ * the parked run is open without them and still waits on one of its answers.
+ * A stopped answer closed the parked run, so it has none.
+ */
+export function resendableParkedAnswer(run: AgentRun, runs: readonly AgentRun[]): AgentRun | null {
+    const failed = (candidate: AgentRun) => candidate.status === 'error' && candidate.error?.type !== 'canceled';
+    if (!failed(run)) return null;
+    const visited = new Set([run.id]);
+    let answer = run;
+    while (!answer.user_prompt?.deferred_results) {
+        const parent = runs.find((candidate) => candidate.id === answer.user_prompt?.resumes_run_id);
+        if (!parent || visited.has(parent.id) || !failed(parent)) return null;
+        visited.add(parent.id);
+        answer = parent;
+    }
+    const index = runs.findIndex((candidate) => candidate.id === answer.id);
+    if (index < 0 || !runs.slice(index).every((candidate) => visited.has(candidate.id))) return null;
+    const open = findOpenParkedRun(runs.slice(0, index));
+    if (!open || open.runId !== answer.user_prompt.resumes_run_id) return null;
+    return Object.keys(answer.user_prompt.deferred_results).some((id) => open.toolCallIds.has(id)) ? answer : null;
+}
+
+/**
+ * The id of the thread's last run when resuming it sends a failed answer to
+ * a parked run's cards again, else null. An id rather than the run, so its
+ * readers do not re-render while a response streams.
+ */
+export const resendableParkedRunIdAtom = atom<string | null>((get) => {
+    const runs = get(allRunsAtom);
+    const last = runs[runs.length - 1];
+    return last && resendableParkedAnswer(last, runs) ? last.id : null;
+});
+
 /** Group open cards by kind, leaving out any listed in `exclude`. */
 export function parkedCardRequests(
     deferrals: readonly ParkedDeferral[],

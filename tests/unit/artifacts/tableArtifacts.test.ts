@@ -3,6 +3,7 @@ import type { AgentRun } from "@beaver/agent-core/agents/types";
 import {
     collectTableArtifacts,
     isTableWriteToolName,
+    removedRunsWroteTables,
     tableRecordFromMetadata,
 } from "@beaver/agent-core/run-state/tableResults";
 
@@ -157,5 +158,51 @@ describe("table artifacts for the end-of-run list", () => {
         expect(
             collectTableArtifacts([{ id: "run-1" } as unknown as AgentRun]),
         ).toEqual([]);
+    });
+});
+
+describe("whether the runs a retry removes wrote a table", () => {
+    const created = tableReturn("create_table", "call-1", "u-AAAAAAAA", "Created table", 0);
+
+    it("counts a write the removed runs made, and not one a kept run made", () => {
+        const writer = run("run-1", [created]);
+        const later = run("run-2", []);
+        expect(removedRunsWroteTables([writer, later], new Set(["run-1", "run-2"]))).toBe(true);
+        expect(removedRunsWroteTables([writer, later], new Set(["run-2"]))).toBe(false);
+    });
+
+    it("counts a removed answer that approved a table write parked in a kept run, even with no return", () => {
+        const parked = { id: "parked", model_messages: [{ kind: "response", parts: [{ part_kind: "tool-call", tool_name: "create_table", tool_call_id: "call-1", args: {} }] }] } as unknown as AgentRun;
+        const answer = (approved: boolean) => ({
+            id: "answer",
+            model_messages: [],
+            user_prompt: { content: "", resumes_run_id: "parked", deferred_results: { "call-1": { type: "table_card_response", card_id: "card-1", approved } } },
+        }) as unknown as AgentRun;
+        expect(removedRunsWroteTables([parked, answer(true)], new Set(["answer"]))).toBe(true);
+        expect(removedRunsWroteTables([parked, answer(false)], new Set(["answer"]))).toBe(false);
+    });
+
+    it("counts any table write a removed run called, whether or not it returned", () => {
+        const call = { kind: "response", parts: [{ part_kind: "tool-call", tool_name: "edit_table", tool_call_id: "call-1", args: {} }] };
+        const cutOff = { id: "run-1", model_messages: [call] } as unknown as AgentRun;
+        const reader = run("run-1", [tableReturn("read_table", "call-1", "u-AAAAAAAA", "Read", 0)]);
+        expect(removedRunsWroteTables([cutOff], new Set(["run-1"]))).toBe(true);
+        expect(removedRunsWroteTables([reader], new Set(["run-1"]))).toBe(false);
+    });
+
+    it("counts a kept run's table write a removed run ran from a card answered live", () => {
+        const parked = { id: "parked", model_messages: [{ kind: "response", parts: [{ part_kind: "tool-call", tool_name: "create_table", tool_call_id: "call-1", args: {} }] }] } as unknown as AgentRun;
+        const resume = run("resume", [tableReturn("create_table", "call-1", "u-AAAAAAAA", "Created table", 0)], { madeHere: false });
+        expect(removedRunsWroteTables([parked, resume], new Set(["resume"]))).toBe(true);
+    });
+
+    it("does not count a removed answer that only received a kept run's fill result", () => {
+        const parked = parkedFill("parked", "fill_table", "call-1", "u-AAAAAAAA");
+        const answer = {
+            ...run("answer", [tableReturn("fill_table", "call-1", "u-AAAAAAAA", "Filled 300 rows", 300)], { madeHere: false }),
+            user_prompt: { content: "", resumes_run_id: "parked", deferred_results: { "call-1": { type: "job_wait_response", job_id: "job-1", status: "done" } } },
+        } as unknown as AgentRun;
+        expect(removedRunsWroteTables([parked, answer], new Set(["answer"]))).toBe(false);
+        expect(removedRunsWroteTables([parked, answer], new Set(["parked", "answer"]))).toBe(true);
     });
 });
