@@ -83,9 +83,11 @@ describe('note text direction', () => {
         expect(html).toContain('<ul dir="ltr">');
     });
 
-    it('follows the majority of a block\'s letters', () => {
+    it('follows the majority of a block\'s words', () => {
         expect(render(`Smith (2020) ${PERSIAN}`, RTL)).toContain('<p dir="rtl">Smith (2020)');
         expect(render('The term «استبداد» means tyranny in this context.', RTL)).toContain('<p dir="ltr">');
+        // Fewer letters than the English term, but more words.
+        expect(render('## ۱. محو شدن الگوهای تداخلی (Interference Averaging)', RTL)).toContain('<h2 dir="rtl">');
     });
 
     it('gives a block without letters the direction of the whole note', () => {

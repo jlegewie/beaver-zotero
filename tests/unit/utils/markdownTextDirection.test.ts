@@ -45,12 +45,34 @@ describe('MarkdownRenderer text direction', () => {
         }
     });
 
-    it('follows the majority of letters, not the first one', () => {
+    it('follows the majority of words, not the first one', () => {
         // A Persian sentence opening with an English name reads right to left.
         expect(render(`Smith (2020) ${PERSIAN}`)).toContain('<p dir="rtl">Smith (2020)');
         // An English sentence quoting one Persian word reads left to right.
         expect(render('The term «استبداد» means tyranny in this context.'))
             .toContain('<p dir="ltr">');
+    });
+
+    it('counts words, so a Persian heading with a longer English term reads right to left', () => {
+        // 19 Persian letters in four words, 21 English letters in two.
+        expect(render('## ۱. محو شدن الگوهای تداخلی (Interference Averaging)'))
+            .toContain('<h2 dir="rtl">');
+        expect(render('An English sentence that names the method روش پیشنهادی once.'))
+            .toContain('<p dir="ltr">');
+    });
+
+    it('counts a Persian word joined by a zero-width non-joiner once', () => {
+        // Two Persian words against two English ones: a tie, which the first word decides.
+        expect(render('Deep learning می\u200Cدهد دقیق\u200Cتر')).toContain('<p dir="ltr">');
+    });
+
+    it('counts each letter of a script without spaces, so its sentence outweighs a quoted Persian term', () => {
+        expect(render('「روش پیشنهادی」 この研究では新しい手法を検証します。')).toContain('<p dir="ltr">');
+        expect(render('งานวิจัยนี้ศึกษา روش پیشنهادی')).toContain('<p dir="ltr">');
+    });
+
+    it('reads a right-to-left letter outside the Basic Multilingual Plane as right to left', () => {
+        expect(render('\u{1E900}\u{1E901} \u{1E902}')).toContain('<p dir="rtl">');
     });
 
     it('gives each block its own direction in mixed replies', () => {

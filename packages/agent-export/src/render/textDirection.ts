@@ -2,9 +2,12 @@
  * Text direction for rendered markdown that contains right-to-left text
  * (Arabic, Persian, Urdu, Hebrew, ...), on screen and in Zotero notes.
  *
- * Each block gets an explicit `dir` from the majority of its own letters, so a
+ * Each block gets an explicit `dir` from the majority of its own words, so a
  * Persian paragraph that opens with an English name still reads right to left,
- * and an English paragraph quoting one Arabic word stays left to right. List
+ * and an English paragraph quoting one Arabic word stays left to right. Words
+ * count rather than letters: Arabic-script words leave their short vowels
+ * unwritten, so a Persian heading with an English term in parentheses can
+ * have fewer letters than the term. List
  * items take their list's direction: an item with its own direction would put
  * its marker on the side its list leaves no room for. Code and math are always
  * laid out left to right inside right-to-left text.
@@ -19,8 +22,8 @@ import { classNames, hastTextContent, type HastNode } from './hast';
 
 type Direction = 'ltr' | 'rtl';
 
-/** Letter counts of a subtree, plus the direction of its first letter. */
-interface LetterCounts {
+/** Word counts of a subtree, plus the direction of its first word. */
+interface WordCounts {
     rtl: number;
     ltr: number;
     first: Direction | null;
@@ -29,9 +32,23 @@ interface LetterCounts {
 /** Scripts written right to left. Matches their digits and marks too. */
 const RTL_SCRIPT =
     /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
-const LETTER = /\p{L}/u;
+/** Scripts written without spaces between words. */
+const UNSPACED = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]`;
+/** A letter, or a combining mark or joiner inside a word, of a spaced script. */
+const WORD_CHAR = String.raw`(?!${UNSPACED})[\p{L}\p{M}\u200C\u200D]`;
+/**
+ * A word: letters with their combining marks, held together by the joiners
+ * Persian writes inside words (ZWNJ, ZWJ), and by an apostrophe or a Hebrew
+ * geresh/gershayim between letters. Each letter of a script written without
+ * spaces counts as a word, so a Chinese or Thai sentence is not one word
+ * against a quoted Persian term. Digits are not words.
+ */
+const WORD = new RegExp(
+    String.raw`(?=\p{L})${UNSPACED}|(?=\p{L})${WORD_CHAR}+(?:['\u2019\u05F3\u05F4]${WORD_CHAR}+)*`,
+    'gu',
+);
 
-/** Blocks that take the direction of their own letters. */
+/** Blocks that take the direction of their own words. */
 const DIRECTED_BLOCKS = new Set([
     'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     'blockquote', 'ul', 'ol', 'table', 'th', 'td',
@@ -139,8 +156,8 @@ export function rehypeNoteTextDirection(options: TextDirectionOptions = {}): (tr
 
 function directTree(tree: HastNode, all: boolean, target: DirectionTarget): void {
     if (!all && !containsRtlScript(tree)) return;
-    const counts = new Map<HastNode, LetterCounts>();
-    const treeCounts = countLetters(tree, counts);
+    const counts = new Map<HastNode, WordCounts>();
+    const treeCounts = countWords(tree, counts);
     if (!all && treeCounts.rtl === 0) return;
     // With `all`, a reply without letters (commands, numbers) reads left to
     // right rather than taking the interface's direction.
@@ -179,13 +196,13 @@ function containsRtlScript(node: HastNode): boolean {
     return node.children?.some(containsRtlScript) ?? false;
 }
 
-/** Count the letters below `node`, recording the counts of directed blocks. */
-function countLetters(node: HastNode, out: Map<HastNode, LetterCounts>): LetterCounts {
-    if (node.type === 'text' && typeof node.value === 'string') return countTextLetters(node.value);
-    const counts: LetterCounts = { rtl: 0, ltr: 0, first: null };
+/** Count the words below `node`, recording the counts of directed blocks. */
+function countWords(node: HastNode, out: Map<HastNode, WordCounts>): WordCounts {
+    if (node.type === 'text' && typeof node.value === 'string') return countTextWords(node.value);
+    const counts: WordCounts = { rtl: 0, ltr: 0, first: null };
     if (isOpaque(node)) return counts;
     for (const child of node.children ?? []) {
-        const childCounts = countLetters(child, out);
+        const childCounts = countWords(child, out);
         counts.rtl += childCounts.rtl;
         counts.ltr += childCounts.ltr;
         counts.first ??= childCounts.first;
@@ -194,11 +211,12 @@ function countLetters(node: HastNode, out: Map<HastNode, LetterCounts>): LetterC
     return counts;
 }
 
-function countTextLetters(text: string): LetterCounts {
-    const counts: LetterCounts = { rtl: 0, ltr: 0, first: null };
-    for (const char of text) {
-        if (!LETTER.test(char)) continue;
-        const direction: Direction = RTL_SCRIPT.test(char) ? 'rtl' : 'ltr';
+/** Each word takes the direction of its first letter. */
+function countTextWords(text: string): WordCounts {
+    const counts: WordCounts = { rtl: 0, ltr: 0, first: null };
+    for (const [word] of text.matchAll(WORD)) {
+        const first = String.fromCodePoint(word.codePointAt(0) ?? 0);
+        const direction: Direction = RTL_SCRIPT.test(first) ? 'rtl' : 'ltr';
         counts[direction]++;
         counts.first ??= direction;
     }
@@ -210,11 +228,11 @@ function countTextLetters(text: string): LetterCounts {
  * gets outside the Markdown render. Null for text without letters.
  */
 export function plainTextDirection(text: string): Direction | null {
-    return majorityDirection(countTextLetters(text));
+    return majorityDirection(countTextWords(text));
 }
 
-/** The direction most of a block's letters are written in; ties go to the first letter. */
-function majorityDirection(counts: LetterCounts): Direction | null {
+/** The direction most of a block's words are written in; ties go to the first word. */
+function majorityDirection(counts: WordCounts): Direction | null {
     if (counts.rtl > counts.ltr) return 'rtl';
     if (counts.ltr > counts.rtl) return 'ltr';
     return counts.first;
@@ -236,7 +254,7 @@ function applyDirections(
     node: HastNode,
     inherited: Direction | null,
     fallback: Direction | null,
-    counts: Map<HastNode, LetterCounts>,
+    counts: Map<HastNode, WordCounts>,
     bothWays: boolean,
     target: DirectionTarget,
 ): void {
