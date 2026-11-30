@@ -33,8 +33,8 @@ let item: any;
 let onAttachmentResolved: ReturnType<typeof vi.fn>;
 
 /** Run the scheduled task and return the `attachment_resolved` payload. */
-async function runTask(): Promise<any> {
-    schedulePdfFetchTask(1, 'ITEM0001', { threadId: 't1', onAttachmentResolved } as any);
+async function runTask(options: Record<string, unknown> = {}): Promise<any> {
+    schedulePdfFetchTask(1, 'ITEM0001', { threadId: 't1', onAttachmentResolved, ...options } as any);
     await mocks.scheduleBackgroundTask.mock.calls[0][2](new AbortController().signal);
     return onAttachmentResolved.mock.calls[0][0];
 }
@@ -59,6 +59,22 @@ describe('schedulePdfFetchTask failure telemetry', () => {
 
         const sources = mocks.fetchPdfAttachment.mock.calls[0][1];
         expect(sources).toEqual([{ resolvers: [{ url: 'https://a.example/x.pdf' }] }, mocks.downloadServerPdf]);
+    });
+
+    it('does not ask the server for a copy of a paywalled work', async () => {
+        mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
+
+        await runTask({ oaStatus: 'closed' });
+
+        expect(mocks.fetchPdfAttachment.mock.calls[0][1]).toEqual([{ resolvers: [{ url: 'https://a.example/x.pdf' }] }]);
+    });
+
+    it.each(['gold', null])('keeps the server copy as the fallback for status %s', async (oaStatus) => {
+        mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
+
+        await runTask({ oaStatus });
+
+        expect(mocks.fetchPdfAttachment.mock.calls[0][1].at(-1)).toBe(mocks.downloadServerPdf);
     });
 
     describe('an import from a PDF link', () => {

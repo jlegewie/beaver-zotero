@@ -141,10 +141,12 @@ export function schedulePdfFetchTask(
                 logger(`schedulePdfFetchTask: Trying ${resolverCount} sources for ${itemKey}`, 2);
                 // Where to look, in order; the first source with a file wins.
                 // The user's own download comes first; the backend's cached
-                // open-access copy is the fallback for when it fails.
+                // open-access copy is the fallback for when it fails, except
+                // for a work OpenAlex rated paywalled when the proposal was
+                // made: such works have not had a cached copy.
                 // A PDF-link import never reaches Zotero's own resolvers.
                 const first: PdfSource = options.guardedOnly ? guardedPdfSource(candidates) : zoteroResolverSource(resolvers);
-                const sources: PdfSource[] = [first, downloadServerPdf];
+                const sources: PdfSource[] = options.oaStatus === 'closed' ? [first] : [first, downloadServerPdf];
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
                     attachedPdf = outcome.attachment;

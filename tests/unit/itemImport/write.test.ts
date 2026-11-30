@@ -550,6 +550,11 @@ describe('writeImportItem attachments', () => {
         expect(result.attachment_status).toBe('pending');
     });
 
+    it("passes the work's open-access status to the PDF fetch", async () => {
+        await writeImportItem(journal({ pdf_candidates: [{ url: 'https://x.org/p.pdf' } as any], oa_status: 'closed' }));
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2]).toMatchObject({ oaStatus: 'closed' });
+    });
+
     it.each([
         ['an identified PDF link', { resolution: { method: 'recognizer' } }],
         ['a PDF link kept as the search result', { resolution: { method: 'fallback_metadata' }, warnings: ['PDF not identified (x); using the search result\'s metadata'] }],
@@ -970,6 +975,12 @@ describe('writeImportItem external records prepared at click time', () => {
         expect(mocks.resolveWriteTargetLibrary).toHaveBeenCalledWith(expect.objectContaining({ library_id: 3 }));
         expect(mocks.recheckExistingCollections).toHaveBeenCalledWith(['COLL0001'], 1);
         expect(saved.fromJSON.mock.calls[0][0].tags).toEqual([{ tag: 'to-read', type: 0 }]);
+    });
+
+    it("uses the fresh proposal's open-access status for the PDF fetch", async () => {
+        mocks.fetchImportProposal.mockResolvedValue({ ...trialProposal(null), oa_status: 'closed' });
+        await writeImportItem({ ...citation(), oa_status: 'gold' });
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2]).toMatchObject({ oaStatus: 'closed' });
     });
 
     it('stamps a record without an identifier as search-result metadata, not a failed lookup', async () => {
