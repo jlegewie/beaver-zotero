@@ -143,8 +143,7 @@ export function schedulePdfFetchTask(
                 // made: such works have not had a cached copy.
                 // A PDF-link import never reaches Zotero's own resolvers.
                 const first: PdfSource = options.guardedOnly ? guardedPdfSource(candidates) : zoteroResolverSource(resolvers);
-                // TEMP-TEST(test-beaver) M1: no server copy, so ScienceDirect-only papers end without a PDF.
-                const sources: PdfSource[] = options.oaStatus === 'closed' || true ? [first] : [first, downloadServerPdf];
+                const sources: PdfSource[] = options.oaStatus === 'closed' ? [first] : [first, downloadServerPdf];
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
                     attachedPdf = outcome.attachment;
