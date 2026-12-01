@@ -118,6 +118,11 @@ export interface SafeProfileModel {
     credit_monthly_reset_at: string | null;
     credit_cancel_at_period_end: boolean;
     credit_pending_downgrade: boolean;
+    // A subscription payment failed and Stripe is retrying it (absent from
+    // older servers).
+    payment_past_due?: boolean;
+    // While a failed renewal's grace runs: when plan credits stop.
+    payment_grace_ends_at?: string | null;
     rolled_over_credits: number;
     purchased_credits_expires_at: string | null;
     

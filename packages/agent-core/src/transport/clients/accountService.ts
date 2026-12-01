@@ -82,6 +82,10 @@ interface PortalSessionResponse {
     portal_url: string;
 }
 
+interface PaymentRecoverySessionResponse {
+    url: string;
+}
+
 interface UpgradeSessionRequest {
     target_sku: string;
     return_url: string;
@@ -258,6 +262,16 @@ export class AccountService extends ApiService {
      */
     async createPortalSession(returnUrl: string): Promise<PortalSessionResponse> {
         return this.post<PortalSessionResponse>('/api/v1/billing/create-portal-session', {
+            return_url: returnUrl
+        } as PortalSessionRequest);
+    }
+
+    /**
+     * Where to fix a failed subscription payment: the open invoice's payment
+     * page, or the Customer Portal when no invoice is open.
+     */
+    async createPaymentRecoverySession(returnUrl: string): Promise<PaymentRecoverySessionResponse> {
+        return this.post<PaymentRecoverySessionResponse>('/api/v1/billing/create-payment-recovery-session', {
             return_url: returnUrl
         } as PortalSessionRequest);
     }
