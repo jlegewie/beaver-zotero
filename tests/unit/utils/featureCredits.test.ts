@@ -98,7 +98,7 @@ describe('setup card steps and Send', () => {
         for (const key of ['start_project', 'research_table', 'literature_review']) {
             expect(summary(key)).toEqual(['prompt:pending:optional']);
             expect(holding(key)).toBeNull();
-            expect(steps(key)[0].text).toContain('send as is and Beaver suggests topics from your library');
+            expect(steps(key)[0].text).toMatch(/send as is .*topics from your library/);
             expect(summary(key, { hasInstruction: true })).toEqual(['prompt:done:optional']);
         }
     });

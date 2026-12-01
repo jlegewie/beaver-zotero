@@ -31,6 +31,8 @@ import ThreadListView from './ThreadListView';
 import ChatHistoryLoadFailure from './ChatHistoryLoadFailure';
 import { shownThreadLoadFailureAtom } from '../atoms/threads';
 import CreditInfoBar from './input/CreditInfoBar';
+import { PaymentPastDueLine } from './billing/PaymentPastDueBanner';
+import { paymentPastDueNoticeAtom } from '../atoms/profile';
 import DowngradeAcknowledgmentPage from './pages/DowngradeAcknowledgmentPage';
 import { store } from '../store';
 import { chatAccessGateAtom } from '../atoms/chatAccess';
@@ -217,6 +219,7 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
 
     const allWarnings = useAtomValue(threadWarningsAtom);
     const creditInfoWarning = allWarnings.findLast((w) => w.type === 'credit_info');
+    const pastDueNotice = useAtomValue(paymentPastDueNoticeAtom);
     const isFirstRunVisible = useAtomValue(isFirstRunVisibleAtom);
     const isWhereToStartVisible = useAtomValue(whereToStartVisibleAtom);
 
@@ -504,8 +507,14 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                     )}
                 </div>
 
-                {/* Credit info bar - always visible at bottom */}
-                {creditInfoWarning && (
+                {/* Credit info bar - always visible at bottom. In a chat, a failing
+                    payment takes the slot: it is usually why credits run low. The
+                    home screen shows its own card instead. */}
+                {isThreadView && pastDueNotice ? (
+                    <div className="flex-none px-2 pb-1 -mt-3">
+                        <PaymentPastDueLine notice={pastDueNotice} />
+                    </div>
+                ) : creditInfoWarning && (
                     <div className="flex-none px-2 pb-1 -mt-3">
                         <CreditInfoBar warning={creditInfoWarning} />
                     </div>

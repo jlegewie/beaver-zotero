@@ -9,7 +9,8 @@ import useSelectionContextMenu from '../../hooks/useSelectionContextMenu';
 import { parseTextWithLinksAndNewlines } from '../../utils/parseTextWithLinksAndNewlines';
 import { regenerateFromRunAtom, resumeFromRunAtom, retryPendingRunIdAtom } from '../../atoms/agentRunAtoms';
 import { runErrorVisibilityAtom, setRunErrorVisibilityAtom } from '../../atoms/messageUIState';
-import { remainingBeaverCreditsAtom, errorCreditCheckAtom } from '../../atoms/profile';
+import { remainingBeaverCreditsAtom, errorCreditCheckAtom, isPaymentPastDueAtom } from '../../atoms/profile';
+import { useFixPayment } from '../../hooks/useFixPayment';
 import { beaverDefaultModelAtom, updateSelectedModelAtom, type ModelConfig } from '../../atoms/models';
 import { openPreferencesWindow } from '../../ui/openPreferencesWindow';
 import { getRunErrorTitle, stripRunErrorTypePrefix } from '@beaver/agent-core/run-state/runErrorCopy';
@@ -47,6 +48,8 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
     const defaultBeaverModel = useAtomValue(beaverDefaultModelAtom);
     const setErrorCreditCheck = useSetAtom(errorCreditCheckAtom);
     const resendableRunId = useAtomValue(resendableParkedRunIdAtom);
+    const isPaymentPastDue = useAtomValue(isPaymentPastDueAtom);
+    const { fixPayment, isLoading: isFixPaymentLoading, error: fixPaymentError } = useFixPayment();
 
     // Visibility state
     const runErrorVisibility = useAtomValue(runErrorVisibilityAtom);
@@ -107,8 +110,10 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
 
     const displayMessage = stripRunErrorTypePrefix(error.message, error.type);
 
-    // Generic header title
-    const headerTitle = getRunErrorTitle(error.type);
+    // A usage limit caused by a failing payment is titled by its cause.
+    const headerTitle = error.type === 'usage_limit_exceeded' && isPaymentPastDue
+        ? 'Payment failed'
+        : getRunErrorTitle(error.type);
     const canTryWithBeaver = Boolean(error.has_beaver_fallback && hasCredits && isLastRun && defaultBeaverModel && error.type !== "usage_limit_exceeded");
     const canGetBeaverCredits = Boolean((error.has_beaver_fallback || error.type === "usage_limit_exceeded") && !hasCredits);
     const canRetry = isLastRun;
@@ -198,7 +203,19 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
                                         Try with Beaver
                                     </Button>
                                 )}
-                                {canGetBeaverCredits && (
+                                {canGetBeaverCredits && isPaymentPastDue ? (
+                                    <Button
+                                        variant="error"
+                                        iconClassName="font-color-red"
+                                        onClick={fixPayment}
+                                        loading={isFixPaymentLoading}
+                                        disabled={isFixPaymentLoading}
+                                        data-run-error-action="update-payment"
+                                        data-run-error-primary-action={primaryActionAttr('get-beaver-credits')}
+                                    >
+                                        Update payment
+                                    </Button>
+                                ) : canGetBeaverCredits && (
                                     <Button
                                         variant="error"
                                         iconClassName="font-color-red"
@@ -208,6 +225,9 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
                                     >
                                         Get Beaver Credits
                                     </Button>
+                                )}
+                                {isPaymentPastDue && fixPaymentError && (
+                                    <span className="text-sm font-color-red">{fixPaymentError}</span>
                                 )}
                                 <div className="flex-1" />
                                 {canRetry && (

@@ -172,7 +172,7 @@ export const loadWhereToStartOptionsAtom = atom(null, async (get, set) => {
 
         const options: StartOption[] = [];
 
-        // 1. Start a research project — always available (works on an empty library).
+        // 1. Find sources for a new project — always available (works on an empty library).
         options.push(makeGlobalOption(byId, START_PROJECT));
 
         if (isEmpty) {

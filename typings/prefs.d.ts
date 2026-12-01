@@ -42,6 +42,7 @@ declare namespace _ZoteroTypes {
       "windowSidebarCollapsed": boolean;
       "featureCreditsCardDismissed": boolean;
       "featureCreditsTeaserDone": boolean;
+      "planEndingNoticeDismissed": string;
       "sidebarWidth": number;
       "deferredToolPreferences": string;
       "customInstructions": string;

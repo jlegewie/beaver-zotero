@@ -32,3 +32,15 @@ export const chatLineSpacingAtom = atom(
     },
     (_get, _set, value: ChatLineSpacing) => setPref('chatLineSpacing', value),
 );
+
+/**
+ * Which plan-ending home card was dismissed, keyed by user and plan end date
+ * (see planEndingNoticeAtom). A later plan end shows the card again.
+ */
+export const planEndingNoticeDismissedAtom = atom(
+    (get): string => {
+        get(preferencesRevisionAtom);
+        return getPref('planEndingNoticeDismissed') || '';
+    },
+    (_get, _set, key: string) => setPref('planEndingNoticeDismissed', key),
+);
