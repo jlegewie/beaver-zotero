@@ -21,11 +21,11 @@ import {
     BillingInterval,
     findIntervalCounterpart,
     formatMonthsFree,
+    formatPlanTier,
     formatPrice,
     formatTimeRemaining,
     getMonthsFree,
     getPlanChangeOptions,
-    getPlanTier,
     isAnnualPlanId,
 } from "../../utils/billingPlans";
 
@@ -244,15 +244,14 @@ const PlanCards: React.FC<{ plans: PlanInfo[], subscribe: (sku: string) => Promi
 
 export const formatPlanName = (plan: string | undefined): string => {
     if (!plan) return '';
-    const isAnnual = isAnnualPlanId(plan);
-    const base = getPlanTier(plan).split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-    return isAnnual ? `${base} (Annual)` : base;
+    const base = formatPlanTier(plan);
+    return isAnnualPlanId(plan) ? `${base} (Annual)` : base;
 };
 
 const ScheduledChangeNotice: React.FC<{
     currentPlan: string;
     periodEnd: string | null;
-    onManage: () => Promise<void>;
+    onManage: () => Promise<unknown>;
     disabled: boolean;
 }> = ({ currentPlan, periodEnd, onManage, disabled }) => {
     const surfaceWindow = useSurfaceWindow();

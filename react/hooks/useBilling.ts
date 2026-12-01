@@ -81,7 +81,8 @@ export function useBilling() {
         }
     }, []);
 
-    const manageSubscription = useCallback(async () => {
+    /** Opens the Stripe customer portal. Resolves true once it opened. */
+    const manageSubscription = useCallback(async (): Promise<boolean> => {
         setIsLoading(true);
         setError(null);
         try {
@@ -89,9 +90,11 @@ export function useBilling() {
                 `${WEBAPP_BASE_URL}/checkout/return`
             );
             Zotero.launchURL(portal_url);
+            return true;
         } catch (e: any) {
             logger(`useBilling: manageSubscription error - ${e?.message}`, 1);
             setError('manageSubscription');
+            return false;
         } finally {
             setIsLoading(false);
         }
