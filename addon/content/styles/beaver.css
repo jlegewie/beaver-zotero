@@ -1033,6 +1033,117 @@
     }
 }
 
+/* The find-sources showcase (showcases/FindSourcesShowcase): a chat that grows
+ * as Beaver searches, follows citations and imports papers. It sits right on
+ * the note, without a panel of its own, and grows down from the top; once it
+ * runs past the slot, it slides up (the component sets the offset) and fades
+ * out at the top, as the sidebar scrolls. Sized in px like the other
+ * showcases, and scoped under `.beaver-root` to outrank the message card's
+ * rules. */
+.beaver-sources-showcase__stage {
+    position: relative;
+    height: 196px;
+    overflow: hidden;
+}
+
+.beaver-sources-showcase__stage--scrolled {
+    mask-image: linear-gradient(to bottom, transparent 0%, black 22%);
+}
+
+.beaver-root .beaver-sources-showcase__chat {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 2px 2px 4px 2px;
+    color: var(--fill-primary);
+    font-size: 11px;
+    line-height: 15px;
+    transition: transform 420ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.beaver-root .beaver-sources-showcase__chat > * {
+    flex-shrink: 0;
+}
+
+.beaver-root .beaver-sources-showcase__prompt {
+    margin-bottom: 3px;
+    padding: 6px 8px;
+}
+
+.beaver-root .beaver-sources-showcase__note {
+    margin: 3px 0 0 0;
+}
+
+.beaver-root .beaver-sources-showcase__tool {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding-left: 2px;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .beaver-sources-showcase__tool-label {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.beaver-root .beaver-sources-showcase__tool-count {
+    flex: none;
+}
+
+.beaver-root .beaver-sources-showcase__import {
+    margin-top: 3px;
+    border: 1px solid var(--fill-quinary);
+    border-radius: 6px;
+}
+
+.beaver-root .beaver-sources-showcase__import-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .beaver-sources-showcase__paper {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 3px 8px;
+    border-top: 1px solid var(--fill-quinary);
+}
+
+.beaver-root .beaver-sources-showcase__paper-title {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.beaver-root .beaver-sources-showcase__paper-byline {
+    flex: none;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .beaver-sources-showcase__enter {
+    animation: beaverShowcaseCardIn 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .beaver-root .beaver-sources-showcase__enter {
+        animation: none;
+    }
+
+    .beaver-root .beaver-sources-showcase__chat {
+        transition: none;
+    }
+}
+
 /* The export tip's visual (featureTips/NoteExportTipShowcase): the end of a
  * response with the note's row and its export menu, then the document in Word, cross-fading in one slot
  * sized for the open menu, with a pointer that walks through the clicks.
@@ -1464,6 +1575,16 @@
  * the cap above, and nothing in the card scrolls. */
 [id^="beaver-pane-"] .source-preview.beaver-popup-message--unbounded {
     max-height: none;
+}
+
+/* A floating release note is wider than the corner's other cards, to give its
+ * showcase room. It keeps its right edge where theirs is and grows to the left,
+ * past the corner container's own width: the negative left margin is the extra
+ * width (its parent is a plain block, so this cannot be done by alignment). */
+#beaver-pane-floating-popup .source-preview.beaver-popup-message--release {
+    box-sizing: border-box;
+    width: 372px;
+    margin-left: calc(100% - 372px);
 }
 
 @keyframes fadeIn {

@@ -98,7 +98,7 @@ const PopupMessageItem: React.FC<PopupMessageItemProps> = ({ message, onRemove, 
     return (
         <div
             ref={containerRef}
-            className={`source-preview border-popup shadow-md mx-0 w-full ${message.type === 'version_update' || message.type === 'cloud_consent' ? 'beaver-popup-message--unbounded' : ''}`}
+            className={`source-preview border-popup shadow-md mx-0 w-full ${message.type === 'version_update' || message.type === 'cloud_consent' ? 'beaver-popup-message--unbounded' : ''} ${message.type === 'version_update' && isFloating ? 'beaver-popup-message--release' : ''}`}
             style={{
                 background: backgroundColor,
                 backdropFilter: 'blur(6px)',

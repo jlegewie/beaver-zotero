@@ -9,10 +9,12 @@ import type React from 'react';
 import type { VersionShowcaseId } from './versionUpdateMessages';
 import QuickPromptShowcase from '../components/ui/popup/showcases/QuickPromptShowcase';
 import ResearchTableShowcase from '../components/ui/popup/showcases/ResearchTableShowcase';
+import FindSourcesShowcase from '../components/ui/popup/showcases/FindSourcesShowcase';
 
 export const VERSION_SHOWCASES: Record<VersionShowcaseId, React.ComponentType> = {
     'quick-prompt': QuickPromptShowcase,
     'research-table': ResearchTableShowcase,
+    'find-sources': FindSourcesShowcase,
 };
 
 export function getVersionShowcase(id: VersionShowcaseId | undefined): React.ComponentType | undefined {
