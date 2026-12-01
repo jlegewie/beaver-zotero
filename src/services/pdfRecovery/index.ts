@@ -41,6 +41,7 @@ async function fetchRecoveryPdf(
     ref: PdfRecoveryItemRef,
     site: PdfRecoverySite,
     signal: AbortSignal,
+    options: { turnTaken?: boolean } = {},
 ): Promise<PdfRecoveryFetchResult> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     const diagnostics = createPdfFetchDiagnostics();
@@ -58,7 +59,8 @@ async function fetchRecoveryPdf(
         if (existing.length > 0) return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
         // The download keeps to its own budget (`downloadAttachmentFile`).
         const resolvers = buildPdfResolvers(item, {});
-        const outcome = await fetchPdfAttachment(item, [zoteroResolverSource(resolvers)], signal, assertAccess, diagnostics);
+        const source = zoteroResolverSource(resolvers, { pacedHosts: options.turnTaken ? [site.host] : [] });
+        const outcome = await fetchPdfAttachment(item, [source], signal, assertAccess, diagnostics);
         // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.
         if (outcome.attachment) return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome };
     } catch (error) {

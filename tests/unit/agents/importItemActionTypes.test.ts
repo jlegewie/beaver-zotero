@@ -24,6 +24,21 @@ describe('import_item action type guards', () => {
     });
 });
 
+describe('import_item result data', () => {
+    it('keeps the site whose check stopped the PDF download', () => {
+        const action = importAction({
+            result_data: { zotero_key: 'ABCD1234', library_id: 2, attachment_status: 'failed', blocked_host: 'www.sciencedirect.com' },
+        });
+        expect((action.result_data as any).blocked_host).toBe('www.sciencedirect.com');
+        expect((action.result_data as any).attachment_status).toBe('failed');
+    });
+
+    it('has no blocked site when the backend sent none', () => {
+        const action = importAction({ result_data: { zotero_key: 'ABCD1234', library_id: 2, attachment_status: 'failed' } });
+        expect(action.result_data).not.toHaveProperty('blocked_host');
+    });
+});
+
 describe('createdItemRef', () => {
     it('returns the created item reference for an applied import_item', () => {
         const action = importAction({ result_data: { zotero_key: 'ABCD1234', library_id: 1 } });

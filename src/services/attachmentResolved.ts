@@ -19,4 +19,10 @@ export interface AttachmentResolvedPayload {
     failureReason?: string;
     /** Resolver entries tried in order, host and outcome only; omitted when none were tried. */
     attempts?: PdfFetchAttempt[];
+    /**
+     * Host of the PDF recovery site whose human check stopped a `failed`
+     * fetch (`www.sciencedirect.com`), from every request error, not just the
+     * attempt trail. The backend stores it on the import for the recovery card.
+     */
+    blockedHost?: string;
 }

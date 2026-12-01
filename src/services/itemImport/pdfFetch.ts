@@ -13,6 +13,7 @@ import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTa
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
+import { pdfRecoverySite } from '../pdfRecovery/sites';
 import { downloadServerPdf } from '../serverPdfSource';
 import { discardDownloadedFile } from '../pdfAttachmentFetch';
 import { downloadPdfLink, takeResolvedPdf, type PdfLinkDownload } from './pdfLinkImport';
@@ -191,6 +192,9 @@ export function schedulePdfFetchTask(
                     if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
                         && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
                         const attempts = diagnostics.attempts();
+                        // For the PDF recovery card, before the thread reloads with `blocked_host`.
+                        const blocked = attachedPdf ? undefined : [...diagnostics.challengedHosts()].find((host) => pdfRecoverySite(host));
+                        if (blocked) Zotero.Beaver.pdfRecovery?.noteBlocked(libraryId, itemKey, blocked);
                         options.onAttachmentResolved?.({
                             threadId: options.threadId,
                             actionId: options.actionId,
@@ -204,6 +208,7 @@ export function schedulePdfFetchTask(
                                 ? undefined
                                 : diagnostics.failureReason({ resolverCount, threw }),
                             attempts: attempts.length ? attempts : undefined,
+                            blockedHost: blocked,
                         });
                     }
                 }

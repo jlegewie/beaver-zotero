@@ -16,7 +16,7 @@ import type { PdfRecoverySite } from './sites';
 export const CHECK_TIMEOUT_MS = 3 * 60_000;
 const POLL_MS = 500;
 /** How long the site's page must stay put without a challenge to look clear. */
-const SETTLE_MS = 2_000;
+const SETTLE_MS = 1_000;
 
 /** Titles of challenge pages (Cloudflare, the site's own robot check). */
 const CHALLENGE_TITLE = /just a moment|are you a robot|attention required|verify you are human|security check/i;

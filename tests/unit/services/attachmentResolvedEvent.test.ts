@@ -57,6 +57,14 @@ describe('emitAttachmentResolved', () => {
         expect(wire().attempts[1]).not.toHaveProperty('status');
     });
 
+    it('sends the recovery site whose check stopped the fetch', () => {
+        emitAttachmentResolved({ ...base, failureReason: 'captcha_skipped', blockedHost: 'www.sciencedirect.com' });
+        expect(wire()).toMatchObject({ blocked_host: 'www.sciencedirect.com' });
+        mocks.send.mockClear();
+        emitAttachmentResolved({ ...base, failureReason: 'not_pdf' });
+        expect(wire()).not.toHaveProperty('blocked_host');
+    });
+
     it('sends the attempts of an available attachment without a failure reason', () => {
         emitAttachmentResolved({
             ...base,

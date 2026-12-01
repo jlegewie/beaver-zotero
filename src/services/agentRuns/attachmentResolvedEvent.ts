@@ -35,6 +35,7 @@ export function emitAttachmentResolved(transport: AgentService, payload: Attachm
         access_method: payload.accessMethod,
         elapsed_ms: payload.elapsedMs,
         failure_reason: payload.failureReason,
+        blocked_host: payload.blockedHost,
         attempts: payload.attempts?.length
             ? payload.attempts.map((attempt) => ({
                 access_method: attempt.accessMethod,

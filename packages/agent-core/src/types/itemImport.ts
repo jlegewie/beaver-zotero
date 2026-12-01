@@ -225,6 +225,12 @@ export interface ImportItemResultData {
     /** library_id-zotero_key of the PDF (or attached file) once available. */
     attachment_key?: string;
     attachment_resolved_at?: string;
+    /**
+     * Host of the site whose human check stopped the PDF download
+     * (`www.sciencedirect.com`), when the download failed on a site the PDF
+     * recovery card handles. Set by the backend from the fetch's attempts.
+     */
+    blocked_host?: string;
     /** library_id-zotero_key of the attached file, when there was one. */
     file_attachment_key?: string;
 }

@@ -192,6 +192,30 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.windows[0].window.close).not.toHaveBeenCalled();
     });
 
+    it("does not make the try after the page looks clear wait for the site's next turn", async () => {
+        let calls = 0;
+        const t = setup({
+            // As the real fetch does: a download whose turn was taken starts paced.
+            fetch: vi.fn(async (_ref, _site, _signal, options?: { turnTaken?: boolean }) => {
+                calls++;
+                await t.service.reserveSiteRequest(SD_URL, new Set(options?.turnTaken ? [SD.host] : []));
+                return calls === 1 ? BLOCKED : { status: 'added', attachmentKey: 'PDFA', downloaded: true };
+            }),
+        });
+        t.service.start('answer-1', SD.host, [item('A')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(calls).toBe(2);
+        // Only polling delays: no wait for the 8 s spacing the first try started.
+        expect(vi.mocked(t.deps.delay).mock.calls.every(([ms]) => ms <= 500)).toBe(true);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
+        // It still took the site's turn: the next download waits behind it.
+        vi.mocked(t.deps.delay).mockClear();
+        await t.service.reserveSiteRequest(SD_URL, undefined, 60_000);
+        expect(vi.mocked(t.deps.delay).mock.calls[0]?.[0]).toBeGreaterThan(500);
+    });
+
     it('keeps the window open when a try fails for another reason, such as a rate limit', async () => {
         const t = setup();
         t.results.set('A', [BLOCKED, { status: 'failed', challenged: false }]);
@@ -373,6 +397,14 @@ describe('InstancePdfRecovery jobs', () => {
         await flush();
         t.service.focus('answer-1');
         expect(t.windows[0].window.focus).toHaveBeenCalled();
+    });
+
+    it("remembers for the session which site's check stopped an item's download", () => {
+        const t = setup();
+        t.service.noteBlocked(2, 'KEY1', SD.host);
+        t.service.noteBlocked(2, 'KEY2', 'academic.oup.com');
+        expect(t.service.blockedHost(2, 'KEY1')).toBe(SD.host);
+        expect(t.service.blockedHost(2, 'KEY2')).toBeUndefined();
     });
 
     it('aborts the download in flight on dispose', async () => {

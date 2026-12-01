@@ -119,6 +119,26 @@ describe('recoveryCandidates', () => {
         expect(result?.items).toEqual([{ libraryRef: 'u', libraryId: 1, itemKey: 'KEY1' }]);
     });
 
+    it("takes the site the download ran into when OpenAlex names none", () => {
+        const result = recoveryCandidates([
+            importAction({ proposed_data: { oa_status: 'hybrid', publisher_host: null }, result_data: { blocked_host: 'www.sciencedirect.com' } }),
+            importAction({ id: 'unknown', proposed_data: { oa_status: 'hybrid', publisher_host: null }, result_data: { zotero_key: 'K2' } }),
+        ]);
+        expect(result?.site.host).toBe('www.sciencedirect.com');
+        expect(result?.items.map((item) => item.itemKey)).toEqual(['KEY1']);
+    });
+
+    it("takes the site this session's download ran into before the thread reloads with it", () => {
+        const blockedThisSession = vi.fn((libraryId: number, itemKey: string) => (
+            libraryId === 1 && itemKey === 'KEY1' ? 'www.sciencedirect.com' : undefined
+        ));
+        const result = recoveryCandidates([
+            importAction({ proposed_data: { oa_status: 'hybrid', publisher_host: null, library_ref: null } }),
+        ], blockedThisSession);
+        expect(result?.site.host).toBe('www.sciencedirect.com');
+        expect(blockedThisSession).toHaveBeenCalledWith(1, 'KEY1');
+    });
+
     it('is null for an answer without such imports', () => {
         expect(recoveryCandidates([importAction({ proposed_data: { oa_status: 'closed' } })])).toBeNull();
         expect(recoveryCandidates([])).toBeNull();

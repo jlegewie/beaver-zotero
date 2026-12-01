@@ -82,8 +82,12 @@ export interface PdfRecoveryDeps {
     /** The page the user passes the check on, for an item: its DOI link or URL. */
     checkUrl(item: PdfRecoveryItemRef): Promise<string | null>;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
-    /** Get one paper's PDF. `signal` aborts when the service is disposed; a failure resolves as `failed`. */
-    fetch(item: PdfRecoveryItemRef, site: PdfRecoverySite, signal: AbortSignal): Promise<PdfRecoveryFetchResult>;
+    /**
+     * Get one paper's PDF. `signal` aborts when the service is disposed; a
+     * failure resolves as `failed`. `turnTaken`: the caller already took the
+     * site's turn for this download, so its requests do not wait for one.
+     */
+    fetch(item: PdfRecoveryItemRef, site: PdfRecoverySite, signal: AbortSignal, options?: { turnTaken?: boolean }): Promise<PdfRecoveryFetchResult>;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -117,6 +121,8 @@ export class InstancePdfRecovery {
     private openUntil = new Map<string, number>();
     /** Site host → job downloads in flight, which go there whether or not it is open. */
     private probing = new Map<string, number>();
+    /** `libraryId-itemKey` → the recovery site whose check stopped its unattended download. */
+    private blockedHosts = new Map<string, string>();
     /** Aborts the downloads in flight when the service is disposed. */
     private readonly abort = new AbortController();
     private disposed = false;
@@ -162,6 +168,22 @@ export class InstancePdfRecovery {
     focus(key: string): void {
         const job = this.jobs.get(key);
         if (job) this.checks.get(job.site.host)?.window.focus();
+    }
+
+    /**
+     * Record that a recovery site's check stopped an unattended download of
+     * an item. The backend stores the same on the import (`blocked_host`),
+     * but the window learns it only when the thread loads again; this lets
+     * the card show during the session.
+     */
+    noteBlocked(libraryId: number, itemKey: string, host: string): void {
+        const site = pdfRecoverySite(host);
+        if (site) this.blockedHosts.set(`${libraryId}-${itemKey}`, site.host);
+    }
+
+    /** The recovery site whose check stopped this item's download this session, if any. */
+    blockedHost(libraryId: number, itemKey: string): string | undefined {
+        return this.blockedHosts.get(`${libraryId}-${itemKey}`);
     }
 
     /** Whether a download recently got through to the site. */
@@ -246,13 +268,18 @@ export class InstancePdfRecovery {
         this.finish(job, 'done');
     }
 
+    /** Take the site's next turn without waiting for it: later downloads queue behind it. */
+    private takeTurnNow(site: PdfRecoverySite): void {
+        this.nextRequestAt.set(site.host, Math.max(this.deps.now(), this.nextRequestAt.get(site.host) ?? 0) + site.paceMs);
+    }
+
     /** Download one paper; one that got through opens its site to chat runs. */
-    private async download(job: Job, entry: PdfRecoveryItemSnapshot): Promise<PdfRecoveryFetchResult> {
+    private async download(job: Job, entry: PdfRecoveryItemSnapshot, options?: { turnTaken?: boolean }): Promise<PdfRecoveryFetchResult> {
         const host = job.site.host;
         this.setItem(job, entry, 'downloading');
         this.probing.set(host, (this.probing.get(host) ?? 0) + 1);
         try {
-            const result = await this.deps.fetch(entry, job.site, this.abort.signal);
+            const result = await this.deps.fetch(entry, job.site, this.abort.signal, options);
             if (result.status === 'added' && result.downloaded) this.openUntil.set(host, this.deps.now() + SITE_OPEN_MS);
             return result;
         } finally {
@@ -310,7 +337,11 @@ export class InstancePdfRecovery {
                 const closed = ended === 'closed';
                 if (!closed && (!window.looksClear() || this.deps.now() - lastTry < RETRY_WHILE_CLEAR_MS)) continue;
                 lastTry = this.deps.now();
-                const result = await this.download(job, entry);
+                // The try that shows whether the user just passed the check
+                // goes at once, so the window closes promptly: one request
+                // right after the user's own. It still takes the site's turn.
+                this.takeTurnNow(job.site);
+                const result = await this.download(job, entry, { turnTaken: true });
                 if (!this.current(job)) return null;
                 // While the window is open, only a download that got through
                 // shows the check is passed: a rate limit or a network error

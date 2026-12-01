@@ -12,7 +12,7 @@ import {
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryJobSnapshot,
 } from '../../../../../src/services/pdfRecovery/service';
-import { recoverableImportSite, type PdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
+import { RECOVERABLE_OA_STATUSES, recoverableImportSite, type PdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
 import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
@@ -35,13 +35,25 @@ export interface PdfRecoveryCardData {
  * open access, on a tested site. From the run history only; whether each one
  * still lacks a PDF is a local question, asked by `describePapers`.
  */
-export function recoveryCandidates(actions: AgentAction[]): { site: PdfRecoverySite; items: RecoveryCandidate[] } | null {
+export function recoveryCandidates(
+    actions: AgentAction[],
+    /** The site that stopped an item's download this session, before the thread reloads with `blocked_host`. */
+    blockedThisSession: (libraryId: number, itemKey: string) => string | undefined = () => undefined,
+): { site: PdfRecoverySite; items: RecoveryCandidate[] } | null {
     let site: PdfRecoverySite | undefined;
     const items: RecoveryCandidate[] = [];
     for (const action of actions) {
         if (!isImportItemAgentAction(action) || action.status !== 'applied') continue;
         const result = action.result_data;
-        const actionSite = recoverableImportSite(action.proposed_data);
+        const libraryId = result ? resolveLibraryRef({ library_ref: result.library_ref, library_id: result.library_id }) : null;
+        // The site the download actually ran into, else the one OpenAlex
+        // names: OpenAlex often names none for new articles.
+        const blockedHost = result?.blocked_host
+            ?? (libraryId != null && result?.zotero_key ? blockedThisSession(libraryId, result.zotero_key) : undefined);
+        const actionSite = recoverableImportSite({
+            oa_status: action.proposed_data.oa_status,
+            publisher_host: blockedHost ?? action.proposed_data.publisher_host,
+        });
         if (!actionSite || !result?.zotero_key) continue;
         // One card per answer; v1 has a single site.
         site ??= actionSite;
@@ -112,7 +124,37 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
  * @param key The answer's first run id, which keys its recovery job.
  */
 export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction[]): PdfRecoveryCardData | null {
-    const candidates = useMemo(() => (canOpenCheckWindow() ? recoveryCandidates(actions) : null), [actions]);
+    // A download that fails this session can make an import a candidate:
+    // re-derive when one of the answer's open-access imports finishes fetching,
+    // and once on subscribing, in case one finished before.
+    const [fetchesSettled, setFetchesSettled] = useState(0);
+    const watchedKeys = useMemo(() => new Set(actions.flatMap((action) => (
+        isImportItemAgentAction(action) && action.status === 'applied' && action.result_data?.zotero_key
+        && RECOVERABLE_OA_STATUSES.has(action.proposed_data.oa_status ?? '')
+            ? [action.result_data.zotero_key]
+            : []
+    ))), [actions]);
+    useEffect(() => {
+        if (watchedKeys.size === 0) return;
+        const unsubscribe = subscribeToTasks((task) => {
+            if (task.type === 'pdf_fetch' && task.itemKey && watchedKeys.has(task.itemKey)
+                && task.status !== 'pending' && task.status !== 'running') {
+                setFetchesSettled((value) => value + 1);
+            }
+        });
+        setFetchesSettled((value) => value + 1);
+        return unsubscribe;
+    }, [watchedKeys]);
+    const derived = useMemo(
+        () => (canOpenCheckWindow()
+            ? recoveryCandidates(actions, (libraryId, itemKey) => Zotero.Beaver.pdfRecovery?.blockedHost(libraryId, itemKey))
+            : null),
+        // `fetchesSettled`: re-read the session's blocked downloads when a fetch settles.
+        [actions, fetchesSettled],
+    );
+    // Kept identical while nothing changed, so a settled fetch does not re-read the library.
+    const signature = derived ? JSON.stringify(derived) : '';
+    const candidates = useMemo(() => derived, [signature]);
     const [papers, setPapers] = useState<PdfRecoveryPaper[]>([]);
     const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
     const [revision, setRevision] = useState(0);

@@ -147,6 +147,33 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         });
     });
 
+    it("tells the PDF recovery service which site's check stopped a failed download", async () => {
+        const noteBlocked = vi.fn();
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { noteBlocked };
+        mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
+            diagnostics.onAccessMethodStart('doi');
+            diagnostics.onBeforeRequest('https://www.sciencedirect.com/science/article/pii/S1');
+            diagnostics.onRequestError(Object.assign(new Error('skip'), { name: 'ChallengeUrlSkipped' }));
+            return { attachment: null };
+        });
+        const payload = await runTask();
+        expect(noteBlocked).toHaveBeenCalledWith(1, 'ITEM0001', 'www.sciencedirect.com');
+        expect(payload.blockedHost).toBe('www.sciencedirect.com');
+    });
+
+    it('tells the recovery service nothing when the check was on another site', async () => {
+        const noteBlocked = vi.fn();
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { noteBlocked };
+        mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
+            diagnostics.onAccessMethodStart('doi');
+            diagnostics.onBeforeRequest('https://academic.oup.com/x');
+            diagnostics.onRequestError(Object.assign(new Error('skip'), { name: 'ChallengeUrlSkipped' }));
+            return { attachment: null };
+        });
+        await runTask();
+        expect(noteBlocked).not.toHaveBeenCalled();
+    });
+
     it('reports no_attempts when Zotero tried nothing', async () => {
         mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
         expect(await runTask()).toMatchObject({ failureReason: 'no_attempts' });
