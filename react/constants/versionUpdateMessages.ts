@@ -7,7 +7,7 @@ import type { FeatureTipId } from './featureTips';
  * draws for the id. An id rather than the component: this list is read by the
  * plugin bundle at startup, which has no React.
  */
-export type VersionShowcaseId = 'quick-prompt' | 'research-table';
+export type VersionShowcaseId = 'quick-prompt' | 'research-table' | 'find-sources';
 
 /** A chord a release note can draw as keycaps; the label comes from `react/utils/quickPromptShortcut.ts`. */
 export type VersionShortcutId = 'quick-prompt' | 'beaver-window';
@@ -665,6 +665,16 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-research-table', requiresPlusTools: true, featureTask: 'research_table' },
         inPanel: false,
         learnMoreUrl: "https://www.beaverapp.ai/docs/research-tables",
+        learnMoreLabel: "Learn more",
+    },
+    {
+        version: "0.28.0",
+        title: "Find the sources your library is missing",
+        text: "External search just got a major upgrade: improved search across 240M+ research papers, plus dedicated search for PubMed (38M+), clinical trials (500K+), and the web. Beaver follows citations, skips what you already have, and imports new sources to Zotero with their PDFs if available.",
+        showcase: 'find-sources',
+        primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-start-project', requiresPlusTools: true, featureTask: 'start_project' },
+        inPanel: false,
+        learnMoreUrl: "https://www.beaverapp.ai/docs/find-sources",
         learnMoreLabel: "Learn more",
     },
 ];
