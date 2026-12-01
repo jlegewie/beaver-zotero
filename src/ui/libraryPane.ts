@@ -42,6 +42,21 @@ export function isLibraryTabSelected(win: Window | null | undefined): boolean {
 }
 
 /**
+ * Select the window's active library tab, so a selection made through
+ * `ZoteroPane` is on screen. Zotero 11 assigns library tabs generated ids and a
+ * window need not have a `zotero-pane` tab, so selecting that id would throw;
+ * Zotero 7–10 have exactly one library tab, `zotero-pane`.
+ */
+export function selectLibraryTab(win: Window): void {
+    const tabs = (win as any).Zotero_Tabs;
+    if (typeof tabs?.selectLibraryTab === 'function') {
+        tabs.selectLibraryTab();
+    } else {
+        tabs?.select('zotero-pane');
+    }
+}
+
+/**
  * The item pane of the window's active library view, or null while the window
  * has none (Zotero 11 only). On Zotero 11 `ZoteroPane.itemPane` resolves to
  * the active view's pane; on earlier versions it is the window's only one.
@@ -67,7 +82,11 @@ export function createSidebarMount(doc: Document) {
     // on exactly the elements that carry a `beaver-pane-*` id or the
     // utility layer stops matching inside this pane.
     mountPoint.setAttribute('class', 'beaver-root display-flex flex-1 h-full min-w-0');
-    mountPoint.setAttribute('style', 'min-width: 0px; display: none;');
+    // The pane gives the sidebar its width. Without inline-size containment
+    // the content's min-content width would raise the pane row's minimum
+    // width, so a narrow window would cut the sidebar off instead of
+    // shrinking it to the pane's minimum.
+    mountPoint.setAttribute('style', 'min-width: 0px; contain: inline-size; display: none;');
 
     const reactContainer = doc.createElement('div');
     reactContainer.setAttribute('id', SIDEBAR_ROOT_ID);

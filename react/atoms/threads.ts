@@ -29,7 +29,7 @@ import { logger } from "@beaver/agent-core/platform/logger";
 import { isApiError } from "@beaver/agent-core/types/apiErrors";
 import { classifyChatLoadError, type ChatLoadError } from "../../src/services/threads/chatLoadError";
 import { resetMessageUIStateAtom } from "./messageUIState";
-import { checkExternalReferencesAtom } from "./externalReferences";
+import { checkExternalReferencesAtom, markExternalReferenceImportedAtom } from "./externalReferences";
 import { clearExternalReferenceCacheAtom, addExternalReferencesToMappingAtom, externalReferenceMappingAtom } from "@beaver/agent-core/citations/externalReferences";
 import { importActionReference } from "../utils/importItemDisplay";
 import { ExternalReference } from "@beaver/agent-core/types/externalReferences";
@@ -58,6 +58,7 @@ import { BeaverTemporaryAnnotations } from "../utils/annotationUtils";
 import { enrichMessageAttachmentStub } from "../types/attachments/converters";
 import { zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
 import { resolveItemReference } from "../../src/utils/libraryIdentity";
+import { createdItemRef, itemActionExternalId } from "@beaver/agent-core/agents/agentActionTypes";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
 
 /** Drop the selectors scoped to the previous thread's runs, tool calls and actions. */
@@ -588,8 +589,28 @@ export const loadThreadAtom = atom(
          * threads: misses there are not proof of revert (see
          * isMismatchedInstance above). 'unverifiable' means the reference
          * points at a library this device can't check (group libraryIDs are
-         * device-local). Returns false once the load is no longer current.
+         * device-local). An applied, valid import maps its source to the
+         * item it created. Returns false once the load is no longer current.
          */
+        /**
+         * Map an applied import's source to the item it created (on commit for
+         * a staged load): the library search matches by identifiers and URL,
+         * which an imported PDF link (its item keeps the landing page as its
+         * URL) doesn't share. Not once the session holds the action undone
+         * (another window undid it while this load ran).
+         */
+        const markImported = (action: AgentAction) => {
+            const sourceId = itemActionExternalId(action);
+            const item = createdItemRef(action);
+            if (!sourceId || !item) return;
+            const mark = () => {
+                const held = (chat.get(threadAgentActionsAtom) as AgentAction[]).find((candidate) => candidate.id === action.id);
+                if (held && held.status !== 'applied') return;
+                liveSet(markExternalReferenceImportedAtom, sourceId, item);
+            };
+            if (canCommit) staged.push(mark);
+            else mark();
+        };
         const checkShownActions = async (shownActions: AgentAction[]): Promise<boolean> => {
             if (shownActions.length === 0) return true;
             await loadItemDataForAgentActions(shownActions);
@@ -606,6 +627,8 @@ export const loadThreadAtom = atom(
                     undoReverted(action);
                 } else if (validity === 'unverifiable') {
                     logger(`loadThreadAtom: agent action ${action.id} references a library not available on this device; leaving status unchanged`, 1);
+                } else if (action.status === 'applied') {
+                    markImported(action);
                 }
             }));
             return isCurrent();

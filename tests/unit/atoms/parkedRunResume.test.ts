@@ -87,6 +87,7 @@ import {
     sendWSMessageAtom,
     staleApprovalActionIdsAtom,
     wsErrorAtom,
+    closeWSConnectionAtom,
 } from '../../../react/atoms/agentRunAtoms';
 import { pendingApprovalsAtom, removePendingApprovalAtom } from '../../../react/agents/agentActions';
 import {
@@ -431,6 +432,28 @@ describe('answering the cards of a parked run', () => {
 
         expect(store.get(pendingTableCardsAtom).has('card-call-1')).toBe(true);
         expect(store.get(tableCardDraftsAtom).get('card-call-1')).toBe(draft);
+    });
+
+    it('closes every card of the parked run when the user stops its resume', async () => {
+        await parkRun();
+        const resumed = nextConnection();
+        store.set(sendAskUserQuestionResponseAtom, {
+            questionId: 'question-call-3',
+            toolcallId: 'call-3',
+            answers: [{ item_id: 'q0', selected_option_ids: ['q0-o0'] }],
+        });
+        await resumed;
+
+        // Stopped before anything of the resume arrived: the server still
+        // closes the parked run, so none of its cards may come back.
+        await store.set(closeWSConnectionAtom);
+
+        expect(store.get(threadRunsAtom).at(-1)).toMatchObject({ status: 'canceled' });
+        expect(store.get(openParkedRunAtom)).toBeNull();
+        expect(store.get(isThreadParkedAtom)).toBe(false);
+        expect(store.get(pendingApprovalsAtom).size).toBe(0);
+        expect(store.get(pendingQuestionsAtom).size).toBe(0);
+        expect(store.get(pendingParkedAnswerIdsAtom).size).toBe(0);
     });
 
     it('stops rather than parks a resume that has not shown its cards again', async () => {

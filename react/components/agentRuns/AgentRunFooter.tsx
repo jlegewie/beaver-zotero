@@ -9,8 +9,9 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import Button from '@beaver/agent-ui/primitives/Button';
-import CitedSourcesList from '@beaver/agent-ui/chat/CitedSourcesList';
-import { renderToHTML, preprocessNoteContent, renderToMarkdownAsync } from '../../utils/citationRenderers';
+import CitedSourcesList, { mergeWebPagesByDoi } from '@beaver/agent-ui/chat/CitedSourcesList';
+import { renderToHTML, preprocessNoteContent } from '../../utils/citationRenderers';
+import { copyResponseMarkdown } from '../../utils/exportSource';
 import CopyButton from '../ui/buttons/CopyButton';
 import { citationMapAtom, citationsByRunIdAtom, citationKeyToMarkerAtom } from '@beaver/agent-core/citations/atoms';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
@@ -101,8 +102,9 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
             }
         }
 
-        return unique;
-    }, [runCitations, citationMarkerMap]);
+        // A web page that is a paper cited elsewhere lists once, as the work.
+        return mergeWebPagesByDoi(unique, externalReferencesMap);
+    }, [runCitations, citationMarkerMap, externalReferencesMap]);
 
     // Sources visibility state
     const sourcesVisibilityMap = useAtomValue(messageSourcesVisibilityAtom);
@@ -150,7 +152,9 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
             {
                 label: 'Copy',
                 icon: CopyIcon,
-                onClick: () => handleCopy()
+                onClick: () => handleCopy(),
+                // Web citations are written from their resolved page.
+                disabled: isResolvingCitations,
             },
             {
                 label: 'Copy link to message',
@@ -193,9 +197,10 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
         return items;
     };
 
+    const copyContent = useCallback(() => copyResponseMarkdown(chainRuns), [chainRuns]);
+
     const handleCopy = async () => {
-        const formattedContent = await renderToMarkdownAsync(await buildRunContent());
-        await copyToClipboard(formattedContent);
+        await copyToClipboard(await copyContent());
     };
 
     const buildRunNoteContentHtml = async () => {
@@ -382,9 +387,9 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
                         showArrow
                     >
                         <CopyButton
-                            content={buildRunContent}
-                            formatContent={renderToMarkdownAsync}
+                            content={copyContent}
                             className="scale-11"
+                            disabled={isResolvingCitations}
                         />
                     </Tooltip>
                 </div>

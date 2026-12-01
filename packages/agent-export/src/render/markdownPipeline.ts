@@ -34,6 +34,7 @@ const citationDataAttributes = [
     'data-resolved-citation-key', 'dataResolvedCitationKey',
     'data-consecutive', 'dataConsecutive',
     'data-adjacent', 'dataAdjacent',
+    'data-follows-citation', 'dataFollowsCitation',
     'data-invalid-reason', 'dataInvalidReason',
     'data-raw-identity', 'dataRawIdentity',
     'data-identity-attr', 'dataIdentityAttr',

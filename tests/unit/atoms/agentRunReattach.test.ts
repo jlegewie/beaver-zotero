@@ -44,6 +44,7 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
         reattachAttempt: reattachAttemptMock,
         cancel: vi.fn(),
         cancelHandoff: () => null,
+        heldCancelDone: () => null,
     },
     AgentConnectionError: class AgentConnectionError extends Error {
         evidence: ConnectionFailureEvidence;

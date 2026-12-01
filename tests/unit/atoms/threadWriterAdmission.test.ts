@@ -235,6 +235,31 @@ describe("writer admission at the real send entry point", () => {
         expect(connectMock.mock.calls[1][0].expected_tail_run_id).toBe(firstRun.id);
         expect(agentRunService.getThreadRuns).not.toHaveBeenCalled();
     });
+    it.each(["saved", "never saved"])("sends after a run stopped before the server named its thread, %s there", async (outcome) => {
+        chatStore().set(threadAdmissionAtom, { threadId: "t", tailRunId: "saved", activity: { state: "idle", run_id: null } });
+        vi.mocked(agentRunService.getThreadRuns).mockResolvedValue({
+            runs: [], tail_run_id: "saved", activity: { state: "idle", run_id: null },
+        });
+        connectMock.mockImplementation(async () => {});
+        await store.set(sendWSMessageAtom, "hello");
+        const stopped = store.get(activeRunAtom)!;
+
+        // Stopped before `thread`: the server may still save the stopped run
+        // as the thread's latest, or never have received it.
+        await store.set(closeWSConnectionAtom);
+        vi.mocked(agentRunService.getThreadRuns).mockResolvedValue({
+            runs: [],
+            tail_run_id: outcome === "saved" ? stopped.id : "saved",
+            activity: { state: "idle", run_id: null },
+        });
+
+        await store.set(sendWSMessageAtom, "next");
+
+        expect(store.get(threadConflictAtom)).toBeNull();
+        expect(connectMock).toHaveBeenCalledTimes(2);
+        expect(connectMock.mock.calls[1][0].expected_tail_run_id).toBe(outcome === "saved" ? stopped.id : "saved");
+    });
+
     it("retains the server tail when a claimed follow-up was never saved", async () => {
         chatStore().set(threadAdmissionAtom, { threadId: "t", tailRunId: "saved", activity: { state: "idle", run_id: null } });
         vi.mocked(agentRunService.getThreadRuns).mockResolvedValue({

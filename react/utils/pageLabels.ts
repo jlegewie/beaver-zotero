@@ -109,7 +109,7 @@ export function translatePageNumberToLabelFromLabels(
 /**
  * Pre-load attachment page labels of one namespace for all citations in the
  * given content string. Must be called (and awaited) before synchronous
- * rendering with `renderToMarkdown` or `renderToHTML`.
+ * rendering with `renderToHTML`.
  *
  * For each referenced attachment:
  * 1. Try the metadata cache (DB -> memory) via `getMetadata`.

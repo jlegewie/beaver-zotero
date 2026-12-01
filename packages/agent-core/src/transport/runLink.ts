@@ -82,6 +82,11 @@ export class RunLink {
     state: 'live' | 'reattaching' = 'live';
     /** The user stopped the run while it was reattaching; sent once reattached. */
     cancelRequested = false;
+    /** How that held cancel waits once sent (`AgentService.cancel`). */
+    heldCancel: { waitMs: number; closeOnEnd?: boolean } | null = null;
+    /** Settles once the held cancel was sent and settled, or the run is gone. */
+    heldCancelDone: Promise<void> | null = null;
+    private heldCancelSettled: (() => void) | null = null;
     /**
      * The stop is settled: the cancel was sent, or the server ended the run
      * itself. A stopped run dropped without either may still run on.
@@ -127,6 +132,20 @@ export class RunLink {
     end(): void {
         this.clearDeadline();
         this.markEnded();
+        this.settleHeldCancel();
+    }
+
+    /** Hold a cancel until the run is reattached (`heldCancelDone`). */
+    holdCancel(waitMs: number, options: { closeOnEnd?: boolean }): void {
+        this.cancelRequested = true;
+        this.heldCancel = { waitMs, ...options };
+        this.heldCancelDone ??= new Promise<void>((resolve) => { this.heldCancelSettled = resolve; });
+    }
+
+    settleHeldCancel(): void {
+        const settle = this.heldCancelSettled;
+        this.heldCancelSettled = null;
+        settle?.();
     }
 
     /** Whether the backend lets this run outlive its socket. */

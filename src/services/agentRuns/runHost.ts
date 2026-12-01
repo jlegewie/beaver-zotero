@@ -17,7 +17,7 @@ import { atom, type Setter } from 'jotai/vanilla';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { Citation } from '@beaver/agent-core/types/citations';
-import type { AgentRun, ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
+import type { ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
 import type {
     WSAskUserQuestionRequest,
     WSBatchApprovalRequest,
@@ -77,11 +77,12 @@ export interface CommandInputs {
     userId: string | null;
     /**
      * Ask whether to undo the applied actions among `actions` (from the runs a
-     * retry removes), in a window that shows the chat, else in the issuing
-     * window while it is open; 'cancel' without either. Returns 'skip' without
-     * asking when none was applied.
+     * retry removes; `tablesChanged` when those runs wrote a table), in a
+     * window that shows the chat, else in the issuing window while it is
+     * open; 'cancel' without either. Returns 'skip' without asking when there
+     * is neither an applied action nor a table written.
      */
-    confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
+    confirmUndo(actions: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult;
 }
 
 /** Result of `RunHost.writeAnnotations`, by action id. */

@@ -97,6 +97,13 @@ export class RunSession {
      */
     clientShutDown = false;
 
+    /**
+     * Stops whose cancel is still waiting for the server to end the run and
+     * send its citations (`closeWSConnectionAtom`). The session is not ended
+     * meanwhile, which would close the socket they arrive on.
+     */
+    stopsSettling = 0;
+
     /** Set while a parked-run resume is being started, before its run is installed. */
     parkedResumeStarting = false;
 

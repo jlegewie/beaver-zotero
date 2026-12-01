@@ -16,7 +16,7 @@ import type { Setter } from 'jotai/vanilla';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { Citation } from '@beaver/agent-core/types/citations';
-import type { AgentRun, ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
+import type { ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
 import type {
     FeatureCreditGrant,
     WSDeferredApprovalRequest,
@@ -58,7 +58,7 @@ export interface RunViewer extends NotificationTarget {
     notify(gate: RunGate, notice: RunNotice): void;
     addWarning(gate: RunGate, warning: RunWarningInput): void;
     reportMissingZoteroData(gate: RunGate, event: WSMissingZoteroDataEvent): void;
-    confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
+    confirmUndo(actions: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult;
     /** Whether an undo may overwrite the fields the user changed since the action was applied. */
     confirmOverwrite(modifiedFields: string[]): boolean;
     /**
@@ -202,9 +202,10 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             return {
                 model: copyIn(issuer?.getModel()) ?? target.model(),
                 userId: issuer?.getUserId() ?? accountUserId(),
-                confirmUndo: (actions, removedRuns, win) => {
+                confirmUndo: (actions, tablesChanged, win) => {
                     const asker = primary() ?? (issuer?.hostWindow() ? issuer : null);
-                    return asker?.confirmUndo(actions, removedRuns, win) ?? 'cancel';
+                    // `win` is the issuing window's surface; another asker uses its own.
+                    return asker?.confirmUndo(actions, tablesChanged, asker === issuer ? win : undefined) ?? 'cancel';
                 },
             };
         },

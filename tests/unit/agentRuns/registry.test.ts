@@ -2007,6 +2007,35 @@ describe('the instance\'s run sessions', () => {
                 expect(threads.setAwaitingInput).toHaveBeenCalledExactlyOnceWith('thread-1', { ask_user_question: 1 });
             });
 
+            it('keeps a stopped chat no window shows until its stop has settled, so its citations can arrive', async () => {
+                let settleCancel!: () => void;
+                vi.spyOn(AgentService.prototype, 'cancel').mockImplementation(() => new Promise<void>((resolve) => { settleCancel = resolve; }));
+                await background('thread-1');
+                const stopping = runs.stopChat('thread-1');
+                await flush();
+                expect(runs.list()).toEqual([expect.objectContaining({ threadId: 'thread-1' })]);
+                settleCancel();
+                expect(await stopping).toBe(true);
+                await flush();
+                expect(runs.list()).toEqual([]);
+            });
+
+            it('keeps a chat stopped while it reconnects until the held cancel was delivered', async () => {
+                let delivered!: () => void;
+                vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+                vi.spyOn(AgentService.prototype, 'isReattaching').mockReturnValue(true);
+                const heldCancelDone = vi.spyOn(AgentService.prototype, 'heldCancelDone')
+                    .mockReturnValue(new Promise<void>((resolve) => { delivered = resolve; }));
+                await background('thread-1');
+                expect(await runs.stopChat('thread-1')).toBe(true);
+                await flush();
+                expect(heldCancelDone).toHaveBeenCalled();
+                expect(runs.list()).toEqual([expect.objectContaining({ threadId: 'thread-1' })]);
+                delivered();
+                await flush();
+                expect(runs.list()).toEqual([]);
+            });
+
             it('does not mark a chat stopped from a list that ends only afterwards', async () => {
                 vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
                 const port = await settling('thread-1');
@@ -2761,7 +2790,7 @@ describe('the host of a session', () => {
         expect(host.getUserId()).toBe('account-user');
         const inputs = host.commandInputs();
         expect(inputs.model).toEqual({ id: 'session-model' });
-        expect(inputs.confirmUndo([], [])).toBe('cancel');
+        expect(inputs.confirmUndo([], false)).toBe('cancel');
         expect(host.confirmOverwrite(null, ['title'])).toBe(false);
         const part = { part_kind: 'tool-return' } as any;
         expect(await host.upgradeToolReturn(part, null)).toBe(part);
@@ -2790,8 +2819,31 @@ describe('the host of a session', () => {
         expect(host.commandInputs().model).toBeNull();
         expect(inputs.model).toEqual({ id: 'pressed-model' });
         expect(inputs.userId).toBe('user-1');
-        expect(inputs.confirmUndo([], [])).toBe('undo');
+        expect(inputs.confirmUndo([], true)).toBe('undo');
         expect(pressing.confirmUndo).toHaveBeenCalledOnce();
+        expect(pressing.confirmUndo).toHaveBeenCalledWith([], true, undefined);
+    });
+
+    it('asks in another window that shows the chat over its own window, not the issuing one', () => {
+        let issuerShows = true;
+        const pressing = viewer({ hostWindow: () => ({}) as any, confirmUndo: vi.fn(() => 'cancel' as const) });
+        const other = viewer({ hostWindow: () => ({}) as any, confirmUndo: vi.fn(() => 'skip' as const) });
+        const host = createViewerRunHost({
+            viewers: () => (issuerShows ? [pressing, other] : [other]),
+            origin: () => null,
+            issuer: () => (issuerShows ? pressing : null),
+            owner: () => 'run:s1',
+            threadId: () => 'thread-1',
+            live: () => true,
+            model: () => null,
+            unrecorded: () => new UnrecordedResults(),
+        });
+        const inputs = host.commandInputs();
+        const pressedIn = {} as Window;
+        issuerShows = false;
+        expect(inputs.confirmUndo([], true, pressedIn)).toBe('skip');
+        expect(other.confirmUndo).toHaveBeenCalledWith([], true, undefined);
+        expect(pressing.confirmUndo).not.toHaveBeenCalled();
     });
 
     it('copies what a window hands it into the instance: the model and the merge choices', async () => {

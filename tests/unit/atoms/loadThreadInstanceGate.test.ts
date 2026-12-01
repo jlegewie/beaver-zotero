@@ -109,10 +109,14 @@ vi.mock('../../../react/atoms/messageUIState', async (importOriginal) => {
     return { ...actual, resetMessageUIStateAtom: atom(null, () => {}) };
 });
 
+const markExternalReferenceImportedMock = vi.fn();
 vi.mock('../../../react/atoms/externalReferences', async () => {
     const { atom } = await import('jotai');
     return {
         checkExternalReferencesAtom: atom(null, () => {}),
+        markExternalReferenceImportedAtom: atom(null, (_get: unknown, _set: unknown, sourceId: string, item: unknown) => {
+            markExternalReferenceImportedMock(sourceId, item);
+        }),
     };
 });
 
@@ -331,6 +335,80 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         expect(undoAgentActionWriteMock).toHaveBeenCalledWith('action-1');
     });
 
+    // A library search can miss what an import created: an imported PDF link's
+    // item keeps the landing page as its URL. The applied action names the item.
+    it('maps an applied import to the item it created, and skips one that was undone in Zotero', async () => {
+        const importAction = (id: string, externalId: string, key: string) => ({
+            id,
+            action_type: 'import_item',
+            status: 'applied',
+            proposed_data: { source: { external_id: externalId } },
+            result_data: { library_id: 1, library_ref: 'u', zotero_key: key },
+        });
+        validateAppliedAgentActionMock.mockImplementation(async (action: any) => (action.id === 'gone' ? 'invalid' : 'valid'));
+        getThreadRunsMock.mockResolvedValue({
+            runs: [{
+                id: 'run-1',
+                status: 'completed',
+                completed_at: '2024-01-01T00:00:00Z',
+                user_prompt: { attachments: [] },
+                model_messages: [],
+                metadata: {},
+            }],
+            agent_actions: [
+                importAction('kept', 'web-NR67MTOGP2', 'KX5JEL2Z'),
+                importAction('gone', 'web-MJNNMKH4ED', 'GONE1234'),
+            ],
+        });
+
+        const loaded = await store.set(loadThreadAtom, {
+            user_id: 'u1', threadId: nextThreadId(), threadName: 'Mine', threadIdentity: CURRENT,
+        });
+
+        expect(loaded).toBe(true);
+        expect(markExternalReferenceImportedMock).toHaveBeenCalledTimes(1);
+        expect(markExternalReferenceImportedMock).toHaveBeenCalledWith(
+            'web-NR67MTOGP2', { library_id: 1, library_ref: 'u', zotero_key: 'KX5JEL2Z' },
+        );
+    });
+
+    it('does not map an import another window undid while the load checked it', async () => {
+        const { chatStore } = await import('../../helpers/localRunSession');
+        const { threadAgentActionsAtom } = await import('../../../src/services/agentRuns/chatAgentActions');
+        const action = {
+            id: 'undone-meanwhile',
+            action_type: 'import_item',
+            status: 'applied',
+            proposed_data: { source: { external_id: 'web-UNDONE0001' } },
+            result_data: { library_id: 1, library_ref: 'u', zotero_key: 'UNDONE01' },
+        };
+        validateAppliedAgentActionMock.mockImplementation(async () => {
+            // The session's copy turns undone while this load validates it.
+            const held = chatStore().get(threadAgentActionsAtom) as any[];
+            chatStore().set(threadAgentActionsAtom, held.map((candidate) =>
+                candidate.id === action.id ? { ...candidate, status: 'undone' } : candidate));
+            return 'valid';
+        });
+        getThreadRunsMock.mockResolvedValue({
+            runs: [{
+                id: 'run-1',
+                status: 'completed',
+                completed_at: '2024-01-01T00:00:00Z',
+                user_prompt: { attachments: [] },
+                model_messages: [],
+                metadata: {},
+            }],
+            agent_actions: [action],
+        });
+
+        const loaded = await store.set(loadThreadAtom, {
+            user_id: 'u1', threadId: nextThreadId(), threadName: 'Mine', threadIdentity: CURRENT,
+        });
+
+        expect(loaded).toBe(true);
+        expect(markExternalReferenceImportedMock).not.toHaveBeenCalled();
+    });
+
     it('matching and unattributed identities load without a confirm', async () => {
         const loadedMatching = await store.set(loadThreadAtom, {
             user_id: 'u1', threadId: nextThreadId(), threadName: 'Mine', threadIdentity: CURRENT,
@@ -526,6 +604,36 @@ describe('finished-chat staged loading', () => {
             expect(getThreadRunsMock).not.toHaveBeenCalled();
         }
     });
+    it('does not map an import another window undid before the staged load committed', async () => {
+        const { upsertAgentActionsAtom } = await import('../../../src/services/agentRuns/chatAgentActions');
+        const store = destination();
+        const target = request();
+        const action = {
+            id: 'undone-before-commit',
+            run_id: 'run-1',
+            action_type: 'import_item',
+            status: 'applied',
+            proposed_data: { source: { external_id: 'web-UNDONE0002' } },
+            result_data: { library_id: 1, library_ref: 'u', zotero_key: 'UNDONE02' },
+        };
+        const withAction = {
+            ...history,
+            runs: [{ id: 'run-1', status: 'completed', completed_at: '2024-01-01T00:00:00Z', user_prompt: { attachments: [] }, model_messages: [], metadata: {} }],
+            agent_actions: [action],
+            tail_run_id: 'run-1',
+        };
+        validateAppliedAgentActionMock.mockResolvedValue('valid');
+        getThreadRunsMock.mockResolvedValueOnce(withAction).mockImplementationOnce(async () => {
+            // Another window undoes it during the final admission read.
+            const session = (localRuns as any).byThread.get(target.threadId).session;
+            session.store.set(upsertAgentActionsAtom, [{ ...action, status: 'undone' }]);
+            return withAction;
+        });
+
+        expect(await store.set(loadThreadAtom, target)).toBe(true);
+        expect(markExternalReferenceImportedMock).not.toHaveBeenCalled();
+    });
+
     it('rejects an invalidated destination while preserving newer edits', async () => {
         const store = destination();
         let valid = true;

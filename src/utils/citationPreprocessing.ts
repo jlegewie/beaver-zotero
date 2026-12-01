@@ -96,9 +96,12 @@ export function preprocessCitationMatch(
     // Check if this citation references the same item as the previous one
     const isConsecutive = !!(identityKey && identityKey === state.lastIdentityKey);
     
-    // Check if adjacent (only whitespace between this and previous citation)
-    const isAdjacent = isConsecutive && state.lastEndIndex >= 0 && 
-        fullString.substring(state.lastEndIndex, offset).trim() === '';
+    // Check if adjacent: only spaces between this and the previous citation, on
+    // one line (a line break may end a heading, a list item or a paragraph).
+    const gap = state.lastEndIndex >= 0 ? fullString.substring(state.lastEndIndex, offset) : null;
+    const isAdjacent = isConsecutive && gap !== null && gap.trim() === '' && !/[\r\n]/.test(gap);
+    // Directly after another citation, with nothing between: an export needs a space to set it off.
+    const followsCitation = gap === '';
     
     // Update state for next iteration
     state.lastIdentityKey = identityKey;
@@ -140,6 +143,7 @@ export function preprocessCitationMatch(
 
     if (isConsecutive) attrParts.push(attr('data-consecutive', 'true'));
     if (isAdjacent) attrParts.push(attr('data-adjacent', 'true'));
+    if (followsCitation) attrParts.push(attr('data-follows-citation', 'true'));
 
     const baseAttrs = attrParts.filter((part): part is string => !!part).join(' ');
     

@@ -1,6 +1,7 @@
 import { ID_PREFIXES } from '../extract/schema';
 import { parseExtractId, parseExtractIdValue, type ExtractIdScheme } from '../extract/ids';
 import { resolveObjectIdReference } from '../identity/libraryRef';
+import { webPageId } from './externalRecords';
 import type { ZoteroItemReference } from '../types/zotero';
 
 /**
@@ -26,6 +27,26 @@ export function unwrapBacktickedCitations(content: string): string {
     return content.replace(BACKTICKED_CITATIONS_PATTERN, '$1');
 }
 
+/** Private-use characters some models write around or in place of citation tags. */
+const CITATION_MARKER_CHARS = /[\uE200-\uE202]/g;
+/**
+ * The opening marker standing in for a tag's `<`: `\uE200citation id="u-KEY"/>`.
+ * Only a complete tag (an attribute and a closing `>` on the line, before any
+ * other marker) qualifies, so prose such as "citation is required" never becomes
+ * an unfinished tag.
+ */
+const MARKER_AS_TAG_OPEN = /\uE200citation(?=[ \t]+[a-z_]+[ \t]*=[^<>\n\uE200-\uE202]*>)/gi;
+
+/**
+ * Remove those characters from model text, so they never show as boxes. An
+ * opening marker that replaced a tag's `<` becomes `<citation` again, in the
+ * lowercase the citation parser requires. Every path that shows or exports
+ * model text applies it first.
+ */
+export function stripCitationMarkerChars(text: string): string {
+    return text.replace(MARKER_AS_TAG_OPEN, '<citation').replace(CITATION_MARKER_CHARS, '');
+}
+
 export type LocatorKind =
     | 'page'
     | 'sentence'
@@ -43,6 +64,8 @@ export type LocatorKind =
     /** A research table's cell (`cell:<row>/<column>`) or row (`row:<row>`). */
     | 'cell'
     | 'row'
+    /** A sentence of a web search highlight (`h3`), cited on a `web-` page. */
+    | 'highlight'
     | 'unknown';
 
 export interface Locator {
@@ -119,6 +142,7 @@ const LOC_PREFIXES: Array<{ prefix: string; kind: LocatorKind; numericOnly?: boo
     { prefix: 'eq', kind: 'equation', numericOnly: true },
     { prefix: 'p', kind: 'paragraph', numericOnly: true },
     { prefix: 's', kind: 'sentence', numericOnly: true },
+    { prefix: 'h', kind: 'highlight', numericOnly: true },
 ];
 
 const CITATION_INDEX_PREFIXES: Partial<Record<LocatorKind, string>> = {
@@ -422,6 +446,17 @@ export function normalizeCitationTag(rawAttrs: Record<string, string>): Normaliz
                 ref: { kind: 'external_file', ext_key: extKey, ...(loc ? { loc } : {}) },
             };
         }
+        // Web pages are documents cited with id= (`web-<KEY>`), like ext- files.
+        // A mistyped `web-` id stays a web page citation, keyed with its
+        // locator, so the page the backend repairs it to shows per citation.
+        const webId = webPageId(rawIdentity) ?? (/^web-/i.test(rawIdentity.trim()) ? rawIdentity.trim() : null);
+        if (webId) {
+            return {
+                ok: true,
+                rawAttrs,
+                ref: { kind: 'external', external_id: webId, ...(loc ? { loc } : {}) },
+            };
+        }
         const parsed = parseZoteroId(zoteroIdentity.value);
         if (!parsed) {
             return {
@@ -450,7 +485,7 @@ export function normalizeCitationTag(rawAttrs: Record<string, string>): Normaliz
         return {
             ok: true,
             rawAttrs,
-            ref: { kind: 'external', external_id: rawIdentity, ...(loc ? { loc } : {}) },
+            ref: { kind: 'external', external_id: webPageId(rawIdentity) ?? rawIdentity, ...(loc ? { loc } : {}) },
         };
     }
 

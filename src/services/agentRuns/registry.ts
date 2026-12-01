@@ -1009,9 +1009,10 @@ export class InstanceAgentRuns {
         const ended = !busy && entry.busy;
         entry.busy = busy;
         if (ended) this.responseEnded(entry);
-        // A running agent-action operation keeps the session.
+        // A running agent-action operation keeps the session, and so does a
+        // Stop still waiting for the stopped answer's citations.
         const writingActions = session.store.get(agentActionsInProgressAtom).size > 0;
-        if (!busy && !writingActions && entry.holders.size === 0) {
+        if (!busy && !writingActions && session.stopsSettling === 0 && entry.holders.size === 0) {
             this.messages.sessionEnds(entry);
             this.end(entry);
         }

@@ -15,6 +15,7 @@ import {
     expandBase,
     findBestMatch,
     findMarkdownRenderMatch,
+    MATCH_REFUSAL_CODES,
     type BaseExpansion,
     type MatchDiagnostics,
     type MatchInput,
@@ -640,13 +641,13 @@ async function validateEditNoteAction(
         try {
             match = findBestMatch(matchInput, base, diagnostics);
         } catch (error: any) {
-            if (error?.code !== 'ambiguous_match') throw error;
+            if (!MATCH_REFUSAL_CODES.has(error?.code)) throw error;
             return {
                 type: 'agent_action_validate_response',
                 request_id: request.request_id,
                 valid: false,
                 error: error.message,
-                error_code: 'ambiguous_match',
+                error_code: error.code,
                 preference: 'always_ask',
             };
         }
@@ -1139,8 +1140,8 @@ export async function applyEditNote(
         try {
             match = findBestMatch(matchInput, base, diagnostics);
         } catch (error: any) {
-            if (error?.code !== 'ambiguous_match') throw error;
-            throw actionError('ambiguous_match', error.message);
+            if (!MATCH_REFUSAL_CODES.has(error?.code)) throw error;
+            throw actionError(error.code, error.message);
         }
         if (!match) {
             match = findMarkdownRenderFallbackMatch(

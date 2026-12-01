@@ -679,6 +679,45 @@ describe('AgentService run reattach', () => {
         expect(second.close).toHaveBeenCalledWith(1000, 'User cancelled');
     });
 
+    it('waits for the run to end, as the Stop asked, when it delivers a held cancel', async () => {
+        const service = new AgentService('https://api.example.com', {});
+        const callbacks = createCallbacks();
+        const first = await startRun(service, callbacks);
+        first.emitClose(1006);
+
+        await service.cancel(2_000, { closeOnEnd: true });
+        let done = false;
+        void service.heldCancelDone(RUN_ID)!.then(() => { done = true; });
+        const { socket: second } = await reattach(service);
+        second.emitMessage({ event: 'reattached', run_id: RUN_ID, last_seq: 1, replayed: 0 });
+        await flush();
+        expect(second.sentOfType('cancel')).toHaveLength(1);
+
+        // Past the default flush wait, the socket stays open for what the run still sends.
+        await vi.advanceTimersByTimeAsync(250);
+        expect(second.close).not.toHaveBeenCalled();
+        expect(done).toBe(false);
+        second.emitMessage({ event: 'error', type: 'canceled', message: 'Stopped', seq: 2 });
+        await flush();
+        expect(second.close).toHaveBeenCalledWith(1000, 'User cancelled');
+        expect(done).toBe(true);
+    });
+
+    it('settles a cancel held for a run whose reattach gives up', async () => {
+        const service = new AgentService('https://api.example.com', {});
+        const callbacks = createCallbacks();
+        const first = await startRun(service, callbacks);
+        first.emitClose(1006);
+        await service.cancel(2_000, { closeOnEnd: true });
+        let done = false;
+        void service.heldCancelDone(RUN_ID)!.then(() => { done = true; });
+
+        await vi.advanceTimersByTimeAsync(120_000);
+
+        expect(service.isReattaching(RUN_ID)).toBe(false);
+        expect(done).toBe(true);
+    });
+
     function serializedExecute() {
         const finishes: Array<(value: Record<string, unknown>) => void> = [];
         const execute = vi.fn(() => new Promise<Record<string, unknown>>((resolve) => { finishes.push(resolve); }));
