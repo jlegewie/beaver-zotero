@@ -27,7 +27,7 @@ async function checkUrl(ref: PdfRecoveryItemRef): Promise<string | null> {
     try {
         assertAccess();
         const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.itemKey);
-        if (!item) return null;
+        if (!item || item.deleted) return null;
         await item.loadDataType('itemData');
         assertAccess();
         return itemPageUrl(item);
@@ -52,20 +52,20 @@ async function fetchRecoveryPdf(
         }
         const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.itemKey);
         if (!item || item.deleted) return { status: 'unavailable' };
-        await Zotero.Items.loadDataTypes([item], ['itemData', 'childItems']);
+        // Creators too: the user's filename template may name the file after them.
+        await Zotero.Items.loadDataTypes([item], ['itemData', 'creators', 'childItems']);
         const existing = await filterPdfAttachments(item.getAttachments());
         if (existing.length > 0) return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
         // The download keeps to its own budget (`downloadAttachmentFile`).
         const resolvers = buildPdfResolvers(item, {});
         const outcome = await fetchPdfAttachment(item, [zoteroResolverSource(resolvers)], signal, assertAccess, diagnostics);
-        if (outcome.attachment) return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: true };
+        // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.
+        if (outcome.attachment) return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome };
     } catch (error) {
         logger(`pdfRecovery: ${ref.itemKey} from ${site.host} failed: ${error}`, 2);
     }
-    const challenged = diagnostics.attempts().some((attempt) => (
-        attempt.outcome === 'captcha_skipped' || attempt.outcome === 'bot_challenge'
-    ));
-    return { status: 'failed', challenged };
+    // Only the site's own check asks for the site's window.
+    return { status: 'failed', challenged: diagnostics.challengedHosts().has(site.host) };
 }
 
 export function createInstancePdfRecovery(): InstancePdfRecovery {

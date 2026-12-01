@@ -118,7 +118,7 @@ export const PdfRecoveryCard: React.FC<{ cardKey: string; data: PdfRecoveryCardD
                 activateLabel={`${expanded ? 'Hide' : 'Show'} the papers`}
                 expanded={expanded}
                 top={model.progress ? (
-                    <ProgressRule {...model.progress} label={`${model.progress.done} of ${model.progress.total} PDFs downloaded`} />
+                    <ProgressRule {...model.progress} label={`${model.progress.done} of ${model.progress.total} papers done`} />
                 ) : undefined}
                 message={model.message}
                 actions={actions}

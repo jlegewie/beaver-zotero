@@ -20,7 +20,7 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { ChallengeUrlSkipped } from '../../utils/pdfChallengeUrls';
+import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
 import type { CheckWindow, CheckWindowEnd } from './checkWindow';
 import { pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
 
@@ -34,6 +34,12 @@ export const SITE_OPEN_MS = 2 * 60 * 60_000;
 const POLL_MS = 500;
 /** Least time between two tries while the check window looks clear. */
 const RETRY_WHILE_CLEAR_MS = 10_000;
+/**
+ * Tries that may fail while the window shows the site's own page before the
+ * check is taken to be passed and the paper failed for another reason: Zotero
+ * reports a challenged download and a page without a PDF the same way.
+ */
+const FAILED_TRIES_WHILE_CLEAR = 2;
 
 /** Where a job stands. `interrupted`: the check was not passed; `cancelled`: the user stopped it. */
 export type PdfRecoveryPhase = 'checking' | 'downloading' | 'done' | 'interrupted' | 'cancelled';
@@ -63,7 +69,7 @@ export interface PdfRecoveryJobSnapshot {
 
 /** What one download did. */
 export type PdfRecoveryFetchResult =
-    /** The item has a PDF now; `downloaded` when this download got it, not an earlier one. */
+    /** The item has a PDF now; `downloaded` when this download saved it, not an earlier one. */
     | { status: 'added'; attachmentKey: string; downloaded: boolean }
     /** No PDF; `challenged` when the site's check stopped it. */
     | { status: 'failed'; challenged: boolean }
@@ -183,7 +189,7 @@ export class InstancePdfRecovery {
         if (pacedHosts?.has(site.host)) return true;
         const now = this.deps.now();
         const at = Math.max(now, this.nextRequestAt.get(site.host) ?? 0);
-        if (at - now > maxWaitMs) throw new ChallengeUrlSkipped(url);
+        if (at - now > maxWaitMs) throw new SiteBusySkipped(url);
         this.nextRequestAt.set(site.host, at + site.paceMs);
         pacedHosts?.add(site.host);
         if (at > now) await this.deps.delay(at - now);
@@ -223,7 +229,8 @@ export class InstancePdfRecovery {
             let result = await this.download(job, entry);
             if (!this.current(job)) return;
             if (challenged(result) && !checked) {
-                // Ask the user once per job; later papers rely on that check.
+                // At most one window per job: later papers rely on that check.
+                // A paper it leaves behind is what Try again is for.
                 checked = true;
                 const passed = await this.check(job, entry);
                 if (!passed) return;
@@ -264,19 +271,26 @@ export class InstancePdfRecovery {
      */
     private async check(job: Job, entry: PdfRecoveryItemSnapshot): Promise<PdfRecoveryFetchResult | null> {
         this.waitForCheck(job, entry);
-        // Another job's window for this site: wait for it, then try again.
-        const other = this.checks.get(job.site.host);
-        if (other) {
-            await other.finished;
+        let url: string | null = null;
+        for (;;) {
+            // Another job's window for this site: wait for it, then try again.
+            const other = this.checks.get(job.site.host);
+            if (other) {
+                await other.finished;
+                if (!this.current(job)) return null;
+                const result = await this.download(job, entry);
+                if (!this.current(job)) return null;
+                if (!challenged(result)) return this.checkPassed(job, result);
+                this.waitForCheck(job, entry);
+                continue;
+            }
+            url ??= await this.deps.checkUrl(entry);
             if (!this.current(job)) return null;
-            const result = await this.download(job, entry);
-            if (!this.current(job)) return null;
-            if (!challenged(result)) return this.checkPassed(job, result);
-            this.waitForCheck(job, entry);
+            // The paper went away (deleted, or its library left the scope): skip it.
+            if (!url) return this.checkPassed(job, { status: 'unavailable' });
+            // Another job may have opened the window while the URL was looked up.
+            if (!this.checks.has(job.site.host)) break;
         }
-        const url = await this.deps.checkUrl(entry);
-        if (!this.current(job)) return null;
-        if (!url || this.checks.has(job.site.host)) return this.interrupt(job, 'check_closed');
 
         const window = this.deps.openCheck(url, job.site);
         let release!: () => void;
@@ -286,6 +300,7 @@ export class InstancePdfRecovery {
         void window.ended.then((end) => { ended = end; });
         try {
             let lastTry = -Infinity;
+            let failedWhileClear = 0;
             for (;;) {
                 await this.deps.delay(POLL_MS);
                 if (!this.current(job)) return null;
@@ -297,7 +312,15 @@ export class InstancePdfRecovery {
                 lastTry = this.deps.now();
                 const result = await this.download(job, entry);
                 if (!this.current(job)) return null;
-                if (!challenged(result)) return this.checkPassed(job, result);
+                // While the window is open, only a download that got through
+                // shows the check is passed: a rate limit or a network error
+                // says nothing about it. Once the user closed the window, any
+                // answer but the site's check moves on.
+                if (result.status !== 'failed' || (closed && !result.challenged)) return this.checkPassed(job, result);
+                // The user is through but the paper still fails: it is not the
+                // check. A challenge that came back meanwhile starts the count over.
+                failedWhileClear = window.looksClear() ? failedWhileClear + 1 : 0;
+                if (!closed && failedWhileClear >= FAILED_TRIES_WHILE_CLEAR) return this.checkPassed(job, result);
                 this.setItem(job, entry, 'waiting');
                 if (closed) return this.interrupt(job, 'check_closed');
             }

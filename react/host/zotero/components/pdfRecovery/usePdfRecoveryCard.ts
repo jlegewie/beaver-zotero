@@ -151,8 +151,8 @@ export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction
         };
         const observer = Zotero.Notifier.registerObserver(
             {
-                notify: (event: string, _type: string, ids: Array<number | string>, extraData: Record<string, any>) => {
-                    if (event === 'refresh') return;
+                // `refresh` included: erasing an attachment refreshes its parent.
+                notify: (_event: string, _type: string, ids: Array<number | string>, extraData: Record<string, any>) => {
                     if (ids.some((id) => concerns(Number(id), extraData?.[id]))) changed();
                 },
             },

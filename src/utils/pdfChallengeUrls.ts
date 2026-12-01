@@ -24,6 +24,17 @@ export class ChallengeUrlSkipped extends Error {
 }
 
 /**
+ * Thrown to skip a URL on a PDF recovery site whose queue is full: Beaver
+ * itself held the request back, so it says nothing about the site's check.
+ */
+export class SiteBusySkipped extends Error {
+    constructor(url: string) {
+        super(`Skipped a request to a busy site: ${url}`);
+        this.name = 'SiteBusySkipped';
+    }
+}
+
+/**
  * Would Zotero open a CAPTCHA window for this URL if the download failed?
  *
  * Uses Zotero's own challenge table (`BrowserRequest`, or the older

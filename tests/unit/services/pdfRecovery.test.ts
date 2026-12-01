@@ -17,7 +17,8 @@ import {
     pdfRecoverySiteForUrl,
     recoverableImportSite,
 } from '../../../src/services/pdfRecovery/sites';
-import { admitChallengeUrl, ChallengeUrlSkipped } from '../../../src/utils/pdfChallengeUrls';
+import { admitChallengeUrl, ChallengeUrlSkipped, SiteBusySkipped } from '../../../src/utils/pdfChallengeUrls';
+import { classifyRequestError } from '../../../src/services/pdfFetchDiagnostics';
 
 const SD = PDF_RECOVERY_SITES[0];
 const SD_URL = 'https://www.sciencedirect.com/science/article/pii/S1/pdfft';
@@ -138,9 +139,62 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
     });
 
-    it('keeps the window open while the site still blocks, trying at most every few seconds', async () => {
+    it('keeps the window open while the page is still a challenge', async () => {
+        const t = setup();
+        t.results.set('A', [BLOCKED]);
+        t.service.start('answer-1', SD.host, [item('A')]);
+        await flush(40);
+        expect(t.fetched()).toEqual(['A']);
+        expect(t.last().phase).toBe('checking');
+        expect(t.windows[0].window.close).not.toHaveBeenCalled();
+    });
+
+    it('tries at most every few seconds while the page looks clear, and gives the paper up after two failed tries', async () => {
         const t = setup();
         t.results.set('A', [BLOCKED, BLOCKED, BLOCKED]);
+        t.service.start('answer-1', SD.host, [item('A'), item('B')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.fetched()).toEqual(['A', 'A']);
+        expect(t.last().phase).toBe('checking');
+        // About ten seconds of polling later it tries again, then takes the
+        // check as passed: the paper fails for another reason.
+        await flush(25);
+        expect(t.fetched()).toEqual(['A', 'A', 'A', 'B']);
+        expect(t.windows[0].window.close).toHaveBeenCalled();
+        await flush();
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
+    });
+
+    it('starts the count of failed tries over when the challenge comes back during a try', async () => {
+        let release: ((result: PdfRecoveryFetchResult) => void) | undefined;
+        let calls = 0;
+        const t = setup({
+            fetch: vi.fn(() => {
+                calls++;
+                if (calls === 1) return Promise.resolve(BLOCKED);
+                return new Promise<PdfRecoveryFetchResult>((resolve) => { release = resolve; });
+            }),
+        });
+        t.service.start('answer-1', SD.host, [item('A')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        release!(BLOCKED);
+        await flush(25);
+        // Second try in flight; the challenge returns before it settles.
+        t.windows[0].state.clear = false;
+        release!(BLOCKED);
+        await flush(10);
+        expect(calls).toBe(3);
+        expect(t.last().phase).toBe('checking');
+        expect(t.windows[0].window.close).not.toHaveBeenCalled();
+    });
+
+    it('keeps the window open when a try fails for another reason, such as a rate limit', async () => {
+        const t = setup();
+        t.results.set('A', [BLOCKED, { status: 'failed', challenged: false }]);
         t.service.start('answer-1', SD.host, [item('A')]);
         await flush();
         t.windows[0].state.clear = true;
@@ -148,11 +202,18 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.fetched()).toEqual(['A', 'A']);
         expect(t.last().phase).toBe('checking');
         expect(t.windows[0].window.close).not.toHaveBeenCalled();
-        // About ten seconds of polling later it tries again.
-        await flush(25);
-        expect(t.fetched()).toEqual(['A', 'A', 'A']);
-        await flush(25);
+        await flush(30);
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
+    });
+
+    it('moves on when the user closes the window and the last try fails for another reason', async () => {
+        const t = setup();
+        t.results.set('A', [BLOCKED, { status: 'failed', challenged: false }]);
+        t.service.start('answer-1', SD.host, [item('A'), item('B')]);
+        await flush();
+        t.windows[0].end('closed');
+        await flush(10);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
     });
 
     it('tries once more when the user closes the window, and goes on if that gets through', async () => {
@@ -221,6 +282,39 @@ describe('InstancePdfRecovery jobs', () => {
         await flush(10);
         expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'failed' }] });
+    });
+
+    it('opens at most one window per job, whatever ended its check', async () => {
+        const t = setup();
+        t.results.set('A', [BLOCKED, { status: 'added', attachmentKey: 'REPO', downloaded: true }]);
+        t.results.set('B', [BLOCKED]);
+        t.service.start('answer-1', SD.host, [item('A'), item('B')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added', attachmentKey: 'REPO' }, { state: 'failed' }] });
+    });
+
+    it('skips a paper that went away before its check window opened, and goes on', async () => {
+        const t = setup({ checkUrl: vi.fn(async () => null) });
+        t.results.set('A', [BLOCKED]);
+        t.service.start('answer-1', SD.host, [item('A'), item('B')]);
+        await flush();
+        expect(t.deps.openCheck).not.toHaveBeenCalled();
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
+    });
+
+    it('does not reopen a window the user closed', async () => {
+        const t = setup();
+        t.results.set('A', [BLOCKED, { status: 'failed', challenged: false }]);
+        t.results.set('B', [BLOCKED]);
+        t.service.start('answer-1', SD.host, [item('A'), item('B')]);
+        await flush();
+        t.windows[0].end('closed');
+        await flush(10);
+        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'failed' }] });
     });
 
     it('marks a paper the site would not send as failed, and retries only the failed ones', async () => {
@@ -356,7 +450,10 @@ describe('InstancePdfRecovery.reserveSiteRequest', () => {
         t.setNow(1_001_000);
         await expect(t.service.reserveSiteRequest(SD_URL, undefined, 60_000)).resolves.toBe(true);
         expect(t.deps.delay).toHaveBeenLastCalledWith(SD.paceMs - 1_000);
-        await expect(t.service.reserveSiteRequest(SD_URL, undefined, 1_000)).rejects.toBeInstanceOf(ChallengeUrlSkipped);
+        // A local queue, not the site's check: classified as a rate limit.
+        const busy = t.service.reserveSiteRequest(SD_URL, undefined, 1_000);
+        await expect(busy).rejects.toBeInstanceOf(SiteBusySkipped);
+        expect(classifyRequestError(await busy.catch((error) => error)).outcome).toBe('rate_limited');
     });
 
     it("waits once per download, not on each of the download's requests", async () => {

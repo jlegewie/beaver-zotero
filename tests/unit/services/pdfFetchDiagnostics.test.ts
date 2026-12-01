@@ -104,6 +104,17 @@ describe('classifyRequestError for failed connections', () => {
 });
 
 describe('attempt tracking', () => {
+    it('lists every host a request was challenged on, not only each entry\'s most informative error', () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        diagnostics.onAccessMethodStart('oa');
+        diagnostics.onBeforeRequest('https://repository.example.org/paper.pdf');
+        diagnostics.onRequestError(xhrStatusError(403, { 'cf-mitigated': 'challenge' }));
+        diagnostics.onBeforeRequest('https://www.sciencedirect.com/science/article/pii/S1');
+        diagnostics.onRequestError(new ChallengeUrlSkipped('https://www.sciencedirect.com/science/article/pii/S1'));
+        expect(diagnostics.attempts().map((attempt) => attempt.host)).toEqual(['repository.example.org']);
+        expect([...diagnostics.challengedHosts()].sort()).toEqual(['repository.example.org', 'www.sciencedirect.com']);
+    });
+
     it('reports a page that loads without yielding a file as no_pdf_found', () => {
         const diagnostics = createPdfFetchDiagnostics();
         diagnostics.onAccessMethodStart('doi');

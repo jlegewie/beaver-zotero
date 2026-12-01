@@ -115,6 +115,8 @@ export function classifyRequestError(error: unknown): ClassifiedError {
     const message = String(e?.message ?? '');
 
     if (e?.name === 'ChallengeUrlSkipped') return { outcome: 'captcha_skipped' };
+    // Beaver's own pacing held the request back (`SiteBusySkipped`).
+    if (e?.name === 'SiteBusySkipped') return { outcome: 'rate_limited' };
     if (message.startsWith('BrowserRequest:')) return { outcome: 'bot_challenge' };
     if (message === PDF_FETCH_CANCELLED_MESSAGE) return { outcome: 'cancelled' };
 
@@ -211,6 +213,12 @@ export interface PdfFetchDiagnostics {
      * after a long cascade is still reported.
      */
     attempts(): PdfFetchAttempt[];
+    /**
+     * Hosts any request was challenged on (`bot_challenge`) or skipped at for
+     * a challenge (`captcha_skipped`). Unlike `attempts()`, which keeps one
+     * error per entry, this counts every error of every entry.
+     */
+    challengedHosts(): Set<string>;
     /**
      * Why the task failed.
      *
@@ -316,6 +324,15 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
                 entry.errors.push({ ...classifyRequestError(error), host });
             }
             entries.push(entry);
+        },
+        challengedHosts() {
+            const hosts = new Set<string>();
+            for (const entry of entries) {
+                for (const error of entry.errors) {
+                    if (error.host && (error.outcome === 'bot_challenge' || error.outcome === 'captcha_skipped')) hosts.add(error.host);
+                }
+            }
+            return hosts;
         },
         attempts() {
             const all = resolve();
