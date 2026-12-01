@@ -670,7 +670,7 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
     {
         version: "0.28.0",
         title: "Find the sources your library is missing",
-        text: "External search just got a major upgrade: improved search across 240M+ research papers, plus dedicated search for PubMed (38M+), clinical trials (500K+), and the web. Beaver follows citations, skips what you already have, and imports new sources to Zotero with their PDFs if available.",
+        text: "External search just got a major upgrade: better results across 240M+ papers, plus dedicated PubMed (38M+), clinical trials (500K+), and web search. Imported straight to Zotero with available PDFs.",
         showcase: 'find-sources',
         primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-start-project', requiresPlusTools: true, featureTask: 'start_project' },
         inPanel: false,
