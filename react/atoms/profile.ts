@@ -265,6 +265,31 @@ export const isCreditPlanPastDueAtom = atom<boolean>((get) => {
     return profile?.credit_plan_status === 'past_due';
 });
 
+/**
+ * A subscription payment failed and Stripe is retrying it. Unlike
+ * isCreditPlanPastDueAtom (the collapsed status, which also covers unpaid,
+ * paused and incomplete), this is only true while the open invoice can still
+ * be paid to keep the plan.
+ */
+export const isPaymentPastDueAtom = selectAtom(
+    profileWithPlanAtom,
+    (profile: SafeProfileWithPlan | null) => profile?.payment_past_due ?? false,
+);
+
+export type PaymentPastDueNotice =
+    | { kind: 'grace'; endsAt: string }  // failed renewal, plan credits still on
+    | { kind: 'paused' }                 // failed renewal, grace over
+    | { kind: 'pending' };               // failed mid-period invoice, period still paid
+
+/** What the past-due notices say, or null when no payment is failing. */
+export const paymentPastDueNoticeAtom = atom<PaymentPastDueNotice | null>((get) => {
+    const profile = get(profileWithPlanAtom);
+    if (!profile?.payment_past_due) return null;
+    if (profile.payment_grace_ends_at) return { kind: 'grace', endsAt: profile.payment_grace_ends_at };
+    const periodEnd = profile.credit_period_end ? Date.parse(profile.credit_period_end) : NaN;
+    return periodEnd > Date.now() ? { kind: 'pending' } : { kind: 'paused' };
+});
+
 export const hasCreditPlanAtom = atom<boolean>((get) => {
     const profile = get(profileWithPlanAtom);
     const status = profile?.credit_plan_status;
