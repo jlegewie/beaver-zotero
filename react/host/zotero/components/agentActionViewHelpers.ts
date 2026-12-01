@@ -135,17 +135,27 @@ export function createdItemsFullText(result: ToolResult | null | undefined): Cre
  * its one item. Null when no item was created or the return does not report
  * every created item's attachments.
  */
-export function createItemsFullTextSummary(created: CreatedItemFullText[] | null, single: boolean): string | null {
+export function createItemsFullTextSummary(
+    created: CreatedItemFullText[] | null,
+    single: boolean,
+    /** Items the PDF recovery card can still get a PDF for. */
+    recoverableKeys: ReadonlySet<string> = new Set(),
+): string | null {
     if (!created || created.length === 0 || created.some((item) => item.kind === undefined)) return null;
     const withFullText = created.filter((item) => item.kind !== null).length;
-    if (withFullText === 0) return 'no full text';
+    if (withFullText === 0) {
+        return created.every((item) => item.zoteroKey && recoverableKeys.has(item.zoteroKey)) ? 'no PDF yet' : 'no full text';
+    }
     return single ? 'with full text' : `${withFullText} with full text`;
 }
 
-/** What an expanded row says about a created item's full text. */
-export function fullTextRowLabel(kind: string | null): string {
+/**
+ * What an expanded row says about a created item's full text. `recoverable`:
+ * the PDF recovery card can still get its PDF, so it is not final.
+ */
+export function fullTextRowLabel(kind: string | null, recoverable = false): string {
     switch (kind) {
-        case null: return 'No full text';
+        case null: return recoverable ? 'No PDF yet' : 'No full text';
         case 'pdf': return 'PDF attached';
         case 'epub': return 'EPUB attached';
         case 'snapshot': return 'Snapshot saved';

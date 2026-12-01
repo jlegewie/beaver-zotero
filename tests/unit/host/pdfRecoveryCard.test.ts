@@ -54,12 +54,12 @@ describe('pdfRecoveryCardModel', () => {
         const model = pdfRecoveryCardModel('ScienceDirect', [paper('A'), paper('B'), paper('C', false)], null)!;
         expect(model).toMatchObject({
             state: 'offer',
-            headline: '2 PDFs need a quick check',
-            condition: 'Open access · ScienceDirect',
+            headline: '2 PDFs not downloaded',
+            condition: 'ScienceDirect needs a quick human check',
             button: 'get',
         });
         expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B']);
-        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], null)!.headline).toBe('1 PDF needs a quick check');
+        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], null)!.headline).toBe('1 PDF not downloaded');
     });
 
     it('shows nothing when no paper needs a PDF and no job ran', () => {
@@ -69,7 +69,11 @@ describe('pdfRecoveryCardModel', () => {
 
     it('offers again, with the reason, after an unfinished check', () => {
         expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], job('interrupted', ['waiting'], { interruption: 'check_timeout' }))!)
-            .toMatchObject({ state: 'offer', message: "The check wasn't completed." });
+            .toMatchObject({ state: 'offer', message: 'The check timed out. Get PDF to try again.' });
+        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A'), paper('B')], job('interrupted', ['waiting', 'waiting'], { interruption: 'check_timeout' }))!.message)
+            .toBe('The check timed out. Get PDFs to try again.');
+        expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], job('interrupted', ['waiting'], { interruption: 'check_closed' }))!.message)
+            .toBe('The window was closed before the check finished.');
         expect(pdfRecoveryCardModel('ScienceDirect', [paper('A')], job('cancelled', ['waiting']))!.message).toBeUndefined();
     });
 
@@ -77,8 +81,8 @@ describe('pdfRecoveryCardModel', () => {
         const model = pdfRecoveryCardModel('ScienceDirect', [paper('A')], job('checking', ['waiting']))!;
         expect(model).toMatchObject({
             state: 'checking',
-            headline: 'Waiting for the ScienceDirect check',
-            condition: 'Complete it in the window that opened',
+            headline: "Confirm you're human",
+            condition: 'In the ScienceDirect window',
         });
         expect(model.button).toBeUndefined();
     });
@@ -91,18 +95,23 @@ describe('pdfRecoveryCardModel', () => {
             condition: '1 of 3 added',
             progress: { done: 1, total: 3 },
         });
-        expect(model.rows.map((row) => row.condition)).toEqual(['PDF added', 'Downloading', 'Waiting']);
+        expect(model.rows.map((row) => row.condition)).toEqual(['PDF added', 'Downloading', 'Up next']);
     });
 
     it('is a receipt once done, and offers Try again for the papers that failed', () => {
         const done = pdfRecoveryCardModel('ScienceDirect', [], job('done', ['added', 'added']))!;
-        expect(done).toMatchObject({ state: 'done', headline: 'Added 2 PDFs' });
+        expect(done).toMatchObject({ state: 'done', headline: '2 PDFs added', condition: 'Attached to their items' });
         expect(done.button).toBeUndefined();
         expect(done.warning).toBeUndefined();
-        const partial = pdfRecoveryCardModel('ScienceDirect', [], job('done', ['added', 'failed', 'added']))!;
-        expect(partial).toMatchObject({ headline: 'Added 2 of 3 PDFs', warning: "1 didn't download", button: 'retry' });
-        expect(partial.rows[1].warning).toBe("ScienceDirect didn't send the PDF");
-        expect(pdfRecoveryCardModel('ScienceDirect', [], job('done', ['failed']))!.headline).toBe('No PDFs added');
+        expect(pdfRecoveryCardModel('ScienceDirect', [], job('done', ['added']))!)
+            .toMatchObject({ headline: '1 PDF added', condition: 'Attached to its item' });
+        const partial = pdfRecoveryCardModel('ScienceDirect', [paper('A'), { ...paper('B'), pageUrl: 'https://doi.org/10.1/b' }], job('done', ['added', 'failed', 'added']))!;
+        expect(partial).toMatchObject({ headline: '2 of 3 PDFs added', warning: '1 failed', button: 'retry' });
+        expect(partial.rows[1].warning).toBe('Download failed · open in browser');
+        expect(pdfRecoveryCardModel('ScienceDirect', [], job('done', ['failed']))!)
+            .toMatchObject({ headline: 'PDF not downloaded', warning: "ScienceDirect didn't provide it" });
+        expect(pdfRecoveryCardModel('ScienceDirect', [], job('done', ['failed', 'failed']))!)
+            .toMatchObject({ headline: 'PDFs not downloaded', warning: "ScienceDirect didn't provide them" });
     });
 });
 

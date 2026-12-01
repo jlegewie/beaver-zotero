@@ -122,6 +122,22 @@ describe('createItemsFullTextSummary', () => {
     });
 });
 
+describe('items the PDF recovery card can still get a PDF for', () => {
+    const missing = [{ zoteroKey: 'AAAA1111', kind: null }, { zoteroKey: 'BBBB2222', kind: null }];
+
+    it('reads "No PDF yet" instead of "No full text"', () => {
+        expect(fullTextRowLabel(null, true)).toBe('No PDF yet');
+        expect(fullTextRowLabel(null, false)).toBe('No full text');
+        expect(fullTextRowLabel('pdf', true)).toBe('PDF attached');
+    });
+
+    it('says "no PDF yet" in the header only when every missing item can still get one', () => {
+        expect(createItemsFullTextSummary(missing, false, new Set(['AAAA1111', 'BBBB2222']))).toBe('no PDF yet');
+        expect(createItemsFullTextSummary(missing, false, new Set(['AAAA1111']))).toBe('no full text');
+        expect(createItemsFullTextSummary(missing, false)).toBe('no full text');
+    });
+});
+
 describe('fullTextRowLabel', () => {
     it('names the kind of full text a row got', () => {
         expect(fullTextRowLabel('pdf')).toBe('PDF attached');

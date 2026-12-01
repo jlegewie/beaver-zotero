@@ -45,13 +45,18 @@ export interface PdfRecoveryCardModel {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-function interruptionMessage(job: PdfRecoveryJobSnapshot): string | undefined {
+/** The offer's button label, for one paper or several. */
+export const getPdfsLabel = (count: number) => (count === 1 ? 'Get PDF' : 'Get PDFs');
+
+function interruptionMessage(job: PdfRecoveryJobSnapshot, offered: number): string | undefined {
     if (job.phase !== 'interrupted') return undefined;
-    return job.interruption === 'check_timeout' ? "The check wasn't completed." : 'The check window was closed.';
+    return job.interruption === 'check_timeout'
+        ? `The check timed out. ${getPdfsLabel(offered)} to try again.`
+        : 'The window was closed before the check finished.';
 }
 
 const ITEM_CONDITION: Record<PdfRecoveryItemState, string> = {
-    waiting: 'Waiting',
+    waiting: 'Up next',
     downloading: 'Downloading',
     added: 'PDF added',
     failed: '',
@@ -67,16 +72,16 @@ export function pdfRecoveryCardModel(
     papers: PdfRecoveryPaper[],
     job: PdfRecoveryJobSnapshot | null,
 ): PdfRecoveryCardModel | null {
-    const source = `Open access · ${siteName}`;
     const running = job && (job.phase === 'checking' || job.phase === 'downloading' || job.phase === 'done');
     if (!running) {
         const offered = papers.filter((paper) => paper.needsPdf);
         if (offered.length === 0) return null;
         return {
             state: 'offer',
-            headline: `${plural(offered.length, 'PDF needs', 'PDFs need')} a quick check`,
-            condition: source,
-            message: job ? interruptionMessage(job) : undefined,
+            headline: `${plural(offered.length, 'PDF', 'PDFs')} not downloaded`,
+            // One line in a narrow sidebar; the headline does not wrap and the condition should not.
+            condition: `${siteName} needs a quick human check`,
+            message: job ? interruptionMessage(job, offered.length) : undefined,
             button: 'get',
             rows: offered.map((paper) => ({ paper, condition: paper.meta })),
         };
@@ -87,7 +92,7 @@ export function pdfRecoveryCardModel(
         const paper = byKey.get(`${item.libraryId}-${item.itemKey}`)
             ?? { libraryId: item.libraryId, itemKey: item.itemKey, title: 'Untitled', meta: '', needsPdf: false };
         return item.state === 'failed'
-            ? { paper, condition: '', warning: `${job.site.name} didn't send the PDF`, state: item.state }
+            ? { paper, condition: '', warning: paper.pageUrl ? 'Download failed · open in browser' : 'Download failed', state: item.state }
             : { paper, condition: ITEM_CONDITION[item.state], state: item.state, attachmentKey: item.attachmentKey };
     });
     const total = job.items.length;
@@ -97,8 +102,8 @@ export function pdfRecoveryCardModel(
     if (job.phase === 'checking') {
         return {
             state: 'checking',
-            headline: `Waiting for the ${job.site.name} check`,
-            condition: 'Complete it in the window that opened',
+            headline: "Confirm you're human",
+            condition: `In the ${job.site.name} window`,
             rows,
         };
     }
@@ -112,13 +117,22 @@ export function pdfRecoveryCardModel(
         };
     }
     if (failed === 0) {
-        return { state: 'done', headline: `Added ${plural(added, 'PDF', 'PDFs')}`, condition: source, rows };
+        return {
+            state: 'done',
+            headline: `${plural(added, 'PDF', 'PDFs')} added`,
+            condition: added === 1 ? 'Attached to its item' : 'Attached to their items',
+            rows,
+        };
     }
     return {
         state: 'done',
-        headline: added === 0 ? `No PDFs added` : `Added ${added} of ${plural(total, 'PDF', 'PDFs')}`,
-        condition: source,
-        warning: `${failed} didn't download`,
+        headline: added === 0
+            ? `${total === 1 ? 'PDF' : 'PDFs'} not downloaded`
+            : `${added} of ${plural(total, 'PDF', 'PDFs')} added`,
+        condition: '',
+        warning: added === 0
+            ? `${job.site.name} didn't provide ${total === 1 ? 'it' : 'them'}`
+            : `${failed} failed`,
         button: 'retry',
         rows,
     };

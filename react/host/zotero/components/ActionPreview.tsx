@@ -87,7 +87,9 @@ export const ActionPreview: React.FC<{
     isCallOpen?: boolean;
     /** `create_items` only: each created item's full text, from the call's return. */
     fullTextByKey?: ReadonlyMap<string, string | null>;
-}> = ({ toolName, previewData, status, actions, isStreaming, compact = false, disabled = false, isCallOpen, fullTextByKey }) => {
+    /** Created items the PDF recovery card offers right now. */
+    noPdfYetKeys?: ReadonlySet<string>;
+}> = ({ toolName, previewData, status, actions, isStreaming, compact = false, disabled = false, isCallOpen, fullTextByKey, noPdfYetKeys }) => {
     if (toolName === 'merge_items') {
         // A failed undo leaves the merge in place, and the action keeps its
         // result: show it as merged, not as the proposal.
@@ -314,7 +316,7 @@ export const ActionPreview: React.FC<{
 
     if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || previewData.actionType === 'import_item') {
         if (actions && actions.length > 0 && actions[0].action_type === 'import_item') {
-            return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} />;
+            return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} noPdfYetKeys={noPdfYetKeys} />;
         }
         // If no actions array provided, return fallback
         if (!actions || actions.length === 0) {

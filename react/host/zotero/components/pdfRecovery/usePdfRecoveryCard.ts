@@ -67,6 +67,9 @@ export function recoveryCandidates(
     return site && items.length > 0 ? { site, items } : null;
 }
 
+/** The site that stopped an item's download this session, as the recovery service recorded it. */
+const blockedThisSession = (libraryId: number, itemKey: string) => Zotero.Beaver.pdfRecovery?.blockedHost(libraryId, itemKey);
+
 /** "Kim et al. 2025 · Energy Reports" */
 function paperMeta(item: Zotero.Item): string {
     const venue = (item.getField('publicationTitle') as string) || '';
@@ -109,21 +112,22 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
     return papers;
 }
 
+export interface RecoveryPapers {
+    site: PdfRecoverySite;
+    /** The candidates as the library has them now; `needsPdf` marks the ones the card offers. */
+    papers: PdfRecoveryPaper[];
+}
+
 /**
- * Everything the PDF recovery card under an answer needs: the answer's
- * papers whose PDF a site's check stopped, as the library has them now, and
- * the job getting them, if one ran this session, as the card's model. Null
- * when the card has nothing to show.
+ * The papers among `actions` whose PDF a recovery site's check stopped, as
+ * the library has them now. Null when there are none.
  *
  * Derived, never stored: from the import actions in the run history (which
- * carry each work's open-access status and site) and a look at the library,
- * repeated when the library, its searchable scope, a PDF download or the job
- * changes. A reopened thread shows the card exactly while a paper still lacks
- * its PDF.
- *
- * @param key The answer's first run id, which keys its recovery job.
+ * carry each work's open-access status and site, or the site a download ran
+ * into), the downloads blocked this session, and a look at the library,
+ * repeated when the library, its searchable scope or a PDF download changes.
  */
-export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction[]): PdfRecoveryCardData | null {
+export function useRecoveryPapers(actions: AgentAction[]): RecoveryPapers | null {
     // A download that fails this session can make an import a candidate:
     // re-derive when one of the answer's open-access imports finishes fetching,
     // and once on subscribing, in case one finished before.
@@ -147,7 +151,7 @@ export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction
     }, [watchedKeys]);
     const derived = useMemo(
         () => (canOpenCheckWindow()
-            ? recoveryCandidates(actions, (libraryId, itemKey) => Zotero.Beaver.pdfRecovery?.blockedHost(libraryId, itemKey))
+            ? recoveryCandidates(actions, blockedThisSession)
             : null),
         // `fetchesSettled`: re-read the session's blocked downloads when a fetch settles.
         [actions, fetchesSettled],
@@ -156,22 +160,9 @@ export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction
     const signature = derived ? JSON.stringify(derived) : '';
     const candidates = useMemo(() => derived, [signature]);
     const [papers, setPapers] = useState<PdfRecoveryPaper[]>([]);
-    const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
     const [revision, setRevision] = useState(0);
     // A library leaving or rejoining the searchable scope changes which papers qualify.
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
-
-    // The job, from the plugin's published snapshots.
-    useEffect(() => {
-        if (!key || !candidates) return;
-        setJob(Zotero.Beaver.pdfRecovery?.job(key) ?? null);
-        const runtime = tryGetWindowRuntime();
-        if (!runtime) return;
-        return Zotero.Beaver.runtime.subscribeWindow(runtime, PDF_RECOVERY_CHANGED_EVENT, (snapshot: PdfRecoveryJobSnapshot) => {
-            // A PDF the job adds reaches the papers through the item observer below.
-            if (snapshot?.key === key) setJob(snapshot);
-        });
-    }, [key, candidates]);
 
     // Re-read the library when a candidate or one of its attachments changes,
     // or a PDF download for a candidate settles.
@@ -219,14 +210,42 @@ export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction
         let cancelled = false;
         describePapers(candidates.items)
             .then((next) => { if (!cancelled) setPapers(next); })
-            .catch((error) => logger(`usePdfRecoveryCard: ${error}`, 2));
+            .catch((error) => logger(`useRecoveryPapers: ${error}`, 2));
         return () => { cancelled = true; };
     }, [candidates, revision, searchableLibraryIds]);
 
+    return useMemo(() => (candidates ? { site: candidates.site, papers } : null), [candidates, papers]);
+}
+
+/**
+ * Everything the PDF recovery card under an answer needs: its papers
+ * (`useRecoveryPapers`) and the job getting them, if one ran this session,
+ * as the card's model. Null when the card has nothing to show. A reopened
+ * thread shows the card exactly while a paper still lacks its PDF.
+ *
+ * @param key The answer's first run id, which keys its recovery job.
+ */
+export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction[]): PdfRecoveryCardData | null {
+    const recovery = useRecoveryPapers(actions);
+    const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
+    const hasPapers = !!recovery;
+
+    // The job, from the plugin's published snapshots.
+    useEffect(() => {
+        if (!key || !hasPapers) return;
+        setJob(Zotero.Beaver.pdfRecovery?.job(key) ?? null);
+        const runtime = tryGetWindowRuntime();
+        if (!runtime) return;
+        return Zotero.Beaver.runtime.subscribeWindow(runtime, PDF_RECOVERY_CHANGED_EVENT, (snapshot: PdfRecoveryJobSnapshot) => {
+            // A PDF the job adds reaches the papers through the library observer.
+            if (snapshot?.key === key) setJob(snapshot);
+        });
+    }, [key, hasPapers]);
+
     const model = useMemo(
-        () => (candidates && key ? pdfRecoveryCardModel(candidates.site.name, papers, job) : null),
-        [candidates, key, papers, job],
+        () => (recovery && key ? pdfRecoveryCardModel(recovery.site.name, recovery.papers, job) : null),
+        [recovery, key, job],
     );
     // Null while there is nothing to show, so the answer's review block can tell.
-    return candidates && model ? { site: candidates.site, model } : null;
+    return recovery && model ? { site: recovery.site, model } : null;
 }

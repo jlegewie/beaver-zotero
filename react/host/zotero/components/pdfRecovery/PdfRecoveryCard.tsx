@@ -14,7 +14,7 @@ import {
 import { openSource, revealSource } from '../../../../utils/sourceUtils';
 import { RunArtifactCard, RunArtifactOpenButton, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
 import { ProgressRule } from '../../../../components/tables/FillProgressRule';
-import type { PdfRecoveryPaperRow } from './pdfRecoveryCardModel';
+import { getPdfsLabel, type PdfRecoveryPaperRow } from './pdfRecoveryCardModel';
 import type { PdfRecoveryCardData } from './usePdfRecoveryCard';
 
 /** An icon button with a tooltip, in the card's actions. */
@@ -88,14 +88,14 @@ export const PdfRecoveryCard: React.FC<{ cardKey: string; data: PdfRecoveryCardD
     const checking = model.state === 'checking';
     const actions = checking ? (
         <>
-            <RunArtifactOpenButton label="Show window" onClick={() => recovery()?.focus(cardKey)} />
-            <CardIconButton icon={CancelIcon} label="Cancel" onClick={() => recovery()?.cancel(cardKey)} />
+            <RunArtifactOpenButton label="Show window, which closes when you're done" onClick={() => recovery()?.focus(cardKey)} />
+            <CardIconButton icon={CancelIcon} label="Cancel check" onClick={() => recovery()?.cancel(cardKey)} />
             <RunArtifactToggleButton expanded={expanded} onClick={toggle} />
         </>
     ) : (
         <>
             {model.button === 'get' && (
-                <Button variant="outline" onClick={getPdfs} className="flex-none whitespace-nowrap">Get PDFs</Button>
+                <Button variant="outline" onClick={getPdfs} className="flex-none whitespace-nowrap">{getPdfsLabel(model.rows.length)}</Button>
             )}
             {model.button === 'retry' && (
                 <Button variant="outline" onClick={() => recovery()?.retry(cardKey)} className="flex-none whitespace-nowrap">

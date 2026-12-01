@@ -98,6 +98,7 @@ import {
 import { dismissActiveEditNotePreview } from '../editNotePreviewLifecycle';
 import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
+import { useRecoveryPapers } from './pdfRecovery/usePdfRecoveryCard';
 
 export { STATUS_CONFIGS, getOverallStatus } from './agentActionViewHelpers';
 export type { ActionStatus } from './agentActionViewHelpers';
@@ -119,6 +120,9 @@ type HeaderLinkAction = {
     tooltip: string;
     onClick: () => void | Promise<void>;
 };
+
+/** Stable empty input for `useRecoveryPapers` on cards that are not imports. */
+const NO_ACTIONS: AgentAction[] = [];
 
 export const AgentActionView: React.FC<AgentActionViewProps> = ({
     toolcallId,
@@ -427,7 +431,14 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         () => (toolName === 'create_items' && hasToolReturn ? createdItemsFullText(toolResult) : null),
         [toolName, hasToolReturn, toolResult],
     );
-    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1);
+    // Items the PDF recovery card offers right now: their missing full text is
+    // not final. Live, unlike the return: follows the library and the downloads.
+    const recovery = useRecoveryPapers(toolName === 'create_items' ? actions : NO_ACTIONS);
+    const noPdfYetKeys = useMemo(
+        () => new Set(recovery?.papers.filter((paper) => paper.needsPdf).map((paper) => paper.itemKey) ?? []),
+        [recovery],
+    );
+    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1, noPdfYetKeys);
     const fullTextByKey = useMemo(() => {
         const byKey = new Map<string, string | null>();
         for (const item of createdFullText ?? []) {
@@ -867,6 +878,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
                             actions={actions}
                             isCallOpen={runStatus === 'in_progress' && !hasToolReturn}
                             fullTextByKey={fullTextByKey}
+                            noPdfYetKeys={noPdfYetKeys}
                         />
                     ) : (
                         <div className="text-sm font-color-secondary">
