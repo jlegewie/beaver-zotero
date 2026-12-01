@@ -1,9 +1,9 @@
 import React from 'react';
 import { useAtomValue } from 'jotai';
-import Button from '@beaver/agent-ui/primitives/Button';
 import { Icon, AlertIcon } from '../icons/icons';
 import { PaymentPastDueNotice, paymentPastDueNoticeAtom } from '../../atoms/profile';
 import { useFixPayment } from '../../hooks/useFixPayment';
+import BillingNoticeCard from './BillingNoticeCard';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -44,35 +44,14 @@ const PaymentPastDueBanner: React.FC = () => {
     if (!notice) return null;
 
     return (
-        <div
-            role="alert"
-            className="display-flex flex-row items-center gap-3 rounded-md"
-            style={{
-                background: 'var(--tag-red-quinary)',
-                border: '1px solid var(--tag-red-quarternary)',
-                padding: '8px 10px',
-            }}
-        >
-            <div className="display-flex flex-row items-start gap-2 flex-1 min-w-0">
-                <div className="display-flex mt-010 font-color-red flex-none">
-                    <Icon icon={AlertIcon} />
-                </div>
-                <div className="text-sm font-color-red min-w-0">
-                    <span className="font-medium">Payment failed.</span>{' '}
-                    {error ?? paymentPastDueDetail(notice)}
-                </div>
-            </div>
-            <Button
-                variant="error"
-                className="flex-none"
-                style={{ whiteSpace: 'nowrap' }}
-                onClick={fixPayment}
-                loading={isLoading}
-                disabled={isLoading}
-            >
-                Update payment
-            </Button>
-        </div>
+        <BillingNoticeCard
+            tone="error"
+            title="Payment failed."
+            detail={error ?? paymentPastDueDetail(notice)}
+            actionLabel="Update payment"
+            onAction={fixPayment}
+            loading={isLoading}
+        />
     );
 };
 

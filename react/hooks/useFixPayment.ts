@@ -1,31 +1,11 @@
 import { useCallback } from 'react';
 import { useBilling } from './useBilling';
 import { useSurfaceWindow } from '../runtime/SurfaceWindowContext';
-import { triggerProfileRefresh } from './useProfileSync';
+import { refreshProfileOnReturnWhile } from './useProfileSync';
 import { isPaymentPastDueAtom } from '../atoms/profile';
 import { store } from '../store';
 
-const refreshingWindows = new WeakSet<Window>();
-
-/**
- * Refresh the profile each time `win` regains focus, until no payment is past
- * due. Stripe confirms a payment by webhook, which can land a little after the
- * user returns, so one refresh on return is not always enough. Lives on the
- * window, not the component, so a card that unmounts meanwhile still clears.
- */
-function refreshOnReturn(win: Window): void {
-    if (refreshingWindows.has(win)) return;
-    refreshingWindows.add(win);
-    const onFocus = () => {
-        if (!store.get(isPaymentPastDueAtom)) {
-            win.removeEventListener('focus', onFocus);
-            refreshingWindows.delete(win);
-            return;
-        }
-        void triggerProfileRefresh();
-    };
-    win.addEventListener('focus', onFocus);
-}
+const refreshOnReturn = refreshProfileOnReturnWhile(() => store.get(isPaymentPastDueAtom));
 
 /** Opens the page that pays a failed subscription payment. */
 export function useFixPayment() {

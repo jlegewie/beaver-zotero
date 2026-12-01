@@ -11,11 +11,15 @@ const mocks = vi.hoisted(() => ({
     createPaymentRecoverySession: vi.fn(),
     refresh: vi.fn(),
     launchURL: vi.fn(),
+    rendererClosed: false,
 }));
 vi.mock('@beaver/agent-core/transport/clients/accountService', () => ({
     accountService: { createPaymentRecoverySession: mocks.createPaymentRecoverySession },
 }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
+vi.mock('../../../react/runtime/windowRuntime', () => ({
+    tryGetWindowRuntime: () => (mocks.rendererClosed ? undefined : {}),
+}));
 vi.mock('../../../react/atoms/profile', async () => {
     const { atom } = await import('jotai');
     return {
@@ -28,6 +32,7 @@ vi.mock('../../../react/atoms/profile', async () => {
 const previousBeaver = Zotero.Beaver;
 const previousLaunchURL = (Zotero as any).launchURL;
 beforeEach(() => {
+    mocks.rendererClosed = false;
     mocks.createPaymentRecoverySession.mockResolvedValue({ url: 'https://invoice.stripe.com/i/1' });
     (Zotero as any).Beaver = { account: { refresh: mocks.refresh } };
     (Zotero as any).launchURL = mocks.launchURL;

@@ -10,6 +10,7 @@ import { isCreditsFirstRunAtom } from "../../atoms/firstRun";
 import { activeFeatureTaskAtom } from "../../atoms/featureCreditRuns";
 import InputArea from "../input/InputArea";
 import PaymentPastDueBanner from "../billing/PaymentPastDueBanner";
+import PlanEndingBanner from "../billing/PlanEndingBanner";
 import TablePlusToolsNotice from "../input/TablePlusToolsNotice";
 import { tablePlusToolsNoticeAtom } from "../../atoms/chatAccess";
 import DragDropWrapper from "../input/DragDropWrapper";
@@ -77,6 +78,7 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
             <div className={`display-flex flex-col flex-1 overflow-y-auto scrollbar px-3 pt-4 ${cardOnScreen ? 'pb-3' : ''}`}>
                 <div className="display-flex flex-col flex-1 gap-4 beaver-content-column">
                     <PaymentPastDueBanner />
+                    <PlanEndingBanner />
                     {/* Top spacer. The window has the height to sit the
                         greeting lower, where the eye lands first. */}
                     <div className="flex-1" style={{ minHeight: '2vh', maxHeight: isWindow ? '18vh' : '4vh' }} />

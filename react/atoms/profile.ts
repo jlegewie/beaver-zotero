@@ -3,6 +3,7 @@ import { selectAtom } from 'jotai/utils';
 import { ExcludedLibrary, SafeProfileWithPlan, ProfileBalance, ProcessingMode, CreditPlanStatus, CreditBreakdown, CreditPlan } from "@beaver/agent-core/types/profile";
 import { ZoteroLibrary } from "@beaver/agent-core/types/zotero";
 import { compareVersions } from "../utils/compareVersions";
+import { isAnnualPlanId } from "../utils/billingPlans";
 
 export const cloudConsentAtom = atom<'pending' | 'declined' | 'accepted'>('pending');
 
@@ -288,6 +289,48 @@ export const paymentPastDueNoticeAtom = atom<PaymentPastDueNotice | null>((get) 
     if (profile.payment_grace_ends_at) return { kind: 'grace', endsAt: profile.payment_grace_ends_at };
     const periodEnd = profile.credit_period_end ? Date.parse(profile.credit_period_end) : NaN;
     return periodEnd > Date.now() ? { kind: 'pending' } : { kind: 'paused' };
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface PlanEndingNotice {
+    plan: string;
+    endsAt: string;
+    /**
+     * Plan credits lost when the plan ends: this period's allotment plus
+     * rollover, minus usage. Purchased credits are left out because they
+     * outlive the subscription.
+     */
+    unusedPlanCredits: number;
+    /** Identifies this plan end, so a dismissal lasts until it. */
+    dismissKey: string;
+}
+
+/**
+ * The plan-ending notice for a subscription that was canceled and is still
+ * active: shown in the last 7 days of a monthly plan and the last 14 days of
+ * an annual one. Null while a payment is failing, which has its own notice.
+ */
+export const planEndingNoticeAtom = atom<PlanEndingNotice | null>((get) => {
+    const profile = get(profileWithPlanAtom);
+    if (!profile?.credit_cancel_at_period_end || profile.credit_plan_status !== 'active' || profile.payment_past_due) return null;
+    const plan = profile.credit_plan;
+    const endsAt = profile.credit_period_end;
+    if (!plan || !endsAt) return null;
+    const endsAtMs = Date.parse(endsAt);
+    const timeLeft = endsAtMs - Date.now();
+    const windowDays = isAnnualPlanId(plan) ? 14 : 7;
+    if (!(timeLeft > 0 && timeLeft <= windowDays * DAY_MS)) return null;
+    return {
+        plan,
+        endsAt,
+        // The backend's own count (get_available_subscription_credits), so
+        // the card matches what the account can still spend.
+        unusedPlanCredits: Math.floor(profile.available_subscription_credits ?? 0),
+        // The parsed time, so a different serialization of the same instant
+        // keeps the dismissal.
+        dismissKey: `${profile.user_id}:${endsAtMs}`,
+    };
 });
 
 export const hasCreditPlanAtom = atom<boolean>((get) => {
