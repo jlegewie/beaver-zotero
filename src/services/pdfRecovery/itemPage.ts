@@ -4,7 +4,7 @@
  */
 
 /** The work's DOI: the field, else a `DOI:` line in Extra. */
-function itemDoi(item: Zotero.Item): string | null {
+export function itemDoi(item: Zotero.Item): string | null {
     let doi = '';
     try { doi = (item.getField('DOI') as string) || ''; } catch { /* the type has no DOI field */ }
     if (!doi) doi = /^DOI:\s*(\S+)/im.exec((item.getField('extra') as string) || '')?.[1] ?? '';

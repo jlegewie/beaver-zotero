@@ -2,8 +2,8 @@
  * Sites whose open-access PDFs Beaver can recover once the user passes the
  * site's human check, and the rule for which imports qualify.
  *
- * A site joins the list only after a test showed that one check lets Zotero's
- * hidden browser download the site's open-access PDFs. Whether a check is
+ * A site joins the list only after a test showed that one check lets Beaver
+ * download the site's open-access PDFs in the background. Whether a check is
  * passed is never read from the site's cookies, whose names vary by check
  * (Elsevier's own, Cloudflare's): a download that goes through shows it. The
  * backend keeps the same list for the sentence it adds to the `create_items`
@@ -12,35 +12,147 @@
  * Esbuild-safe and Zotero-free: plain data and pure functions.
  */
 
+/** A paper's page on a recovery site, as the hidden browser loaded it. */
+export interface SitePage {
+    /** Where the page ended up, after redirects. */
+    url: string;
+    /** The paper's DOI, when the item has one. */
+    doi: string | null;
+    /** The page's HTML. */
+    html: string;
+}
+
 export interface PdfRecoverySite {
-    /** Host of the site, as `publisher_host` names it. */
+    /**
+     * The site's main host: where its check window lands, and the name the
+     * site goes by on the wire (`blocked_host`) and in a recovery job.
+     */
     host: string;
+    /** Every host on this domain belongs to the site (journal subdomains, `www.`). */
+    domain: string;
     /** The site's name, as the card shows it. */
     name: string;
-    /** Minimum spacing of downloads from the site; faster, it refuses (HTTP 429). */
+    /** Minimum spacing of downloads from the site; faster, it refuses them. */
     paceMs: number;
+    /**
+     * The site is a repository: it holds the free copy of `green` works,
+     * whose publisher still asks for a subscription.
+     */
+    holdsFreeCopy?: boolean;
+    /**
+     * For a site that turns away every plain request, such as one behind
+     * Cloudflare's bot check: the PDF link on a paper's page, which Beaver's
+     * site download (`siteBrowserSource`) opens from the page in a hidden
+     * browser under a plain Firefox identity. Without it, the site's PDFs
+     * come through Zotero's own resolvers, which reach a site in Zotero's
+     * challenge table through its hidden browser.
+     */
+    pdfLink?: (page: SitePage) => string | null;
+}
+
+/** The value of a `<meta name="citation_pdf_url">` tag, resolved against the page. */
+export function citationPdfUrl(page: SitePage): string | null {
+    for (const tag of page.html.match(/<meta\b[^>]*>/gi) ?? []) {
+        if (!/\bname\s*=\s*["']citation_pdf_url["']/i.test(tag)) continue;
+        const content = /\bcontent\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1];
+        if (!content) continue;
+        try {
+            return new URL(content.replace(/&amp;/g, '&'), page.url).href;
+        } catch {
+            return null;
+        }
+    }
+    return null;
+}
+
+/** The DOI of a page under `/doi/…`, for a site whose links are built from it. */
+function pageDoi(page: SitePage): string | null {
+    if (page.doi) return page.doi;
+    const path = /\/doi\/(?:abs\/|full\/|epdf\/|pdf\/|pdfdirect\/)?(10\.\d{4,9}\/[^?#]+)/i.exec(page.url)?.[1];
+    return path ? decodeURIComponent(path) : null;
+}
+
+/** SSRN's "Open PDF in Browser" link; without the page as referrer it leads back to the page. */
+function ssrnPdfLink(page: SitePage): string | null {
+    let id: string | null = null;
+    try { id = new URL(page.url).searchParams.get('abstract_id'); } catch { /* not a URL */ }
+    id ??= /^10\.2139\/ssrn\.(\d+)$/i.exec(page.doi ?? '')?.[1] ?? null;
+    return id && /^\d+$/.test(id) ? `https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=${id}&mirid=1&type=2` : null;
+}
+
+/** Wiley's file link, on the journal's own subdomain. Its `citation_pdf_url` opens the reader. */
+function wileyPdfLink(page: SitePage): string | null {
+    const doi = pageDoi(page);
+    if (!doi) return null;
+    try {
+        return `${new URL(page.url).origin}/doi/pdfdirect/${doi}?download=true`;
+    } catch {
+        return null;
+    }
+}
+
+/** Taylor & Francis's file link; its pages carry no `citation_pdf_url`. */
+function tandfPdfLink(page: SitePage): string | null {
+    const doi = pageDoi(page);
+    return doi ? `https://www.tandfonline.com/doi/pdf/${doi}?download=true` : null;
 }
 
 export const PDF_RECOVERY_SITES: readonly PdfRecoverySite[] = [
     {
         host: 'www.sciencedirect.com',
+        domain: 'www.sciencedirect.com',
         name: 'ScienceDirect',
         paceMs: 8_000,
+    },
+    {
+        host: 'papers.ssrn.com',
+        domain: 'ssrn.com',
+        name: 'SSRN',
+        paceMs: 8_000,
+        holdsFreeCopy: true,
+        pdfLink: ssrnPdfLink,
+    },
+    {
+        host: 'academic.oup.com',
+        domain: 'academic.oup.com',
+        name: 'Oxford Academic',
+        paceMs: 8_000,
+        pdfLink: citationPdfUrl,
+    },
+    {
+        host: 'onlinelibrary.wiley.com',
+        domain: 'onlinelibrary.wiley.com',
+        name: 'Wiley',
+        paceMs: 8_000,
+        pdfLink: wileyPdfLink,
+    },
+    {
+        host: 'www.tandfonline.com',
+        domain: 'tandfonline.com',
+        name: 'Taylor & Francis',
+        paceMs: 8_000,
+        pdfLink: tandfPdfLink,
     },
 ];
 
 /**
  * OpenAlex statuses of works that are free at the publisher. `green` is left
  * out: its free copy lives elsewhere, and the publisher still asks for a
- * subscription after the check.
+ * subscription after the check. A repository site takes `green` works too
+ * (`holdsFreeCopy`).
  */
 export const RECOVERABLE_OA_STATUSES: ReadonlySet<string> = new Set(['gold', 'hybrid', 'bronze', 'diamond']);
 
-/** The recovery site with this host, if it is one. */
+/** Whether some recovery site may take a work with this OpenAlex status. */
+export function mayRecoverOaStatus(oaStatus: string | null | undefined): boolean {
+    return PDF_RECOVERY_SITES.some((site) => siteTakesOaStatus(site, oaStatus));
+}
+
+/** The recovery site a host belongs to, if any. */
 export function pdfRecoverySite(host: string | null | undefined): PdfRecoverySite | undefined {
     if (!host) return undefined;
     const normalized = host.toLowerCase();
-    return PDF_RECOVERY_SITES.find((site) => site.host === normalized);
+    return PDF_RECOVERY_SITES.find((site) => normalized === site.domain || normalized.endsWith(`.${site.domain}`));
 }
 
 /** The recovery site a URL belongs to, if any. */
@@ -52,10 +164,38 @@ export function pdfRecoverySiteForUrl(url: string): PdfRecoverySite | undefined 
     }
 }
 
-/** The recovery site of an import whose PDF can be recovered: open access, on a tested site. */
+/** Whether the site may recover a work with this OpenAlex status. */
+export function siteTakesOaStatus(site: PdfRecoverySite, oaStatus: string | null | undefined): boolean {
+    if (!oaStatus) return false;
+    return RECOVERABLE_OA_STATUSES.has(oaStatus) || (oaStatus === 'green' && !!site.holdsFreeCopy);
+}
+
+/**
+ * The recovery site of an import whose failed PDF download can be recovered:
+ * the site whose check the download ran into (`blocked_host`), else the
+ * publisher's site when Beaver refuses that site's URLs before any request
+ * (one without a `pdfLink`), so a failed download there was the check's
+ * doing; and the work is free there.
+ */
 export function recoverableImportSite(
-    data: { oa_status?: string | null; publisher_host?: string | null } | undefined,
+    data: { oa_status?: string | null; publisher_host?: string | null; blocked_host?: string | null } | undefined,
 ): PdfRecoverySite | undefined {
-    if (!data?.oa_status || !RECOVERABLE_OA_STATUSES.has(data.oa_status)) return undefined;
-    return pdfRecoverySite(data.publisher_host);
+    const publisherSite = pdfRecoverySite(data?.publisher_host);
+    const site = pdfRecoverySite(data?.blocked_host) ?? (publisherSite?.pdfLink ? undefined : publisherSite);
+    return site && siteTakesOaStatus(site, data?.oa_status) ? site : undefined;
+}
+
+/** Titles of challenge pages (Cloudflare, the site's own robot check). */
+const CHALLENGE_TITLE = /just a moment|are you a robot|attention required|verify you are human|security check/i;
+
+/** Whether a page title is a challenge page's. */
+export function isChallengeTitle(title: string): boolean {
+    return CHALLENGE_TITLE.test(title);
+}
+
+/** Whether a page at `location` titled `title` is `site`'s own page, not a challenge. */
+export function isSitePage(site: PdfRecoverySite, location: string, title: string): boolean {
+    let host = '';
+    try { host = new URL(location).hostname; } catch { /* about:blank */ }
+    return pdfRecoverySite(host) === site && !!title && !isChallengeTitle(title);
 }

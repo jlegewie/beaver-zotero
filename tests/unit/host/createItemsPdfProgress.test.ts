@@ -122,19 +122,25 @@ describe('createItemsFullTextSummary', () => {
     });
 });
 
-describe('items the PDF recovery card can still get a PDF for', () => {
+describe('items the PDF recovery card covers', () => {
     const missing = [{ zoteroKey: 'AAAA1111', kind: null }, { zoteroKey: 'BBBB2222', kind: null }];
 
-    it('reads "No PDF yet" instead of "No full text"', () => {
-        expect(fullTextRowLabel(null, true)).toBe('No PDF yet');
-        expect(fullTextRowLabel(null, false)).toBe('No full text');
-        expect(fullTextRowLabel('pdf', true)).toBe('PDF attached');
+    it('reads "No PDF yet" while the card offers its PDF, and "PDF attached" once the card got it', () => {
+        expect(fullTextRowLabel(null, 'pending')).toBe('No PDF yet');
+        expect(fullTextRowLabel(null, 'added')).toBe('PDF attached');
+        expect(fullTextRowLabel(null)).toBe('No full text');
+        expect(fullTextRowLabel('pdf', 'pending')).toBe('PDF attached');
     });
 
     it('says "no PDF yet" in the header only when every missing item can still get one', () => {
-        expect(createItemsFullTextSummary(missing, false, new Set(['AAAA1111', 'BBBB2222']))).toBe('no PDF yet');
-        expect(createItemsFullTextSummary(missing, false, new Set(['AAAA1111']))).toBe('no full text');
+        expect(createItemsFullTextSummary(missing, false, new Map([['AAAA1111', 'pending'], ['BBBB2222', 'pending']]))).toBe('no PDF yet');
+        expect(createItemsFullTextSummary(missing, false, new Map([['AAAA1111', 'pending']]))).toBe('no full text');
         expect(createItemsFullTextSummary(missing, false)).toBe('no full text');
+    });
+
+    it('counts a PDF the card got as full text in the header', () => {
+        expect(createItemsFullTextSummary(missing, false, new Map([['AAAA1111', 'added'], ['BBBB2222', 'pending']]))).toBe('1 with full text');
+        expect(createItemsFullTextSummary([missing[0]], true, new Map([['AAAA1111', 'added']]))).toBe('with full text');
     });
 });
 

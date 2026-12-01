@@ -10,16 +10,13 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getSystemTimers, systemDelay } from '../../utils/systemTimers';
-import type { PdfRecoverySite } from './sites';
+import { isSitePage, type PdfRecoverySite } from './sites';
 
 /** How long the user has to pass the check. */
 export const CHECK_TIMEOUT_MS = 3 * 60_000;
 const POLL_MS = 500;
 /** How long the site's page must stay put without a challenge to look clear. */
 const SETTLE_MS = 1_000;
-
-/** Titles of challenge pages (Cloudflare, the site's own robot check). */
-const CHALLENGE_TITLE = /just a moment|are you a robot|attention required|verify you are human|security check/i;
 
 /** How a check window ended: the user closed it, its time ran out, or Beaver closed it. */
 export type CheckWindowEnd = 'closed' | 'timeout' | 'done';
@@ -39,13 +36,6 @@ export interface CheckWindow {
 export function canOpenCheckWindow(): boolean {
     return typeof (Zotero as any).VersionHeader?.getPlainFirefoxUA === 'function'
         && typeof (Zotero as any).openInViewer === 'function';
-}
-
-/** Whether a page at `location` titled `title` is `site`'s own page, not a challenge. */
-export function isSitePage(site: PdfRecoverySite, location: string, title: string): boolean {
-    let host = '';
-    try { host = new URL(location).hostname; } catch { /* about:blank */ }
-    return host === site.host && !!title && !CHALLENGE_TITLE.test(title);
 }
 
 /** Open `url` for the user to pass `site`'s check. */

@@ -2,12 +2,16 @@
  * PDF recovery jobs, owned by the plugin realm (`addon.pdfRecovery`).
  *
  * Some open-access PDFs fail to download only because the publisher's site
- * (see `sites.ts`) asks a person to pass a check first. A job gets them. It
- * tries the first paper as it is: the site may let it through. Only when the
- * site blocks it does a window open for the user to pass the check, and a
- * download that goes through is what shows the check was passed (the window
- * only says when to try). Then the rest download one after another through
- * Zotero's resolvers, which reach the site through its hidden browser.
+ * (see `sites.ts`) asks a person to pass a check first. A job gets them, one
+ * site after another. At each site it tries the first paper as it is: the
+ * site may let it through. Only when the site blocks it does a window open
+ * for the user to pass the check, and a download that goes through is what
+ * shows the check was passed (the window only says when to try). Then the
+ * site's other papers download one after another, the way the site's entry
+ * says: through Zotero's resolvers, which reach a site in Zotero's challenge
+ * table through its hidden browser, or through Beaver's own site download
+ * (`siteBrowserSource`). A check the user does not finish leaves that site's
+ * papers for later; the job goes on with the next site.
  *
  * A download that got through opens the site to the unattended downloads of
  * chat runs for a while (`SITE_OPEN_MS`). Every download from a site is
@@ -51,20 +55,35 @@ export interface PdfRecoveryItemRef {
     itemKey: string;
 }
 
-export interface PdfRecoveryItemSnapshot extends PdfRecoveryItemRef {
+/** A paper for a job, and the recovery site its PDF comes from. */
+export interface PdfRecoveryJobItem extends PdfRecoveryItemRef {
+    siteHost: string;
+}
+
+export interface PdfRecoveryItemSnapshot extends PdfRecoveryJobItem {
     state: PdfRecoveryItemState;
     /** The PDF's key once it is attached. */
     attachmentKey?: string;
+    /** Asked for by the job's latest start; false for an earlier start's result kept in the receipt. */
+    inRun: boolean;
+}
+
+/** The site whose check a job waits on, and its place among the job's sites. */
+export interface PdfRecoveryCheckingSite {
+    host: string;
+    name: string;
+    /** 1-based. */
+    index: number;
+    count: number;
 }
 
 export interface PdfRecoveryJobSnapshot {
     /** The card that started the job. */
     key: string;
-    site: { host: string; name: string };
     phase: PdfRecoveryPhase;
     items: PdfRecoveryItemSnapshot[];
-    /** Why an `interrupted` job stopped. */
-    interruption?: 'check_timeout' | 'check_closed';
+    /** While `checking`: the site whose check the job waits on. */
+    checking?: PdfRecoveryCheckingSite;
 }
 
 /** What one download did. */
@@ -93,13 +112,8 @@ export interface PdfRecoveryDeps {
     delay(ms: number): Promise<void>;
 }
 
-interface Job {
-    key: string;
-    site: PdfRecoverySite;
+interface Job extends PdfRecoveryJobSnapshot {
     generation: number | undefined;
-    phase: PdfRecoveryPhase;
-    items: PdfRecoveryItemSnapshot[];
-    interruption?: PdfRecoveryJobSnapshot['interruption'];
 }
 
 /** A site's open check window and the job that opened it. */
@@ -136,38 +150,50 @@ export class InstancePdfRecovery {
     }
 
     /**
-     * Start getting the PDFs of `items` from the site at `siteHost`. A job
-     * already running for `key` is returned as it is.
+     * Start getting the PDFs of `items`, each from its recovery site: new
+     * papers, or ones to try again. Papers on a site that is not one are left
+     * out. The card's earlier papers that were added or failed keep their
+     * place in the job, so its receipt keeps them; one it left waiting and
+     * does not ask for again leaves the job. A job already running for `key`
+     * is returned as it is.
      */
-    start(key: string, siteHost: string, items: PdfRecoveryItemRef[]): PdfRecoveryJobSnapshot | null {
-        const site = pdfRecoverySite(siteHost);
-        if (!site) return null;
-        return this.launch(key, site, items.map((item) => ({ libraryId: item.libraryId, itemKey: item.itemKey, state: 'waiting' })));
+    start(key: string, items: PdfRecoveryJobItem[]): PdfRecoveryJobSnapshot | null {
+        const refKey = (item: PdfRecoveryItemRef) => `${item.libraryId}-${item.itemKey}`;
+        const wanted = new Map(items.flatMap((item) => {
+            const site = pdfRecoverySite(item.siteHost);
+            return site ? [[refKey(item), { libraryId: item.libraryId, itemKey: item.itemKey, siteHost: site.host, state: 'waiting' as const, inRun: true }]] : [];
+        }));
+        const earlier = this.jobs.get(key);
+        const kept = earlier && earlier.generation === this.deps.generation() ? earlier.items : [];
+        const merged: PdfRecoveryItemSnapshot[] = kept.flatMap((item): PdfRecoveryItemSnapshot[] => {
+            const again = wanted.get(refKey(item));
+            if (again) {
+                wanted.delete(refKey(item));
+                return [again];
+            }
+            return item.state === 'added' || item.state === 'failed' ? [{ ...item, inRun: false }] : [];
+        });
+        return this.launch(key, [...merged, ...wanted.values()]);
     }
 
-    /** Try a finished job's failed papers again; the receipt keeps the ones already added. */
-    retry(key: string): PdfRecoveryJobSnapshot | null {
-        const job = this.jobs.get(key);
-        if (!job || job.phase !== 'done' || !job.items.some((item) => item.state === 'failed')) return null;
-        return this.launch(key, job.site, job.items.map((item) => (
-            item.state === 'added' ? { ...item } : { libraryId: item.libraryId, itemKey: item.itemKey, state: 'waiting' }
-        )));
-    }
-
-    /** Stop a job that waits for its check. The card offers the papers again. */
+    /** Stop a job that waits for a check. The card offers the papers again. */
     cancel(key: string): void {
         const job = this.jobs.get(key);
         if (!job || job.phase !== 'checking') return;
+        const host = job.checking?.host;
         job.phase = 'cancelled';
+        job.checking = undefined;
+        // A try in flight ends with the job: its paper waits for the next offer.
+        for (const item of job.items) if (item.state === 'downloading') item.state = 'waiting';
         this.publish(job);
-        const check = this.checks.get(job.site.host);
+        const check = host ? this.checks.get(host) : undefined;
         if (check?.job === job) check.window.close();
     }
 
     /** Bring the check window a job waits on to the front. */
     focus(key: string): void {
-        const job = this.jobs.get(key);
-        if (job) this.checks.get(job.site.host)?.window.focus();
+        const host = this.jobs.get(key)?.checking?.host;
+        if (host) this.checks.get(host)?.window.focus();
     }
 
     /**
@@ -206,16 +232,32 @@ export class InstancePdfRecovery {
     async reserveSiteRequest(url: string, pacedHosts?: Set<string>, maxWaitMs = MAX_PACING_WAIT_MS): Promise<boolean> {
         const site = pdfRecoverySiteForUrl(url);
         if (!site) return false;
+        await this.reserveSiteTurn(site, pacedHosts, maxWaitMs, url);
+        return true;
+    }
+
+    /**
+     * Take `site`'s turn for one download, by the rules of
+     * {@link reserveSiteRequest}: for a download that is not one of Zotero's
+     * requests (Beaver's own site download, `siteBrowserSource`).
+     *
+     * @throws ChallengeUrlSkipped while the site is closed, SiteBusySkipped when its queue is full.
+     */
+    async reserveSiteTurn(
+        site: PdfRecoverySite,
+        pacedHosts?: Set<string>,
+        maxWaitMs = MAX_PACING_WAIT_MS,
+        url = `https://${site.host}/`,
+    ): Promise<void> {
         // Skipped URLs are classified as `captcha_skipped` by the fetch diagnostics.
         if (!this.siteOpen(site) && !this.probing.get(site.host)) throw new ChallengeUrlSkipped(url);
-        if (pacedHosts?.has(site.host)) return true;
+        if (pacedHosts?.has(site.host)) return;
         const now = this.deps.now();
         const at = Math.max(now, this.nextRequestAt.get(site.host) ?? 0);
         if (at - now > maxWaitMs) throw new SiteBusySkipped(url);
         this.nextRequestAt.set(site.host, at + site.paceMs);
         pacedHosts?.add(site.host);
         if (at > now) await this.deps.delay(at - now);
-        return true;
     }
 
     dispose(): void {
@@ -228,11 +270,11 @@ export class InstancePdfRecovery {
         }
     }
 
-    private launch(key: string, site: PdfRecoverySite, items: PdfRecoveryItemSnapshot[]): PdfRecoveryJobSnapshot | null {
-        if (this.disposed || !items.some((item) => item.state === 'waiting')) return null;
+    private launch(key: string, items: PdfRecoveryItemSnapshot[]): PdfRecoveryJobSnapshot | null {
         const existing = this.jobs.get(key);
         if (existing && (existing.phase === 'checking' || existing.phase === 'downloading')) return this.snapshot(existing);
-        const job: Job = { key, site, generation: this.deps.generation(), phase: 'downloading', items };
+        if (this.disposed || !items.some((item) => item.state === 'waiting')) return null;
+        const job: Job = { key, generation: this.deps.generation(), phase: 'downloading', items };
         this.jobs.set(key, job);
         this.publish(job);
         void this.run(job).catch((error) => {
@@ -244,17 +286,30 @@ export class InstancePdfRecovery {
     }
 
     private async run(job: Job): Promise<void> {
+        // One site after another, in the order of their first paper.
+        const hosts = [...new Set(job.items.filter((item) => item.state === 'waiting').map((item) => item.siteHost))];
+        for (const [index, host] of hosts.entries()) {
+            const site = pdfRecoverySite(host);
+            if (site) await this.runSite(job, site, { index: index + 1, count: hosts.length });
+            if (!this.current(job)) return;
+        }
+        // A check the user did not finish leaves its papers to be offered again.
+        this.finish(job, job.items.some((item) => item.state === 'waiting') ? 'interrupted' : 'done');
+    }
+
+    /** Get one site's papers; a check the user does not finish leaves the rest waiting. */
+    private async runSite(job: Job, site: PdfRecoverySite, place: { index: number; count: number }): Promise<void> {
         let checked = false;
         for (const entry of job.items) {
-            if (entry.state !== 'waiting') continue;
+            if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
             if (!this.current(job)) return;
-            let result = await this.download(job, entry);
+            let result = await this.download(job, site, entry);
             if (!this.current(job)) return;
             if (challenged(result) && !checked) {
-                // At most one window per job: later papers rely on that check.
-                // A paper it leaves behind is what Try again is for.
+                // At most one window per site: its later papers rely on that
+                // check. A paper it leaves behind is what Try again is for.
                 checked = true;
-                const passed = await this.check(job, entry);
+                const passed = await this.check(job, site, entry, place);
                 if (!passed) return;
                 result = passed;
             }
@@ -265,7 +320,6 @@ export class InstancePdfRecovery {
                 this.setItem(job, entry, 'failed');
             }
         }
-        this.finish(job, 'done');
     }
 
     /** Take the site's next turn without waiting for it: later downloads queue behind it. */
@@ -274,12 +328,17 @@ export class InstancePdfRecovery {
     }
 
     /** Download one paper; one that got through opens its site to chat runs. */
-    private async download(job: Job, entry: PdfRecoveryItemSnapshot, options?: { turnTaken?: boolean }): Promise<PdfRecoveryFetchResult> {
-        const host = job.site.host;
+    private async download(
+        job: Job,
+        site: PdfRecoverySite,
+        entry: PdfRecoveryItemSnapshot,
+        options?: { turnTaken?: boolean },
+    ): Promise<PdfRecoveryFetchResult> {
+        const host = site.host;
         this.setItem(job, entry, 'downloading');
         this.probing.set(host, (this.probing.get(host) ?? 0) + 1);
         try {
-            const result = await this.deps.fetch(entry, job.site, this.abort.signal, options);
+            const result = await this.deps.fetch(entry, site, this.abort.signal, options);
             if (result.status === 'added' && result.downloaded) this.openUntil.set(host, this.deps.now() + SITE_OPEN_MS);
             return result;
         } finally {
@@ -294,21 +353,27 @@ export class InstancePdfRecovery {
      * window only tells when to try: once its page looks like the site's own,
      * and again every few seconds while it does, and once more if the user
      * closes it. The first download the site lets through passes the check.
-     * Returns that download's result, or null when the job ends here.
+     * Returns that download's result, or null when the site's papers are left
+     * here (the check was not finished) or the job ended.
      */
-    private async check(job: Job, entry: PdfRecoveryItemSnapshot): Promise<PdfRecoveryFetchResult | null> {
-        this.waitForCheck(job, entry);
+    private async check(
+        job: Job,
+        site: PdfRecoverySite,
+        entry: PdfRecoveryItemSnapshot,
+        place: { index: number; count: number },
+    ): Promise<PdfRecoveryFetchResult | null> {
+        this.waitForCheck(job, site, entry, place);
         let url: string | null = null;
         for (;;) {
             // Another job's window for this site: wait for it, then try again.
-            const other = this.checks.get(job.site.host);
+            const other = this.checks.get(site.host);
             if (other) {
                 await other.finished;
                 if (!this.current(job)) return null;
-                const result = await this.download(job, entry);
+                const result = await this.download(job, site, entry);
                 if (!this.current(job)) return null;
                 if (!challenged(result)) return this.checkPassed(job, result);
-                this.waitForCheck(job, entry);
+                this.waitForCheck(job, site, entry, place);
                 continue;
             }
             url ??= await this.deps.checkUrl(entry);
@@ -316,13 +381,13 @@ export class InstancePdfRecovery {
             // The paper went away (deleted, or its library left the scope): skip it.
             if (!url) return this.checkPassed(job, { status: 'unavailable' });
             // Another job may have opened the window while the URL was looked up.
-            if (!this.checks.has(job.site.host)) break;
+            if (!this.checks.has(site.host)) break;
         }
 
-        const window = this.deps.openCheck(url, job.site);
+        const window = this.deps.openCheck(url, site);
         let release!: () => void;
         const check: SiteCheck = { job, window, finished: new Promise((resolve) => { release = resolve; }) };
-        this.checks.set(job.site.host, check);
+        this.checks.set(site.host, check);
         let ended: CheckWindowEnd | null = null;
         void window.ended.then((end) => { ended = end; });
         try {
@@ -332,7 +397,7 @@ export class InstancePdfRecovery {
                 await this.deps.delay(POLL_MS);
                 if (!this.current(job)) return null;
                 if (ended === 'timeout' || ended === 'done') {
-                    return this.interrupt(job, ended === 'timeout' ? 'check_timeout' : 'check_closed');
+                    return this.leaveSite(job);
                 }
                 const closed = ended === 'closed';
                 if (!closed && (!window.looksClear() || this.deps.now() - lastTry < RETRY_WHILE_CLEAR_MS)) continue;
@@ -340,8 +405,8 @@ export class InstancePdfRecovery {
                 // The try that shows whether the user just passed the check
                 // goes at once, so the window closes promptly: one request
                 // right after the user's own. It still takes the site's turn.
-                this.takeTurnNow(job.site);
-                const result = await this.download(job, entry, { turnTaken: true });
+                this.takeTurnNow(site);
+                const result = await this.download(job, site, entry, { turnTaken: true });
                 if (!this.current(job)) return null;
                 // While the window is open, only a download that got through
                 // shows the check is passed: a rate limit or a network error
@@ -353,31 +418,34 @@ export class InstancePdfRecovery {
                 failedWhileClear = window.looksClear() ? failedWhileClear + 1 : 0;
                 if (!closed && failedWhileClear >= FAILED_TRIES_WHILE_CLEAR) return this.checkPassed(job, result);
                 this.setItem(job, entry, 'waiting');
-                if (closed) return this.interrupt(job, 'check_closed');
+                if (closed) return this.leaveSite(job);
             }
         } finally {
             window.close();
-            if (this.checks.get(job.site.host) === check) this.checks.delete(job.site.host);
+            if (this.checks.get(site.host) === check) this.checks.delete(site.host);
             release();
         }
     }
 
-    private waitForCheck(job: Job, entry: PdfRecoveryItemSnapshot): void {
+    private waitForCheck(job: Job, site: PdfRecoverySite, entry: PdfRecoveryItemSnapshot, place: { index: number; count: number }): void {
         entry.state = 'waiting';
         job.phase = 'checking';
+        job.checking = { host: site.host, name: site.name, ...place };
         this.publish(job);
     }
 
     private checkPassed(job: Job, result: PdfRecoveryFetchResult): PdfRecoveryFetchResult {
         job.phase = 'downloading';
+        job.checking = undefined;
         this.publish(job);
         return result;
     }
 
-    private interrupt(job: Job, why: NonNullable<Job['interruption']>): null {
-        for (const item of job.items) if (item.state === 'downloading') item.state = 'waiting';
-        job.interruption = why;
-        this.finish(job, 'interrupted');
+    /** The site's check was not finished: its papers wait for the card's next offer; the job goes on. */
+    private leaveSite(job: Job): null {
+        job.phase = 'downloading';
+        job.checking = undefined;
+        this.publish(job);
         return null;
     }
 
@@ -406,10 +474,9 @@ export class InstancePdfRecovery {
     private snapshot(job: Job): PdfRecoveryJobSnapshot {
         return {
             key: job.key,
-            site: { host: job.site.host, name: job.site.name },
             phase: job.phase,
             items: job.items.map((item) => ({ ...item })),
-            ...(job.interruption && job.phase === 'interrupted' ? { interruption: job.interruption } : {}),
+            ...(job.checking && job.phase === 'checking' ? { checking: { ...job.checking } } : {}),
         };
     }
 

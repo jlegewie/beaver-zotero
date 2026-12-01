@@ -27,7 +27,7 @@ import { revealSource } from '../../../utils/sourceUtils';
 import { selectCollection, selectLibrary } from '../../../utils/selectItem';
 import { usePdfFetchStatus } from '../../../hooks/useBackgroundTasks';
 import { enrichmentNote, importSourceBadge, importSourceDetail } from '../../../utils/importItemDisplay';
-import { fullTextRowLabel, shortenActionError } from './agentActionViewHelpers';
+import { fullTextRowLabel, shortenActionError, type PdfRecoveryRowState } from './agentActionViewHelpers';
 import { resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
 
 type ActionStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'error' | 'awaiting';
@@ -52,8 +52,8 @@ interface ImportItemsPreviewProps {
     isCallOpen?: boolean;
     /** Full text of each created item by Zotero key, from the call's return. */
     fullTextByKey?: ReadonlyMap<string, string | null>;
-    /** Created items the PDF recovery card offers right now: their missing full text is not final. */
-    noPdfYetKeys?: ReadonlySet<string>;
+    /** The PDF recovery card's progress with created items the return left without full text, by item key. */
+    recoveryByKey?: ReadonlyMap<string, PdfRecoveryRowState>;
 }
 
 /** Shared frame for the status chips in an import row so they line up in height, padding and type size. */
@@ -211,9 +211,9 @@ const ImportItemRow: React.FC<{
     isCallOpen: boolean;
     /** The item's full text from the call's return; undefined when it does not say. */
     fullText: string | null | undefined;
-    /** The PDF recovery card can still get this item's PDF. */
-    recoverable?: boolean;
-}> = ({ action, cardStatus, isCallOpen, fullText, recoverable = false }) => {
+    /** Where the PDF recovery card stands with this item's PDF, if it covers it. */
+    recovery?: PdfRecoveryRowState;
+}> = ({ action, cardStatus, isCallOpen, fullText, recovery }) => {
     const data = action.proposed_data as ImportItemProposedData;
     const result = action.result_data as ImportItemResultData | undefined;
     const status = action.status as ActionStatus;
@@ -315,7 +315,7 @@ const ImportItemRow: React.FC<{
                         <div className="display-flex flex-row flex-wrap items-center gap-1 min-w-0">
                             {showFullText && (
                                 <span className={`${CHIP_CLASS} bg-chip font-color-secondary`} style={CHIP_STYLE}>
-                                    {fullTextRowLabel(fullText, recoverable)}
+                                    {fullTextRowLabel(fullText, recovery)}
                                 </span>
                             )}
                             {attachmentTask.isLoading && (
@@ -447,7 +447,7 @@ const DestinationBar: React.FC<{ destination: Destination }> = ({ destination })
  * Approval card and run view for `import_item` actions (create_items v2).
  * Rows render the item JSON the user is approving: what gets written.
  */
-export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions, status, isCallOpen = false, fullTextByKey, noPdfYetKeys }) => {
+export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions, status, isCallOpen = false, fullTextByKey, recoveryByKey }) => {
     // Citation imports name no destination: they go wherever the user is when clicking.
     const destination = destinationOf(actions[0]?.proposed_data as ImportItemProposedData | undefined);
     return (
@@ -461,7 +461,7 @@ export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions,
                         cardStatus={status}
                         isCallOpen={isCallOpen}
                         fullText={action.result_data?.zotero_key ? fullTextByKey?.get(action.result_data.zotero_key) : undefined}
-                        recoverable={!!action.result_data?.zotero_key && !!noPdfYetKeys?.has(action.result_data.zotero_key)}
+                        recovery={action.result_data?.zotero_key ? recoveryByKey?.get(action.result_data.zotero_key) : undefined}
                     />
                 ))}
             </div>

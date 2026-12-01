@@ -79,6 +79,7 @@ import {
     actionCardProgressMessage,
     createdItemsFullText,
     createItemsFullTextSummary,
+    type PdfRecoveryRowState,
     hasFailedUndo,
     getStatusConfig,
     STALE_APPLY_ANYWAY_TOOLTIP,
@@ -424,21 +425,23 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     });
 
     // `create_items`: what full text each created item got, as the call's
-    // return reports it. Fixed once returned; a PDF that lands later is not
-    // followed.
+    // return reports it. Fixed once returned, except for the items the PDF
+    // recovery card covers (below).
     const toolResult = useAtomValue(useMemo(() => toolResultAtom(toolcallId), [toolcallId]));
     const createdFullText = useMemo(
         () => (toolName === 'create_items' && hasToolReturn ? createdItemsFullText(toolResult) : null),
         [toolName, hasToolReturn, toolResult],
     );
-    // Items the PDF recovery card offers right now: their missing full text is
-    // not final. Live, unlike the return: follows the library and the downloads.
+    // Items the PDF recovery card covers: one it offers has no PDF yet, one it
+    // got has its PDF. Live, unlike the return: follows the library and the downloads.
     const recovery = useRecoveryPapers(toolName === 'create_items' ? actions : NO_ACTIONS);
-    const noPdfYetKeys = useMemo(
-        () => new Set(recovery?.papers.filter((paper) => paper.needsPdf).map((paper) => paper.itemKey) ?? []),
+    const recoveryByKey = useMemo(
+        () => new Map((recovery ?? []).flatMap((paper): Array<[string, PdfRecoveryRowState]> => (
+            paper.hasPdf ? [[paper.itemKey, 'added']] : paper.needsPdf ? [[paper.itemKey, 'pending']] : []
+        ))),
         [recovery],
     );
-    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1, noPdfYetKeys);
+    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1, recoveryByKey);
     const fullTextByKey = useMemo(() => {
         const byKey = new Map<string, string | null>();
         for (const item of createdFullText ?? []) {
@@ -878,7 +881,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
                             actions={actions}
                             isCallOpen={runStatus === 'in_progress' && !hasToolReturn}
                             fullTextByKey={fullTextByKey}
-                            noPdfYetKeys={noPdfYetKeys}
+                            recoveryByKey={recoveryByKey}
                         />
                     ) : (
                         <div className="text-sm font-color-secondary">

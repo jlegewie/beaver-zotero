@@ -3,6 +3,7 @@ import {
     MAX_PDF_FETCH_ATTEMPTS,
     PDF_FAILURE_PRIORITY,
     PDF_FETCH_CANCELLED_MESSAGE,
+    PdfFetchFailure,
     classifyRequestError,
     createPdfFetchDiagnostics,
 } from '../../../src/services/pdfFetchDiagnostics';
@@ -48,6 +49,11 @@ describe('classifyRequestError', () => {
         ['a 418', xhrStatusError(418), 'http_error', 418],
     ])('classifies %s', (_label, error, outcome, status) => {
         expect(classifyRequestError(error)).toEqual({ outcome, status });
+    });
+
+    it('takes the outcome a source outside the cascade named for its own failure', () => {
+        expect(classifyRequestError(new PdfFetchFailure('bot_challenge', 'kept its check up'))).toEqual({ outcome: 'bot_challenge' });
+        expect(classifyRequestError(new PdfFetchFailure('no_pdf_found', 'no link'))).toEqual({ outcome: 'no_pdf_found' });
     });
 
     it('classifies an error without a response object by status alone', () => {

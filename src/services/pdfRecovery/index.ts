@@ -7,19 +7,20 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import { buildPdfResolvers } from '../../utils/pdfResolvers';
 import { systemDelay } from '../../utils/systemTimers';
-import { fetchPdfAttachment, zoteroResolverSource } from '../pdfAttachmentFetch';
+import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
 import { filterPdfAttachments } from '../../utils/attachmentFiles';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
 import { openCheckWindow } from './checkWindow';
 import { itemPageUrl } from './itemPage';
+import { siteBrowserSource } from './siteBrowserSource';
 import {
     InstancePdfRecovery,
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryFetchResult,
     type PdfRecoveryItemRef,
 } from './service';
-import type { PdfRecoverySite } from './sites';
+import { pdfRecoverySite, type PdfRecoverySite } from './sites';
 
 /** The page the user passes the check on; null once the item's library is out of scope. */
 async function checkUrl(ref: PdfRecoveryItemRef): Promise<string | null> {
@@ -36,7 +37,11 @@ async function checkUrl(ref: PdfRecoveryItemRef): Promise<string | null> {
     }
 }
 
-/** Get one paper's PDF through Zotero's resolvers, which reach the site through its hidden browser. */
+/**
+ * Get one paper's PDF from `site`, the way its entry says: Zotero's resolvers,
+ * which reach a site in Zotero's challenge table through its hidden browser,
+ * or Beaver's site download from the paper's page.
+ */
 async function fetchRecoveryPdf(
     ref: PdfRecoveryItemRef,
     site: PdfRecoverySite,
@@ -57,9 +62,11 @@ async function fetchRecoveryPdf(
         await Zotero.Items.loadDataTypes([item], ['itemData', 'creators', 'childItems']);
         const existing = await filterPdfAttachments(item.getAttachments());
         if (existing.length > 0) return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
-        // The download keeps to its own budget (`downloadAttachmentFile`).
-        const resolvers = buildPdfResolvers(item, {});
-        const source = zoteroResolverSource(resolvers, { pacedHosts: options.turnTaken ? [site.host] : [] });
+        const pacedHosts = options.turnTaken ? [site.host] : [];
+        // Zotero's download keeps to its own budget (`downloadAttachmentFile`).
+        const source: PdfSource = site.pdfLink
+            ? siteBrowserSource(site, { pacedHosts })
+            : zoteroResolverSource(buildPdfResolvers(item, {}), { pacedHosts });
         const outcome = await fetchPdfAttachment(item, [source], signal, assertAccess, diagnostics);
         // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.
         if (outcome.attachment) return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome };
@@ -67,7 +74,7 @@ async function fetchRecoveryPdf(
         logger(`pdfRecovery: ${ref.itemKey} from ${site.host} failed: ${error}`, 2);
     }
     // Only the site's own check asks for the site's window.
-    return { status: 'failed', challenged: diagnostics.challengedHosts().has(site.host) };
+    return { status: 'failed', challenged: [...diagnostics.challengedHosts()].some((host) => pdfRecoverySite(host) === site) };
 }
 
 export function createInstancePdfRecovery(): InstancePdfRecovery {

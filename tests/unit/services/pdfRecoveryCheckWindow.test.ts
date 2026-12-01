@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-import { CHECK_TIMEOUT_MS, isSitePage, openCheckWindow } from '../../../src/services/pdfRecovery/checkWindow';
-import { PDF_RECOVERY_SITES } from '../../../src/services/pdfRecovery/sites';
+import { CHECK_TIMEOUT_MS, openCheckWindow } from '../../../src/services/pdfRecovery/checkWindow';
+import { isSitePage, PDF_RECOVERY_SITES, pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
 
 const SD = PDF_RECOVERY_SITES[0];
 const ARTICLE = 'https://www.sciencedirect.com/science/article/pii/S1';
@@ -16,6 +16,13 @@ describe('isSitePage', () => {
         expect(isSitePage(SD, ARTICLE, '')).toBe(false);
         expect(isSitePage(SD, 'https://doi.org/10.1016/x', 'Redirecting')).toBe(false);
         expect(isSitePage(SD, 'about:blank', 'x')).toBe(false);
+    });
+
+    it("counts a page on one of the site's subdomains as the site's own", () => {
+        const wiley = pdfRecoverySite('onlinelibrary.wiley.com')!;
+        expect(isSitePage(wiley, 'https://agupubs.onlinelibrary.wiley.com/doi/10.1029/x', 'A paper - AGU')).toBe(true);
+        expect(isSitePage(wiley, 'https://agupubs.onlinelibrary.wiley.com/doi/10.1029/x', 'Just a moment...')).toBe(false);
+        expect(isSitePage(wiley, ARTICLE, 'An article - ScienceDirect')).toBe(false);
     });
 });
 

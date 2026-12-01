@@ -138,24 +138,28 @@ export function createdItemsFullText(result: ToolResult | null | undefined): Cre
 export function createItemsFullTextSummary(
     created: CreatedItemFullText[] | null,
     single: boolean,
-    /** Items the PDF recovery card can still get a PDF for. */
-    recoverableKeys: ReadonlySet<string> = new Set(),
+    /** Where the PDF recovery card stands with items the return left without full text. */
+    recovery: ReadonlyMap<string, PdfRecoveryRowState> = new Map(),
 ): string | null {
     if (!created || created.length === 0 || created.some((item) => item.kind === undefined)) return null;
-    const withFullText = created.filter((item) => item.kind !== null).length;
+    const stateOf = (item: CreatedItemFullText) => (item.kind === null && item.zoteroKey ? recovery.get(item.zoteroKey) : undefined);
+    const withFullText = created.filter((item) => item.kind !== null || stateOf(item) === 'added').length;
     if (withFullText === 0) {
-        return created.every((item) => item.zoteroKey && recoverableKeys.has(item.zoteroKey)) ? 'no PDF yet' : 'no full text';
+        return created.every((item) => stateOf(item) === 'pending') ? 'no PDF yet' : 'no full text';
     }
     return single ? 'with full text' : `${withFullText} with full text`;
 }
 
 /**
- * What an expanded row says about a created item's full text. `recoverable`:
- * the PDF recovery card can still get its PDF, so it is not final.
+ * Where the PDF recovery card stands with an item the return left without
+ * full text: it still offers to get its PDF, or it got it.
  */
-export function fullTextRowLabel(kind: string | null, recoverable = false): string {
+export type PdfRecoveryRowState = 'pending' | 'added';
+
+/** What an expanded row says about a created item's full text, the recovery card's progress included. */
+export function fullTextRowLabel(kind: string | null, recovery?: PdfRecoveryRowState): string {
     switch (kind) {
-        case null: return recoverable ? 'No PDF yet' : 'No full text';
+        case null: return recovery === 'added' ? 'PDF attached' : recovery === 'pending' ? 'No PDF yet' : 'No full text';
         case 'pdf': return 'PDF attached';
         case 'epub': return 'EPUB attached';
         case 'snapshot': return 'Snapshot saved';

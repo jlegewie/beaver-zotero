@@ -12,59 +12,61 @@ import {
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryJobSnapshot,
 } from '../../../../../src/services/pdfRecovery/service';
-import { RECOVERABLE_OA_STATUSES, recoverableImportSite, type PdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
+import { mayRecoverOaStatus, recoverableImportSite } from '../../../../../src/services/pdfRecovery/sites';
 import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
 import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper } from './pdfRecoveryCardModel';
 
 /** An item an answer imported whose PDF its site's check may have stopped. */
-interface RecoveryCandidate {
+export interface RecoveryCandidate {
     libraryRef?: string | null;
     libraryId?: number | null;
     itemKey: string;
+    /** The recovery site whose check stopped it: its main host. */
+    siteHost: string;
 }
 
 export interface PdfRecoveryCardData {
-    site: PdfRecoverySite;
+    /** The card's key, which keys its recovery job: the answer's first run id. */
+    cardKey: string;
     model: PdfRecoveryCardModel;
 }
 
 /**
  * The answer's imports a recovery site's check may have stopped: applied,
- * open access, on a tested site. From the run history only; whether each one
- * still lacks a PDF is a local question, asked by `describePapers`.
+ * free on a tested site (open access, or green on a repository site), in the
+ * answer's order. From the run history only; whether each one still lacks a
+ * PDF is a local question, asked by `describePapers`.
  */
 export function recoveryCandidates(
     actions: AgentAction[],
     /** The site that stopped an item's download this session, before the thread reloads with `blocked_host`. */
     blockedThisSession: (libraryId: number, itemKey: string) => string | undefined = () => undefined,
-): { site: PdfRecoverySite; items: RecoveryCandidate[] } | null {
-    let site: PdfRecoverySite | undefined;
-    const items: RecoveryCandidate[] = [];
+): RecoveryCandidate[] {
+    const candidates: RecoveryCandidate[] = [];
     for (const action of actions) {
         if (!isImportItemAgentAction(action) || action.status !== 'applied') continue;
         const result = action.result_data;
         const libraryId = result ? resolveLibraryRef({ library_ref: result.library_ref, library_id: result.library_id }) : null;
-        // The site the download actually ran into, else the one OpenAlex
-        // names: OpenAlex often names none for new articles.
+        // The site the download actually ran into, recorded on the import or,
+        // before the thread reloads with it, by this session.
         const blockedHost = result?.blocked_host
             ?? (libraryId != null && result?.zotero_key ? blockedThisSession(libraryId, result.zotero_key) : undefined);
-        const actionSite = recoverableImportSite({
+        const site = recoverableImportSite({
             oa_status: action.proposed_data.oa_status,
-            publisher_host: blockedHost ?? action.proposed_data.publisher_host,
+            publisher_host: action.proposed_data.publisher_host,
+            blocked_host: blockedHost,
         });
-        if (!actionSite || !result?.zotero_key) continue;
-        // One card per answer; v1 has a single site.
-        site ??= actionSite;
-        if (actionSite !== site) continue;
-        items.push({
+        if (!site || !result?.zotero_key) continue;
+        candidates.push({
             libraryRef: result.library_ref ?? action.proposed_data.library_ref,
             libraryId: result.library_id ?? action.proposed_data.library_id,
             itemKey: result.zotero_key,
+            siteHost: site.host,
         });
     }
-    return site && items.length > 0 ? { site, items } : null;
+    return candidates;
 }
 
 /** The site that stopped an item's download this session, as the recovery service recorded it. */
@@ -85,15 +87,16 @@ function libraryAcceptsFiles(libraryId: number): boolean {
 }
 
 /**
- * The candidates as the library has them now. Items that are gone, or in a
- * library Beaver may not write, are left out; the rest say whether they
- * still need a PDF.
+ * The candidates as the library has them now. Items that are gone are left
+ * out; the rest say whether they have a PDF and whether the card offers to
+ * get one, which it never does in a library Beaver may not write. Such an
+ * item is still described: the import card shows what it has.
  */
 async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecoveryPaper[]> {
     const papers: PdfRecoveryPaper[] = [];
     for (const candidate of candidates) {
         const libraryId = resolveLibraryRef({ library_ref: candidate.libraryRef, library_id: candidate.libraryId });
-        if (libraryId == null || !libraryAcceptsFiles(libraryId)) continue;
+        if (libraryId == null) continue;
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, candidate.itemKey);
         if (!item || item.deleted || !item.isRegularItem()) continue;
         await Zotero.Items.loadDataTypes([item], ['itemData', 'creators', 'childItems']);
@@ -103,38 +106,36 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
         papers.push({
             libraryId,
             itemKey: candidate.itemKey,
+            siteHost: candidate.siteHost,
             title: item.getDisplayTitle() || 'Untitled',
             meta: paperMeta(item),
             pageUrl: itemPageUrl(item) ?? undefined,
-            needsPdf: !hasPdf && !fetching,
+            needsPdf: !hasPdf && !fetching && libraryAcceptsFiles(libraryId),
+            hasPdf,
         });
     }
     return papers;
 }
 
-export interface RecoveryPapers {
-    site: PdfRecoverySite;
-    /** The candidates as the library has them now; `needsPdf` marks the ones the card offers. */
-    papers: PdfRecoveryPaper[];
-}
-
 /**
  * The papers among `actions` whose PDF a recovery site's check stopped, as
- * the library has them now. Null when there are none.
+ * the library has them now; `needsPdf` marks the ones the card offers. Null
+ * when the answer has no such import; empty while the library is being read,
+ * or when none of them is left in a library Beaver may write.
  *
  * Derived, never stored: from the import actions in the run history (which
  * carry each work's open-access status and site, or the site a download ran
  * into), the downloads blocked this session, and a look at the library,
  * repeated when the library, its searchable scope or a PDF download changes.
  */
-export function useRecoveryPapers(actions: AgentAction[]): RecoveryPapers | null {
+export function useRecoveryPapers(actions: AgentAction[]): PdfRecoveryPaper[] | null {
     // A download that fails this session can make an import a candidate:
     // re-derive when one of the answer's open-access imports finishes fetching,
     // and once on subscribing, in case one finished before.
     const [fetchesSettled, setFetchesSettled] = useState(0);
     const watchedKeys = useMemo(() => new Set(actions.flatMap((action) => (
         isImportItemAgentAction(action) && action.status === 'applied' && action.result_data?.zotero_key
-        && RECOVERABLE_OA_STATUSES.has(action.proposed_data.oa_status ?? '')
+        && mayRecoverOaStatus(action.proposed_data.oa_status)
             ? [action.result_data.zotero_key]
             : []
     ))), [actions]);
@@ -150,14 +151,12 @@ export function useRecoveryPapers(actions: AgentAction[]): RecoveryPapers | null
         return unsubscribe;
     }, [watchedKeys]);
     const derived = useMemo(
-        () => (canOpenCheckWindow()
-            ? recoveryCandidates(actions, blockedThisSession)
-            : null),
+        () => (canOpenCheckWindow() ? recoveryCandidates(actions, blockedThisSession) : []),
         // `fetchesSettled`: re-read the session's blocked downloads when a fetch settles.
         [actions, fetchesSettled],
     );
     // Kept identical while nothing changed, so a settled fetch does not re-read the library.
-    const signature = derived ? JSON.stringify(derived) : '';
+    const signature = JSON.stringify(derived);
     const candidates = useMemo(() => derived, [signature]);
     const [papers, setPapers] = useState<PdfRecoveryPaper[]>([]);
     const [revision, setRevision] = useState(0);
@@ -167,8 +166,8 @@ export function useRecoveryPapers(actions: AgentAction[]): RecoveryPapers | null
     // Re-read the library when a candidate or one of its attachments changes,
     // or a PDF download for a candidate settles.
     useEffect(() => {
-        if (!candidates) return;
-        const keys = new Set(candidates.items.map((item) => item.itemKey));
+        if (candidates.length === 0) return;
+        const keys = new Set(candidates.map((candidate) => candidate.itemKey));
         let timer: ReturnType<typeof setTimeout> | undefined;
         const changed = () => {
             clearTimeout(timer);
@@ -203,32 +202,33 @@ export function useRecoveryPapers(actions: AgentAction[]): RecoveryPapers | null
     }, [candidates]);
 
     useEffect(() => {
-        if (!candidates) {
+        if (candidates.length === 0) {
             setPapers([]);
             return;
         }
         let cancelled = false;
-        describePapers(candidates.items)
-            .then((next) => { if (!cancelled) setPapers(next); })
+        describePapers(candidates)
+            .then((described) => { if (!cancelled) setPapers(described); })
             .catch((error) => logger(`useRecoveryPapers: ${error}`, 2));
         return () => { cancelled = true; };
     }, [candidates, revision, searchableLibraryIds]);
 
-    return useMemo(() => (candidates ? { site: candidates.site, papers } : null), [candidates, papers]);
+    return candidates.length === 0 ? null : papers;
 }
 
 /**
- * Everything the PDF recovery card under an answer needs: its papers
- * (`useRecoveryPapers`) and the job getting them, if one ran this session,
- * as the card's model. Null when the card has nothing to show. A reopened
- * thread shows the card exactly while a paper still lacks its PDF.
+ * Everything the PDF recovery card under an answer needs: its papers, from
+ * every site whose check stopped one (`useRecoveryPapers`), and the job
+ * getting them, if one ran this session, as the card's model. Null when the
+ * card has nothing to show. A reopened thread shows the card exactly while
+ * one of its papers still lacks its PDF.
  *
  * @param key The answer's first run id, which keys its recovery job.
  */
 export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction[]): PdfRecoveryCardData | null {
-    const recovery = useRecoveryPapers(actions);
+    const papers = useRecoveryPapers(actions);
     const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
-    const hasPapers = !!recovery;
+    const hasPapers = papers !== null;
 
     // The job, from the plugin's published snapshots.
     useEffect(() => {
@@ -242,10 +242,9 @@ export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction
         });
     }, [key, hasPapers]);
 
-    const model = useMemo(
-        () => (recovery && key ? pdfRecoveryCardModel(recovery.site.name, recovery.papers, job) : null),
-        [recovery, key, job],
-    );
     // Null while there is nothing to show, so the answer's review block can tell.
-    return recovery && model ? { site: recovery.site, model } : null;
+    return useMemo(() => {
+        const model = key && papers ? pdfRecoveryCardModel(papers, job) : null;
+        return model && key ? { cardKey: key, model } : null;
+    }, [key, papers, job]);
 }

@@ -72,6 +72,17 @@ export type PdfFetchFailureReason =
     | 'unsupported_type'
     | 'no_attempts';
 
+/**
+ * A failure a source outside Zotero's resolver cascade has classified
+ * itself: it saw the page, so it knows what stopped it.
+ */
+export class PdfFetchFailure extends Error {
+    constructor(readonly outcome: PdfFailureOutcome, message: string) {
+        super(message);
+        this.name = 'PdfFetchFailure';
+    }
+}
+
 interface ClassifiedError {
     outcome: PdfFailureOutcome;
     status?: number;
@@ -114,6 +125,7 @@ export function classifyRequestError(error: unknown): ClassifiedError {
     const e = error as any;
     const message = String(e?.message ?? '');
 
+    if (e?.name === 'PdfFetchFailure' && PDF_FAILURE_PRIORITY.includes(e.outcome)) return { outcome: e.outcome };
     if (e?.name === 'ChallengeUrlSkipped') return { outcome: 'captcha_skipped' };
     // Beaver's own pacing held the request back (`SiteBusySkipped`).
     if (e?.name === 'SiteBusySkipped') return { outcome: 'rate_limited' };

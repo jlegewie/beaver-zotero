@@ -9,12 +9,13 @@ import {
     CheckmarkCircleIcon,
     ExternalLinkIcon,
     PdfIcon,
+    RepeatIcon,
     Spinner,
 } from '../../../../components/icons/icons';
 import { openSource, revealSource } from '../../../../utils/sourceUtils';
 import { RunArtifactCard, RunArtifactOpenButton, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
 import { ProgressRule } from '../../../../components/tables/FillProgressRule';
-import { getPdfsLabel, type PdfRecoveryPaperRow } from './pdfRecoveryCardModel';
+import { getPdfsLabel, type PdfRecoveryPaper, type PdfRecoveryPaperRow } from './pdfRecoveryCardModel';
 import type { PdfRecoveryCardData } from './usePdfRecoveryCard';
 
 /** An icon button with a tooltip, in the card's actions. */
@@ -34,8 +35,11 @@ const CardIconButton: React.FC<{
     </Tooltip>
 );
 
-/** One paper under the card: a click selects its item; an added PDF opens, a failed one's page opens in the browser. */
-const PaperRow: React.FC<{ row: PdfRecoveryPaperRow }> = ({ row }) => {
+/**
+ * One paper under the card: a click selects its item; an added PDF opens; a
+ * failed one can be tried again, or its page opened in the browser.
+ */
+const PaperRow: React.FC<{ row: PdfRecoveryPaperRow; onRetry: () => void }> = ({ row, onRetry }) => {
     const { paper } = row;
     const reveal = () => revealSource({ library_id: paper.libraryId, zotero_key: paper.itemKey });
     const attachmentKey = row.attachmentKey;
@@ -55,8 +59,13 @@ const PaperRow: React.FC<{ row: PdfRecoveryPaperRow }> = ({ row }) => {
                         label="Open PDF"
                         onClick={() => void openSource({ library_id: paper.libraryId, zotero_key: attachmentKey })}
                     />
-                ) : row.state === 'failed' && paper.pageUrl ? (
-                    <CardIconButton icon={ExternalLinkIcon} label="Open in browser" onClick={() => Zotero.launchURL(paper.pageUrl!)} />
+                ) : row.state === 'failed' && (row.retry || paper.pageUrl) ? (
+                    <>
+                        {row.retry && <CardIconButton icon={RepeatIcon} label="Try again" onClick={onRetry} />}
+                        {paper.pageUrl && (
+                            <CardIconButton icon={ExternalLinkIcon} label="Open in browser" onClick={() => Zotero.launchURL(paper.pageUrl!)} />
+                        )}
+                    </>
                 ) : undefined
             }
         />
@@ -67,11 +76,12 @@ const PaperRow: React.FC<{ row: PdfRecoveryPaperRow }> = ({ row }) => {
  * The PDFs an answer's imports are missing only because a site asked a
  * person for a check, as one card under the answer's items: Get PDFs opens
  * the check in a window, then the PDFs download in the background, then the
- * card is a receipt of what was added. See `pdfRecoveryCardModel` for its
- * states and `usePdfRecoveryCard` for when it shows.
+ * card is a receipt of what was added. Papers from several sites share the
+ * card; their checks come one window at a time. See `pdfRecoveryCardModel`
+ * for its states and `usePdfRecoveryCard` for when it shows.
  */
-export const PdfRecoveryCard: React.FC<{ cardKey: string; data: PdfRecoveryCardData }> = ({ cardKey, data }) => {
-    const { model } = data;
+export const PdfRecoveryCard: React.FC<{ data: PdfRecoveryCardData }> = ({ data }) => {
+    const { model, cardKey } = data;
     const expansionKey = `pdf-recovery:${cardKey}`;
     const stored = useAtomValue(useMemo(() => toolExpandedAtom(expansionKey), [expansionKey]));
     const setExpanded = useSetAtom(setToolExpandedAtom);
@@ -79,11 +89,7 @@ export const PdfRecoveryCard: React.FC<{ cardKey: string; data: PdfRecoveryCardD
     const expanded = stored ?? false;
     const toggle = () => setExpanded({ key: expansionKey, expanded: !expanded });
     const recovery = () => Zotero.Beaver.pdfRecovery;
-    const getPdfs = () => {
-        // The offer's rows are exactly the papers that still need a PDF.
-        const papers = model.rows.map(({ paper }) => ({ libraryId: paper.libraryId, itemKey: paper.itemKey }));
-        recovery()?.start(cardKey, data.site.host, papers);
-    };
+    const fetchPdfs = (papers: PdfRecoveryPaper[]) => recovery()?.start(cardKey, papers);
 
     const checking = model.state === 'checking';
     const actions = checking ? (
@@ -94,12 +100,9 @@ export const PdfRecoveryCard: React.FC<{ cardKey: string; data: PdfRecoveryCardD
         </>
     ) : (
         <>
-            {model.button === 'get' && (
-                <Button variant="outline" onClick={getPdfs} className="flex-none whitespace-nowrap">{getPdfsLabel(model.rows.length)}</Button>
-            )}
-            {model.button === 'retry' && (
-                <Button variant="outline" onClick={() => recovery()?.retry(cardKey)} className="flex-none whitespace-nowrap">
-                    Try again
+            {model.button && model.fetch && (
+                <Button variant="outline" onClick={() => fetchPdfs(model.fetch!)} className="flex-none whitespace-nowrap">
+                    {model.button === 'get' ? getPdfsLabel(model.fetch.length) : 'Try again'}
                 </Button>
             )}
             <RunArtifactToggleButton expanded={expanded} onClick={toggle} />
@@ -120,11 +123,10 @@ export const PdfRecoveryCard: React.FC<{ cardKey: string; data: PdfRecoveryCardD
                 top={model.progress ? (
                     <ProgressRule {...model.progress} label={`${model.progress.done} of ${model.progress.total} papers done`} />
                 ) : undefined}
-                message={model.message}
                 actions={actions}
             >
                 {expanded ? model.rows.map((row) => (
-                    <PaperRow key={`${row.paper.libraryId}-${row.paper.itemKey}`} row={row} />
+                    <PaperRow key={`${row.paper.libraryId}-${row.paper.itemKey}`} row={row} onRetry={() => fetchPdfs([row.paper])} />
                 )) : null}
             </RunArtifactCard>
         </div>

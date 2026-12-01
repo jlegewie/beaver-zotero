@@ -74,9 +74,8 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
     const tableRows = useTableArtifactRows(runs);
     const lastRun = runs[runs.length - 1];
     // Keyed by the first run: a continued answer keeps its recovery job.
-    const recoveryKey = runs[0]?.id;
     const answerActions = React.useMemo(() => actionsByRun.flat(), [actionsByRun]);
-    const pdfRecovery = usePdfRecoveryCard(recoveryKey, answerActions);
+    const pdfRecovery = usePdfRecoveryCard(runs[0]?.id, answerActions);
 
     // Citation imports retain their per-run control because that component's
     // mutations are scoped to a run. The library changes below are aggregated.
@@ -135,8 +134,8 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
                 />
             ))}
             {showChangesCard && <ChangesCard runId={lastRun.id} rows={changesRows} />}
-            {/* Under the items the answer added: the PDFs a site's check kept from them. */}
-            {pdfRecovery && recoveryKey && <PdfRecoveryCard cardKey={recoveryKey} data={pdfRecovery} />}
+            {/* Under the items the answer added: the PDFs sites' checks kept from them. */}
+            {pdfRecovery && <PdfRecoveryCard data={pdfRecovery} />}
         </div>
     );
 };

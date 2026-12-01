@@ -13,7 +13,8 @@ import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTa
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
-import { pdfRecoverySite } from '../pdfRecovery/sites';
+import { siteBrowserSource } from '../pdfRecovery/siteBrowserSource';
+import { pdfRecoverySite, siteTakesOaStatus } from '../pdfRecovery/sites';
 import { downloadServerPdf } from '../serverPdfSource';
 import { discardDownloadedFile } from '../pdfAttachmentFetch';
 import { downloadPdfLink, takeResolvedPdf, type PdfLinkDownload } from './pdfLinkImport';
@@ -60,6 +61,25 @@ function guardedPdfSource(candidates: PdfCandidate[]): PdfSource {
             return download.file;
         }
         return null;
+    };
+}
+
+/**
+ * Beaver's site download (`siteBrowserSource`) at a recovery site that
+ * challenged the downloads tried so far and that a check recently opened
+ * (`siteOpen`), for a site Zotero's own requests cannot pass. Only for a work
+ * the site gives away, or one whose status is unknown: a paywalled one would
+ * spend the site's turns. Null when there is no such site, so the next source
+ * is tried.
+ */
+function openSiteBrowserSource(oaStatus: string | null | undefined): PdfSource {
+    return async (context) => {
+        const recovery = Zotero.Beaver?.pdfRecovery;
+        const site = [...(context.diagnostics?.challengedHosts() ?? [])]
+            .map((host) => pdfRecoverySite(host))
+            .find((candidate) => candidate?.pdfLink && recovery?.siteOpen(candidate)
+                && (oaStatus == null || siteTakesOaStatus(candidate, oaStatus)));
+        return site ? siteBrowserSource(site)(context) : null;
     };
 }
 
@@ -142,9 +162,13 @@ export function schedulePdfFetchTask(
                 // open-access copy is the fallback for when it fails, except
                 // for a work OpenAlex rated paywalled when the proposal was
                 // made: such works have not had a cached copy.
-                // A PDF-link import never reaches Zotero's own resolvers.
-                const first: PdfSource = options.guardedOnly ? guardedPdfSource(candidates) : zoteroResolverSource(resolvers);
-                const sources: PdfSource[] = options.oaStatus === 'closed' ? [first] : [first, downloadServerPdf];
+                // A PDF-link import never reaches Zotero's own resolvers. A
+                // site that turned Zotero away is tried once more through
+                // Beaver's site download while a check has it open.
+                const sources: PdfSource[] = options.guardedOnly
+                    ? [guardedPdfSource(candidates)]
+                    : [zoteroResolverSource(resolvers), openSiteBrowserSource(options.oaStatus)];
+                if (options.oaStatus !== 'closed') sources.push(downloadServerPdf);
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
                     attachedPdf = outcome.attachment;
@@ -193,7 +217,8 @@ export function schedulePdfFetchTask(
                         && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
                         const attempts = diagnostics.attempts();
                         // For the PDF recovery card, before the thread reloads with `blocked_host`.
-                        const blocked = attachedPdf ? undefined : [...diagnostics.challengedHosts()].find((host) => pdfRecoverySite(host));
+                        const blocked = attachedPdf ? undefined
+                            : [...diagnostics.challengedHosts()].map((host) => pdfRecoverySite(host)?.host).find(Boolean);
                         if (blocked) Zotero.Beaver.pdfRecovery?.noteBlocked(libraryId, itemKey, blocked);
                         options.onAttachmentResolved?.({
                             threadId: options.threadId,

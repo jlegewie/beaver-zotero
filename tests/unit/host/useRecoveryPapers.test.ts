@@ -9,6 +9,7 @@ import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import type { PdfRecoveryPaper } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,10 +37,10 @@ vi.mock('../../../src/utils/attachmentFiles', () => ({
 vi.mock('../../../src/utils/itemDisplayName', () => ({ getItemDisplayName: () => 'Kim 2025' }));
 vi.mock('../../../src/services/pdfRecovery/itemPage', () => ({ itemPageUrl: () => 'https://doi.org/10.1016/x' }));
 
-import { useRecoveryPapers, type RecoveryPapers } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
+import { useRecoveryPapers } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
 
 let root: Root | null = null;
-let latest: RecoveryPapers | null = null;
+let latest: PdfRecoveryPaper[] | null = null;
 let blocked: Record<string, string> = {};
 let searchable = [1, 2];
 
@@ -80,7 +81,7 @@ async function fetchSettles(key: string) {
     });
 }
 
-const offered = () => latest?.papers.filter((paper) => paper.needsPdf).map((paper) => paper.itemKey) ?? [];
+const offered = () => (latest ?? []).filter((paper) => paper.needsPdf).map((paper) => paper.itemKey);
 
 beforeEach(() => {
     blocked = {};
@@ -131,8 +132,20 @@ describe('useRecoveryPapers', () => {
             importAction('BBBB2222', 1, { blocked_host: 'www.sciencedirect.com' }),
             importAction('CCCC3333', 2, { blocked_host: 'www.sciencedirect.com' }),
         ]);
-        // BBBB2222 has its PDF now; CCCC3333's library is excluded.
+        // BBBB2222 has its PDF now; CCCC3333's library is excluded: never
+        // offered, but still described for the import card.
         expect(offered()).toEqual(['AAAA1111']);
-        expect(latest?.papers.map((paper) => paper.itemKey)).toEqual(['AAAA1111', 'BBBB2222']);
+        expect(latest?.map((paper) => [paper.itemKey, paper.hasPdf])).toEqual([['AAAA1111', false], ['BBBB2222', true], ['CCCC3333', false]]);
+    });
+
+    it('says which site each paper waits on', async () => {
+        await render([
+            importAction('AAAA1111', 1, { blocked_host: 'www.sciencedirect.com' }),
+            importAction('BBBB2222', 1, { blocked_host: 'academic.oup.com' }),
+        ]);
+        expect(latest?.map((paper) => [paper.itemKey, paper.siteHost])).toEqual([
+            ['AAAA1111', 'www.sciencedirect.com'],
+            ['BBBB2222', 'academic.oup.com'],
+        ]);
     });
 });
