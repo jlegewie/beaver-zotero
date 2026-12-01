@@ -47,7 +47,7 @@ const COMPARE_TO_LIBRARY: FirstRunFollowup = {
  * built-in action id (mirrors the ids in `react/atoms/whereToStart.ts`).
  */
 export const WHERE_TO_START_FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
-    // Start a research project — created a collection and populated it.
+    // Find sources for a new project — created a collection and populated it.
     'builtin-start-project': [
         {
             id: 'project_overview_note',
