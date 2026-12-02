@@ -136,6 +136,8 @@ interface SessionEntry {
     admissionsAtStart: number;
     /** The session's `admissions` when its current work last parked on a fill, or null. */
     admissionsAtPark: number | null;
+    /** The session's chat waits on the user (`waitingOn`) since its last refresh. */
+    waiting: boolean;
     /** What ended the session's work from outside, if anything did (`EndCause`). */
     endCause: EndCause | null;
     /** A window showed the session's chat when the instance began to shut down (`cutOff`). */
@@ -214,6 +216,16 @@ function parkedCards(session: RunSession): AwaitingInput | null {
         if (!isJobDeferral(deferral)) counts[deferral.kind] = (counts[deferral.kind] ?? 0) + 1;
     }
     return Object.keys(counts).length ? counts : null;
+}
+
+/**
+ * What a session's chat waits on the user for: the open cards of its live
+ * run, or those of the run it parked while it waits on a fill. Null while
+ * the chat is working, whatever cards still show.
+ */
+function waitingOn(session: RunSession): AwaitingInput | null {
+    if (working(session)) return null;
+    return awaitingOf(session) ?? (parkedOnJob(session) ? parkedCards(session) : null);
 }
 
 /** How the last response of a session ended, for a chat no window showed. */
@@ -760,15 +772,12 @@ export class InstanceAgentRuns {
         for (const entry of this.sessions.values()) {
             // A previous account's chat, or a deleted one, still settling.
             if (revoked(entry) || !entry.busy) continue;
-            const isWorking = workingNow.has(entry);
             entries.push({
                 threadId: entry.session.store.get(currentThreadIdAtom),
                 sessionId: entry.session.id,
-                // A working chat is responding whatever cards still show; one
-                // waiting on a fill may also have parked on cards.
-                awaiting: isWorking ? null : awaitingOf(entry.session) ?? (parkedOnJob(entry.session) ? parkedCards(entry.session) : null),
+                awaiting: waitingOn(entry.session),
                 startedAt: entry.startedAt,
-                working: isWorking,
+                working: workingNow.has(entry),
             });
         }
         return { entries, atCapacity: workingNow.size >= this.capacity };
@@ -882,6 +891,7 @@ export class InstanceAgentRuns {
             startedAt: Date.now(),
             admissionsAtStart: 0,
             admissionsAtPark: null,
+            waiting: false,
             endCause: null,
             shownAtShutdown: false,
             syncPause: null,
@@ -1008,6 +1018,11 @@ export class InstanceAgentRuns {
         if (busy && parkedOnJob(session)) entry.admissionsAtPark = session.admissions;
         const ended = !busy && entry.busy;
         entry.busy = busy;
+        // Listed by when it began waiting on the user, as by when a response
+        // ended: a chat that asks something sits at the top of its lists.
+        const waiting = busy && !revoked(entry) && !!waitingOn(session);
+        if (waiting && !entry.waiting && entry.threadId && this.responded(entry)) Zotero.Beaver?.threads?.touchThread(entry.threadId);
+        entry.waiting = waiting;
         if (ended) this.responseEnded(entry);
         // A running agent-action operation keeps the session, and so does a
         // Stop still waiting for the stopped answer's citations.

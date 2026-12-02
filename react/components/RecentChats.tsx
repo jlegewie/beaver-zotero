@@ -107,16 +107,15 @@ const RecentChats: React.FC = () => {
     const itemRows = resolveThreadView(itemView, entities).filter(inScope);
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
-    const recent = (useItems ? itemRows : withActiveChats(resolveThreadView(activeView, entities), attention.responding.filter(inScope)))
+    // The newest chats by date, ordered and marked as in the history: an
+    // active chat the page has not loaded takes its place by date. A chat
+    // waiting on the user was dated when it began waiting; an older one is
+    // left to the chat-history button. A list of the chats about a file or
+    // note shows only those.
+    const active = [...attention.needsInput, ...attention.responding].filter(inScope);
+    const threads = (useItems ? itemRows : withActiveChats(resolveThreadView(activeView, entities), active))
         .slice(0, MAX_RECENT);
     const contextType: ContextType = useItems ? ctx?.source === 'reader' ? 'file' : 'note' : 'recent';
-    // Chats that need the user come first, older ones too: the open chat
-    // aside, each chat once. A responding chat takes its place by date, as in
-    // the history. A list of the chats about a file or note shows only those.
-    const first = contextType === 'recent'
-        ? attention.needsInput.filter((thread) => thread.id !== currentThreadId && inScope(thread))
-        : [];
-    const threads = [...first, ...recent.filter((row) => !first.some((thread) => thread.id === row.id))];
     const fetchError = activeView.error;
     const isLoaded = activeView.status === 'ready' || activeView.status === 'error';
     const isFetching = activeView.status === 'loading';

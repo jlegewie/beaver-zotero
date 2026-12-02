@@ -120,6 +120,15 @@ describe('the chats that need the user and the chats responding', () => {
         expect(mixed.map((t) => t.id)).toEqual(['touched', 'server']);
     });
 
+    it('gives an active chat older than a short list\'s newest chats no place in it', () => {
+        const rows = [thread('n1', '2026-11-05T00:00:00Z'), thread('n2', '2026-11-04T00:00:00Z'), thread('n3', '2026-11-03T00:00:00Z')];
+        const waiting = thread('waiting', '2026-11-01T00:00:00Z');
+        expect(withActiveChats(rows, [waiting]).slice(0, 3).map((t) => t.id)).toEqual(['n1', 'n2', 'n3']);
+        // Dated when it began waiting, it leads.
+        const fresh = thread('waiting', '2026-11-06T00:00:00Z');
+        expect(withActiveChats(rows, [fresh]).slice(0, 3).map((t) => t.id)).toEqual(['waiting', 'n1', 'n2']);
+    });
+
     it('gives the button the numbers, leaving out a group with none', () => {
         expect(chatAttentionSummary({ responding: 2, needsInput: 1 })).toBe('2 responding · 1 needs your input');
         expect(chatAttentionSummary({ responding: 0, needsInput: 3 })).toBe('3 need your input');

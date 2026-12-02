@@ -23,8 +23,8 @@ export function useZoteroInstanceRef(): { zoteroUserId: string | null; zoteroLoc
 
 /**
  * The chats that need the user and the chats responding, in this window: the
- * one derivation behind the lists' active rows not yet loaded, the order of
- * Recent chats, and the chat-history button's state and counts.
+ * one derivation behind the active rows the lists have not loaded yet, and
+ * the chat-history button's state and counts.
  * Scoped to this Zotero profile unless the window shows every profile's
  * chats, as the lists are.
  */

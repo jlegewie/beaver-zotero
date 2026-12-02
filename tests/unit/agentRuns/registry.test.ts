@@ -1749,6 +1749,26 @@ describe('the instance\'s run sessions', () => {
             expect(threads.touchThread).toHaveBeenCalledWith('thread-1');
         });
 
+        it('dates a chat when its response begins waiting on the user, once', async () => {
+            const port = await background();
+            expect(threads.touchThread).not.toHaveBeenCalled();
+            port.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+            await flush();
+            expect(threads.touchThread).toHaveBeenCalledExactlyOnceWith('thread-1');
+            // A second card on the same wait dates nothing more.
+            port.set('pendingApprovals', new Map([['a1', { id: 'a1' }]]));
+            await flush();
+            expect(threads.touchThread).toHaveBeenCalledOnce();
+        });
+
+        it('leaves the date of a chat shown waiting before any response of its own ran', async () => {
+            const port = runs.acquire('holder-1', 'thread-1');
+            port.set('activeRun', streaming());
+            port.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+            await flush();
+            expect(threads.touchThread).not.toHaveBeenCalled();
+        });
+
         it('leaves the date of a chat whose message no response followed', async () => {
             await serverHistory();
             runs.attachWindow('window-1', viewer());
