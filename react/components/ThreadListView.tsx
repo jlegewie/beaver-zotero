@@ -22,7 +22,7 @@ import { ChipButton } from './agentRuns/requestChips/ChipButton';
 import { CSSIcon, CSSItemTypeIcon } from './icons/zotero';
 import ThreadFilterMenu from './ui/menus/ThreadFilterMenu';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import ThreadRunIndicator, { StopChatButton, UnseenMark } from './ThreadRunIndicator';
+import ThreadRowMark from './ThreadRowMark';
 import { runActivityByThreadAtom, threadRowMarks, unseenChatsAtom } from '../atoms/runActivity';
 
 interface ThreadListViewProps {
@@ -60,15 +60,12 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         view,
         instanceRef,
         rows,
-        visibleRows,
         currentThreadId,
     } = history;
     const fetchError = view.error;
     const activityByThread = useAtomValue(runActivityByThreadAtom);
     const unseenChats = useAtomValue(unseenChatsAtom);
-    // Chats that need the user, then those responding, then pinned ones,
-    // then the date groups.
-    const { needsInput: needsInputThreads, responding: respondingThreads, pinned: listedPinned, groups: listedGroups } = history.listed;
+    const { pinned: listedPinned, groups: listedGroups } = history.listed;
 
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState('');
@@ -180,16 +177,16 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     );
 
     const displayedCount = listedGroups.reduce((n, group) => n + group.threads.length, 0);
-    // Any row on screen, in the groups above the paginated view too: the
-    // empty states must not show beneath them.
-    const hasAnyRows = visibleRows.length > 0 || needsInputThreads.length > 0 || respondingThreads.length > 0 || listedPinned.length > 0;
+    // Any row on screen, including chats the paginated view has not returned
+    // (pinned, active): the empty states must not show beneath them.
+    const hasAnyRows = listedPinned.length > 0 || listedGroups.length > 0;
 
     // The rendered order, as a value that only changes when a row is added,
     // removed or moved — the moments a stationary pointer lands on a new row.
     const rowOrderKey = useMemo(
-        () => [needsInputThreads, respondingThreads, listedPinned, ...listedGroups.map(g => g.threads)]
+        () => [listedPinned, ...listedGroups.map(g => g.threads)]
             .map(threads => threads.map(t => t.id).join(',')).join('|'),
-        [needsInputThreads, respondingThreads, listedPinned, listedGroups]
+        [listedPinned, listedGroups]
     );
     useLayoutEffect(() => {
         syncHoverToPointer();
@@ -293,8 +290,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                             <div className={`thread-list-item-name truncate${unseen ? ' thread-name-unseen' : ''}`} dir="auto">
                                 {highlightMatch(threadName, activeQuery)}
                             </div>
-                            {unseen && <UnseenMark outcome={unseen} />}
-                            <ThreadRunIndicator status={status} />
+                            <ThreadRowMark status={status} unseen={unseen} />
                         </div>
                     )}
                     <div className="thread-list-item-time">
@@ -333,9 +329,6 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                         </div>
                     ) : (
                         <div className="display-flex gap-3">
-                            {status?.kind === 'running' && (
-                                <StopChatButton threadId={thread.id} name={threadName} className="scale-11" />
-                            )}
                             <IconButton
                                 icon={thread.isPinned ? PinOffIcon : PinIcon}
                                 variant="ghost-secondary"
@@ -472,18 +465,6 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
 
             {/* Thread list */}
             <div className="flex-1 min-h-0 overflow-y-auto px-1" ref={scrollRef}>
-                {needsInputThreads.length > 0 && (
-                    <div>
-                        <div className="thread-group-header">Needs your input</div>
-                        {needsInputThreads.map(renderThreadRow)}
-                    </div>
-                )}
-                {respondingThreads.length > 0 && (
-                    <div>
-                        <div className="thread-group-header">Responding</div>
-                        {respondingThreads.map(renderThreadRow)}
-                    </div>
-                )}
                 {listedPinned.length > 0 && (
                     <div>
                         <div className="thread-group-header">Pinned</div>

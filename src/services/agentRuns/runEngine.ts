@@ -1641,6 +1641,7 @@ export function createWSCallbacks(
             const run = session.store.get(activeRunAtom);
             // Past the claim and tail check: the server has admitted the message.
             session.admissions++;
+            Zotero.Beaver?.threads?.touchThread(newThreadId);
             session.hooks?.messages.admitted(run?.id ?? null);
             const admission = session.store.get(threadAdmissionAtom);
             if (run) {
@@ -3256,9 +3257,8 @@ function retireStreamingDone(set: Setter, runId: string): void {
  * run is going (Stop then goes to `closeWSConnectionAtom`, which also stops
  * its fill), and null when `runId` names a run other than the parked one.
  *
- * Tried first by the composer while it shows the fill wait, and by a
- * chat-list row while the chat has nothing else going
- * (`InstanceAgentRuns.stopChat`).
+ * Tried first by the composer while it shows the fill wait, and by
+ * `InstanceAgentRuns.stopChat` while the chat has nothing else going.
  */
 export const stopParkedFillAtom = sessionAction('stopParkedFill', (get, set, runId?: string | null): boolean | null => {
     const wait = get(jobWaitAtom);

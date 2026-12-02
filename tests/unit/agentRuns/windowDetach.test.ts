@@ -79,7 +79,7 @@ describe('a window that closes', () => {
             mutations: { cancelOwner: vi.fn() },
             syncPause: { releaseOwnerRuns: vi.fn(), scheduleResumeAfterRun: vi.fn(), cancelScheduledResume: vi.fn() },
             presence,
-            threads: { invalidateViews: vi.fn(), rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), patchThread: vi.fn() },
+            threads: { invalidateViews: vi.fn(), rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn(), patchThread: vi.fn() },
             runtime: { publish: vi.fn(), subscribe: () => () => {} },
         };
         let unseen = '';

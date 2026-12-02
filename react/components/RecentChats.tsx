@@ -11,8 +11,8 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { convertUTCToLocal } from '../utils/dateUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
-import ThreadRunIndicator, { UnseenMark } from './ThreadRunIndicator';
-import { useThreadRowMarks } from '../atoms/runActivity';
+import ThreadRowMark from './ThreadRowMark';
+import { useThreadRowMarks, withActiveChats } from '../atoms/runActivity';
 import { useChatAttention, useZoteroInstanceRef } from '../hooks/useChatAttention';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { getReaderOrNoteContextItem } from '../utils/zoteroTabContext';
@@ -65,8 +65,7 @@ const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadDat
                 <span className={`recent-chats-item-name truncate${unseen ? ' thread-name-unseen' : ''}`} dir="auto">
                     {name}
                 </span>
-                {unseen && <UnseenMark outcome={unseen} />}
-                <ThreadRunIndicator status={status} />
+                <ThreadRowMark status={status} unseen={unseen} />
             </span>
             <span className="recent-chats-item-time">
                 {formatCompactTime(thread.updatedAt)}
@@ -104,17 +103,18 @@ const RecentChats: React.FC = () => {
     const pageKey = threadViewKey({ userId: user?.id ?? '', showAll: false, scope });
     const itemKey = filter ? threadViewKey({ userId: user?.id ?? '', showAll: false, filter }) : null;
     const itemView = itemKey ? views.get(itemKey) ?? EMPTY_THREAD_VIEW : EMPTY_THREAD_VIEW;
-    const itemRows = resolveThreadView(itemView, entities).filter(thread => !isThreadInstanceMismatch(scope ?? null, thread));
+    const inScope = (thread: ThreadData) => !isThreadInstanceMismatch(scope ?? null, thread);
+    const itemRows = resolveThreadView(itemView, entities).filter(inScope);
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
-    const recent = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
+    const recent = (useItems ? itemRows : withActiveChats(resolveThreadView(activeView, entities), attention.responding.filter(inScope)))
+        .slice(0, MAX_RECENT);
     const contextType: ContextType = useItems ? ctx?.source === 'reader' ? 'file' : 'note' : 'recent';
-    // Chats that need the user, then those responding, come first, older ones
-    // too, as in the history: the open chat aside, each chat once. A list of
-    // the chats about a file or note shows only those.
+    // Chats that need the user come first, older ones too: the open chat
+    // aside, each chat once. A responding chat takes its place by date, as in
+    // the history. A list of the chats about a file or note shows only those.
     const first = contextType === 'recent'
-        ? [...attention.needsInput, ...attention.responding]
-            .filter((thread) => thread.id !== currentThreadId && !isThreadInstanceMismatch(scope ?? null, thread))
+        ? attention.needsInput.filter((thread) => thread.id !== currentThreadId && inScope(thread))
         : [];
     const threads = [...first, ...recent.filter((row) => !first.some((thread) => thread.id === row.id))];
     const fetchError = activeView.error;

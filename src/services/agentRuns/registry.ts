@@ -548,8 +548,8 @@ export class InstanceAgentRuns {
     }
 
     /**
-     * Stop `threadId`'s response from a chat list, as the chat's Stop button
-     * would: a chat parked on a fill stops the fill (`stopParkedFillAtom`);
+     * Stop `threadId`'s response, as the chat's Stop button would: a chat
+     * parked on a fill stops the fill (`stopParkedFillAtom`);
      * otherwise what it has going stops (a run and the fill it waits on, or a
      * message or resume on its way). The chat is not opened and its end is not
      * marked unseen. Resolves with whether there was anything to stop.
@@ -587,7 +587,7 @@ export class InstanceAgentRuns {
         let stopping: Promise<void> | undefined;
         if (entry && busy) {
             const { store } = entry.session;
-            // Its end is no news to mark. Stopped quietly, as from a list,
+            // Its end is no news to mark. Stopped quietly, as by `stopChat`,
             // until the server confirms the delete (`chatDeleted`): a delete
             // that fails leaves a chat that may work again.
             latchEndCause(entry, { kind: 'quiet' });
@@ -1073,6 +1073,8 @@ export class InstanceAgentRuns {
         const cause = entry.endCause;
         if (!threadId || cause?.kind === 'account' || cause?.kind === 'deleted') return;
         const responded = this.responded(entry);
+        // Listed by when its response ended, as the server dates it.
+        if (responded) Zotero.Beaver?.threads?.touchThread(threadId);
         if (cause?.kind === 'scope') {
             // Parked on the server as it was stopped: it needs the user.
             const parked = cause.parked ?? parkedCards(session);
@@ -1086,7 +1088,7 @@ export class InstanceAgentRuns {
         Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
         // A chat parked on a fill lists as responding: a wait that ends with
         // no resume since (the fill stopped, or its result dismissed) brings
-        // nothing new, and is marked as little as a Stop from a list.
+        // nothing new, and is marked as little as a `stopChat`.
         const nothingSinceFill = entry.admissionsAtPark === session.admissions;
         if (parked || cause?.kind === 'quiet' || this.shown(entry) || !responded || nothingSinceFill) return;
         this.markUnseen(threadId, outcomeOf(session));

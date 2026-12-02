@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
     history: null as any,
     /** Holds the run activity and unseen chats the rows read. */
     store: null as any,
-    stopChat: vi.fn(),
 }));
 
 vi.mock('jotai', async (importOriginal) => {
@@ -29,7 +28,6 @@ vi.mock('jotai', async (importOriginal) => {
     };
 });
 vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
-vi.mock('../../../react/utils/threadActions', () => ({ stopChatFromList: mocks.stopChat }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
 vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {} }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
@@ -43,7 +41,7 @@ vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => nul
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
     return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
-        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, StopIcon: NullIcon, AlertIcon: NullIcon };
+        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, AlertIcon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({ default: () => null }));
@@ -68,7 +66,6 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => {
     isLoading: false,
     view: { error: null, hasMore: false },
     reload: vi.fn(),
-    visibleRows: [thread],
     groups: [{ label: 'Today', threads: [thread] }],
     currentThreadId: null,
     isPinPending: () => false,
@@ -78,7 +75,7 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => {
     deleteThread: vi.fn(),
     ...overrides,
     };
-    history.listed ??= { needsInput: [], responding: [], pinned: [], groups: history.groups };
+    history.listed ??= { pinned: [], groups: history.groups };
     return history;
 };
 
@@ -180,7 +177,7 @@ describe('thread row menu', () => {
 describe('chat waiting on the user', () => {
     it('marks the row and names what it waits on in the row label', () => {
         const waiting = { ...thread, awaitingInput: { agent_action_approval: 2 } };
-        mocks.history = makeHistory({ visibleRows: [waiting], groups: [{ label: 'Today', threads: [waiting] }] });
+        mocks.history = makeHistory({ groups: [{ label: 'Today', threads: [waiting] }] });
         render();
 
         expect(row().querySelector('.thread-awaiting-input')).not.toBeNull();
@@ -199,53 +196,61 @@ describe('chats that need the user, and chats responding', () => {
     const pinned = { id: 'thread-2', name: 'Pinned chat', isPinned: true };
     const responding = { id: 'thread-3', name: 'Old running chat', isPinned: false };
     const waiting = { id: 'thread-4', name: 'Pick a colour', isPinned: false, awaitingInput: { ask_user_question: 1 } };
+    const rowOf = (id: string) => container.querySelector<HTMLElement>(`[data-thread-id="${id}"]`)!;
 
-    it('lists them first, waiting chats above responding ones, above pinned and recent chats, as the sidebar does', () => {
+    it('stay where their date puts them, marked by the row, with no group of their own', () => {
         setRunning('thread-3');
         mocks.history = makeHistory({
-            listed: { needsInput: [waiting], responding: [responding], pinned: [pinned], groups: [{ label: 'Today', threads: [thread] }] },
+            listed: { pinned: [pinned], groups: [{ label: 'Today', threads: [responding, thread] }, { label: 'Older', threads: [waiting] }] },
         });
         render();
 
         const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
-        expect(labels).toEqual(['Needs your input', 'Responding', 'Pinned', 'Today']);
-        const ids = Array.from(container.querySelectorAll<HTMLElement>('[data-thread-id]')).map(el => el.dataset.threadId);
-        expect(ids).toEqual(['thread-4', 'thread-3', 'thread-2', 'thread-1']);
+        expect(labels).toEqual(['Pinned', 'Today', 'Older']);
+        expect(rowOf('thread-3').querySelector('.thread-run-indicator')).not.toBeNull();
+        expect(rowOf('thread-4').querySelector('.thread-awaiting-input')).not.toBeNull();
+        expect(rowOf('thread-1').querySelector('.thread-run-indicator, .thread-awaiting-input')).toBeNull();
     });
 
-    it('offers Stop on a responding row only, which stops that chat without opening it', () => {
-        setRunning('thread-3');
-        mocks.history = makeHistory({
-            listed: { needsInput: [waiting], responding: [responding], pinned: [], groups: [] },
-        });
+    it('offers no Stop on a responding row: its menu is the usual one', () => {
+        setRunning('thread-1');
         render();
 
-        const stop = container.querySelector<HTMLButtonElement>('[data-thread-id="thread-3"] .thread-row-stop')!;
-        expect(stop.getAttribute('aria-label')).toBe('Stop response in Old running chat');
-        expect(container.querySelector('[data-thread-id="thread-4"] .thread-row-stop')).toBeNull();
-        act(() => stop.click());
-        expect(mocks.stopChat).toHaveBeenCalledExactlyOnceWith('thread-3');
-        expect(mocks.history.selectThread).not.toHaveBeenCalled();
+        expect(row().querySelectorAll('button')).toHaveLength(2);
+        rightClick(rowButton(), 120, 240);
+        const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
+        expect(labels).toEqual(['Rename chat', 'Pin chat', 'Delete chat…']);
     });
 });
 
 describe('a chat whose response ended while no window showed it', () => {
-    it('is bold until opened, and its label says how the response ended', () => {
+    it('is bold until opened, with the alert when the response failed, and its label says how it ended', () => {
         setUnseen({ 'thread-1': 'failed' });
         render();
 
         expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
         expect(row().querySelector('.thread-unseen-mark')).not.toBeNull();
+        expect(row().querySelector('.thread-new-response')).toBeNull();
         expect(rowButton().getAttribute('aria-label')).toBe("Reading list, couldn't finish");
     });
 
-    it('carries no other mark when it finished', () => {
+    it('carries the new-response dot when it finished', () => {
         setUnseen({ 'thread-1': 'finished' });
         render();
 
         expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
+        expect(row().querySelector('.thread-new-response')).not.toBeNull();
         expect(row().querySelector('.thread-unseen-mark')).toBeNull();
         expect(rowButton().getAttribute('aria-label')).toBe('Reading list, new response');
+    });
+
+    it('shows one mark only, the run\'s, while a response is going again', () => {
+        setUnseen({ 'thread-1': 'failed' });
+        setRunning('thread-1');
+        render();
+
+        expect(row().querySelector('.thread-run-indicator')).not.toBeNull();
+        expect(row().querySelector('.thread-unseen-mark, .thread-new-response')).toBeNull();
     });
 });
 
@@ -264,14 +269,14 @@ describe('renaming a chat', () => {
 
     it('keeps what was typed when the row moves to another group while it is renamed', async () => {
         setRunning('thread-1');
-        mocks.history = makeHistory({ listed: { needsInput: [], responding: [thread], pinned: [], groups: [] } });
+        mocks.history = makeHistory({ listed: { pinned: [], groups: [{ label: 'Yesterday', threads: [thread] }] } });
         render();
         act(() => { rowButton().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
         type(renameInput()!, 'Reading list, drafts');
 
-        // Its response finished: the row leaves Responding for its date group.
+        // Its response ended, dating it today: the row moves to Today.
         setRunning();
-        mocks.history = makeHistory({ listed: { needsInput: [], responding: [], pinned: [], groups: [{ label: 'Today', threads: [thread] }] } });
+        mocks.history = makeHistory({ listed: { pinned: [], groups: [{ label: 'Today', threads: [thread] }] } });
         rerender();
         await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 

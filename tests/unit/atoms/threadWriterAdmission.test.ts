@@ -145,7 +145,7 @@ beforeEach(() => {
     presence.reset(getCredentialGeneration());
     (Zotero as any).Beaver = {
         presence,
-        threads: { invalidateViews: vi.fn(), patchThread: vi.fn(), rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() },
+        threads: { invalidateViews: vi.fn(), patchThread: vi.fn(), rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn() },
         agentRuns: localRuns,
     };
     presence.subscribe(snapshot => store.set(threadPresenceAtom, snapshot));

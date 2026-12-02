@@ -14,10 +14,11 @@ import {
     runAtCapacityAtom,
     sendAtCapacityAtom,
     shownSessionIdAtom,
+    threadRowMarks,
     threadRunStatus,
     threadRunStatusLabel,
     unseenLabel,
-    withoutAttentionChats,
+    withActiveChats,
 } from '../../../react/atoms/runActivity';
 import type { RunActivity } from '../../../src/services/agentRuns/runActivity';
 
@@ -36,6 +37,12 @@ describe('a chat\'s mark in a thread list', () => {
         expect(threadRunStatus(undefined, { agent_action_approval: 1 })).toEqual({ kind: 'awaiting', awaiting: { agent_action_approval: 1 } });
         expect(threadRunStatusLabel(threadRunStatus(undefined, { agent_action_approval: 1 }))).toBe('waiting for your approval');
         expect(threadRunStatus(undefined, null)).toBeNull();
+    });
+
+    it('labels the one mark the row shows: the run over how an unseen response ended', () => {
+        expect(threadRowMarks(activity('t', 1), 'failed').words).toEqual(['responding']);
+        expect(threadRowMarks(undefined, 'failed').words).toEqual(["couldn't finish"]);
+        expect(threadRowMarks(undefined, undefined).words).toEqual([]);
     });
 
     it('says how a response no window showed ended', () => {
@@ -102,13 +109,15 @@ describe('the chats that need the user and the chats responding', () => {
         expect(attention.counts).toEqual({ needsInput: 2, responding: 0 });
     });
 
-    it('takes the listed chats out of the pinned chats and the date groups, dropping a group it empties', () => {
-        const pinned = [{ id: 'a' }, { id: 'x' }];
-        const groups = [{ label: 'Today', threads: [{ id: 'b' }, { id: 'c' }] }, { label: 'Older', threads: [{ id: 'q' }] }];
-        const rest = withoutAttentionChats({ needsInput: [{ id: 'q' }], responding: [{ id: 'a' }, { id: 'b' }] }, pinned, groups);
-        expect(rest.pinned.map((t) => t.id)).toEqual(['x']);
-        expect(rest.groups.map((g) => [g.label, g.threads.map((t) => t.id)])).toEqual([['Today', ['c']]]);
-        expect(withoutAttentionChats({ needsInput: [], responding: [] }, pinned, groups)).toEqual({ pinned, groups });
+    it('adds the active chats a list lacks in date order, each chat once, and leaves a complete list as it is', () => {
+        const rows = [thread('b', '2026-11-03T00:00:00Z'), thread('c', '2026-11-01T00:00:00Z')];
+        const merged = withActiveChats(rows, [thread('b', '2026-11-03T00:00:00Z'), thread('a', '2026-11-02T00:00:00Z')]);
+        expect(merged.map((t) => t.id)).toEqual(['b', 'a', 'c']);
+        expect(withActiveChats(rows, [rows[1]])).toBe(rows);
+        // By time, whatever the timestamp's format: a local touch half a second
+        // after the server's whole second is newer.
+        const mixed = withActiveChats([thread('server', '2026-11-03T12:00:00Z')], [thread('touched', '2026-11-03T12:00:00.500Z')]);
+        expect(mixed.map((t) => t.id)).toEqual(['touched', 'server']);
     });
 
     it('gives the button the numbers, leaving out a group with none', () => {

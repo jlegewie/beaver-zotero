@@ -91,8 +91,9 @@ const RETRY_BACKOFF_MS = 30000;
 const pageRequestKey = (key: string) => `${key}|page`;
 const isViewFresh = (view: ThreadListViewState) =>
     view.status === "ready" && Date.now() - view.loadedAt < THREAD_VIEW_TTL;
-export function sortThreadsByUpdatedAt(threads: ThreadData[]): ThreadData[] {
-    return [...threads].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+export function sortThreadsByUpdatedAt<T extends { updatedAt: string }>(threads: readonly T[]): T[] {
+    // By time, not text: server and local timestamps differ in format.
+    return [...threads].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
 }
 export function resolveThreadView(
     view: ThreadListViewState,
@@ -184,6 +185,8 @@ export class ThreadRepository {
     private listedByServer = new Set<string>();
     /** Chats whose parked cards were set here, with the time the hold expires (`AWAITING_HOLD_MS`). */
     private awaitingSetHere = new Map<string, number>();
+    /** When `touchThread` last dated each chat (ms): no page load dates it earlier. */
+    private touchedAt = new Map<string, number>();
     private entities = new Map<string, ThreadData>();
     private views = new Map<string, ThreadListViewState>();
     private generation = 0;
@@ -280,6 +283,12 @@ export class ThreadRepository {
             if (!entry.awaitingInput && (this.awaitingSetHere.get(thread.id) ?? 0) > Date.now()) {
                 entry.awaitingInput = entities.get(thread.id)?.awaitingInput ?? null;
             }
+            // The server dates a chat by its runs, and may answer before it
+            // has stored the run that `touchThread` dated: never move it back.
+            const touched = this.touchedAt.get(thread.id);
+            if (touched !== undefined && !(Date.parse(entry.updatedAt) >= touched)) {
+                entry.updatedAt = new Date(touched).toISOString();
+            }
             next.set(thread.id, entry);
         }
         this.change({ entities: next });
@@ -304,6 +313,7 @@ export class ThreadRepository {
         this.listedHere.delete(id);
         this.listedByServer.delete(id);
         this.awaitingSetHere.delete(id);
+        this.touchedAt.delete(id);
         this.changedAt.set(id, ++this.revision);
         const entities = this.entities;
         if (!entities.has(id)) return;
@@ -694,6 +704,7 @@ export class ThreadRepository {
         this.listedHere.clear();
         this.listedByServer.clear();
         this.awaitingSetHere.clear();
+        this.touchedAt.clear();
         this.revision++;
         this.tombstones.clear();
         this.changedAt.clear();
@@ -781,6 +792,17 @@ export class ThreadRepository {
         else this.awaitingSetHere.delete(id);
         if (JSON.stringify(current.awaitingInput ?? null) === JSON.stringify(awaitingInput)) return;
         this.patchThread(id, { awaitingInput });
+    }
+    /**
+     * Date a known chat now: a response in it was admitted or ended here. Its
+     * lists order it as the server will once it has stored the run, so a chat
+     * sent to or answered sits at the top of its list right away.
+     */
+    touchThread(id: string): void {
+        if (!this.entities.has(id)) return;
+        const now = Date.now();
+        this.touchedAt.set(id, now);
+        this.patchThread(id, { updatedAt: new Date(now).toISOString() });
     }
     invalidateViews(): void {
         this.revision++;

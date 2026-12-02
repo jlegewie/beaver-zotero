@@ -42,7 +42,7 @@ vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => nul
 vi.mock('../../../react/components/ui/menus/ThreadFilterMenu', () => ({ default: () => null }));
 vi.mock('../../../react/components/agentRuns/requestChips/ChipButton', () => ({ ChipButton: () => null }));
 vi.mock('../../../react/components/icons/zotero', () => ({ CSSIcon: () => null, CSSItemTypeIcon: () => null }));
-vi.mock('../../../react/components/ThreadRunIndicator', () => ({ default: () => null, StopChatButton: () => null, UnseenMark: () => null }));
+vi.mock('../../../react/components/ThreadRowMark', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
     return { SearchIcon: NullIcon, EditIcon: NullIcon, DeleteIcon: NullIcon, TickIcon: NullIcon, CancelIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
@@ -58,13 +58,12 @@ import ThreadListView from '../../../react/components/ThreadListView';
 
 const thread = { id: 'thread-1', name: 'Reading list', isPinned: false, updatedAt: '2026-11-27T00:00:00Z' };
 
-const makeHistory = (listed: { needsInput: unknown[]; responding: unknown[]; pinned: unknown[]; groups: unknown[] }, visibleRows: unknown[] = []) => ({
+const makeHistory = (listed: { pinned: unknown[]; groups: unknown[] }, visibleRows: unknown[] = []) => ({
     activeQuery: '',
     isLoading: false,
     view: { error: null, hasMore: false, otherInstanceCount: 0 },
     instanceRef: null,
     rows: visibleRows,
-    visibleRows,
     currentThreadId: null,
     listed,
     searchQuery: '',
@@ -91,17 +90,18 @@ afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMock
 
 describe('the sidebar chat list', () => {
     it('says it has no chats only when no group lists one', () => {
-        mocks.history = makeHistory({ needsInput: [], responding: [thread], pinned: [], groups: [] });
+        // A responding chat its pages have not returned still has a row.
+        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Older', threads: [thread] }] });
         render();
         expect(container.textContent).not.toContain('No chats yet');
 
-        mocks.history = makeHistory({ needsInput: [], responding: [], pinned: [], groups: [] });
+        mocks.history = makeHistory({ pinned: [], groups: [] });
         render();
         expect(container.textContent).toContain('No chats yet');
     });
 
     it('keeps what was typed when the row being renamed moves to another group', () => {
-        mocks.history = makeHistory({ needsInput: [], responding: [thread], pinned: [], groups: [] });
+        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Yesterday', threads: [thread] }] }, [thread]);
         render();
         act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename thread"]')!.click());
         const typed = container.querySelector<HTMLInputElement>('.thread-rename-input')!;
@@ -115,7 +115,7 @@ describe('the sidebar chat list', () => {
             typed.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }));
         });
 
-        mocks.history = makeHistory({ needsInput: [], responding: [], pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
+        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
         render();
 
         const input = container.querySelector<HTMLInputElement>('.thread-rename-input')!;
@@ -125,7 +125,7 @@ describe('the sidebar chat list', () => {
     });
 
     it('leaves Enter and Escape to an input method composing text', () => {
-        mocks.history = makeHistory({ needsInput: [], responding: [], pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
+        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
         render();
         act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename thread"]')!.click());
         const input = container.querySelector<HTMLInputElement>('.thread-rename-input')!;

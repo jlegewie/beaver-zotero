@@ -107,7 +107,7 @@ describe('a window showing a chat deleted in this Zotero', () => {
         const hostWindow = {} as Window;
         zotero().Beaver = {
             ...(zotero().Beaver ?? {}),
-            threads: { subscribe: () => () => {}, rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() },
+            threads: { subscribe: () => () => {}, rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn() },
             presence: {
                 subscribe: () => () => {},
                 getSnapshot: () => ({ claims: [], history: {}, deleted: [] }),
@@ -157,7 +157,7 @@ describe('a message box in a chat another device deleted', () => {
                 peekUnsentMessage: (windowId: string, threadId: string | null) => kept.peek(threadId, windowId),
                 takeUnsentMessage: (windowId: string, threadId: string | null) => kept.take(threadId, windowId),
             },
-            threads: { subscribe: () => () => {}, rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() },
+            threads: { subscribe: () => () => {}, rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn() },
             presence: {
                 subscribe: () => () => {},
                 getSnapshot: () => ({ claims: [], history: {}, deleted: [] }),

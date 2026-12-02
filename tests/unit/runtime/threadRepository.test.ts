@@ -363,6 +363,32 @@ describe("shared thread cache", () => {
         expect(api.getPaginatedThreads).toHaveBeenCalledTimes(2);
     });
 
+    it('dates a chat now when a response in it starts or ends here, and no server row older than that moves it back', async () => {
+        repo.upsertThreads({ threads: [entity], stamp: repo.stamp() });
+        repo.touchThread('t');
+        const touched = repo.getSnapshot().entities.get('t')!.updatedAt;
+        expect(Date.parse(touched)).toBeGreaterThan(Date.parse('2026-09-02'));
+
+        // The server answers before it has stored the run: the date stays.
+        api.getPaginatedThreads.mockResolvedValue({ data: [row('Server name')], next_cursor: null, has_more: false });
+        await repo.loadThreadPage({ ...params, force: true });
+        expect(repo.getSnapshot().entities.get('t')).toMatchObject({ name: 'Server name', updatedAt: touched });
+
+        // A later server date is the chat's; an older one answering after it
+        // (another list's load) moves it back no further than the touch.
+        const later = new Date(Date.parse(touched) + 1000).toISOString();
+        api.getPaginatedThreads.mockResolvedValue({ data: [{ ...row(), updated_at: later }], next_cursor: null, has_more: false });
+        await repo.loadThreadPage({ ...params, force: true });
+        expect(repo.getSnapshot().entities.get('t')?.updatedAt).toBe(later);
+        api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });
+        await repo.loadThreadPage({ ...params, force: true });
+        expect(repo.getSnapshot().entities.get('t')?.updatedAt).toBe(touched);
+
+        // A chat the cache does not know is left to the list loads.
+        repo.touchThread('unknown');
+        expect(repo.getSnapshot().entities.has('unknown')).toBe(false);
+    });
+
     it('lists a new chat from what the instance knows, until a list load brings the server\'s row', async () => {
         api.getPaginatedThreads.mockResolvedValue({ data: [], next_cursor: null, has_more: false });
         await repo.loadThreadPage({ ...params, key: 'u|||scoped:1:L' });

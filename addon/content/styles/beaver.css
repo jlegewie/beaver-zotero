@@ -4252,15 +4252,18 @@
 
 /* A chat whose parked run waits on the user's answers, marked after its
    title. The wrapper widens the hover target of the dot for its tooltip. */
-[id^="beaver-pane-"] .thread-awaiting-input {
+/* A thread row's one mark after its title (`ThreadRowMark`): every kind
+   takes the same box, so the title never moves when the mark changes. */
+[id^="beaver-pane-"] .thread-row-mark {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 10px;
+    width: 12px;
     height: 12px;
     flex-shrink: 0;
 }
 
+/* Waiting for the user. */
 [id^="beaver-pane-"] .thread-awaiting-input-dot {
     width: 6px;
     height: 6px;
@@ -4268,48 +4271,28 @@
     background: var(--accent-blue);
 }
 
-/* A chat with a response going, marked after its title like a waiting one. */
-[id^="beaver-pane-"] .thread-run-indicator {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 10px;
-    height: 12px;
-    flex-shrink: 0;
+/* A response ended while no window showed the chat, until it is opened: a
+   dot in a colour of its own, apart from the waiting one... */
+[id^="beaver-pane-"] .thread-new-response-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-green);
 }
 
-/* A chat whose response ended while no window showed it, until opened: its
-   title in the primary weight of the list's emphasis. */
+/* ...the title in the primary weight of the list's emphasis... */
 [id^="beaver-pane-"] .thread-name-unseen {
-    font-weight: 600;
+    font-weight: 500;
     color: var(--fill-primary);
 }
 
-/* ...and when that response failed or was stopped before it finished, a small
-   alert after the title, in the grey of the list's secondary icons. */
+/* ...and, in place of the dot when that response failed or was stopped
+   before it finished, a small alert in the grey of the secondary icons. */
 [id^="beaver-pane-"] .thread-unseen-mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 12px;
-    height: 12px;
-    flex-shrink: 0;
     font-size: 11px;
     color: var(--fill-secondary);
 }
 
-/* Stop on a responding row: the filled square reads larger than the line
-   icons beside it, so it is drawn smaller. */
-[id^="beaver-pane-"] .thread-row-stop svg {
-    transform: scale(0.8);
-}
-
-/* While a responding row shows Stop, its spinner gives way, keeping its
-   place so the title does not move. */
-[id^="beaver-pane-"] .thread-list-item-hovered .thread-run-indicator,
-[id^="beaver-pane-"] .thread-list-item:focus-within .thread-run-indicator {
-    visibility: hidden;
-}
 
 [id^="beaver-pane-"] .recent-chats {
     transition: opacity 0.2s ease;
@@ -4651,6 +4634,12 @@
     padding: 6px 8px;
 }
 
+/* Every name here is already in the primary colour, which the sidebar's
+   unseen title gains over its grey rows, so weight alone carries it. */
+#beaver-pane-window .beaver-window-nav-row-name.thread-name-unseen {
+    font-weight: 600;
+}
+
 #beaver-pane-window .beaver-window-nav-row-name {
     display: block;
     white-space: nowrap;
@@ -4706,37 +4695,15 @@
     pointer-events: auto;
 }
 
-/* The waiting or running chat's mark ends the row, and moves aside for the actions. */
-#beaver-pane-window .beaver-window-nav-row .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row .thread-run-indicator {
+/* The row's mark ends it, and moves aside for the actions. */
+#beaver-pane-window .beaver-window-nav-row .thread-row-mark {
     margin-right: 8px;
 }
 
-#beaver-pane-window .beaver-window-nav-row:hover .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row-menu-open .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row:focus-within .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row:hover .thread-run-indicator,
-#beaver-pane-window .beaver-window-nav-row-menu-open .thread-run-indicator,
-#beaver-pane-window .beaver-window-nav-row:focus-within .thread-run-indicator {
+#beaver-pane-window .beaver-window-nav-row:hover .thread-row-mark,
+#beaver-pane-window .beaver-window-nav-row-menu-open .thread-row-mark,
+#beaver-pane-window .beaver-window-nav-row:focus-within .thread-row-mark {
     margin-right: 30px;
-}
-
-#beaver-pane-window .beaver-window-nav-row .thread-unseen-mark {
-    margin-right: 8px;
-}
-
-/* A responding row shows Stop beside its menu button: its spinner gives way
-   to Stop, and the name fades out under both. */
-#beaver-pane-window .beaver-window-nav-row-responding:hover .thread-run-indicator,
-#beaver-pane-window .beaver-window-nav-row-responding.beaver-window-nav-row-menu-open .thread-run-indicator,
-#beaver-pane-window .beaver-window-nav-row-responding:focus-within .thread-run-indicator {
-    visibility: hidden;
-}
-
-#beaver-pane-window .beaver-window-nav-row-responding:hover .beaver-window-nav-row-name,
-#beaver-pane-window .beaver-window-nav-row-responding.beaver-window-nav-row-menu-open .beaver-window-nav-row-name,
-#beaver-pane-window .beaver-window-nav-row-responding:focus-within .beaver-window-nav-row-name {
-    mask-image: linear-gradient(to right, #000 calc(100% - 52px), transparent calc(100% - 26px));
 }
 
 #beaver-pane-window .beaver-window-nav-row-menu {

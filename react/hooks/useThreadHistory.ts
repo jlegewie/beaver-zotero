@@ -25,7 +25,7 @@ import {
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { groupThreadsByDate, type ThreadDateGroupRows } from '../utils/threadDateGroups';
 import { confirmAndDeleteThread, renameThread as renameThreadAction } from '../utils/threadActions';
-import { withoutAttentionChats } from '../atoms/runActivity';
+import { withActiveChats } from '../atoms/runActivity';
 import { useChatAttention, useZoteroInstanceRef } from './useChatAttention';
 import type { ThreadItemFilter, ThreadListViewState } from '../../src/services/threads/types';
 
@@ -66,16 +66,14 @@ export interface ThreadHistory {
     scope: ThreadInstanceRef | undefined;
     /** Every row of the view, before instance and query filtering. */
     rows: ThreadData[];
-    /** The rows on screen: pinned group plus date groups. */
-    visibleRows: ThreadData[];
     /**
-     * The rows as every history list shows them: the chats that need the
-     * user's input, then those responding (`useChatAttention`), then the
-     * pinned ones, then the date groups, each chat once. A search or an item
-     * filter lists what matches, in the usual order, with neither of the
-     * first two groups.
+     * The rows as every history list shows them: the pinned chats, then the
+     * date groups, each chat once and by its last activity. A chat that is
+     * responding or needs the user's input stays where its date puts it, and
+     * is listed even before a page load returns it. A search or an item filter
+     * lists what matches, without the pinned group.
      */
-    listed: { needsInput: ThreadData[]; responding: ThreadData[]; pinned: ThreadData[]; groups: ThreadDateGroupRows[] };
+    listed: { pinned: ThreadData[]; groups: ThreadDateGroupRows[] };
     currentThreadId: string | null;
     isPinPending: (threadId: string) => boolean;
     /** Opens the chat. Resolves to whether it is now the open chat. */
@@ -226,18 +224,14 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         () => (showPinnedGroup ? selectPinnedThreads(entities, scope) : EMPTY_THREADS),
         [showPinnedGroup, entities, scope]
     );
-    const groups = useMemo(
-        () => groupThreadsByDate(showPinnedGroup ? visibleRows.filter(t => !t.isPinned) : visibleRows),
-        [showPinnedGroup, visibleRows]
-    );
+    // The unfiltered list also takes the chats responding or waiting on the
+    // user that this view's pages have not returned (e.g. an older chat opened
+    // from a search), so every active chat has a row.
     const listed = useMemo(() => {
-        const shownGroups = showPinnedGroup ? attention : { needsInput: [], responding: [] };
-        return {
-            needsInput: shownGroups.needsInput,
-            responding: shownGroups.responding,
-            ...withoutAttentionChats(shownGroups, pinnedThreads, groups),
-        };
-    }, [attention, pinnedThreads, groups, showPinnedGroup]);
+        if (!showPinnedGroup) return { pinned: EMPTY_THREADS, groups: groupThreadsByDate(visibleRows) };
+        const rows = withActiveChats(visibleRows, [...attention.needsInput, ...attention.responding]);
+        return { pinned: pinnedThreads, groups: groupThreadsByDate(rows.filter(t => !t.isPinned)) };
+    }, [showPinnedGroup, visibleRows, attention, pinnedThreads]);
 
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
         if (!user) return false;
@@ -287,7 +281,6 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         instanceRef,
         scope,
         rows,
-        visibleRows,
         listed,
         currentThreadId,
         isPinPending: isPinPendingFor,

@@ -294,7 +294,7 @@ describe('retry via synchronous truncation', () => {
             (Zotero as any).Beaver = {
                 ...(Zotero as any).Beaver,
                 presence,
-                threads: { invalidateViews: vi.fn(), rememberNewChat: vi.fn(), setAwaitingInput: vi.fn() },
+                threads: { invalidateViews: vi.fn(), rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn() },
             };
             historyMock.mockImplementation(async () => ({
                 runs: store.get(threadRunsAtom),

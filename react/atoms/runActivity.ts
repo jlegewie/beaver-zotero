@@ -8,6 +8,7 @@
 import { atom, useAtomValue } from 'jotai';
 import type { RunActivity, UnseenChats, UnseenOutcome } from '../../src/services/agentRuns/runActivity';
 import { awaitingInputLabel, type AwaitingInput } from '../../src/services/threads/awaitingInput';
+import { sortThreadsByUpdatedAt } from '../../src/services/threads/threadRepository';
 
 export const runActivityAtom = atom<readonly RunActivity[]>([]);
 
@@ -71,13 +72,14 @@ export function unseenLabel(outcome: UnseenOutcome): string {
 export interface ThreadRowMarks {
     status: ThreadRunStatus | null;
     unseen: UnseenOutcome | undefined;
-    /** Status and outcome as accessible-label words ("responding", "new response"). */
+    /** The row mark's words for the accessible label ("responding", or else "new response"), as `ThreadRowMark` shows one. */
     words: string[];
 }
 
 export function threadRowMarks(activity: RunActivity | undefined, unseen: UnseenOutcome | undefined, awaitingInput?: AwaitingInput | null): ThreadRowMarks {
     const status = threadRunStatus(activity, awaitingInput);
-    const words = [threadRunStatusLabel(status), unseen ? unseenLabel(unseen).toLowerCase() : ''].filter(Boolean);
+    const word = status ? threadRunStatusLabel(status) : unseen ? unseenLabel(unseen).toLowerCase() : '';
+    const words = word ? [word] : [];
     return { status, unseen, words };
 }
 
@@ -94,7 +96,7 @@ interface AttentionThread {
     awaitingInput?: AwaitingInput | null;
 }
 
-/** The chats that need the user or are responding, as every chat surface shows them. */
+/** The chats that need the user or are responding, as every chat surface counts and finds them. */
 export interface ChatAttention<T> {
     /** Live cards (newest start first), then parked runs (newest update first). */
     needsInput: T[];
@@ -146,20 +148,16 @@ export function deriveChatAttention<T extends AttentionThread>({ activity, entit
     return { needsInput: [...live, ...parked], responding, counts };
 }
 
-/** Remove the attention groups' chats from the pinned and date groups, so each chat is listed once. */
-export function withoutAttentionChats<T extends { id: string }, G extends { threads: T[] }>(
-    attention: { needsInput: readonly T[]; responding: readonly T[] },
-    pinned: readonly T[],
-    groups: readonly G[],
-): { pinned: T[]; groups: G[] } {
-    const ids = new Set([...attention.needsInput, ...attention.responding].map((thread) => thread.id));
-    if (ids.size === 0) return { pinned: [...pinned], groups: [...groups] };
-    return {
-        pinned: pinned.filter((thread) => !ids.has(thread.id)),
-        groups: groups
-            .map((group) => ({ ...group, threads: group.threads.filter((thread) => !ids.has(thread.id)) }))
-            .filter((group) => group.threads.length > 0),
-    };
+/**
+ * `rows` plus the `active` chats (responding or waiting on the user) it lacks,
+ * newest first: a list shows every active chat by its date, even one its page
+ * loads have not returned.
+ */
+export function withActiveChats<T extends { id: string; updatedAt: string }>(rows: T[], active: readonly T[]): T[] {
+    const known = new Set(rows.map((thread) => thread.id));
+    const unlisted = active.filter((thread) => !known.has(thread.id));
+    if (unlisted.length === 0) return rows;
+    return sortThreadsByUpdatedAt([...rows, ...unlisted]);
 }
 
 /** The tooltip line of the chat-history button: "2 responding · 1 needs your input"; '' when nothing is. */

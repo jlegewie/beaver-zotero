@@ -21,7 +21,7 @@ interface ChatActivityButtonProps {
  * Chat-history button that marks the other chats' state: an animation while
  * one is responding, the awaiting-input dot while one waits for the user.
  * Tooltip and accessible name give the counts, from the same derivation as
- * the history's groups (`useChatAttention`).
+ * the chat lists (`useChatAttention`).
  */
 const ChatActivityButton: React.FC<ChatActivityButtonProps> = ({
     icon,

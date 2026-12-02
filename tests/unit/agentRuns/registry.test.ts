@@ -198,7 +198,7 @@ describe('the instance\'s run sessions', () => {
             subscribe: (next: typeof publish) => { publish = next; return () => {}; },
             // A list load brought the server's entry first; listing the chat publishes it.
             rememberNewChat: (id: string) => publish!({ entities: new Map([[id, { id, name: 'Counting to ten' }]]) }),
-            setAwaitingInput: vi.fn(),
+            setAwaitingInput: vi.fn(), touchThread: vi.fn(),
         };
         onTestFinished(() => { delete beaver().threads; });
         runs.start(fakeAccount().account);
@@ -1578,10 +1578,10 @@ describe('the instance\'s run sessions', () => {
             model_messages: [],
             parked: { version: 1, requests: [{ kind, tool_call_id: 'call-1', tool_name: 'tool', correlation_id: 'c-1', request: {} }] },
         }) as unknown as AgentRun;
-        let threads: { rememberNewChat: ReturnType<typeof vi.fn>; setAwaitingInput: ReturnType<typeof vi.fn>; subscribe: () => () => void };
+        let threads: { rememberNewChat: ReturnType<typeof vi.fn>; setAwaitingInput: ReturnType<typeof vi.fn>; touchThread: ReturnType<typeof vi.fn>; subscribe: () => () => void };
 
         beforeEach(() => {
-            threads = { rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), subscribe: () => () => {} };
+            threads = { rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn(), subscribe: () => () => {} };
             beaver().threads = threads;
             onTestFinished(() => { delete beaver().threads; });
         });
@@ -1745,6 +1745,18 @@ describe('the instance\'s run sessions', () => {
             port.set('activeRun', { ...streaming('run-2'), status: 'completed' });
             await flush();
             expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            // Its list entry is dated by the response's end, as the server will date it.
+            expect(threads.touchThread).toHaveBeenCalledWith('thread-1');
+        });
+
+        it('leaves the date of a chat whose message no response followed', async () => {
+            await serverHistory();
+            runs.attachWindow('window-1', viewer());
+            const { session } = sentMessage('window-1', 'thread-1', 'not sent', 'run-2');
+            await flush();
+            session.hooks.messages.refusedByServer('This chat changed elsewhere');
+            await flush();
+            expect(threads.touchThread).not.toHaveBeenCalled();
         });
 
         it('marks nothing when the runs stop because the account changed', async () => {

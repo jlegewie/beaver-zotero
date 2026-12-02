@@ -11,7 +11,7 @@ import { useAccountMenuItems } from '../ui/buttons/UserAccountMenuButton';
 import { formatPlanName } from '../preferences/BillingSection';
 import { highlightMatch } from '../../utils/highlightMatch';
 import ChatLoadFailure from '../ChatLoadFailure';
-import ThreadRunIndicator, { StopChatButton, UnseenMark } from '../ThreadRunIndicator';
+import ThreadRowMark from '../ThreadRowMark';
 import { useThreadRowMarks } from '../../atoms/runActivity';
 import { Icon, MoreHorizontalIcon, PlusSignIcon, SearchIcon, UserIcon, CancelIcon, DeleteIcon, EditIcon, PinIcon, PinOffIcon } from '../icons/icons';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
@@ -24,8 +24,9 @@ const UNNAMED_CHAT = 'Unnamed conversation';
 
 /**
  * A rename in progress, kept by the list rather than by its field: a row that
- * moves between groups while it is renamed (its response finished, or it
- * started) is mounted again in its new group, and keeps what was typed.
+ * moves to another group while it is renamed (a response in it started or
+ * ended, dating it today) is mounted again in its new group, and keeps what
+ * was typed.
  */
 interface RenameState {
     threadId: string;
@@ -110,7 +111,6 @@ const ThreadRow: React.FC<ThreadRowProps> = ({
     const name = thread.name || UNNAMED_CHAT;
     const { status, unseen, words } = useThreadRowMarks(thread);
     const label = [name, ...words].join(', ');
-    const responding = status?.kind === 'running';
     // Menus render inline, so the row must stay "hovered" while its menu is
     // open even when the pointer travels into the menu.
     const [menuOpen, setMenuOpen] = useState(false);
@@ -203,7 +203,7 @@ const ThreadRow: React.FC<ThreadRowProps> = ({
 
     return (
         <div
-            className={`beaver-window-nav-row ${isCurrent ? 'beaver-window-nav-row-current' : ''} ${menuOpen ? 'beaver-window-nav-row-menu-open' : ''} ${responding ? 'beaver-window-nav-row-responding' : ''}`}
+            className={`beaver-window-nav-row ${isCurrent ? 'beaver-window-nav-row-current' : ''} ${menuOpen ? 'beaver-window-nav-row-menu-open' : ''}`}
             data-thread-id={thread.id}
             onMouseEnter={handleRowEnter}
             onMouseLeave={handleRowLeave}
@@ -222,10 +222,8 @@ const ThreadRow: React.FC<ThreadRowProps> = ({
                     <span className="beaver-window-nav-row-name-text">{highlightMatch(name, query)}</span>
                 </span>
             </button>
-            {unseen && <UnseenMark outcome={unseen} />}
-            <ThreadRunIndicator status={status} />
+            <ThreadRowMark status={status} unseen={unseen} />
             <div className="beaver-window-nav-row-actions">
-                {responding && <StopChatButton threadId={thread.id} name={name} className="beaver-window-nav-row-menu" />}
                 {menuAvailable ? (
                     <button
                         type="button"
@@ -261,9 +259,8 @@ interface WindowNavProps {
 }
 
 /**
- * The separate window's sidebar: new chat, chat search, the chats that need
- * the user or are responding, pinned and recent chats, and the account at the
- * bottom.
+ * The separate window's sidebar: new chat, chat search, pinned and recent
+ * chats, and the account at the bottom.
  */
 const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     const surfaceWindow = useSurfaceWindow();
@@ -316,10 +313,8 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
         )
     );
 
-    // Chats that need the user, then those responding, then pinned ones,
-    // then the date groups.
-    const { needsInput, responding, pinned, groups } = history.listed;
-    const hasRows = history.visibleRows.length > 0 || pinned.length > 0 || needsInput.length > 0 || responding.length > 0;
+    const { pinned, groups } = history.listed;
+    const hasRows = pinned.length > 0 || groups.length > 0;
     const showEmpty = !history.isLoading && !hasRows && !history.view.error;
 
     return (
@@ -373,18 +368,6 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
 
             {/* History */}
             <div className="beaver-window-nav-scroll scrollbar" ref={scrollRef}>
-                {needsInput.length > 0 && (
-                    <section className="beaver-window-nav-group" aria-label="Chats that need your input">
-                        <div className="beaver-window-nav-group-label">Needs your input</div>
-                        {needsInput.map(renderRow)}
-                    </section>
-                )}
-                {responding.length > 0 && (
-                    <section className="beaver-window-nav-group" aria-label="Responding chats">
-                        <div className="beaver-window-nav-group-label">Responding</div>
-                        {responding.map(renderRow)}
-                    </section>
-                )}
                 {pinned.length > 0 && (
                     <section className="beaver-window-nav-group" aria-label="Pinned chats">
                         <div className="beaver-window-nav-group-label">Pinned</div>
