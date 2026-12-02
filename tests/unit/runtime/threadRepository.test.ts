@@ -559,6 +559,29 @@ describe("shared thread cache", () => {
             expect(awaiting('older')).toBeNull();
         });
 
+        it('places a chat dated here by the server\'s date, which ranks it past a first page', async () => {
+            repo.upsertThreads({ threads: [waiting('older', '2026-08-01')], stamp: repo.stamp() });
+            // Dated here after the page's oldest row.
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-10-01'));
+            try {
+                repo.touchThread('older');
+            } finally {
+                vi.useRealTimers();
+            }
+            const touched = repo.getSnapshot().entities.get('older')!.updatedAt;
+            api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: 't', has_more: true });
+
+            await repo.loadThreadPage({ ...params, force: true });
+            // Newer here than the page's oldest row, yet on a later page for the server.
+            expect(awaiting('older')).toEqual({ ask_user_question: 1 });
+
+            // The whole list in one page: gone, and still dated as it was here.
+            api.getPaginatedThreads.mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });
+            await repo.loadThreadPage({ ...params, force: true });
+            expect(repo.getSnapshot().entities.get('older')).toMatchObject({ awaitingInput: null, updatedAt: touched });
+        });
+
         it('is left alone by a search, and by a page that returns it', async () => {
             repo.upsertThreads({ threads: [waiting('gone', '2026-09-05')], stamp: repo.stamp() });
             api.searchThreads = vi.fn().mockResolvedValue({ data: [row()], next_cursor: null, has_more: false });

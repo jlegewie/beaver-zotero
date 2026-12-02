@@ -185,8 +185,12 @@ export class ThreadRepository {
     private listedByServer = new Set<string>();
     /** Chats whose parked cards were set here, with the time the hold expires (`AWAITING_HOLD_MS`). */
     private awaitingSetHere = new Map<string, number>();
-    /** When `touchThread` last dated each chat (ms): no page load dates it earlier. */
-    private touchedAt = new Map<string, number>();
+    /**
+     * When `touchThread` last dated each chat (`at`, ms): no page load dates it
+     * earlier. `served` is the date the server last gave it, where its pages
+     * rank it; a chat not touched shows the server's date itself.
+     */
+    private touchedAt = new Map<string, { at: number; served: number }>();
     private entities = new Map<string, ThreadData>();
     private views = new Map<string, ThreadListViewState>();
     private generation = 0;
@@ -284,10 +288,13 @@ export class ThreadRepository {
                 entry.awaitingInput = entities.get(thread.id)?.awaitingInput ?? null;
             }
             // The server dates a chat by its runs, and may answer before it
-            // has stored the run that `touchThread` dated: never move it back.
+            // has stored the run that `touchThread` dated, or have nothing to
+            // store yet (a run waiting live on the user): never move it back.
             const touched = this.touchedAt.get(thread.id);
-            if (touched !== undefined && !(Date.parse(entry.updatedAt) >= touched)) {
-                entry.updatedAt = new Date(touched).toISOString();
+            if (touched) {
+                const served = Date.parse(entry.updatedAt);
+                this.touchedAt.set(thread.id, { at: touched.at, served });
+                if (!(served >= touched.at)) entry.updatedAt = new Date(touched.at).toISOString();
             }
             next.set(thread.id, entry);
         }
@@ -452,6 +459,8 @@ export class ThreadRepository {
      * `awaitingInput`, it leaves "Needs your input" and its count. The upsert
      * leaves alone chats changed here since the request began and parked cards
      * just set here; a chat listed here counts only once a page returned it.
+     * A chat is placed by the date the server gave it, not one `touchThread`
+     * moved ahead of the server's.
      */
     private awaitingNotReturned(
         rows: ThreadData[],
@@ -461,6 +470,7 @@ export class ThreadRepository {
         const returned = new Set(rows.map((row) => row.id));
         const oldest = hasMore ? Date.parse(rows.at(-1)?.updatedAt ?? "") : -Infinity;
         if (Number.isNaN(oldest)) return [];
+        const served = (thread: ThreadData) => this.touchedAt.get(thread.id)?.served ?? Date.parse(thread.updatedAt);
         return [...this.entities.values()]
             .filter((thread) =>
                 !!thread.awaitingInput
@@ -468,8 +478,9 @@ export class ThreadRepository {
                 && (!this.listedHere.has(thread.id) || this.listedByServer.has(thread.id))
                 && !isThreadInstanceMismatch(scope ?? null, { zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId })
                 && !isThreadAgentMismatch({ agent_name: thread.agentName })
-                && Date.parse(thread.updatedAt) > oldest)
-            .map((thread) => ({ ...thread, awaitingInput: null }));
+                && served(thread) > oldest)
+            // With the server's date, which the upsert records again.
+            .map((thread) => ({ ...thread, awaitingInput: null, updatedAt: new Date(served(thread)).toISOString() }));
     }
     async loadMoreThreads({
         key,
@@ -794,14 +805,16 @@ export class ThreadRepository {
         this.patchThread(id, { awaitingInput });
     }
     /**
-     * Date a known chat now: a response in it was admitted or ended here. Its
-     * lists order it as the server will once it has stored the run, so a chat
-     * sent to or answered sits at the top of its list right away.
+     * Date a known chat now: a response in it was admitted, ended or began
+     * waiting on the user here. Its lists order it as the server will once it
+     * has stored the run's start or new status, so a chat sent to, answered or
+     * asking something sits at the top of its list right away.
      */
     touchThread(id: string): void {
-        if (!this.entities.has(id)) return;
+        const entity = this.entities.get(id);
+        if (!entity) return;
         const now = Date.now();
-        this.touchedAt.set(id, now);
+        this.touchedAt.set(id, { at: now, served: this.touchedAt.get(id)?.served ?? Date.parse(entity.updatedAt) });
         this.patchThread(id, { updatedAt: new Date(now).toISOString() });
     }
     invalidateViews(): void {
