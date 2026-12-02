@@ -6,14 +6,15 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRun, ModelMessage, ParkedDeferral, ParkedRun } from '@beaver/agent-core/agents/types';
 import { isRunFinished } from '@beaver/agent-core/agents/types';
-import { findOpenParkedRun, parkedCardRequests } from '@beaver/agent-core/run-state/parkedRun';
+import { findOpenParkedRun, parkedCardRequests, resendableParkedAnswer, resendableParkedRunIdAtom } from '@beaver/agent-core/run-state/parkedRun';
 import {
     collectResumeChain,
     findResumeChainRoot,
     lingeringCompletedRun,
     wasRunContinued,
 } from '@beaver/agent-core/run-state/runResumeHelpers';
-import { getToolCallStatusFromResult, updateRunComplete } from '@beaver/agent-core/run-state/atoms';
+import { activeRunAtom, getToolCallStatusFromResult, threadRunsAtom, updateRunComplete } from '@beaver/agent-core/run-state/atoms';
+import { createStore } from 'jotai/vanilla';
 import { replacementNotes } from '@beaver/agent-core/run-state/runResolution';
 
 function deferral(toolCallId: string, kind = 'agent_action_approval', request: Record<string, any> = {}): ParkedDeferral {
@@ -69,6 +70,32 @@ function run(id: string, overrides: Partial<AgentRun> = {}): AgentRun {
 }
 
 describe('findOpenParkedRun', () => {
+    it('has no open parked run once a resume of it was stopped, even one that sent nothing back', () => {
+        const parked = run('parked', {
+            status: 'parked',
+            model_messages: [callsResponse('parked', 'call-1', 'call-2')],
+            parked: parkedRecord([deferral('call-1'), deferral('call-2', 'ask_user_question')]),
+        });
+        const resume = (status: AgentRun['status']) => run('resume', {
+            status,
+            user_prompt: { content: '', resumes_run_id: 'parked', deferred_results: { 'call-1': { approved: true } as any } },
+        });
+
+        expect(findOpenParkedRun([parked, resume('canceled')])).toBeNull();
+        // Canceled by the server while this client watched (a deploy, say).
+        const canceledByServer = { ...resume('error'), error: { type: 'canceled', message: 'Request canceled' } };
+        expect(findOpenParkedRun([parked, canceledByServer])).toBeNull();
+        // A resume that failed did not close it: the cards stay answerable.
+        expect(findOpenParkedRun([parked, resume('error')])?.runId).toBe('parked');
+        // Loaded from the server, a canceled resume closed the parked run only
+        // if its transcript did (an older one may have left it open).
+        const saved = { ...resume('canceled'), error: { type: 'canceled', message: 'Canceled by client', reason_code: 'client_cancel' } };
+        expect(findOpenParkedRun([parked, saved])?.runId).toBe('parked');
+        expect(findOpenParkedRun([parked, { ...saved, model_messages: [returnsRequest('resume', 'call-1', 'call-2')] }])).toBeNull();
+        // Nor does a stopped message that was not a resume (it has no transcript).
+        expect(findOpenParkedRun([parked, run('message', { status: 'canceled' })])?.runId).toBe('parked');
+    });
+
     it('names the last run with a transcript when it parked, with its open cards', () => {
         const runs = [
             run('earlier'),
@@ -196,6 +223,79 @@ describe('findOpenParkedRun', () => {
         ];
 
         expect(findOpenParkedRun(runs)).toBeNull();
+    });
+});
+
+describe('resendableParkedAnswer', () => {
+    const parked = run('parked', {
+        status: 'parked',
+        model_messages: [callsResponse('parked', 'call-1')],
+        parked: parkedRecord([deferral('call-1', 'ask_user_question')]),
+    });
+    const answer = (overrides: Partial<AgentRun> = {}) => run('answer', {
+        status: 'error',
+        error: { type: 'authentication_error', message: '401' },
+        user_prompt: { content: '', resumes_run_id: 'parked', deferred_results: { 'call-1': { type: 'ask_user_question_response' } as any } },
+        ...overrides,
+    });
+
+    it('is the failed answer while the parked run waits on it', () => {
+        const failed = answer();
+
+        expect(resendableParkedAnswer(failed, [parked, failed])).toBe(failed);
+    });
+
+    it('is the answer whose failed continuations end at the run', () => {
+        const failed = answer();
+        const continued = run('continued', {
+            status: 'error',
+            user_prompt: { content: '', is_resume: true, resumes_run_id: 'answer' },
+        });
+
+        expect(resendableParkedAnswer(continued, [parked, failed, continued])).toBe(failed);
+    });
+
+    it('is null for an answer that finished or was stopped', () => {
+        for (const stopped of [
+            answer({ status: 'completed', error: undefined }),
+            answer({ status: 'canceled', error: undefined }),
+            answer({ error: { type: 'canceled', message: 'stopped' } }),
+        ]) {
+            expect(resendableParkedAnswer(stopped, [parked, stopped])).toBeNull();
+        }
+    });
+
+    it('is null once the parked run no longer waits on its answers', () => {
+        const failed = answer();
+        const closed = { ...parked, status: 'completed', parked: undefined } as AgentRun;
+        const other = answer({ user_prompt: { content: '', resumes_run_id: 'parked', deferred_results: { 'call-9': {} as any } } });
+
+        expect(resendableParkedAnswer(failed, [closed, failed])).toBeNull();
+        expect(resendableParkedAnswer(other, [parked, other])).toBeNull();
+    });
+
+    it('is null once a later run follows the answer', () => {
+        const failed = answer();
+        const later = run('later', { status: 'error', error: { type: 'server_error', message: 'x' } });
+
+        expect(resendableParkedAnswer(failed, [parked, failed, later])).toBeNull();
+    });
+
+    it('is null for a failed run that answered no card', () => {
+        const failed = run('failed', { status: 'error', error: { type: 'server_error', message: 'x' } });
+
+        expect(resendableParkedAnswer(failed, [parked, failed])).toBeNull();
+    });
+
+    it('names the failed answer as the thread\'s last run, also while it is still the active run', () => {
+        const store = createStore();
+        store.set(threadRunsAtom, [parked]);
+        store.set(activeRunAtom, answer());
+
+        expect(store.get(resendableParkedRunIdAtom)).toBe('answer');
+
+        store.set(activeRunAtom, run('later', { status: 'in_progress' }));
+        expect(store.get(resendableParkedRunIdAtom)).toBeNull();
     });
 });
 

@@ -103,7 +103,7 @@ export class AgentTableFills {
     /**
      * `fill_plan`: a plan for the table, kept by the service under its id.
      * With `plan_id` and `limit`, the trial of that plan: its first `limit`
-     * rows (the fill card's "Try 5 first").
+     * rows (a card's "Try 5 first", or the rows the balance pays for).
      */
     async plan(request: ArtifactRequest, target: TableFillTarget): Promise<ArtifactResponse> {
         const scope: TableFillScope =
@@ -175,11 +175,7 @@ export class AgentTableFills {
             job_id: request.job_id,
             status,
         });
-        const endedSnapshot = (): TableFillJobSnapshot | null => {
-            for (const entry of this.jobs.values()) if (entry.jobId === request.job_id && entry.ended) return entry.ended;
-            return null;
-        };
-        let snapshot = this.fills.getJob(request.job_id) ?? endedSnapshot();
+        let snapshot = this.knownJob(request.job_id);
         if (!snapshot) return reply('not_found');
         if (snapshot.state !== 'done') {
             const timeoutMs = Math.max(0, (Number(request.timeout_seconds) || 0) * 1000);
@@ -188,6 +184,14 @@ export class AgentTableFills {
             });
         }
         return snapshot.state === 'done' && snapshot.result ? this.doneAnswer(snapshot, request.request_id) : reply('running');
+    }
+
+    /** The job's snapshot, or its last one kept after the service let it go. */
+    private knownJob(jobId: string): TableFillJobSnapshot | null {
+        const live = this.fills.getJob(jobId);
+        if (live) return live;
+        for (const entry of this.jobs.values()) if (entry.jobId === jobId && entry.ended) return entry.ended;
+        return null;
     }
 
     /**
@@ -243,6 +247,18 @@ export class AgentTableFills {
             status: 'done',
             result: this.jobResult(snapshot),
         };
+    }
+
+    /**
+     * A stored `done` answer sent again (a retried resume), as it may leave
+     * the device now: rebuilt from the job while this device knows it, and
+     * reduced to counts otherwise, since the table's library cannot be checked.
+     */
+    resendAnswer(answer: WSJobWaitResponse): WSJobWaitResponse {
+        const snapshot = this.knownJob(answer.job_id);
+        if (snapshot?.state === 'done' && snapshot.result) return this.doneAnswer(snapshot, answer.request_id);
+        if (!answer.result) return answer;
+        return { ...answer, result: { ...answer.result, result: this.outbound(answer.result.result, true) } };
     }
 
     /**

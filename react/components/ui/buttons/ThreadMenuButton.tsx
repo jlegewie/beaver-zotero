@@ -27,14 +27,16 @@ import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 import { getContextWindow } from '../../../runtime/windowRuntime';
 import { store } from '../../../store';
 import { prepareCitationRenderContext } from '../../../utils/citationRenderContext';
-import { preprocessNoteContent, renderToHTML, renderToMarkdownAsync } from '../../../utils/citationRenderers';
+import { preprocessNoteContent, renderToHTML } from '../../../utils/citationRenderers';
+import { copyThreadMarkdown } from '../../../utils/exportSource';
+import { streamingDoneRunIdsAtom } from '../../../atoms/agentRunAtoms';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { exportWithFeedback, fileExportMenuItem } from '../../../utils/fileExportFeedback';
 import { menuDivider, saveAsNoteMenuItem } from '../../../utils/saveNoteMenu';
 import { getBeaverNoteFooterHTML } from '../../../utils/noteActions';
 import { addPopupMessageAtom } from '../../../utils/popupMessageUtils';
 import { selectItem, selectItemById } from '../../../utils/selectItem';
-import { flushPendingPartEvents } from '../../../utils/streamingPartQueue';
+import { flushRunProjection } from '../../../runtime/windowRunSession';
 import { extractThreadContent, ExtractThreadContentOptions } from '../../../utils/threadContent';
 import { confirmAndDeleteThread, renameThread } from '../../../utils/threadActions';
 import { resolveToolCallLabelEnrichMap } from '../../../utils/toolCallLabelEnrich';
@@ -114,6 +116,9 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
     // re-render the header on every frame of a streaming response. Only the
     // count, which decides whether the entries are enabled, is subscribed.
     const runsCount = useAtomValue(runsCountAtom);
+    // A response whose sources are still being linked has no resolved
+    // citations yet, and web citations are written from them.
+    const linkingSources = useAtomValue(streamingDoneRunIdsAtom).size > 0;
     // Its own context, not the find query: this button must not re-render while
     // the reader types in the find bar.
     const findControls = useFindInChatControls();
@@ -139,26 +144,24 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
      */
     const getThreadContent = async (overrides?: Partial<ExtractThreadContentOptions>) => {
         // Streamed parts are applied a frame after they arrive, so a thread
-        // copied or saved mid-response would otherwise stop a frame short of
-        // what is on screen.
-        flushPendingPartEvents();
-        const { threadId, threadName } = getThreadMeta();
+        // saved mid-response would otherwise stop a frame short of what is on
+        // screen.
+        flushRunProjection();
+        const { threadName } = getThreadMeta();
         const runs = store.get(allRunsAtom);
         const toolResultsMap = store.get(toolResultsMapAtom);
         const enrichMap = await resolveToolCallLabelEnrichMap(runs, toolResultsMap);
         return extractThreadContent(runs, toolResultsMap, {
-            threadId,
             threadName,
-            includeRunLinks: true,
             enrichMap,
             ...overrides,
         });
     };
 
     const handleCopyThread = async () => {
-        const content = await getThreadContent();
-        const formatted = await renderToMarkdownAsync(content);
-        await copyToClipboard(formatted);
+        // As for saving: include the streamed parts not yet applied.
+        flushRunProjection();
+        await copyToClipboard(await copyThreadMarkdown(store.get(allRunsAtom)));
     };
 
     const handleSaveAsNote = async () => {
@@ -167,7 +170,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         if (context.targetLibraryId === undefined) return;
         const selectedCollection = getLibraryViewCollection(win);
         const inLibraryTab = isLibraryTabSelected(win);
-        const content = await getThreadContent({ includeRunLinks: false, userMessageAsBlockquote: true });
+        const content = await getThreadContent({ userMessageAsBlockquote: true });
         const renderContent = preprocessNoteContent(content);
         const renderContextData = await prepareCitationRenderContext(renderContent, {
             citationDataMap,
@@ -210,7 +213,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         const context = getZoteroTargetContextSync(win);
         if (context.targetLibraryId === undefined) return;
         const inLibraryTab = isLibraryTabSelected(win);
-        const content = await getThreadContent({ includeRunLinks: false, userMessageAsBlockquote: true });
+        const content = await getThreadContent({ userMessageAsBlockquote: true });
         const renderContent = preprocessNoteContent(content);
         const renderContextData = await prepareCitationRenderContext(renderContent, {
             citationDataMap,
@@ -252,7 +255,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         const exportThread = documentExport?.exportThreadToFile;
         if (!exportThread) return;
         // As for copying: include the streamed parts not yet applied.
-        flushPendingPartEvents();
+        flushRunProjection();
         const runs = store.get(allRunsAtom);
         if (runs.length === 0) return;
         await exportWithFeedback(
@@ -390,7 +393,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                 label: 'Copy chat',
                 icon: CopyIcon,
                 onClick: handleCopyThread,
-                disabled: !hasRuns,
+                disabled: !hasRuns || linkingSources,
             },
             {
                 label: 'Copy link to chat',
@@ -404,10 +407,10 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                 onSaveChild: handleSaveAsChildNote,
                 hasParent,
                 parentTitle: hasParent ? host.noteWriter?.childNoteParentTitle?.() : null,
-                disabled: !hasRuns,
+                disabled: !hasRuns || linkingSources,
             }),
             ...(host.documentExport?.exportThreadToFile
-                ? [fileExportMenuItem(handleExportThread, !hasRuns)]
+                ? [fileExportMenuItem(handleExportThread, !hasRuns || linkingSources)]
                 : []),
             ...((host.config?.isDevelopment() ?? false) ? [
                 menuDivider('developer-divider'),

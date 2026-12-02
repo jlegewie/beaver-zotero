@@ -20,7 +20,7 @@ import {
     removeApprovalResponseIntentAtom,
     sendApprovalResponseAtom,
 } from '../../../atoms/agentRunAtoms';
-import { pendingParkedAnswerIdsAtom } from '../../../atoms/parkedRuns';
+import { pendingParkedAnswerIdsAtom } from '../../../../src/services/agentRuns/parkedRuns';
 import {
     agentActionItemTitleAtom,
     getAgentActionItemTitleKey,
@@ -94,9 +94,10 @@ import {
     isCoveredByFullAccess,
     isFullAccessGrantedForRun,
     runApprovalPolicyAtom,
-} from '../../../atoms/runApprovalPolicy';
+} from '../../../../src/services/agentRuns/runApprovalPolicy';
 import { dismissActiveEditNotePreview } from '../editNotePreviewLifecycle';
-import { agentService } from '@beaver/agent-core/transport/agentService';
+import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
+import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
 
 export { STATUS_CONFIGS, getOverallStatus } from './agentActionViewHelpers';
 export type { ActionStatus } from './agentActionViewHelpers';
@@ -213,7 +214,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         isAwaitingApproval ? pendingApprovalsCoveredByFullAccessCountAtom : noPendingApprovalsCoveredCountAtom,
     );
     const removeApprovalResponseIntent = useSetAtom(removeApprovalResponseIntentAtom);
-    const removePendingApproval = useSetAtom(removePendingApprovalAtom);
+    const removePendingApproval = useSessionSetAtom(removePendingApprovalAtom);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const refreshMergeProposals = useSetAtom(refreshMergeProposalsAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
@@ -443,7 +444,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     const isReplyHeld = isRunReconnecting && !actionInFinalState
         && (isProcessingApproval || isExternallyProcessing)
         && answeredActionId !== null
-        && agentService.isApprovalAnswerHeld(answeredActionId);
+        && getSessionPort().isApprovalAnswerHeld(answeredActionId);
     // Shown only once the reconnect has outlasted a blip.
     const reconnectCaption = !reconnectShown
         ? null
@@ -776,7 +777,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
                                 {headerProgress ? (
                                     <span className={`font-color-secondary ml-15${isAwaitingToolReturn ? '' : ' shimmer-text'}`}>{headerProgress}</span>
                                 ) : actionTitle && (
-                                    <span className="font-color-secondary ml-15">
+                                    <span className="font-color-secondary ml-15" dir="auto">
                                         {fullTextSummary ? `${actionTitle} (${fullTextSummary})` : actionTitle}
                                     </span>
                                 )}

@@ -2,7 +2,9 @@
 
 Beaver 0.25.0-beta.1 gives each main Zotero window its own chat runtime and gives
 the single separate Beaver window another runtime. Different windows can respond
-in different chats concurrently. A window still has only one active chat.
+in different chats concurrently. A window still has only one active chat. Its runs
+execute in the plugin realm, in the run session the instance keeps for that window
+(see [thread runtime](thread-runtime.md)); the window shows and controls them.
 
 Opening the separate window focuses its existing chat. To show a saved chat there,
 use **Open in Beaver window** in the chat menu. The destination confirms replacing
@@ -74,8 +76,8 @@ package type checks, bundle boundary checks, ESLint, and `git diff --check` pass
   reservations, unseen successors, canceled undo, handshake capability checks,
   authoritative history metadata, and command routing.
 
-The manifest range remains **6.999–10.0.***. This validation does not establish
-compatibility with Zotero 11 or every release within that range. No version-number
+This validation predates Zotero 11 and does not establish compatibility with every
+release in the manifest range (now **6.999–11.0.***). No version-number
 branches were added; tagged and untagged tab-event behavior has unit coverage.
 
 ### Remaining manual coverage

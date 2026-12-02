@@ -14,6 +14,7 @@
 import type { HtmlPageSetup } from '@beaver/agent-export/html/writeHtml';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getSystemTimers } from '../../utils/systemTimers';
+import { loadHiddenBrowserPage } from '../../utils/hiddenBrowser';
 import { importZoteroModule, ZOTERO_MODULES } from '../../utils/zoteroModules';
 
 /** A generous bound for large documents (printing takes well under a second per page). */
@@ -108,7 +109,7 @@ async function printOnce(html: string, path: string, options: { title: string; p
             for (let attempt = 1; ; attempt++) {
                 // Held before loading, so a timeout destroys it even if the load never returns.
                 browser = new HiddenBrowser({ useHiddenFrame: false });
-                const loaded = await browser.load(Zotero.File.pathToFileURI(source));
+                const loaded = await loadHiddenBrowserPage(browser, Zotero.File.pathToFileURI(source));
                 // The caller already has its answer, and `finally` destroyed this browser.
                 if (settled) return;
                 if (loaded) break;

@@ -30,15 +30,15 @@ Notes:
 ### Dependencies and install scripts
 
 `.npmrc` sets `ignore-scripts=true`, so `npm ci` / `npm install` run no dependency
-install scripts (and no root `pre*`/`post*` hooks). After installing, run
-`npm run rebuild:native` to build the dependencies that need theirs — today only
-`better-sqlite3`, which the unit tests' SQLite doubles load. Tests failing with
-`Could not locate the bindings file` mean that step was skipped.
+install scripts (and no root `pre*`/`post*` hooks), and no dependency needs one:
+esbuild, `@swc/core` and sharp ship prebuilt platform packages, and their scripts only
+verify them. The unit tests' SQLite doubles use Node's built-in `node:sqlite`
+(Node ≥ 22.16).
 
-- A new dependency that needs its install script goes on the `npm rebuild` line of
-  `rebuild:native` in `package.json`. Check first whether it works without one:
-  esbuild, `@swc/core` and sharp ship prebuilt platform packages, and their scripts
-  only verify them.
+- Prefer dependencies that work without their install script. One that needs it (a
+  native addon built on install) must be rebuilt explicitly with
+  `npm rebuild <name> --ignore-scripts=false`, in CI and in
+  `scripts/worktree/setup-worktree.sh`.
 - `min-release-age=7` makes npm resolve only versions at least 7 days old (npm ≥ 11.10;
   `npm ci` installs the lockfile as is). To take a fresh security fix, pass
   `--min-release-age=0` for that one install.
@@ -206,7 +206,18 @@ into `registerZoteroHost()` → add the folder to the lint guard.
 
 Beaver runs in the **main Zotero window** and in a **separate Beaver window**
 (`addon/content/beaverWindow.xhtml`). Each main window and the standalone evaluate their
-own React bundle and own their chat store and socket.
+own React bundle and own their chat store.
+
+**Chat runs execute in the plugin realm.** `addon.agentRuns`
+(`src/services/agentRuns/registry.ts`) gives each chat window one run session (socket,
+engine, private store, writer claim, data provider and operation context) and ends it when
+the window closes, the account changes, a library leaves the searchable scope, or the plugin
+shuts down. The window reaches its session only through a `SessionPort`: it projects the
+session's state onto its own atoms by name (`react/runtime/runProjection.ts`), writes it
+through `runSessionStore()` and starts engine actions by name. Never hand the session a
+window atom or store; window-side effects of a run go through the window's `RunViewer`.
+Engine code under `src/services/agentRuns/` must stay free of `react/` and agent-ui
+(`providerClosure.test.ts`).
 
 **Never use bare `window`** in plugin code. Use the `win` parameter threaded through UI methods, `useSurfaceWindow()` for the
 rendered surface, or `ownerDocument.defaultView`. Context reads use `getContextWindow()`;
@@ -222,11 +233,15 @@ A main window renders **one** sidebar. On a tab switch `react/ui/UIManager.ts` m
 element (`#beaver-pane-sidebar`) to the other pane instead of rendering a second copy, so the
 switch re-renders nothing and component state survives. Moving an element resets the scroll
 offsets inside it; the UI manager saves and restores them. In the standard layout the pane it
-occupies takes the `sidebarWidth` pref as its inline width and flex-basis; a splitter drag
-updates the pref, and the pane's `width` attribute (which Zotero persists as its own width) is
-put back. The flex-basis keeps Zotero's own width writes, which it lays out at once on every
-window resize, from resizing the pane (they made the reader resize in a loop). The inline width
-is where a splitter drag starts from.
+occupies takes the `sidebarWidth` pref as its flex-basis; a splitter drag updates the pref, and
+the pane's `width` attribute (which Zotero persists as its own width) is put back. The
+flex-basis keeps Zotero's own width writes, which it lays out at once on every window resize,
+from resizing the pane (they made the reader resize in a loop). The pane's inline width is held
+at `-moz-available`: a length there is where a splitter drag starts from and counts toward the
+item-pane row's minimum width, so the row overflows a narrow window (Zotero writes `auto` itself
+in the stacked layout, so that value cannot mark the sidebar's). The pane keeps `flex-shrink` 1 and its
+splitter neighbour gets a large one, so the neighbour gives way first and the sidebar then
+shrinks to its minimum; below 1 the pane only takes that fraction of the overflow.
 
 A hidden `#beaver-global-initializer-root` mounts `<GlobalContextInitializer />` for global
 hooks (auth, tab tracking, …).
@@ -283,10 +298,10 @@ revocation clears listeners before late events can reach another account.
 `addon.libraryOperations` executes named library operations in the plugin realm;
 renderers pass data, not async write callbacks. `addon.mutations` serializes complete
 read/modify/write sequences. Window closure cancels queued owner work; active writes
-retain their lock and sync hold until settlement. Prepare Markdown rendering before
-admission, and keep asynchronous preview restoration in the plugin realm. Table writes
-and shadow restores use the same service and acquire table locks after the instance
-queue. See [library mutation ownership](docs/library-mutations.md).
+retain their lock and sync hold until settlement. Note writes render Markdown inside
+the operation (`exporter.renderNoteMarkdown`); keep asynchronous preview restoration
+in the plugin realm. Table writes and shadow restores use the same service and acquire
+table locks after the instance queue. See [library mutation ownership](docs/library-mutations.md).
 
 ### Window lifecycle (close window ≠ quit app)
 
@@ -378,6 +393,33 @@ use `Zotero.platformMajorVersion` (140 on Zotero 10, 153 on Zotero 11), never `Z
 Lint enforces the first, second and fourth. Testing against a Zotero 11 build is described
 in `tests/README.md`.
 
+### Zotero-owned UI and state
+
+Beaver shares Zotero's windows and objects. Zotero's code reads what it builds under rules it
+rarely states: it may assign menu ids by position, find children by index or class, or rewrite
+attributes each time a menu opens. A change that looks cosmetic from Beaver's side can break
+the Zotero feature next to it. For example, an item placed among Zotero's collection-menu
+entries takes over the id, and so the command, of the entry it displaces.
+
+- Prefer the plugin APIs (e.g. `Zotero.MenuManager`, `Zotero.ItemPaneManager`,
+  `Zotero.Reader.registerEventListener`) and the places they put things.
+- Before you move, insert into, relabel, or set attributes on an element Zotero built, or
+  patch a Zotero object or pref, read the Zotero code that builds and reads it, in every
+  supported version. Search for its id, its class, and index access (`childNodes[`,
+  `children[`). Say in the PR what that code relies on and why the change keeps it.
+- Test Zotero's own feature next to the change, not only Beaver's: open the surface at least
+  twice, and again after the plugin is disabled and re-enabled.
+- Everything Beaver adds to a Zotero surface is removed when the plugin shuts down.
+  `MenuManager.unregisterMenu` leaves its DOM behind, so `removeStaleMenuDOM`
+  (`src/modules/zoteroContextMenu.ts`) removes every Beaver MenuManager entry. It finds them by
+  the registration class Zotero 9+ adds and, for Zotero 8, by an l10n id starting with
+  `beaver-`, which every entry other than a separator must therefore use (a unit test checks
+  it; a separator, which Zotero gives no l10n id, goes with the submenu around it).
+- Development and staging builds check each menu that opens for duplicate ids and for plugin
+  entries carrying an id, and log what they find to the error console
+  (`src/modules/zoteroMenuIntegrity.ts`). `/beaver/test/menu-integrity` runs the same check
+  over repeated openings for live tests.
+
 ## Library exclusions (enforce in every data / write / index path)
 
 Users can exclude Zotero libraries in Beaver Preferences. Exclusion is an access-control
@@ -442,7 +484,7 @@ Three tiers — **`tests/README.md` has the details, templates, and shared-state
 - Vitest does not load `.env`; pass `ZOTERO_HTTP_PORT` explicitly.
 - **Don't pipe a live run through `tail`/`head`** — the pipe buffers the whole run (~5 min).
   Redirect to a file and read that.
-- Unit-test essentials: `MockDBConnection` (better-sqlite3) for real SQLite semantics,
+- Unit-test essentials: `MockDBConnection` (`node:sqlite`) for real SQLite semantics,
   `tests/helpers/factories.ts` for items, `vi.clearAllMocks()` in `beforeEach`, and transitive
   mocks (`supabaseClient`, `zoteroUtils`, `react/atoms/profile`, `react/store`) for anything
   importing `agentDataProvider`. Behavior-driven test names.

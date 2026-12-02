@@ -1,16 +1,14 @@
 /**
  * Chat runs as the window sees them.
  *
- * Execution lives in the run engine (`react/agentRuns/runEngine`), whose atoms
- * this module re-exports. What stays here is the window's half of a send:
- * assembling the prompt from the composer and the window's context, and
- * clearing the composer once the run is accepted. The module also installs
- * this renderer's run session, with the window as its host.
+ * Execution lives in the run engine (`src/services/agentRuns/runEngine`), whose atoms
+ * this module re-exports; it runs in the plugin realm, in this window's run
+ * session, which the window reaches through its port. What stays here is the
+ * window's half of a send: assembling the prompt from the composer and the
+ * window's context, and clearing the composer once the run is accepted.
  */
 
 import { atom, Getter, Setter } from 'jotai';
-import { store } from '../store';
-import { agentService } from '@beaver/agent-core/transport/agentService';
 import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ChargingPermissions } from '@beaver/agent-core/protocol/agentProtocol';
@@ -56,32 +54,58 @@ import { uint8ArrayToBase64 } from '../utils/fileUtils';
 import { userIdAtom } from './auth';
 import { sanitizeMessageFiltersForSearchableLibraries } from '../utils/messageFilters';
 import { clearAgentActionsAtom, resetAgentActionSelectorCaches } from '../agents/agentActions';
-import { clearParkedAnswersAtom } from './parkedRuns';
+import { clearParkedAnswersAtom } from '../../src/services/agentRuns/parkedRuns';
 import { clearWarningsAtom } from './warnings';
-import { clearRunApprovalPolicyAtom } from './runApprovalPolicy';
+import { clearRunApprovalPolicyAtom } from '../../src/services/agentRuns/runApprovalPolicy';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
 import { prewarmMuPDFWorker } from '../../src/beaver-extract';
 import { isRejectedItemValidation, itemValidationResultsAtom } from './itemValidation';
-import { windowPartQueue } from '../utils/streamingPartQueue';
-import { createWindowRunHost } from '../runtime/windowRunHost';
-import { RunSession, getRunSession, installRunSession } from '../agentRuns/runSession';
+import '../runtime/windowRunSession';
+import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import type { WriterScope } from '../../src/services/agentRuns/sessionPort';
+import { sessionAtomName } from '../../src/services/agentRuns/sessionState';
+import { runSessionStore } from '../runtime/runSessionStore';
+import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import {
     buildModelSelectionOptions,
     isWSChatPendingAtom,
-    messageParksResume,
     parkResumeForMessageAtom,
     prepareForNewRunAtom,
     resetWSStateAtom,
-    retryCommitInFlight,
-    startMessageRun,
-    withThreadWriter,
     wsErrorAtom,
-} from '../agentRuns/runEngine';
+} from '../../src/services/agentRuns/runEngine';
 
-export * from '../agentRuns/runEngine';
+export * from '../../src/services/agentRuns/runEngine';
 
-installRunSession(new RunSession(store, agentService, createWindowRunHost(), windowPartQueue));
+/**
+ * Run a window operation under the chat's writer lease, held by the session:
+ * it claims the chat and reads admission first. `operation` gets the
+ * window's setter and the session's, both guarded by the lease (they throw
+ * once it is lost or the window navigates), and the lease's scope.
+ */
+export function withThreadWriter<T>(
+    set: Setter,
+    operation: (set: Setter, sessionSet: Setter, scope: WriterScope) => Promise<T>,
+): Promise<T | undefined> {
+    return getSessionPort().withThreadWriter((scope) => {
+        const guardedSet = ((...args: Parameters<Setter>) => {
+            scope.assertCurrent();
+            return (set as (...a: unknown[]) => unknown)(...args);
+        }) as Setter;
+        const sessionSet = ((atom: object, ...args: unknown[]) =>
+            scope.set(sessionAtomName(atom), ...args)) as unknown as Setter;
+        return operation(guardedSet, sessionSet, scope);
+    });
+}
+
+/**
+ * Whether a message sent now must first park the running resume: it carries
+ * some of a parked run's answers and waits for the rest of the cards.
+ */
+export function messageParksResume(): boolean {
+    return getSessionPort().messageParksResume();
+}
 
 // =============================================================================
 // Prompt assembly
@@ -149,21 +173,25 @@ export interface SendWSMessageOptions {
 
 /**
  * Send a chat message: assemble the prompt from the composer and the window's
- * context, then hand it to the engine, which starts its run.
+ * context, then hand it to the engine, which starts its run. `set` writes the
+ * window's state and `sessionSet` the chat's, in the session's store.
  */
 const sendWSMessage = async (
         get: Getter,
         set: Setter,
+        sessionSet: Setter,
+        scope: WriterScope,
         message: string,
         options?: SendWSMessageOptions,
     ) => {
-        const session = getRunSession();
+        const port = getSessionPort();
         const accountGeneration = getCredentialGeneration();
-        const originalSet = set;
-        set = ((...args: Parameters<Setter>) => {
+        const inAccount = (target: Setter): Setter => ((...args: Parameters<Setter>) => {
             assertCredentialGeneration(accountGeneration);
-            return originalSet(...args);
+            return target(...args);
         }) as Setter;
+        set = inAccount(set);
+        sessionSet = inAccount(sessionSet);
         const { runIdOverride, permissionsOverride, origin, actions, featureTask } = options ?? {};
         const isPending = get(isWSChatPendingAtom);
         logger('sendWSMessageAtom: Called at ' + Date.now() + ' with message: ' + message.substring(0, 50) + ' (isPending: ' + isPending + ')', 1);
@@ -176,18 +204,18 @@ const sendWSMessage = async (
             logger('sendWSMessageAtom: Blocked - already have request in progress', 1);
             return;
         }
-        if (retryCommitInFlight(get, 'sendWSMessageAtom')) return;
+        if (port.retryCommitInFlight('sendWSMessageAtom')) return;
 
         // A first message ends a feature-credits first run, as picking a task does.
         void set(completeCreditsFirstRunAtom, featureTask ?? 'chat');
 
         // Dismiss any open diff preview before sending
-        session.host.dismissDiffPreview();
+        dismissDiffPreview();
 
         // Reset state
-        set(prepareForNewRunAtom);
+        sessionSet(prepareForNewRunAtom);
         prewarmMuPDFWorker();
-        set(isWSChatPendingAtom, true);
+        sessionSet(isWSChatPendingAtom, true);
 
         try {
             const applicationStatePromise = getApplicationStateProvider()(get);
@@ -463,7 +491,7 @@ const sendWSMessage = async (
 
             // Set temporary thread name for new threads (mirrors backend thread_name_hint[:35])
             if (!threadId && message) {
-                set(currentThreadNameAtom, message.substring(0, 35));
+                sessionSet(currentThreadNameAtom, message.substring(0, 35));
             }
 
             assertCredentialGeneration(accountGeneration);
@@ -471,11 +499,11 @@ const sendWSMessage = async (
             const userId = get(userIdAtom);
             if (!userId) {
                 logger('User ID not found', 1);
-                set(isWSChatPendingAtom, false);
+                sessionSet(isWSChatPendingAtom, false);
                 return;
             }
 
-            await startMessageRun(session, get, set, {
+            await scope.startMessageRun({
                 prompt: userPrompt,
                 threadId,
                 userId,
@@ -500,22 +528,23 @@ const sendWSMessage = async (
             if (accountGeneration !== getCredentialGeneration()) return;
             // Catch any unexpected errors during message preparation
             logger('sendWSMessageAtom: Unexpected error:', error, 1);
-            set(wsErrorAtom, {
+            sessionSet(wsErrorAtom, {
                 event: 'error',
                 type: 'preparation_error',
                 message: error instanceof Error ? error.message : 'Failed to prepare message',
                 is_retryable: true,
             });
-            set(activeRunAtom, null);
-            set(isWSChatPendingAtom, false);
+            sessionSet(activeRunAtom, null);
+            sessionSet(isWSChatPendingAtom, false);
         }
     };
 
 export const sendWSMessageAtom = atom(null, (get, set, message: string, options?: SendWSMessageOptions) => {
-    const send = () => withThreadWriter(get, set, guardedSet => sendWSMessage(get, guardedSet, message, options));
+    const send = () => withThreadWriter(set, (guardedSet, guardedSessionSet, scope) =>
+        sendWSMessage(get, guardedSet, guardedSessionSet, scope, message, options));
     // Claims the writer in the same tick as the click unless a resume must
     // be parked first, so a second click finds it taken.
-    if (!messageParksResume(get)) return send();
+    if (!messageParksResume()) return send();
     return set(parkResumeForMessageAtom).then((parkedResume) => (parkedResume ? send() : undefined));
 });
 
@@ -523,24 +552,25 @@ export const sendWSMessageAtom = atom(null, (get, set, message: string, options?
  * Clear the current thread and start fresh
  */
 export const clearThreadAtom = atom(null, (_get, set) => {
-    set(threadRunsAtom, []);
-    set(activeRunAtom, null);
-    set(currentThreadIdAtom, null);
-    set(resetWSStateAtom);
+    const chat = runSessionStore();
+    chat.set(threadRunsAtom, []);
+    chat.set(activeRunAtom, null);
+    chat.set(currentThreadIdAtom, null);
+    chat.set(resetWSStateAtom);
     // Clear agent actions, citations, and warnings for the thread
     set(clearAgentActionsAtom);
-    set(citationsAtom, []);
+    chat.set(citationsAtom, []);
     set(resetCitationMarkersAtom);  // Reset citation markers for cleared thread
     resetRunSelectorCaches();  // Drop scoped run selectors keyed by the cleared thread's runs
     resetAgentActionSelectorCaches();  // ...and the action/approval selectors keyed by its tool calls
     set(clearWarningsAtom);
     // Clear pending questions so a reset never leaves the composer disabled
     // behind an unanswerable card (pending approvals are left as-is here).
-    set(clearAllPendingQuestionsAtom);
-    set(clearAllPendingCreditConfirmationsAtom);
-    set(clearAllPendingBatchApprovalsAtom);
-    set(clearAllPendingTableCardsAtom);
-    set(clearRunApprovalPolicyAtom);
-    set(clearParkedAnswersAtom);
+    chat.set(clearAllPendingQuestionsAtom);
+    chat.set(clearAllPendingCreditConfirmationsAtom);
+    chat.set(clearAllPendingBatchApprovalsAtom);
+    chat.set(clearAllPendingTableCardsAtom);
+    chat.set(clearRunApprovalPolicyAtom);
+    chat.set(clearParkedAnswersAtom);
 });
 

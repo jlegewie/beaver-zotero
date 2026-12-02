@@ -16,6 +16,7 @@ import type { Citation } from '@beaver/agent-core/types/citations';
 import type { CitationNotes } from './citations/citationNotes';
 import type { CitationRef } from '@beaver/agent-core/citations/citationGrammar';
 import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
+import type { WebCitationExport } from '@beaver/agent-core/identity/webPages';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { MdBlock } from './mdast';
 
@@ -32,8 +33,11 @@ export type ExportSourceBlock =
     | { type: 'markdown'; markdown: string }
     /** A note the agent wrote (a `create_note` body), exported as its own section. */
     | { type: 'note'; title: string; markdown: string }
-    /** A user prompt as typed: plain text, not markdown (thread export). */
-    | { type: 'user'; text: string }
+    /**
+     * A user prompt as typed: plain text, not markdown (thread export). `link`
+     * opens its run in the chat (Markdown only).
+     */
+    | { type: 'user'; text: string; link?: string }
     /** What the agent did between its messages: one display label per tool call (full-response export). */
     | { type: 'activity'; calls: string[] };
 
@@ -126,6 +130,8 @@ export interface ExportSection {
     children: MdBlock[];
     /** Tool-call labels (activity sections). */
     calls?: string[];
+    /** A link to the prompt's run in the chat (user sections; Markdown only). */
+    link?: string;
     /**
      * Sections parsed as one markdown document (a response's text around its
      * tool activity) share a scope; footnote references resolve within it.
@@ -211,6 +217,14 @@ export type CitationTarget =
         displayName: string;
         locator: LocatorSpec | null;
     }
+    /**
+     * A web page, cited in the link form: its title linking to the page, and
+     * its site. Its sentences are Beaver's copy of the page, so it is never a
+     * library item's citation.
+     */
+    | { kind: 'web'; externalId: string; page: WebCitationExport }
+    /** A citation shown by a label alone (a table's cell or row: the row's paper). */
+    | { kind: 'label'; text: string }
     | { kind: 'unresolved'; displayName?: string };
 
 // ---------------------------------------------------------------------------
@@ -241,6 +255,16 @@ export interface FormattedCluster {
     items: FieldCitationItem[];
     /** Items the processor could not format (external files, missing items), as plain text. */
     fallbackTexts: string[];
+    /** Web pages, cited in the link form after the rest of the cluster. */
+    webPages?: WebPageSource[];
+}
+
+/** A web page cited in the link form (`(Title, site)`, the title linking to the page). */
+export interface WebPageSource extends WebCitationExport {
+    /** The page's external id. */
+    id: string;
+    /** CSL-JSON of the page, for formats that list it from their own bibliography file (LaTeX). */
+    itemData: Record<string, unknown>;
 }
 
 /** Paragraph layout of the bibliography, in twentieths of a point (Zotero's own mapping of CSL parameters). */
@@ -271,6 +295,12 @@ export interface FormattedCitations {
     /** Aligned with `ExportDoc.clusters`. */
     clusters: FormattedCluster[];
     bibliography: FormattedBibliography | null;
+    /**
+     * Web pages cited in the link form, once each in the order they are first
+     * cited: listed after the bibliography's entries (and in LaTeX, in its
+     * bibliography file).
+     */
+    webPages?: WebPageSource[];
     /**
      * Zotero document preferences (XML DocumentData) for live citations, or null
      * when the export has no live fields.

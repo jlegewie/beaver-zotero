@@ -181,7 +181,8 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 // jobs and shows them, and nothing inside the package does.
 // `identity/itemLinks.ts` parses the Zotero object links the model writes in
 // chat markdown. Clients render and export them; nothing inside the package
-// follows a link, so it is a root too.
+// follows a link, so it is a root too. `identity/webPages.ts` (web page URLs,
+// `web-` link targets and text-fragment links) is a root on the same rule.
 const entryPaths = [
   "src/globals.d.ts",
   "src/protocol/agentProtocol.ts",
@@ -210,6 +211,7 @@ const entryPaths = [
   "src/run-state/loadThreadRuns.ts",
   "src/run-state/toolLabels.ts",
   "src/run-state/pendingQuestions.ts",
+  "src/run-state/pendingApprovals.ts",
   "src/run-state/pendingCreditConfirmations.ts",
   "src/run-state/pendingBatchApprovals.ts",
   "src/run-state/pendingTableCards.ts",
@@ -230,10 +232,12 @@ const entryPaths = [
   "src/layouts/tableEdit.ts",
   "src/protocol/tableFillProtocol.ts",
   "src/protocol/jobCallProtocol.ts",
+  "src/protocol/creditThreshold.ts",
   "src/run-state/jobCalls.ts",
   "src/layouts/tableCitations.ts",
   "src/layouts/tableExport.ts",
   "src/identity/itemLinks.ts",
+  "src/identity/webPages.ts",
   "src/extract/pageLabels/printedPageLabels.ts",
 ].map((p) => path.join(pkgDir, p));
 

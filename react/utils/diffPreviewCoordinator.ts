@@ -2,12 +2,13 @@
  * Diff Preview Coordinator
  *
  * Bridges the approval system (Jotai atoms) and the editor preview module.
- * Called imperatively from atom setters — no React effects needed.
+ * Called imperatively when the run session's approvals change (through the
+ * window's run host) — no React effects needed.
  *
  * Import graph (no cycles):
- *   agentActions.ts ──→ diffPreviewCoordinator.ts ──→ noteEditorDiffPreview.ts
- *   agentRunAtoms.ts ─→ (not imported directly)       ↓
- *                                                  noteHtmlSimplifier.ts
+ *   windowRunHost.ts ──→ diffPreviewCoordinator.ts ──→ noteEditorDiffPreview.ts
+ *   agentRunAtoms.ts ─→ (not imported directly)        ↓
+ *                                                   noteHtmlSimplifier.ts
  *
  * store.ts is imported eagerly but is safe in tests (it guards on
  * `typeof Zotero`).
@@ -22,6 +23,7 @@ import {
     isDiffPreviewSupported,
     isNoteInSelectedTab,
     getPreviewNoteKey,
+    takePreviewRefusedDuringWrite,
     setOnBannerAction,
     setOnDismiss,
     type EditOperation,
@@ -30,9 +32,11 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../src/utils/prefs';
 import { store } from '../store';
 import { pendingApprovalsAtom } from '../agents/agentActions';
+import { runSessionStore } from '../runtime/runSessionStore';
 import { sendApprovalResponseAtom } from '../atoms/agentRunAtoms';
 import { buildPreviewableEditOperations } from './editNotePreviewOperations';
 import { resolveLibraryRef } from '../../src/utils/libraryIdentity';
+import type { WindowRuntime } from '../../src/runtime/instance';
 
 /**
  * Convenience gate that combines the user preference and the runtime
@@ -101,13 +105,15 @@ export function noteLibraryIdFromActionData(actionData: any): number | null {
  * Gather all pending edit_note approvals for a note and show/update/dismiss
  * the in-editor diff preview accordingly. Fire-and-forget (async).
  *
- * Called from addPendingApprovalAtom and removePendingApprovalAtom.
+ * Called when an approval is added or removed (the window run host).
  */
 export function updateDiffPreviewForNote(libraryId: number, zoteroKey: string): void {
     if (!isDiffPreviewLive()) return;
     const store = getStore();
     const noteKey = makeNoteKey(libraryId, zoteroKey);
-    const allApprovals: Map<string, any> = store.get(pendingApprovalsAtom);
+    // The session's, not the window's copy: this runs while an approval is
+    // being added or removed, before the window has the change.
+    const allApprovals: Map<string, any> = runSessionStore().get(pendingApprovalsAtom);
 
     const edits: EditOperation[] = [];
     for (const [, pa] of allApprovals) {
@@ -162,7 +168,8 @@ async function handleBannerAction(action: string): Promise<void> {
     // then batch-remove from the map in one update. Using removePendingApprovalAtom
     // per item would trigger updateDiffPreviewForNote on each removal, which
     // re-shows the preview for the remaining (already-handled) edits.
-    const allApprovals: Map<string, any> = store.get(pendingApprovalsAtom);
+    const chat = runSessionStore();
+    const allApprovals: Map<string, any> = chat.get(pendingApprovalsAtom);
     const editNoteIds: string[] = [];
     for (const [, pa] of allApprovals) {
         if (pa.actionType !== 'edit_note' && pa.actionType !== 'edit_note_batch') continue;
@@ -176,13 +183,33 @@ async function handleBannerAction(action: string): Promise<void> {
         editNoteIds.push(pa.actionId);
     }
     if (editNoteIds.length > 0) {
-        store.set(pendingApprovalsAtom, (prev: Map<string, any>) => {
+        chat.set(pendingApprovalsAtom, (prev: Map<string, any>) => {
             const next = new Map(prev);
             for (const id of editNoteIds) next.delete(id);
             return next;
         });
     }
     logger(`diffPreviewCoordinator: banner ${action} — ${editNoteIds.length} edit(s)`, 1);
+}
+
+/**
+ * Show a preview a library write refused, once writing stops. Approvals open
+ * their preview when they arrive, and nothing else would ask again. Registered
+ * per window; it stops with the window.
+ */
+export function attachDeferredDiffPreview(runtime: WindowRuntime): void {
+    const notePreviews = Zotero.Beaver?.notePreviews;
+    if (!notePreviews) return;
+    const stop = notePreviews.whenWritesSettle(() => {
+        const refused = takePreviewRefusedDuringWrite();
+        if (refused) updateDiffPreviewForNote(refused.libraryId, refused.zoteroKey);
+    });
+    Zotero.Beaver.runtime.addWindowCleanup(runtime, stop);
+}
+
+/** The preview has ended: no note is previewed any more. */
+export function clearDiffPreviewNoteKey(): void {
+    getStore().set(diffPreviewNoteKeyAtom, null);
 }
 
 // Register the banner handler at module load

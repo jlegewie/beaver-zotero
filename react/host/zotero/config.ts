@@ -1,4 +1,5 @@
 import { getPref } from '../../../src/utils/prefs';
+import { directsAllText } from '../../../src/utils/textDirectionPref';
 import type { ConfigHost } from '@beaver/agent-ui/host/types';
 
 /** Zotero implementation of {@link ConfigHost} — reads Beaver prefs. */
@@ -29,4 +30,5 @@ export const zoteroConfig: ConfigHost = {
     isImeTracingEnabled() {
         return getPref('debugImeTrace') === true;
     },
+    directsAllText,
 };

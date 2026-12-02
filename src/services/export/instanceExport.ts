@@ -14,7 +14,8 @@ import type { WriteDocxResult, WriteHtmlResult, WriteLatexResult, WriteMarkdownR
 import type { Row, TableSpec } from '@beaver/agent-core/layouts/table';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { loadExportRuntime, type ExportRuntime } from './exportRuntime';
-import { renderNoteMarkdown } from './noteMarkdown';
+import { renderNoteMarkdown, type NoteRenderOptions } from './noteMarkdown';
+import { directsAllText } from '../../utils/textDirectionPref';
 import { formatExportCitations } from './exportCitations';
 import { loadNoteImages } from './noteImages';
 import { readNoteForExport } from './noteExportSource';
@@ -355,8 +356,29 @@ export class InstanceExport {
      * Needs no window; loads the export runtime on first use. Renderers call it
      * through `Zotero.Beaver.exporter`, so every note write renders here.
      */
-    renderNoteMarkdown(content: string): string {
-        return renderNoteMarkdown(this.getRuntime(), content);
+    renderNoteMarkdown(content: string, options: NoteRenderOptions = {}): string {
+        const textDirection = options.directions === 'all' ? { all: true }
+            : options.directions === 'note' ? { all: directsAllText() }
+            : undefined;
+        return renderNoteMarkdown(this.getRuntime(), content, textDirection);
+    }
+
+    /**
+     * A source as the Markdown an export writes, returned instead of saved:
+     * Copy puts it on the clipboard, so copied citations, sources and links
+     * are those of a Markdown export. Item links point into the library.
+     */
+    async renderMarkdown(source: ExportSource, options: Pick<ExportRequest, 'styleId' | 'locale'> = {}): Promise<string> {
+        const citationService = this.citationService();
+        const runtime = this.getRuntime();
+        const doc = runtime.parseExportSource(source);
+        const { citations } = await formatExportCitations(doc, source.citations, citationService, {
+            styleId: options.styleId,
+            locale: options.locale,
+            liveCitations: false,
+        });
+        const bibliographyTitle = citations.styleClass === 'note' ? 'Bibliography' : 'References';
+        return runtime.writeMarkdown({ doc, citations, options: { linkItems: true, bibliographyTitle, frontMatter: null } }).markdown;
     }
 
     private async choosePath(exportFormat: ExportFormat, title: string, context: ExportContext): Promise<string | null> {
@@ -638,7 +660,8 @@ export class InstanceExport {
             }
             case 'latex': {
                 const citationPackage = request.citationPackage === 'natbib' ? 'natbib' : 'biblatex';
-                const cited = citations.clusters.flatMap(cluster => cluster.items);
+                // Web pages are cited in the link form; their entries list them in the bibliography.
+                const cited = [...citations.clusters.flatMap(cluster => cluster.items), ...(citations.webPages ?? []).map(page => ({ id: page.id, uris: [page.url], itemData: page.itemData }))];
                 const bibliography = cited.length > 0
                     ? await buildBibliographyFile(cited, citationPackage === 'natbib' ? 'bibtex' : 'biblatex')
                     : null;

@@ -2,11 +2,12 @@ import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import type { OperationContext } from '../../src/services/agentDataProvider/operationContext';
 import { loadPreferences } from '../../src/services/deferredToolPolicy';
-import { grantCreatedNoteEditsForRunAtom, isActionApprovedForCurrentRun, isFullAccessGrantedForRun, runApprovalPolicyAtom } from '../atoms/runApprovalPolicy';
+import { grantCreatedNoteEditsForRunAtom, isActionApprovedForCurrentRun, isFullAccessGrantedForRun, runApprovalPolicyAtom } from '../../src/services/agentRuns/runApprovalPolicy';
 import { currentThreadIdAtom } from '../atoms/threads';
 import { store } from '../store';
 import { captureAttachmentCompletion } from './attachmentCompletion';
 import { tryGetWindowRuntime } from './windowRuntime';
+import { runSessionStore } from './runSessionStore';
 
 /** Originless requests receive empty citation/grant state; Markdown renders in the plugin realm. */
 export function captureOperationContext(local = false): OperationContext {
@@ -30,10 +31,9 @@ export function captureOperationContext(local = false): OperationContext {
         },
         externalRefs: local ? { ...store.get(externalReferenceMappingAtom) } : {},
         externalItemMapping: local ? { ...store.get(externalReferenceItemMappingAtom) } : {},
-        renderMarkdown: async content => Zotero.Beaver.exporter.renderNoteMarkdown(content),
         grantCreatedNote: (libraryId, zoteroKey) => {
             if (runtime?.status !== 'closing' && runId && generation === Zotero.Beaver.account?.getGeneration() && store.get(activeRunAtom)?.id === runId) {
-                store.set(grantCreatedNoteEditsForRunAtom, { runId, libraryId, zoteroKey });
+                runSessionStore().set(grantCreatedNoteEditsForRunAtom, { runId, libraryId, zoteroKey });
             }
         },
     };

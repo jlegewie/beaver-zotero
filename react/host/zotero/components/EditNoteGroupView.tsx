@@ -17,7 +17,7 @@ import {
     sendApprovalResponseAtom,
     staleApprovalActionIdsAtom,
 } from '../../../atoms/agentRunAtoms';
-import { pendingParkedAnswerIdsAtom } from '../../../atoms/parkedRuns';
+import { pendingParkedAnswerIdsAtom } from '../../../../src/services/agentRuns/parkedRuns';
 import {
     agentActionItemTitleAtom,
     getAgentActionItemTitleKey,
@@ -28,7 +28,7 @@ import {
 import {
     isFullAccessGrantedForRun,
     runApprovalPolicyAtom,
-} from '../../../atoms/runApprovalPolicy';
+} from '../../../../src/services/agentRuns/runApprovalPolicy';
 import {
     getStatusConfig,
     hasFailedUndo,
@@ -88,6 +88,7 @@ import {
     parseEditNoteToolCallArgs,
     resolveEditNoteTargetFromData,
 } from '../../../components/agentRuns/editNoteShared';
+import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
 
 interface EditNoteGroupViewProps {
     parts: ToolCallPart[];
@@ -124,7 +125,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     const groupPendingApprovals = useAtomValue(
         useMemo(() => pendingApprovalsForToolcallsAtom(toolcallIds), [toolcallIds]),
     );
-    const setPendingApprovals = useSetAtom(pendingApprovalsAtom);
+    const setPendingApprovals = useSessionSetAtom(pendingApprovalsAtom);
     const sendApprovalResponse = useSetAtom(sendApprovalResponseAtom);
     const isRunPending = useAtomValue(isWSChatPendingAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
@@ -858,7 +859,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
                                 {/* Progress takes the title's place, as on the other action cards. */}
                                 {progressMessage ? (
                                     <span className="font-color-secondary ml-15 shimmer-text">{progressMessage}</span>
-                                ) : noteTitle && <span className="font-color-secondary ml-15">{noteTitle}</span>}
+                                ) : noteTitle && <span className="font-color-secondary ml-15" dir="auto">{noteTitle}</span>}
                             </div>
                             {unconfirmedNote && (
                                 <span className="font-color-secondary text-sm" role="status">{unconfirmedNote}</span>

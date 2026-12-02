@@ -21,7 +21,7 @@ import { trialDetails, workDetails } from '../types/externalReferences';
 // Id grammar
 // =============================================================================
 
-export type ExternalIdNamespace = 'openalex' | 'openlibrary' | 'isbn' | 'doi' | 'pmid' | 'nct';
+export type ExternalIdNamespace = 'openalex' | 'openlibrary' | 'isbn' | 'doi' | 'pmid' | 'nct' | 'web';
 
 const ID_PATTERNS: Array<[ExternalIdNamespace, RegExp]> = [
     ['openalex', /^[Ww](\d+)$/],
@@ -30,6 +30,9 @@ const ID_PATTERNS: Array<[ExternalIdNamespace, RegExp]> = [
     ['doi', /^doi:(10\.\S+)$/i],
     ['pmid', /^pmid:(\d+)$/i],
     ['nct', /^(NCT\d{8})$/i],
+    // A web page found by web search: a hash of its normalized URL. A dash, not
+    // a colon, because web ids are also markdown link targets.
+    ['web', /^web-([A-Z2-7]{10})$/i],
 ];
 
 /** The namespace an external id belongs to, or null for ids outside the grammar. */
@@ -59,6 +62,62 @@ export function nctFromExternalId(externalId: string | null | undefined): string
     return match ? match[1].toUpperCase() : null;
 }
 
+/** The canonical `web-KEY` form (uppercase key) of a web page id, or null for anything else. */
+export function webPageId(externalId: string | null | undefined): string | null {
+    const match = typeof externalId === 'string' ? /^web-([A-Z2-7]{10})$/i.exec(externalId.trim()) : null;
+    return match ? `web-${match[1].toUpperCase()}` : null;
+}
+
+/**
+ * The keys a record names its work by: its DOI, an arXiv id as the DataCite
+ * DOI arXiv registers (version dropped), and its PMID — the same rules the
+ * backend uses to list a web page as its paper.
+ */
+export function externalWorkKeys(reference: ExternalReference | null | undefined): string[] {
+    const ids = reference?.identifiers;
+    if (!ids) return [];
+    const keys: string[] = [];
+    const doi = typeof ids.doi === 'string' ? ids.doi.trim().toLowerCase() : '';
+    if (doi) keys.push(doi);
+    const arxiv = typeof ids.arXivID === 'string'
+        ? ids.arXivID.trim().replace(/^arxiv:/i, '').replace(/v\d+$/i, '').toLowerCase()
+        : '';
+    if (arxiv) keys.push(`10.48550/arxiv.${arxiv}`);
+    const pmid = typeof ids.pmid === 'string' ? ids.pmid.trim() : '';
+    if (/^\d+$/.test(pmid)) keys.push(`pmid:${Number(pmid)}`);
+    return keys;
+}
+
+/**
+ * One source per work among cited external records: a web page whose record
+ * names a work (a DOI, an arXiv id or a PMID: a journal landing page, an arXiv
+ * page, a PDF link) stands for another cited record of that work, or for an
+ * earlier cited page of it. Works win over pages whatever the order they were
+ * cited in. Returns the id each such page stands for; a page that names no
+ * cited work is not in the map.
+ */
+export function webPagesCitedAsWorks(
+    externalIds: Iterable<string>,
+    references: Record<string, ExternalReference | undefined>,
+): Map<string, string> {
+    const ids = [...new Set(externalIds)];
+    const keeperByKey = new Map<string, string>();
+    const claim = (id: string) => {
+        for (const key of externalWorkKeys(references[id])) if (!keeperByKey.has(key)) keeperByKey.set(key, id);
+    };
+    for (const id of ids) if (!webPageId(id)) claim(id);
+    const merged = new Map<string, string>();
+    for (const id of ids) {
+        if (!webPageId(id)) continue;
+        // A cited work wins over an earlier page, whichever identifier names it.
+        const keepers = externalWorkKeys(references[id]).map((key) => keeperByKey.get(key)).filter((keeper): keeper is string => !!keeper);
+        const keeper = keepers.find((candidate) => !webPageId(candidate)) ?? keepers[0];
+        if (keeper && keeper !== id) merged.set(id, keeper);
+        else claim(id);
+    }
+    return merged;
+}
+
 /** The source that natively supplies ids of a namespace. */
 const SUPPLIER_BY_NAMESPACE: Record<ExternalIdNamespace, string> = {
     openalex: 'openalex',
@@ -67,6 +126,7 @@ const SUPPLIER_BY_NAMESPACE: Record<ExternalIdNamespace, string> = {
     doi: 'crossref',
     pmid: 'pubmed',
     nct: 'clinicaltrials',
+    web: 'exa',
 };
 
 /** The source that natively supplies an id, or null for ids outside the grammar. */

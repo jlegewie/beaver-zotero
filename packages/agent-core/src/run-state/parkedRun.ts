@@ -6,7 +6,8 @@
  * `parked` record, the same rule the backend routes requests by. Each answer
  * resumes it: the answered call finishes, and a call still open parks again
  * in the resume run, which then becomes the open parked run. A normal message
- * instead closes every open call as not answered.
+ * instead closes every open call as not answered, and so does a resume that
+ * is stopped.
  *
  * Derived from the runs rather than stored, so it follows every change to
  * them: a resume that parks again, a retry that truncates, a reload.
@@ -63,6 +64,15 @@ export function findOpenParkedRun(
 ): OpenParkedRun | null {
     for (let index = runs.length - 1; index >= 0; index--) {
         const run = runs[index];
+        // A resume this client saw end canceled closed the run it resumed,
+        // whenever the cancel landed (`CLIENT_FEATURES.STOP_CLOSES_PARKED_RUN`),
+        // even if nothing from it arrived: one it stopped itself (no record from
+        // the server yet), or one the server canceled while it watched
+        // (reported as an error). A canceled run loaded from the server carries
+        // the server's record in `error`; its transcript says whether it closed
+        // the parked run, which only the server knows for older runs.
+        const seenCanceled = run.status === 'canceled' ? !run.error : run.status === 'error' && run.error?.type === 'canceled';
+        if (seenCanceled && run.user_prompt?.deferred_results) return null;
         // A run without a transcript never reached the model, except a resume
         // that parked again before it did: its approved card's call was handed
         // over to a job, and its parked record holds the open calls.
@@ -84,6 +94,42 @@ export function findOpenParkedRun(
     }
     return null;
 }
+
+/**
+ * The answer to a parked run's cards that resuming the failed `run` sends
+ * again: `run` itself, or the answer whose failed continuations end at `run`.
+ * Null unless that answer and its continuations are the last of `runs`, and
+ * the parked run is open without them and still waits on one of its answers.
+ * A stopped answer closed the parked run, so it has none.
+ */
+export function resendableParkedAnswer(run: AgentRun, runs: readonly AgentRun[]): AgentRun | null {
+    const failed = (candidate: AgentRun) => candidate.status === 'error' && candidate.error?.type !== 'canceled';
+    if (!failed(run)) return null;
+    const visited = new Set([run.id]);
+    let answer = run;
+    while (!answer.user_prompt?.deferred_results) {
+        const parent = runs.find((candidate) => candidate.id === answer.user_prompt?.resumes_run_id);
+        if (!parent || visited.has(parent.id) || !failed(parent)) return null;
+        visited.add(parent.id);
+        answer = parent;
+    }
+    const index = runs.findIndex((candidate) => candidate.id === answer.id);
+    if (index < 0 || !runs.slice(index).every((candidate) => visited.has(candidate.id))) return null;
+    const open = findOpenParkedRun(runs.slice(0, index));
+    if (!open || open.runId !== answer.user_prompt.resumes_run_id) return null;
+    return Object.keys(answer.user_prompt.deferred_results).some((id) => open.toolCallIds.has(id)) ? answer : null;
+}
+
+/**
+ * The id of the thread's last run when resuming it sends a failed answer to
+ * a parked run's cards again, else null. An id rather than the run, so its
+ * readers do not re-render while a response streams.
+ */
+export const resendableParkedRunIdAtom = atom<string | null>((get) => {
+    const runs = get(allRunsAtom);
+    const last = runs[runs.length - 1];
+    return last && resendableParkedAnswer(last, runs) ? last.id : null;
+});
 
 /** Group open cards by kind, leaving out any listed in `exclude`. */
 export function parkedCardRequests(

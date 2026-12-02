@@ -49,13 +49,14 @@ import {
     tableCardResponse,
     tableFillCardResponse,
     updateColumn,
+    type FillPart,
     type TableCardDraft,
 } from '@beaver/agent-core/run-state/tableCardDraft';
 import { isCreateCard, isFillCard, type TableCardChoice } from '@beaver/agent-core/protocol/tableCardProtocol';
 import { chatFillsAtom } from '@beaver/agent-core/run-state/tableChatFills';
 import { openJobCallsAtom } from '@beaver/agent-core/run-state/jobCalls';
 import { jobIdOf } from '@beaver/agent-core/protocol/jobCallProtocol';
-import { jobWaitAtom } from '../../atoms/jobWait';
+import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { runningChatJobsAtom } from '../../atoms/jobCalls';
 import { resolveItems as resolveCardItems, resolveLibraryScope } from '../../components/tables/card/liveSources';
 import { sendComposedMessageAtom } from '../../atoms/actions';
@@ -71,11 +72,16 @@ import {
     reattachResolutionView,
     runReplacementNotesAtom,
 } from '@beaver/agent-core/run-state/runResolution';
-import { agentService } from '@beaver/agent-core/transport/agentService';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
+
+/** The transport of this window's run session (plugin realm). */
+const transport = () => getSessionPort().debugTransport();
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import { flushPendingPartEvents } from '../../utils/streamingPartQueue';
-import { admissionUnreachableAtom, threadAdmissionAtom } from '../../runtime/threadAdmission';
+import { flushRunProjection } from '../../runtime/windowRunSession';
+import { runSessionStore } from '../../runtime/runSessionStore';
+import { admissionUnreachableAtom } from '../../runtime/threadAdmission';
+import { threadAdmissionAtom } from '../../../src/services/agentRuns/threadAdmission';
 import {
     closeWSConnectionAtom,
     isWSChatPendingAtom,
@@ -103,7 +109,7 @@ import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuesti
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
 import { openParkedRunAtom } from '@beaver/agent-core/run-state/parkedRun';
 import type { AskUserQuestionAnswer } from '@beaver/agent-core/protocol/agentProtocol';
-import { isResumeWaitingAtom, isThreadParkedAtom, pendingParkedAnswerIdsAtom, resumeLiveCardsAtom } from '../../atoms/parkedRuns';
+import { isResumeWaitingAtom, isThreadParkedAtom, pendingParkedAnswerIdsAtom, resumeLiveCardsAtom } from '../../../src/services/agentRuns/parkedRuns';
 import {
     currentMessageItemsAtom,
     currentMessageCollectionsAtom,
@@ -158,9 +164,9 @@ function serializeApproval(a: PendingApproval) {
 
 /** Snapshot of thread/run/approval identity — the return shape of /current-ids. */
 function currentIds() {
-    // See getJotaiState: apply the frame-queued parts so the snapshot matches
+    // See getJotaiState: apply the streamed text not rendered yet, so the snapshot matches
     // what has actually streamed in.
-    flushPendingPartEvents();
+    flushRunProjection();
     const activeRun = store.get(activeRunAtom);
     const runs = store.get(threadRunsAtom);
     const approvals: Map<string, PendingApproval> = store.get(pendingApprovalsAtom);
@@ -217,8 +223,8 @@ function currentIds() {
         })(),
         stoppingPreviousRun: store.get(stoppingPreviousRunAtom),
         transport: {
-            connected: agentService.isConnected(),
-            run: agentService.runLinkState(),
+            connected: transport().isConnected(),
+            run: transport().runLinkState(),
         },
         runCount: runs.length,
         lastRunId: runs.length ? runs[runs.length - 1].id : null,
@@ -570,7 +576,7 @@ export async function handleTestApproveActionHttpRequest(request: any) {
             userInstructions: request?.userInstructions ?? null,
         });
         // As the card's buttons do once they send the answer.
-        store.set(removePendingApprovalAtom, actionId);
+        runSessionStore().set(removePendingApprovalAtom, actionId);
     }
 
     let settle: SettleReason | null = null;
@@ -622,6 +628,14 @@ export async function handleTestConfirmCreditsHttpRequest(request: any) {
     return { ok: true, approved, actedOn: [confirmationId], settle, ...currentIds() };
 }
 
+/** The part of a fill a test reply approves: `trial`, or `limit` rows. */
+function fillPart(request: any): FillPart {
+    return {
+        ...(request?.trial === true ? { trial: true } : {}),
+        ...(typeof request?.limit === 'number' ? { limit: request.limit } : {}),
+    };
+}
+
 /**
  * Answer a pending table card so a headless run can continue.
  *
@@ -630,14 +644,16 @@ export async function handleTestConfirmCreditsHttpRequest(request: any) {
  *         edits?: { title?, description?, removeItemIds?, addItemIds?,
  *                   addScopes?: TableCardLibraryScope[], removeSourceIndexes?: number[],
  *                   columns?: TableCardColumn[] },
- *         costOnly?, waitForDone?, timeoutMs? }
+ *         trial?, limit?, costOnly?, waitForDone?, timeoutMs? }
  *
  * The reply is built by the card's own draft functions, so it is the reply the
  * card would send for the same edits. A create card whose edits change its
  * sources resolves the changed sources' counts as the card does and computes
  * the cost the card would show at the user's prices; `costOnly` returns that
  * cost without answering the card. A fill card takes `choice: 'fill'` (its
- * default) or a decline; nothing on it is edited.
+ * default) or a decline; nothing on it is edited. `trial` approves the trial
+ * the card offers and `limit` only the plan's first rows, as the card's "Try
+ * 5 first" and "Fill first N" do.
  */
 export async function handleTestTableCardHttpRequest(request: any) {
     const pending = store.get(pendingTableCardsAtom);
@@ -646,11 +662,16 @@ export async function handleTestTableCardHttpRequest(request: any) {
     const card = pending.get(cardId);
     if (!card) return { ok: false, error: `Unknown cardId: ${cardId}`, ...currentIds() };
     const decline = request?.action === 'decline';
+    // A part the card does not offer would silently approve the whole fill.
+    if (!decline && request?.trial === true && !card.trial_rows)
+        return { ok: false, error: 'This card offers no trial', ...currentIds() };
+    if (!decline && request?.limit != null && !(card.accepts_limit && Number.isInteger(request.limit) && request.limit >= 1))
+        return { ok: false, error: 'This card takes no such limit', ...currentIds() };
 
     if (isFillCard(card)) {
         let draft = initialTableCardDraft(card);
         if (typeof request?.instructions === 'string') draft = { ...draft, instructions: request.instructions };
-        const response = decline ? tableCardDecline(draft, card) : tableFillCardResponse(card);
+        const response = decline ? tableCardDecline(draft, card) : tableFillCardResponse(card, fillPart(request));
         store.set(sendTableCardResponseAtom, response);
         return { ok: true, cardId, scope: card.scope, cost: card.cost, response, settle: await settleIfAsked(request), ...currentIds() };
     }
@@ -691,13 +712,13 @@ export async function handleTestTableCardHttpRequest(request: any) {
     draft = { ...draft, step: 'columns' };
     const drafts = new Map(store.get(tableCardDraftsAtom));
     drafts.set(card.card_id, draft);
-    store.set(tableCardDraftsAtom, drafts);
+    runSessionStore().set(tableCardDraftsAtom, drafts);
     const prices = await Zotero.Beaver.tableFills?.pricing().catch(() => null) ?? null;
     const cost = draftCost(draft, card, prices);
     if (request?.costOnly === true) return { ok: true, cardId, scope: card.scope, cost, ...currentIds() };
 
     const choice: TableCardChoice = request?.choice ?? 'create';
-    const response = decline ? tableCardDecline(draft, card) : tableCardResponse(draft, card, choice, cost.cost);
+    const response = decline ? tableCardDecline(draft, card) : tableCardResponse(draft, card, choice, cost.cost, fillPart(request));
     store.set(sendTableCardResponseAtom, response);
     return { ok: true, cardId, scope: card.scope, cost, response, settle: await settleIfAsked(request), ...currentIds() };
 }
@@ -904,7 +925,7 @@ function disarmDrop(): void {
  * transport at a closed local port.
  */
 function dropSocketNow(request: any): string | null {
-    const service = agentService as any;
+    const service = transport() as any;
     const ws: WebSocket | null = service.ws ?? null;
     if (!ws || ws.readyState !== WebSocket.OPEN) return 'No open chat connection';
     if (request?.badToken && service.run) {
@@ -937,7 +958,7 @@ function dropSocketNow(request: any): string | null {
  */
 function armDrop(request: any): void {
     disarmDrop();
-    const service = agentService as any;
+    const service = transport() as any;
     const original = service.getDataProvider();
     const when: string = request.when;
     const isWrite = (name: string) => name === 'agent_action_execute';
@@ -994,7 +1015,7 @@ function armDrop(request: any): void {
  *   disarm    cancel an armed drop.
  */
 export async function handleTestChatDropConnectionHttpRequest(request: any) {
-    const before = agentService.runLinkState();
+    const before = transport().runLinkState();
     if (request?.disarm) {
         const wasArmed = armedDrop !== null;
         disarmDrop();
@@ -1041,7 +1062,7 @@ function summarizeRun(run: AgentRun) {
  * check that a write was applied exactly once.
  */
 export async function handleTestRunSnapshotHttpRequest(request: any) {
-    flushPendingPartEvents();
+    flushRunProjection();
     const runs = [...store.get(threadRunsAtom)];
     const active = store.get(activeRunAtom);
     if (active && !runs.some((run) => run.id === active.id)) runs.push(active);
@@ -1064,7 +1085,7 @@ export async function handleTestRunSnapshotHttpRequest(request: any) {
         ok: true,
         threadId: store.get(currentThreadIdAtom),
         runs: runs.map(summarizeRun),
-        runEvents: agentService.recentRunEvents(),
+        runEvents: transport().recentRunEvents(),
         armedDrop: armedDrop?.when ?? null,
         collectionCount,
         noteCount,

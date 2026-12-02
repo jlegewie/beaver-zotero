@@ -9,7 +9,7 @@ import type { MessageAttachment, ViewAttachment } from '@beaver/agent-core/types
 import type { MenuPosition, SearchMenuCloseReason } from '../primitives/SearchMenu';
 import type { MenuItem } from '../primitives/ContextMenu';
 import type { AddSourcesMenuHandle, AddSourcesQuerySource } from '../composer/useAddSourcesMenu';
-import type { AgentActionType } from '@beaver/agent-core/protocol/agentProtocol';
+import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { BatchOutcomeTarget } from '@beaver/agent-core/run-state/batchProgress';
 import type { TableFillViewRequest } from '@beaver/agent-core/protocol/tableFillProtocol';
 
@@ -252,6 +252,16 @@ export interface ResolvedItemDisplay {
 }
 
 /**
+ * What a key in an object link (`[Smith 2004](u-KEY)`) names, for the link's
+ * type icon.
+ */
+export interface LinkedObject {
+    kind: 'item' | 'attachment' | 'note' | 'annotation' | 'collection';
+    /** Attachments only: the broad content kind ("pdf", "epub", "snapshot", …), when the client can say. */
+    contentKind?: string;
+}
+
+/**
  * Fallback data lookups for legacy (pre-v2) rendering data.
  *
  * Citation v2 metadata is self-contained, so this slice is deliberately minimal
@@ -289,6 +299,14 @@ export interface ItemDataHost {
         ref: ZoteroItemReference,
         options?: { attachment?: boolean },
     ): Promise<ResolvedItemDisplay | null>;
+    /**
+     * Say what the key of an object link names (an item, attachment, note,
+     * annotation or collection), so the link can show a type icon. Resolved
+     * like `navigation.revealObject`: an item key first, then a collection key.
+     * Returns null when the key names nothing this client can see. Optional —
+     * without it, object links show no type icon.
+     */
+    resolveLinkedObject?(ref: ZoteroItemReference): Promise<LinkedObject | null>;
     /**
      * Resolve a library's display name for a tool-call header label. Accepts the
      * raw `library` arg (numeric id or name). Returns null when unavailable.
@@ -539,6 +557,13 @@ export interface ConfigHost {
      * only; a host that omits it (or omits this whole slice) gets **no** tracing.
      */
     isImeTracingEnabled?(): boolean;
+    /**
+     * Whether rendered chat text, and a note saved from the chat, gets an
+     * explicit direction even when it has no right-to-left letters, so English
+     * text reads left to right in a right-to-left interface. Optional: a host that omits it (or omits this
+     * whole slice) directs only text containing right-to-left letters.
+     */
+    directsAllText?(): boolean;
 }
 
 /**
@@ -597,23 +622,10 @@ export interface ExternalReferenceActionsProps {
 }
 
 /**
- * A write the backend has deferred for user approval, as carried by the
- * `deferred_approval_request` wire event. Client-neutral by construction: the
- * shape is that event's payload, and `actionData` stays opaque — only the client
- * that renders and applies the action interprets it.
- *
- * Declared here because the shared render layer hands it to the host's in-stream
- * action UI below; each client's approval store imports this declaration rather
- * than restating it.
+ * A write the backend has deferred for user approval. The shared render layer
+ * hands it to the host's in-stream action UI below.
  */
-export interface PendingApproval {
-    actionId: string;
-    toolcallId: string;
-    actionType: AgentActionType;
-    actionData: Record<string, any>;
-    /** Prior value of the edited object, when the backend sent one (for diffs). */
-    currentValue?: any;
-}
+export type { PendingApproval };
 
 /**
  * The object an `edit_note` group writes to, resolved from the tool-call args.
@@ -837,6 +849,12 @@ export interface DialogsHost {
      * the answer before mutating any state.
      */
     confirm(opts: { title: string; text: string; confirmLabel: string; window?: Window }): boolean;
+    /**
+     * Open the client's error report form with `text` filled in: a part of
+     * the UI that failed to render, the ids support needs, and the error.
+     * Optional — without it, the error notice offers only the support email.
+     */
+    reportRenderError?(text: string): void;
 }
 
 /**

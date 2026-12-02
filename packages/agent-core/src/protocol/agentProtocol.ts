@@ -251,6 +251,8 @@ export interface WSRunCompleteEvent extends WSBaseEvent {
     usage: RunUsage | null;
     cost: number | null;
     citations: import('../types/citations').Citation[] | null;
+    /** Site icons by host, named by web page citations' `icon_host`. */
+    site_icons?: Record<string, string> | null;
     agent_actions: import('../agents/agentActionTypes').AgentAction[] | null;
     /** Whether the run had high input token usage (backend-assessed). */
     high_token_usage?: boolean;
@@ -287,15 +289,20 @@ export interface WSParkRefusedEvent extends WSBaseEvent {
  * A run's resolved citations, sent after `run_complete`.
  *
  * Resolving citations means asking this plugin what each marker points at, so
- * it finishes well after the answer does. Always sent on the completed path —
- * including with an empty list — because it is what ends the "linking sources"
- * state that `streaming_done` began. On the error and cancel paths it is sent
- * only when there is something in it; those paths clear that state themselves.
+ * it finishes well after the answer does. Current backends embed a run's own
+ * citations in its `run_complete`: a completed run's frame is held until they
+ * are resolved, and a run that did not finish (stopped or failed) gets a
+ * partial `run_complete` carrying them, sent before its terminal `error`
+ * frame. This event carries the citations of earlier runs that a resume
+ * continues, under each run's own id. A client applies the citations of
+ * either frame the same way.
  */
 export interface WSRunCitationsEvent extends WSBaseEvent {
     event: 'run_citations';
     run_id: string;
     citations: import('../types/citations').Citation[];
+    /** Site icons by host, named by web page citations' `icon_host`. */
+    site_icons?: Record<string, string> | null;
 }
 
 /** Done event signaling the request is fully complete (after persistence, usage logging, etc.) */
@@ -3172,6 +3179,16 @@ export const CLIENT_FEATURES = {
      */
     EXTERNAL_RECORDS: 'external_records',
     /**
+     * Web pages from web search (`web-<KEY>` ids, `source: "exa"`): the client
+     * opens `web-` links and citations at the page's URL (with a text fragment
+     * for cited sentences), shows a web citation's cited sentences and
+     * retrieval date, renders `web_search` results, converts web citations and
+     * links in its own exports, matches library items by URL, and imports a
+     * PDF link by downloading and recognizing the file. Gates `web_search`,
+     * together with EXTERNAL_RECORDS.
+     */
+    WEB_PAGES: 'web_pages',
+    /**
      * `resolve_population` honors `any_conditions`: a second condition list,
      * ORed among itself and ANDed with `conditions`. Without it the backend
      * must not send the group — a handler that predates it drops the field and
@@ -3270,6 +3287,13 @@ export const CLIENT_FEATURES = {
      * (`plan_id` with `limit`). Without it the backend offers no trial.
      */
     TABLE_FILL_TRIAL: 'table_fill_trial',
+    /**
+     * A resume of a parked run (`deferred_results`) that ends canceled always
+     * closes the parked run, whenever the cancel lands, so the client closes
+     * its cards on Stop (see `findOpenParkedRun`). Without it the backend
+     * leaves the parked run open when the resume is stopped before it runs.
+     */
+    STOP_CLOSES_PARKED_RUN: 'stop_closes_parked_run',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

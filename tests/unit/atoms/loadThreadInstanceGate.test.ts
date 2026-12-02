@@ -6,7 +6,7 @@ import { createThreadStore as createStore } from '../../helpers/threadRepository
 // supabase-backed services; stub everything loadThreadAtom touches.
 // =============================================================================
 
-const getThreadRunsMock = vi.fn();
+const getThreadRunsMock = vi.hoisted(() => vi.fn());
 vi.mock('@beaver/agent-core/transport/agentService', () => ({
     agentRunService: {
         getThreadRuns: (...args: unknown[]) => getThreadRunsMock(...args),
@@ -20,23 +20,23 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
     agentService: { cancel: vi.fn(), cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
 }));
 
-const getThreadMock = vi.fn();
+const getThreadMock = vi.hoisted(() => vi.fn());
 vi.mock('@beaver/agent-core/transport/threadService', () => ({
     threadService: { getThread: (...args: unknown[]) => getThreadMock(...args) },
 }));
 
-const currentZoteroInstanceRefMock = vi.fn();
+const currentZoteroInstanceRefMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/utils/zoteroUtils', () => ({
     loadFullItemDataWithAllTypes: vi.fn(),
     currentZoteroInstanceRef: (...args: unknown[]) => currentZoteroInstanceRefMock(...args),
 }));
 
-const getPrefMock = vi.fn();
+const getPrefMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/utils/prefs', () => ({
     getPref: (...args: unknown[]) => getPrefMock(...args),
 }));
 
-const confirmMock = vi.fn();
+const confirmMock = vi.hoisted(() => vi.fn());
 vi.mock('@beaver/agent-ui/host', () => ({
     getHost: () => ({ dialogs: { confirm: confirmMock } }),
 }));
@@ -109,10 +109,14 @@ vi.mock('../../../react/atoms/messageUIState', async (importOriginal) => {
     return { ...actual, resetMessageUIStateAtom: atom(null, () => {}) };
 });
 
+const markExternalReferenceImportedMock = vi.fn();
 vi.mock('../../../react/atoms/externalReferences', async () => {
     const { atom } = await import('jotai');
     return {
         checkExternalReferencesAtom: atom(null, () => {}),
+        markExternalReferenceImportedAtom: atom(null, (_get: unknown, _set: unknown, sourceId: string, item: unknown) => {
+            markExternalReferenceImportedMock(sourceId, item);
+        }),
     };
 });
 
@@ -125,42 +129,30 @@ vi.mock('@beaver/agent-core/citations/externalReferences', async () => {
     };
 });
 
-vi.mock('@beaver/agent-core/run-state/atoms', async () => {
-    const { atom } = await import('jotai');
-    return {
-        threadRunsAtom: atom<unknown[]>([]),
-        activeRunAtom: atom<unknown | null>(null),
-        // threads.ts re-exports these three from the run state, so the stub must
-        // provide them
-        currentThreadIdAtom: atom<string | null>(null),
-        currentThreadNameAtom: atom<string | null>(null),
-        isLoadingThreadAtom: atom<boolean>(false),
-        resetRunSelectorCaches: () => {},
-    };
-});
+vi.mock('@beaver/agent-core/run-state/atoms', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    resetRunSelectorCaches: () => {},
+}));
 
-vi.mock('../../../react/atoms/agentRunAtoms', async () => {
+vi.mock('../../../react/atoms/agentRunAtoms', async (importOriginal) => {
     const { atom } = await import('jotai');
     return {
+        ...(await importOriginal<object>()),
         abandonActiveRunLocallyAtom: atom(null, () => {}),
-        canLeaveReconnectingRun: () => false,
-        isWSChatPendingAtom: atom(false),
-        isWSConnectedAtom: atom(false),
-        isWSReadyAtom: atom(false),
-        parkableRunId: () => null,
     };
 });
 
-vi.mock('../../../react/atoms/parkedRuns', async () => {
+vi.mock('../../../src/services/agentRuns/parkedRuns', async (importOriginal) => {
     const { atom } = await import('jotai');
     return {
+        ...(await importOriginal<object>()),
         clearParkedAnswersAtom: atom(null, () => {}),
         syncParkedCardsAtom: atom(null, () => {}),
     };
 });
 
-const validateAppliedAgentActionMock = vi.fn(async () => 'valid' as const);
-const undoAgentActionWriteMock = vi.fn();
+const validateAppliedAgentActionMock = vi.hoisted(() => vi.fn(async () => 'valid' as const));
+const undoAgentActionWriteMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
     return {
@@ -171,16 +163,17 @@ vi.mock('../../../react/agents/agentActions', async () => {
         undoAgentActionAtom: atom(null, (_get: unknown, _set: unknown, actionId: string) => {
             undoAgentActionWriteMock(actionId);
         }),
-        clearAllPendingApprovalsAtom: atom(null, () => {}),
+        // Session state: the session's own action, which the window reaches by name.
+        clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
         withUnrecordedResults: (_get: unknown, _set: unknown, actions: unknown[]) => actions,
         resumeUnrecordedResultsAtom: atom(null, () => {}),
     };
 });
 
-vi.mock('@beaver/agent-core/run-state/pendingQuestions', async () => {
+vi.mock('@beaver/agent-core/run-state/pendingQuestions', async (importOriginal) => {
     const { atom } = await import('jotai');
-    return { clearAllPendingQuestionsAtom: atom(null, () => {}) };
+    return { ...(await importOriginal<object>()), clearAllPendingQuestionsAtom: atom(null, () => {}) };
 });
 
 vi.mock('../../../react/agents/toolResultProcessing', () => ({
@@ -223,6 +216,7 @@ import { currentMessageContentAtom, readerActionContextAtom } from '../../../rea
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
+import { installStoreRunSession } from '../../helpers/runSession';
 
 const CURRENT = { zoteroUserId: '111', zoteroLocalId: 'CURKEY' };
 const FOREIGN = { zoteroUserId: '999', zoteroLocalId: 'FOREIGNKEY' };
@@ -237,6 +231,7 @@ describe('loadThreadAtom instance-mismatch gate', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         store = createStore();
+        installStoreRunSession(store);
         getPrefMock.mockReturnValue(true); // statefulChat
         currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
         confirmMock.mockReturnValue(true);
@@ -326,6 +321,43 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         expect(loaded).toBe(true);
         expect(validateAppliedAgentActionMock).toHaveBeenCalled();
         expect(undoAgentActionWriteMock).toHaveBeenCalledWith('action-1');
+    });
+
+    // A library search can miss what an import created: an imported PDF link's
+    // item keeps the landing page as its URL. The applied action names the item.
+    it('maps an applied import to the item it created, and skips one that was undone in Zotero', async () => {
+        const importAction = (id: string, externalId: string, key: string) => ({
+            id,
+            action_type: 'import_item',
+            status: 'applied',
+            proposed_data: { source: { external_id: externalId } },
+            result_data: { library_id: 1, library_ref: 'u', zotero_key: key },
+        });
+        validateAppliedAgentActionMock.mockImplementation(async (action: any) => (action.id === 'gone' ? 'invalid' : 'valid'));
+        getThreadRunsMock.mockResolvedValue({
+            runs: [{
+                id: 'run-1',
+                status: 'completed',
+                completed_at: '2024-01-01T00:00:00Z',
+                user_prompt: { attachments: [] },
+                model_messages: [],
+                metadata: {},
+            }],
+            agent_actions: [
+                importAction('kept', 'web-NR67MTOGP2', 'KX5JEL2Z'),
+                importAction('gone', 'web-MJNNMKH4ED', 'GONE1234'),
+            ],
+        });
+
+        const loaded = await store.set(loadThreadAtom, {
+            user_id: 'u1', threadId: nextThreadId(), threadName: 'Mine', threadIdentity: CURRENT,
+        });
+
+        expect(loaded).toBe(true);
+        expect(markExternalReferenceImportedMock).toHaveBeenCalledTimes(1);
+        expect(markExternalReferenceImportedMock).toHaveBeenCalledWith(
+            'web-NR67MTOGP2', { library_id: 1, library_ref: 'u', zotero_key: 'KX5JEL2Z' },
+        );
     });
 
     it('matching and unattributed identities load without a confirm', async () => {
@@ -463,6 +495,7 @@ describe('finished-chat staged loading', () => {
     const request = () => ({ user_id: 'u1', threadId: nextThreadId(), threadIdentity: CURRENT, canCommit: () => true });
     const destination = () => {
         const store = createStore();
+        installStoreRunSession(store);
         store.set(currentThreadIdAtom, 'destination');
         store.set(currentMessageContentAtom, 'keep me');
         return store;
@@ -605,6 +638,7 @@ describe('committed hydration while replacement navigation is pending', () => {
         ['guarded refusal', false], ['guarded refusal', true],
     ] as const)('retains coherent history after %s (hydration finishes first: %s)', async (outcome, hydrationFirst) => {
         const store = createStore();
+        installStoreRunSession(store);
         store.set(threadRunsAtom, [{ id: 'previous-chat-run' }] as any);
         store.set(citationsAtom, [{ id: 'previous-chat-citation' }] as any);
         const committedId = nextThreadId();
@@ -652,6 +686,7 @@ describe('committed hydration while replacement navigation is pending', () => {
 
     it.each(['ordinary', 'guarded'] as const)('rejects late hydration once a %s replacement commits', async kind => {
         const store = createStore();
+        installStoreRunSession(store);
         let finishHydration!: (value: unknown) => void;
         getThreadRunsMock.mockReturnValueOnce(new Promise(resolve => { finishHydration = resolve; }));
         const oldId = nextThreadId();

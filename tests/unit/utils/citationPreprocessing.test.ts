@@ -168,6 +168,26 @@ describe('preprocessCitations', () => {
             expect(result).toContain('data-adjacent="true"');
         });
 
+        it('marks a citation written directly after another, and only that one', () => {
+            const result = preprocessCitations(
+                'Claim <citation id="1-AAA"></citation><citation id="1-BBB"></citation> <citation id="1-CCC"></citation>',
+                createPreprocessState(),
+            );
+            expect(result.match(/data-follows-citation="true"/g)).toHaveLength(1);
+            expect(result).toMatch(/data-zotero-key="BBB"[^>]*data-follows-citation="true"/);
+        });
+
+        it('does not mark a citation on the next line (a new paragraph, or text after a heading) as adjacent', () => {
+            for (const gap of ['\n\n', '\r\n\r\n', '\n']) {
+                const result = preprocessCitations(
+                    `## Claim <citation id="1-ABC"></citation>${gap}<citation id="1-ABC"></citation> starts a paragraph.`,
+                    createPreprocessState(),
+                );
+                expect(result).toContain('data-consecutive="true"');
+                expect(result).not.toContain('data-adjacent="true"');
+            }
+        });
+
         it('treats table citations of different rows as different sources', () => {
             const result = preprocessCitations(
                 '<citation id="u-TABLEKEY" loc="cell:u-PAPERAAA/design"/> ' +

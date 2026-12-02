@@ -44,6 +44,7 @@ declare namespace _ZoteroTypes {
       "showActionsTray": boolean;
       "featureCreditsCardDismissed": boolean;
       "featureCreditsTeaserDone": boolean;
+      "planEndingNoticeDismissed": string;
       "sidebarWidth": number;
       "deferredToolPreferences": string;
       "customInstructions": string;

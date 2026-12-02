@@ -6,7 +6,8 @@
  * item or embedded CSL-JSON, and the whole document is formatted as one
  * citation sequence in the chosen style. Things the citation processor cannot
  * format — attached external files, items no longer in the library — are
- * kept as plain text so no citation silently disappears.
+ * kept as plain text so no citation silently disappears. Web pages are cited
+ * in the link form and listed after the bibliography.
  *
  * Export is a local render of the user's own history, so library exclusions do
  * not gate it (nothing leaves the device).
@@ -18,6 +19,7 @@ import {
 } from '@beaver/agent-export/citations/citationTargets';
 import { citationNotes, type CitationNotes } from '@beaver/agent-export/citations/citationNotes';
 import { externalReferenceToCsl, externalReferenceUri } from '@beaver/agent-export/citations/externalCsl';
+import { webPageSource } from '@beaver/agent-export/citations/webPages';
 import { cslHtmlToText } from '@beaver/agent-export/citations/inlineHtml';
 import { assignNotePlacements, renderedClusterOrder } from '@beaver/agent-export/citations/noteIndices';
 import type {
@@ -30,6 +32,7 @@ import type {
     FormattedCluster,
     LocatorSpec,
     NoteCitationItem,
+    WebPageSource,
 } from '@beaver/agent-export/types';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { resolveLibraryRef } from '../../utils/libraryIdentity';
@@ -49,7 +52,10 @@ export type NoteCitationCacheEntry = { uris: string[]; itemData: Record<string, 
 /** A citation kept as text. */
 type TextItem = { kind: 'text'; text: string; unresolved: boolean };
 
-type ResolvedItem = ProcessorItem | TextItem;
+/** A web page, cited in the link form. */
+type WebItem = { kind: 'web'; page: WebPageSource };
+
+type ResolvedItem = ProcessorItem | TextItem | WebItem;
 
 export interface FormatExportCitationsOptions {
     styleId?: string;
@@ -142,6 +148,8 @@ async function attachmentPageLabels(
 
 class CitationResolver {
     readonly embeddedItems: Record<string, Record<string, unknown>> = {};
+    /** Web pages cited in the link form, by external id, in the order they are first cited. */
+    readonly webPages = new Map<string, WebPageSource>();
     /** Processor id of each embedded note work, by every URI it was cited with. */
     private readonly embeddedIdByUri = new Map<string, string>();
     unresolved = 0;
@@ -171,6 +179,17 @@ class CitationResolver {
                 const locator = target.locator ? formatLocator(target.locator) : undefined;
                 return { kind: 'text', text: fallbackText(target.displayName, locator), unresolved: false };
             }
+            case 'web': {
+                // One source per page, however many of its passages are cited.
+                let page = this.webPages.get(target.externalId);
+                if (!page) {
+                    page = webPageSource(target.externalId, target.page, this.snapshot.externalReferences[target.externalId]);
+                    this.webPages.set(target.externalId, page);
+                }
+                return { kind: 'web', page };
+            }
+            case 'label':
+                return { kind: 'text', text: fallbackText(target.text), unresolved: false };
             default:
                 return this.unresolvedText(target.displayName);
         }
@@ -306,6 +325,8 @@ export async function formatExportCitations(
                 : result.item;
             if (!item) continue;
             if (item.kind === 'text' && items.some(other => other.kind === 'text' && other.text === item.text)) continue;
+            // A page cited twice in a row (two of its passages) is one citation.
+            if (item.kind === 'web' && items.some(other => other.kind === 'web' && other.page.id === item.page.id)) continue;
             // The same work cited twice in one cluster is one citation, with
             // its pages combined ("2012, 3, 8" rather than "2012, 3; 2012, 8").
             const same = item.kind === 'processor'
@@ -362,8 +383,13 @@ export async function formatExportCitations(
             noteIndex: placements.get(index)?.noteIndex ?? 0,
             items: html ? fieldItems : [],
             fallbackTexts: items.filter((item): item is TextItem => item.kind === 'text').map(item => item.text),
+            webPages: items.filter((item): item is WebItem => item.kind === 'web').map(item => item.page),
         };
     });
+    const webPages = new Map<string, WebPageSource>();
+    for (const cluster of clusters) {
+        for (const page of cluster.webPages ?? []) if (!webPages.has(page.id)) webPages.set(page.id, page);
+    }
 
     const warnings: ExportWarning[] = [];
     if (options.styleId && sequence.styleId !== options.styleId) {
@@ -388,6 +414,7 @@ export async function formatExportCitations(
             ...(sequence.citationFormat ? { citationFormat: sequence.citationFormat } : {}),
             clusters,
             bibliography: sequence.bibliography,
+            webPages: [...webPages.values()],
             documentData: options.liveCitations
                 ? documentPreferences(sequence.styleId, sequence.locale, sequence.styleClass, sequence.hasBibliography)
                 : null,

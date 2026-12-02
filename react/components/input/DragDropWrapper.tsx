@@ -26,13 +26,15 @@ interface DragDropWrapperProps {
 const isViewDrag = (dataTransfer: DataTransfer): boolean =>
     dataTransfer.types.includes('zotero/search') || dataTransfer.types.includes(VIEW_ROW_DRAG_TYPE);
 
-/** True when the drag carries OS files (not Zotero objects). */
+/** True when the drag carries OS files (not Zotero objects). Firefox 153 lists them as `Files` only. */
 const isFileDrag = (dataTransfer: DataTransfer): boolean =>
     !dataTransfer.types.includes('zotero/item')
     && !dataTransfer.types.includes('zotero/annotation')
     && !dataTransfer.types.includes('zotero/collection')
     && !isViewDrag(dataTransfer)
-    && (dataTransfer.types.includes('application/x-moz-file') || dataTransfer.types.includes('text/x-moz-url'));
+    && (dataTransfer.types.includes('Files')
+        || dataTransfer.types.includes('application/x-moz-file')
+        || dataTransfer.types.includes('text/x-moz-url'));
 
 /** The saved searches or built-in views a drag carries, as the rows they came from. */
 const getDraggedViews = (dataTransfer: DataTransfer): ViewSelection[] => {
@@ -552,6 +554,7 @@ const DragDropWrapper: React.FC<DragDropWrapperProps> = ({
             const annotationData = JSON.parse(e.dataTransfer.getData('zotero/annotation'));
             for (const data of annotationData) {
                 const attachment = Zotero.Items.get(data.attachmentItemID);
+                if (!attachment) continue;
                 const item = await Zotero.Items.getByLibraryAndKeyAsync(attachment.libraryID, data.id);
                 // Skip if item is not an annotation or has an invalid annotation type
                 if(!item || !item.isAnnotation() || !isValidAnnotationType(item.annotationType)) return;

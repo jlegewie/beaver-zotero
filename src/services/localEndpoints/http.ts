@@ -178,6 +178,7 @@ import {
     handleTestSidebarWidthHandlerHttpRequest,
     handleTestWindowRuntimeHttpRequest,
     handleTestMainWindowsHttpRequest,
+    handleTestMenuIntegrityHttpRequest,
 } from './handlers/testUiHandlers';
 
 
@@ -1110,6 +1111,11 @@ export function registerEndpoints(): (() => void) | undefined {
         endpoints['/beaver/test/main-windows'] =
             createEndpoint(handleTestMainWindowsHttpRequest);
 
+        // Open Zotero's collection and item context menus as a right-click
+        // does and report duplicate or displaced ids (dev-only).
+        endpoints['/beaver/test/menu-integrity'] =
+            createEndpoint(handleTestMenuIntegrityHttpRequest);
+
         endpoints['/beaver/test/sidebar-width-handler'] =
             createEndpoint(handleTestSidebarWidthHandlerHttpRequest);
 
@@ -1158,6 +1164,14 @@ export function registerEndpoints(): (() => void) | undefined {
         endpoints['/beaver/test/undo-action'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/undo-action', request));
         endpoints['/beaver/test/chat-drop-connection'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/chat-drop-connection', request));
         endpoints['/beaver/test/run-snapshot'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/run-snapshot', request));
+        // The instance's run sessions (plugin realm); with `sessionId`, one
+        // session's state.
+        endpoints['/beaver/test/runs'] = createEndpoint(async (request: { sessionId?: string } | undefined) => {
+            const runs = Zotero.Beaver.agentRuns;
+            if (!runs) return { error: 'agent_runs_unavailable' };
+            if (request?.sessionId) return runs.snapshot(request.sessionId) ?? { error: 'session_not_found' };
+            return { sessions: runs.list() };
+        });
         endpoints['/beaver/test/chat-stop'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/chat-stop', request));
         endpoints['/beaver/test/chat-continue'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/chat-continue', request));
 

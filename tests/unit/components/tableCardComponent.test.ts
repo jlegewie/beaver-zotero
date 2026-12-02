@@ -30,12 +30,16 @@ const mocks = vi.hoisted(() => ({
     openPreferencesWindow: vi.fn(),
     /** Whether the card's window reads as short (max-height: 500px). */
     shortWindow: false,
+    /** The account's credit balance. */
+    balance: 6,
 }));
 
 // The card's window answers the short-window media query from `mocks.shortWindow`.
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({
     useSurfaceWindow: () => ({
         matchMedia: () => ({ matches: mocks.shortWindow, addEventListener: () => {}, removeEventListener: () => {} }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
     }),
 }));
 
@@ -57,7 +61,7 @@ vi.mock('../../../react/atoms/profile', async () => {
     return {
         searchableLibraryIdsAtom: atom([1, 5]),
         profileWithPlanAtom: atom({ available_subscription_credits: 5, available_purchased_credits: 1 }),
-        remainingBeaverCreditsAtom: atom(6),
+        remainingBeaverCreditsAtom: atom(() => mocks.balance),
     };
 });
 
@@ -86,6 +90,7 @@ import { initialTableCardDraft } from '@beaver/agent-core/run-state/tableCardDra
 import { TableCard } from '../../../react/components/tables/card/TableCard';
 import { TableFillCard } from '../../../react/components/tables/card/TableFillCard';
 import { searchableLibraryIdsAtom } from '../../../react/atoms/profile';
+import { installStoreRunSession } from '../../helpers/runSession';
 
 const FIXTURES = join(__dirname, '../../fixtures/artifacts/table-cards');
 const read = (name: string) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'));
@@ -98,7 +103,14 @@ let root: Root | null = null;
 let container: HTMLDivElement;
 let sent: WSTableCardResponse[];
 
+/** A store that is also the run session's, as the card writes its draft there. */
+function withRunSession(store = createStore()) {
+    installStoreRunSession(store);
+    return store;
+}
+
 function render(request: WSTableCreateCardRequest, store = createStore()) {
+    withRunSession(store);
     sent = [];
     act(() => {
         root = createRoot(container);
@@ -570,7 +582,7 @@ describe('TableCard', () => {
         };
         // My Library is excluded; the sources span it and a group, so the
         // backend would fall back to My Library and refuse.
-        const store = createStore();
+        const store = withRunSession();
         store.set(searchableLibraryIdsAtom, [5]);
         render(fixture('create-items'), store);
         await act(async () => { mocks.target.pickCollection(42); });
@@ -620,7 +632,7 @@ describe('TableCard', () => {
     });
 
     it('keeps edits when the card is unmounted and mounted again in the same window', async () => {
-        const store = createStore();
+        const store = withRunSession();
         render(fixture('create-items'), store);
         expect(container.querySelector('input[aria-label="Table title"]')).toBeNull();
         await clickElement(container.querySelector('button[aria-label="Edit title"]'));
@@ -637,7 +649,7 @@ describe('TableCard', () => {
     });
 
     it('drops a count that lands after its card unmounted and the source changed', async () => {
-        const store = createStore();
+        const store = withRunSession();
         const finishers: Array<(value: unknown) => void> = [];
         mocks.resolveLibraryScope.mockImplementation(() => new Promise((resolve) => finishers.push(resolve)));
         render(fixture('create-items'), store);
@@ -1090,7 +1102,7 @@ describe('TableCard', () => {
         });
 
         it('keeps the checkbox as the user left it when the card mounts again', async () => {
-            const store = createStore();
+            const store = withRunSession();
             render(costedFixture('create-items'), store);
             await click('Next');
             await clickElement(runOption());
@@ -1151,13 +1163,79 @@ describe('TableCard', () => {
         it('warns when the balance does not reach, with a way to add credits', async () => {
             render({ ...costedFixture('create-items'), cost: { rows: 46, documents: 46, title_abstract: 0, no_input: 0, credits: 9.2 } });
             await click('Next');
-            const warning = container.querySelector('.table-card-footer-band[role="alert"]');
-            expect(warning?.textContent).toContain('Your 6 credits cover about 30 of 46 items.');
+            // A short balance is a status; only one that cannot fill anything is an alert.
+            const warning = container.querySelector('.table-card-footer-band-error[role="status"]');
+            // This backend takes no limit: the fill can only stop partway.
+            expect(warning?.textContent).toContain('This fill needs 9.2 credits and you have 6. It stops when your credits run out.');
+            expect(container.querySelector('.table-card-run-option')?.textContent).toBe('Fill the table now');
             await click('Add credits');
             expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('billing');
             // Creating without the fill costs nothing, so the warning goes.
             await clickElement(runOption());
             expect(container.querySelector('.table-card-footer-band')).toBeNull();
+        });
+
+        it('runs only the part a short balance pays for, as the decision row says', async () => {
+            const request = costedFixture('create-trial');
+            render({ ...request, cost: { rows: 46, documents: 46, title_abstract: 0, no_input: 0, credits: 9.2 } });
+            await click('Next');
+            // One band, red, with the way to credits; no fill action in it.
+            expect(bands()).toEqual(['Your 6 credits cover the first 30 of 46 items. The rest can be filled once you add credits.Add credits']);
+            expect(container.querySelector('.table-card-run-option')?.textContent).toBe('Fill the first 30 items now');
+            expect(receipt()).toBe('30 of 46 items · up to 6 credits');
+            // Thirty rows: the five-row trial still fits.
+            expect(controls()).toEqual(['Cancel', 'Back', 'Try 5 first', 'Create table']);
+            await click('Create table');
+            expect(sent).toHaveLength(1);
+            expect(sent[0]).toMatchObject({ choice: 'create_and_run', limit: 30 });
+            expect(sent[0]).not.toHaveProperty('trial');
+        });
+
+        it('offers Try 5 first beside Create table for a large fill, and sends the trial', async () => {
+            const { request, reply } = read('create-trial');
+            render(request);
+            await click('Next');
+            expect(bands()).toEqual([]);
+            expect(controls()).toEqual(['Cancel', 'Back', 'Try 5 first', 'Create table']);
+            await click('Try 5 first');
+            expect(sent).toEqual([reply]);
+        });
+
+        it('leaves the trial out for a small fill, a run left unticked, or a balance that cannot finish it', async () => {
+            const request = costedFixture('create-trial');
+            render({ ...request, cost: { rows: 12, documents: 12, title_abstract: 0, no_input: 0, credits: 2.4 } });
+            await click('Next');
+            expect(controls()).toEqual(['Cancel', 'Back', 'Create table']);
+            act(() => root?.unmount());
+            render(request);
+            await click('Next');
+            await clickElement(runOption());
+            expect(controls()).toEqual(['Cancel', 'Back', 'Create table']);
+            act(() => root?.unmount());
+            mocks.balance = 0.6;
+            try {
+                render(request);
+                await click('Next');
+                expect(container.querySelector('.table-card-run-option')?.textContent).toBe('Fill the first 3 items now');
+                expect(controls()).toEqual(['Cancel', 'Back', 'Create table']);
+            } finally {
+                mocks.balance = 6;
+            }
+        });
+
+        it('warns in red when the balance cannot pay for one item, and still creates and fills as ticked', async () => {
+            mocks.balance = 0;
+            try {
+                render(costedFixture('create-trial'));
+                await click('Next');
+                const warning = container.querySelector('.table-card-footer-band-error')!;
+                expect(warning.textContent).toBe('Filling uses Beaver credits: 0.2 per item. You have 0 credits.Get credits');
+                expect(controls()).toEqual(['Cancel', 'Back', 'Create table']);
+                await click('Create table');
+                expect(sent[0].choice).toBe('create_and_run');
+            } finally {
+                mocks.balance = 6;
+            }
         });
 
         it('in a short window, scrolls the fill warnings with the step and keeps the decision pinned', async () => {
@@ -1166,8 +1244,10 @@ describe('TableCard', () => {
                 render({ ...costedFixture('create-items'), cost: { rows: 46, documents: 44, title_abstract: 2, no_input: 0, credits: 9.2 } });
                 await click('Next');
                 const footer = container.querySelector('.table-card-footer')!;
-                const inBody = container.querySelectorAll('.table-card-body .table-card-body-bands .table-card-footer-band-warning');
-                expect(inBody).toHaveLength(2);
+                // One band: the short balance, in red.
+                const inBody = container.querySelectorAll('.table-card-body .table-card-body-bands .table-card-footer-band');
+                expect(inBody).toHaveLength(1);
+                expect(inBody[0].className).toContain('table-card-footer-band-error');
                 expect(footer.querySelector('.table-card-footer-band')).toBeNull();
                 expect(footer.querySelector('.table-card-decision')).not.toBeNull();
             } finally {
@@ -1184,7 +1264,7 @@ describe('TableCard', () => {
                 get: (id: number) => (id === 42 ? { id: 42, key: 'LABCOLL1', libraryID: 5, name: 'Lab papers' } : false),
                 getByLibraryAndKey: () => false,
             };
-            const store = createStore();
+            const store = withRunSession();
             store.set(searchableLibraryIdsAtom, [5]);
             render(costedFixture('create-items'), store);
             await act(async () => { mocks.target.pickCollection(42); });
@@ -1247,6 +1327,34 @@ describe('TableCard', () => {
             }
         });
 
+        it('after a source edit, offers the trial only when the balance can finish it', async () => {
+            mocks.resolveLibraryScope.mockResolvedValue({
+                resolved: { count: 40, total: 40, truncated: false, without_pdf: 4, sample: [] },
+                rows: Array.from({ length: 40 }, (_, i) => ({ item_id: `u-COLL${String(i).padStart(4, '0')}`, display_name: `C${i}` })),
+                name: 'Cash transfers',
+            });
+            render(costedFixture('create-trial'));
+            await act(async () => {
+                mocks.target.pickCollection(41);
+            });
+            await click('Next');
+            expect(receipt()).toMatch(/^Up to /);
+            expect(controls()).toEqual(['Cancel', 'Back', 'Try 5 first', 'Create table']);
+            act(() => root?.unmount());
+            mocks.balance = 0.4;
+            try {
+                render(costedFixture('create-trial'));
+                await act(async () => {
+                    mocks.target.pickCollection(41);
+                });
+                await click('Next');
+                // The estimate warns of nothing yet, but a trial of 5 would run out.
+                expect(controls()).toEqual(['Cancel', 'Back', 'Create table']);
+            } finally {
+                mocks.balance = 6;
+            }
+        });
+
         it('computes the cost on the card after a source edit, as an upper bound', async () => {
             mocks.resolveLibraryScope.mockResolvedValue({
                 resolved: { count: 40, total: 40, truncated: false, without_pdf: 4, sample: [] },
@@ -1273,7 +1381,7 @@ describe('TableCard', () => {
             const onStop = vi.fn();
             const request = costedFixture('create-items');
             // The card was answered up to its last step before the connection dropped.
-            const store = createStore();
+            const store = withRunSession();
             store.set(tableCardDraftsAtom, new Map([[request.card_id, { ...initialTableCardDraft(request), step: 'columns' as const }]]));
             sent = [];
             act(() => {
@@ -1316,7 +1424,7 @@ describe('TableCard', () => {
                 root.render(
                     React.createElement(
                         Provider,
-                        { store: createStore() },
+                        { store: withRunSession() },
                         React.createElement(TableFillCard, { request, onSubmit: (r: WSTableCardResponse) => sent.push(r), ...props }),
                     ),
                 );
@@ -1346,12 +1454,15 @@ describe('TableCard', () => {
             // The decision row: what Fill table covers, and the receipt.
             expect(container.querySelector('.table-card-decision-label')?.textContent).toBe('Fill 2 columns');
             expect(container.querySelector('.table-card-receipt')?.textContent).toBe('32 items · 6.1 credits');
-            // Bands: the balance (6) does not cover the plan, and two items have no full text.
-            const bands = Array.from(container.querySelectorAll('.table-card-footer-band-warning')).map((band) => band.textContent);
-            expect(bands).toHaveLength(2);
-            expect(bands[0]).toContain('Your 6 credits cover about');
-            expect(bands[0]).toContain('Add credits');
-            expect(bands[1]).toContain('2 items have no full text and are read from their abstracts.');
+            // One band: the balance (6) does not cover the plan, in red. The two
+            // items without full text wait for a band of their own until it does.
+            const bands = Array.from(container.querySelectorAll('.table-card-footer-band'));
+            expect(bands).toHaveLength(1);
+            expect(bands[0].className).toContain('table-card-footer-band-error');
+            // This backend takes no limit: the fill can only stop partway.
+            expect(bands[0].textContent).toContain('This fill needs 6.1 credits and you have 6. It stops when your credits run out.');
+            expect(bands[0].textContent).toContain('Add credits');
+            expect(controls()).toEqual(['Cancel', 'Fill table']);
             await click('Add credits');
             expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('billing');
             // Nothing on it is editable.
@@ -1377,7 +1488,7 @@ describe('TableCard', () => {
             try {
                 renderFill(request);
                 const footer = container.querySelector('.table-card-footer')!;
-                expect(container.querySelectorAll('.table-card-body .table-card-body-bands .table-card-footer-band-warning')).toHaveLength(2);
+                expect(container.querySelectorAll('.table-card-body .table-card-body-bands .table-card-footer-band')).toHaveLength(1);
                 expect(footer.querySelector('.table-card-footer-band')).toBeNull();
                 expect(footer.querySelector('.table-card-decision')).not.toBeNull();
                 act(() => root?.unmount());
@@ -1404,7 +1515,7 @@ describe('TableCard', () => {
             renderFill(request, { disabled: true, heldCaption: 'You can answer as soon as Beaver reconnects.', onStop });
             expect(container.querySelector('.table-card-footer-band-pending')?.textContent).toContain('as soon as Beaver reconnects');
             // The held band replaces the warnings.
-            expect(container.querySelector('.table-card-footer-band-warning')).toBeNull();
+            expect(container.querySelector('.table-card-footer-band-error')).toBeNull();
             expect(button('Fill table')).toBeUndefined();
             await click('Stop');
             expect(onStop).toHaveBeenCalled();
@@ -1414,7 +1525,7 @@ describe('TableCard', () => {
         it('says a changed column reads every paper again, and approves only the trial with Try 5 first', async () => {
             const { request, reply } = read('fill-trial');
             renderFill(request);
-            const bands = Array.from(container.querySelectorAll('.table-card-footer-band-warning')).map((band) => band.textContent);
+            const bands = Array.from(container.querySelectorAll('.table-card-footer-band')).map((band) => band.textContent);
             expect(bands).toEqual([
                 'Each paper is read again, so filling one column costs as much as filling all of them. Finish your column changes first, then try 5 rows to check the answers.',
             ]);
@@ -1424,6 +1535,27 @@ describe('TableCard', () => {
             expect(sent).toEqual([reply]);
             // One answer per card.
             expect(button('Fill table')!.disabled).toBe(true);
+        });
+
+        it('shows one band: the short balance over the refill alert, the refill alert over items without full text', () => {
+            const { request } = read('fill-trial');
+            const mixed = { ...request, cost: { rows: 26, documents: 20, title_abstract: 6, no_input: 0, credits: 4.3 } };
+            renderFill(mixed);
+            expect([...container.querySelectorAll('.table-card-footer-band')].map((band) => band.textContent)).toEqual([
+                'Each paper is read again, so filling one column costs as much as filling all of them. Finish your column changes first, then try 5 rows to check the answers.',
+            ]);
+            act(() => root?.unmount());
+            mocks.balance = 2;
+            try {
+                renderFill(mixed);
+                const shown = container.querySelectorAll('.table-card-footer-band');
+                expect(shown).toHaveLength(1);
+                expect(shown[0].className).toContain('table-card-footer-band-error');
+                // Without the alert beside it, the trial is quiet again.
+                expect(button('Try 5 first')!.className).toContain('variant-ghost-secondary');
+            } finally {
+                mocks.balance = 6;
+            }
         });
 
         it('fills the whole plan with Fill table when a trial is on offer', async () => {
@@ -1436,7 +1568,7 @@ describe('TableCard', () => {
         it('without a trial on offer, leaves it out of the alert and the controls', () => {
             const { request } = read('fill-trial');
             renderFill({ ...request, trial_rows: null });
-            expect(container.querySelector('.table-card-footer-band-warning')?.textContent).toBe(
+            expect(container.querySelector('.table-card-footer-band')?.textContent).toBe(
                 'Each paper is read again, so filling one column costs as much as filling all of them. Finish your column changes first.',
             );
             expect(controls()).toEqual(['Cancel', 'Fill table']);
@@ -1445,8 +1577,59 @@ describe('TableCard', () => {
         it('keeps the trial quiet, without the alert, on a fill that reads no answered paper again', () => {
             const { request } = read('fill-trial');
             renderFill({ ...request, rereads: 0 });
-            expect(container.querySelector('.table-card-footer-band-warning')).toBeNull();
+            expect(container.querySelector('.table-card-footer-band')).toBeNull();
             expect(button('Try 5 first')!.className).toContain('variant-ghost-secondary');
+        });
+
+        it('fills only the part a short balance pays for with its primary button', async () => {
+            const { request, reply } = read('fill-limit');
+            mocks.balance = 1.45;
+            try {
+                renderFill(request);
+                const band = container.querySelector('.table-card-footer-band-error')!;
+                // Every row priced as a document (6.1 / 30 at most), the balance surely pays for 7 rows.
+                expect(band.textContent).toContain('Your 1.45 credits cover the first 7 of 32 items. The rest can be filled once you add credits.');
+                expect(container.querySelector('.table-card-receipt')?.textContent).toBe('7 of 32 items · up to 1.42 credits');
+                expect(controls()).toEqual(['Cancel', 'Try 5 first', 'Fill 7 of 32']);
+                await click('Fill 7 of 32');
+                expect(sent).toEqual([reply]);
+            } finally {
+                mocks.balance = 6;
+            }
+        });
+
+        it('drops a trial the balance cannot finish', () => {
+            const { request } = read('fill-limit');
+            mocks.balance = 1;
+            try {
+                renderFill(request);
+                expect(controls()).toEqual(['Cancel', 'Fill 4 of 32']);
+            } finally {
+                mocks.balance = 6;
+            }
+        });
+
+        it('offers the way to credits in place of Fill when the balance cannot pay for one item', async () => {
+            const { request } = read('fill-limit');
+            mocks.balance = 0.01;
+            try {
+                renderFill(request);
+                // Before the prices are known a mixed fill might still pay for an abstract.
+                expect(controls()).toContain('Fill table');
+                (globalThis as any).Zotero.Beaver = { tableFills: { pricing: async () => ({ document: 0.2, title_abstract: 0.05 }) } };
+                act(() => root?.unmount());
+                await act(async () => renderFill(request));
+                const band = container.querySelector('.table-card-footer-band-error');
+                expect(band?.textContent).toBe('Filling uses Beaver credits: 0.2 per item. You have 0.01 credits.');
+                expect(band?.getAttribute('role')).toBe('alert');
+                expect(controls()).toEqual(['Cancel', 'Add credits']);
+                await click('Add credits');
+                expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('billing');
+                expect(sent).toEqual([]);
+            } finally {
+                mocks.balance = 6;
+                delete (globalThis as any).Zotero.Beaver;
+            }
         });
 
         it('declines with instructions from the cancel view', async () => {

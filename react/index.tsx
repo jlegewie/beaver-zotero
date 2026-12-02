@@ -1,6 +1,6 @@
 import { regenerateFromRunAtom } from './atoms/agentRunAtoms';
 import { watchJobCalls } from './atoms/jobCalls';
-import { threadAdmissionAtom, threadConflictAtom } from './runtime/threadAdmission';
+import { threadAdmissionAtom, threadConflictAtom } from '../src/services/agentRuns/threadAdmission';
 import { openPreferencesWindow } from './ui/openPreferencesWindow';
 import { attachThreadAdmission } from "./runtime/threadAdmission";
 import { threadEntitiesAtom } from './atoms/threadList';
@@ -29,7 +29,8 @@ import { createZoteroDataProvider, registerZoteroDataProvider } from '../src/ser
 import { configurePDFForBeaver } from '../src/utils/configurePDFForBeaver';
 import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
 import type { AgentAction } from './agents/agentActions';
-import { closeWSConnectionForShutdownAtom } from './atoms/agentRunAtoms';
+import { attachWindowRunSession } from './runtime/windowRunSession';
+import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
 import { buildZoteroApplicationState } from './atoms/applicationState';
 import { sessionAtom } from './atoms/auth';
 import { isBackgroundWorkerRunningAtom } from './atoms/backgroundExtraction';
@@ -45,6 +46,8 @@ import { currentNoteItemAtom } from './atoms/zoteroContext';
 import FloatingPopupRoot from './components/FloatingPopupRoot';
 import PreferencesWindow from './components/PreferencesWindow';
 import WindowSidebar from './components/WindowSidebar';
+import SidebarErrorBoundary from './components/SidebarErrorBoundary';
+import RenderErrorBoundary from '@beaver/agent-ui/chat/RenderErrorBoundary';
 import TableTabView, { type TableViewCommands } from './components/tables/TableTabView';
 import type { TableRef } from '../src/services/artifacts/tableItemIdentity';
 import type { TableFocusTarget, TableTabHandle, TableTabMountOptions, TableTabRequest } from '../src/ui/tableTabTypes';
@@ -259,7 +262,11 @@ export { renderSidebar };
  * Uses this renderer’s own store and chat connection.
  */
 export function renderWindowSidebar(domElement: HTMLElement) {
-    return mountSurface(domElement, <WindowSidebar />);
+    return mountSurface(domElement, (
+        <SidebarErrorBoundary>
+            <WindowSidebar />
+        </SidebarErrorBoundary>
+    ));
 }
 
 /**
@@ -307,7 +314,22 @@ export function renderTableTab(
     // A table window's renderer has no chat: it follows fill jobs here, so its
     // balance leaves out what fills in other windows hold.
     watchChatFills();
-    mountSurface(domElement, <TableTabView tableRef={tableRef} options={options} warnings={warnings} commandsRef={commands} />);
+    // A table that fails to render shows a notice instead of an empty tab.
+    // Its surface has no report form, so the notice offers the support email.
+    mountSurface(domElement, (
+        <RenderErrorBoundary
+            scope="table"
+            summary="This table couldn't be shown."
+            detail="Your table is saved. Close it and open it again."
+            reportable={false}
+            layout="page"
+            wrapFallback={(notice) => (
+                <div className="h-full w-full display-flex flex-col justify-center overflow-y-auto">{notice}</div>
+            )}
+        >
+            <TableTabView tableRef={tableRef} options={options} warnings={warnings} commandsRef={commands} />
+        </RenderErrorBoundary>
+    ));
     return {
         setWarning(next) {
             if (next === warning) return;
@@ -367,26 +389,13 @@ export async function cleanupTemporaryAnnotations() {
     await BeaverTemporaryAnnotations.cleanupAll();
 }
 
-/**
- * Close this window's agent connection. Called synchronously from esbuild
- * shutdown hooks — must not add an await to teardown.
- *
- * `rememberInterruptedThread` records the cut-off thread for the next session
- * to offer. The caller decides — see `onMainWindowUnload`: closing one of
- * several windows leaves Beaver running, so an offer announcing that it closed
- * would be plainly wrong.
- */
-export function closeAgentConnection(
-    reason: string,
-    options?: { rememberInterruptedThread?: boolean },
-) {
-    store.set(closeWSConnectionForShutdownAtom, reason, options);
-}
-
 /** Called by the plugin before mounting any surface. */
 export function initializeRuntime(runtime: WindowRuntime) {
     registerWindowTestCommands(runtime, inspectRuntime);
     initializeWindowRuntime(runtime);
+    // Before anything that reads or clears the chat: its state is the session's.
+    // A table window shows one table and has no chat, so it runs no session.
+    if (runtime.kind !== "table") attachWindowRunSession(runtime);
     Zotero.Beaver.runtime.addWindowCleanup(runtime, registerTableLocalCommands(runtime.hostWindow, runtime.id, { activateCitation: activateStoredCitation }));
     runtime.hostWindow.__beaverJotaiStore = store;
     if (!getTransportConfigurationError()) attachAccountProjection(runtime);
@@ -396,6 +405,7 @@ export function initializeRuntime(runtime: WindowRuntime) {
     // A table window shows one table: it has no chat, so it follows no thread.
     if (runtime.kind === "table") return;
     attachThreadProjection(runtime);
+    attachDeferredDiffPreview(runtime);
     attachThreadAdmission(runtime);
 }
 

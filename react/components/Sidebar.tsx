@@ -6,7 +6,7 @@ import CreditConfirmationPanel from "./input/CreditConfirmationPanel"
 import TableCardPanel from "./tables/card/TableCardPanel"
 import { pendingApprovalsAtom } from '../agents/agentActions';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
-import { isThreadParkedAtom, setAsideParkedCardsAtom } from '../atoms/parkedRuns';
+import { isThreadParkedAtom, setAsideParkedCardsAtom } from '../../src/services/agentRuns/parkedRuns';
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
 import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { pendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
@@ -29,6 +29,8 @@ import DragDropWrapper from './input/DragDropWrapper';
 import DialogContainer from './dialog/DialogContainer';
 import ThreadListView from './ThreadListView';
 import CreditInfoBar from './input/CreditInfoBar';
+import { PaymentPastDueLine } from './billing/PaymentPastDueBanner';
+import { paymentPastDueNoticeAtom } from '../atoms/profile';
 import DowngradeAcknowledgmentPage from './pages/DowngradeAcknowledgmentPage';
 import { store } from '../store';
 import { chatAccessGateAtom } from '../atoms/chatAccess';
@@ -45,6 +47,8 @@ import { FindQueryProvider } from '@beaver/agent-ui/chat/findContext';
 import { FindInChatControlsProvider, useFindInChat } from '../hooks/useFindInChat';
 import FindBar from './ui/FindBar';
 import { chatLineSpacingAtom, CHAT_LINE_SPACING } from '../atoms/preferences';
+import RenderErrorBoundary from '@beaver/agent-ui/chat/RenderErrorBoundary';
+import { currentThreadIdAtom } from '../atoms/threads';
 
 interface SidebarProps {
     location: 'library' | 'reader';
@@ -208,10 +212,12 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
     const chatAccessGate = useAtomValue(chatAccessGateAtom);
     const isMigratingData = useAtomValue(isMigratingDataAtom);
     const isThreadListView = useAtomValue(isThreadListViewAtom);
+    const currentThreadId = useAtomValue(currentThreadIdAtom);
     const setIsThreadListView = useSetAtom(isThreadListViewAtom);
 
     const allWarnings = useAtomValue(threadWarningsAtom);
     const creditInfoWarning = allWarnings.findLast((w) => w.type === 'credit_info');
+    const pastDueNotice = useAtomValue(paymentPastDueNoticeAtom);
     const isFirstRunVisible = useAtomValue(isFirstRunVisibleAtom);
     const isWhereToStartVisible = useAtomValue(whereToStartVisibleAtom);
 
@@ -425,7 +431,23 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                         it does without find-in-chat. */}
                     {isThreadView ? (
                         <FindQueryProvider query={find.activeQuery}>
-                            <ThreadView ref={setMessagesContainerRef} />
+                            {/* Messages have their own boundaries; this one catches the
+                                thread view itself, keeping the header and composer. */}
+                            <RenderErrorBoundary
+                                scope="thread"
+                                summary="This chat couldn't be shown."
+                                detail="Start a new chat, or open another one from your chat history."
+                                threadId={currentThreadId}
+                                resetKey={currentThreadId}
+                                layout="page"
+                                wrapFallback={(notice) => (
+                                    <div className="flex-1 min-h-0 overflow-y-auto scrollbar display-flex flex-col justify-center">
+                                        {notice}
+                                    </div>
+                                )}
+                            >
+                                <ThreadView ref={setMessagesContainerRef} />
+                            </RenderErrorBoundary>
                         </FindQueryProvider>
                     ) : (
                         <HomePage isWindow={isWindow} inputRef={inputRef} />
@@ -479,8 +501,14 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                     )}
                 </div>
 
-                {/* Credit info bar - always visible at bottom */}
-                {creditInfoWarning && (
+                {/* Credit info bar - always visible at bottom. In a chat, a failing
+                    payment takes the slot: it is usually why credits run low. The
+                    home screen shows its own card instead. */}
+                {isThreadView && pastDueNotice ? (
+                    <div className="flex-none px-2 pb-1 -mt-3">
+                        <PaymentPastDueLine notice={pastDueNotice} />
+                    </div>
+                ) : creditInfoWarning && (
                     <div className="flex-none px-2 pb-1 -mt-3">
                         <CreditInfoBar warning={creditInfoWarning} />
                     </div>

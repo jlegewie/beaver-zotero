@@ -5,13 +5,14 @@ import { logger } from '@beaver/agent-core/platform/logger';
 
 const WEBAPP_BASE_URL = (process.env.WEBAPP_BASE_URL || '').replace(/\/$/, '');
 
-export type BillingAction = 'subscribe' | 'buyCredits' | 'manageSubscription' | 'upgradeSubscription';
+export type BillingAction = 'subscribe' | 'buyCredits' | 'manageSubscription' | 'upgradeSubscription' | 'fixPayment';
 
 const ACTION_ERROR_MESSAGES: Record<BillingAction, string> = {
     subscribe: "Couldn't open checkout. Please try again.",
     buyCredits: "Couldn't open checkout. Please try again.",
     manageSubscription: "Couldn't open the billing portal. Please try again.",
     upgradeSubscription: "Couldn't open the upgrade page. Please try again or use Manage.",
+    fixPayment: "Couldn't open the payment page. Please try again.",
 };
 
 export function useBilling() {
@@ -80,7 +81,8 @@ export function useBilling() {
         }
     }, []);
 
-    const manageSubscription = useCallback(async () => {
+    /** Opens the Stripe customer portal. Resolves true once it opened. */
+    const manageSubscription = useCallback(async (): Promise<boolean> => {
         setIsLoading(true);
         setError(null);
         try {
@@ -88,9 +90,30 @@ export function useBilling() {
                 `${WEBAPP_BASE_URL}/checkout/return`
             );
             Zotero.launchURL(portal_url);
+            return true;
         } catch (e: any) {
             logger(`useBilling: manageSubscription error - ${e?.message}`, 1);
             setError('manageSubscription');
+            return false;
+        } finally {
+            setIsLoading(false);
+        }
+    }, []);
+
+    /** Opens the page that pays a failed subscription payment. Resolves true once it opened. */
+    const fixPayment = useCallback(async (): Promise<boolean> => {
+        setIsLoading(true);
+        setError(null);
+        try {
+            const { url } = await accountService.createPaymentRecoverySession(
+                `${WEBAPP_BASE_URL}/checkout/return`
+            );
+            Zotero.launchURL(url);
+            return true;
+        } catch (e: any) {
+            logger(`useBilling: fixPayment error - ${e?.message}`, 1);
+            setError('fixPayment');
+            return false;
         } finally {
             setIsLoading(false);
         }
@@ -113,5 +136,5 @@ export function useBilling() {
         }
     }, []);
 
-    return { subscribe, buyCredits, manageSubscription, upgradeSubscription, isLoading, error: errorState?.message ?? null, errorAction: errorState?.action ?? null, plans, plansLoading, plansError, fetchPlans };
+    return { subscribe, buyCredits, manageSubscription, upgradeSubscription, fixPayment, isLoading, error: errorState?.message ?? null, errorAction: errorState?.action ?? null, plans, plansLoading, plansError, fetchPlans };
 }

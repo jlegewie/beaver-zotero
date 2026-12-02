@@ -1,18 +1,22 @@
 /**
- * The run host of a Zotero renderer: what the run engine reaches in the window
- * it runs for (selections, popups and dialogs, display enrichment of stream
- * events, and the window-side effects of a run).
+ * A Zotero renderer as the viewer of its run session: what the session reaches
+ * in the window it runs for (selections, popups and dialogs, agent actions,
+ * display enrichment of stream events, and the window-side effects of a run).
  */
 
-import type { Getter, Setter } from 'jotai';
-import { store } from '../store';
+import type { createStore, Setter } from 'jotai';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { WSMissingZoteroDataEvent } from '@beaver/agent-core/protocol/agentProtocol';
+import { pendingApprovalFromRequest, type PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { extractZoteroReferencesFromToolCall } from '@beaver/agent-core/run-state/toolLabels';
-import type { RunHost, UndoConfirmResult } from '../agentRuns/runHost';
-import type { AgentRun } from '@beaver/agent-core/agents/types';
-import { collectTableArtifacts } from '@beaver/agent-core/run-state/tableResults';
+import type { UndoConfirmResult } from '../../src/services/agentRuns/runHost';
+import type { RunGate, RunViewer } from '../../src/services/agentRuns/runViewer';
+import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import { isSidebarVisibleAtom } from '../atoms/ui';
+import { chatFillsAtom } from '@beaver/agent-core/run-state/tableChatFills';
+import { mergePageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
+import { zoteroDialogs } from '../host/zotero/dialogs';
 import { getHostWindow, tryGetWindowRuntime } from './windowRuntime';
 import { selectedModelAtom } from '../atoms/models';
 import { userIdAtom } from '../atoms/auth';
@@ -31,7 +35,7 @@ import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
 import { leaveJobWait } from '../atoms/jobLeave';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
-import { notifyBatchApproval, notifyCreditConfirmation, notifyRunComplete, notifyUserQuestion } from '../../src/services/systemNotifications';
+import { clearDiffPreviewNoteKey, noteLibraryIdFromActionData, updateDiffPreviewForNote } from '../utils/diffPreviewCoordinator';
 import { processToolReturnResults } from '../agents/toolResultProcessing';
 import { upgradeToolReturn } from '../compat/legacyToolResults';
 import { loadItemDataForAgentActions, autoApplyAnnotationAgentActions } from '../utils/agentActionUtils';
@@ -44,6 +48,13 @@ import { wasItemAddedBeforeLastSync } from '../utils/sourceUtils';
 import { getAppliedPdfAnnotationCount } from '../agents/agentActionCounts';
 import {
     AgentAction,
+    addAgentActionsAtom,
+    upsertAgentActionsAtom,
+    threadAgentActionsAtom,
+    recordUndeliveredActionsAtom,
+    resumeUnrecordedResultsAtom,
+    retryUnrecordedActionsNow,
+    withUnrecordedResults,
     isAnnotationAgentAction,
     isEditAnnotationsAgentAction,
     isEditMetadataAgentAction,
@@ -62,93 +73,6 @@ import {
     hasAppliedBulkAnnotations,
     isCreateAnnotationsAgentAction,
 } from '../agents/agentActions';
-import { undoEditMetadataAction } from '../utils/editMetadataActions';
-import { undoCreateItemAction } from '../utils/createItemActions';
-import { undoImportItemAction } from '../utils/importItemActions';
-import { undoCreateCollectionAction } from '../utils/createCollectionActions';
-import { undoOrganizeItemsAction } from '../utils/organizeItemsActions';
-import { undoManageTagsAction } from '../utils/manageTagsActions';
-import { undoManageCollectionsAction } from '../utils/manageCollectionsActions';
-import { undoMergeItemsAction } from '../utils/mergeItemsActions';
-import { undoEditNoteAction, undoEditNoteBatchAction } from '../utils/editNoteActions';
-import { undoCreateNoteAction } from '../utils/createNoteActions';
-import { undoCreateAnnotationsAction } from '../utils/createAnnotationsActions';
-import { undoEditAnnotationsAction } from '../utils/editAnnotationsActions';
-
-/**
- * Undo all applied agent actions from removed runs in reverse chronological order.
- *
- * A single ordered loop is required because actions have cross-type dependencies.
- * Undoing in reverse chronological order restores the original state.
- *
- * Per-action failures are logged and do not stop the loop.
- */
-async function undoAppliedActionsInReverse(actions: AgentAction[]): Promise<void> {
-    // Filter applied actions, keeping their original array position as the
-    // tiebreaker for chronological ordering.
-    const indexed = actions
-        .map((action, index) => ({ action, index }))
-        .filter(({ action }) => {
-            if (isCreateAnnotationsAgentAction(action)) {
-                return hasAppliedBulkAnnotations(action);
-            }
-            if (isAnnotationAgentAction(action)) {
-                return hasAppliedZoteroItem(action);
-            }
-            return action.status === 'applied';
-        });
-
-    // Sort reverse-chronologically by `created_at`, falling back to array
-    // position (which reflects insertion order in threadAgentActionsAtom).
-    indexed.sort((a, b) => {
-        const ta = a.action.created_at ? Date.parse(a.action.created_at) : NaN;
-        const tb = b.action.created_at ? Date.parse(b.action.created_at) : NaN;
-        if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb - ta;
-        return b.index - a.index;
-    });
-
-    for (const { action } of indexed) {
-        try {
-            if (isCreateAnnotationsAgentAction(action)) {
-                await undoCreateAnnotationsAction(action);
-            } else if (isEditAnnotationsAgentAction(action)) {
-                // Preserve fields the user manually modified after apply, as
-                // the other edit-action retry paths do.
-                await undoEditAnnotationsAction(action, false);
-            } else if (isAnnotationAgentAction(action)) {
-                const ref = action.result_data as ZoteroItemReference | undefined;
-                if (!ref) continue;
-                const resolved = await resolveItemReference(ref);
-                if (resolved.status === 'found') await resolved.item.eraseTx();
-            } else if (isEditMetadataAgentAction(action)) {
-                // false = preserve fields the user manually modified after apply
-                await undoEditMetadataAction(action, false);
-            } else if (isEditNoteAgentAction(action)) {
-                await undoEditNoteAction(action);
-            } else if (isEditNoteBatchAgentAction(action)) {
-                await undoEditNoteBatchAction(action);
-            } else if (isCreateItemAgentAction(action)) {
-                await undoCreateItemAction(action);
-            } else if (isImportItemAgentAction(action)) {
-                await undoImportItemAction(action);
-            } else if (isCreateCollectionAgentAction(action)) {
-                await undoCreateCollectionAction(action);
-            } else if (isOrganizeItemsAgentAction(action)) {
-                await undoOrganizeItemsAction(action);
-            } else if (isManageTagsAgentAction(action)) {
-                await undoManageTagsAction(action);
-            } else if (isManageCollectionsAgentAction(action)) {
-                await undoManageCollectionsAction(action);
-            } else if (isCreateNoteAgentAction(action)) {
-                await undoCreateNoteAction(action);
-            } else if (action.action_type === 'merge_items') {
-                await undoMergeItemsAction(action);
-            }
-        } catch (error) {
-            logger(`undoAppliedActionsInReverse: Failed to undo action ${action.id} (${action.action_type}): ${error}`, 1);
-        }
-    }
-}
 
 /** Applied actions a retry would remove, by kind, for the undo confirmation. */
 interface ActionsToUndo {
@@ -187,6 +111,10 @@ function appliedActionsByKind(actions: AgentAction[]): ActionsToUndo {
     };
 }
 
+/** Why a retry of a response that wrote tables asks first. */
+const TABLES_NOTE = 'This response created or filled tables. Retrying leaves those tables unchanged, '
+    + 'but Beaver might create or fill a table again. To go back, use Version history in the table.';
+
 /**
  * Prompt user to confirm undoing applied agent actions during regeneration.
  * Shows a combined dialog listing all types of changes that will be undone.
@@ -194,18 +122,12 @@ function appliedActionsByKind(actions: AgentAction[]): ActionsToUndo {
  * or 'cancel' to abort regeneration entirely.
  *
  * Table changes are never undone here: a fill's answers cost credits, and each
- * table keeps its own version history. `tablesChanged` only adds a note saying
- * so, since the dialog otherwise reads as undoing everything the response did.
+ * table keeps its own version history. A retry that removes runs which wrote
+ * tables still asks, since the retried response may write them again.
  */
-function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult {
+function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult {
     const actions = appliedActionsByKind(actionsInRemovedRuns);
     const { annotations, annotationEdits, metadataEdits, noteEdits, createItems, createCollections, organizeItems, manageTags, manageCollections, createNotes, mergeItems } = actions;
-    const totalActions = annotations.length + annotationEdits.length + metadataEdits.length +
-                         noteEdits.length + createItems.length + createCollections.length + organizeItems.length +
-                         manageTags.length + manageCollections.length + createNotes.length + mergeItems.length;
-
-    if (totalActions === 0) return 'skip';
-    const tablesChanged = collectTableArtifacts(removedRuns).length > 0;
 
     // Build a list of changes
     const changeLines: string[] = [];
@@ -257,10 +179,14 @@ function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], removedR
         changeLines.push(`• ${mergeItems.length} duplicate merge${mergeItems.length === 1 ? '' : 's'}`);
     }
 
+    if (changeLines.length === 0) {
+        if (!tablesChanged) return 'skip';
+        const retry = zoteroDialogs.confirm({ title: 'Retry?', text: TABLES_NOTE, confirmLabel: 'Retry', window: win });
+        return retry ? 'skip' : 'cancel';
+    }
+
     const title = 'Retry?';
-    const tablesNote = tablesChanged
-        ? '\n\nChanges to tables are kept. To go back, use Version history in the table.'
-        : '';
+    const tablesNote = tablesChanged ? `\n\n${TABLES_NOTE}` : '';
     const message = `The following changes were applied and can be undone:\n\n${changeLines.join('\n')}${tablesNote}\n\nUndo them and retry, or retry without undoing?`;
 
     const buttonIndex = Zotero.Prompt.confirm({
@@ -300,11 +226,11 @@ type MissingItemReason =
  * Determine why an item is missing from the backend.
  * Returns the most likely reason based on item status checks.
  */
-async function determineMissingReason(ref: ZoteroItemReference, userId: string | null): Promise<MissingItemReason> {
+async function determineMissingReason(view: Store, ref: ZoteroItemReference, userId: string | null): Promise<MissingItemReason> {
     try {
         // Get searchable libraries from store
-        const searchableLibraryIds = store.get(searchableLibraryIdsAtom);
-        const syncWithZotero = store.get(syncWithZoteroAtom);
+        const searchableLibraryIds = view.get(searchableLibraryIdsAtom);
+        const syncWithZotero = view.get(syncWithZoteroAtom);
         const resolvedLibraryId = resolveLibraryRef(ref);
         if (!resolvedLibraryId) {
             return 'library_unavailable';
@@ -385,6 +311,7 @@ const MISSING_REASON_MESSAGES: Record<MissingItemReason, string> = {
  * Determines reasons for all items and creates a warning with a list of reasons and counts.
  */
 async function handleMissingZoteroData(
+    view: Store,
     event: WSMissingZoteroDataEvent,
     userId: string | null,
     addWarning: (params: { run_id: string; type: string; message: string; data?: Record<string, unknown> }) => void
@@ -395,7 +322,7 @@ async function handleMissingZoteroData(
     const reasons = await Promise.all(
         event.items.map(async (item) => ({
             item,
-            reason: await determineMissingReason(item, userId)
+            reason: await determineMissingReason(view, item, userId)
         }))
     );
     logger('handleMissingZoteroData: reasons', reasons, 1);
@@ -452,38 +379,78 @@ async function handleMissingZoteroData(
     });
 }
 
-/** The run host for this renderer. */
-export function createWindowRunHost(): RunHost {
-    return {
-        windowId: () => tryGetWindowRuntime()?.id,
-        getModel: (get: Getter) => get(selectedModelAtom),
-        getUserId: (get: Getter) => get(userIdAtom),
-        navigationSeq: (get: Getter) => get(threadNavigationSeqAtom),
-        actionChanges: (get: Getter, actionId: string) => get(mergeItemsChoicesAtom)[actionId],
+type Store = ReturnType<typeof createStore>;
 
-        notify: (set, notice) => set(addPopupMessageAtom, notice),
-        addWarning: (set, warning) => set(addWarningAtom, warning),
-        reportMissingZoteroData: (set, event) => {
+/**
+ * Show the session's pending edits of the notes `approvals` target in the note
+ * editor, once per note. A target may be named portably only, so its library
+ * is resolved rather than read off the numeric id.
+ */
+function refreshNotePreviews(approvals: readonly PendingApproval[]): void {
+    const notes = new Map<string, { libraryId: number; zoteroKey: string }>();
+    for (const approval of approvals) {
+        if (approval.actionType !== 'edit_note' && approval.actionType !== 'edit_note_batch') continue;
+        const libraryId = noteLibraryIdFromActionData(approval.actionData);
+        const zoteroKey = approval.actionData?.zotero_key;
+        if (libraryId == null || !zoteroKey) continue;
+        notes.set(`${libraryId}-${zoteroKey}`, { libraryId, zoteroKey });
+    }
+    for (const { libraryId, zoteroKey } of notes.values()) updateDiffPreviewForNote(libraryId, zoteroKey);
+}
+
+/** The renderer whose store is `view`, as the viewer of its run session. */
+export function createWindowRunViewer(view: Store): RunViewer {
+    /**
+     * The window's setter, behind a run's gate: each write happens only while
+     * that run still owns the chat.
+     */
+    const windowSet = (gate: RunGate): Setter => ((...args: Parameters<Setter>) => {
+        let result: unknown;
+        gate(() => { result = (view.set as Setter)(...args); });
+        return result;
+    }) as Setter;
+    return {
+        hostWindow: () => {
+            const runtime = tryGetWindowRuntime(true);
+            return runtime && !runtime.hostWindow.closed ? runtime.hostWindow : null;
+        },
+        sidebarVisible: () => view.get(isSidebarVisibleAtom) === true,
+        getModel: () => view.get(selectedModelAtom),
+        getUserId: () => view.get(userIdAtom),
+        navigationSeq: () => view.get(threadNavigationSeqAtom),
+        actionChanges: (actionId: string) => view.get(mergeItemsChoicesAtom)[actionId],
+        agentActions: () => view.get(threadAgentActionsAtom),
+        chatFillSnapshot: (jobId: string) => view.get(chatFillsAtom).get(jobId)?.snapshot,
+        externalReferences: () => ({
+            externalRefs: view.get(externalReferenceMappingAtom),
+            externalItemMapping: view.get(externalReferenceItemMappingAtom),
+        }),
+
+        notify: (gate, notice) => windowSet(gate)(addPopupMessageAtom, notice),
+        addWarning: (gate, warning) => windowSet(gate)(addWarningAtom, warning),
+        reportMissingZoteroData: (gate, event) => {
             handleMissingZoteroData(
+                view,
                 event,
-                store.get(userIdAtom),
-                (params) => set(addWarningAtom, params),
+                view.get(userIdAtom),
+                (params) => windowSet(gate)(addWarningAtom, params),
             ).catch(err =>
                 logger(`WS onMissingZoteroData: Failed to handle missing data: ${err}`, 1)
             );
         },
-        confirmUndo: (actions, removedRuns, win) => confirmUndoAppliedActions(actions, removedRuns, win),
-        // Resolved when called, not when the host is built.
-        notifyRunComplete: () => notifyRunComplete(),
-        notifyCreditConfirmation: (event) => notifyCreditConfirmation(event),
-        notifyBatchApproval: (event) => notifyBatchApproval(event),
-        notifyUserQuestion: (event) => notifyUserQuestion(event),
+        confirmUndo: (actions, tablesChanged, win) => confirmUndoAppliedActions(actions, tablesChanged, win),
 
+        approvalRequested: (event) => refreshNotePreviews([pendingApprovalFromRequest(event)]),
+        approvalsRemoved: (removed) => refreshNotePreviews(removed),
+        approvalsCleared: () => {
+            dismissDiffPreview();
+            clearDiffPreviewNoteKey();
+        },
         dismissDiffPreview: () => dismissDiffPreview(),
         reloadThread: (threadId, userId) =>
-            store.set(loadThreadAtom, { user_id: userId, threadId, preserveDraft: true }),
-        dropPromptEditDrafts: (set: Setter, runIds) => {
-            set(promptEditDraftsAtom, (prev) => {
+            view.set(loadThreadAtom, { user_id: userId, threadId, preserveDraft: true }),
+        dropPromptEditDrafts: (gate, runIds) => {
+            windowSet(gate)(promptEditDraftsAtom, (prev) => {
                 const next = { ...prev };
                 let changed = false;
                 for (const id of runIds) {
@@ -500,18 +467,20 @@ export function createWindowRunHost(): RunHost {
             // backoff or the OS online event hasn't cleared it), force a
             // refresh so the header indicator drops promptly instead of
             // lingering until the next backoff tick.
-            if (store.get(profileSyncStatusAtom).kind !== 'ok') {
+            if (view.get(profileSyncStatusAtom).kind !== 'ok') {
                 triggerProfileRefresh();
             }
+            // Re-send acknowledgements of applied actions the server has yet to record.
+            retryUnrecordedActionsNow();
         },
-        recordFeatureCredit: (set, grant) => set(recordFeatureCreditGrantAtom, grant),
-        markHighTokenUsage: (set, runId) =>
-            set(backendHighTokenUsageRunsAtom, (prev) => ({ ...prev, [runId]: true })),
-        citationsChanged: (set) => set(maybeShowCitationTipAtom),
+        recordFeatureCredit: (gate, grant) => windowSet(gate)(recordFeatureCreditGrantAtom, grant),
+        markHighTokenUsage: (gate, runId) =>
+            windowSet(gate)(backendHighTokenUsageRunsAtom, (prev) => ({ ...prev, [runId]: true })),
+        citationsChanged: (gate) => windowSet(gate)(maybeShowCitationTipAtom),
         preloadPageLabels: (citations) => preloadPageLabelsForCitations(citations),
-        markExternalReferenceImported: (set, externalId, ref: ZoteroItemReference) =>
-            set(markExternalReferenceImportedAtom, externalId, ref),
-        undoAppliedActions: undoAppliedActionsInReverse,
+        mergePageLabels: (labels) => view.set(mergePageLabelsByAttachmentIdAtom, labels),
+        markExternalReferenceImported: (gate, externalId, ref: ZoteroItemReference) =>
+            windowSet(gate)(markExternalReferenceImportedAtom, externalId, ref),
         cleanupTemporaryAnnotations: async (logPrefix) => {
             // Reader-only citation highlights go before the runs that created them.
             try {
@@ -521,6 +490,18 @@ export function createWindowRunHost(): RunHost {
             }
         },
         leaveJobWaitOnClose: () => leaveJobWait({ closing: tryGetWindowRuntime(true)?.hostWindow ?? null }),
+
+        addAgentActions: (gate, actions) => windowSet(gate)(addAgentActionsAtom, actions),
+        upsertAgentActions: (gate, actions) => windowSet(gate)(upsertAgentActionsAtom, actions),
+        removeRunActions: (gate, runIds) =>
+            windowSet(gate)(threadAgentActionsAtom, (prev) => prev.filter((action) => !runIds.includes(action.run_id))),
+        replaceAgentActions: (gate, actions, runIds) => gate(() => {
+            view.set(threadAgentActionsAtom, withUnrecordedResults(view.get, view.set, actions, runIds));
+            view.set(resumeUnrecordedResultsAtom);
+        }),
+        // Whether or not the run still owns the chat.
+        recordUndeliveredActions: (info, revocationsAtRunStart) =>
+            void view.set(recordUndeliveredActionsAtom, info, revocationsAtRunStart),
 
         enrichToolCall: (part) => {
             const itemReferences = extractZoteroReferencesFromToolCall(part);
@@ -539,8 +520,8 @@ export function createWindowRunHost(): RunHost {
                 }
             })();
         },
-        processToolReturn: (part, set) => processToolReturnResults(part, set),
-        upgradeToolReturn: async (part, toolCallArgs) => { await upgradeToolReturn(part, toolCallArgs); },
+        processToolReturn: (part, gate) => processToolReturnResults(part, windowSet(gate)),
+        upgradeToolReturn: (part, toolCallArgs) => upgradeToolReturn(part, toolCallArgs),
         prepareAgentActions: async (runId, actions) => {
             await loadItemDataForAgentActions(actions).catch(err =>
                 logger(`WS agent actions: Failed to load item data for agent actions: ${err}`, 1)

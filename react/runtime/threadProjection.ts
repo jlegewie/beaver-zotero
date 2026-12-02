@@ -1,4 +1,4 @@
-import { serverThreadBlockedAtom, threadConflictAtom } from "./threadAdmission";
+import { serverThreadBlockedAtom, threadConflictAtom, viewedHistoryRevisionAtom } from "../../src/services/agentRuns/threadAdmission";
 import { tryGetWindowRuntime } from "./windowRuntime";
 import { atom } from "jotai";
 import {
@@ -9,6 +9,7 @@ import type { WindowRuntime } from "../../src/runtime/instance";
 import type { ThreadPresenceSnapshot } from "../../src/services/threads/threadPresence";
 import { store } from "../store";
 import { recentThreadsAtom } from "../atoms/threads";
+import { runSessionStore } from './runSessionStore';
 import {
     threadEntitiesAtom,
     threadViewsAtom,
@@ -22,7 +23,6 @@ export const threadPresenceAtom = atom<ThreadPresenceSnapshot>({
     history: {},
     deleted: [],
 });
-export const viewedHistoryRevisionAtom = atom(0);
 export const otherThreadWriterAtom = atom((get) => {
     const id = get(currentThreadIdAtom);
     const owner = get(threadPresenceAtom).claims.find(
@@ -60,7 +60,7 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
         );
         const id = store.get(currentThreadIdAtom);
         const entity = id ? snapshot.entities.get(id) : undefined;
-        if (entity) store.set(currentThreadNameAtom, entity.name);
+        if (entity) runSessionStore().set(currentThreadNameAtom, entity.name);
     });
     const removePresence = instance.presence.subscribe((snapshot) => {
         if (runtime.status !== "closing")
@@ -69,7 +69,7 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
     const view = () => {
         const id = store.get(currentThreadIdAtom);
         instance.presence.view(runtime.id, id);
-        store.set(
+        runSessionStore().set(
             viewedHistoryRevisionAtom,
             id ? (instance.presence.getSnapshot().history[id] ?? 0) : 0,
         );

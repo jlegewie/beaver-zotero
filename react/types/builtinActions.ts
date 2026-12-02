@@ -186,10 +186,10 @@ export const BUILTIN_ACTIONS: Action[] = [
     {
         id: 'builtin-start-project',
         name: 'start-project',
-        title: 'Start a research project',
+        title: 'Find sources for a new project',
         description: 'Create a new Zotero collection and populate it from your library and external search.',
         text: 'Set up a new research project in my library.\n\nSteps:\n1. Confirm the scope: restate the project topic in one sentence. If I did not name a topic, or it is too broad to search well, ask me a clarifying question before continuing.\n2. Create a new collection with a short, descriptive name for the project.\n3. Search my library from several angles for items relevant to the topic and add the clearly relevant ones to the new collection. Do not remove them from any other collection.\n4. If available as a tool, use 1-3 external topic searches to find important papers on the topic that are not yet in my library. Use the create_items tool to import the most relevant ones directly into the new collection. Your external search should be broad and cover multiple angles to ensure full coverage particularily if my own library does not have a lot of material on the topic.\n5. Close with a short summary in this format:\n\n**Collection:** [the new collection, linked]\n\n**From your library ([number] added):** one or two sentences on what these papers cover, citing the 2-3 most central ones.\n\n**New papers ([number] imported, [number] with a PDF):**\n1. **Smith (2019).** Title. *Journal* — one sentence on why it matters for this project, ending with a citation to the imported item.\n2. ... (one entry per imported paper)\n\nLeave out the new papers section if you imported none. If my library had little on the topic, or an import failed, say so in one line. End with one next step, such as "**Next step:** I can write a Zotero note with an overview of the literature in this collection."',
-        argumentHint: 'Name the project or research topic',
+        argumentHint: 'Topic or research question',
         targets: ['global'],
         category: 'research',
         locked: true,

@@ -104,6 +104,44 @@ export function collectTableArtifacts(
     return [...byKey.values()];
 }
 
+/**
+ * Whether the runs among `removedRunIds`, a suffix of the thread's `runs`,
+ * may have written a table: they called a table write, or ran one a kept run
+ * parked (approved it in `deferred_results`, or answered its card live and
+ * recorded its return). Errs toward true, since a call can commit before its
+ * return is recorded. Delivering the result of a fill job a kept run started
+ * is not a write.
+ */
+export function removedRunsWroteTables(
+    runs: ReadonlyArray<Pick<AgentRun, "id" | "model_messages" | "parked" | "user_prompt">>,
+    removedRunIds: ReadonlySet<string>,
+): boolean {
+    const keptWrites = new Set<string>();
+    const keptJobs = new Set<string>();
+    const ranByRemoved = new Set<string>();
+    for (const run of runs) {
+        const removed = removedRunIds.has(run.id);
+        for (const message of run.model_messages ?? []) {
+            for (const part of message.parts) {
+                if (removed && part.part_kind === "tool-return") ranByRemoved.add(part.tool_call_id);
+                if (part.part_kind !== "tool-call" || !isTableWriteToolName(part.tool_name)) continue;
+                if (removed) return true;
+                keptWrites.add(part.tool_call_id);
+            }
+        }
+        if (removed) {
+            for (const [toolCallId, answer] of Object.entries(run.user_prompt?.deferred_results ?? {})) {
+                if ((answer as { approved?: unknown }).approved !== false) ranByRemoved.add(toolCallId);
+            }
+            continue;
+        }
+        for (const deferral of run.parked?.requests ?? []) {
+            if (isJobDeferral(deferral)) keptJobs.add(deferral.tool_call_id);
+        }
+    }
+    return [...ranByRemoved].some((toolCallId) => keptWrites.has(toolCallId) && !keptJobs.has(toolCallId));
+}
+
 export function tableResultBody(value: unknown): Record<string, unknown> {
     let body = value;
     if (typeof body === "string") {

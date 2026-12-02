@@ -1,5 +1,5 @@
 import React from 'react';
-import { useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { Icon, AlertIcon, CancelIcon } from '../icons/icons';
 import Button from '@beaver/agent-ui/primitives/Button';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
@@ -8,6 +8,8 @@ import { RunWarning, dismissWarningAtom } from '../../atoms/warnings';
 import { setPref } from '../../../src/utils/prefs';
 import { requestPlusToolsAtom } from '../../atoms/ui';
 import { openPreferencesWindow } from '../../ui/openPreferencesWindow';
+import { isPaymentPastDueAtom } from '../../atoms/profile';
+import { useFixPayment } from '../../hooks/useFixPayment';
 
 interface RunWarningDisplayProps {
     warning: RunWarning;
@@ -20,6 +22,8 @@ interface RunWarningDisplayProps {
 export const RunWarningDisplay: React.FC<RunWarningDisplayProps> = ({ warning }) => {
     const dismissWarning = useSetAtom(dismissWarningAtom);
     const setRequestPlusTools = useSetAtom(requestPlusToolsAtom);
+    const isPaymentPastDue = useAtomValue(isPaymentPastDueAtom);
+    const { fixPayment, isLoading: isFixPaymentLoading, error: fixPaymentError } = useFixPayment();
 
     const handleDismiss = () => {
         dismissWarning(warning.id);
@@ -55,14 +59,29 @@ export const RunWarningDisplay: React.FC<RunWarningDisplayProps> = ({ warning })
             </div>
             {showLowCreditsButtons && !showPlusToolsDegradedButtons && (
                 <div className="display-flex flex-row gap-3 items-start mr-1">
+                    {isPaymentPastDue && fixPaymentError && (
+                        <span className="text-sm font-color-secondary mt-020">{fixPaymentError}</span>
+                    )}
                     <div className="flex-1" />
-                    <Button
-                        variant="outline"
-                        className="mt-020"
-                        onClick={() => openPreferencesWindow('billing')}
-                    >
-                        Get Beaver Credits
-                    </Button>
+                    {isPaymentPastDue ? (
+                        <Button
+                            variant="outline"
+                            className="mt-020"
+                            onClick={fixPayment}
+                            loading={isFixPaymentLoading}
+                            disabled={isFixPaymentLoading}
+                        >
+                            Update payment
+                        </Button>
+                    ) : (
+                        <Button
+                            variant="outline"
+                            className="mt-020"
+                            onClick={() => openPreferencesWindow('billing')}
+                        >
+                            Get Beaver Credits
+                        </Button>
+                    )}
                 </div>
             )}
             {showPlusToolsDegradedButtons && (
