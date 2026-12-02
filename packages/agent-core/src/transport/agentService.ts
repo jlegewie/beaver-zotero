@@ -8,7 +8,7 @@
  */
 
 import { credentials, getCredentialGeneration, assertCredentialGeneration } from './credentials';
-import { getApiBaseUrl } from './config';
+import { getApiBaseUrl, openBackendSocket } from './config';
 import { logger } from '../platform/logger';
 import { AgentRun, type ParkedCardAnswer } from '../agents/types';
 import type { AgentAction } from '../agents/agentActionTypes';
@@ -773,7 +773,7 @@ export class AgentService {
             this.callbacks = wrappedCallbacks;
             let wsInstance: WebSocket;
             try {
-                wsInstance = new WebSocket(wsUrl);
+                wsInstance = openBackendSocket(wsUrl);
                 this.ws = wsInstance;
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);

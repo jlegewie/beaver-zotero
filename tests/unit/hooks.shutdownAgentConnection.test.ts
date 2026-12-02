@@ -14,6 +14,7 @@ const {
     mockDisposeMuPDFWorker,
     mockRemoveChatPanel,
     mockUnregisterShortcuts,
+    mockDisposeBackendSockets,
 } = vi.hoisted(() => ({
     mockCloseBeaverWindow: vi.fn(),
     mockClosePreferencesWindow: vi.fn(),
@@ -23,6 +24,12 @@ const {
     mockDisposeMuPDFWorker: vi.fn().mockResolvedValue(undefined),
     mockRemoveChatPanel: vi.fn(),
     mockUnregisterShortcuts: vi.fn(),
+    mockDisposeBackendSockets: vi.fn(),
+}));
+
+vi.mock('../../src/runtime/realm', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../src/runtime/realm')>()),
+    disposeBackendSockets: mockDisposeBackendSockets,
 }));
 
 vi.mock('../../src/ui/ui', () => ({
@@ -386,6 +393,11 @@ describe('closing the agent connection on plugin shutdown', () => {
         expect(secondClose).toHaveBeenCalledExactlyOnceWith('Beaver plugin shutting down', {
             rememberInterruptedThread: true,
         });
+        // The socket document closes only after every run session has ended.
+        expect(mockDisposeBackendSockets).toHaveBeenCalledOnce();
+        const closed = mockDisposeBackendSockets.mock.invocationCallOrder[0];
+        expect(firstClose.mock.invocationCallOrder[0]).toBeLessThan(closed);
+        expect(secondClose.mock.invocationCallOrder[0]).toBeLessThan(closed);
     });
 });
 
@@ -495,6 +507,12 @@ describe('quitting with several windows', () => {
         expect(mockRemoveChatPanel).toHaveBeenCalledWith(second);
         expect(closeFirst).toHaveBeenCalledOnce();
         expect(closeSecond).toHaveBeenCalledOnce();
+
+        // A window may still be parking its run when APP_SHUTDOWN arrives, so
+        // no quit path closes the socket document: its sockets end with the
+        // process.
+        await hooks.onAppShutdown();
+        expect(mockDisposeBackendSockets).not.toHaveBeenCalled();
     });
 
     it('shares the database close between overlapping shutdown paths', async () => {

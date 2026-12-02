@@ -27,7 +27,15 @@ export interface TransportConfig {
     supabaseAnonKey: string;
 }
 
+/**
+ * Opens an agent-run socket for a `ws(s)://` URL. The provider socket does not
+ * use it: it must reach the instance that woke it, which a cookie pinning it to
+ * the chat's instance would prevent.
+ */
+export type BackendSocketFactory = (url: string) => WebSocket;
+
 let config: TransportConfig | null = null;
+let backendSocketFactory: BackendSocketFactory | null = null;
 let configurationError: string | null = null;
 let warnedUnregistered = false;
 /** The Supabase values a client was created with, once one exists. */
@@ -126,4 +134,20 @@ export function getTransportConfig(): TransportConfig {
 
 export function getTransportConfigurationError(): string | null {
     return configurationError;
+}
+
+/**
+ * Register how backend sockets are opened, or `null` for the global
+ * `WebSocket`. A host whose global socket does not use its cookie jar must
+ * register one that does: the backend's load balancer keeps a client on one
+ * instance through a cookie, and a run can only be reattached on the instance
+ * that runs it.
+ */
+export function setBackendSocketFactory(factory: BackendSocketFactory | null): void {
+    backendSocketFactory = factory;
+}
+
+/** Open a backend socket through the registered factory. */
+export function openBackendSocket(url: string): WebSocket {
+    return backendSocketFactory ? backendSocketFactory(url) : new WebSocket(url);
 }
