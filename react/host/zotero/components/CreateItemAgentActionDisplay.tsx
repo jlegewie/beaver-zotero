@@ -15,7 +15,7 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import { applyCreateItemData } from '../../../utils/addItemActions';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { resolveItemReference } from '../../../../src/utils/libraryIdentity';
+import { resolveItemReference, resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
 import { notifyReferenceUnavailable } from '../sourceActions';
 import {
     ItemCreatingAgentAction,
@@ -56,6 +56,8 @@ interface CreateItemListItemProps {
     /** The reference the action stands for (an import_item carries none of its own). */
     reference: ExternalReference;
     isBusy: boolean;
+    /** A site's check stopped its PDF, which the recovery card under the answer offers to get. */
+    noPdfYet?: boolean;
     onApply: (action: ItemCreatingAgentAction) => Promise<void>;
     onReject: (action: ItemCreatingAgentAction) => void;
     onExistingMatch: (action: ItemCreatingAgentAction, itemRef: ZoteroItemReference) => void;
@@ -69,6 +71,7 @@ const CreateItemListItem: React.FC<CreateItemListItemProps> = ({
     action,
     reference,
     isBusy,
+    noPdfYet,
     onApply,
     onReject,
     onExistingMatch,
@@ -142,6 +145,7 @@ const CreateItemListItem: React.FC<CreateItemListItemProps> = ({
                     year={item.year}
                     getTextClasses={getTextClasses}
                 />
+                {noPdfYet && <span className="text-sm font-color-secondary">No PDF yet</span>}
             </div>
             <AgentActionItemButtons
                 action={action}
@@ -171,6 +175,16 @@ function isRetryable(action: ItemCreatingAgentAction): boolean {
 interface CreateItemAgentActionDisplayProps {
     runId: string;
     actions: ItemCreatingAgentAction[];
+    /** Imported papers whose PDF the recovery card under the answer offers, by `${libraryId}-${itemKey}`. */
+    noPdfKeys?: ReadonlySet<string>;
+}
+
+/** Whether an applied action's item is one the recovery card offers a PDF for. */
+function lacksRecoverablePdf(action: ItemCreatingAgentAction, noPdfKeys: ReadonlySet<string> | undefined): boolean {
+    const result = action.status === 'applied' ? action.result_data : undefined;
+    if (!noPdfKeys?.size || !result?.zotero_key) return false;
+    const libraryId = resolveLibraryRef({ library_ref: result.library_ref, library_id: result.library_id });
+    return libraryId != null && noPdfKeys.has(`${libraryId}-${result.zotero_key}`);
 }
 
 /**
@@ -186,6 +200,7 @@ interface CreateItemAgentActionDisplayProps {
 const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> = ({
     runId,
     actions,
+    noPdfKeys,
 }) => {
     const groupId = `${runId}:citations`;
 
@@ -672,6 +687,7 @@ const CreateItemAgentActionDisplay: React.FC<CreateItemAgentActionDisplayProps> 
                             action={action}
                             reference={referenceFor(action)}
                             isBusy={Boolean(busyState[action.id])}
+                            noPdfYet={lacksRecoverablePdf(action, noPdfKeys)}
                             onApply={handleApplyItem}
                             onReject={handleReject}
                             onExistingMatch={handleExistingMatch}

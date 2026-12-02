@@ -18,7 +18,7 @@ import { useArtifactRows, useChangesRows, useEditedNoteArtifacts } from './revie
 import { useTableArtifactRows } from './reviewChanges/useTableArtifactRows';
 import { toolCallOrder } from './reviewChanges/runArtifacts';
 import PdfRecoveryCard from './pdfRecovery/PdfRecoveryCard';
-import { usePdfRecoveryCard } from './pdfRecovery/usePdfRecoveryCard';
+import { usePdfRecoveryCard, useRecoveryPapers } from './pdfRecovery/usePdfRecoveryCard';
 
 interface AgentActionsReviewProps {
     /** The one or more runs that make up a single answer. */
@@ -75,7 +75,13 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
     const lastRun = runs[runs.length - 1];
     // Keyed by the first run: a continued answer keeps its recovery job.
     const answerActions = React.useMemo(() => actionsByRun.flat(), [actionsByRun]);
-    const pdfRecovery = usePdfRecoveryCard(runs[0]?.id, answerActions);
+    const recoveryPapers = useRecoveryPapers(answerActions);
+    const pdfRecovery = usePdfRecoveryCard(runs[0]?.id, recoveryPapers);
+    // Imported papers whose PDF the recovery card offers, by `${libraryId}-${itemKey}`:
+    // their rows in the cited-items card say so.
+    const noPdfKeys = React.useMemo(() => new Set((recoveryPapers ?? [])
+        .filter((paper) => paper.needsPdf)
+        .map((paper) => `${paper.libraryId}-${paper.itemKey}`)), [recoveryPapers]);
 
     // Citation imports retain their per-run control because that component's
     // mutations are scoped to a run. The library changes below are aggregated.
@@ -131,11 +137,13 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
                     key={runId}
                     runId={runId}
                     actions={actions}
+                    noPdfKeys={noPdfKeys}
                 />
             ))}
-            {showChangesCard && <ChangesCard runId={lastRun.id} rows={changesRows} />}
-            {/* Under the items the answer added: the PDFs sites' checks kept from them. */}
+            {/* Under the items the answer added, the cited ones the user imports
+                here included: the PDFs sites' checks kept from them. */}
             {pdfRecovery && <PdfRecoveryCard data={pdfRecovery} />}
+            {showChangesCard && <ChangesCard runId={lastRun.id} rows={changesRows} />}
         </div>
     );
 };

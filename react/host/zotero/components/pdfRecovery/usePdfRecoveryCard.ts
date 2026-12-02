@@ -33,6 +33,12 @@ export interface PdfRecoveryCardData {
     model: PdfRecoveryCardModel;
 }
 
+/** A work's open-access status: as its PDF fetch had it, else as proposed. */
+function importOaStatus(action: AgentAction): string | null | undefined {
+    if (!isImportItemAgentAction(action)) return undefined;
+    return action.result_data?.oa_status ?? action.proposed_data.oa_status;
+}
+
 /**
  * The answer's imports a recovery site's check may have stopped: applied,
  * free on a tested site (open access, or green on a repository site), in the
@@ -54,7 +60,7 @@ export function recoveryCandidates(
         const blockedHost = result?.blocked_host
             ?? (libraryId != null && result?.zotero_key ? blockedThisSession(libraryId, result.zotero_key) : undefined);
         const site = recoverableImportSite({
-            oa_status: action.proposed_data.oa_status,
+            oa_status: importOaStatus(action),
             publisher_host: action.proposed_data.publisher_host,
             blocked_host: blockedHost,
         });
@@ -135,7 +141,7 @@ export function useRecoveryPapers(actions: AgentAction[]): PdfRecoveryPaper[] | 
     const [fetchesSettled, setFetchesSettled] = useState(0);
     const watchedKeys = useMemo(() => new Set(actions.flatMap((action) => (
         isImportItemAgentAction(action) && action.status === 'applied' && action.result_data?.zotero_key
-        && mayRecoverOaStatus(action.proposed_data.oa_status)
+        && mayRecoverOaStatus(importOaStatus(action))
             ? [action.result_data.zotero_key]
             : []
     ))), [actions]);
@@ -224,9 +230,9 @@ export function useRecoveryPapers(actions: AgentAction[]): PdfRecoveryPaper[] | 
  * one of its papers still lacks its PDF.
  *
  * @param key The answer's first run id, which keys its recovery job.
+ * @param papers The answer's `useRecoveryPapers`.
  */
-export function usePdfRecoveryCard(key: string | undefined, actions: AgentAction[]): PdfRecoveryCardData | null {
-    const papers = useRecoveryPapers(actions);
+export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryPaper[] | null): PdfRecoveryCardData | null {
     const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
     const hasPapers = papers !== null;
 

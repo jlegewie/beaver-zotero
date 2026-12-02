@@ -788,6 +788,9 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
                 ...(typeof resultData.blocked_host === 'string' && resultData.blocked_host
                     ? { blocked_host: resultData.blocked_host }
                     : {}),
+                ...(typeof resultData.oa_status === 'string' && resultData.oa_status
+                    ? { oa_status: resultData.oa_status }
+                    : {}),
             } as ImportItemResultData;
         }
     } else if (resultData && actionType === 'create_item') {

@@ -231,6 +231,12 @@ export interface ImportItemResultData {
      * recovery card handles. Set by the backend from the fetch's attempts.
      */
     blocked_host?: string;
+    /**
+     * OpenAlex open-access status of the work its PDF was fetched for, when the
+     * import fetched one. A record prepared afresh at the click (a cited work)
+     * can know it when the stored proposal did not.
+     */
+    oa_status?: string;
     /** library_id-zotero_key of the attached file, when there was one. */
     file_attachment_key?: string;
 }

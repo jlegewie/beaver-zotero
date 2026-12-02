@@ -600,7 +600,8 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
                 threadId: options.threadId ?? undefined,
                 onAttachmentResolved: options.onAttachmentResolved,
             });
-            return resultFor(item, collections, 'pending');
+            // The status the fetch went by, which the PDF recovery card reads.
+            return { ...resultFor(item, collections, 'pending'), ...(plan.oa_status ? { oa_status: plan.oa_status } : {}) };
         }
         return resultFor(item, collections, 'none');
     } catch (error) {

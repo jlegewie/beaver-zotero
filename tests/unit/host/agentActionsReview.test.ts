@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     useChangesRows: vi.fn(),
     useArtifactRows: vi.fn(),
     changesCard: vi.fn(),
+    recovery: null as unknown,
 }));
 
 vi.mock('jotai', async (importOriginal) => ({
@@ -40,8 +41,17 @@ vi.mock('../../../react/host/zotero/components/reviewChanges/useRunActionRows', 
 vi.mock('../../../react/host/zotero/components/reviewChanges/ChangesCard', () => ({
     default: (props: unknown) => {
         mocks.changesCard(props);
-        return null;
+        return React.createElement('i', null, 'changes card');
     },
+}));
+
+vi.mock('../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard', () => ({
+    useRecoveryPapers: () => null,
+    usePdfRecoveryCard: () => mocks.recovery,
+}));
+
+vi.mock('../../../react/host/zotero/components/pdfRecovery/PdfRecoveryCard', () => ({
+    default: () => React.createElement('i', null, 'recovery card'),
 }));
 
 vi.mock('../../../react/host/zotero/components/reviewChanges/ArtifactsList', () => ({
@@ -69,5 +79,18 @@ describe('AgentActionsReview continuation chains', () => {
             runId: 'run-2',
             rows: mocks.changesRows,
         });
+    });
+});
+
+describe('AgentActionsReview PDF recovery card', () => {
+    it('sits under the items the answer added, above its changes', () => {
+        mocks.recovery = { cardKey: 'run-1', model: {} };
+        const runs = [{ id: 'run-1', status: 'completed' }] as AgentRun[];
+
+        const markup = renderToStaticMarkup(React.createElement(AgentActionsReview, { runs }));
+
+        expect(markup.indexOf('recovery card')).toBeGreaterThan(-1);
+        expect(markup.indexOf('recovery card')).toBeLessThan(markup.indexOf('changes card'));
+        mocks.recovery = null;
     });
 });

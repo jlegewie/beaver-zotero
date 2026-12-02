@@ -26,7 +26,8 @@ export async function executeImportItemActions(
     options: ExecuteOptions = {},
 ): ReturnType<typeof operations.executeImportItemActions> {
     const owner = captureWindowMutationOptions();
-    const resolved = await withContextTarget({ ...options, onAttachmentResolved: captureAttachmentCompletion() });
+    // Each fetch's outcome is stored on its action from the plugin (no run is there to take it).
+    const resolved = await withContextTarget(options);
     return runWindowOperation('executeImportItemActions', [actions, resolved], owner);
 }
 
