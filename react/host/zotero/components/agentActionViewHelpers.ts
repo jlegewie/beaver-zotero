@@ -320,7 +320,7 @@ export function wasRefusedAsStale(result: { failed: Array<{ errorDetails?: Recor
 }
 
 /** For an unconfirmed action stored without the server's explanation. */
-const UNCONFIRMED_FALLBACK_MESSAGE =
+export const UNCONFIRMED_FALLBACK_MESSAGE =
     'Zotero did not report whether this change was applied. Check the item in Zotero before asking for it again.';
 
 /**

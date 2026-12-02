@@ -352,7 +352,7 @@ const ImportItemRow: React.FC<{
     );
 };
 
-interface Destination {
+export interface Destination {
     library: Zotero.Library | null;
     libraryName: string;
     /** The target collections; a single one comes with its parent path. */
@@ -362,7 +362,7 @@ interface Destination {
 }
 
 /** Where the items go: library, collections (looked up locally) and tags. */
-function destinationOf(data: ImportItemProposedData | undefined): Destination | null {
+export function destinationOf(data: ImportItemProposedData | undefined): Destination | null {
     if (!data) return null;
     const libraryId = resolveLibraryRef({ library_ref: data.library_ref, library_id: data.library_id });
     const library = libraryId ? ((Zotero.Libraries.get(libraryId) as Zotero.Library | false) || null) : null;
@@ -394,6 +394,11 @@ function destinationOf(data: ImportItemProposedData | undefined): Destination | 
     return { library, libraryName: libraryName ?? 'Library', path, others, tags };
 }
 
+/** "Group › Collection › Subcollection", for a place too small for the bar. */
+export function destinationLabel({ libraryName, path, others }: Destination): string {
+    return [libraryName, ...[...path, ...others].map((collection) => collection.name)].join(' › ');
+}
+
 const Crumb: React.FC<{ icon: string; label: string; title?: string; onClick?: () => void }> = ({ icon, label, title, onClick }) => (
     <button type="button" className="import-crumb" title={title ?? label} onClick={onClick} disabled={!onClick}>
         <CSSIcon name={icon} className="icon-16 import-crumb-icon" />
@@ -406,7 +411,7 @@ const CrumbSeparator: React.FC = () => (
 );
 
 /** Library › collection breadcrumb, with the tags the items get beside it. */
-const DestinationBar: React.FC<{ destination: Destination }> = ({ destination }) => {
+export const DestinationBar: React.FC<{ destination: Destination }> = ({ destination }) => {
     const { library, libraryName, path, others, tags } = destination;
     const isGroup = (library as any)?.libraryType === 'group';
     return (

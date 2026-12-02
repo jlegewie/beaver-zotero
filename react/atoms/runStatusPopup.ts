@@ -79,6 +79,8 @@ export type RunStatusPopupPreview =
         artifacts?: string[];
         /** The changes-card trail, e.g. "2 applied, 1 pending". */
         changes?: string;
+        /** The import card's headline, e.g. "3 of 5 items imported". */
+        imports?: string;
         stackDepth?: number;
     };
 

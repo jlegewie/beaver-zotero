@@ -41,6 +41,7 @@ import {
     ArrowRightIcon,
     CancelIcon,
     CheckmarkCircleIcon,
+    DocumentValidationIcon,
     DollarCircleIcon,
     HelpCircleIcon,
     Icon,
@@ -309,7 +310,7 @@ const COMPLETED_MARK: Record<CompletedCard['outcome'], { icon: React.FC<React.SV
 
 const CompletedView: React.FC<{ card: CompletedCard }> = ({ card }) => {
     const mark = COMPLETED_MARK[card.outcome];
-    const hasRows = card.artifacts.length > 0 || card.changes !== null;
+    const hasRows = card.artifacts.length > 0 || card.imports !== null || card.changes !== null;
     return (
         <>
             <Header
@@ -342,6 +343,15 @@ const CompletedView: React.FC<{ card: CompletedCard }> = ({ card }) => {
                         <button type="button" className="beaver-run-status-popup__row" onClick={card.onOpen}>
                             <span className="beaver-run-status-popup__row-text font-color-secondary">
                                 {`+${card.hiddenArtifactCount} more`}
+                            </span>
+                        </button>
+                    )}
+                    {card.imports !== null && (
+                        <button type="button" className="beaver-run-status-popup__row" onClick={card.onReviewImports}>
+                            <Icon icon={DocumentValidationIcon} className="font-color-secondary" />
+                            <span className="beaver-run-status-popup__row-text beaver-run-status-popup__row-text--fixed font-color-primary">Review imports</span>
+                            <span className="beaver-run-status-popup__row-trail font-color-tertiary" title={card.imports}>
+                                {card.imports}
                             </span>
                         </button>
                     )}

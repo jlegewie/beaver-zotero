@@ -67,18 +67,30 @@ describe('buildReviewRows exclusions', () => {
     });
 
     it('drops the whole tool call when one of its actions has a live approval', () => {
-        const approved = action({ toolcall_id: 'call-1', action_type: 'create_item' });
+        const approved = action({ toolcall_id: 'call-1', action_type: 'manage_tags' });
 
         const rows = buildReviewRows([
             approved,
-            action({ toolcall_id: 'call-1', action_type: 'create_item' }),
-            action({ toolcall_id: 'call-1', action_type: 'create_item' }),
+            action({ toolcall_id: 'call-1', action_type: 'manage_tags' }),
+            action({ toolcall_id: 'call-1', action_type: 'manage_tags' }),
             action({ toolcall_id: 'call-2' }),
         ], {
             liveApprovalActionIds: new Set([approved.id]),
         });
 
         expect(rows.map((row) => row.toolcallId)).toEqual(['call-2']);
+    });
+
+    it('leaves every item import to the import card', () => {
+        const rows = buildReviewRows([
+            action({ toolcall_id: 'call-1', action_type: 'import_item' }),
+            action({ toolcall_id: 'call-2', action_type: 'create_item' }),
+            action({ toolcall_id: 'citations', action_type: 'import_item' }),
+            action({ toolcall_id: 'call-3' }),
+        ]);
+
+        expect(rows.map((row) => row.toolcallId)).toEqual(['call-3']);
+        expect(buildReviewRows([action({ toolcall_id: 'call-1', action_type: 'import_item' })], { include: 'artifacts' })).toEqual([]);
     });
 
     it('drops citation imports and actions without a tool call', () => {
@@ -122,17 +134,17 @@ describe('buildReviewRows exclusions', () => {
 });
 
 describe('buildReviewRows grouping', () => {
-    it('groups a multi-item create_item tool call into one row', () => {
-        const first = action({ toolcall_id: 'call-1', action_type: 'create_item' });
+    it('groups a multi-action tool call into one row', () => {
+        const first = action({ toolcall_id: 'call-1', action_type: 'manage_tags' });
         const rows = buildReviewRows([
             first,
-            action({ toolcall_id: 'call-1', action_type: 'create_item' }),
-            action({ toolcall_id: 'call-1', action_type: 'create_item' }),
+            action({ toolcall_id: 'call-1', action_type: 'manage_tags' }),
+            action({ toolcall_id: 'call-1', action_type: 'manage_tags' }),
         ]);
 
         expect(rows).toHaveLength(1);
         expect(rows[0].toolcallId).toBe('call-1');
-        expect(rows[0].actionType).toBe('create_item');
+        expect(rows[0].actionType).toBe('manage_tags');
         expect(rows[0].actions).toHaveLength(3);
         expect(rows[0].actions[0]).toBe(first);
     });
@@ -408,15 +420,15 @@ describe('getChangesCardHeading trail', () => {
 
     it('counts the actions of a multi-item tool call, not its one row', () => {
         const rows = buildReviewRows(Array.from({ length: 5 }, () =>
-            action({ toolcall_id: 'call-1', action_type: 'create_item' })));
+            action({ toolcall_id: 'call-1', action_type: 'manage_tags' })));
 
         expect(rows).toHaveLength(1);
         expect(getChangesCardHeading(rows).trail).toBe('5 pending');
     });
 
     it('counts an action shared by two rows once', () => {
-        const shared = action({ toolcall_id: 'call-1', action_type: 'create_item' });
-        const rows = buildReviewRows([shared, action({ toolcall_id: 'call-2', action_type: 'create_item' })]);
+        const shared = action({ toolcall_id: 'call-1', action_type: 'manage_tags' });
+        const rows = buildReviewRows([shared, action({ toolcall_id: 'call-2', action_type: 'manage_tags' })]);
 
         expect(getChangesCardHeading([...rows, rows[0]]).trail).toBe('2 pending');
     });

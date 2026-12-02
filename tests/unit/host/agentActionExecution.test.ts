@@ -136,6 +136,26 @@ describe('create_item undo retry', () => {
         expect(store.get(threadAgentActionsAtom).find((item) => item.id === 'c')?.status).toBe('undone');
     });
 
+    it('keeps the item busy until the server has the undo', async () => {
+        const store = createStore();
+        const applied = createItemAction('a');
+        store.set(threadAgentActionsAtom, [applied]);
+        vi.mocked(undoCreateItemActions).mockResolvedValue({ successes: ['a'], failures: [] });
+        let persist!: () => void;
+        vi.mocked(agentActionsService.updateAction).mockImplementationOnce(
+            () => new Promise((resolve) => { persist = () => resolve({ success: true, errors: [] } as any); }),
+        );
+
+        const undo = store.set(undoAgentActionsAtom, { actions: [applied] });
+        await vi.waitFor(() => expect(agentActionsService.updateAction).toHaveBeenCalled());
+
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('undone');
+        expect(store.get(inFlightAgentActionIdsAtom).has('a')).toBe(true);
+        persist();
+        await undo;
+        expect(store.get(inFlightAgentActionIdsAtom).has('a')).toBe(false);
+    });
+
     it('leaves a failed apply alone, since it created nothing to undo', async () => {
         const store = createStore();
         const failedApply = createItemAction('a', { status: 'error', result_data: undefined });
@@ -520,6 +540,32 @@ describe('item imports apply in the thread that owns the run', () => {
         expect(vi.mocked(executeCreateItemActions).mock.calls[0][1]).toMatchObject({ runId: 'run-1', threadId: 'thread-of-run' });
     });
 
+    it('passes the destination captured at the click to the import', async () => {
+        const store = createStore();
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        store.set(threadAgentActionsAtom, [pending]);
+
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1', target: { libraryId: 7, collectionId: null } });
+
+        expect(vi.mocked(executeCreateItemActions).mock.calls[0][1]).toMatchObject({ libraryId: 7, collectionId: null });
+    });
+
+    it('writes nothing when the account changes while the server is read', async () => {
+        const store = createStore();
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        store.set(threadAgentActionsAtom, [pending]);
+        let generation = 1;
+        vi.stubGlobal('Zotero', { ...(globalThis as any).Zotero, Beaver: { data: { env: 'test' }, account: { getGeneration: () => generation } } });
+        vi.mocked(agentActionsService.getActionsForRun).mockImplementation(async () => { generation = 2; return []; });
+        try {
+            const result = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+            expect(result).toEqual({ applied: [], failed: [] });
+            expect(executeCreateItemActions).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('uses the open thread for a streaming run that has no thread id yet', async () => {
         const store = createStore();
         const pending = createItemAction('a', { status: 'pending', result_data: undefined });
@@ -530,6 +576,17 @@ describe('item imports apply in the thread that owns the run', () => {
         await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
 
         expect(vi.mocked(executeCreateItemActions).mock.calls[0][1]).toMatchObject({ threadId: 'thread-open' });
+    });
+
+    it('writes under the thread the caller resolved at the click', async () => {
+        const store = createStore();
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        store.set(threadAgentActionsAtom, [pending]);
+        store.set(currentThreadIdAtom, 'thread-now-open');
+
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1', threadId: 'thread-clicked' });
+
+        expect(vi.mocked(executeCreateItemActions).mock.calls[0][1]).toMatchObject({ threadId: 'thread-clicked' });
     });
 
     it('passes no thread for a run this window does not hold', async () => {

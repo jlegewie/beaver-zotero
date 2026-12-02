@@ -4,16 +4,15 @@ import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { isImportItemAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { filterPdfAttachments } from '../../../../../src/utils/attachmentFiles';
-import { getItemDisplayName } from '../../../../../src/utils/itemDisplayName';
 import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { canOpenCheckWindow } from '../../../../../src/services/pdfRecovery/checkWindow';
-import { itemPageUrl } from '../../../../../src/services/pdfRecovery/itemPage';
 import {
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryJobSnapshot,
 } from '../../../../../src/services/pdfRecovery/service';
 import { mayRecoverOaStatus, recoverableImportSite } from '../../../../../src/services/pdfRecovery/sites';
 import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
+import { useItemsRevision } from '../importCard/useItemsRevision';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
 import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper } from './pdfRecoveryCardModel';
@@ -78,12 +77,6 @@ export function recoveryCandidates(
 /** The site that stopped an item's download this session, as the recovery service recorded it. */
 const blockedThisSession = (libraryId: number, itemKey: string) => Zotero.Beaver.pdfRecovery?.blockedHost(libraryId, itemKey);
 
-/** "Kim et al. 2025 · Energy Reports" */
-function paperMeta(item: Zotero.Item): string {
-    const venue = (item.getField('publicationTitle') as string) || '';
-    return [getItemDisplayName(item), venue].filter(Boolean).join(' · ');
-}
-
 /** Whether Beaver may save a file into the library: searchable for this account, and writable. */
 function libraryAcceptsFiles(libraryId: number): boolean {
     const library = Zotero.Libraries.get(libraryId);
@@ -105,7 +98,7 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
         if (libraryId == null) continue;
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, candidate.itemKey);
         if (!item || item.deleted || !item.isRegularItem()) continue;
-        await Zotero.Items.loadDataTypes([item], ['itemData', 'creators', 'childItems']);
+        await Zotero.Items.loadDataTypes([item], ['childItems']);
         const hasPdf = (await filterPdfAttachments(item.getAttachments())).length > 0;
         const fetching = getTasksForItem(libraryId, candidate.itemKey)
             .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
@@ -113,9 +106,6 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
             libraryId,
             itemKey: candidate.itemKey,
             siteHost: candidate.siteHost,
-            title: item.getDisplayTitle() || 'Untitled',
-            meta: paperMeta(item),
-            pageUrl: itemPageUrl(item) ?? undefined,
             needsPdf: !hasPdf && !fetching && libraryAcceptsFiles(libraryId),
             hasPdf,
         });
@@ -165,47 +155,12 @@ export function useRecoveryPapers(actions: AgentAction[]): PdfRecoveryPaper[] | 
     const signature = JSON.stringify(derived);
     const candidates = useMemo(() => derived, [signature]);
     const [papers, setPapers] = useState<PdfRecoveryPaper[]>([]);
-    const [revision, setRevision] = useState(0);
     // A library leaving or rejoining the searchable scope changes which papers qualify.
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
-
     // Re-read the library when a candidate or one of its attachments changes,
     // or a PDF download for a candidate settles.
-    useEffect(() => {
-        if (candidates.length === 0) return;
-        const keys = new Set(candidates.map((candidate) => candidate.itemKey));
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const changed = () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => setRevision((value) => value + 1), 250);
-        };
-        const concerns = (id: number, extra?: { key?: string }): boolean => {
-            const item = Zotero.Items.get(id) as Zotero.Item | false;
-            // A deleted item is gone from the cache; its key is in the event data.
-            if (!item) return !!extra?.key && keys.has(extra.key);
-            if (keys.has(item.key)) return true;
-            const parent = item.parentItemID ? Zotero.Items.get(item.parentItemID) as Zotero.Item | false : false;
-            return !!parent && keys.has(parent.key);
-        };
-        const observer = Zotero.Notifier.registerObserver(
-            {
-                // `refresh` included: erasing an attachment refreshes its parent.
-                notify: (_event: string, _type: string, ids: Array<number | string>, extraData: Record<string, any>) => {
-                    if (ids.some((id) => concerns(Number(id), extraData?.[id]))) changed();
-                },
-            },
-            ['item'],
-            'beaver-pdf-recovery',
-        );
-        const unsubscribeTasks = subscribeToTasks((task) => {
-            if (task.type === 'pdf_fetch' && task.itemKey && keys.has(task.itemKey)) changed();
-        });
-        return () => {
-            clearTimeout(timer);
-            Zotero.Notifier.unregisterObserver(observer);
-            unsubscribeTasks();
-        };
-    }, [candidates]);
+    const keys = useMemo(() => candidates.map((candidate) => candidate.itemKey), [candidates]);
+    const revision = useItemsRevision(keys);
 
     useEffect(() => {
         if (candidates.length === 0) {

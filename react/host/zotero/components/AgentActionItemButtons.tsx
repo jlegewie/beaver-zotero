@@ -1,14 +1,14 @@
-import { viewAttachment } from '../../../runtime/navigation';
 import { getContextWindow } from '../../../runtime/windowRuntime';
 import React, { useEffect, useState, useCallback } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import {
     ArrowUpRightIcon,
-    PdfIcon,
+    LinkIcon,
     InformationCircleIcon,
     Spinner,
-    TickIcon,
+    PlusSignIcon,
     CancelIcon,
+    DeleteIcon,
     AlertIcon,
 } from '../../../components/icons/icons';
 import { 
@@ -18,7 +18,6 @@ import {
 import Button from '@beaver/agent-ui/primitives/Button';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import { ZOTERO_ICONS, ZoteroIcon } from '../../../components/icons/ZoteroIcon';
 import { revealSource } from '../../../utils/sourceUtils';
 import {
     checkExternalReferenceAtom,
@@ -33,9 +32,8 @@ import { trialDetails, workDetails, type ExternalReference } from '@beaver/agent
 import { isOpenAlexWorkId, webPageId } from '@beaver/agent-core/citations/externalRecords';
 import { primaryExternalUrl } from '@beaver/agent-core/citations/externalRecordDisplay';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
-import { resolveSearchableLibraryId } from '../libraryAccess';
-import { searchableLibraryIdsAtom } from '../../../atoms/profile';
 import { isUnconfirmedAction } from './reviewChangeRows';
+import { UNCONFIRMED_FALLBACK_MESSAGE, shortenActionError } from './agentActionViewHelpers';
 
 const CITED_BY_URL = 'https://openalex.org/works?page=1&filter=cites:';
 
@@ -46,8 +44,14 @@ interface AgentActionItemButtonsProps {
     isBusy: boolean;
     onApply: () => void;
     onReject: () => void;
+    /** Undo an import: erase the item it created. */
+    onUndo?: () => void;
     /** Callback when an existing library match is found for a pending item */
     onExistingMatch?: (itemRef: ZoteroItemReference) => void;
+    /** Whether a pending item looks for its work in the library and offers that item instead. */
+    findInLibrary?: boolean;
+    /** The row's PDF element, after the website button. */
+    pdf?: React.ReactNode;
     /** Button variant */
     buttonVariant?: ButtonVariant;
     /** Button size */
@@ -62,8 +66,8 @@ interface AgentActionItemButtonsProps {
  * - If exists: calls onExistingMatch callback for auto-acknowledge
  * - If not: shows Add button
  * 
- * For applied items: shows Reveal, Details, Web, PDF buttons
- * For rejected/undone: shows Add button
+ * For applied items: shows Reveal, Details, Web, PDF and Undo buttons
+ * For rejected/undone: shows Import button
  */
 const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     action,
@@ -71,7 +75,10 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     isBusy,
     onApply,
     onReject,
+    onUndo,
     onExistingMatch,
+    findInLibrary = true,
+    pdf,
     buttonVariant = 'surface-light',
     className = '',
 }) => {
@@ -88,17 +95,15 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const checkReference = useSetAtom(checkExternalReferenceAtom);
     const getCachedReference = useAtomValue(getCachedReferenceForObjectAtom);
     const isChecking = useAtomValue(isCheckingReferenceObjectAtom);
-    const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     
     // Local state for library item reference
     const [existingItemRef, setExistingItemRef] = useState<ZoteroItemReference | null>(null);
     const [isCheckingLibrary, setIsCheckingLibrary] = useState(false);
-    const [bestAttachment, setBestAttachment] = useState<Zotero.Item | null>(null);
 
     // Determine effective item reference based on action status
     const getEffectiveItemRef = useCallback((): ZoteroItemReference | null => {
-        // If applied, use result_data
-        if (action.status === 'applied' && action.result_data?.zotero_key) {
+        // If applied (or an undo failed and kept the item), use result_data
+        if ((action.status === 'applied' || action.status === 'error') && action.result_data?.zotero_key) {
             return {
                 library_id: action.result_data.library_id,
                 zotero_key: action.result_data.zotero_key,
@@ -118,7 +123,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     useEffect(() => {
         const checkExistingItem = async () => {
             // Only check for pending items
-            if (action.status !== 'pending') return;
+            if (action.status !== 'pending' || !findInLibrary) return;
             
             const refId = item.source_id;
             if (!refId) return;
@@ -157,44 +162,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
         };
         
         checkExistingItem();
-    }, [action.status, item, getCachedReference, checkReference, isChecking, onExistingMatch]);
-
-    // Fetch best attachment when we have an item reference
-    useEffect(() => {
-        let cancelled = false;
-        const fetchAttachment = async () => {
-            if (!effectiveItemRef) {
-                setBestAttachment(null);
-                return;
-            }
-            const libraryId = resolveSearchableLibraryId(
-                effectiveItemRef,
-                searchableLibraryIds,
-            );
-            if (!libraryId) {
-                setBestAttachment(null);
-                return;
-            }
-
-            const zoteroItem = await Zotero.Items.getByLibraryAndKeyAsync(
-                libraryId,
-                effectiveItemRef.zotero_key
-            );
-            
-            if (zoteroItem && zoteroItem.isRegularItem()) {
-                await Zotero.Items.loadDataTypes([zoteroItem], ['itemData', 'childItems']);
-                const attachment = await zoteroItem.getBestAttachment();
-                if (!cancelled) setBestAttachment(attachment || null);
-            } else {
-                if (!cancelled) setBestAttachment(null);
-            }
-        };
-        
-        void fetchAttachment().catch(() => {
-            if (!cancelled) setBestAttachment(null);
-        });
-        return () => { cancelled = true; };
-    }, [effectiveItemRef, searchableLibraryIds]);
+    }, [action.status, findInLibrary, item, getCachedReference, checkReference, isChecking, onExistingMatch]);
 
     const handleShowDetails = useCallback(() => {
         setSelectedReference(item);
@@ -209,14 +177,6 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
         }
     }, [item]);
 
-    const handleOpenPdf = useCallback(() => {
-        if (bestAttachment) {
-            viewAttachment(bestAttachment.id);
-        } else if (item.open_access_url) {
-            Zotero.launchURL(item.open_access_url);
-        }
-    }, [bestAttachment, item.open_access_url]);
-
     const handleReveal = useCallback(() => {
         if (effectiveItemRef) {
             revealSource(effectiveItemRef);
@@ -224,18 +184,22 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     }, [effectiveItemRef]);
 
     const isLoading = isBusy || isCheckingLibrary || isChecking(item);
-    const hasPdf = item.open_access_url || bestAttachment;
     const hasWeb = !!webUrl;
     const hasDetails = Boolean(item.abstract) || !!trialDetails(item) || !!workDetails(item);
     // OpenAlex counts citations and lists the citing works only for its own ids.
     const showCitedBy = item.citation_count !== undefined && item.citation_count !== null && isOpenAlexWorkId(item.source_id);
 
     // Determine which buttons to show based on status
-    const showRevealButton = action.status === 'applied' || (action.status === 'pending' && existingItemRef) || !!existingFromError;
+    // An error that kept its result is an undo that failed: the item is still
+    // there, and Undo tries again.
+    const keptResult = action.status === 'error' && !!action.result_data?.zotero_key;
+    const showRevealButton = action.status === 'applied' || keptResult || (action.status === 'pending' && existingItemRef) || !!existingFromError;
     const showAddButton = (action.status === 'pending' && !existingItemRef && !isCheckingLibrary) 
         || action.status === 'rejected' 
         || action.status === 'undone';
     const showRejectButton = action.status === 'pending' && !existingItemRef;
+    const showUndoButton = !!onUndo && (action.status === 'applied' || keptResult);
+    const failureLabel = action.error_message ? `${shortenActionError(action.error_message)} · Try again` : 'Import failed · Try again';
 
     return (
         <div className="display-flex flex-row items-center gap-3 flex-wrap">
@@ -260,7 +224,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 <Tooltip content="Open website" singleLine>
                     <IconButton
                         variant={buttonVariant}
-                        icon={ArrowUpRightIcon}
+                        icon={LinkIcon}
                         className={`font-color-secondary ${className}`}
                         ariaLabel="Open website"
                         onClick={handleOpenWeb}
@@ -269,19 +233,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 </Tooltip>
             )}
 
-            {/* PDF button */}
-            {hasPdf && (
-                <Tooltip content="Open PDF" singleLine>
-                    <IconButton
-                        variant={buttonVariant}
-                        icon={PdfIcon}
-                        className={`font-color-secondary ${className}`}
-                        ariaLabel="Open PDF"
-                        onClick={handleOpenPdf}
-                        style={{ padding: '2px' }}
-                    />
-                </Tooltip>
-            )}
+            {pdf}
 
             {/* Citation count */}
             {showCitedBy && item.citation_count! > 0 && (
@@ -304,14 +256,15 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 <Spinner className="scale-12 -mr-1" />
             )}
 
-            {action.status === 'error' && !existingFromError && !isUnconfirmedAction(action) && !isLoading && (
-                <Tooltip content="Retry creating item" singleLine>
+            {action.status === 'error' && !existingFromError && !isUnconfirmedAction(action) && !keptResult && !isLoading && (
+                // The recorded reason, so a read-only library or a missing file is not just retried.
+                <Tooltip content={failureLabel}>
                     <IconButton
                         variant={buttonVariant}
                         icon={AlertIcon}
                         className={`font-color-secondary ${className}`}
                         iconClassName="scale-90"
-                        ariaLabel="Error creating item"
+                        ariaLabel={failureLabel}
                         onClick={onApply}
                         disabled={isLoading}
                         style={{ padding: '2px' }}
@@ -319,15 +272,22 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 </Tooltip>
             )}
 
+            {/* The outcome never came back: the item may be in the library. */}
+            {isUnconfirmedAction(action) && !isLoading && (
+                <Tooltip content={action.error_message || UNCONFIRMED_FALLBACK_MESSAGE}>
+                    <span className="text-sm" style={{ color: 'var(--tag-orange-primary)' }}>Not confirmed</span>
+                </Tooltip>
+            )}
+
             {/* Pending: Reject button */}
             {showRejectButton && !isLoading && (
-                <Tooltip content="Reject Item" singleLine>
+                <Tooltip content="Skip" singleLine>
                     <IconButton
                         variant={buttonVariant}
                         icon={CancelIcon}
                         className={`font-color-secondary ${className}`}
                         iconClassName="scale-90"
-                        ariaLabel="Reject Item"
+                        ariaLabel="Skip"
                         onClick={onReject}
                         disabled={isLoading}
                         style={{ padding: '2px' }}
@@ -335,34 +295,49 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 </Tooltip>
             )}
 
-            {/* Add button: shown for pending (no match), rejected, or undone */}
+            {/* Import button: shown for pending (no match), rejected, or undone */}
             {showAddButton && !isLoading && (
-                <Tooltip content="Add to library" singleLine>
+                <Tooltip content="Import" singleLine>
                     <IconButton
                         variant={buttonVariant}
-                        icon={TickIcon}
-                        iconClassName="scale-12"
+                        icon={PlusSignIcon}
+                        iconClassName="scale-90"
                         className={`font-color-secondary ${className}`}
                         style={{ padding: '2px' }}
                         onClick={onApply}
-                        ariaLabel="Add to library"
+                        ariaLabel="Import"
                         disabled={isLoading}
+                    />
+                </Tooltip>
+            )}
+
+            {/* Applied: Undo import (erases the item) */}
+            {showUndoButton && !isLoading && (
+                <Tooltip content={keptResult ? 'Undo failed · Try again' : 'Undo import'} singleLine>
+                    <IconButton
+                        variant={buttonVariant}
+                        icon={keptResult ? AlertIcon : DeleteIcon}
+                        className={`font-color-secondary ${className}`}
+                        iconClassName="scale-90"
+                        ariaLabel={keptResult ? 'Undo failed, try again' : 'Undo import'}
+                        onClick={onUndo!}
+                        style={{ padding: '2px' }}
                     />
                 </Tooltip>
             )}
 
             {/* Pending with existing match OR Applied: Reveal button */}
             {showRevealButton && !isLoading && (
-                <Tooltip content={action.status !== 'applied' ? 'Already in library - click to reveal' : 'Reveal in Zotero'} singleLine>
+                <Tooltip content={action.status === 'applied' || keptResult ? 'Reveal in Zotero' : 'Already in library - click to reveal'} singleLine>
                     <Button
                         variant={buttonVariant}
-                        rightIcon={() => <ZoteroIcon icon={ZOTERO_ICONS.SHOW_ITEM} size={9} />}
+                        rightIcon={ArrowUpRightIcon}
                         className={`font-color-secondary ${className}`}
                         style={{ padding: '1px 4px' }}
                         onClick={handleReveal}
                         disabled={isLoading}
                     >
-                        {action.status !== 'applied' ? 'In Library' : 'Reveal'}
+                        {action.status === 'applied' || keptResult ? 'Reveal' : 'In Library'}
                     </Button>
                 </Tooltip>
             )}

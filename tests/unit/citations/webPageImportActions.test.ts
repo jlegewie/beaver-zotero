@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { withoutDuplicateWebPages } from '../../../react/host/zotero/components/AgentActionsReview';
+import { withoutDuplicateWebPages } from '../../../react/host/zotero/components/importCard/importCardRows';
 
 const importAction = (id: string, externalId: string, status = 'pending') => ({
     id,

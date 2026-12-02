@@ -183,6 +183,8 @@ export interface CreateItemApplyOptions {
     actionId?: string;
     runId?: string;
     threadId?: string;
+    /** Collection to add the new item to, in its library. */
+    collectionId?: number;
     /** Called when the background PDF fetch for the new item settles. */
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
     timing?: TimingAccumulator;
@@ -230,6 +232,7 @@ export async function applyCreateItem(
         const result: CreateItemResultData = await ta.track('apply_ms', () =>
             applyCreateItemData(proposedData, {
                 libraryId: library_id,
+                collectionId: options.collectionId,
                 skipUrlTranslation: Number.isFinite(ctx.timeoutSeconds),
                 timing: ta,
                 actionId: options.actionId,
