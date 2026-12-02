@@ -28,6 +28,10 @@ interface Scenario {
     pageTitle: string;
     /** `pdf`: the file; `page`: a page instead. */
     pdfLink: 'pdf' | 'page';
+    /** How long the paper's page takes to load. */
+    pageDelayMs?: number;
+    /** The paper's link answers with a PDF from this URL instead of its page. */
+    pageIsPdf?: string;
 }
 
 let scenario: Scenario;
@@ -42,6 +46,7 @@ class FakeBrowser {
     _createdPromise = Promise.resolve();
     destroyed = false;
     loadedWith: any = null;
+    pageLoadedWith: any = null;
     listeners: any[] = [];
     currentURI = { spec: 'about:blank' };
     _browser: any;
@@ -49,30 +54,32 @@ class FakeBrowser {
     constructor(readonly options: Record<string, unknown>) {
         browsers.push(this);
         const currentTitle = () => (this.currentURI.spec === 'about:blank' ? '' : scenario.pageTitle);
+        const currentURI = () => this.currentURI;
+        // As Zotero's HiddenBrowser forwards them: the page lives on the `<browser>`.
         this._browser = {
+            get currentURI() { return currentURI(); },
             get contentTitle() { return currentTitle(); },
             webProgress: {
                 addProgressListener: (listener: unknown) => this.listeners.push(listener),
                 removeProgressListener: (listener: unknown) => { this.listeners = this.listeners.filter((l) => l !== listener); },
             },
+            // Zotero's page-data actor, which the check window's browser is read through.
+            browsingContext: {
+                currentWindowGlobal: {
+                    getActor: () => ({ sendQuery: async () => `<meta name="citation_pdf_url" content="${PDF_LINK}">` }),
+                },
+            },
             loadURI: (uri: { spec: string }, params: any) => {
+                // The check window loads the paper's page through its `<browser>`.
+                if (uri.spec.startsWith('https://doi.org/')) {
+                    this.pageLoadedWith = params;
+                    this.showPage();
+                    return;
+                }
                 this.loadedWith = { url: uri.spec, params };
                 setTimeout(() => {
                     if (scenario.pdfLink === 'pdf') {
-                        // The response, as the network observer sees it.
-                        let listener: any;
-                        const channel: any = {
-                            isDocument: true,
-                            loadInfo: { isTopLevelLoad: true },
-                            notificationCallbacks: { getInterface: () => ({ topFrameElement: this._browser }) },
-                            getResponseHeader: () => 'application/pdf; charset=UTF-8',
-                            setNewListener: (next: unknown) => { listener = next; return replacedListener; },
-                        };
-                        channel.QueryInterface = () => channel;
-                        for (const observer of [...observers]) observer.observe(channel, 'http-on-examine-response');
-                        const bytes = new TextEncoder().encode(PDF_BYTES);
-                        listener.onDataAvailable(channel, bytes, 0, bytes.length);
-                        listener.onStopRequest(channel, 0);
+                        this.sendPdf(uri.spec);
                     } else {
                         for (const listener of this.listeners) listener.onLocationChange({ isTopLevel: true }, null, null, 0);
                     }
@@ -82,8 +89,41 @@ class FakeBrowser {
     }
 
     async load(url: string) {
-        this.currentURI = { spec: url.startsWith('https://doi.org/') ? PAGE : url };
+        this.showPage(url.startsWith('https://doi.org/') ? PAGE : url);
         return true;
+    }
+
+    /** A PDF response from `url`, as the network observer sees it. */
+    sendPdf(url: string) {
+        let listener: any;
+        const channel: any = {
+            URI: { spec: url },
+            isDocument: true,
+            loadInfo: { isTopLevelLoad: true },
+            notificationCallbacks: { getInterface: () => ({ topFrameElement: this._browser }) },
+            getResponseHeader: () => 'application/pdf; charset=UTF-8',
+            setNewListener: (next: unknown) => { listener = next; return replacedListener; },
+        };
+        channel.QueryInterface = () => channel;
+        for (const observer of [...observers]) observer.observe(channel, 'http-on-examine-response');
+        const bytes = new TextEncoder().encode(PDF_BYTES);
+        listener.onDataAvailable(channel, bytes, 0, bytes.length);
+        listener.onStopRequest(channel, 0);
+    }
+
+    /** The paper's page arrives after `scenario.pageDelayMs`, as a new top-level document. */
+    showPage(spec = PAGE) {
+        // The paper's link answered with a PDF itself.
+        if (scenario.pageIsPdf) {
+            setTimeout(() => this.sendPdf(scenario.pageIsPdf!), 100);
+            return;
+        }
+        const commit = () => {
+            this.currentURI = { spec };
+            for (const listener of this.listeners) listener.onLocationChange({ isTopLevel: true }, null, null, 0);
+        };
+        if (scenario.pageDelayMs) setTimeout(commit, scenario.pageDelayMs);
+        else commit();
     }
 
     async getPageData() {
@@ -134,7 +174,10 @@ beforeEach(() => {
             removeObserver: vi.fn((observer: any) => { observers = observers.filter((o) => o !== observer); }),
         },
         io: { newURI: (spec: string) => ({ spec }) },
-        scriptSecurityManager: { createContentPrincipal: (uri: { spec: string }) => ({ origin: uri.spec }) },
+        scriptSecurityManager: {
+            createContentPrincipal: (uri: { spec: string }) => ({ origin: uri.spec }),
+            getSystemPrincipal: () => 'system',
+        },
     };
     (globalThis as any).PathUtils = { join: (...parts: string[]) => parts.join('/') };
     (globalThis as any).IOUtils = {
@@ -156,7 +199,7 @@ afterEach(() => {
 /** Run the source for the OUP paper, letting the fake browser's timers run. */
 async function run() {
     const diagnostics = createPdfFetchDiagnostics();
-    const pending = siteBrowserSource(OUP, { pacedHosts: [] })({
+    const pending = siteBrowserSource(OUP)({
         item: ITEM,
         signal: new AbortController().signal,
         assertAccess: () => {},
@@ -178,7 +221,7 @@ describe('siteBrowserSource', () => {
         // A cached PDF would never reach Zotero's PDF handler.
         expect(browsers[0].loadedWith.params.loadFlags).toBe(256);
         expect(attempts).toEqual([{ accessMethod: SITE_BROWSER_ACCESS_METHOD, host: 'academic.oup.com', outcome: 'ok' }]);
-        expect(reserveSiteTurn).toHaveBeenCalledWith(OUP, new Set());
+        expect(reserveSiteTurn).toHaveBeenCalledWith(OUP);
     });
 
     it('takes the PDF off its own response and then stops watching responses', async () => {
@@ -198,6 +241,15 @@ describe('siteBrowserSource', () => {
         expect(challenged).toEqual(new Set(['academic.oup.com']));
         expect(browsers[0].loadedWith).toBeNull();
         expect(browsers[0].destroyed).toBe(true);
+    });
+
+    it("records the host a PDF came from when the paper's link answered with it directly", async () => {
+        scenario.pageIsPdf = 'https://repository.example.edu/paper.pdf';
+        const { file, attempts } = await run();
+        expect(file).toMatchObject({ mimeType: 'application/pdf' });
+        // Not the site's: it did not let anything through.
+        expect(attempts).toEqual([{ accessMethod: SITE_BROWSER_ACCESS_METHOD, host: 'repository.example.edu', outcome: 'ok' }]);
+        expect(browsers[0].loadedWith).toBeNull();
     });
 
     it('reports a page that came back instead of the PDF', async () => {
@@ -269,5 +321,57 @@ describe('siteBrowserSource', () => {
         const settled = expect(pending).rejects.toThrow(/cancelled/);
         await vi.advanceTimersByTimeAsync(60_000);
         await settled;
+    });
+
+    describe('in the check window', () => {
+        /** Run the source in a check window's `<browser>`, letting `ms` of timers run. */
+        async function runInWindow(ms = 60_000) {
+            const window = new FakeBrowser({});
+            browsers = [];
+            const diagnostics = createPdfFetchDiagnostics();
+            const pending = siteBrowserSource(OUP, { window: window._browser })({
+                item: ITEM,
+                signal: new AbortController().signal,
+                assertAccess: () => {},
+                diagnostics,
+            });
+            await vi.advanceTimersByTimeAsync(ms);
+            return { window, pending, diagnostics };
+        }
+
+        it("downloads in the window's own browser, reading its page as Zotero does, and opens no hidden one", async () => {
+            const { window, pending, diagnostics } = await runInWindow();
+            expect(await pending).toMatchObject({ path: '/tmp/storage/file.pdf', url: PDF_LINK, accessMethod: SITE_BROWSER_ACCESS_METHOD });
+            expect(browsers).toHaveLength(0);
+            expect(window.pageLoadedWith).toEqual({ triggeringPrincipal: 'system' });
+            expect(window.loadedWith.url).toBe(PDF_LINK);
+            expect(window.loadedWith.params.referrerInfo.uri.spec).toBe(PAGE);
+            // The window is the job's to close, not the download's.
+            expect(window.destroyed).toBe(false);
+            expect(observers).toEqual([]);
+            expect(diagnostics.attempts()).toEqual([{ accessMethod: SITE_BROWSER_ACCESS_METHOD, host: 'academic.oup.com', outcome: 'ok' }]);
+        });
+
+        it("waits for the paper's own page while the window still shows the previous paper's", async () => {
+            scenario.pageDelayMs = 3_000;
+            const window = new FakeBrowser({});
+            window.currentURI = { spec: 'https://academic.oup.com/jamia/article/9/9/9/999' };
+            const pending = siteBrowserSource(OUP, { window: window._browser })({
+                item: ITEM,
+                signal: new AbortController().signal,
+                assertAccess: () => {},
+            });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(await pending).toMatchObject({ url: PDF_LINK });
+            expect(window.loadedWith.params.referrerInfo.uri.spec).toBe(PAGE);
+        });
+
+        it('waits while the site shows its check, for as long as the user takes', async () => {
+            scenario.pageTitle = 'Just a moment...';
+            const { pending } = await runInWindow(45_000);
+            scenario.pageTitle = 'Adoption of AI in healthcare | JAMIA';
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(await pending).toMatchObject({ url: PDF_LINK });
+        });
     });
 });

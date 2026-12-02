@@ -2,30 +2,43 @@
  * PDF recovery jobs, owned by the plugin realm (`addon.pdfRecovery`).
  *
  * Some open-access PDFs fail to download only because the publisher's site
- * (see `sites.ts`) asks a person to pass a check first. A job gets them, one
- * site after another. At each site it tries the first paper as it is: the
- * site may let it through. Only when the site blocks it does a window open
- * for the user to pass the check, and a download that goes through is what
- * shows the check was passed (the window only says when to try). Then the
- * site's other papers download one after another, the way the site's entry
- * says: through Zotero's resolvers, which reach a site in Zotero's challenge
- * table through its hidden browser, or through Beaver's own site download
- * (`siteBrowserSource`). A check the user does not finish leaves that site's
- * papers for later; the job goes on with the next site.
+ * (see `sites.ts`) asks a person to pass a check first. Where a site puts
+ * its check, and what gets past it, changes from site to site and over
+ * time, so a job does not assume it. For each site it goes through these
+ * steps, the cheapest first, and stops at the one that gets the PDFs:
  *
- * A download that got through opens the site to the unattended downloads of
- * chat runs for a while (`SITE_OPEN_MS`). Every download from a site is
- * spaced out (`reserveSiteRequest`), or it starts refusing them.
+ * 0. A site a download got through to this session (`siteOpen`): its papers
+ *    download in the background (Zotero's resolvers, which reach a site in
+ *    Zotero's challenge table through its hidden browser, or Beaver's own
+ *    site download, `siteBrowserSource`).
+ * 1. Any other site: a window opens on a paper's page, where the user passes
+ *    the check if one shows, and moves on as soon as the site's own page
+ *    does. One window serves all of a job's sites, before any download, so
+ *    the user's part comes first and is over quickly.
+ * 2. Then the background downloads. The first one the site still blocks
+ *    after a check is tried once more: a site may challenge the first
+ *    background visit after a check.
+ * 3. A site that still blocks them: the window downloads its PDFs itself,
+ *    one after another, and the session remembers to do that for the site.
  *
- * A job belongs to the plugin, not to a window: closing the sidebar does not
- * stop it. Jobs are keyed by the answer whose card started them and kept for
+ * A check the user does not finish (the window closed or timed out) leaves
+ * the papers of the sites it had not passed for later.
+ *
+ * A background download that got through opens the site to the unattended
+ * downloads of chat runs for a while (`SITE_OPEN_MS`). Every download from a
+ * site is spaced out (`reserveSiteRequest`), or it starts refusing them.
+ *
+ * Jobs run one at a time, in the order they started, so one check window is
+ * up at a time and what a job learns about a site holds for the next. A job
+ * belongs to the plugin, not to a window: closing the sidebar does not stop
+ * it. Jobs are keyed by the answer whose card started them and kept for
  * the session, so the card can show its receipt; nothing is persisted.
  * Progress is published through `addon.runtime`; nothing polls.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
-import type { CheckWindow, CheckWindowEnd } from './checkWindow';
+import type { CheckWindow } from './checkWindow';
 import { pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
 
 export const PDF_RECOVERY_CHANGED_EVENT = 'pdf-recovery:changed';
@@ -36,14 +49,6 @@ export const MAX_PACING_WAIT_MS = 30_000;
 export const SITE_OPEN_MS = 2 * 60 * 60_000;
 /** How often the check window is looked at. */
 const POLL_MS = 500;
-/** Least time between two tries while the check window looks clear. */
-const RETRY_WHILE_CLEAR_MS = 10_000;
-/**
- * Tries that may fail while the window shows the site's own page before the
- * check is taken to be passed and the paper failed for another reason: Zotero
- * reports a challenged download and a page without a PDF the same way.
- */
-const FAILED_TRIES_WHILE_CLEAR = 2;
 
 /** Where a job stands. `interrupted`: the check was not passed; `cancelled`: the user stopped it. */
 export type PdfRecoveryPhase = 'checking' | 'downloading' | 'done' | 'interrupted' | 'cancelled';
@@ -75,6 +80,8 @@ export interface PdfRecoveryCheckingSite {
     /** 1-based. */
     index: number;
     count: number;
+    /** The window downloads the site's PDFs itself (step 3), not only its check. */
+    downloads?: boolean;
 }
 
 export interface PdfRecoveryJobSnapshot {
@@ -88,7 +95,7 @@ export interface PdfRecoveryJobSnapshot {
 
 /** What one download did. */
 export type PdfRecoveryFetchResult =
-    /** The item has a PDF now; `downloaded` when this download saved it, not an earlier one. */
+    /** The item has a PDF now; `downloaded` when this download saved it from the site itself. */
     | { status: 'added'; attachmentKey: string; downloaded: boolean }
     /** No PDF; `challenged` when the site's check stopped it. */
     | { status: 'failed'; challenged: boolean }
@@ -102,11 +109,11 @@ export interface PdfRecoveryDeps {
     checkUrl(item: PdfRecoveryItemRef): Promise<string | null>;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
     /**
-     * Get one paper's PDF. `signal` aborts when the service is disposed; a
-     * failure resolves as `failed`. `turnTaken`: the caller already took the
-     * site's turn for this download, so its requests do not wait for one.
+     * Get one paper's PDF: in the background, or with `window`, in that
+     * check window. `signal` aborts when the service is disposed or the
+     * window goes; a failure resolves as `failed`.
      */
-    fetch(item: PdfRecoveryItemRef, site: PdfRecoverySite, signal: AbortSignal, options?: { turnTaken?: boolean }): Promise<PdfRecoveryFetchResult>;
+    fetch(item: PdfRecoveryItemRef, site: PdfRecoverySite, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -116,20 +123,16 @@ interface Job extends PdfRecoveryJobSnapshot {
     generation: number | undefined;
 }
 
-/** A site's open check window and the job that opened it. */
-interface SiteCheck {
-    job: Job;
-    window: CheckWindow;
-    /** Settles when the job stops waiting on the window. */
-    finished: Promise<void>;
-}
-
 const challenged = (result: PdfRecoveryFetchResult) => result.status === 'failed' && result.challenged;
 
 export class InstancePdfRecovery {
     private jobs = new Map<string, Job>();
-    /** Site host → its open check window. One window per site. */
-    private checks = new Map<string, SiteCheck>();
+    /** Settles when the job started last ends: one job runs at a time. */
+    private jobTurn: Promise<void> = Promise.resolve();
+    /** Job key → its check window, while open. */
+    private windows = new Map<string, CheckWindow>();
+    /** Sites only the check window gets PDFs from (step 3), this session. */
+    private windowSites = new Set<string>();
     private nextRequestAt = new Map<string, number>();
     /** Site host → until when chat runs' downloads may go there. */
     private openUntil = new Map<string, number>();
@@ -176,24 +179,21 @@ export class InstancePdfRecovery {
         return this.launch(key, [...merged, ...wanted.values()]);
     }
 
-    /** Stop a job that waits for a check. The card offers the papers again. */
+    /** Stop a job while its check window is up. The card offers the papers again. */
     cancel(key: string): void {
         const job = this.jobs.get(key);
         if (!job || job.phase !== 'checking') return;
-        const host = job.checking?.host;
         job.phase = 'cancelled';
         job.checking = undefined;
-        // A try in flight ends with the job: its paper waits for the next offer.
+        // A download in flight ends with the job: its paper waits for the next offer.
         for (const item of job.items) if (item.state === 'downloading') item.state = 'waiting';
         this.publish(job);
-        const check = host ? this.checks.get(host) : undefined;
-        if (check?.job === job) check.window.close();
+        this.windows.get(key)?.close();
     }
 
-    /** Bring the check window a job waits on to the front. */
+    /** Bring a job's check window to the front. */
     focus(key: string): void {
-        const host = this.jobs.get(key)?.checking?.host;
-        if (host) this.checks.get(host)?.window.focus();
+        this.windows.get(key)?.focus();
     }
 
     /**
@@ -263,8 +263,8 @@ export class InstancePdfRecovery {
     dispose(): void {
         this.disposed = true;
         this.abort.abort();
-        for (const check of this.checks.values()) check.window.close();
-        this.checks.clear();
+        for (const window of this.windows.values()) window.close();
+        this.windows.clear();
         for (const job of this.jobs.values()) {
             if (job.phase === 'checking' || job.phase === 'downloading') job.phase = 'cancelled';
         }
@@ -277,7 +277,9 @@ export class InstancePdfRecovery {
         const job: Job = { key, generation: this.deps.generation(), phase: 'downloading', items };
         this.jobs.set(key, job);
         this.publish(job);
-        void this.run(job).catch((error) => {
+        // After the jobs started before it: one window at a time, and what a
+        // job learns about a site holds for the next.
+        this.jobTurn = this.jobTurn.then(() => this.run(job)).catch((error) => {
             logger(`pdfRecovery: job ${key} failed: ${error}`, 1);
             for (const item of job.items) if (item.state !== 'added') item.state = 'failed';
             this.finish(job, 'done');
@@ -286,60 +288,187 @@ export class InstancePdfRecovery {
     }
 
     private async run(job: Job): Promise<void> {
-        // One site after another, in the order of their first paper.
-        const hosts = [...new Set(job.items.filter((item) => item.state === 'waiting').map((item) => item.siteHost))];
-        for (const [index, host] of hosts.entries()) {
-            const site = pdfRecoverySite(host);
-            if (site) await this.runSite(job, site, { index: index + 1, count: hosts.length });
+        // Cancelled, or the account changed, while it waited for its turn.
+        if (!this.current(job)) return;
+        // The job's sites, in the order of their first paper.
+        const sites = [...new Set(job.items.filter((item) => item.state === 'waiting').map((item) => item.siteHost))]
+            .flatMap((host) => pdfRecoverySite(host) ?? []);
+        // Step 1 (and 3) first, for every site not known to let downloads through.
+        const windowed = sites.filter((site) => this.needsWindow(site));
+        const passed = await this.useWindow(job, windowed);
+        if (!this.current(job)) return;
+        // Then steps 0 and 2: not for a site whose check the window did not pass.
+        for (const site of sites) {
+            if (!this.hasWaiting(job, site) || (windowed.includes(site) && !passed.has(site.host))) continue;
+            await this.downloadInBackground(job, site, passed.has(site.host));
             if (!this.current(job)) return;
         }
         // A check the user did not finish leaves its papers to be offered again.
         this.finish(job, job.items.some((item) => item.state === 'waiting') ? 'interrupted' : 'done');
     }
 
-    /** Get one site's papers; a check the user does not finish leaves the rest waiting. */
-    private async runSite(job: Job, site: PdfRecoverySite, place: { index: number; count: number }): Promise<void> {
-        let checked = false;
+    /** Whether the site's papers start in the check window: unless a download got through recently. */
+    private needsWindow(site: PdfRecoverySite): boolean {
+        return this.windowSites.has(site.host) || !this.siteOpen(site);
+    }
+
+    private hasWaiting(job: Job, site: PdfRecoverySite): boolean {
+        return job.items.some((item) => item.state === 'waiting' && item.siteHost === site.host);
+    }
+
+    /**
+     * Steps 0 and 2 for one site's papers. `checked`: this job's window
+     * passed the site's check. A site that blocks a download gets its check
+     * again when it had none (it lapsed), and after a check, one more try,
+     * then its downloads in the window.
+     */
+    private async downloadInBackground(job: Job, site: PdfRecoverySite, checked: boolean): Promise<void> {
+        let triedAgain = false;
         for (const entry of job.items) {
             if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
             if (!this.current(job)) return;
             let result = await this.download(job, site, entry);
             if (!this.current(job)) return;
             if (challenged(result) && !checked) {
-                // At most one window per site: its later papers rely on that
-                // check. A paper it leaves behind is what Try again is for.
+                // Step 0 failed: the site's check lapsed. Step 1 again.
                 checked = true;
-                const passed = await this.check(job, site, entry, place);
-                if (!passed) return;
-                result = passed;
+                this.openUntil.delete(site.host);
+                this.setItem(job, entry, 'waiting');
+                if (!(await this.useWindow(job, [site])).has(site.host)) return;
+                result = await this.download(job, site, entry);
+                if (!this.current(job)) return;
             }
-            if (result.status === 'added') {
-                entry.attachmentKey = result.attachmentKey;
-                this.setItem(job, entry, 'added');
-            } else {
-                this.setItem(job, entry, 'failed');
+            if (challenged(result) && !triedAgain) {
+                triedAgain = true;
+                result = await this.download(job, site, entry);
+                if (!this.current(job)) return;
+            }
+            if (challenged(result) && site.pdfLink) {
+                // Step 3: only the window gets past the site's check.
+                this.windowSites.add(site.host);
+                this.openUntil.delete(site.host);
+                this.setItem(job, entry, 'waiting');
+                await this.useWindow(job, [site]);
+                return;
+            }
+            if (result.status === 'added') entry.attachmentKey = result.attachmentKey;
+            this.setItem(job, entry, result.status === 'added' ? 'added' : 'failed');
+        }
+    }
+
+    /**
+     * Take the job's sites through one check window, one after another: a
+     * site's check (step 1), or for a site only the window gets PDFs from,
+     * its downloads (step 3). Returns the sites whose check the window
+     * passed; when the window goes early, the rest are left waiting.
+     */
+    private async useWindow(job: Job, sites: PdfRecoverySite[]): Promise<Set<string>> {
+        const passed = new Set<string>();
+        if (sites.length === 0) return passed;
+        let window: CheckWindow | null = null;
+        const ended = () => !!window?.signal.aborted;
+        try {
+            for (const [index, site] of sites.entries()) {
+                if (!this.current(job)) return passed;
+                this.setChecking(job, site, index + 1, sites.length);
+                const entry = await this.pageEntry(job, site);
+                if (!this.current(job) || !entry) continue;
+                // A window that downloads loads each paper's page itself. It
+                // opens on the first paper's page, so the viewer's own first
+                // load can only replace that load with the same page; an open
+                // window is not sent anywhere first.
+                const downloads = this.windowSites.has(site.host);
+                if (!window) {
+                    window = this.deps.openCheck(entry.url, site);
+                    this.windows.set(job.key, window);
+                } else if (!downloads) {
+                    window.show(entry.url, site);
+                }
+                const done = downloads
+                    ? await this.downloadInWindow(job, site, window)
+                    : await this.waitForCheck(job, window);
+                if (done) passed.add(site.host);
+                if (ended() || !this.current(job)) return passed;
+            }
+            return passed;
+        } finally {
+            window?.close();
+            if (this.windows.get(job.key) === window) this.windows.delete(job.key);
+            if (this.current(job)) {
+                job.phase = 'downloading';
+                job.checking = undefined;
+                this.publish(job);
             }
         }
     }
 
-    /** Take the site's next turn without waiting for it: later downloads queue behind it. */
-    private takeTurnNow(site: PdfRecoverySite): void {
-        this.nextRequestAt.set(site.host, Math.max(this.deps.now(), this.nextRequestAt.get(site.host) ?? 0) + site.paceMs);
+    /** The page of the site's first waiting paper; a paper that went away is marked failed. */
+    private async pageEntry(job: Job, site: PdfRecoverySite): Promise<{ url: string } | null> {
+        for (const entry of job.items) {
+            if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
+            const url = await this.deps.checkUrl(entry);
+            if (!this.current(job)) return null;
+            if (url) return { url };
+            // Deleted, or its library left the scope.
+            this.setItem(job, entry, 'failed');
+        }
+        return null;
     }
 
-    /** Download one paper; one that got through opens its site to chat runs. */
+    /** Step 1: wait until the window shows the site's own page. False when it goes first. */
+    private async waitForCheck(job: Job, window: CheckWindow): Promise<boolean> {
+        for (;;) {
+            if (!this.current(job) || window.signal.aborted) return false;
+            if (window.looksClear()) return true;
+            await this.deps.delay(POLL_MS);
+        }
+    }
+
+    /** Step 3: download the site's waiting papers in the window. False when it goes first. */
+    private async downloadInWindow(job: Job, site: PdfRecoverySite, window: CheckWindow): Promise<boolean> {
+        for (const entry of job.items) {
+            if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
+            if (!this.current(job) || window.signal.aborted) return false;
+            // Each paper has the window's full time, for a check it may show.
+            window.keepOpen();
+            const result = await this.download(job, site, entry, window);
+            if (!this.current(job)) return false;
+            if (result.status === 'added') {
+                entry.attachmentKey = result.attachmentKey;
+                this.setItem(job, entry, 'added');
+                continue;
+            }
+            // Gone mid-download (the download may fail before the window says
+            // so; asking for its browser tells), or the check it showed was
+            // not passed: the paper waits.
+            if (!(await window.browser()) || challenged(result)) {
+                this.setItem(job, entry, 'waiting');
+                return false;
+            }
+            this.setItem(job, entry, 'failed');
+        }
+        return true;
+    }
+
+    /**
+     * Download one paper, in the background or in `window`. One that got
+     * through in the background opens the site to chat runs.
+     */
     private async download(
         job: Job,
         site: PdfRecoverySite,
         entry: PdfRecoveryItemSnapshot,
-        options?: { turnTaken?: boolean },
+        window?: CheckWindow,
     ): Promise<PdfRecoveryFetchResult> {
         const host = site.host;
         this.setItem(job, entry, 'downloading');
         this.probing.set(host, (this.probing.get(host) ?? 0) + 1);
         try {
-            const result = await this.deps.fetch(entry, site, this.abort.signal, options);
-            if (result.status === 'added' && result.downloaded) this.openUntil.set(host, this.deps.now() + SITE_OPEN_MS);
+            // A download in the window ends with the window, which disposal closes.
+            const result = window
+                ? await this.deps.fetch(entry, site, window.signal, { window })
+                : await this.deps.fetch(entry, site, this.abort.signal);
+            if (!window && result.status === 'added' && result.downloaded) this.openUntil.set(host, this.deps.now() + SITE_OPEN_MS);
             return result;
         } finally {
             const left = (this.probing.get(host) ?? 1) - 1;
@@ -348,105 +477,16 @@ export class InstancePdfRecovery {
         }
     }
 
-    /**
-     * Have the user pass the site's check, then download `entry` again. The
-     * window only tells when to try: once its page looks like the site's own,
-     * and again every few seconds while it does, and once more if the user
-     * closes it. The first download the site lets through passes the check.
-     * Returns that download's result, or null when the site's papers are left
-     * here (the check was not finished) or the job ended.
-     */
-    private async check(
-        job: Job,
-        site: PdfRecoverySite,
-        entry: PdfRecoveryItemSnapshot,
-        place: { index: number; count: number },
-    ): Promise<PdfRecoveryFetchResult | null> {
-        this.waitForCheck(job, site, entry, place);
-        let url: string | null = null;
-        for (;;) {
-            // Another job's window for this site: wait for it, then try again.
-            const other = this.checks.get(site.host);
-            if (other) {
-                await other.finished;
-                if (!this.current(job)) return null;
-                const result = await this.download(job, site, entry);
-                if (!this.current(job)) return null;
-                if (!challenged(result)) return this.checkPassed(job, result);
-                this.waitForCheck(job, site, entry, place);
-                continue;
-            }
-            url ??= await this.deps.checkUrl(entry);
-            if (!this.current(job)) return null;
-            // The paper went away (deleted, or its library left the scope): skip it.
-            if (!url) return this.checkPassed(job, { status: 'unavailable' });
-            // Another job may have opened the window while the URL was looked up.
-            if (!this.checks.has(site.host)) break;
-        }
-
-        const window = this.deps.openCheck(url, site);
-        let release!: () => void;
-        const check: SiteCheck = { job, window, finished: new Promise((resolve) => { release = resolve; }) };
-        this.checks.set(site.host, check);
-        let ended: CheckWindowEnd | null = null;
-        void window.ended.then((end) => { ended = end; });
-        try {
-            let lastTry = -Infinity;
-            let failedWhileClear = 0;
-            for (;;) {
-                await this.deps.delay(POLL_MS);
-                if (!this.current(job)) return null;
-                if (ended === 'timeout' || ended === 'done') {
-                    return this.leaveSite(job);
-                }
-                const closed = ended === 'closed';
-                if (!closed && (!window.looksClear() || this.deps.now() - lastTry < RETRY_WHILE_CLEAR_MS)) continue;
-                lastTry = this.deps.now();
-                // The try that shows whether the user just passed the check
-                // goes at once, so the window closes promptly: one request
-                // right after the user's own. It still takes the site's turn.
-                this.takeTurnNow(site);
-                const result = await this.download(job, site, entry, { turnTaken: true });
-                if (!this.current(job)) return null;
-                // While the window is open, only a download that got through
-                // shows the check is passed: a rate limit or a network error
-                // says nothing about it. Once the user closed the window, any
-                // answer but the site's check moves on.
-                if (result.status !== 'failed' || (closed && !result.challenged)) return this.checkPassed(job, result);
-                // The user is through but the paper still fails: it is not the
-                // check. A challenge that came back meanwhile starts the count over.
-                failedWhileClear = window.looksClear() ? failedWhileClear + 1 : 0;
-                if (!closed && failedWhileClear >= FAILED_TRIES_WHILE_CLEAR) return this.checkPassed(job, result);
-                this.setItem(job, entry, 'waiting');
-                if (closed) return this.leaveSite(job);
-            }
-        } finally {
-            window.close();
-            if (this.checks.get(site.host) === check) this.checks.delete(site.host);
-            release();
-        }
-    }
-
-    private waitForCheck(job: Job, site: PdfRecoverySite, entry: PdfRecoveryItemSnapshot, place: { index: number; count: number }): void {
-        entry.state = 'waiting';
+    private setChecking(job: Job, site: PdfRecoverySite, index: number, count: number): void {
         job.phase = 'checking';
-        job.checking = { host: site.host, name: site.name, ...place };
+        job.checking = {
+            host: site.host,
+            name: site.name,
+            index,
+            count,
+            ...(this.windowSites.has(site.host) ? { downloads: true } : {}),
+        };
         this.publish(job);
-    }
-
-    private checkPassed(job: Job, result: PdfRecoveryFetchResult): PdfRecoveryFetchResult {
-        job.phase = 'downloading';
-        job.checking = undefined;
-        this.publish(job);
-        return result;
-    }
-
-    /** The site's check was not finished: its papers wait for the card's next offer; the job goes on. */
-    private leaveSite(job: Job): null {
-        job.phase = 'downloading';
-        job.checking = undefined;
-        this.publish(job);
-        return null;
     }
 
     /** Whether the job may go on: not cancelled, same account, service up. */

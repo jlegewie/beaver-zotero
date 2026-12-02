@@ -3,32 +3,38 @@
  *
  * One paper's page opens in Zotero's basic viewer under a plain Firefox
  * identity: Cloudflare's widget loops when the user agent names Zotero. The
- * window does not decide whether the check is passed. It only says when its
- * page looks like the site's own (`looksClear`), which is the recovery job's
- * cue to try a download: a download that goes through is the proof.
+ * window says when its page looks like the site's own (`looksClear`): the
+ * check, if the site showed one, is passed. A recovery job then moves the
+ * window on to its next site (`show`), or has it download a site's PDFs
+ * itself (its `browser`) when only the window gets past that site's check.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getSystemTimers, systemDelay } from '../../utils/systemTimers';
 import { isSitePage, type PdfRecoverySite } from './sites';
 
-/** How long the user has to pass the check. */
+/** How long the user has to pass a check, or the window to make progress. */
 export const CHECK_TIMEOUT_MS = 3 * 60_000;
 const POLL_MS = 500;
+/** How often a new window is looked at until the viewer has set it up. */
+const READY_POLL_MS = 50;
 /** How long the site's page must stay put without a challenge to look clear. */
 const SETTLE_MS = 1_000;
 
-/** How a check window ended: the user closed it, its time ran out, or Beaver closed it. */
-export type CheckWindowEnd = 'closed' | 'timeout' | 'done';
-
 export interface CheckWindow {
-    /** Settles when the window goes, for whichever reason. */
-    ended: Promise<CheckWindowEnd>;
+    /** Aborts when the window goes (the user closed it, its time ran out, or Beaver closed it): it ends the downloads in it. */
+    signal: AbortSignal;
     /** Whether the window shows the site's own page, not a challenge, and has for a moment. */
     looksClear(): boolean;
+    /** Show another site's page, for its check. */
+    show(url: string, site: PdfRecoverySite): void;
+    /** The window's `<browser>` to download in, once the window is set up; null once it is gone. */
+    browser(): Promise<any>;
+    /** Give the window its full time again: it is making progress. */
+    keepOpen(): void;
     /** Bring the window back to the front. */
     focus(): void;
-    /** Close the window; `ended` settles as `done`. */
+    /** Close the window. */
     close(): void;
 }
 
@@ -39,24 +45,34 @@ export function canOpenCheckWindow(): boolean {
 }
 
 /** Open `url` for the user to pass `site`'s check. */
-export function openCheckWindow(url: string, site: PdfRecoverySite): CheckWindow {
+export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckWindow {
     const timers = getSystemTimers();
-    let settle!: (end: CheckWindowEnd) => void;
-    const ended = new Promise<CheckWindowEnd>((resolve) => { settle = resolve; });
+    let site = firstSite;
+    const gone = new AbortController();
     let done = false;
     let win: Window | null = null;
     let clearSince: number | null = null;
 
-    const finish = (end: CheckWindowEnd) => {
+    const finish = () => {
         if (done) return;
         done = true;
         timers.clearTimeout(deadline);
         try {
             if (win && !win.closed) win.close();
         } catch { /* already gone */ }
-        settle(end);
+        gone.abort();
     };
-    const deadline = timers.setTimeout(() => finish('timeout'), CHECK_TIMEOUT_MS);
+    let deadline = timers.setTimeout(() => finish(), CHECK_TIMEOUT_MS);
+    const keepOpen = () => {
+        if (done) return;
+        timers.clearTimeout(deadline);
+        deadline = timers.setTimeout(() => finish(), CHECK_TIMEOUT_MS);
+    };
+    const element = (): any => {
+        // A window the user closed ends at once, not at the next look.
+        if (!done && win?.closed) finish();
+        return done || !win ? null : win.document?.querySelector('browser') ?? null;
+    };
 
     try {
         win = (Zotero as any).openInViewer(url, {
@@ -64,8 +80,22 @@ export function openCheckWindow(url: string, site: PdfRecoverySite): CheckWindow
         }) as Window;
     } catch (error) {
         logger(`pdfRecovery: could not open the check window: ${error}`, 1);
-        finish('closed');
+        finish();
     }
+
+    // The viewer sets its browser up (identity, then its first page) in its
+    // load handler, which marks the window with `viewerOriginalURI`. Nothing
+    // else may load into that browser before: it would go under Zotero's identity.
+    const ready = (async () => {
+        while (!done && !(win && (win as any).viewerOriginalURI !== undefined && element())) {
+            if (!win || win.closed) finish();
+            else await systemDelay(READY_POLL_MS);
+        }
+    })();
+    const browser = async (): Promise<any> => {
+        await ready;
+        return element();
+    };
 
     const focus = () => {
         if (done || !win || win.closed) return;
@@ -79,20 +109,22 @@ export function openCheckWindow(url: string, site: PdfRecoverySite): CheckWindow
     };
 
     void (async () => {
+        // Its first page is the viewer's to load.
+        await ready;
         let lastLocation = '';
         while (!done) {
             await systemDelay(POLL_MS);
             if (done) return;
             if (!win || win.closed) {
-                finish('closed');
+                finish();
                 return;
             }
-            const browser = win.document?.querySelector('browser') as any;
+            const page = element();
             let location = '';
             let title = '';
             try {
-                location = browser?.currentURI?.spec ?? '';
-                title = browser?.contentTitle ?? '';
+                location = page?.currentURI?.spec ?? '';
+                title = page?.contentTitle ?? '';
             } catch { /* the page is between loads */ }
             if (location !== lastLocation || !isSitePage(site, location, title)) {
                 lastLocation = location;
@@ -103,14 +135,36 @@ export function openCheckWindow(url: string, site: PdfRecoverySite): CheckWindow
         }
     })().catch((error) => {
         logger(`pdfRecovery: check window polling failed: ${error}`, 1);
-        finish('closed');
+        finish();
     });
+
+    const show = (next: string, nextSite: PdfRecoverySite) => {
+        site = nextSite;
+        clearSince = null;
+        keepOpen();
+        // Not before the viewer loaded its own first page, which would replace this one.
+        void ready.then(() => {
+            const page = element();
+            if (!page) return;
+            try {
+                page.loadURI(Services.io.newURI(next), {
+                    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+                });
+            } catch (error) {
+                logger(`pdfRecovery: could not show ${next} in the check window: ${error}`, 1);
+                finish();
+            }
+        });
+    };
 
     focus();
     return {
-        ended,
+        signal: gone.signal,
         looksClear: () => !done && clearSince !== null && Date.now() - clearSince >= SETTLE_MS,
+        show,
+        browser,
+        keepOpen,
         focus,
-        close: () => finish('done'),
+        close: () => finish(),
     };
 }

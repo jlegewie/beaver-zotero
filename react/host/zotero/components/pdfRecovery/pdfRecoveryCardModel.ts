@@ -114,12 +114,15 @@ export function pdfRecoveryCardModel(
         const runAdded = run.filter((item) => item.state === 'added').length;
         const runFailed = run.filter((item) => item.state === 'failed').length;
         const checking = job.checking;
+        const place = checking && checking.count > 1 ? ` (${checking.index} of ${checking.count})` : '';
         return job.phase === 'checking'
             ? {
                 state: 'checking',
                 // The check usually passes by itself; the window says what, if anything, is left to do.
                 headline: !checking ? 'Opening the site'
-                    : checking.count > 1 ? `Opening ${checking.name} (${checking.index} of ${checking.count})` : `Opening ${checking.name}`,
+                    // The window downloads this site's PDFs itself.
+                    : checking.downloads ? `Downloading from ${checking.name}${place}`
+                    : `Opening ${checking.name}${place}`,
                 condition: 'Complete the check if it asks',
                 rows: [...rows, ...outside],
             }

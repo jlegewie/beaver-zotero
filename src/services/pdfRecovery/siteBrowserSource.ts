@@ -4,21 +4,23 @@
  * Cloudflare's bot check.
  *
  * Zotero's resolvers request pages and files with plain HTTP requests, which
- * such a site refuses even after the user passed its check. A hidden browser
- * under a plain Firefox identity gets through once a check window has loaded
- * the site: it runs the check's script with the cookies the window left.
- * Started cold, it stays on the challenge page. So this download loads the
- * paper's page in a hidden browser, waits for the site's own page, takes the
- * PDF link the site's rule names (`pdfLink`), and opens it with the page as
- * referrer: some sites send a request without one back to the page. The file
- * is taken off this browser's own response (`catchPdf`).
+ * such a site refuses even after the user passed its check. A browser under
+ * a plain Firefox identity gets through: a hidden one, once a check window
+ * has loaded the site (it runs the check's script with the cookies the
+ * window left), or the check window itself, where the user passes any check
+ * the site shows. So this download loads the paper's page in one of them,
+ * waits for the site's own page, takes the PDF link the site's rule names
+ * (`pdfLink`), and opens it with the page as referrer: some sites send a
+ * request without one back to the page. The file is taken off that
+ * browser's own response (`catchPdf`).
  *
  * Esbuild-safe; Zotero's browser module is loaded when a download starts.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { getSystemTimers, systemDelay } from '../../utils/systemTimers';
+import { systemDelay } from '../../utils/systemTimers';
 import { looksLikePdfBytes } from '../itemImport/pdfLinkImport';
+import { withTimeout } from '../itemImport/zoteroApis';
 import { removeDirectory, type DownloadedFile, type PdfSource } from '../pdfAttachmentFetch';
 import { PDF_FETCH_CANCELLED_MESSAGE, PdfFetchFailure } from '../pdfFetchDiagnostics';
 import { itemDoi, itemPageUrl } from './itemPage';
@@ -29,11 +31,15 @@ export const SITE_BROWSER_ACCESS_METHOD = 'site_browser';
 
 /** Longest wait for the site's own page to appear in the hidden browser. */
 const PAGE_TIMEOUT_MS = 20_000;
+/** The same in the check window, where the user sees a slow page load. */
+const WINDOW_PAGE_TIMEOUT_MS = 60_000;
 /**
  * Longest a challenge page may stay up before the site counts as blocking:
  * a check the browser may pass clears in a few seconds.
  */
 const CHALLENGE_TIMEOUT_MS = 8_000;
+/** Longest wait for the page's HTML. */
+const PAGE_HTML_TIMEOUT_MS = 10_000;
 /** How long the site's page runs before its PDF link is opened. */
 const PAGE_SETTLE_MS = 2_000;
 /** Longest wait for the PDF once its link is opened. */
@@ -45,10 +51,21 @@ const POLL_MS = 250;
 interface HiddenBrowserLike {
     _createdPromise: Promise<void>;
     _browser: any;
-    currentURI?: { spec: string };
     load(url: string): Promise<boolean>;
     getPageData(props: string[]): Promise<Record<string, any>>;
     destroy(): void;
+}
+
+/** The browser a download runs in: a hidden one of its own, or the check window's. */
+interface SiteBrowser {
+    /** The `<browser>` element. */
+    element: any;
+    /** Start loading the paper's page. */
+    load(url: string): void;
+    /** The page's HTML, '' when it cannot be read. */
+    html(): Promise<string>;
+    /** The user is there to pass a check the site shows: wait for them, not a few seconds. */
+    attended: boolean;
 }
 
 function hostOf(url: string): string | null {
@@ -76,7 +93,7 @@ function channelBrowser(channel: any): unknown {
  * handler would take every PDF document Zotero loads while registered.
  * Returns the function that stops watching.
  */
-function catchPdf(target: unknown, onPdf: (bytes: Uint8Array) => void): () => void {
+function catchPdf(target: unknown, onPdf: (bytes: Uint8Array, url: string) => void): () => void {
     const BinaryInputStream = Components.Constructor('@mozilla.org/binaryinputstream;1', 'nsIBinaryInputStream', 'setInputStream') as any;
     const observer = {
         observe(subject: any) {
@@ -106,7 +123,7 @@ function catchPdf(target: unknown, onPdf: (bytes: Uint8Array) => void): () => vo
                         bytes.set(chunk, at);
                         at += chunk.length;
                     }
-                    onPdf(bytes);
+                    onPdf(bytes, String(channel.URI?.spec ?? ''));
                 },
                 QueryInterface: ChromeUtils.generateQI(['nsIStreamListener', 'nsIRequestObserver']),
             };
@@ -123,34 +140,21 @@ function catchPdf(target: unknown, onPdf: (bytes: Uint8Array) => void): () => vo
     return () => Services.obs.removeObserver(observer, 'http-on-examine-response');
 }
 
-/** `promise`, or a rejection after `ms`. */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-    const timers = getSystemTimers();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-        timer = timers.setTimeout(() => reject(new PdfFetchFailure('network_error', `Timed out ${what}`)), ms);
-    });
-    return Promise.race([promise, timeout]).finally(() => timers.clearTimeout(timer));
-}
-
 /**
- * Load the paper's page in a hidden browser and return its PDF from `site`.
+ * Load the paper's page in `browser` and return its PDF from `site`.
  *
  * @param onHost Told the host the download reached, for the attempt trail.
  * @throws PdfFetchFailure naming what stopped it, or the cancellation error.
  */
-async function downloadThroughBrowser(
+async function downloadFromSite(
     site: PdfRecoverySite,
     pdfLink: (page: SitePage) => string | null,
     paper: { pageUrl: string; doi: string | null },
+    browser: SiteBrowser,
     signal: AbortSignal,
     assertAccess: () => void,
     onHost: (host: string) => void,
 ): Promise<{ bytes: Uint8Array; url: string }> {
-    const { HiddenBrowser } = ChromeUtils.importESModule('chrome://zotero/content/HiddenBrowser.mjs') as any;
-    const browser: HiddenBrowserLike = new HiddenBrowser({
-        customUserAgent: (Zotero as any).VersionHeader.getPlainFirefoxUA(),
-    });
     // Set by `catchPdf`; typed so the checks below are not narrowed away.
     let pdf = null as Uint8Array | null;
     let stopCatching: (() => void) | null = null;
@@ -160,41 +164,50 @@ async function downloadThroughBrowser(
         if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
         assertAccess();
     };
+    const target = browser.element;
+    // When the last top-level document loaded: a reused browser (the check
+    // window) shows the previous paper's page until the next one loads.
+    let loadedAt: number | null = null;
     try {
-        await browser._createdPromise;
         assertCurrent();
-        const target = browser._browser;
+        const listener = {
+            onLocationChange(webProgress: any, _request: unknown, _location: unknown, flags: number) {
+                if (!webProgress?.isTopLevel || (flags & (Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT ?? 1))) return;
+                loadedAt = Date.now();
+            },
+            QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),
+        };
+        target.webProgress.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_LOCATION);
+        progress = { remove: () => target.webProgress?.removeProgressListener(listener) };
         // Before the page loads: a site may answer the page link with the PDF itself.
-        stopCatching = catchPdf(target, (bytes) => { pdf ??= bytes; });
+        let pdfHost: string | null = null;
+        stopCatching = catchPdf(target, (bytes, url) => {
+            if (pdf) return;
+            pdf = bytes;
+            pdfHost = hostOf(url);
+        });
 
-        // The page. Not awaited: it settles at the first document, often a challenge.
-        void browser.load(paper.pageUrl).catch(() => {});
-        const page = await waitForSitePage(browser, site, signal, () => !!pdf, onHost);
-        if (pdf) return { bytes: pdf, url: page };
+        browser.load(paper.pageUrl);
+        const page = await waitForSitePage(target, site, signal, () => !!pdf, () => loadedAt !== null, onHost, browser.attended);
+        if (pdf) {
+            // The link led straight to a PDF, maybe on another host: the
+            // attempt is that host's, not proof that the site let it through.
+            if (pdfHost) onHost(pdfHost);
+            return { bytes: pdf, url: page };
+        }
 
         // The page's own scripts may still set what its PDF link needs.
         await systemDelay(PAGE_SETTLE_MS);
         assertCurrent();
         // Most rules build the link from the page's URL; a page that never
         // finishes loading leaves them the empty HTML.
-        const html = await within(browser.getPageData(['documentHTML']), 10_000, 'reading the page')
-            .then((data) => String(data?.documentHTML ?? ''), () => '');
+        const html = await browser.html();
         const link = pdfLink({ url: page, doi: paper.doi, html });
         if (!link) throw new PdfFetchFailure('no_pdf_found', `${site.name} page has no PDF link`);
         assertCurrent();
 
         // A document that loads after the link opens is a page, not the PDF.
-        let pageLoadedAt: number | null = null;
-        const listener = {
-            onLocationChange(webProgress: any, _request: unknown, _location: unknown, flags: number) {
-                if (!webProgress?.isTopLevel || (flags & (Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT ?? 1))) return;
-                pageLoadedAt = Date.now();
-            },
-            QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),
-        };
-        target.webProgress.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_LOCATION);
-        progress = { remove: () => target.webProgress?.removeProgressListener(listener) };
-
+        loadedAt = null;
         const pageUri = Services.io.newURI(page);
         const ReferrerInfo = Components.Constructor('@mozilla.org/referrer-info;1', 'nsIReferrerInfo', 'init') as any;
         target.loadURI(Services.io.newURI(link), {
@@ -205,12 +218,16 @@ async function downloadThroughBrowser(
             loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE,
         });
 
-        const deadline = Date.now() + PDF_TIMEOUT_MS;
+        let deadline = Date.now() + PDF_TIMEOUT_MS;
         while (!pdf) {
             assertCurrent();
             const now = Date.now();
-            if (now > deadline || (pageLoadedAt !== null && now - pageLoadedAt > PAGE_INSTEAD_GRACE_MS)) {
-                const title = String(target.contentTitle ?? '');
+            const title = String(target.contentTitle ?? '');
+            // The link showed a check: in the window, the user passes it and the PDF follows.
+            if (browser.attended && loadedAt !== null && isChallengeTitle(title)) {
+                deadline = Math.max(deadline, now + PDF_TIMEOUT_MS);
+                loadedAt = now;
+            } else if (now > deadline || (loadedAt !== null && now - loadedAt > PAGE_INSTEAD_GRACE_MS)) {
                 if (isChallengeTitle(title)) throw new PdfFetchFailure('bot_challenge', `${site.name} challenged the PDF link`);
                 throw new PdfFetchFailure(now > deadline ? 'network_error' : 'not_pdf', `${site.name} sent no PDF`);
             }
@@ -221,47 +238,97 @@ async function downloadThroughBrowser(
     } finally {
         progress?.remove();
         stopCatching?.();
-        browser.destroy();
     }
 }
 
+/** A hidden browser of the download's own, under a plain Firefox identity. */
+async function hiddenSiteBrowser(): Promise<SiteBrowser & { destroy(): void }> {
+    const { HiddenBrowser } = ChromeUtils.importESModule('chrome://zotero/content/HiddenBrowser.mjs') as any;
+    const browser: HiddenBrowserLike = new HiddenBrowser({
+        customUserAgent: (Zotero as any).VersionHeader.getPlainFirefoxUA(),
+    });
+    try {
+        await browser._createdPromise;
+    } catch (error) {
+        browser.destroy();
+        throw error;
+    }
+    return {
+        element: browser._browser,
+        // Not awaited: it settles at the first document, often a challenge.
+        load: (url) => { void browser.load(url).catch(() => {}); },
+        html: () => withTimeout(browser.getPageData(['documentHTML']), PAGE_HTML_TIMEOUT_MS, 'Reading the page')
+            .then((data) => String(data?.documentHTML ?? ''), () => ''),
+        attended: false,
+        destroy: () => browser.destroy(),
+    };
+}
+
+/** The check window's browser, which keeps the plain Firefox identity the window opened with. */
+function windowSiteBrowser(element: any): SiteBrowser {
+    return {
+        element,
+        load: (url) => {
+            element.loadURI(Services.io.newURI(url), {
+                triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+            });
+        },
+        // Zotero's page-data actor, as a hidden browser reads its page.
+        html: () => withTimeout(
+            Promise.resolve().then(() => element.browsingContext.currentWindowGlobal.getActor('PageData').sendQuery('documentHTML')),
+            PAGE_HTML_TIMEOUT_MS,
+            'Reading the page',
+        ).then((html) => String(html ?? ''), () => ''),
+        attended: true,
+    };
+}
+
 /**
- * Wait until the hidden browser shows `site`'s own page. Returns its URL.
+ * Wait until `target` shows `site`'s own page, in a document loaded since
+ * the download began (`pageLoaded`). Returns its URL. While
+ * `attended`, a challenge stays up as long as the user takes with it (the
+ * window's end cancels the download).
  *
  * @throws PdfFetchFailure: `bot_challenge` when a challenge stays up,
  * `no_pdf_found` when the paper's page never comes.
  */
 async function waitForSitePage(
-    browser: HiddenBrowserLike,
+    target: any,
     site: PdfRecoverySite,
     signal: AbortSignal,
     pdfArrived: () => boolean,
+    pageLoaded: () => boolean,
     onHost: (host: string) => void,
+    attended: boolean,
 ): Promise<string> {
-    const started = Date.now();
+    let started = Date.now();
     let challengedSince: number | null = null;
     for (;;) {
         if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
-        if (pdfArrived()) return browser.currentURI?.spec ?? '';
         let location = '';
         let title = '';
         try {
-            location = browser.currentURI?.spec ?? '';
-            title = String(browser._browser?.contentTitle ?? '');
+            // Until a document loads, the browser still shows what it had.
+            if (pageLoaded()) {
+                location = target.currentURI?.spec ?? '';
+                title = String(target.contentTitle ?? '');
+            }
         } catch { /* between loads */ }
+        if (pdfArrived()) return location;
         const host = hostOf(location);
         if (host && pdfRecoverySite(host) === site) onHost(host);
         if (isSitePage(site, location, title)) return location;
         const now = Date.now();
         if (isChallengeTitle(title)) {
             challengedSince ??= now;
-            if (now - challengedSince > CHALLENGE_TIMEOUT_MS) {
+            if (attended) started = now;
+            else if (now - challengedSince > CHALLENGE_TIMEOUT_MS) {
                 throw new PdfFetchFailure('bot_challenge', `${site.name} kept its check up`);
             }
         } else {
             challengedSince = null;
         }
-        if (now - started > PAGE_TIMEOUT_MS) {
+        if (now - started > (attended ? WINDOW_PAGE_TIMEOUT_MS : PAGE_TIMEOUT_MS)) {
             throw new PdfFetchFailure('no_pdf_found', `The paper's page on ${site.name} did not load`);
         }
         await systemDelay(POLL_MS);
@@ -288,9 +355,9 @@ async function storeFile(bytes: Uint8Array, url: string): Promise<DownloadedFile
  * window or a recent download opened the site, and spaced out. Records one
  * attempt; a failure leaves the next source to try.
  *
- * @param options.pacedHosts Sites the caller already took this download's turn at.
+ * @param options.window The check window's `<browser>` to download in, instead of a hidden one.
  */
-export function siteBrowserSource(site: PdfRecoverySite, options: { pacedHosts?: string[] } = {}): PdfSource {
+export function siteBrowserSource(site: PdfRecoverySite, options: { window?: any } = {}): PdfSource {
     return async ({ item, signal, assertAccess, diagnostics }) => {
         const pdfLink = site.pdfLink;
         if (!pdfLink) return null;
@@ -300,10 +367,21 @@ export function siteBrowserSource(site: PdfRecoverySite, options: { pacedHosts?:
         let host = site.host;
         try {
             assertAccess();
-            await Zotero.Beaver?.pdfRecovery?.reserveSiteTurn(site, new Set(options.pacedHosts));
-            const { bytes, url } = await downloadThroughBrowser(
-                site, pdfLink, { pageUrl, doi: itemDoi(item) }, signal, assertAccess, (reached) => { host = reached; },
-            );
+            await Zotero.Beaver?.pdfRecovery?.reserveSiteTurn(site);
+            const paper = { pageUrl, doi: itemDoi(item) };
+            const onHost = (reached: string) => { host = reached; };
+            let downloaded: { bytes: Uint8Array; url: string };
+            if (options.window) {
+                downloaded = await downloadFromSite(site, pdfLink, paper, windowSiteBrowser(options.window), signal, assertAccess, onHost);
+            } else {
+                const browser = await hiddenSiteBrowser();
+                try {
+                    downloaded = await downloadFromSite(site, pdfLink, paper, browser, signal, assertAccess, onHost);
+                } finally {
+                    browser.destroy();
+                }
+            }
+            const { bytes, url } = downloaded;
             if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
             assertAccess();
             if (!looksLikePdfBytes(bytes)) throw new PdfFetchFailure('not_pdf', `${site.name} sent a file that is not a PDF`);

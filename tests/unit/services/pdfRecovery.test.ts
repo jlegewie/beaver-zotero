@@ -11,7 +11,7 @@ import {
     type PdfRecoveryJobItem,
     type PdfRecoveryJobSnapshot,
 } from '../../../src/services/pdfRecovery/service';
-import type { CheckWindow, CheckWindowEnd } from '../../../src/services/pdfRecovery/checkWindow';
+import type { CheckWindow } from '../../../src/services/pdfRecovery/checkWindow';
 import {
     PDF_RECOVERY_SITES,
     citationPdfUrl,
@@ -30,18 +30,23 @@ const SD_URL = 'https://www.sciencedirect.com/science/article/pii/S1/pdfft';
 const item = (itemKey: string, siteHost = 'www.sciencedirect.com'): PdfRecoveryJobItem => ({ libraryId: 1, itemKey, siteHost });
 const BLOCKED: PdfRecoveryFetchResult = { status: 'failed', challenged: true };
 
-/** A check window the test drives: whether its page looks clear, and how it ends. */
+/** A check window the test drives: whether its page looks clear, and when it goes. */
 function controllableWindow() {
-    let settle!: (end: CheckWindowEnd) => void;
-    const ended = new Promise<CheckWindowEnd>((resolve) => { settle = resolve; });
-    const state = { clear: false };
+    /** `closed`: the user closed it, but its signal has not said so yet. */
+    const state = { clear: false, closed: false };
+    const gone = new AbortController();
     const window: CheckWindow = {
-        ended,
+        signal: gone.signal,
         looksClear: () => state.clear,
+        // The next site's page starts out as its challenge.
+        show: vi.fn(() => { state.clear = false; }),
+        browser: async () => (state.closed || gone.signal.aborted ? null : {}),
+        keepOpen: vi.fn(),
         focus: vi.fn(),
-        close: vi.fn(() => settle('done')),
+        close: vi.fn(() => gone.abort()),
     };
-    return { window, state, end: (end: CheckWindowEnd) => settle(end) };
+    /** The user closes it, or its time runs out. */
+    return { window, state, end: () => gone.abort() };
 }
 
 function setup(overrides: Partial<PdfRecoveryDeps> = {}) {
@@ -78,6 +83,7 @@ function setup(overrides: Partial<PdfRecoveryDeps> = {}) {
         results,
         setGeneration: (value: number) => { generation = value; },
         setNow: (value: number) => { now = value; },
+        published,
         last: () => published[published.length - 1],
         fetched: () => vi.mocked(deps.fetch).mock.calls.map(([ref]) => ref.itemKey),
     };
@@ -175,11 +181,31 @@ describe('PDF links of browser-download sites', () => {
 });
 
 describe('InstancePdfRecovery jobs', () => {
-    it('downloads every paper without a window when the site lets the first one through', async () => {
+    const OUP = 'academic.oup.com';
+    const OUP_SITE = pdfRecoverySite(OUP)!;
+    /** As a background download that got through earlier this session leaves it. */
+    const openSite = (t: ReturnType<typeof setup>, site: PdfRecoverySite) => {
+        (t.service as any).openUntil.set(site.host, Number.POSITIVE_INFINITY);
+    };
+    const inWindow = (t: ReturnType<typeof setup>) => vi.mocked(t.deps.fetch).mock.calls.map(([ref, , , options]) => `${ref.itemKey}${options?.window ? '@window' : ''}`);
+
+    it('opens the window before any download, then downloads in the background once the page looks clear', async () => {
         const t = setup();
         t.service.start('answer-1', [item('A'), item('B')]);
         await flush();
-        expect(t.deps.openCheck).not.toHaveBeenCalled();
+        expect(t.deps.openCheck).toHaveBeenCalledWith('https://doi.org/10.1016/A', SD);
+        expect(t.fetched()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'checking', checking: { name: 'ScienceDirect', index: 1, count: 1 } });
+
+        // Still on the challenge: the window stays and nothing downloads.
+        await flush(20);
+        expect(t.fetched()).toEqual([]);
+        expect(t.windows[0].window.close).not.toHaveBeenCalled();
+
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.windows[0].window.close).toHaveBeenCalled();
+        expect(inWindow(t)).toEqual(['A', 'B']);
         expect(t.last()).toMatchObject({
             key: 'answer-1',
             phase: 'done',
@@ -191,320 +217,299 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.service.siteOpen(SD)).toBe(true);
     });
 
-    it('opens the window only when the first paper is blocked, and tries again once the page looks clear', async () => {
+    it('downloads without a window from a site a download got through to this session', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
+        openSite(t, SD);
         t.service.start('answer-1', [item('A'), item('B')]);
         await flush();
-        expect(t.last().phase).toBe('checking');
-        expect(t.deps.checkUrl).toHaveBeenCalledWith(expect.objectContaining(item('A')));
-        expect(t.fetched()).toEqual(['A']);
-
-        // Still on the challenge: nothing is tried.
-        await flush();
-        expect(t.fetched()).toEqual(['A']);
-
-        t.windows[0].state.clear = true;
-        await flush(10);
-        expect(t.fetched()).toEqual(['A', 'A', 'B']);
-        expect(t.windows[0].window.close).toHaveBeenCalled();
+        expect(t.deps.openCheck).not.toHaveBeenCalled();
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
     });
 
-    it('keeps the window open while the page is still a challenge', async () => {
+    it("checks every site in one window, in the order of their first paper, before any download", async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
-        t.service.start('answer-1', [item('A')]);
-        await flush(40);
-        expect(t.fetched()).toEqual(['A']);
-        expect(t.last().phase).toBe('checking');
-        expect(t.windows[0].window.close).not.toHaveBeenCalled();
-    });
-
-    describe('with papers from several sites', () => {
-        const OUP = 'academic.oup.com';
-
-        it('checks one site at a time, in the order of their first paper, and says which', async () => {
-            const t = setup();
-            t.results.set('A', [BLOCKED]);
-            t.results.set('O', [BLOCKED]);
-            t.service.start('answer-1', [item('O', OUP), item('A'), item('B', OUP)]);
-            await flush();
-            expect(t.windows).toHaveLength(1);
-            expect(vi.mocked(t.deps.openCheck).mock.calls[0][1].host).toBe(OUP);
-            expect(t.last()).toMatchObject({ phase: 'checking', checking: { name: 'Oxford Academic', index: 1, count: 2 } });
-
-            t.windows[0].state.clear = true;
-            await flush(10);
-            // Oxford Academic's papers first, then ScienceDirect's own check.
-            expect(t.fetched()).toEqual(['O', 'O', 'B', 'A']);
-            expect(t.windows).toHaveLength(2);
-            expect(t.last()).toMatchObject({ phase: 'checking', checking: { name: 'ScienceDirect', index: 2, count: 2 } });
-
-            t.windows[1].state.clear = true;
-            await flush(10);
-            expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }, { state: 'added' }] });
-            expect(t.last().checking).toBeUndefined();
-        });
-
-        it("goes on with the next site when a check is not finished, and offers that site's papers again", async () => {
-            const t = setup();
-            t.results.set('O', [BLOCKED, BLOCKED]);
-            t.service.start('answer-1', [item('O', OUP), item('P', OUP), item('A')]);
-            await flush();
-            t.windows[0].end('closed');
-            await flush(10);
-            // The closing try was blocked too: Oxford Academic's papers wait; ScienceDirect's downloads.
-            expect(t.fetched()).toEqual(['O', 'O', 'A']);
-            expect(t.last()).toMatchObject({
-                phase: 'interrupted',
-                items: [{ itemKey: 'O', state: 'waiting' }, { itemKey: 'P', state: 'waiting' }, { itemKey: 'A', state: 'added' }],
-            });
-        });
-
-        it('leaves a paper whose confirming try was in flight waiting when the user cancels', async () => {
-            let release: ((result: PdfRecoveryFetchResult) => void) | undefined;
-            let calls = 0;
-            const t = setup({
-                fetch: vi.fn(() => {
-                    calls++;
-                    if (calls === 1) return Promise.resolve(BLOCKED);
-                    return new Promise<PdfRecoveryFetchResult>((resolve) => { release = resolve; });
-                }),
-            });
-            t.service.start('answer-1', [item('A')]);
-            await flush();
-            t.windows[0].state.clear = true;
-            await flush(10);
-            expect(t.last().items[0].state).toBe('downloading');
-            t.service.cancel('answer-1');
-            expect(t.last()).toMatchObject({ phase: 'cancelled', items: [{ state: 'waiting' }] });
-            release!(BLOCKED);
-            await flush();
-            expect(t.last()).toMatchObject({ phase: 'cancelled', items: [{ state: 'waiting' }] });
-        });
-
-        it('returns a running job when asked for nothing', async () => {
-            const t = setup();
-            t.results.set('A', [BLOCKED]);
-            t.service.start('answer-1', [item('A')]);
-            await flush();
-            expect(t.service.start('answer-1', [])?.phase).toBe('checking');
-        });
-
-        it('stops everything when the user cancels a check', async () => {
-            const t = setup();
-            t.results.set('O', [BLOCKED]);
-            t.service.start('answer-1', [item('O', OUP), item('A')]);
-            await flush();
-            t.service.cancel('answer-1');
-            await flush(10);
-            expect(t.fetched()).toEqual(['O']);
-            expect(t.last().phase).toBe('cancelled');
-            expect(t.windows[0].window.close).toHaveBeenCalled();
-        });
-
-        it('leaves out a paper on a site that is not a recovery site', () => {
-            const t = setup();
-            const job = t.service.start('answer-1', [item('A'), item('C', 'www.cell.com')]);
-            expect(job?.items.map((entry) => entry.itemKey)).toEqual(['A']);
-        });
-    });
-
-    it('tries at most every few seconds while the page looks clear, and gives the paper up after two failed tries', async () => {
-        const t = setup();
-        t.results.set('A', [BLOCKED, BLOCKED, BLOCKED]);
-        t.service.start('answer-1', [item('A'), item('B')]);
+        t.service.start('answer-1', [item('O', OUP), item('A'), item('B', OUP)]);
         await flush();
+        expect(t.windows).toHaveLength(1);
+        expect(vi.mocked(t.deps.openCheck).mock.calls[0]).toEqual(['https://doi.org/10.1016/O', OUP_SITE]);
+        expect(t.last()).toMatchObject({ phase: 'checking', checking: { name: 'Oxford Academic', index: 1, count: 2 } });
+
         t.windows[0].state.clear = true;
         await flush(10);
-        expect(t.fetched()).toEqual(['A', 'A']);
-        expect(t.last().phase).toBe('checking');
-        // About ten seconds of polling later it tries again, then takes the
-        // check as passed: the paper fails for another reason.
-        await flush(25);
-        expect(t.fetched()).toEqual(['A', 'A', 'A', 'B']);
+        // The same window moves on to ScienceDirect; nothing has downloaded yet.
+        expect(t.windows).toHaveLength(1);
+        expect(t.windows[0].window.show).toHaveBeenCalledWith('https://doi.org/10.1016/A', SD);
+        expect(t.last()).toMatchObject({ phase: 'checking', checking: { name: 'ScienceDirect', index: 2, count: 2 } });
+        expect(t.fetched()).toEqual([]);
+
+        t.windows[0].state.clear = true;
+        await flush(10);
         expect(t.windows[0].window.close).toHaveBeenCalled();
-        await flush();
-        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
+        expect(t.fetched()).toEqual(['O', 'B', 'A']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }, { state: 'added' }] });
+        expect(t.last().checking).toBeUndefined();
     });
 
-    it('starts the count of failed tries over when the challenge comes back during a try', async () => {
-        let release: ((result: PdfRecoveryFetchResult) => void) | undefined;
-        let calls = 0;
-        const t = setup({
-            fetch: vi.fn(() => {
-                calls++;
-                if (calls === 1) return Promise.resolve(BLOCKED);
-                return new Promise<PdfRecoveryFetchResult>((resolve) => { release = resolve; });
-            }),
-        });
-        t.service.start('answer-1', [item('A')]);
-        await flush();
-        t.windows[0].state.clear = true;
-        await flush(10);
-        release!(BLOCKED);
-        await flush(25);
-        // Second try in flight; the challenge returns before it settles.
-        t.windows[0].state.clear = false;
-        release!(BLOCKED);
-        await flush(10);
-        expect(calls).toBe(3);
-        expect(t.last().phase).toBe('checking');
-        expect(t.windows[0].window.close).not.toHaveBeenCalled();
-    });
-
-    it("does not make the try after the page looks clear wait for the site's next turn", async () => {
-        let calls = 0;
-        const t = setup({
-            // As the real fetch does: a download whose turn was taken starts paced.
-            fetch: vi.fn(async (_ref, _site, _signal, options?: { turnTaken?: boolean }) => {
-                calls++;
-                await t.service.reserveSiteRequest(SD_URL, new Set(options?.turnTaken ? [SD.host] : []));
-                return calls === 1 ? BLOCKED : { status: 'added', attachmentKey: 'PDFA', downloaded: true };
-            }),
-        });
-        t.service.start('answer-1', [item('A')]);
-        await flush();
-        t.windows[0].state.clear = true;
-        await flush(10);
-        expect(calls).toBe(2);
-        // Only polling delays: no wait for the 8 s spacing the first try started.
-        expect(vi.mocked(t.deps.delay).mock.calls.every(([ms]) => ms <= 500)).toBe(true);
-        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
-        // It still took the site's turn: the next download waits behind it.
-        vi.mocked(t.deps.delay).mockClear();
-        await t.service.reserveSiteRequest(SD_URL, undefined, 60_000);
-        expect(vi.mocked(t.deps.delay).mock.calls[0]?.[0]).toBeGreaterThan(500);
-    });
-
-    it('keeps the window open when a try fails for another reason, such as a rate limit', async () => {
+    it('downloads a site the window passed even when a later check takes the user minutes', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED, { status: 'failed', challenged: false }]);
-        t.service.start('answer-1', [item('A')]);
+        t.service.start('answer-1', [item('O', OUP), item('A')]);
         await flush();
         t.windows[0].state.clear = true;
         await flush(10);
-        expect(t.fetched()).toEqual(['A', 'A']);
-        expect(t.last().phase).toBe('checking');
-        expect(t.windows[0].window.close).not.toHaveBeenCalled();
-        await flush(30);
-        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
+        t.setNow(10 * 60_000);
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.fetched()).toEqual(['O', 'A']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
     });
 
-    it('moves on when the user closes the window and the last try fails for another reason', async () => {
+    it('downloads the sites the window passed when the user closes it, and leaves the rest for the card', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED, { status: 'failed', challenged: false }]);
+        t.service.start('answer-1', [item('O', OUP), item('A')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        t.windows[0].end();
+        await flush(10);
+        expect(t.fetched()).toEqual(['O']);
+        expect(t.last()).toMatchObject({
+            phase: 'interrupted',
+            items: [{ itemKey: 'O', state: 'added' }, { itemKey: 'A', state: 'waiting' }],
+        });
+    });
+
+    it('leaves the papers waiting when the check times out', async () => {
+        const t = setup();
+        t.service.start('answer-1', [item('A')]);
+        await flush();
+        t.windows[0].end();
+        await flush();
+        expect(t.fetched()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'waiting' }] });
+    });
+
+    it('tries a download the site blocks right after the check once more', async () => {
+        const t = setup();
+        t.results.set('A', [BLOCKED]);
         t.service.start('answer-1', [item('A'), item('B')]);
         await flush();
-        t.windows[0].end('closed');
+        t.windows[0].state.clear = true;
         await flush(10);
+        expect(t.fetched()).toEqual(['A', 'A', 'B']);
+        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
+    });
+
+    it("has the window download a site's papers when the background is still blocked after the check, and remembers that", async () => {
+        const t = setup();
+        t.results.set('O', [BLOCKED, BLOCKED]);
+        t.service.start('answer-1', [item('O', OUP), item('P', OUP)]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(20);
+        expect(inWindow(t)).toEqual(['O', 'O', 'O@window', 'P@window']);
+        expect(t.windows).toHaveLength(2);
+        // A window that downloads opens on its first paper's page, which that download loads again.
+        expect(vi.mocked(t.deps.openCheck).mock.calls[1][0]).toBe('https://doi.org/10.1016/O');
+        expect(t.windows[1].window.keepOpen).toHaveBeenCalledTimes(2);
+        expect(t.windows[1].window.close).toHaveBeenCalled();
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
+        // The window's downloads do not open the site to chat runs.
+        expect(t.service.siteOpen(OUP_SITE)).toBe(false);
+
+        // The next job goes to the window's downloads at once, and says so.
+        t.service.start('answer-2', [item('Q', OUP)]);
+        await flush(10);
+        expect(t.published.find((snapshot) => snapshot.key === 'answer-2' && snapshot.checking))
+            .toMatchObject({ phase: 'checking', checking: { name: 'Oxford Academic', downloads: true } });
+        expect(inWindow(t).slice(4)).toEqual(['Q@window']);
+        expect(t.service.job('answer-2')).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
+    });
+
+    it('fails a paper the site keeps blocking when the window cannot download it', async () => {
+        const t = setup();
+        // ScienceDirect has no PDF link of its own for the window to open.
+        t.results.set('A', [BLOCKED, BLOCKED]);
+        t.service.start('answer-1', [item('A'), item('B')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
     });
 
-    it('tries once more when the user closes the window, and goes on if that gets through', async () => {
+    it('checks again when a site that was open blocks a download', async () => {
         const t = setup();
+        openSite(t, SD);
         t.results.set('A', [BLOCKED]);
         t.service.start('answer-1', [item('A')]);
         await flush();
-        t.windows[0].end('closed');
+        expect(t.fetched()).toEqual(['A']);
+        expect(t.last()).toMatchObject({ phase: 'checking', items: [{ state: 'waiting' }] });
+        t.windows[0].state.clear = true;
         await flush(10);
         expect(t.fetched()).toEqual(['A', 'A']);
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
     });
 
-    it('leaves the papers waiting when the check times out, or the window is closed while still blocked', async () => {
-        const t = setup();
-        t.results.set('A', [BLOCKED, BLOCKED, BLOCKED]);
-        t.service.start('answer-1', [item('A')]);
+    it('leaves a paper waiting when the window goes in the middle of its download', async () => {
+        const t = setup({
+            fetch: vi.fn((_ref, _site, signal: AbortSignal, options?: { window?: CheckWindow }) => (options?.window
+                ? new Promise<PdfRecoveryFetchResult>((resolve) => {
+                    signal.addEventListener('abort', () => resolve({ status: 'failed', challenged: false }));
+                })
+                : Promise.resolve(BLOCKED))),
+        });
+        t.service.start('answer-1', [item('O', OUP), item('P', OUP)]);
         await flush();
-        t.windows[0].end('timeout');
-        await flush();
-        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'waiting' }] });
-
-        t.service.start('answer-1', [item('A')]);
-        await flush();
-        t.windows[1].end('closed');
+        t.windows[0].state.clear = true;
+        await flush(20);
+        expect(t.last()).toMatchObject({ phase: 'checking', items: [{ state: 'downloading' }, { state: 'waiting' }] });
+        t.windows[1].end();
         await flush(10);
-        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'waiting' }] });
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'waiting' }, { state: 'waiting' }] });
     });
 
-    it('cancels a job waiting for its check and closes the window', async () => {
+    it('starts no work for a job cancelled with the service while it waited for its turn', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
         t.service.start('answer-1', [item('A')]);
         await flush();
+        t.service.start('answer-2', [item('B', OUP)]);
+        t.service.dispose();
+        await flush(10);
+        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
+        expect(t.fetched()).toEqual([]);
+        expect(t.service.job('answer-2')?.phase).toBe('cancelled');
+    });
+
+    it("downloads a remembered site's papers in the window after another site's check, without sending it elsewhere first", async () => {
+        const t = setup();
+        (t.service as any).windowSites.add(OUP);
+        t.service.start('answer-1', [item('A'), item('O', OUP)]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(20);
+        expect(t.windows).toHaveLength(1);
+        expect(t.windows[0].window.show).not.toHaveBeenCalled();
+        expect(inWindow(t)).toEqual(['O@window', 'A']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
+    });
+
+    it('leaves the papers waiting when a download fails because the user just closed the window', async () => {
+        const t = setup({
+            fetch: vi.fn(async (_ref, _site, _signal, options?: { window?: CheckWindow }) => {
+                if (!options?.window) return BLOCKED;
+                // The closed window's browser fails the download before its signal aborts.
+                t.windows[1].state.closed = true;
+                return { status: 'failed', challenged: false } as PdfRecoveryFetchResult;
+            }),
+        });
+        t.service.start('answer-1', [item('O', OUP), item('P', OUP)]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(20);
+        expect(inWindow(t)).toEqual(['O', 'O', 'O@window']);
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'waiting' }, { state: 'waiting' }] });
+    });
+
+    it('keeps a PDF whose save finished as the user closed the window', async () => {
+        let finishSave: (() => void) | undefined;
+        const t = setup({
+            fetch: vi.fn((ref: PdfRecoveryItemRef, _site, _signal, options?: { window?: CheckWindow }) => (options?.window
+                ? new Promise<PdfRecoveryFetchResult>((resolve) => {
+                    finishSave = () => resolve({ status: 'added', attachmentKey: `PDF${ref.itemKey}`, downloaded: true });
+                })
+                : Promise.resolve(BLOCKED))),
+        });
+        t.service.start('answer-1', [item('O', OUP), item('P', OUP)]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(20);
+        t.windows[1].end();
+        finishSave!();
+        await flush(10);
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'added', attachmentKey: 'PDFO' }, { state: 'waiting' }] });
+    });
+
+    it('cancels a job while its window downloads and leaves its paper waiting', async () => {
+        const t = setup({
+            fetch: vi.fn((_ref, _site, _signal, options?: { window?: CheckWindow }) => (options?.window
+                ? new Promise<PdfRecoveryFetchResult>(() => {})
+                : Promise.resolve(BLOCKED))),
+        });
+        t.service.start('answer-1', [item('O', OUP)]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(20);
+        expect(t.last().items[0].state).toBe('downloading');
         t.service.cancel('answer-1');
-        await flush();
-        expect(t.windows[0].window.close).toHaveBeenCalled();
-        expect(t.last().phase).toBe('cancelled');
-        expect(t.fetched()).toEqual(['A']);
+        expect(t.last()).toMatchObject({ phase: 'cancelled', items: [{ state: 'waiting' }] });
+        expect(t.windows[1].window.close).toHaveBeenCalled();
     });
 
-    it('lets a second job wait for the open check window, then try again', async () => {
+    it('checks with the next paper when the first went away, and fails the one that did', async () => {
+        const t = setup({ checkUrl: vi.fn(async (ref: PdfRecoveryItemRef) => (ref.itemKey === 'A' ? null : `https://doi.org/10.1016/${ref.itemKey}`)) });
+        t.service.start('answer-1', [item('A'), item('B')]);
+        await flush();
+        expect(t.deps.openCheck).toHaveBeenCalledWith('https://doi.org/10.1016/B', SD);
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.fetched()).toEqual(['B']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
+    });
+
+    it('opens no window when every paper went away', async () => {
+        const t = setup({ checkUrl: vi.fn(async () => null) });
+        t.service.start('answer-1', [item('A')]);
+        await flush();
+        expect(t.deps.openCheck).not.toHaveBeenCalled();
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }] });
+    });
+
+    it('runs one job at a time: a second job waits, then skips the check the first passed', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
-        t.results.set('B', [BLOCKED]);
         t.service.start('answer-1', [item('A')]);
         await flush();
         t.service.start('answer-2', [item('B')]);
         await flush();
         expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
-        expect(t.service.job('answer-2')?.phase).toBe('checking');
+        expect(t.service.job('answer-2')).toMatchObject({ phase: 'downloading', items: [{ state: 'waiting' }] });
+        expect(t.fetched()).toEqual([]);
         t.windows[0].state.clear = true;
         await flush(15);
-        expect(t.service.job('answer-1')?.phase).toBe('done');
+        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
+        expect(t.fetched()).toEqual(['A', 'B']);
+        expect(t.service.job('answer-1')).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
         expect(t.service.job('answer-2')).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
-        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
     });
 
-    it('asks once per job: a paper blocked after the check fails', async () => {
+    it('returns a running job when asked for nothing', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
-        t.results.set('B', [BLOCKED]);
-        t.service.start('answer-1', [item('A'), item('B')]);
+        t.service.start('answer-1', [item('A')]);
         await flush();
-        t.windows[0].state.clear = true;
-        await flush(10);
-        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
-        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'failed' }] });
+        expect(t.service.start('answer-1', [])?.phase).toBe('checking');
     });
 
-    it('opens at most one window per job, whatever ended its check', async () => {
+    it('stops everything when the user cancels a check', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED, { status: 'added', attachmentKey: 'REPO', downloaded: true }]);
-        t.results.set('B', [BLOCKED]);
-        t.service.start('answer-1', [item('A'), item('B')]);
+        t.service.start('answer-1', [item('O', OUP), item('A')]);
         await flush();
-        t.windows[0].state.clear = true;
+        t.service.cancel('answer-1');
         await flush(10);
-        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
-        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added', attachmentKey: 'REPO' }, { state: 'failed' }] });
+        expect(t.fetched()).toEqual([]);
+        expect(t.last().phase).toBe('cancelled');
+        expect(t.windows[0].window.close).toHaveBeenCalled();
     });
 
-    it('skips a paper that went away before its check window opened, and goes on', async () => {
-        const t = setup({ checkUrl: vi.fn(async () => null) });
-        t.results.set('A', [BLOCKED]);
-        t.service.start('answer-1', [item('A'), item('B')]);
-        await flush();
-        expect(t.deps.openCheck).not.toHaveBeenCalled();
-        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
-    });
-
-    it('does not reopen a window the user closed', async () => {
+    it('leaves out a paper on a site that is not a recovery site', () => {
         const t = setup();
-        t.results.set('A', [BLOCKED, { status: 'failed', challenged: false }]);
-        t.results.set('B', [BLOCKED]);
-        t.service.start('answer-1', [item('A'), item('B')]);
-        await flush();
-        t.windows[0].end('closed');
-        await flush(10);
-        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
-        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'failed' }] });
+        const job = t.service.start('answer-1', [item('A'), item('C', 'www.cell.com')]);
+        expect(job?.items.map((entry) => entry.itemKey)).toEqual(['A']);
     });
 
     it('marks a paper the site would not send as failed, and tries again only the papers asked for', async () => {
         const t = setup();
+        openSite(t, SD);
         t.results.set('B', [{ status: 'failed', challenged: false }]);
         t.results.set('C', [{ status: 'failed', challenged: false }]);
         t.service.start('answer-1', [item('A'), item('B'), item('C')]);
@@ -521,12 +526,12 @@ describe('InstancePdfRecovery jobs', () => {
         });
     });
 
-    it('adds new papers to the receipt of the answer\'s earlier job, and drops one left waiting that is not asked for again', async () => {
+    it("adds new papers to the receipt of the answer's earlier job, and drops one left waiting that is not asked for again", async () => {
         const t = setup();
-        t.results.set('B', [BLOCKED, BLOCKED]);
-        t.service.start('answer-1', [item('A'), item('B', 'academic.oup.com')]);
+        openSite(t, SD);
+        t.service.start('answer-1', [item('A'), item('B', OUP)]);
         await flush();
-        t.windows[0].end('closed');
+        t.windows[0].end();
         await flush(10);
         expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ itemKey: 'A', state: 'added' }, { itemKey: 'B', state: 'waiting' }] });
 
@@ -545,26 +550,26 @@ describe('InstancePdfRecovery jobs', () => {
         t.results.set('B', [{ status: 'unavailable' }]);
         t.service.start('answer-1', [item('A'), item('B')]);
         await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
         expect(t.last().items).toMatchObject([{ state: 'added', attachmentKey: 'OTHER' }, { state: 'failed' }]);
         expect(t.service.siteOpen(SD)).toBe(false);
     });
 
     it('ends the job when the account changes', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
         t.service.start('answer-1', [item('A')]);
         await flush();
         t.setGeneration(2);
         t.windows[0].state.clear = true;
         await flush();
-        expect(t.fetched()).toEqual(['A']);
+        expect(t.fetched()).toEqual([]);
         expect(t.last().phase).toBe('cancelled');
         expect(t.windows[0].window.close).toHaveBeenCalled();
     });
 
     it('does not start twice for one card, nor for an unknown site', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
         const first = t.service.start('answer-1', [item('A')]);
         const second = t.service.start('answer-1', [item('B')]);
         expect(second).toEqual(first);
@@ -574,7 +579,6 @@ describe('InstancePdfRecovery jobs', () => {
 
     it('brings the check window to the front on request', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
         t.service.start('answer-1', [item('A')]);
         await flush();
         t.service.focus('answer-1');
@@ -597,6 +601,7 @@ describe('InstancePdfRecovery jobs', () => {
                 return new Promise<PdfRecoveryFetchResult>(() => {});
             }),
         });
+        openSite(t, SD);
         t.service.start('answer-1', [item('A')]);
         await flush();
         expect(signal?.aborted).toBe(false);
@@ -606,7 +611,6 @@ describe('InstancePdfRecovery jobs', () => {
 
     it('closes the check window on dispose', async () => {
         const t = setup();
-        t.results.set('A', [BLOCKED]);
         t.service.start('answer-1', [item('A')]);
         await flush();
         t.service.dispose();
@@ -617,10 +621,16 @@ describe('InstancePdfRecovery jobs', () => {
 
 describe('InstancePdfRecovery.reserveSiteRequest', () => {
     /** A service whose site was opened by a download that got through. */
+    /** As a job's download that got through at time 0 leaves the site. */
     async function openSite() {
         const t = setup();
         t.service.start('answer-1', [item('A')]);
         await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.last().phase).toBe('done');
+        t.setNow(0);
+        (t.service as any).openUntil.set(SD.host, SITE_OPEN_MS);
         vi.mocked(t.deps.delay).mockClear();
         return t;
     }
@@ -645,6 +655,8 @@ describe('InstancePdfRecovery.reserveSiteRequest', () => {
         });
         t.service.start('answer-1', [item('A')]);
         await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
         expect(admitted).toBe(true);
         await expect(t.service.reserveSiteRequest(SD_URL)).rejects.toBeInstanceOf(ChallengeUrlSkipped);
     });
@@ -654,6 +666,8 @@ describe('InstancePdfRecovery.reserveSiteRequest', () => {
         const t = setup();
         t.service.start('answer-1', [item('A', oup.host)]);
         await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
         vi.mocked(t.deps.delay).mockClear();
         await t.service.reserveSiteTurn(oup);
         await t.service.reserveSiteTurn(oup);

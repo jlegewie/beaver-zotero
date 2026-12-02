@@ -27,14 +27,25 @@ describe('isSitePage', () => {
 });
 
 describe('openCheckWindow', () => {
-    let page: { currentURI: { spec: string }; contentTitle: string };
+    let page: { currentURI: { spec: string }; contentTitle: string; loadURI: ReturnType<typeof vi.fn> };
     let win: any;
 
     beforeEach(() => {
         vi.useFakeTimers();
         (globalThis as any).ChromeUtils = undefined;
-        page = { currentURI: { spec: ARTICLE }, contentTitle: 'Just a moment...' };
-        win = { closed: false, close: vi.fn(() => { win.closed = true; }), focus: vi.fn(), document: { querySelector: () => page } };
+        page = { currentURI: { spec: ARTICLE }, contentTitle: 'Just a moment...', loadURI: vi.fn() };
+        (globalThis as any).Services = {
+            io: { newURI: (spec: string) => ({ spec }) },
+            scriptSecurityManager: { getSystemPrincipal: () => 'system' },
+        };
+        win = {
+            closed: false,
+            close: vi.fn(() => { win.closed = true; }),
+            focus: vi.fn(),
+            document: { querySelector: () => page },
+            // Set by the viewer's load handler, once it set its browser up.
+            viewerOriginalURI: 'https://doi.org/10.1016/x',
+        };
         (globalThis as any).Zotero = {
             openInViewer: vi.fn(() => win),
             VersionHeader: { getPlainFirefoxUA: () => 'Mozilla/5.0' },
@@ -62,21 +73,97 @@ describe('openCheckWindow', () => {
         expect(check.looksClear()).toBe(false);
     });
 
-    it('ends as closed when the user closes it, as timeout after the limit, and as done when closed by Beaver', async () => {
+    it('goes when the user closes it, when its time runs out, and when Beaver closes it', async () => {
         const first = openCheckWindow('https://doi.org/10.1016/x', SD);
         win.closed = true;
         await vi.advanceTimersByTimeAsync(600);
-        await expect(first.ended).resolves.toBe('closed');
+        expect(first.signal.aborted).toBe(true);
 
         win.closed = false;
         const second = openCheckWindow('https://doi.org/10.1016/x', SD);
-        await vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS);
-        await expect(second.ended).resolves.toBe('timeout');
+        await vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS - 1_000);
+        expect(second.signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(second.signal.aborted).toBe(true);
         expect(win.close).toHaveBeenCalled();
 
         win.closed = false;
         const third = openCheckWindow('https://doi.org/10.1016/x', SD);
         third.close();
-        await expect(third.ended).resolves.toBe('done');
+        expect(third.signal.aborted).toBe(true);
+    });
+
+    it('shows the next page only once the viewer loaded its own first page', async () => {
+        delete win.viewerOriginalURI;
+        const check = openCheckWindow('about:blank', SD);
+        check.show('https://doi.org/10.1093/y', pdfRecoverySite('academic.oup.com')!);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(page.loadURI).not.toHaveBeenCalled();
+        win.viewerOriginalURI = 'about:blank';
+        await vi.advanceTimersByTimeAsync(100);
+        expect(page.loadURI).toHaveBeenCalledWith({ spec: 'https://doi.org/10.1093/y' }, { triggeringPrincipal: 'system' });
+    });
+
+    it('ends as soon as its browser is asked for after the user closed it', async () => {
+        const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+        await expect(check.browser()).resolves.toBe(page);
+        win.closed = true;
+        await expect(check.browser()).resolves.toBeNull();
+        expect(check.signal.aborted).toBe(true);
+    });
+
+    it('goes at once when the user closes it before the viewer set it up', async () => {
+        delete win.viewerOriginalURI;
+        const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+        win.closed = true;
+        await vi.advanceTimersByTimeAsync(100);
+        expect(check.signal.aborted).toBe(true);
+        await expect(check.browser()).resolves.toBeNull();
+    });
+
+    it("moves on to another site's page, and looks clear only once that site's own page shows", async () => {
+        const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+        page.contentTitle = 'An article - ScienceDirect';
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(check.looksClear()).toBe(true);
+
+        const oup = pdfRecoverySite('academic.oup.com')!;
+        check.show('https://doi.org/10.1093/y', oup);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.loadURI).toHaveBeenCalledWith({ spec: 'https://doi.org/10.1093/y' }, { triggeringPrincipal: 'system' });
+        // Still ScienceDirect's page: not the new site's.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(check.looksClear()).toBe(false);
+        page.currentURI = { spec: 'https://academic.oup.com/jamia/article/1' };
+        page.contentTitle = 'A paper | JAMIA';
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(check.looksClear()).toBe(true);
+    });
+
+    it('gives the window its full time again while it makes progress, and hands out its browser until it goes', async () => {
+        const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+        await expect(check.browser()).resolves.toBe(page);
+        await vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS - 1_000);
+        check.keepOpen();
+        await vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS - 1_000);
+        expect(win.close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(check.signal.aborted).toBe(true);
+        await expect(check.browser()).resolves.toBeNull();
+    });
+
+    it('hands out its browser only after the viewer set it up', async () => {
+        delete win.viewerOriginalURI;
+        const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+        let handed: unknown = 'pending';
+        void check.browser().then((browser) => { handed = browser; });
+        page.contentTitle = 'An article - ScienceDirect';
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(handed).toBe('pending');
+        // Its first page is not yet the one the window was opened on.
+        expect(check.looksClear()).toBe(false);
+        win.viewerOriginalURI = 'https://doi.org/10.1016/x';
+        await vi.advanceTimersByTimeAsync(100);
+        expect(handed).toBe(page);
     });
 });

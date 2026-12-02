@@ -75,9 +75,9 @@ const PaperRow: React.FC<{ row: PdfRecoveryPaperRow; onRetry: () => void }> = ({
 /**
  * The PDFs an answer's imports are missing only because a site asked a
  * person for a check, as one card under the answer's items: Get PDFs opens
- * the check in a window, then the PDFs download in the background, then the
- * card is a receipt of what was added. Papers from several sites share the
- * card; their checks come one window at a time. See `pdfRecoveryCardModel`
+ * one window for the checks of all the card's sites, then the PDFs download
+ * in the background (or, for a site that blocks that, in the window), then
+ * the card is a receipt of what was added. See `pdfRecoveryCardModel`
  * for its states and `usePdfRecoveryCard` for when it shows.
  */
 export const PdfRecoveryCard: React.FC<{ data: PdfRecoveryCardData }> = ({ data }) => {
@@ -94,8 +94,8 @@ export const PdfRecoveryCard: React.FC<{ data: PdfRecoveryCardData }> = ({ data 
     const checking = model.state === 'checking';
     const actions = checking ? (
         <>
-            <RunArtifactOpenButton label="Show window, which closes when you're done" onClick={() => recovery()?.focus(cardKey)} />
-            <CardIconButton icon={CancelIcon} label="Cancel check" onClick={() => recovery()?.cancel(cardKey)} />
+            <RunArtifactOpenButton label="Show window" onClick={() => recovery()?.focus(cardKey)} />
+            <CardIconButton icon={CancelIcon} label="Stop" onClick={() => recovery()?.cancel(cardKey)} />
             <RunArtifactToggleButton expanded={expanded} onClick={toggle} />
         </>
     ) : (

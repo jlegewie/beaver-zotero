@@ -53,7 +53,6 @@ export async function downloadAttachmentFile(
     signal: AbortSignal,
     assertAccess: () => void,
     diagnostics?: PdfFetchDiagnostics,
-    options: { pacedHosts?: string[] } = {},
 ): Promise<DownloadedFile | null> {
     const attachments = Zotero.Attachments as any;
     let directory: string | undefined;
@@ -61,8 +60,7 @@ export async function downloadAttachmentFile(
     let accessMethod: string | undefined;
     let keep = false;
     // A download waits for a site's turn once, not on each of its redirects.
-    // Sites the caller already took a turn at for this download start paced.
-    const pacedHosts = new Set<string>(options.pacedHosts);
+    const pacedHosts = new Set<string>();
     const assertCurrent = () => {
         if (signal.aborted || abandoned) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
         assertAccess();
@@ -213,12 +211,9 @@ export interface PdfSourceContext {
  */
 export type PdfSource = (context: PdfSourceContext) => Promise<DownloadedFile | null>;
 
-/**
- * Zotero's resolver cascade over `resolvers`, as a PDF source. `pacedHosts`:
- * sites the caller already took this download's turn at.
- */
-export function zoteroResolverSource(resolvers: Record<string, unknown>[], options: { pacedHosts?: string[] } = {}): PdfSource {
-    return ({ signal, assertAccess, diagnostics }) => downloadAttachmentFile(resolvers, signal, assertAccess, diagnostics, options);
+/** Zotero's resolver cascade over `resolvers`, as a PDF source. */
+export function zoteroResolverSource(resolvers: Record<string, unknown>[]): PdfSource {
+    return ({ signal, assertAccess, diagnostics }) => downloadAttachmentFile(resolvers, signal, assertAccess, diagnostics);
 }
 
 /**

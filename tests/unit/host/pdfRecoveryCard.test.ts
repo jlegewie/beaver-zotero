@@ -102,6 +102,10 @@ describe('pdfRecoveryCardModel', () => {
         const checking = { host: 'papers.ssrn.com', name: 'SSRN', index: 2, count: 3 };
         expect(pdfRecoveryCardModel(papers, job('checking', ['added', 'waiting', 'waiting'], { checking }))!.headline)
             .toBe('Opening SSRN (2 of 3)');
+        // A site only the window gets PDFs from: the window downloads them.
+        const downloads = { host: 'onlinelibrary.wiley.com', name: 'Wiley', index: 1, count: 1, downloads: true };
+        expect(pdfRecoveryCardModel(papers, job('checking', ['waiting', 'downloading', 'waiting'], { checking: downloads }))!)
+            .toMatchObject({ state: 'checking', headline: 'Downloading from Wiley', condition: 'Complete the check if it asks' });
         expect(pdfRecoveryCardModel([], job('done', ['failed', 'failed'], {}, [SD, 'onlinelibrary.wiley.com']))!.warning)
             .toBe("ScienceDirect and Wiley didn't provide them");
         // The receipt names every site; only the offer's one line shortens them.
