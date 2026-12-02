@@ -5,6 +5,8 @@ export interface BeaverEvents {
     toggleChat: {
         forceOpen?: boolean;
         skipAutoPopulate?: boolean;
+        /** Opening keeps what the message box holds, attachments included. */
+        keepDraft?: boolean;
     };
     loadThread: {
         threadId: string;

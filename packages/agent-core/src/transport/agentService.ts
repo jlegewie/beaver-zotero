@@ -172,13 +172,6 @@ export const HEARTBEAT_TIMEOUT_REASON = 'heartbeat_timeout';
  * any other code is recorded as a lost connection.
  */
 export const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
-/**
- * Close code for the socket of a run the user has left after it lost its
- * connection. The server holds a run whose socket closes with it, as after
- * any lost connection, instead of ending it as a deliberate close.
- */
-const LEFT_RUN_CLOSE_CODE = HEARTBEAT_TIMEOUT_CLOSE_CODE;
-
 /** How long `parkRun` waits for the server to settle a parked run. */
 const PARK_SETTLE_WAIT_MS = 1500;
 
@@ -391,20 +384,24 @@ export class AgentService {
         this.stopAllKeepalives();
     }
 
-    /** Stop carrying the current run; nothing will reattach it. */
     /**
-     * Stop carrying the current run. `reportUndelivered` is for a run the
-     * server keeps after the client let go of it (a failed reattach): actions
-     * it applied whose results never reached the server are reported to its
-     * owner. A deliberate close (Stop, sign-out, a library exclusion) reports
-     * nothing.
+     * Stop carrying the current run; nothing will reattach it.
+     *
+     * Every write Zotero applied for the run whose result the server is not
+     * known to have read is reported to the run's owner, however the run
+     * ends (`done`, an error, Stop, a failed reattach, sign-out, a library
+     * exclusion, the session ending) and whether the write settles before
+     * or after that moment. The owner keeps those results so the writes are
+     * never applied a second time; acknowledging one the server already
+     * holds changes nothing there. The owner also decides what of them may
+     * leave the computer.
      */
-    private dropRun(reportUndelivered = false): void {
+    private dropRun(): void {
         const run = this.run;
         if (!run) return;
         run.end();
         this.run = null;
-        if (reportUndelivered) this.reportUndeliveredActions(run);
+        this.reportUndeliveredActions(run);
     }
 
     /**
@@ -416,8 +413,7 @@ export class AgentService {
     private reportUndeliveredActions(run: RunLink): void {
         const report = run.callbacks.onUndeliveredActions;
         if (!report || !run.hasActionReplies) return;
-        void run.unconfirmedAppliedActions().then((actions) => {
-            if (actions.length === 0) return;
+        run.reportUnconfirmedAppliedActions((actions) => {
             logger(`AgentService: Run ${run.runId} ended with ${actions.length} applied action(s) the server may not have received`, 1);
             this.noteRunEvent(run.runId, 'undelivered_actions', actions.map((action) => action.actionId).join(','));
             report({ runId: run.runId, actions });
@@ -735,6 +731,14 @@ export class AgentService {
                         });
                         finish(new Error(message));
                         this.closeSocket();
+                        return;
+                    }
+                    // Stopped, or no longer the client's to send, since the
+                    // connect began: the request never leaves.
+                    if (callbacks.shouldSendRequest && callbacks.shouldSendRequest() !== true) {
+                        logger(`AgentService: Run ${request.run_id} is no longer wanted; not sending it`, 1);
+                        finish();
+                        this.closeSocket(1000, 'Request withdrawn', { notifyClose: false });
                         return;
                     }
                     logger('AgentService: Server ready, sending agent run request', 1);
@@ -1123,35 +1127,6 @@ export class AgentService {
     }
 
     /**
-     * Whether `runId` is reconnecting and can be left without stopping it (see
-     * `leaveRun`): it was not stopped, and holds no decision the user made
-     * meanwhile, which leaving would drop.
-     */
-    canLeaveRun(runId: string): boolean {
-        return this.isReattaching(runId) && !this.run!.cancelRequested && !this.run!.hasHeld;
-    }
-
-    /**
-     * Let go of `runId` without cancelling it. The server keeps the run as it
-     * keeps any run whose connection was lost: it finishes and saves it if it
-     * can, or ends it as interrupted once its grace period is over.
-     *
-     * Meant for a run that is reconnecting (`canLeaveRun`). One that has been
-     * picked up again since the user chose to leave is let go the same way.
-     * Returns false, and changes nothing, when the run is not this service's,
-     * was stopped, holds a decision, or cannot be held by the server.
-     */
-    leaveRun(runId: string): boolean {
-        const run = this.run;
-        if (!run || run.runId !== runId || run.cancelRequested || run.hasHeld || run.terminal || !run.token || !run.reattachable) return false;
-        logger(`AgentService: Leaving run ${runId} (${run.state}); the server keeps it`, 1);
-        this.close(LEFT_RUN_CLOSE_CODE, 'Run left after a lost connection', { notifyClose: false });
-        // The server keeps the run, still waiting on results it never got.
-        this.reportUndeliveredActions(run);
-        return true;
-    }
-
-    /**
      * Ask the server to park `runId`, which is waiting only on cards the user
      * can answer later, instead of stopping it. Waits briefly for the server
      * to settle the run; a refusal (the run also waits on something that
@@ -1259,7 +1234,7 @@ export class AgentService {
         this.noteRunEvent(runId, 'reattach_failed', reason);
         // An expired run was ended by the server, which settles a stop too.
         if (reason === 'expired') run.stopSettled = true;
-        this.dropRun(true);
+        this.dropRun();
         this.closeSocket(1000, 'Reattach failed', { notifyClose: false });
         run.callbacks.onReattachFailed?.({
             runId,
@@ -1286,7 +1261,8 @@ export class AgentService {
             // Stopped while reconnecting. The user has already left the run,
             // so nothing else they decided matters any more.
             run.takeHeld();
-            void this.sendCancel();
+            const held = run.heldCancel;
+            void this.sendCancel(held?.waitMs, { closeOnEnd: held?.closeOnEnd }).finally(() => run.settleHeldCancel());
         } else {
             for (const message of run.takeHeld()) {
                 const key = answeredPromptKey(message);
@@ -1759,7 +1735,7 @@ export class AgentService {
                         // An error on a socket opened to reattach (an auth
                         // failure, say) is reported here; nothing is left
                         // to reattach.
-                        if (this.run.state === 'reattaching') this.dropRun(true);
+                        if (this.run.state === 'reattaching') this.dropRun();
                     }
                     // Call onError callback
                     this.callbacks.onError(event);
@@ -2140,11 +2116,19 @@ export class AgentService {
         return this.sendCancel(waitMs, options);
     }
 
+    /**
+     * Settles once the cancel held for reattaching run `runId` was sent and
+     * settled, or the run is gone; null when no cancel is held for it.
+     */
+    heldCancelDone(runId: string): Promise<void> | null {
+        return this.run?.runId === runId ? this.run.heldCancelDone : null;
+    }
+
     /** `cancel()` without abandoning a connect that is waiting to start. */
     private async sendCancel(waitMs: number = 250, options: { closeOnEnd?: boolean } = {}): Promise<void> {
         if (this.run?.state === 'reattaching') {
             logger(`AgentService: Run ${this.run.runId} is reattaching; cancelling it once reattached`, 1);
-            this.run.cancelRequested = true;
+            this.run.holdCancel(waitMs, options);
             this.run.markStopped();
             return;
         }

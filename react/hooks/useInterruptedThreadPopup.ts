@@ -1,17 +1,18 @@
 import { preferencesRevisionAtom } from '../atoms/preferences';
 /**
- * Offers to reopen chats interrupted by a renderer closing.
+ * Offers to reopen chats whose response Zotero quitting, or Beaver shutting
+ * down, cut off.
  *
  * The shutdown path records the thread in a preference
  * (`src/utils/interruptedThreadPrefs.ts`); this hook consumes each pending record once
  * and shows a floating popup whose button reopens the thread.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { isAuthenticatedAtom, userIdAtom } from '../atoms/auth';
 import { currentThreadIdAtom } from '../atoms/threads';
-import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom } from '../atoms/floatingPopup';
+import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
 import { eventManager } from '../events/eventManager';
 import { ArrowRightIcon } from '../components/icons/icons';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -28,14 +29,32 @@ export function useInterruptedThreadPopup() {
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const floatingPopupMessages = useAtomValue(floatingPopupMessagesAtom);
     const addFloatingPopupMessage = useSetAtom(addFloatingPopupMessageAtom);
+    const removeFloatingPopupMessage = useSetAtom(removeFloatingPopupMessageAtom);
     const jotaiStore = useStore();
     const revision = useAtomValue(preferencesRevisionAtom);
+    /** The account whose chat the popup offers, while it is up. */
+    const shownFor = useRef<string | null>(null);
+
+    // The popup offers a chat of the account it was shown under: signing out,
+    // or another account signing in, closes it.
+    useEffect(() => {
+        if (shownFor.current === null || shownFor.current === userId) return;
+        shownFor.current = null;
+        removeFloatingPopupMessage(INTERRUPTED_THREAD_POPUP_ID);
+    }, [userId, removeFloatingPopupMessage]);
+
     useEffect(() => {
         if (jotaiStore.get(floatingPopupMessagesAtom).some(msg => msg.id === INTERRUPTED_THREAD_POPUP_ID)) return;
 
         // Reopening a thread needs an account; auth is restored asynchronously
         // at start, so wait for it rather than dropping the record.
         if (!isAuthenticated || !userId) return;
+
+        // The records are written as the instance shuts down, while its
+        // windows are still open: a window that is about to close shows
+        // nothing, so it must not take a record either. The next start offers
+        // them.
+        if (Zotero.Beaver?.agentRuns?.isShutDown()) return;
 
         // Don't compete with the version-update popup, which is a multi-step
         // tour shown at exactly the same moment after an upgrade. The record
@@ -60,14 +79,15 @@ export function useInterruptedThreadPopup() {
         if (interrupted.threadId === currentThreadId) return;
 
         logger(`useInterruptedThreadPopup: Offering to reopen thread ${interrupted.threadId}`);
+        shownFor.current = userId;
 
         addFloatingPopupMessage({
             id: INTERRUPTED_THREAD_POPUP_ID,
             type: 'info',
             title: 'Beaver chat was interrupted',
             text: interrupted.threadName
-                ? `The window closed before Beaver finished working on “${interrupted.threadName}”.`
-                : 'The window closed before Beaver finished working on your last chat.',
+                ? `Beaver closed before it finished working on “${interrupted.threadName}”.`
+                : 'Beaver closed before it finished working on your last chat.',
             expire: false,
             button: {
                 text: 'Open chat',

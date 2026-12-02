@@ -21,13 +21,13 @@ async function withContextTarget(options: ExecuteOptions): Promise<ExecuteOption
     };
 }
 
-export async function executeImportItemActions(
-    actions: Parameters<typeof operations.executeImportItemActions>[0],
-    options: ExecuteOptions = {},
-): ReturnType<typeof operations.executeImportItemActions> {
-    const owner = captureWindowMutationOptions();
-    const resolved = await withContextTarget({ ...options, onAttachmentResolved: captureAttachmentCompletion() });
-    return runWindowOperation('executeImportItemActions', [actions, resolved], owner);
+/**
+ * Where an import that names no library goes from this window: the library
+ * being viewed and, in the library tab, the selected collection.
+ */
+export async function captureImportTarget(): Promise<{ libraryId: number; collectionId: number | null }> {
+    const { libraryId, collectionId } = await withContextTarget({});
+    return { libraryId: libraryId!, collectionId: collectionId ?? null };
 }
 
 /**
@@ -42,12 +42,4 @@ export async function importExternalReference(
     const owner = captureWindowMutationOptions();
     const resolved = await withContextTarget({ ...options, onAttachmentResolved: captureAttachmentCompletion() });
     return runWindowOperation('importExternalReference', [externalId, resolved], owner);
-}
-
-export function undoImportItemActions(...args: Parameters<typeof operations.undoImportItemActions>): ReturnType<typeof operations.undoImportItemActions> {
-    return runWindowOperation('undoImportItemActions', args);
-}
-
-export function undoImportItemAction(...args: Parameters<typeof operations.undoImportItemAction>): ReturnType<typeof operations.undoImportItemAction> {
-    return runWindowOperation('undoImportItemAction', args);
 }

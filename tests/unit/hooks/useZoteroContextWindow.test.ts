@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ win: undefined as any }));
-vi.mock('../../../react/runtime/windowRuntime', () => ({ getContextWindow: () => mocks.win }));
+vi.mock('../../../react/runtime/windowRuntime', () => ({ getContextWindow: () => mocks.win, tryGetWindowRuntime: () => undefined }));
 vi.mock('../../../react/atoms/profile', async () => {
     const { atom } = await import('jotai');
     return { isLibraryAccessReadyAtom: atom(false), searchableLibraryIdsAtom: atom([1]) };

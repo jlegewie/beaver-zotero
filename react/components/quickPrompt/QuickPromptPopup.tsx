@@ -17,7 +17,7 @@ import {
     toggleQuickPromptAtom,
 } from '../../atoms/quickPrompt';
 import { runStatusPopupEnabledAtom } from '../../atoms/runStatusPopup';
-import { threadNavigationSeqAtom } from '../../atoms/threads';
+import { threadNavigationSeqAtom } from '../../atoms/threadNavigation';
 import { useRunFocusHandoff } from './useRunFocusHandoff';
 import { isSidebarVisibleAtom, selectedZoteroTabIdAtom } from '../../atoms/ui';
 import { eventManager } from '../../events/eventManager';
@@ -84,9 +84,9 @@ const NoticeCard: React.FC<{
 );
 
 /**
- * Shown instead of the composer while the open thread's run is live: one chat
- * runs at a time, so a message typed now would either join that chat or have
- * to stop it. The run status popup below reports the run itself.
+ * Shown instead of the composer while the open chat is responding: the quick
+ * prompt sends into that chat, which takes no new message until its response
+ * ends. The run status popup below reports the run itself.
  */
 const BusyNotice: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     const threadName = useAtomValue(currentThreadNameAtom);
@@ -315,7 +315,7 @@ const QuickPromptPopup: React.FC = () => {
                             <PopupOverlayContainer />
                             {/* No table notice here: its dismiss button would sit under the
                                 card's close button. */}
-                            <InputArea inputRef={inputRef} verticalPosition="above" placeholder="Ask Beaver" hideTablePlusToolsNotice />
+                            <InputArea inputRef={inputRef} verticalPosition="above" placeholder="Ask Beaver" hideTablePlusToolsNotice hideShowChatsLink />
                         </div>
                     </DragDropWrapper>
                 </div>

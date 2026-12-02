@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createThreadStore as createStore } from '../../helpers/threadRepository';
+import { createThreadStore as createStore, withThreads } from '../../helpers/threadRepository';
 
 // =============================================================================
 // Module mocks — react/atoms/threads drags in the WS layer, citations, and
@@ -17,7 +17,7 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
             return { tail_run_id: history.tail_run_id, activity: history.activity };
         },
     },
-    agentService: { cancel: vi.fn(), cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
+    agentService: { cancel: vi.fn(), cancelHandoff: () => null, isReattaching: () => false },
 }));
 
 const getThreadMock = vi.hoisted(() => vi.fn());
@@ -126,6 +126,7 @@ vi.mock('@beaver/agent-core/citations/externalReferences', async () => {
         clearExternalReferenceCacheAtom: atom(null, () => {}),
         addExternalReferencesToMappingAtom: atom(null, () => {}),
         externalReferenceMappingAtom: atom({}),
+        externalReferenceItemMappingAtom: atom({}),
     };
 });
 
@@ -156,20 +157,28 @@ const undoAgentActionWriteMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
     return {
-        threadAgentActionsAtom: atom<unknown[]>([]),
+        // Session state, which the window reaches by name.
+        threadAgentActionsAtom: (await import('../../../src/services/agentRuns/chatAgentActions')).threadAgentActionsAtom,
         isCreateItemAgentAction: vi.fn(() => false),
         isImportItemAgentAction: vi.fn(() => false),
         validateAppliedAgentAction: (...args: unknown[]) => validateAppliedAgentActionMock(...args),
-        undoAgentActionAtom: atom(null, (_get: unknown, _set: unknown, actionId: string) => {
-            undoAgentActionWriteMock(actionId);
-        }),
         // Session state: the session's own action, which the window reaches by name.
         clearAllPendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).clearAllPendingApprovalsAtom,
+        pendingApprovalsAtom: (await import('../../../src/services/agentRuns/pendingApprovals')).pendingApprovalsAtom,
         resetAgentActionSelectorCaches: vi.fn(),
-        withUnrecordedResults: (_get: unknown, _set: unknown, actions: unknown[]) => actions,
         resumeUnrecordedResultsAtom: atom(null, () => {}),
     };
 });
+
+// An action the load finds reverted is shown undone, and the server told.
+vi.mock('@beaver/agent-core/transport/clients/agentActionsService', () => ({
+    agentActionsService: {
+        updateAction: vi.fn(async (actionId: string, update: { status?: string }) => {
+            if (update.status === 'undone') undoAgentActionWriteMock(actionId);
+            return {};
+        }),
+    },
+}));
 
 vi.mock('@beaver/agent-core/run-state/pendingQuestions', async (importOriginal) => {
     const { atom } = await import('jotai');
@@ -207,16 +216,17 @@ vi.mock('../../../src/utils/libraryIdentity', () => ({
 import {
     loadThreadAtom,
     newThreadAtom,
-    threadNavigationSeqAtom,
     currentThreadIdAtom,
     isLoadingThreadAtom,
     pendingScrollToRunAtom,
 } from '../../../react/atoms/threads';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { currentMessageContentAtom, readerActionContextAtom } from '../../../react/atoms/messageComposition';
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
-import { installStoreRunSession } from '../../helpers/runSession';
+import { attachNewLocalWindow, localRuns, windowChatStore } from '../../helpers/localRunSession';
+import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 
 const CURRENT = { zoteroUserId: '111', zoteroLocalId: 'CURKEY' };
 const FOREIGN = { zoteroUserId: '999', zoteroLocalId: 'FOREIGNKEY' };
@@ -230,12 +240,14 @@ describe('loadThreadAtom instance-mismatch gate', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        store = withThreads(windowChatStore);
         getPrefMock.mockReturnValue(true); // statefulChat
         currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
         confirmMock.mockReturnValue(true);
         getThreadRunsMock.mockResolvedValue({ runs: [], agent_actions: [] });
+        // The server still has the chats these tests open with an empty history.
+        getThreadMock.mockResolvedValue({ name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId });
     });
 
     it('cancel on the mismatch confirm aborts with false and mutates nothing', async () => {
@@ -360,6 +372,43 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         );
     });
 
+    it('does not map an import another window undid while the load checked it', async () => {
+        const { chatStore } = await import('../../helpers/localRunSession');
+        const { threadAgentActionsAtom } = await import('../../../src/services/agentRuns/chatAgentActions');
+        const action = {
+            id: 'undone-meanwhile',
+            action_type: 'import_item',
+            status: 'applied',
+            proposed_data: { source: { external_id: 'web-UNDONE0001' } },
+            result_data: { library_id: 1, library_ref: 'u', zotero_key: 'UNDONE01' },
+        };
+        validateAppliedAgentActionMock.mockImplementation(async () => {
+            // The session's copy turns undone while this load validates it.
+            const held = chatStore().get(threadAgentActionsAtom) as any[];
+            chatStore().set(threadAgentActionsAtom, held.map((candidate) =>
+                candidate.id === action.id ? { ...candidate, status: 'undone' } : candidate));
+            return 'valid';
+        });
+        getThreadRunsMock.mockResolvedValue({
+            runs: [{
+                id: 'run-1',
+                status: 'completed',
+                completed_at: '2024-01-01T00:00:00Z',
+                user_prompt: { attachments: [] },
+                model_messages: [],
+                metadata: {},
+            }],
+            agent_actions: [action],
+        });
+
+        const loaded = await store.set(loadThreadAtom, {
+            user_id: 'u1', threadId: nextThreadId(), threadName: 'Mine', threadIdentity: CURRENT,
+        });
+
+        expect(loaded).toBe(true);
+        expect(markExternalReferenceImportedMock).not.toHaveBeenCalled();
+    });
+
     it('matching and unattributed identities load without a confirm', async () => {
         const loadedMatching = await store.set(loadThreadAtom, {
             user_id: 'u1', threadId: nextThreadId(), threadName: 'Mine', threadIdentity: CURRENT,
@@ -412,21 +461,6 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         expect(store.get(isLoadingThreadAtom)).toBe(false);
     });
 
-    it('canceling the active-run interrupt clears a pending deep-link target', async () => {
-        const { isWSChatPendingAtom } = await import('../../../react/atoms/agentRunAtoms');
-        store.set(isWSChatPendingAtom as any, true);
-        store.set(pendingScrollToRunAtom, 'run-9');
-        confirmMock.mockReturnValue(false);
-
-        const loaded = await store.set(loadThreadAtom, {
-            user_id: 'u1', threadId: nextThreadId(), threadName: 'Busy', threadIdentity: CURRENT,
-        });
-
-        expect(loaded).toBe(false);
-        expect(store.get(pendingScrollToRunAtom)).toBeNull();
-        expect(getThreadRunsMock).not.toHaveBeenCalled();
-    });
-
     it('a 404 while loading runs returns false, resets to the empty state, and marks the thread deleted', async () => {
         const threadId = nextThreadId();
         getThreadRunsMock.mockRejectedValue(new ApiError(404, 'Not Found'));
@@ -439,6 +473,17 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         expect(store.get(currentThreadIdAtom)).toBeNull();
         expect(store.get(isLoadingThreadAtom)).toBe(false);
         expect(Zotero.Beaver.presence.getSnapshot().deleted).toEqual([threadId]);
+    });
+
+    it('a 404 that arrives after the instance shut down tells it nothing', async () => {
+        const threadId = nextThreadId();
+        getThreadRunsMock.mockImplementation(async () => {
+            localRuns.cutOff('Zotero quitting');
+            throw new ApiError(404, 'Not Found');
+        });
+        const loaded = await store.set(loadThreadAtom, { user_id: 'u1', threadId, threadName: 'Gone', threadIdentity: CURRENT });
+        expect(loaded).toBe(false);
+        expect(Zotero.Beaver.presence.getSnapshot().deleted).not.toContain(threadId);
     });
 
     it('a 404 on the identity fetch marks the thread deleted for the instance instead of leaving it stale', async () => {
@@ -490,12 +535,13 @@ describe('finished-chat staged loading', () => {
         vi.clearAllMocks();
         getPrefMock.mockReturnValue(true);
         currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
+        getThreadMock.mockResolvedValue({ name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId });
     });
     const history = { runs: [], agent_actions: [], tail_run_id: null, activity: { state: 'idle', run_id: null } };
     const request = () => ({ user_id: 'u1', threadId: nextThreadId(), threadIdentity: CURRENT, canCommit: () => true });
     const destination = () => {
-        const store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        const store = withThreads(windowChatStore);
         store.set(currentThreadIdAtom, 'destination');
         store.set(currentMessageContentAtom, 'keep me');
         return store;
@@ -507,16 +553,16 @@ describe('finished-chat staged loading', () => {
         expect(store.get(currentThreadIdAtom)).toBe('destination');
         expect(store.get(currentMessageContentAtom)).toBe('keep me');
     });
-    it.each(['active', 'unknown', 'expired'])('does not open %s server activity', async state => {
+    it.each(['active', 'unknown', 'expired'])('opens a chat whose server activity is %s, as the server reports it', async state => {
         const store = destination();
+        const target = request();
         getThreadRunsMock.mockResolvedValue({ ...history, activity: { state, run_id: 'run' } });
-        expect(await store.set(loadThreadAtom, request())).toBe(false);
-        expect(store.get(currentThreadIdAtom)).toBe('destination');
-        expect(store.get(currentMessageContentAtom)).toBe('keep me');
+        expect(await store.set(loadThreadAtom, target)).toBe(true);
+        expect(store.get(currentThreadIdAtom)).toBe(target.threadId);
     });
-    it('rechecks server activity after hydration before committing', async () => {
+    it('rechecks the history tail after hydration before committing', async () => {
         const store = destination();
-        getThreadRunsMock.mockResolvedValueOnce(history).mockResolvedValueOnce({ ...history, activity: { state: 'active', run_id: 'new' } });
+        getThreadRunsMock.mockResolvedValueOnce(history).mockResolvedValueOnce({ ...history, tail_run_id: 'new' });
         expect(await store.set(loadThreadAtom, request())).toBe(false);
         expect(store.get(currentThreadIdAtom)).toBe('destination');
         expect(store.get(currentMessageContentAtom)).toBe('keep me');
@@ -533,6 +579,61 @@ describe('finished-chat staged loading', () => {
         expect(store.get(currentThreadIdAtom)).toBe(target.threadId);
         expect(store.get(currentMessageContentAtom)).toBe('');
     });
+    it.each([
+        ['staged', 'shuts down'],
+        ['ordinary', 'shuts down'],
+        ['staged', 'is replaced by an update'],
+        ['ordinary', 'is replaced by an update'],
+    ] as const)('ends a %s load during which the instance %s without changing the window\'s chat', async (kind, change) => {
+        const store = destination();
+        getThreadMock.mockImplementation(async () => {
+            if (change === 'shuts down') localRuns.cutOff('Zotero quitting');
+            else (Zotero.Beaver as any).agentRuns = new InstanceAgentRuns({ unseenStorage: { read: () => '', write: () => {} } });
+            return { name: 'Thread', zotero_user_id: CURRENT.zoteroUserId, zotero_local_id: CURRENT.zoteroLocalId };
+        });
+        const target = kind === 'staged' ? { ...request(), threadIdentity: undefined } : { user_id: 'u1', threadId: nextThreadId() };
+        const navigation = store.get(threadNavigationSeqAtom);
+        expect(await store.set(loadThreadAtom, target)).toBe(false);
+        expect(getThreadRunsMock).not.toHaveBeenCalled();
+        expect(store.get(threadNavigationSeqAtom)).toBe(navigation);
+        expect(store.get(currentThreadIdAtom)).toBe('destination');
+        expect(store.get(currentMessageContentAtom)).toBe('keep me');
+        if (change === 'shuts down') {
+            // Once it has shut down, no load starts.
+            expect(await store.set(loadThreadAtom, { ...request() })).toBe(false);
+            expect(getThreadRunsMock).not.toHaveBeenCalled();
+        }
+    });
+    it('does not map an import another window undid before the staged load committed', async () => {
+        const { upsertAgentActionsAtom } = await import('../../../src/services/agentRuns/chatAgentActions');
+        const store = destination();
+        const target = request();
+        const action = {
+            id: 'undone-before-commit',
+            run_id: 'run-1',
+            action_type: 'import_item',
+            status: 'applied',
+            proposed_data: { source: { external_id: 'web-UNDONE0002' } },
+            result_data: { library_id: 1, library_ref: 'u', zotero_key: 'UNDONE02' },
+        };
+        const withAction = {
+            ...history,
+            runs: [{ id: 'run-1', status: 'completed', completed_at: '2024-01-01T00:00:00Z', user_prompt: { attachments: [] }, model_messages: [], metadata: {} }],
+            agent_actions: [action],
+            tail_run_id: 'run-1',
+        };
+        validateAppliedAgentActionMock.mockResolvedValue('valid');
+        getThreadRunsMock.mockResolvedValueOnce(withAction).mockImplementationOnce(async () => {
+            // Another window undoes it during the final admission read.
+            const session = (localRuns as any).byThread.get(target.threadId).session;
+            session.store.set(upsertAgentActionsAtom, [{ ...action, status: 'undone' }]);
+            return withAction;
+        });
+
+        expect(await store.set(loadThreadAtom, target)).toBe(true);
+        expect(markExternalReferenceImportedMock).not.toHaveBeenCalled();
+    });
+
     it('rejects an invalidated destination while preserving newer edits', async () => {
         const store = destination();
         let valid = true;
@@ -562,7 +663,7 @@ describe('finished-chat staged loading', () => {
             finishIdentity({ id: 'old', name: 'Old' });
             expect(await ordinary).toBe(false);
             if (outcome === 'invalidated') valid = false;
-            finishHistory(outcome === 'failure' ? { ...history, activity: { state: 'active', run_id: 'run' } } : history);
+            finishHistory(outcome === 'failure' ? { ...history, tail_run_id: 'moved' } : history);
             expect(await guarded).toBe(outcome === 'success');
             expect(store.get(isLoadingThreadAtom)).toBe(false);
             expect(store.get(currentThreadIdAtom)).toBe(outcome === 'success' ? target.threadId : 'destination');
@@ -637,8 +738,8 @@ describe('committed hydration while replacement navigation is pending', () => {
         ['mismatch cancellation', false], ['mismatch cancellation', true],
         ['guarded refusal', false], ['guarded refusal', true],
     ] as const)('retains coherent history after %s (hydration finishes first: %s)', async (outcome, hydrationFirst) => {
-        const store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        const store = withThreads(windowChatStore);
         store.set(threadRunsAtom, [{ id: 'previous-chat-run' }] as any);
         store.set(citationsAtom, [{ id: 'previous-chat-citation' }] as any);
         const committedId = nextThreadId();
@@ -685,8 +786,8 @@ describe('committed hydration while replacement navigation is pending', () => {
     });
 
     it.each(['ordinary', 'guarded'] as const)('rejects late hydration once a %s replacement commits', async kind => {
-        const store = createStore();
-        installStoreRunSession(store);
+        attachNewLocalWindow();
+        const store = withThreads(windowChatStore);
         let finishHydration!: (value: unknown) => void;
         getThreadRunsMock.mockReturnValueOnce(new Promise(resolve => { finishHydration = resolve; }));
         const oldId = nextThreadId();

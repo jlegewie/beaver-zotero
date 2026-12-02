@@ -35,13 +35,11 @@ const ENTRY = resolve(__dirname, '../../../react/index.tsx');
 const REQUIRED_REGISTRATIONS = [
     'setTransportConfig',
     'registerZoteroHost',
-    'registerZoteroDataProvider',
     'registerZoteroLibraryIdentity',
     'registerZoteroClientIdentity',
     'setSupabaseClientProvider',
     'setCredentialAdapter',
     'registerZoteroBusyContext',
-    'registerZoteroSyncPause',
 ];
 
 /** Source lines with no leading whitespace, i.e. statements that run on import. */

@@ -1611,6 +1611,11 @@
     background-color: var(--beaver-fill-bar);
 }
 
+/* The limit on chats responding at once holds Send. */
+[id^="beaver-pane-"] .capacity-bar {
+    background-color: var(--beaver-fill-bar);
+}
+
 /* High token usage warning. */
 [id^="beaver-pane-"] .high-token-usage-warning-bar {
     background-color: var(--tag-yellow-senary);
@@ -4036,7 +4041,7 @@
     background: var(--fill-senary);
 }
 
-/* The title, and the waiting-chat dot right after it. */
+/* The title, and its row mark right after it. */
 [id^="beaver-pane-"] .thread-list-item-title {
     display: flex;
     align-items: center;
@@ -4131,6 +4136,66 @@
     border-radius: 4px;
 }
 
+/* ───── Other chats' state on the chat-history button ─────
+   (`ChatActivityButton`: the sidebar's history button, the separate window's
+   sidebar toggle while the sidebar is hidden.) Quiet on purpose: noticed when
+   looked for, not while reading. Nothing here changes the button's size. */
+[id^="beaver-pane-"] .chat-activity-button {
+    position: relative;
+}
+
+/* Another chat waits for the user or has a new response: the lists'
+   attention dot, in the glyph's free top-right corner. */
+[id^="beaver-pane-"] .chat-activity-attention::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 1.5px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+    pointer-events: none;
+}
+
+/* Another chat is responding: the two bubbles of the history glyph take
+   turns fading, like a conversation going on. Stops at once with the class. */
+[id^="beaver-pane-"] .chat-activity-working svg path {
+    animation: chat-activity-turns 2.4s ease-in-out infinite;
+}
+[id^="beaver-pane-"] .chat-activity-working svg path:nth-child(2) {
+    animation-delay: -1.2s;
+}
+
+/* The sidebar toggle's glyph keeps its frame still; its panel (the divider
+   and the two lines) fades instead. */
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(1) {
+    animation: none;
+}
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(2) {
+    animation-delay: 0s;
+}
+
+@keyframes chat-activity-turns {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+/* Reduced motion: no animation, but a still mark that tells working from
+   idle: the smaller bubble filled, or the panel's lines drawn heavier. */
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .chat-activity-working svg path {
+        animation: none !important;
+    }
+    [id^="beaver-pane-"] .chat-activity-working:not(.chat-activity-panel) svg path:last-child {
+        fill: currentColor;
+        fill-opacity: 0.6;
+    }
+    [id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:last-child {
+        stroke-width: 2.5;
+    }
+}
+
 /* ───── Recent Chats (Home View) ───── */
 
 [id^="beaver-pane-"] .recent-chats-header {
@@ -4163,7 +4228,7 @@
     background: var(--fill-senary);
 }
 
-/* The title, and the waiting-chat dot right after it. */
+/* The title, and its row mark right after it. */
 [id^="beaver-pane-"] .recent-chats-item-title {
     display: flex;
     align-items: center;
@@ -4185,23 +4250,45 @@
     margin-left: 8px;
 }
 
-/* A chat whose parked run waits on the user's answers, marked after its
-   title. The wrapper widens the hover target of the dot for its tooltip. */
-[id^="beaver-pane-"] .thread-awaiting-input {
+/* A thread row's one mark after its title (`ThreadRowMark`): every kind
+   takes the same box, so the title never moves when the mark changes. */
+[id^="beaver-pane-"] .thread-row-mark {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 10px;
+    width: 12px;
     height: 12px;
     flex-shrink: 0;
 }
 
-[id^="beaver-pane-"] .thread-awaiting-input-dot {
+/* The chat needs the user: it waits for them, or a response ended while no
+   window showed it (until it is opened). */
+[id^="beaver-pane-"] .thread-attention-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--accent-blue);
 }
+
+/* A chat with the dot also takes the primary colour for its title, over the
+   grey of the other rows. */
+[id^="beaver-pane-"] .thread-name-attention {
+    color: var(--fill-primary);
+}
+
+/* Centred on Recent's line box, the dot sits above its titles' middle. */
+[id^="beaver-pane-"] .recent-chats-item-title .thread-attention-dot {
+    transform: translateY(1px);
+}
+
+/* In place of the dot, when a response no window showed failed or was
+   stopped before it finished: a small alert in the grey of the secondary
+   icons. */
+[id^="beaver-pane-"] .thread-unseen-mark {
+    font-size: 11px;
+    color: var(--fill-secondary);
+}
+
 
 [id^="beaver-pane-"] .recent-chats {
     transition: opacity 0.2s ease;
@@ -4598,14 +4685,14 @@
     pointer-events: auto;
 }
 
-/* The waiting-chat dot ends the row, and moves aside for the actions. */
-#beaver-pane-window .beaver-window-nav-row .thread-awaiting-input {
+/* The row's mark ends it, and moves aside for the actions. */
+#beaver-pane-window .beaver-window-nav-row .thread-row-mark {
     margin-right: 8px;
 }
 
-#beaver-pane-window .beaver-window-nav-row:hover .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row-menu-open .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row:focus-within .thread-awaiting-input {
+#beaver-pane-window .beaver-window-nav-row:hover .thread-row-mark,
+#beaver-pane-window .beaver-window-nav-row-menu-open .thread-row-mark,
+#beaver-pane-window .beaver-window-nav-row:focus-within .thread-row-mark {
     margin-right: 30px;
 }
 

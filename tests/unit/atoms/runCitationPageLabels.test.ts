@@ -5,6 +5,7 @@
  * run's citations, once per host, are filled in as the citations are stored.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
 const { preloadPageLabelsForCitations, notifyRunComplete } = vi.hoisted(() => ({
     preloadPageLabelsForCitations: vi.fn(),
@@ -42,7 +43,6 @@ import { citationsAtom, pageLabelsByAttachmentIdAtom } from '@beaver/agent-core/
 import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { abandonActiveRunLocallyAtom, createWSCallbacks } from '../../../react/atoms/agentRunAtoms';
 import { store } from '../../../react/store';
-import { chatStore } from '../../helpers/runSession';
 
 describe('run citation page labels', () => {
     beforeEach(() => {
@@ -60,7 +60,7 @@ describe('run citation page labels', () => {
         const runSet = ((...args: Parameters<Setter>) => {
             if (!revoked) return (chatStore().set as any)(...args);
         }) as Setter;
-        const callbacks = createWSCallbacks(runSet);
+        const callbacks = createWSCallbacks(runSet, shownSession());
 
         callbacks.onRunCitations({
             event: 'run_citations',
@@ -112,7 +112,7 @@ function partialRunComplete(): WSRunCompleteEvent {
 /** Start a run, then press Stop: the callbacks the run streamed through are revoked. */
 function stopStreamingRun() {
     chatStore().set(activeRunAtom, streamingRun());
-    const callbacks = createWSCallbacks(chatStore().set);
+    const callbacks = createWSCallbacks(chatStore().set, shownSession());
     store.set(abandonActiveRunLocallyAtom);
     return callbacks;
 }
@@ -199,7 +199,7 @@ describe('run citation site icons', () => {
     });
 
     it('fills in the icons a run_citations event sends beside its citations', () => {
-        const callbacks = createWSCallbacks(chatStore().set);
+        const callbacks = createWSCallbacks(chatStore().set, shownSession());
 
         callbacks.onRunCitations({
             event: 'run_citations',
@@ -216,7 +216,7 @@ describe('run citation site icons', () => {
     });
 
     it('fills them in from a run_complete event that embeds the citations', async () => {
-        const callbacks = createWSCallbacks(chatStore().set);
+        const callbacks = createWSCallbacks(chatStore().set, shownSession());
 
         await callbacks.onRunComplete({
             event: 'run_complete',

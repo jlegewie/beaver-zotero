@@ -4,6 +4,7 @@ import { AgentRunStatus, ToolCallPart } from '@beaver/agent-core/agents/types';
 import {
     AgentAction,
     agentActionsForToolcallAtom,
+    errorKeepsChange,
     pendingApprovalForToolcallAtom,
     removePendingApprovalAtom,
 } from '../../../agents/agentActions';
@@ -24,12 +25,12 @@ import {
 } from '../../../utils/noteEditorDiffPreview';
 import { isDiffPreviewLive } from '../../../utils/diffPreviewCoordinator';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { PreviewData, STATUS_CONFIGS, buildPreviewData, getStatusConfig, hasFailedUndo } from './agentActionViewHelpers';
+import { PreviewData, STATUS_CONFIGS, buildPreviewData, getStatusConfig } from './agentActionViewHelpers';
 import { useApprovalRecovery } from './useApprovalRecovery';
 import { isStaleNoteEdit } from './editNoteErrors';
 import {
     applyAgentActionsAtom,
-    inFlightAgentActionIdsAtom,
+    agentActionsInProgressAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
 } from '../agentActionExecution';
@@ -45,7 +46,6 @@ import {
     type EditNoteRowDescriptor,
 } from '../../../components/agentRuns/editNoteShared';
 import type { EditNoteOperation } from '@beaver/agent-core/types/agentActions/editNote';
-import { dismissActiveEditNotePreview } from '../editNotePreviewLifecycle';
 import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
 
 /** What a row reads in place of its own selectors when the group supplies them. */
@@ -77,10 +77,12 @@ async function waitForNoteEditorReady(libraryId: number, zoteroKey: string): Pro
     });
 }
 
+/** Show `edits` in the note's editor; `actionIds` are the actions they come from. */
 export async function showEditNotePreviewForEdits(
     target: EditNoteResolvedTarget,
     edits: EditOperation[],
     onAction: (bannerAction: 'approve' | 'reject') => void,
+    actionIds: readonly string[],
 ): Promise<boolean> {
     if (!isDiffPreviewLive()) {
         logger(`showEditNotePreviewForEdits: diff preview not live (kill switch off or Zotero 7), aborting`, 1);
@@ -92,6 +94,7 @@ export async function showEditNotePreviewForEdits(
         onAction: (bannerAction) => {
             onAction(bannerAction === 'approve' ? 'approve' : 'reject');
         },
+        actionIds,
     });
 }
 
@@ -181,7 +184,7 @@ export function useEditNoteActions({
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
-    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
     const isRunPending = useAtomValue(isWSChatPendingAtom);
 
     const actions = precomputed?.actions
@@ -387,8 +390,8 @@ export function useEditNoteActions({
     const handleRejectPending = useCallback(() => {
         if (!action || isProcessing) return;
         setClickedButton('reject');
-        // The shared atom checks the in-flight claim atomically before
-        // rejecting and dismisses any active note-edit preview.
+        // The session checks the in-flight claim atomically before
+        // rejecting, and closes the note preview of the edit in every window.
         rejectAgentActions({ actions: [action] });
         setTimeout(() => setClickedButton(null), 100);
     }, [action, isProcessing, rejectAgentActions]);
@@ -410,14 +413,14 @@ export function useEditNoteActions({
                 logger(`useEditNoteActions: Undone ${action.action_type} action ${action.id}`, 1);
                 return;
             }
-            const errorMessage = result.failed[0]?.error ?? result.fatalError;
-            if (errorMessage) {
-                logger(`useEditNoteActions: Failed to undo edit_note action ${action.id}: ${errorMessage}`, 1);
-            }
+            const errorMessage = result.failed[0]?.error;
+            // Undone elsewhere already, or another window is undoing it: nothing failed.
+            if (!errorMessage) return;
+            logger(`useEditNoteActions: Failed to undo edit_note action ${action.id}: ${errorMessage}`, 1);
             if (onUndoErrorChange) {
-                onUndoErrorChange(toolcallId, errorMessage ?? 'Failed to undo note edit');
+                onUndoErrorChange(toolcallId, errorMessage);
             } else {
-                setUndoError(errorMessage ?? 'Failed to undo note edit');
+                setUndoError(errorMessage);
             }
         } finally {
             setIsProcessingAction(false);
@@ -426,7 +429,7 @@ export function useEditNoteActions({
     }, [action, isProcessing, onUndoErrorChange, toolcallId, undoAgentActions]);
 
     const handleRetry = useCallback(async () => {
-        if (action && hasFailedUndo([action])) {
+        if (action && errorKeepsChange(action)) {
             await handleUndo();
             return;
         }

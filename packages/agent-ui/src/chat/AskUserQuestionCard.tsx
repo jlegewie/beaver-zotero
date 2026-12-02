@@ -318,7 +318,7 @@ export const AskUserQuestionCard: React.FC<AskUserQuestionCardProps> = ({
                             <Button
                                 variant="outline"
                                 rightIcon={StopStrokeIcon}
-                                ariaLabel="Stop generating"
+                                ariaLabel="Stop response"
                                 style={{ padding: '2px 5px' }}
                                 onClick={onStop}
                             >

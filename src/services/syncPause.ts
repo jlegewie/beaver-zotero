@@ -1,35 +1,64 @@
 import { logger } from '@beaver/agent-core/platform/logger';
-import {
-    setSyncPauseResumeHandler,
-} from '@beaver/agent-core/transport/agentDataDispatch';
 
 export const RELEASE_DEBOUNCE_MS = 1000;
-/** An owner's pause lapses this long after its most recent pause call. */
-export const SAFETY_IDLE_MS = 600_000;
+/**
+ * An owner's pause lapses this long after its most recent pause call. A
+ * backstop for a release that never comes: it stays longer than a run's live
+ * wait for the user (about 3 minutes), during which the run holds sync on
+ * purpose.
+ */
+export const SAFETY_IDLE_MS = 300_000;
 /** No continuous hold outlives this, however often its owners renew. */
 export const MAX_HOLD_MS = 1_800_000;
-
 /**
- * Seconds Zotero waits after an edit before auto-syncing (mirrors Zotero's
- * AutoSyncListener edit timeout). Used to schedule a single post-run sync so the
- * run's edits are pushed promptly once suppression is lifted.
+ * While the hold is open but Zotero did not take it, Beaver tries again this
+ * often. Until it does, a sync can start: the user's write is never failed
+ * for want of the hold.
  */
-const AUTO_SYNC_EDIT_TIMEOUT_SECONDS = 3;
+export const HOLD_RETRY_MS = 250;
 
 type ResumeSync = () => void;
 export type SyncPauseOwner = string;
 
 interface SyncRunner {
     delayIndefinite?: () => ResumeSync;
-    delaySync?: (ms: number) => void;
-    clearSyncTimeout?: () => void;
-    setSyncTimeout?: (timeout: number, recurring: boolean, options?: object) => void;
 }
 
+/**
+ * Holds Zotero sync while Beaver writes to the library.
+ *
+ * The hold is one `Zotero.Sync.Runner.delayIndefinite()` (Zotero 7 to 11). It
+ * adds a promise that `sync()` awaits before it starts; resolving it through
+ * the function Zotero returns lets a waiting sync go on at once. A manual sync
+ * and Zotero's auto-sync both pass through that wait.
+ *
+ * Beaver touches nothing else on the runner: not `delaySync`, whose single
+ * deadline the browser connector also sets, and not Zotero's auto-sync timer.
+ * Edits made during a run arm that timer as usual; its sync waits on the hold
+ * and runs right after the release, exactly as it would have without Beaver.
+ * The cost: while a run writes with auto-sync on, Zotero's sync icon shows
+ * the waiting sync.
+ *
+ * A sync that is already past that wait when the hold starts is not
+ * interrupted; the hold only keeps a sync from starting. When the runner is
+ * missing or refuses the hold, the write still goes on, and a sync can start
+ * until Beaver's next try (`HOLD_RETRY_MS`) takes it.
+ *
+ * To Zotero, a sync waiting on the hold is a sync in progress. While one
+ * waits, an idle event does not arm Zotero's recurring auto-sync timer (the
+ * next idle event does), and an edit queues its sync behind the waiting one,
+ * so it runs right after the release rather than after its own delay. Both
+ * only ever make a sync come sooner. Zotero 7 also keeps each released hold's
+ * settled promise in its list; it holds nothing.
+ */
 export function createSyncPauseService() {
     let resumeSync: ResumeSync | null = null;
     let holdStartedAt: number | null = null;
     let leaseTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Retries taking Zotero's hold while Beaver's is open without it. */
+    let retryTimer: ReturnType<typeof setInterval> | null = null;
+    /** One log line per hold for Zotero refusing it. */
+    let refusalLogged = false;
     const releaseDebounceTimers = new Map<SyncPauseOwner, ReturnType<typeof setTimeout>>();
     /** Owner -> time its lease expires. Renewed by every pause from that owner. */
     const activeOwners = new Map<SyncPauseOwner, number>();
@@ -39,40 +68,33 @@ export function createSyncPauseService() {
         return typeof Zotero !== 'undefined' ? ((Zotero as any).Sync?.Runner ?? null) : null;
     }
 
-    /**
-     * Keep Zotero's auto-sync from animating the sync indicator mid-run.
-     *
-     * `delayIndefinite()` alone is not enough: Zotero's auto-sync timer fires a few
-     * seconds after an edit and calls `sync()`, which animates the sync icon BEFORE
-     * it consults the indefinite-delay set. So the spinner shows even though no data
-     * is actually pushed. Cancelling the pending auto-sync timer and pushing the
-     * auto-sync "do not start" window (`delaySync`) forward instead makes the timer
-     * callback wait BEFORE it animates the icon, so edits made during the run never
-     * spin the indicator. Re-applied on every mutating action so long runs and
-     * freshly-armed timers stay covered.
-     */
-    function suppressAutoSync(runner: SyncRunner): void {
-        if (typeof runner.clearSyncTimeout === 'function') {
-            runner.clearSyncTimeout();
-        }
-        if (typeof runner.delaySync === 'function') {
-            runner.delaySync(SAFETY_IDLE_MS);
+    function clearRetryTimer(): void {
+        if (retryTimer !== null) {
+            clearInterval(retryTimer);
+            retryTimer = null;
         }
     }
 
     /**
-     * Restore normal auto-sync after a run. Always drops the suppression window so
-     * future syncs are not held off; when `reschedule` is set (a real run finished),
-     * also arms a single auto-sync so the run's edits are pushed promptly.
+     * Take Zotero's hold for Beaver's open one, unless taken already. When the
+     * runner is missing or refuses, the user's write goes on and Beaver tries
+     * again every `HOLD_RETRY_MS` until it has the hold or lets go.
      */
-    function restoreAutoSync(runner: SyncRunner, reschedule: boolean): void {
-        if (typeof runner.delaySync === 'function') {
-            // A past instant clears the window without leaving it null (matches how
-            // Zotero itself only ever sets this to concrete dates).
-            runner.delaySync(0);
-        }
-        if (reschedule && typeof runner.setSyncTimeout === 'function') {
-            runner.setSyncTimeout(AUTO_SYNC_EDIT_TIMEOUT_SECONDS, false);
+    function takeZoteroHold(): void {
+        if (resumeSync !== null || holdStartedAt === null) return;
+        try {
+            const runner = getRunner();
+            if (typeof runner?.delayIndefinite !== 'function') throw new Error('Zotero.Sync.Runner.delayIndefinite is unavailable');
+            const resume = runner.delayIndefinite();
+            if (typeof resume !== 'function') throw new Error('Zotero.Sync.Runner.delayIndefinite returned no release function');
+            resumeSync = resume;
+            clearRetryTimer();
+        } catch (err) {
+            if (!refusalLogged) {
+                refusalLogged = true;
+                logger('syncPause: Zotero did not take the sync hold; trying again', { error: String(err) }, 1);
+            }
+            retryTimer ??= setInterval(takeZoteroHold, HOLD_RETRY_MS);
         }
     }
 
@@ -117,10 +139,9 @@ export function createSyncPauseService() {
         leaseTimer = null;
         const now = Date.now();
         if (holdStartedAt !== null && now >= holdStartedAt + MAX_HOLD_MS) {
+            // A still-active run re-acquires on its next write with a fresh hold.
             logger(`syncPause: sync held for ${now - holdStartedAt}ms, forcing release`, 1);
-            // Push whatever the held run wrote; a still-active run re-acquires
-            // on its next write with a fresh hold.
-            resumeSyncNow(true);
+            resumeSyncNow();
             return;
         }
         for (const [owner, expiresAt] of activeOwners) {
@@ -131,8 +152,7 @@ export function createSyncPauseService() {
             }
         }
         if (activeOwners.size === 0) {
-            // A lapsed lease is abnormal; let the next edit/idle trigger a sync.
-            resumeSyncNow(false);
+            resumeSyncNow();
             return;
         }
         armLeaseTimer();
@@ -140,38 +160,21 @@ export function createSyncPauseService() {
 
     /** Pause Zotero sync before a mutating agent action can schedule auto-sync. */
     function pauseSyncForMutatingRun(owner: SyncPauseOwner = 'diagnostic'): void {
-        try {
-            const runner = getRunner();
-            if (typeof runner?.delayIndefinite !== 'function') {
-                return;
-            }
-
-            clearReleaseDebounce(owner);
-            activeOwners.set(owner, Date.now() + SAFETY_IDLE_MS);
-
-            // Suppress the visible auto-sync spinner for edits made during the run.
-            suppressAutoSync(runner);
-
-            if (resumeSync === null) {
-                // Hard guarantee that even a manual/in-flight sync can't push data
-                // mid-run; released once the run settles or its lease lapses.
-                resumeSync = runner.delayIndefinite();
-                holdStartedAt = Date.now();
-                logger('syncPause: paused Zotero sync for mutating run', 3);
-            }
-            armLeaseTimer();
-        } catch (err) {
-            logger('Zotero sync pause failed', { error: String(err) }, 1);
+        clearReleaseDebounce(owner);
+        activeOwners.set(owner, Date.now() + SAFETY_IDLE_MS);
+        if (holdStartedAt === null) {
+            holdStartedAt = Date.now();
+            refusalLogged = false;
+            logger('syncPause: paused Zotero sync for mutating run', 3);
         }
+        takeZoteroHold();
+        armLeaseTimer();
     }
 
     /** Schedule sync to resume after the run has stayed inactive past the debounce. */
     function scheduleResumeAfterRun(owner: SyncPauseOwner = 'diagnostic'): void {
         clearReleaseDebounce(owner);
-        releaseDebounceTimers.set(owner, setTimeout(() => {
-            // Normal completion: push the run's edits with one batched auto-sync.
-            releaseOwner(owner, true);
-        }, RELEASE_DEBOUNCE_MS));
+        releaseDebounceTimers.set(owner, setTimeout(() => releaseOwner(owner), RELEASE_DEBOUNCE_MS));
         logger(`syncPause: scheduled resume in ${RELEASE_DEBOUNCE_MS}ms`, 3);
     }
 
@@ -184,66 +187,61 @@ export function createSyncPauseService() {
     }
 
     /** Release one owner and resume Zotero sync only when no other owner remains. */
-    function releaseOwner(owner: SyncPauseOwner, reschedule: boolean): void {
+    function releaseOwner(owner: SyncPauseOwner): void {
         clearReleaseDebounce(owner);
         activeOwners.delete(owner);
         if (activeOwners.size > 0) {
             armLeaseTimer();
             return;
         }
-        resumeSyncNow(reschedule);
+        resumeSyncNow();
     }
 
     /**
-     * Resume Zotero sync immediately. Safe to call repeatedly.
-     *
-     * @param reschedule When true, schedule a single auto-sync so the run's edits
-     *   are pushed promptly. Left false for the test/unload paths, which only need
-     *   to restore normal auto-sync behavior.
+     * Release every owner and give Zotero sync back now. Safe to call
+     * repeatedly. Beaver's own state is cleared first, so nothing of the hold
+     * survives a release function that throws (Zotero's never does: it is a
+     * promise's resolve).
      */
-    function resumeSyncNow(reschedule = false): void {
+    function resumeSyncNow(): void {
         clearAllReleaseDebounces();
         clearLeaseTimer();
+        clearRetryTimer();
         activeOwners.clear();
+        const wasHeld = holdStartedAt !== null;
         holdStartedAt = null;
-
         const resume = resumeSync;
         resumeSync = null;
-        if (!resume) {
-            return;
-        }
-
         try {
-            resume();
-            logger('syncPause: resumed Zotero sync', 3);
+            resume?.();
         } catch (err) {
-            logger('Zotero sync resume failed', { error: String(err) }, 1);
+            logger('syncPause: releasing the Zotero sync hold failed', { error: String(err) }, 1);
         }
-
-        try {
-            const runner = getRunner();
-            if (runner) {
-                restoreAutoSync(runner, reschedule);
-            }
-        } catch (err) {
-            logger('Zotero sync restore failed', { error: String(err) }, 1);
-        }
+        if (wasHeld) logger('syncPause: resumed Zotero sync', 3);
     }
 
-    /** Whether a Zotero sync pause is currently held by this module. */
+    /** Whether Beaver currently holds Zotero sync. */
     function isSyncPaused(): boolean {
-        return resumeSync !== null;
+        return holdStartedAt !== null;
     }
 
+    /** What the hold consists of right now, for diagnostics. */
+    function getState() {
+        return {
+            paused: holdStartedAt !== null,
+            owners: [...activeOwners.keys()],
+            zoteroHoldTaken: resumeSync !== null,
+        };
+    }
 
-    /** Release the pauses of an owner's runs: a window's, or a run session's (`run:<id>`). */
+    /** Release the pauses of a run session's runs (`run:<id>`), under every owner the session had. */
     function releaseOwnerRuns(owner: string): void {
         for (const active of activeOwners.keys()) {
             if (active.startsWith(`chat:${owner}:`)) scheduleResumeAfterRun(active);
         }
     }
 
-    return { releaseOwnerRuns, pauseSyncForMutatingRun, scheduleResumeAfterRun, cancelScheduledResume, resumeSyncNow, isSyncPaused };
+    return { releaseOwnerRuns, pauseSyncForMutatingRun, scheduleResumeAfterRun, cancelScheduledResume, resumeSyncNow, isSyncPaused, getState };
 }
 
 export function pauseSyncForMutatingRun(...args: Parameters<ReturnType<typeof createSyncPauseService>["pauseSyncForMutatingRun"]>): ReturnType<ReturnType<typeof createSyncPauseService>["pauseSyncForMutatingRun"]> {
@@ -264,8 +262,4 @@ export function resumeSyncNow(...args: Parameters<ReturnType<typeof createSyncPa
 
 export function isSyncPaused(...args: Parameters<ReturnType<typeof createSyncPauseService>["isSyncPaused"]>): ReturnType<ReturnType<typeof createSyncPauseService>["isSyncPaused"]> {
     return Zotero.Beaver.syncPause.isSyncPaused(...args);
-}
-
-export function registerZoteroSyncPause(): void {
-    setSyncPauseResumeHandler(scheduleResumeAfterRun);
 }

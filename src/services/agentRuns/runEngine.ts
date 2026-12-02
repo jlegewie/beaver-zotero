@@ -4,7 +4,7 @@
  * It owns connecting and reattaching, stream events, decision cards, stop,
  * retry, resume and parked-run resumes, and settlement with the server. It
  * writes only its session's store, applying each event as it arrives, and
- * reaches the window it runs for only through the session's host (`RunHost`):
+ * reaches the windows showing its chat only through the session's host (`RunHost`):
  * selections, notices, dialogs, agent actions, and the window-side work that
  * follows stream events. What the engine keeps between events lives on its
  * `RunSession`, never at module level.
@@ -12,10 +12,10 @@
  * Every action atom exported here runs on the session's store, whichever
  * store it is called on. Window code imports them through
  * `react/atoms/agentRunAtoms`, which assembles prompts from the composer and
- * installs the renderer's session.
+ * reaches the session of the chat the window shows.
  */
 
-import { isThreadConflict } from "@beaver/agent-core/types/apiErrors";
+import { isThreadConflict, isThreadNotFound } from "@beaver/agent-core/types/apiErrors";
 import {
     threadAdmissionAtom,
     threadConflictAtom,
@@ -28,12 +28,12 @@ import {
     type AdmissionWaitReason,
 } from './threadAdmission';
 import { reattachResolutionAtom } from "@beaver/agent-core/run-state/runResolution";
-import { acquireWriter, assertWriter, bindWriter, currentWriter, ownsWriter, releaseWriter, type WriterLease } from './threadWriter';
+import { acquireWriter, assertWriter, bindWriter, currentWriter, ownsWriter, releaseWriter, sessionClaimHolder, type WriterLease } from './threadWriter';
 import { viewedHistoryRevisionAtom } from './threadAdmission';
 import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
-import { getLibraryRevocations } from '../agentDataProvider/utils';
+import { currentRunScope } from './unrecordedResults';
 import { getSearchIndexState } from '../searchIndexState';
-import { atom, Getter, Setter, type WritableAtom } from 'jotai/vanilla';
+import { atom, Getter, Setter } from 'jotai/vanilla';
 import { CONNECT_MAX_ATTEMPTS, connectWithRetry, reattachWithRetry } from '@beaver/agent-core/transport/connectWithRetry';
 import { reportConnectionFailure } from '@beaver/agent-core/transport/clients/diagnosticsService';
 import {
@@ -99,7 +99,10 @@ import {
     wsRetryAtom,
 } from '@beaver/agent-core/run-state/atoms';
 import { isJobDeferral, type WSJobWaitResponse } from '@beaver/agent-core/protocol/jobCallProtocol';
-import { jobWaitAtom, settleJobWait } from './jobWait';
+import { addExternalReferencesToMappingAtom, externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import { externalReferencesOfToolReturn } from './toolReturnReferences';
+import { jobWaitAtom, settleJobWait, type JobWait } from './jobWait';
+import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { CITATION_TAG_PATTERN } from '@beaver/agent-core/citations/citationGrammar';
 import { runCitations, type Citation } from '@beaver/agent-core/types/citations';
@@ -172,33 +175,14 @@ import {
 import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { appendRunIfMissing, continuationOfferFor, findResumeChainRoot, findRunForResume, hasOnlyThinkingParts, lingeringCompletedRun, resolveErrorRunId, toRunError } from '@beaver/agent-core/run-state/runResumeHelpers';
 import { prewarmMuPDFWorker } from '../../beaver-extract';
-import { getRunSession, getSessionPort, ownSessionOf, sessionOf, type RetryCommit, type RunSession } from './runSession';
-import { registerSessionAction } from './sessionActions';
-import type { UndoConfirmResult } from './runHost';
+import { sessionOf, type RetryCommit, type RunSession, type WriterPurpose } from './runSession';
+import { sessionAction } from './sessionActions';
+import { addAgentActionsAtom, agentActionsInProgressAtom, beginAgentActionsRead, removeRunAgentActionsAtom, threadAgentActionsAtom, upsertAgentActionsAtom, type AgentActionsRead } from './chatAgentActions';
+import type { CommandInputs, RunNotice, UndoConfirmResult } from './runHost';
 
 // =============================================================================
 // Helper Functions
 // =============================================================================
-
-/**
- * An action atom that runs on a session's store. Called on the session's own
- * store (by the engine), its body runs there and finds the session with
- * `sessionOf(get)`; each of its writes is a write of that store, so viewers
- * see it as it happens. Called on any other store (a window's), it asks the
- * session installed for that window's realm to run it, by `name`.
- */
-function sessionAction<Args extends unknown[], Result>(
-    name: string,
-    write: (get: Getter, set: Setter, ...args: Args) => Result,
-): WritableAtom<null, Args, Result> {
-    const action = atom(null, (get, _set, ...args: Args) => {
-        const own = ownSessionOf(get);
-        if (!own) return getSessionPort().set(name, ...args) as Result;
-        return write(own.store.get, own.store.set, ...args);
-    });
-    registerSessionAction(name, action as WritableAtom<unknown, any[], unknown>);
-    return action;
-}
 
 /**
  * Get the user's API key for a model.
@@ -360,6 +344,8 @@ function reportTruncateConflict(
     session: RunSession,
     set: Setter, threadId: string, tailRunId: string | null,
     outcome: 'refused' | 'busy', automatic: boolean,
+    /** The window that pressed Retry: only it is told (`RunHost.notify`). */
+    retriedBy?: string | null,
 ): void {
     set(retryPendingRunIdAtom, null);
     set(isWSChatPendingAtom, false);
@@ -372,7 +358,7 @@ function reportTruncateConflict(
             ? 'The response was not retried automatically. Refresh the chat and retry explicitly. Your draft and attachments are preserved.'
             : 'The retry was not sent. Your draft and attachments are preserved. Refresh the chat and retry explicitly.',
         expire: false,
-    });
+    }, retriedBy ?? undefined);
 }
 
 /**
@@ -393,11 +379,13 @@ function reportTruncateConflict(
  * not reach the backend.
  */
 async function truncateThreadOnServer(
+    session: RunSession,
     threadId: string,
     removedRunIds: string[],
     expectedTailRunId: string | null,
     logPrefix: string,
-): Promise<'ok' | 'refused' | "busy" | 'failed'> {
+): Promise<'ok' | 'refused' | "busy" | 'failed' | 'gone'> {
+    const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
     try {
         const report = await threadService.truncateThread(
             threadId,
@@ -420,66 +408,45 @@ async function truncateThreadOnServer(
         return 'ok';
     } catch (error) {
         if ((error as { code?: string })?.code === "thread_busy") return "busy";
+        // The chat was deleted elsewhere: record it on the session and end the
+        // retry as refused; the registry runs the deletion path after unwinding.
+        if (isThreadNotFound(error) && threadsGeneration !== undefined) {
+            logger(`${logPrefix}: the chat is gone; not retried`, 1);
+            session.chatGoneOnServer = { threadId, generation: threadsGeneration, error };
+            return 'gone';
+        }
         if (isThreadConflict(error)) return "refused";
         logger(`${logPrefix}: truncation failed: ${error}`, 1);
         return 'failed';
     }
 }
 
-/** What an abandoned automatic retry tells the user. */
-const AUTO_RETRY_ABANDONED_TEXT =
-    'Beaver was retrying a failed response when you switched chats, so the retry was not sent. '
-    + 'Reopen that chat to see where it stands.';
-
-/** What an abandoned user-initiated retry tells the user. */
-const USER_RETRY_ABANDONED_TEXT =
-    'You switched chats while the retry was starting, so it was not sent. '
-    + 'Reopen that chat to see where it stands and retry from there.';
+/**
+ * Log why an operation that starts a run failed. Losing the writer
+ * (`thread_operation_canceled`: Stop, a closed window, the chat leaving the
+ * scope) is an expected end, not an error.
+ */
+function logOperationFailure(logPrefix: string, error: unknown): void {
+    if ((error as { code?: string } | null)?.code === 'thread_operation_canceled') logger(`${logPrefix}: canceled`, 3);
+    else logger(`${logPrefix}: Unexpected error:`, error, 1);
+}
 
 /**
- * Give up a replacement whose chat the user has left, and say so.
- *
- * Returns true when the caller must stop.
+ * The server returned an empty history for `threadId` while the chat shows
+ * runs, which is how it reads a deleted chat. Fetch the chat itself; a 404 is
+ * recorded on the session (`RunSession.chatGoneOnServer`) for the registry's
+ * deletion path. Returns whether the chat is gone.
  */
-function abandonReplacementIfThreadChanged(
-    session: RunSession,
-    get: Getter,
-    set: Setter,
-    options: {
-        navSeqBeforeAwait: number;
-        pendingRetryRunId: string;
-        logPrefix: string;
-        popupText: string;
-    },
-): boolean {
-    const current = session.host.navigationSeq();
-    if (current === options.navSeqBeforeAwait) return false;
-    logger(
-        `${options.logPrefix}: chat changed while the replacement was in flight ` +
-            `(navigation ${options.navSeqBeforeAwait} -> ${current}) — abandoning it`,
-        1,
-    );
-    // Release only what this replacement still owns, and the retry lock is the
-    // proof of ownership: `retryCommitInFlight` blocks every send while it is
-    // held, so nothing newer can have taken the composer's pending flag out
-    // from under it.
-    //
-    // Before the lock is taken — the check that runs as soon as the replaced
-    // run is cancelled — neither belongs to this replacement. The pending flag
-    // there is the cancelled run's, and the navigation doing the abandoning
-    // clears that itself on its way out of the chat. Clearing it here instead
-    // would re-enable the composer over a run the user has since started in the
-    // chat they moved to, and let them send a second one on top of it.
-    if (get(retryPendingRunIdAtom) === options.pendingRetryRunId) {
-        set(retryPendingRunIdAtom, null);
+async function emptyHistoryMeansGone(session: RunSession, threadId: string): Promise<boolean> {
+    const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
+    try {
+        await threadService.getThread(threadId);
+        return false;
+    } catch (error) {
+        if (!isThreadNotFound(error) || threadsGeneration === undefined) return false;
+        session.chatGoneOnServer = { threadId, generation: threadsGeneration, error };
+        return true;
     }
-    session.host.notify(set, {
-        type: 'warning',
-        title: 'Retry not sent',
-        text: options.popupText,
-        expire: true,
-    });
-    return true;
 }
 
 /**
@@ -496,11 +463,14 @@ function abandonReplacementIfThreadChanged(
 function beginRetryCommit(session: RunSession, runId: string): RetryCommit {
     const commit: RetryCommit = { runId, stopRequested: false };
     session.retryCommit = commit;
+    session.hooks?.lifecycleChanged();
     return commit;
 }
 
 function endRetryCommit(session: RunSession, commit: RetryCommit | undefined): void {
-    if (commit && session.retryCommit === commit) session.retryCommit = null;
+    if (!commit || session.retryCommit !== commit) return;
+    session.retryCommit = null;
+    session.hooks?.lifecycleChanged();
 }
 
 /**
@@ -624,6 +594,7 @@ async function startContinuationRunOwned(
     set: Setter,
     failedRunId: string,
     options: StartContinuationRunOptions,
+    inputs: CommandInputs,
 ): Promise<void> {
     logger(`${options.logPrefix}: Continuing from run ${failedRunId}`, 1);
 
@@ -639,13 +610,11 @@ async function startContinuationRunOwned(
     let newRunId: string | null = null;
 
     try {
-        const model = session.host.getModel();
+        const { model, userId } = inputs;
         if (!model) {
             logger(`${options.logPrefix}: No model selected`, 1);
             return;
         }
-
-        const userId = session.host.getUserId();
         if (!userId) {
             logger(`${options.logPrefix}: No user ID found`, 1);
             return;
@@ -731,7 +700,7 @@ async function startContinuationRunOwned(
 
         await executeWSRequest(session, newRun, request, get, set);
     } catch (error) {
-        logger(`${options.logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(options.logPrefix, error);
         set(wsErrorAtom, {
             event: 'error',
             type: options.failureErrorType,
@@ -758,6 +727,7 @@ async function startAutoRetryRunOwned(
     get: Getter,
     set: Setter,
     failedRunId: string,
+    inputs: CommandInputs,
 ): Promise<void> {
     const logPrefix = 'autoRetryErroredRunAtom';
     logger(`${logPrefix}: Retrying from run ${failedRunId}`, 1);
@@ -768,17 +738,11 @@ async function startAutoRetryRunOwned(
     let commit: RetryCommit | undefined;
 
     try {
-        // Which chat this replacement belongs to, captured before every await
-        // in the function. See `abandonReplacementIfThreadChanged`.
-        const navSeqBeforeAwait = session.host.navigationSeq();
-
-        const model = session.host.getModel();
+        const { model, userId } = inputs;
         if (!model) {
             logger(`${logPrefix}: No model selected`, 1);
             return;
         }
-
-        const userId = session.host.getUserId();
         if (!userId) {
             logger(`${logPrefix}: No user ID found`, 1);
             return;
@@ -835,12 +799,12 @@ async function startAutoRetryRunOwned(
                     const history = await readAdmissionHistory(threadId);
                     assertCredentialGeneration(generation);
                     assertWriter(session, writer);
-                    if (abandonReplacementIfThreadChanged(session, get, set, {
-                        navSeqBeforeAwait,
-                        pendingRetryRunId: failedRunId,
-                        logPrefix,
-                        popupText: AUTO_RETRY_ABANDONED_TEXT,
-                    })) return;
+                    if (history.runs?.length === 0 && history.tail_run_id === null && threadRuns.length > 0
+                        && await emptyHistoryMeansGone(session, threadId)) {
+                        set(retryPendingRunIdAtom, null);
+                        set(isWSChatPendingAtom, false);
+                        return;
+                    }
                     persistedRunIds = new Set(history.runs.map(run => run.id));
                     const localPersisted = threadRuns.filter(run =>
                         persistedRunIds!.has(run.id) ||
@@ -865,17 +829,15 @@ async function startAutoRetryRunOwned(
                 const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
                 commit = beginRetryCommit(session, failedRunId);
                 const outcome = persistedRemovals.length ? await truncateThreadOnServer(
+                    session,
                     threadId,
                     persistedRemovals,
                     expectedTailRunId,
                     logPrefix,
                 ) : 'ok';
-                if (abandonReplacementIfThreadChanged(session, get, set, {
-                    navSeqBeforeAwait,
-                    pendingRetryRunId: failedRunId,
-                    logPrefix,
-                    popupText: AUTO_RETRY_ABANDONED_TEXT,
-                })) {
+                if (outcome === 'gone') {
+                    set(retryPendingRunIdAtom, null);
+                    set(isWSChatPendingAtom, false);
                     return;
                 }
                 if (outcome === 'refused' || outcome === "busy") {
@@ -890,20 +852,8 @@ async function startAutoRetryRunOwned(
 
             await session.host.cleanupTemporaryAnnotations(logPrefix);
 
-            // Re-checked after the cleanup, which is the last await before the
-            // writes — and the only one on the path where the thread was never
-            // named and no POST was made.
-            if (abandonReplacementIfThreadChanged(session, get, set, {
-                navSeqBeforeAwait,
-                pendingRetryRunId: failedRunId,
-                logPrefix,
-                popupText: AUTO_RETRY_ABANDONED_TEXT,
-            })) {
-                return;
-            }
-
             set(threadRunsAtom, prev => prev.filter(r => !runIdsToRemove.includes(r.id)));
-            session.host.removeRunActions(set, runIdsToRemove);
+            set(removeRunAgentActionsAtom, runIdsToRemove);
             set(citationsAtom, prev => prev.filter(c => !runIdsToRemove.includes(c.run_id ?? '')));
             session.host.citationsChanged(set);
         }
@@ -928,13 +878,14 @@ async function startAutoRetryRunOwned(
 
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
+        session.hooks?.messageRetried(rootRun.id, newRun.id, null, false);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
 
         await executeWSRequest(session, newRun, request, get, set);
     } catch (error) {
-        logger(`${logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(logPrefix, error);
         const failureMessage = error instanceof Error ? error.message : 'Failed to automatically retry run';
         set(wsErrorAtom, {
             event: 'error',
@@ -991,15 +942,6 @@ export const isRunReconnectingAtom = atom(
  * was reconnecting (see `session.agentService.cancelHandoff`).
  */
 export const stoppingPreviousRunAtom = atom(false);
-
-/**
- * Whether the open chat's run is reconnecting and can be left without being
- * stopped: switching chats then leaves it to the server rather than stopping it.
- */
-export function canLeaveReconnectingRun(get: Getter, session: RunSession = getRunSession()): boolean {
-    const run = get(activeRunAtom);
-    return !!run && isRunActive(run) && session.agentService.canLeaveRun(run.id);
-}
 
 /**
  * Runs whose automatic replacement — an auto-resume or an auto-retry — has been
@@ -1198,6 +1140,7 @@ function surfaceAndDiagnoseConnectionFailure(
     reattach?: ReattachOutcome,
 ): void {
     const applyPresentation = (
+        set: Setter,
         diagnostic?: Awaited<ReturnType<typeof reportConnectionFailure>>,
     ) => {
         const presentation = presentConnectionFailure(evidence, diagnostic);
@@ -1240,8 +1183,10 @@ function surfaceAndDiagnoseConnectionFailure(
         );
     };
 
-    applyPresentation();
-    // Refine the error card once the reachability check finishes.
+    applyPresentation(set);
+    // Refine the error card once the reachability check finishes. The failed
+    // request has released the chat by then, so its guarded setter would refuse:
+    // write the session's store directly, only while the run is still active.
     void reportConnectionFailure({
         evidence,
         run_id: runId,
@@ -1250,7 +1195,9 @@ function surfaceAndDiagnoseConnectionFailure(
         reattach_gap_ms: reattach?.gapMs ?? null,
         reattach_attempts: reattach?.attempts ?? null,
         reattach_losses: reattach?.losses ?? null,
-    }).then((diagnostic) => applyPresentation(diagnostic));
+    }).then((diagnostic) => {
+        if (!session.ended) applyPresentation(session.store.set, diagnostic);
+    }).catch((error) => logger(`WS: refining a connection error failed: ${error}`, 1));
 }
 
 /**
@@ -1309,13 +1256,12 @@ function applyRunCitations(
  */
 export function createWSCallbacks(
     set: Setter,
+    session: RunSession,
     connectAttempts: () => number | null = () => null,
-    restoreComposer?: () => void,
-    session: RunSession = getRunSession(),
 ): WSCallbacks {
-    const navigation = session.host.navigationSeq();
-    const composerRunId = session.store.get(activeRunAtom)?.id;
     const generation = getCredentialGeneration();
+    /** The chat store's generation when the request began, for a "chat not found" answer. */
+    const threadsGeneration = Zotero.Beaver?.threads?.stamp?.().generation;
     const writer = currentWriter(session);
     const callbackEpoch = ++session.writerCallbackEpoch;
     // Callbacks also write after awaits; entry validation alone cannot protect those writes.
@@ -1432,6 +1378,7 @@ export function createWSCallbacks(
      */
     const startReattach = (runId: string) => {
         session.connectLoopsInFlight++;
+        session.hooks?.lifecycleChanged();
         void reattachWithRetry({
             service: session.agentService,
             runId,
@@ -1447,15 +1394,17 @@ export function createWSCallbacks(
             })
             .finally(() => {
                 session.connectLoopsInFlight--;
+                session.hooks?.lifecycleChanged();
             });
     };
 
     // Applied in Zotero, but the result never reached the server: record it,
     // whether or not this window still owns the run.
-    const revocationsAtRunStart = getLibraryRevocations();
+    // The account and library scope the run starts under.
+    const runScope = currentRunScope();
     const recordUndeliveredActions = (info: WSUndeliveredActionsInfo) => {
         logger(`WS onUndeliveredActions: run ${info.runId}: ${info.actions.map((action) => action.actionId).join(', ')}`, 1);
-        session.host.recordUndeliveredActions(info, revocationsAtRunStart);
+        session.host.recordUndeliveredActions(info, runScope);
     };
 
     const callbacks: WSCallbacks = {
@@ -1516,6 +1465,9 @@ export function createWSCallbacks(
 
             // Process tool return results
             if (event.part.part_kind === "tool-return") {
+                // The session keeps found references for note citations in later writes.
+                const references = externalReferencesOfToolReturn(event.part);
+                if (references.length) set(addExternalReferencesToMappingAtom, references);
                 await session.host.processToolReturn(event.part, set);
 
                 // Open the new table unless its fill already opened it.
@@ -1650,9 +1602,8 @@ export function createWSCallbacks(
             if (event.agent_actions && event.agent_actions.length > 0) {
                 logger(`WS onRunComplete: Processing ${event.agent_actions.length} agent actions`, 1);
                 const actions = event.agent_actions.map(toAgentAction);
-                session.host.addAgentActions(set, actions);
-                // Load item data for the actions, then auto-apply annotations if enabled
-                await session.host.prepareAgentActions(event.run_id, actions);
+                set(addAgentActionsAtom, actions);
+                await session.host.prepareAgentActions(actions);
             }
 
             // Surface an OS-native notification if the user can't currently see
@@ -1688,6 +1639,10 @@ export function createWSCallbacks(
             set(currentThreadIdAtom, newThreadId);
             set(activeRunAtom, (prev) => prev ? { ...prev, thread_id: newThreadId } : prev);
             const run = session.store.get(activeRunAtom);
+            // Past the claim and tail check: the server has admitted the message.
+            session.admissions++;
+            Zotero.Beaver?.threads?.touchThread(newThreadId);
+            session.hooks?.messages.admitted(run?.id ?? null);
             const admission = session.store.get(threadAdmissionAtom);
             if (run) {
                 // The thread is claimed, but its run may not have been inserted yet.
@@ -1705,7 +1660,6 @@ export function createWSCallbacks(
 
         onDone: () => {
             logger('WS onDone: Request fully complete', 1);
-            restoreComposer = undefined;
             const completed = session.store.get(activeRunAtom);
             if (completed?.thread_id)
                 setAdmission(set, completed.thread_id, completed.id, "idle");
@@ -1751,20 +1705,30 @@ export function createWSCallbacks(
 
         onError: (event: WSErrorEvent) => {
             logger('WS onError:', event, 1);
-            const restore = restoreComposer;
-            restoreComposer = undefined;
-            if (
+            const chatGone = isThreadNotFound(event);
+            if (chatGone) {
+                // The chat was deleted elsewhere: record it and fail the run.
+                // The registry runs the deletion path after unwinding, which
+                // also keeps this run's message for a new chat.
+                const id = session.store.get(currentThreadIdAtom);
+                if (id && threadsGeneration !== undefined) {
+                    session.chatGoneOnServer = { threadId: id, generation: threadsGeneration, error: event };
+                }
+            } else if (
                 isThreadConflict(event) ||
                 event.type === "thread_admission_unavailable"
             ) {
-                set(threadConflictAtom, event.type);
                 const id = session.store.get(currentThreadIdAtom);
+                // A chat the server never named has nothing to refresh.
+                if (id) set(threadConflictAtom, event.type);
                 if (id && event.type === "thread_busy")
                     setAdmission(set, id, session.store.get(threadAdmissionAtom)?.tailRunId ?? null, 'unknown');
-                if (restore && navigation === session.host.navigationSeq()
-                    && composerRunId === session.store.get(activeRunAtom)?.id
-                    && (!event.run_id || event.run_id === composerRunId)) {
-                    restore();
+                // Give the refused message (installed, or retried) back to the
+                // chat's message box, to send again after a refresh.
+                const shownRunId = session.store.get(activeRunAtom)?.id;
+                const refusedRunId = session.hooks?.messages.pendingRunId();
+                if (refusedRunId && refusedRunId === shownRunId && (!event.run_id || event.run_id === refusedRunId)) {
+                    session.hooks?.messages.refusedByServer(refusalReason(event));
                 }
             }
             const errorRunId = resolveErrorRunId(event, session.store.get(activeRunAtom));
@@ -1816,7 +1780,7 @@ export function createWSCallbacks(
                 // still open there stay answerable.
                 const threadId = session.store.get(currentThreadIdAtom);
                 const userId = session.host.getUserId();
-                if (threadId && userId && navigation === session.host.navigationSeq()) {
+                if (threadId && userId) {
                     session.host.notify(set, {
                         type: 'warning',
                         title: 'Answer not sent',
@@ -1834,6 +1798,7 @@ export function createWSCallbacks(
             if (
                 !isParkedResume &&
                 !isThreadConflict(event) &&
+                !chatGone &&
                 event.try_auto_resume &&
                 errorRunId &&
                 !session.store.get(scheduledAutoResumeRunIdsAtom).has(errorRunId)
@@ -1912,7 +1877,7 @@ export function createWSCallbacks(
                 actionsCount: event.actions.length,
             }, 1);
             const actions = event.actions.map(toAgentAction);
-            session.host.upsertAgentActions(set, actions);
+            set(upsertAgentActionsAtom, actions);
 
             // Mark external references as imported for applied item-creating actions
             // This handles cases where actions are applied via PendingActionsBar
@@ -1922,18 +1887,20 @@ export function createWSCallbacks(
                     const resultData = action.result_data as CreateItemResultData;
 
                     if (externalId && resultData.library_id && resultData.zotero_key) {
-                        session.host.markExternalReferenceImported(set, externalId, {
+                        const imported = {
                             library_id: resultData.library_id,
                             zotero_key: resultData.zotero_key,
                             library_ref: resultData.library_ref,
-                        });
+                        };
+                        // The session keeps it too, for note citations in later writes.
+                        set(externalReferenceItemMappingAtom, (prev) => ({ ...prev, [externalId]: imported }));
+                        session.host.markExternalReferenceImported(set, externalId, imported);
                         logger(`WS onAgentActions: Marked external reference ${externalId} as imported`, 1);
                     }
                 }
             }
 
-            // Load item data for the actions, then auto-apply annotations if enabled
-            await session.host.prepareAgentActions(event.run_id, actions);
+            await session.host.prepareAgentActions(actions);
         },
 
         onMissingZoteroData: (event: WSMissingZoteroDataEvent) => {
@@ -2158,7 +2125,7 @@ export function createWSCallbacks(
             set(wsReconnectingAtom, null);
             endRunOnLostConnection(info.evidence, true, reattachFailureOutcome(info));
             // The server may still finish the run, or has saved it already.
-            if (navigation === session.host.navigationSeq()) awaitServerSettlement(session, set, 'reattach_failed');
+            awaitServerSettlement(session, set, 'reattach_failed');
         },
 
         onUndeliveredActions: (info: WSUndeliveredActionsInfo) => recordUndeliveredActions(info),
@@ -2174,7 +2141,6 @@ export function createWSCallbacks(
         const settledAfterHeldStop = session.heldStopRunIds.delete(runId)
             && session.store.get(threadAdmissionAtom)?.activity.state === 'idle';
         if (
-            navigation !== session.host.navigationSeq() ||
             currentWriter(session) ||
             isRunActive(session.store.get(activeRunAtom)) ||
             !session.store.get(threadRunsAtom).some((run) => run.id === runId) ||
@@ -2223,6 +2189,10 @@ export function createWSCallbacks(
     for (const [name, callback] of Object.entries(callbacks)) {
         if (typeof callback !== 'function') continue;
         guarded[name] = (...args: unknown[]) => {
+            // Results of applied writes are reported even after an account
+            // change, under the user who ran them (`runScope`); `UnrecordedResults`
+            // decides whether that account and scope may still keep them.
+            if (name === 'onUndeliveredActions') return recordUndeliveredActions(args[0] as WSUndeliveredActionsInfo);
             if (generation !== getCredentialGeneration()) return;
             if (!ownsWriter(session, writer) || callbackEpoch !== session.writerCallbackEpoch) {
                 const left = forLeftRun[name as keyof WSCallbacks] as ((...leftArgs: unknown[]) => unknown) | undefined;
@@ -2238,11 +2208,6 @@ export function createWSCallbacks(
         };
     }
     return guarded as unknown as WSCallbacks;
-}
-
-/** Test-only: reset the session's shutdown latch between cases. */
-export function clearClientShutDownLatch(): void {
-    getRunSession().clientShutDown = false;
 }
 
 /**
@@ -2264,12 +2229,13 @@ async function executeWSRequest(
     request: AgentRunRequest,
     get: Getter,
     set: Setter,
-    restoreComposer?: () => void,
 ): Promise<void> {
     assertWriter(session, currentWriter(session));
     const admission = get(threadAdmissionAtom);
     if (request.thread_id && admission?.threadId !== request.thread_id) {
-        restoreComposer?.();
+        // Refresh re-reads admission; the message goes back to its chat.
+        set(threadConflictAtom, 'thread_admission_unavailable');
+        session.hooks?.messages.refusedByServer('Refresh the chat before sending again');
         throw new Error("Refresh the chat before sending again.");
     }
     request.expected_tail_run_id = request.thread_id
@@ -2283,8 +2249,37 @@ async function executeWSRequest(
     }
 
     const requestWriter = currentWriter(session);
+    /** Whether this run is still the chat's live run, under the writer it started with. */
+    const ownsLiveRun = (): boolean => {
+        const activeRun = session.store.get(activeRunAtom);
+        return ownsWriter(session, requestWriter) && activeRun?.id === run.id && isRunActive(activeRun);
+    };
     // How many attempts this run's connection cost, once it has one.
     let attemptsMade: number | null = null;
+
+    // The account and libraries the run was set up under; a library leaving
+    // the searchable scope makes what was read for the run stale.
+    const generation = getCredentialGeneration();
+    const revocations = Zotero.Beaver?.libraryRevocations ?? 0;
+    /**
+     * Whether the request may still be sent: same run, not stopped, writer
+     * held, account and library scope unchanged. Checked after the last await
+     * before connecting and again by the transport right before sending, since
+     * connecting awaits the server; a Stop or scope/account change in either
+     * gap must send nothing.
+     */
+    const sendable = (): boolean => !session.clientShutDown
+        && ownsLiveRun()
+        && generation === getCredentialGeneration()
+        && (Zotero.Beaver?.libraryRevocations ?? 0) === revocations;
+    /**
+     * The request will not be sent. Whatever ended the run (Stop, a scope or
+     * account change) has settled it; a run still held here is ended as stopped.
+     */
+    const withdraw = (): void => {
+        logger(`executeWSRequest: run ${run.id} is no longer wanted; not sending it`, 1);
+        if (ownsLiveRun()) session.store.set(abandonActiveRunLocallyAtom);
+    };
 
     /**
      * Whether a different run has taken over the state this function writes.
@@ -2297,16 +2292,13 @@ async function executeWSRequest(
      */
     const supersededByLiveRun = (): boolean => {
         const activeRun = session.store.get(activeRunAtom);
-        return (
-            !!activeRun &&
-            activeRun.id !== run.id &&
-            (activeRun.status === 'in_progress' || activeRun.status === 'awaiting_deferred')
-        );
+        return !!activeRun && activeRun.id !== run.id && isRunActive(activeRun);
     };
 
     const searchIndexState = await getSearchIndexState();
     assertWriter(session, requestWriter);
     if (session.clientShutDown || supersededByLiveRun()) return;
+    if (!sendable()) return withdraw();
     delete request.search_index_state;
     if (searchIndexState) request.search_index_state = searchIndexState;
 
@@ -2324,11 +2316,18 @@ async function executeWSRequest(
         void handoff.then(endHandoff);
     }
 
+    const callbacks = createWSCallbacks(set, session, () => attemptsMade);
+    callbacks.shouldSendRequest = () => {
+        if (sendable()) return true;
+        withdraw();
+        return false;
+    };
     session.connectLoopsInFlight++;
+    session.hooks?.lifecycleChanged();
     const result = await connectWithRetry({
         service: session.agentService,
         request,
-        callbacks: createWSCallbacks(set, () => attemptsMade, restoreComposer, session),
+        callbacks,
         logLabel: `run ${run.id}`,
         // Every attempt starts from a clean ready state.
         onAttempt: () => set(isWSReadyAtom, false),
@@ -2352,15 +2351,10 @@ async function executeWSRequest(
         },
         // The run may have been cancelled, replaced, or rolled back during the
         // backoff wait — a retry whose tail was restored drops its shell here.
-        isStillWanted: () => {
-            const activeRun = session.store.get(activeRunAtom);
-            return (
-                ownsWriter(session, requestWriter) && activeRun?.id === run.id &&
-                (activeRun.status === 'in_progress' || activeRun.status === 'awaiting_deferred')
-            );
-        },
+        isStillWanted: ownsLiveRun,
     }).finally(() => {
         session.connectLoopsInFlight--;
+        session.hooks?.lifecycleChanged();
         // Also when the request was abandoned during the wait.
         endHandoff();
     });
@@ -2416,6 +2410,16 @@ export interface MessageSubmission {
     customInstructions?: string;
     runIdOverride?: string;
     permissionsOverride?: Partial<ChargingPermissions>;
+    /** The send token (`SessionPort.beginSend`); the registry tracks the send to its outcome. */
+    sendToken?: string | null;
+}
+
+/** Why the server refused a message, as the "Message not sent" notice says it. */
+function refusalReason(event: WSErrorEvent): string {
+    if (event.type === 'thread_busy') return 'This chat is busy';
+    // The server cannot admit messages safely: its own message says what to do.
+    if (event.type === 'thread_admission_unavailable' && event.message) return event.message.replace(/\.$/, '');
+    return 'This chat changed elsewhere';
 }
 
 /**
@@ -2430,16 +2434,16 @@ export interface MessageSubmission {
  * 6. "run_complete" event → update usage, set status="completed"
  * 7. "done" event → move activeRun to threadRuns, close connection
  *
- * `onAccepted` runs once the run is installed, before it connects: the window
- * clears its composer there, and returns how to put the draft back if the
- * server refuses the run.
+ * `onAccepted` runs once the run is installed, before it connects (the window
+ * clears its composer there). From then on the message (`sendToken`) is the
+ * chat's installed message, which the server admits or refuses (`SessionMessages`).
  */
 export async function startMessageRun(
     session: RunSession,
     get: Getter,
     set: Setter,
     submission: MessageSubmission,
-    onAccepted?: () => (() => void) | undefined,
+    onAccepted?: () => void,
 ): Promise<void> {
     const { prompt, threadId, userId, model, modelOptions, customInstructions, runIdOverride, permissionsOverride } = submission;
 
@@ -2463,9 +2467,30 @@ export async function startMessageRun(
 
     // Set active run - UI now shows user message + spinner
     set(activeRunAtom, run);
-    const restoreComposer = onAccepted?.();
+    if (submission.sendToken) session.hooks?.messages.installed(submission.sendToken, run.id);
+    const writer = currentWriter(session);
+    onAccepted?.();
 
-    await executeWSRequest(session, run, request, get, set, restoreComposer);
+    try {
+        await executeWSRequest(session, run, request, get, set);
+    } catch (error) {
+        // The run never started. Settle the chat here, not in the sending
+        // window, which may have closed. If the writer was lost, whatever ended
+        // the run took it and settled the chat.
+        if (ownsWriter(session, writer)) {
+            if ((error as { code?: string } | null)?.code !== 'thread_operation_canceled') {
+                set(wsErrorAtom, {
+                    event: 'error',
+                    type: 'preparation_error',
+                    message: (error as { message?: string } | null)?.message ?? 'Failed to prepare message',
+                    is_retryable: true,
+                });
+                set(activeRunAtom, (prev) => (prev?.id === run.id ? null : prev));
+            }
+            set(isWSChatPendingAtom, false);
+        }
+        throw error;
+    }
 }
 
 /** How a regenerate path replaces the target run. */
@@ -2480,6 +2505,8 @@ interface RegenerateRunOptions {
     walkResumeChain: boolean;
     /** Replacement prompt; defaults to the target run's own prompt. */
     editedPrompt?: BeaverAgentPrompt;
+    /** The edit's send token (`SessionPort.beginEdit`). */
+    editToken?: string | null;
     /**
      * Resume rather than retry: the target is the failed last run of an
      * answer to a parked run's cards, which is sent to that run again.
@@ -2487,6 +2514,10 @@ interface RegenerateRunOptions {
     resendParkedAnswers?: boolean;
     /** Failure message for the generic error card. */
     failureMessage: string;
+    /** The pressing window's model, when read before preparing the command. */
+    model?: ModelConfig | null;
+    /** The window that pressed the button (`SessionHooks.commandWindow`). */
+    retriedBy?: string | null;
 }
 
 /**
@@ -2510,7 +2541,8 @@ async function startRegenerateRunOwned(
     set: Setter,
     runId: string,
     options: RegenerateRunOptions,
-): Promise<void> {
+    inputs: CommandInputs,
+): Promise<'canceled' | void> {
     const { logPrefix, walkResumeChain, editedPrompt, resendParkedAnswers = false, failureMessage } = options;
     logger(`${logPrefix}: Regenerating from run ${runId}`, 1);
 
@@ -2531,22 +2563,12 @@ async function startRegenerateRunOwned(
     let commit: RetryCommit | undefined;
 
     try {
-        // Which chat this replacement belongs to. Must precede every await in
-        // the function — retrying a still-live run cancels it first, and a
-        // sequence captured after that flush would already carry a switch made
-        // during it, blinding every later check. See
-        // `abandonReplacementIfThreadChanged`.
-        const navSeqBeforeAwait = session.host.navigationSeq();
-
-        // Get current model
-        const model = session.host.getModel();
+        // The pressing window's model and user.
+        const { model, userId } = inputs;
         if (!model) {
             logger(`${logPrefix}: No model selected`, 1);
             return;
         }
-
-        // Get user ID
-        const userId = session.host.getUserId();
         if (!userId) {
             logger(`${logPrefix}: No user ID found`, 1);
             return;
@@ -2611,14 +2633,6 @@ async function startRegenerateRunOwned(
             // after the POST would let a switch made during this flush put
             // that dialog in front of the new chat and aim the removal at it.
             // Ahead of the clear below, which abandoning does for itself.
-            if (abandonReplacementIfThreadChanged(session, get, set, {
-                navSeqBeforeAwait,
-                pendingRetryRunId: runId,
-                logPrefix,
-                popupText: USER_RETRY_ABANDONED_TEXT,
-            })) {
-                return;
-            }
             set(isWSChatPendingAtom, false);
         }
 
@@ -2637,18 +2651,20 @@ async function startRegenerateRunOwned(
                 undefined, waitReason);
             const generation = getCredentialGeneration();
             const current = () =>
-                navSeqBeforeAwait === session.host.navigationSeq() &&
                 generation === getCredentialGeneration() &&
                 ownsWriter(session, currentWriter(session));
             const deadline = Date.now() + 130000;
             let delay = 250;
             let settledHistory: Awaited<ReturnType<typeof readAdmissionHistory>>;
+            let settledRead: AgentActionsRead;
             for (;;) {
+                const read = beginAgentActionsRead(get, set);
                 const history = await readAdmissionHistory(settlementThreadId, true);
                 if (!current()) return;
                 setAdmission(set, settlementThreadId, history.tail_run_id, history.activity, undefined, waitReason);
                 if (history.activity.state !== 'active') {
                     settledHistory = history;
+                    settledRead = read;
                     break;
                 }
                 if (Date.now() >= deadline)
@@ -2659,7 +2675,10 @@ async function startRegenerateRunOwned(
                 if (!current()) return;
                 delay = Math.min(delay * 2, 3000);
             }
-            if (!(await reconcileThread(session, get, set, current, settledHistory))) return;
+            if (settledHistory.runs?.length === 0 && settledHistory.tail_run_id === null && localHistory.length > 0
+                && await emptyHistoryMeansGone(session, settlementThreadId)) return;
+            if (!current()) return;
+            if (!(await reconcileThread(session, get, set, current, settledHistory, settledRead))) return;
             threadRuns = get(threadRunsAtom);
             const persisted = new Set(threadRuns.map(run => run.id));
             persistedRunIds = persisted;
@@ -2712,7 +2731,7 @@ async function startRegenerateRunOwned(
                     title: 'Response finished',
                     text: 'Beaver finished this response after all, so it was not retried.',
                     expire: true,
-                });
+                }, options.retriedBy ?? undefined);
                 return;
             }
         }
@@ -2726,7 +2745,7 @@ async function startRegenerateRunOwned(
             const allRunsForChain: AgentRun[] = activeRun && !threadRuns.some(r => r.id === activeRun.id)
                 ? [...threadRuns, activeRun]
                 : threadRuns;
-            const rootRun = findResumeChainRoot(targetRun, allRunsForChain);
+            const rootRun = regenerationStart(targetRun, allRunsForChain, options)!;
             if (rootRun.id !== targetRun.id) {
                 const rootIndex = threadRuns.findIndex(r => r.id === rootRun.id);
                 if (rootIndex >= 0) {
@@ -2741,7 +2760,7 @@ async function startRegenerateRunOwned(
         // and its failed continuations, which must still end the thread, and
         // sends what the parked run still waits on.
         if (resendParkedAnswers) {
-            const answer = resendableParkedAnswer(targetRun, threadRuns);
+            const answer = regenerationStart(targetRun, threadRuns, options);
             const answerIndex = answer ? threadRuns.indexOf(answer) : -1;
             if (!answer || !Object.keys(openParkedAnswers(answer.user_prompt, findOpenParkedRun(threadRuns.slice(0, answerIndex)))).length) {
                 logger(`${logPrefix}: Run ${targetRun.id} cannot be resumed with its answers`, 1);
@@ -2750,7 +2769,7 @@ async function startRegenerateRunOwned(
                     title: 'Cannot try again',
                     text: 'This response can no longer continue from where it stopped. Use Start over to run it again from your message.',
                     expire: true,
-                });
+                }, options.retriedBy ?? undefined);
                 return;
             }
             targetRun = answer;
@@ -2773,7 +2792,7 @@ async function startRegenerateRunOwned(
         }
 
         // Find applied actions for runs being removed
-        const allAgentActions = session.host.agentActions();
+        const allAgentActions = get(threadAgentActionsAtom);
         const actionsInRemovedRuns = allAgentActions.filter(a => runIdsToRemove.includes(a.run_id));
 
         // Prompt the user to confirm undoing applied actions. The dialog is
@@ -2782,10 +2801,12 @@ async function startRegenerateRunOwned(
         // backend confirms, so a failed POST changes nothing. With nothing to
         // undo and no table written, the host returns 'skip' without asking.
         const tablesChanged = removedRunsWroteTables(threadRuns, new Set(runIdsToRemove));
-        const confirmResult: UndoConfirmResult = session.host.confirmUndo(actionsInRemovedRuns, tablesChanged, options.window);
+        const confirmResult: UndoConfirmResult = inputs.confirmUndo(actionsInRemovedRuns, tablesChanged, options.window);
         if (confirmResult === 'cancel') {
-            return;
+            return 'canceled';
         }
+        // The instance dropped the edited message while the user confirmed: change nothing.
+        if (options.editToken && !session.hooks?.messages.goesOn(options.editToken)) return;
 
         // Commit the removal on the backend before anything local changes.
         // The retry control's spinner and the composer's pending flag cover
@@ -2805,17 +2826,15 @@ async function startRegenerateRunOwned(
             const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
             const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
             const outcome = persistedRemovals.length ? await truncateThreadOnServer(
+                session,
                 threadId,
                 persistedRemovals,
                 expectedTailRunId,
                 logPrefix,
             ) : "ok";
-            if (abandonReplacementIfThreadChanged(session, get, set, {
-                navSeqBeforeAwait,
-                pendingRetryRunId: runId,
-                logPrefix,
-                popupText: USER_RETRY_ABANDONED_TEXT,
-            })) {
+            if (outcome === 'gone') {
+                set(retryPendingRunIdAtom, null);
+                set(isWSChatPendingAtom, false);
                 return;
             }
             if (outcome === 'failed') {
@@ -2826,11 +2845,11 @@ async function startRegenerateRunOwned(
                     title: 'Retry failed',
                     text: 'Beaver could not be reached to start the retry. Nothing was changed — please try again.',
                     expire: true,
-                });
+                }, options.retriedBy ?? undefined);
                 return;
             }
             if (outcome === 'refused' || outcome === "busy") {
-                reportTruncateConflict(session, set, threadId, expectedTailRunId, outcome, false);
+                reportTruncateConflict(session, set, threadId, expectedTailRunId, outcome, false, options.retriedBy);
                 return;
             }
             setAdmission(set, threadId, expectedTailRunId, "idle");
@@ -2847,25 +2866,13 @@ async function startRegenerateRunOwned(
 
         await session.host.cleanupTemporaryAnnotations(logPrefix);
 
-        // Re-checked after the undo and the cleanup: the undo awaits one Zotero
-        // operation per applied action, so it is the longest window in this
-        // function and the easiest one to switch chats in.
-        if (abandonReplacementIfThreadChanged(session, get, set, {
-            navSeqBeforeAwait,
-            pendingRetryRunId: runId,
-            logPrefix,
-            popupText: USER_RETRY_ABANDONED_TEXT,
-        })) {
-            return;
-        }
-
         // Truncate runs - keep only runs before the target
         set(threadRunsAtom, (prev) =>
             prev.filter(r => !runIdsToRemove.includes(r.id))
         );
 
         // Clear agent actions for removed runs
-        session.host.removeRunActions(set, runIdsToRemove);
+        set(removeRunAgentActionsAtom, runIdsToRemove);
 
         // Drop stashed edits for removed runs; those messages are gone.
         session.host.dropPromptEditDrafts(set, runIdsToRemove);
@@ -2923,6 +2930,10 @@ async function startRegenerateRunOwned(
         // over from the retry control's own loading state.
         newRunId = newRun.id;
         set(activeRunAtom, newRun);
+        // A plain retry keeps tracking the original message; an edit replaces
+        // it and is tracked like a send.
+        if (options.editToken) session.hooks?.messages.installed(options.editToken, newRun.id, editedPrompt);
+        session.hooks?.messageRetried(targetRun.id, newRun.id, options.retriedBy ?? null, !!editedPrompt);
         set(retryPendingRunIdAtom, null);
         if (settleRetryCommit(session, set, commit)) return;
         prewarmMuPDFWorker();
@@ -2930,8 +2941,7 @@ async function startRegenerateRunOwned(
         // Execute the WebSocket request
         await executeWSRequest(session, newRun, request, get, set);
     } catch (error) {
-        // Catch any unexpected errors during regeneration
-        logger(`${logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(logPrefix, error);
         set(wsErrorAtom, {
             event: 'error',
             type: 'regeneration_error',
@@ -2954,9 +2964,9 @@ async function startRegenerateRunOwned(
  * Regenerate a response from a specific run (retry button and error card).
  */
 export const regenerateFromRunAtom = sessionAction('regenerateFromRun',
-    async (get, set, params: { runId: string; window?: Window }) => {
+    async (get, set, params: { runId: string; window?: Window }): Promise<RunCommandOutcome> => {
         const session = sessionOf(get);
-        await startRegenerateRun(session, get, set, params.runId, {
+        return startRegenerateRun(session, get, set, params.runId, {
             window: params.window,
             logPrefix: 'regenerateFromRunAtom',
             walkResumeChain: true,
@@ -2970,14 +2980,16 @@ export const regenerateFromRunAtom = sessionAction('regenerateFromRun',
  * Same flow as regenerateFromRunAtom, with a replacement prompt.
  */
 export const regenerateWithEditedPromptAtom = sessionAction('regenerateWithEditedPrompt',
-    async (get, set, params: { runId: string; editedPrompt: BeaverAgentPrompt; window?: Window }) => {
+    async (get, set, params: { runId: string; editedPrompt: BeaverAgentPrompt; window?: Window; model?: ModelConfig | null; editToken?: string | null }): Promise<RunCommandOutcome> => {
         const session = sessionOf(get);
-        await startRegenerateRun(session, get, set, params.runId, {
+        return startRegenerateRun(session, get, set, params.runId, {
             logPrefix: 'regenerateWithEditedPromptAtom',
             window: params.window,
             walkResumeChain: false,
             editedPrompt: params.editedPrompt,
+            editToken: params.editToken,
             failureMessage: 'Failed to regenerate with edited prompt',
+            model: params.model,
         });
     }
 );
@@ -2997,7 +3009,7 @@ export const autoResumeErroredRunAtom = sessionAction('autoResumeErroredRun',
     async (get, set, failedRunId: string) => {
         const session = sessionOf(get);
         try {
-            await startContinuationRun(session, get, set, failedRunId, {
+            await startContinuationRun(session, get, failedRunId, {
                 requireResumable: false,
                 trigger: 'auto',
                 logPrefix: 'autoResumeErroredRunAtom',
@@ -3005,14 +3017,23 @@ export const autoResumeErroredRunAtom = sessionAction('autoResumeErroredRun',
                 failureMessage: 'Failed to automatically resume run',
             });
         } finally {
-            set(scheduledAutoResumeRunIdsAtom, (prev: Set<string>) => {
-                const next = new Set(prev);
-                next.delete(failedRunId);
-                return next;
-            });
+            endScheduledReplacement(session, get, set, failedRunId);
         }
     }
 );
+
+/**
+ * The automatic replacement of `failedRunId` started or gave up. Release the
+ * writer held while it was scheduled, unless a run took it over.
+ */
+function endScheduledReplacement(session: RunSession, get: Getter, set: Setter, failedRunId: string): void {
+    set(scheduledAutoResumeRunIdsAtom, (prev: Set<string>) => {
+        const next = new Set(prev);
+        next.delete(failedRunId);
+        return next;
+    });
+    settleWriter(session, get, currentWriter(session));
+}
 
 /**
  * Auto-retry a failed run from the original user prompt.
@@ -3025,13 +3046,9 @@ export const autoRetryErroredRunAtom = sessionAction('autoRetryErroredRun',
     async (get, set, failedRunId: string) => {
         const session = sessionOf(get);
         try {
-            await startAutoRetryRun(session, get, set, failedRunId);
+            await startAutoRetryRun(session, get, failedRunId);
         } finally {
-            set(scheduledAutoResumeRunIdsAtom, (prev: Set<string>) => {
-                const next = new Set(prev);
-                next.delete(failedRunId);
-                return next;
-            });
+            endScheduledReplacement(session, get, set, failedRunId);
         }
     }
 );
@@ -3041,7 +3058,7 @@ export const resumeFromRunAtom = sessionAction('resumeFromRun',
         get,
         set,
         params: string | { runId: string; userMessage?: string; window?: Window },
-    ) => {
+    ): Promise<RunCommandOutcome> => {
         const session = sessionOf(get);
         // A bare id from the callers that have nothing to add, or the object
         // form from the error card and the continue card, which may carry
@@ -3053,16 +3070,15 @@ export const resumeFromRunAtom = sessionAction('resumeFromRun',
         const runs = get(allRunsAtom);
         const failedRun = runs.find(run => run.id === runId);
         if (failedRun && !failedRun.error?.is_resumable && resendableParkedAnswer(failedRun, runs)) {
-            await startRegenerateRun(session, get, set, runId, {
+            return startRegenerateRun(session, get, set, runId, {
                 window,
                 logPrefix: 'resumeFromRunAtom',
                 walkResumeChain: false,
                 resendParkedAnswers: true,
                 failureMessage: 'Failed to resume run',
             });
-            return;
         }
-        await startContinuationRun(session, get, set, runId, {
+        return startContinuationRun(session, get, runId, {
             requireResumable: true,
             trigger: 'user',
             logPrefix: 'resumeFromRunAtom',
@@ -3136,18 +3152,28 @@ export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocall
 /**
  * User-initiated close: cancel on the backend, then close.
  * Local bookkeeping is shared with shutdown via `abandonActiveRunLocallyAtom`.
+ *
+ * `runId`, when given, is the run the Stop was pressed for; a run that has
+ * replaced it since (a resume, another window's message) is not stopped.
  */
-export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (get, set) => {
+export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (get, set, runId?: string | null) => {
     const session = sessionOf(get);
+    session.lastStopAt = Date.now();
     // A retry whose removal is committing cannot be called off any more; the
     // Stop is applied to its replacement once that is in place (see
     // `beginRetryCommit`).
     const commit = session.retryCommit;
-    if (commit && get(retryPendingRunIdAtom) === commit.runId) {
+    if (commit && get(retryPendingRunIdAtom) === commit.runId && (!runId || runId === commit.runId)) {
         commit.stopRequested = true;
         logger(`closeWSConnectionAtom: retry of run ${commit.runId} is committing its removal; holding the Stop`, 1);
         return;
     }
+    const shown = get(activeRunAtom)?.id ?? null;
+    if (runId && shown !== runId) {
+        logger(`closeWSConnectionAtom: Stop was for run ${runId}, not the running ${shown}; ignoring it`, 1);
+        return;
+    }
+    session.stops++;
     // A run stopped while it reconnects is stopped once the server has it
     // back. Until the server confirms, the chat waits for it.
     const activeRun = get(activeRunAtom);
@@ -3179,8 +3205,22 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
         : null;
     if (linkingRunId) set(streamingDoneRunIdsAtom, (prev) => new Set([...prev, linkingRunId]));
 
-    // Send cancel message and close connection once the run has ended
-    await session.agentService.cancel(STOP_SETTLE_TIMEOUT_MS, { closeOnEnd: true });
+    // Send cancel message and close connection once the run has ended. A
+    // cancel held for a reconnecting run is sent once it is reattached.
+    session.stopsSettling++;
+    const settled = () => {
+        session.stopsSettling--;
+        session.hooks?.lifecycleChanged();
+    };
+    try {
+        await session.agentService.cancel(STOP_SETTLE_TIMEOUT_MS, { closeOnEnd: true });
+    } catch (error) {
+        settled();
+        throw error;
+    }
+    const held = stopIsHeld ? session.agentService.heldCancelDone(activeRun.id) : null;
+    if (held) void held.then(settled);
+    else settled();
     if (linkingRunId) retireStreamingDone(set, linkingRunId);
     set(isWSConnectedAtom, false);
     set(isWSReadyAtom, false);
@@ -3210,57 +3250,78 @@ function retireStreamingDone(set: Setter, runId: string): void {
 }
 
 /**
- * Close because this client is going away (window close, quit, or plugin disable).
+ * Stop for a session parked on a fill (waiting on it with no run going):
+ * stop the fill and end the wait so nothing resumes (a resume still being
+ * admitted drops the fill's answer, `startParkedResumeOwned`); the next
+ * message closes the fill's call. Returns false when nothing is parked or a
+ * run is going (Stop then goes to `closeWSConnectionAtom`, which also stops
+ * its fill), and null when `runId` names a run other than the parked one.
+ *
+ * Tried first by the composer while it shows the fill wait, and by
+ * `InstanceAgentRuns.stopChat` while the chat has nothing else going.
+ */
+export const stopParkedFillAtom = sessionAction('stopParkedFill', (get, set, runId?: string | null): boolean | null => {
+    const wait = get(jobWaitAtom);
+    if (!wait || isRunActive(get(activeRunAtom))) return false;
+    if (runId && runId !== wait.runId) return null;
+    logger(`stopParkedFillAtom: stopping fill ${wait.jobId}, which run ${wait.runId} waits on`, 1);
+    Zotero.Beaver?.tableFills?.stop(wait.jobId);
+    set(jobWaitAtom, null);
+    return true;
+});
+
+/**
+ * Close because Zotero quits or Beaver shuts down; the registry closes each session this way.
  *
  * Sends a 1000 close, not a cancel (cancel is billed as user-stop). Close is
- * synchronous and happens first. Also aborts in-flight connect loops; if this
- * bundle owns neither a socket nor a loop there is no live run of its own to
- * abandon, so skip. Each main window evaluates its own copy of this bundle,
- * so a window only ever closes the connection it opened.
+ * synchronous and happens first. Also aborts in-flight connect loops; if the
+ * session owns neither a socket nor a loop there is no live run of its own to
+ * abandon, so skip.
  *
- * `reason` is logged server-side as the disconnect path.
+ * `reason` is logged server-side as the disconnect path. Returns whether a
+ * live run was cut off (not parked); unless `admitted` is false, it is recorded
+ * so the next start offers to reopen its chat.
  */
 export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnectionForShutdown',
     (
         get,
         set,
         reason: string,
-        options?: { rememberInterruptedThread?: boolean },
-    ) => {
+        admitted: boolean = true,
+    ): boolean => {
         const session = sessionOf(get);
         // Latch first: a send still preparing has nothing to close or abandon.
         session.clientShutDown = true;
-        // A window closing while Zotero runs on leaves the fill it waits on to
-        // a table still on screen, or stops it. On a quit Zotero stops it.
-        if (!Zotero.__beaverShuttingDown) session.host.leaveJobWaitOnClose();
-        if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) { releaseWriter(session); return; }
+        if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) {
+            releaseWriter(session);
+            return false;
+        }
         // A run waiting only on cards parks rather than ending with the
         // client, so they can be answered next time. Best effort: the server
         // also parks such a run when its socket closes.
         const parked = (() => {
-            const parkRunId = parkableRunId(get, session);
+            const parkRunId = parkableRunId(session);
             return !!parkRunId && session.agentService.sendPark(parkRunId);
         })();
         session.agentService.close(1000, reason);
+        const activeRun = get(activeRunAtom);
         // A parked run was not interrupted: its card is waiting in the chat.
-        if (options?.rememberInterruptedThread && !parked) rememberInterruptedThread(session, get);
+        const interrupted = !parked && !!activeRun && isRunActive(activeRun);
+        if (interrupted && admitted) rememberInterruptedThread(session, get, activeRun);
         set(abandonActiveRunLocallyAtom);
+        return interrupted;
     },
 );
 
 /**
- * Persist the thread whose run this shutdown cut off, so the next session can
- * offer to reopen it. Only a live run counts as interrupted — the socket also
- * stays open for a moment around a run that already finished.
+ * Persist the thread of `activeRun`, the live run this shutdown cut off, so
+ * the next session can offer to reopen it.
  *
  * The thread id is null until the backend assigns one during a new thread's
  * first run; there is nothing to reopen in that window. The account is stamped
  * on the record because the next session may start under a different one.
  */
-function rememberInterruptedThread(session: RunSession, get: Getter): void {
-    const activeRun = get(activeRunAtom);
-    if (!activeRun || !isRunActive(activeRun)) return;
-
+function rememberInterruptedThread(session: RunSession, get: Getter, activeRun: AgentRun): void {
     const threadId = get(currentThreadIdAtom) || activeRun.thread_id;
     const userId = session.host.getUserId();
     if (!threadId || !userId) return;
@@ -3354,6 +3415,9 @@ export const unmarkApprovalStaleAtom = sessionAction('unmarkApprovalStale',
 export const sendApprovalResponseAtom = sessionAction('sendApprovalResponse',
     (get, set, { actionId, approved, userInstructions }: { actionId: string; approved: boolean; userInstructions?: string | null }) => {
         const session = sessionOf(get);
+        // Answer only a card still waiting (not answered in any window, run
+        // not ended). An answer that never left may be sent again.
+        if (!get(pendingApprovalsAtom).has(actionId) && !get(staleApprovalActionIdsAtom).has(actionId)) return;
         const actionChanges = approved ? session.host.actionChanges(actionId) : undefined;
         const toolcallId = get(pendingApprovalsAtom).get(actionId)?.toolcallId;
         const answer = deferredApprovalResponse(actionId, approved, userInstructions, actionChanges);
@@ -3401,11 +3465,15 @@ export const approvalVerdictInFlightAtom = atom(false);
 export const beginApprovalVerdictAtom = sessionAction('beginApprovalVerdict',(get, set): boolean => {
     if (get(approvalVerdictInFlightAtom)) return false;
     set(approvalVerdictInFlightAtom, true);
+    // The answering window holds the claim; it is released when that window closes.
+    const session = sessionOf(get);
+    session.verdictWindow = session.hooks?.commandWindow() ?? null;
     return true;
 });
 
 /** Release the claim. Callers must do this on every exit, including failure. */
-export const releaseApprovalVerdictAtom = sessionAction('releaseApprovalVerdict',(_get, set) => {
+export const releaseApprovalVerdictAtom = sessionAction('releaseApprovalVerdict',(get, set) => {
+    sessionOf(get).verdictWindow = null;
     set(approvalVerdictInFlightAtom, false);
 });
 
@@ -3539,6 +3607,8 @@ export const sendAskUserQuestionResponseAtom = sessionAction('sendAskUserQuestio
         cancelled?: boolean;
     }) => {
         const session = sessionOf(get);
+        // Already answered, in any window.
+        if (!get(pendingQuestionsAtom).has(toolcallId)) return;
         const answer = askUserQuestionResponse(questionId, answers, cancelled ?? false);
         if (answerParkedCard(session, get, set, toolcallId, answer)) {
             set(removePendingQuestionAtom, toolcallId);
@@ -3568,6 +3638,8 @@ export const sendCreditConfirmationResponseAtom = sessionAction('sendCreditConfi
         userInstructions?: string | null;
     }) => {
         const session = sessionOf(get);
+        // Already answered, in any window.
+        if (!get(pendingCreditConfirmationsAtom).has(confirmationId)) return;
         if (!ownsWriter(session, currentWriter(session))) return;
         logger(`sendCreditConfirmationResponseAtom: Sending credit confirmation response for ${confirmationId}: ${approved}`, 1);
         const delivered = session.agentService.sendCreditConfirmationResponse(
@@ -3597,6 +3669,8 @@ export const sendBatchApprovalResponseAtom = sessionAction('sendBatchApprovalRes
         userInstructions?: string | null;
     }) => {
         const session = sessionOf(get);
+        // Already answered, in any window.
+        if (!get(pendingBatchApprovalsAtom).has(approvalId)) return;
         const toolcallId = get(pendingBatchApprovalsAtom).get(approvalId)?.toolcallId;
         const answer = batchApprovalResponse(approvalId, approved, mode, userInstructions);
         if (toolcallId && answerParkedCard(session, get, set, toolcallId, answer)) {
@@ -3629,6 +3703,8 @@ export const sendBatchApprovalResponseAtom = sessionAction('sendBatchApprovalRes
 export const sendTableCardResponseAtom = sessionAction('sendTableCardResponse',
     (get, set, response: WSTableCardResponse) => {
         const session = sessionOf(get);
+        // Already answered, in any window.
+        if (!get(pendingTableCardsAtom).has(response.card_id)) return;
         const toolcallId = get(pendingTableCardsAtom).get(response.card_id)?.toolcall_id;
         // The card's edits are kept until its call resolves: if the answer
         // does not reach a run (the run parks first, or the resume fails),
@@ -3722,51 +3798,83 @@ function scheduleParkedAnswerFlush(session: RunSession): void {
 
 
 /**
- * The fill result that resumes the open chat's parked run: the fill this
- * window waits on ended, and its call is parked. Read as the resume goes
+ * The fill result that resumes the chat's parked run, if the awaited fill
+ * ended and its call is parked. Read as the resume goes
  * out, so the result is filtered by the library scope as it is then.
  */
 function jobResumeAnswer(session: RunSession, get: Getter): { toolCallId: string; answer: ParkedCardAnswer } | null {
     const wait = get(jobWaitAtom);
-    if (!wait || wait.threadId !== get(currentThreadIdAtom)) return null;
-    const snapshot = session.host.chatFillSnapshot(wait.jobId);
-    if (snapshot?.state !== 'done' || !snapshot.result) return null;
-    const parked = get(openParkedRunAtom)?.deferrals.some(
-        (deferral) => deferral.tool_call_id === wait.toolCallId && isJobDeferral(deferral),
-    );
+    const snapshot = wait && Zotero.Beaver?.tableFills?.getJob(wait.jobId);
     const agent = Zotero.Beaver?.tableFills?.agent;
-    if (!parked || !agent) return null;
+    if (!wait || !snapshot || !agent || !fillResumesRun(get, wait, snapshot)) return null;
     return { toolCallId: wait.toolCallId, answer: agent.doneAnswer(snapshot, `resume-${wait.toolCallId}`) };
+}
+
+/** Whether the fill is done and the chat's parked run waits on its call. */
+function fillResumesRun(get: Getter, wait: JobWait, snapshot: TableFillJobSnapshot): boolean {
+    return wait.threadId === get(currentThreadIdAtom)
+        && snapshot.state === 'done'
+        && !!snapshot.result
+        && !!get(openParkedRunAtom)?.deferrals.some(
+            (deferral) => deferral.tool_call_id === wait.toolCallId && isJobDeferral(deferral),
+        );
+}
+
+/**
+ * End the session's wait on a fill that can no longer resume its run; returns
+ * whether it did. Leaves the wait while a run, reattach or resume is going
+ * (they settle it) or the fill is still running. Once the fill has ended or is
+ * gone, the wait stays only if its result can resume the parked run; a run
+ * that ended any other way (an error, a lost connection) is never resumed.
+ *
+ * A run whose reattach failed may have parked on the fill on the server
+ * meanwhile. While a window showing the chat asks the server how it ended
+ * (`settlingThreads`), the wait stays, so a run reported parked resumes with
+ * the fill's result.
+ */
+export function endFinishedJobWait(session: RunSession): boolean {
+    const { get, set } = session.store;
+    const wait = get(jobWaitAtom);
+    if (!wait || parkedResumeBlocked(session, get) || session.connectLoopsInFlight > 0 || session.retryCommit) return false;
+    if (session.settlingThreads.has(wait.threadId) && session.hooks?.shown()) return false;
+    const snapshot = Zotero.Beaver?.tableFills?.getJob(wait.jobId);
+    if (snapshot && (snapshot.state !== 'done' || fillResumesRun(get, wait, snapshot))) return false;
+    logger(`agentRuns: session ${session.id} stops waiting on fill ${wait.jobId}: its run can no longer be resumed`, 1);
+    set(jobWaitAtom, null);
+    return true;
 }
 
 const JOB_RESUME_RETRIES = 4;
 
 /**
- * A fill resume that did not start: the server may still hold the chat for
- * the run that just parked. Try again shortly, a few times; then the window
- * stops waiting, and the next message closes the fill's call instead.
+ * A fill resume did not start; the server may still hold the chat for the run
+ * that just parked. Retry with backoff a few times, then stop waiting (the
+ * next message closes the fill's call instead).
  */
-function retryJobResume(session: RunSession, set: Setter): void {
+function retryJobResume(session: RunSession, get: Getter, set: Setter): void {
     if (session.jobResumeRetries >= JOB_RESUME_RETRIES) {
         session.jobResumeRetries = 0;
         set(jobWaitAtom, null);
         return;
     }
-    setTimeout(() => scheduleParkedAnswerFlush(session), 1000 * 2 ** session.jobResumeRetries++);
+    const jobId = get(jobWaitAtom)?.jobId;
+    // The session or the wait ended before this resume settled.
+    if (session.ended || !jobId) return;
+    if (session.jobResumeTimer) clearTimeout(session.jobResumeTimer);
+    session.jobResumeTimer = setTimeout(() => {
+        session.jobResumeTimer = null;
+        // Only for the same wait, while the session lives.
+        if (session.ended || session.store.get(jobWaitAtom)?.jobId !== jobId) return;
+        scheduleParkedAnswerFlush(session);
+    }, 1000 * 2 ** session.jobResumeRetries++);
 }
 
-/**
- * The fill this window waits on may have ended: resume its parked run with
- * the result, at once or once the run still landing has ended.
- */
-export function requestJobResume(session: RunSession = getRunSession()): void {
+/** The awaited fill may have ended: resume the parked run with its result, now or once the landing run ends. */
+export function requestJobResume(session: RunSession): void {
     scheduleParkedAnswerFlush(session);
 }
 
-/**
- * Whether a run of this window is going or still landing, so a resume has to
- * wait for it: `onDone` sends what was queued meanwhile.
- */
+/** Whether a run is going or still landing, so a resume must wait; `onDone` sends what was queued meanwhile. */
 function parkedResumeBlocked(session: RunSession, get: Getter): boolean {
     const activeRun = get(activeRunAtom);
     return session.parkedResumeStarting
@@ -3785,7 +3893,9 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
     const session = sessionOf(get);
     const queue = get(parkedAnswerQueueAtom);
     const job = jobResumeAnswer(session, get);
-    if ((queue.size === 0 && !job) || parkedResumeBlocked(session, get)) return;
+    if (parkedResumeBlocked(session, get)) return;
+    if (!job) endFinishedJobWait(session);
+    if (queue.size === 0 && !job) return;
     const threadId = get(currentThreadIdAtom);
     const open = get(openParkedRunAtom);
     const answers: Record<string, ParkedCardAnswer> = {};
@@ -3803,17 +3913,21 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
     }
 
     session.parkedResumeStarting = true;
+    session.hooks?.lifecycleChanged();
     let started = false;
+    // Answers and fill results continue a run, so the chat limit does not apply.
+    const inputs = session.host.commandInputs();
     try {
-        started = (await withThreadWriter(set, guardedSet =>
-            startParkedResumeOwned(session, get, guardedSet, open, answers, jobCallId), session)) ?? false;
+        started = (await withThreadWriter(session, guardedSet =>
+            startParkedResumeOwned(session, get, guardedSet, open, answers, jobCallId, inputs), 'answer')) ?? false;
     } finally {
         session.parkedResumeStarting = false;
+        session.hooks?.lifecycleChanged();
         if (!started) {
             // Nothing was sent: the cards are still open, and answerable again.
             set(parkedAnswersInFlightAtom, new Set<string>());
             set(syncParkedCardsAtom);
-            if (jobCallId) retryJobResume(session, set);
+            if (jobCallId) retryJobResume(session, get, set);
         } else {
             session.jobResumeRetries = 0;
         }
@@ -3853,7 +3967,8 @@ async function startParkedResumeOwned(
     set: Setter,
     open: OpenParkedRun,
     answers: Record<string, ParkedCardAnswer>,
-    jobCallId: string | null = null,
+    jobCallId: string | null,
+    inputs: CommandInputs,
 ): Promise<boolean> {
     const logPrefix = 'resumeParkedRun';
     // A fill's wait the user ended (Stop, leaving) while the resume was being admitted.
@@ -3868,11 +3983,11 @@ async function startParkedResumeOwned(
         logger(`${logPrefix}: Blocked — the active run is reconnecting`, 1);
         return false;
     }
-    const model = session.host.getModel();
-    const userId = session.host.getUserId();
+    // A null model means the account's default.
+    const { model, userId } = inputs;
     const threadId = get(currentThreadIdAtom) || open.threadId;
-    if (!model || !userId || !threadId) {
-        logger(`${logPrefix}: No model, user or thread`, 1);
+    if (!userId || !threadId) {
+        logger(`${logPrefix}: No user or thread`, 1);
         return false;
     }
     logger(`${logPrefix}: Resuming parked run ${open.runId} with ${Object.keys(answers).length} answer(s)${jobCallId ? ', one a fill result' : ''}`, 1);
@@ -3892,18 +4007,18 @@ async function startParkedResumeOwned(
             { content: '', deferred_results: answers, resumes_run_id: open.runId },
             threadId,
             userId,
-            model.name,
+            model?.name ?? 'unknown',
             buildModelSelectionOptions(model),
-            model.provider,
+            model?.provider,
             undefined,
-            model.is_custom ? model.custom_model : undefined,
+            model?.is_custom ? model.custom_model : undefined,
         );
         newRunId = run.id;
         set(activeRunAtom, run);
         await executeWSRequest(session, run, request, get, set);
         return true;
     } catch (error) {
-        logger(`${logPrefix}: Unexpected error:`, error, 1);
+        logOperationFailure(logPrefix, error);
         set(wsErrorAtom, {
             event: 'error',
             type: 'resume_error',
@@ -3917,14 +4032,15 @@ async function startParkedResumeOwned(
 }
 
 /**
- * The open chat's run, when leaving it can park it rather than stop it: it is
- * waiting on cards the user can answer later (an approval, a question, a batch
- * or a table card), on nothing that must be answered live (a credit
- * confirmation), and no answer the user gave is still on its way. The server
- * has the last word: it refuses the park when the run also waits on something
- * else, and the run is then stopped as before.
+ * The session's run if closing its socket should park it rather than end it
+ * (at shutdown, before a message written instead of an answer, on a scope
+ * change): it waits only on cards answerable later (approval, question, batch
+ * or table card), on nothing that must be answered live (credit confirmation),
+ * and no answer is in flight. The server may still refuse the park if the run
+ * waits on something else; the run then ends.
  */
-export function parkableRunId(get: Getter, session: RunSession = getRunSession()): string | null {
+export function parkableRunId(session: RunSession): string | null {
+    const get = session.store.get;
     const activeRun = get(activeRunAtom);
     if (!activeRun || !isRunActive(activeRun) || !session.agentService.isConnected()) return null;
     // A resume parks only while it waits for the cards it shows again: until
@@ -3959,26 +4075,25 @@ export function messageParksResume(get: Getter): boolean {
  * any message written past a parked run does. Returns whether the message
  * may be sent.
  */
-export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',async (get, set): Promise<boolean> => {
+export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',async (get, set, sendToken: string | null = null): Promise<boolean> => {
     const session = sessionOf(get);
     if (!messageParksResume(get)) return true;
+    // Only the sending window is told why the message was not sent.
+    const sender = session.hooks?.commandWindow() ?? null;
     if (session.parkingResumeForMessage) return false;
-    const runId = parkableRunId(get, session);
+    const runId = parkableRunId(session);
     if (!runId) {
-        session.host.notify(set, {
+        refuseWriter(session, set, {
             type: 'info',
             title: 'Applying your answer',
             text: 'Send your message again once Beaver has applied it.',
             expire: true,
-        });
+        }, sender, sendToken);
         return false;
     }
     session.parkingResumeForMessage = true;
-    const navigation = session.host.navigationSeq();
     try {
         const outcome = await session.agentService.parkRun(runId, PARK_FOR_MESSAGE_WAIT_MS);
-        // The message was written for the chat the user has since left.
-        if (navigation !== session.host.navigationSeq()) return false;
         if (outcome === 'ended') return true;
         // The run ended without telling this client how, or was stopped:
         // show the chat as the server has it.
@@ -3986,28 +4101,99 @@ export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',asy
         const threadId = get(currentThreadIdAtom);
         const userId = session.host.getUserId();
         if (threadId && userId) void Promise.resolve().then(() => session.host.reloadThread(threadId, userId));
-        session.host.notify(set, {
+        refuseWriter(session, set, {
             type: 'warning',
             title: 'Message not sent',
             text: 'Send it again once the chat has reloaded.',
             expire: true,
-        });
+        }, sender, sendToken);
         return false;
     } finally {
         session.parkingResumeForMessage = false;
     }
 });
 
-async function startContinuationRun(session: RunSession, get: Getter, set: Setter, failedRunId: string, options: StartContinuationRunOptions): Promise<void> {
-    return withThreadWriter(set, guardedSet => startContinuationRunOwned(session, get, guardedSet, failedRunId, options), session);
+/**
+ * `refused`: the command changed nothing (chat busy, or too many chats
+ * working); `canceled`: the user canceled it in its confirmation, and nothing
+ * changed either; else `done`.
+ */
+export type RunCommandOutcome = 'refused' | 'canceled' | 'done';
+
+async function startContinuationRun(session: RunSession, get: Getter, failedRunId: string, options: StartContinuationRunOptions): Promise<RunCommandOutcome> {
+    const inputs = session.host.commandInputs();
+    const purpose: WriterPurpose = options.trigger === 'auto' ? 'automatic' : 'continue';
+    const done = await withThreadWriter(session, async guardedSet => {
+        await startContinuationRunOwned(session, get, guardedSet, failedRunId, options, inputs);
+        return true;
+    }, purpose);
+    return done ? 'done' : 'refused';
 }
 
-async function startAutoRetryRun(session: RunSession, get: Getter, set: Setter, failedRunId: string): Promise<void> {
-    return withThreadWriter(set, guardedSet => startAutoRetryRunOwned(session, get, guardedSet, failedRunId), session);
+async function startAutoRetryRun(session: RunSession, get: Getter, failedRunId: string): Promise<void> {
+    const inputs = session.host.commandInputs();
+    await withThreadWriter(session, guardedSet => startAutoRetryRunOwned(session, get, guardedSet, failedRunId, inputs), 'automatic');
 }
 
-async function startRegenerateRun(session: RunSession, get: Getter, set: Setter, runId: string, options: RegenerateRunOptions): Promise<void> {
-    return withThreadWriter(set, guardedSet => startRegenerateRunOwned(session, get, guardedSet, runId, options), session);
+async function startRegenerateRun(session: RunSession, get: Getter, set: Setter, runId: string, options: RegenerateRunOptions): Promise<RunCommandOutcome> {
+    const inputs = { ...session.host.commandInputs(), ...(options.model !== undefined ? { model: options.model } : {}) };
+    // Read now, while the pressing window is still the command's issuer.
+    const retriedBy = session.hooks?.commandWindow() ?? null;
+    // An edit proceeds only while the instance still tracks it.
+    const editToken = options.editToken;
+    const goesOn = editToken ? () => session.hooks?.messages.goesOn(editToken) ?? true : undefined;
+    const outcome = await withThreadWriter(session, async (guardedSet): Promise<RunCommandOutcome> => {
+        // Must run in the same task that marks the retry pending, after which
+        // no Apply, Undo or Reject can start (`withClaimed`).
+        if (retryRemovesActionInProgress(get, runId, options)) {
+            logger(`${options.logPrefix}: Refused — an action of a run it would remove is being written`, 1);
+            refuseWriter(session, set, {
+                type: 'info',
+                title: 'Changes still being applied',
+                text: 'Try again once Beaver has finished applying or undoing the changes of this response.',
+                expire: true,
+            }, retriedBy);
+            return 'refused';
+        }
+        return await startRegenerateRunOwned(session, get, guardedSet, runId, { ...options, retriedBy }, inputs) ?? 'done';
+    }, options.editedPrompt ? 'edit' : 'retry', false, goesOn);
+    return outcome ?? 'refused';
+}
+
+type RegenerationStartOptions = Pick<RegenerateRunOptions, 'walkResumeChain' | 'resendParkedAnswers'>;
+
+/**
+ * The run a regeneration of `target` replaces from: the resume-chain root
+ * with `walkResumeChain`, the failed answer to a parked run's cards it
+ * continues with `resendParkedAnswers` (null when there is none), else
+ * `target` itself.
+ */
+function regenerationStart(target: AgentRun, runs: AgentRun[], options: RegenerationStartOptions): AgentRun | null {
+    if (options.resendParkedAnswers) return resendableParkedAnswer(target, runs);
+    return options.walkResumeChain ? findResumeChainRoot(target, runs) : target;
+}
+
+/**
+ * Whether a retry of `runId` would remove a run (`regenerationStart` of it,
+ * and every later run including the active one) whose action is being
+ * applied, undone or refreshed (`agentActionsInProgressAtom`). The undo confirmation would read that action
+ * before its write settled, and the write could land after the server deleted
+ * the action.
+ */
+function retryRemovesActionInProgress(get: Getter, runId: string, options: RegenerationStartOptions): boolean {
+    const inProgress = get(agentActionsInProgressAtom);
+    if (inProgress.size === 0) return false;
+    const activeRun = get(activeRunAtom);
+    const runs = activeRun ? appendRunIfMissing(get(threadRunsAtom), activeRun) : get(threadRunsAtom);
+    let index = runs.findIndex((run) => run.id === runId);
+    if (index < 0) return false;
+    const from = regenerationStart(runs[index], runs, options);
+    if (from) {
+        const fromIndex = runs.findIndex((run) => run.id === from.id);
+        if (fromIndex >= 0) index = fromIndex;
+    }
+    const removed = new Set(runs.slice(index).map((run) => run.id));
+    return get(threadAgentActionsAtom).some((action) => removed.has(action.run_id) && inProgress.has(action.id));
 }
 
 function settleWriter(session: RunSession, get: Getter, writer: WriterLease | undefined): void {
@@ -4018,20 +4204,71 @@ function settleWriter(session: RunSession, get: Getter, writer: WriterLease | un
     if (id) session.store.set(viewedHistoryRevisionAtom, Zotero.Beaver.presence.getSnapshot().history[id] ?? 0);
 }
 /**
+ * The refusal notice when too many chats are working, or null. Only purposes
+ * that start a new response count (`WriterPurpose`); a working chat already
+ * holds its slot.
+ */
+export function capacityRefusalFor(session: RunSession, purpose: WriterPurpose): RunNotice | null {
+    if (!COUNTED_PURPOSES.has(purpose)) return null;
+    const refusal = session.hooks?.capacityRefusal(purpose);
+    return refusal ? { type: 'warning', title: refusal.title, text: refusal.text, expire: true, duration: 6000 } : null;
+}
+
+const COUNTED_PURPOSES = new Set<WriterPurpose>(['message', 'retry', 'edit', 'continue']);
+
+/**
+ * Refuse to start writing: record the reason on the refused send
+ * (`sendToken`, `SessionMessages.refused`) and show the notice in the issuing
+ * window only, which holds the message, edit or retry. A session-initiated
+ * command (`issuer` null) notifies every window showing the chat.
+ */
+function refuseWriter(session: RunSession, set: Setter, notice: RunNotice, issuer: string | null, sendToken: string | null = null): undefined {
+    if (sendToken) session.hooks?.messages.refused(sendToken, notice.title);
+    session.host.notify(set, notice, issuer ?? undefined);
+    return undefined;
+}
+
+/** The window that issued the command, or null for a session-initiated (`automatic`) one. */
+function issuerOf(session: RunSession, purpose: WriterPurpose): string | null {
+    return purpose === 'automatic' ? null : session.hooks?.commandWindow() ?? null;
+}
+
+/**
+ * Apply `withThreadWriter`'s capacity check up front, for a send that changes
+ * the chat first (parking a resume). Returns whether it refused.
+ */
+export function refuseAtCapacity(session: RunSession, purpose: WriterPurpose, sendToken: string | null = null): boolean {
+    const notice = capacityRefusalFor(session, purpose);
+    if (notice) refuseWriter(session, session.store.set, notice, issuerOf(session, purpose), sendToken);
+    return !!notice;
+}
+
+/**
  * Admit before preparation; nested composer/run phases retain the same lease.
  *
- * `operation` receives `set` and the session's store setter, both guarded by
- * the lease: window code prepares with the first and writes the chat's state
- * with the second.
+ * `operation` receives the session's store setter, guarded by the lease.
+ * `purpose` decides whether the limit on concurrently working chats applies.
  */
 export async function withThreadWriter<T>(
-    set: Setter,
-    operation: (set: Setter, sessionSet: Setter) => Promise<T>,
-    session: RunSession = getRunSession(),
+    session: RunSession,
+    operation: (set: Setter) => Promise<T>,
+    purpose: WriterPurpose = 'message',
+    /** The caller already checked the limit (`refuseAtCapacity`) before parking a resume. */
+    capacityChecked = false,
+    /**
+     * Whether the message may still proceed (`SessionPort.sendGoesOn`). Checked
+     * after the admission read, before its answer is applied, and before the
+     * operation starts, so a stopped send or closed window changes nothing more.
+     */
+    goesOn: () => boolean = () => true,
+    /** The send being prepared; its record keeps the refusal reason (`refuseWriter`). */
+    sendToken: string | null = null,
 ): Promise<T | undefined> {
-    const get = session.store.get;
+    const { get, set } = session.store;
     const id = get(currentThreadIdAtom);
     const presence = Zotero.Beaver?.presence;
+    // Read now: another window may issue a command while this one waits.
+    const issuer = issuerOf(session, purpose);
     if (
         get(threadConflictAtom) ||
         (get(serverThreadBlockedAtom) && !ownsWriter(session, currentWriter(session)))
@@ -4040,29 +4277,24 @@ export async function withThreadWriter<T>(
     if (presence && id) {
         const snapshot = presence.getSnapshot();
         const owner = snapshot.claims.find(claim => claim.threadId === id);
-        if (owner && owner.windowId !== session.host.windowId()) {
-            session.host.notify(set, { type: 'info', title: 'Responding in another window', text: 'Wait for that response to finish or go to its window.', expire: true });
-            return;
+        if (owner && owner.ownerId !== sessionClaimHolder(session)) {
+            return refuseWriter(session, set, { type: 'info', title: 'This chat is busy', text: 'Wait a moment and try again.', expire: true }, issuer, sendToken);
         }
         if (snapshot.deleted.includes(id) || (!ownsWriter(session, currentWriter(session)) && (snapshot.history[id] ?? 0) !== get(viewedHistoryRevisionAtom))) {
-            session.host.notify(set, { type: 'warning', title: 'This chat was updated in another window', text: 'Refresh the chat before continuing. Your draft and attachments are preserved.', expire: false });
-            return;
+            return refuseWriter(session, set, { type: 'warning', title: 'This chat was updated in another window', text: 'Refresh the chat before continuing. Your draft and attachments are preserved.', expire: false }, issuer, sendToken);
         }
     }
+    const capacity = capacityChecked ? null : capacityRefusalFor(session, purpose);
+    if (capacity) return refuseWriter(session, set, capacity, issuer, sendToken);
     const writer = acquireWriter(session, id, getCredentialGeneration());
     if (writer === null) {
-        session.host.notify(set, { type: 'info', title: 'Responding in another window', text: 'Wait for that response to finish or go to its window.', expire: true });
-        return;
+        return refuseWriter(session, set, { type: 'info', title: 'This chat is busy', text: 'Wait a moment and try again.', expire: true }, issuer, sendToken);
     }
     if (writer) writer.preparing++;
-    const nav = session.host.navigationSeq();
-    const guard = (target: Setter): Setter => ((...args: any[]) => {
+    const guardedSet = ((...args: any[]) => {
         assertWriter(session, writer);
-        if (writer && nav !== session.host.navigationSeq()) throw Object.assign(new Error('Chat changed'), { code: 'thread_operation_canceled' });
-        return (target as any)(...args);
+        return (set as any)(...args);
     }) as Setter;
-    const guardedSet = guard(set);
-    const guardedSessionSet = guard(session.store.set);
     try {
         if (writer?.admission) {
             // A second submission while the first is still reading admission
@@ -4082,9 +4314,16 @@ export async function withThreadWriter<T>(
                 const snapshot = await readAdmission(id);
                 assertCredentialGeneration(generation);
                 assertWriter(session, writer);
-                if (nav !== session.host.navigationSeq()) return false;
                 const previous = get(threadAdmissionAtom);
-                guardedSessionSet(threadAdmissionAtom, snapshot);
+                // Drop the answer if the send was stopped or its window closed meanwhile.
+                if (!goesOn()) return false;
+                // The server reports a deleted chat as empty. A confirmed
+                // deletion is recorded even if the send was dropped.
+                if (snapshot.activity.state !== "active" && snapshot.tailRunId === null
+                    && previous?.threadId === id && previous.tailRunId
+                    && await emptyHistoryMeansGone(session, id)) return false;
+                if (!goesOn()) return false;
+                guardedSet(threadAdmissionAtom, snapshot);
                 if (
                     snapshot.activity.state === "active" ||
                     (previous?.threadId === id &&
@@ -4092,7 +4331,7 @@ export async function withThreadWriter<T>(
                         previous.unconfirmedRunId !== snapshot.tailRunId)
                 ) {
                     if (snapshot.activity.state !== "active")
-                        guardedSessionSet(threadConflictAtom, "thread_tail_mismatch");
+                        guardedSet(threadConflictAtom, "thread_tail_mismatch");
                     return false;
                 }
                 return true;
@@ -4104,10 +4343,12 @@ export async function withThreadWriter<T>(
                 if (writer.admission === admission) writer.admission = undefined;
             }
         }
-        return await operation(guardedSet, guardedSessionSet);
+        if (!goesOn()) return;
+        return await operation(guardedSet);
     } catch (error) {
-        if ((error as { code?: string })?.code !== 'thread_operation_canceled') {
-            if (ownsWriter(session, writer) && nav === session.host.navigationSeq())
+        // A dropped send shows no error.
+        if ((error as { code?: string })?.code !== 'thread_operation_canceled' && goesOn()) {
+            if (ownsWriter(session, writer))
                 session.host.notify(set, {
                     type: "error",
                     title: "Chat could not be checked",
@@ -4115,7 +4356,7 @@ export async function withThreadWriter<T>(
                     // this realm's `Error`.
                     text: (error as { message?: string } | null)?.message ?? String(error),
                     expire: false,
-                });
+                }, issuer ?? undefined);
         }
     } finally {
         if (writer) writer.preparing--;

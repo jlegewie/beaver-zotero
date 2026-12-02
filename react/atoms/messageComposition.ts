@@ -328,25 +328,6 @@ export const hasComposerDraftAtom = atom(get => {
         draft.files.length);
 });
 
-/** Restore rejected input without overwriting edits made while the request was pending. */
-export function restoreMissingComposerDraft(get: Getter, set: Setter, draft: ReturnType<typeof readComposerDraft>): void {
-    if (!get(currentMessageContentAtom) && !get(currentMessagePillsAtom).length) {
-        set(currentMessageContentAtom, draft.content);
-        set(currentMessagePillsAtom, draft.pills);
-        set(readerActionContextAtom, draft.readerAction);
-    }
-    if (!get(currentMessageItemsAtom).length) {
-        set(currentMessageItemsAtom, draft.items);
-        set(automaticMessageItemKeysAtom, draft.automaticItemKeys);
-    }
-    if (!get(currentMessageCollectionsAtom).length) {
-        set(currentMessageCollectionsAtom, draft.collections);
-        set(automaticMessageCollectionsAtom, draft.automaticCollections);
-    }
-    if (!get(currentMessageViewsAtom).length) set(currentMessageViewsAtom, draft.views);
-    if (!get(currentMessageExternalFilesAtom).length) set(currentMessageExternalFilesAtom, draft.files);
-}
-
 /**
  * Clear the composer's text and pills programmatically (new thread, thread
  * switch, after sending).

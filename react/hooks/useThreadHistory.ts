@@ -22,10 +22,11 @@ import {
     isPinPending,
     EMPTY_THREAD_VIEW,
 } from '../atoms/threadList';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { groupThreadsByDate, type ThreadDateGroupRows } from '../utils/threadDateGroups';
 import { confirmAndDeleteThread, renameThread as renameThreadAction } from '../utils/threadActions';
+import { withActiveChats } from '../atoms/runActivity';
+import { useChatAttention, useZoteroInstanceRef } from './useChatAttention';
 import type { ThreadItemFilter, ThreadListViewState } from '../../src/services/threads/types';
 
 /** Stable identity for "no rows", so the memos below are not invalidated per render. */
@@ -65,14 +66,14 @@ export interface ThreadHistory {
     scope: ThreadInstanceRef | undefined;
     /** Every row of the view, before instance and query filtering. */
     rows: ThreadData[];
-    /** The rows on screen: pinned group plus date groups. */
-    visibleRows: ThreadData[];
-    /** Whether the Pinned group is shown. Off while searching or filtering by item. */
-    showPinnedGroup: boolean;
-    /** Pinned chats; empty when the group is not shown. */
-    pinnedThreads: ThreadData[];
-    /** The unpinned visible rows, grouped by date. */
-    groups: ThreadDateGroupRows[];
+    /**
+     * The rows as every history list shows them: the pinned chats, then the
+     * date groups, each chat once and by its last activity. A chat that is
+     * responding or needs the user's input stays where its date puts it, and
+     * is listed even before a page load returns it. A search or an item filter
+     * lists what matches, without the pinned group.
+     */
+    listed: { pinned: ThreadData[]; groups: ThreadDateGroupRows[] };
     currentThreadId: string | null;
     isPinPending: (threadId: string) => boolean;
     /** Opens the chat. Resolves to whether it is now the open chat. */
@@ -106,23 +107,13 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
     const setThreadPinned = useSetAtom(setThreadPinnedAtom);
     const loadThread = useSetAtom(loadThreadAtom);
+    const attention = useChatAttention();
 
     const [searchQuery, setSearchQuery] = useState('');
     const [activeQuery, setActiveQuery] = useState('');
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // Read live — the Zotero account id can appear or disappear when the user
-    // logs in or out without this hook's host remounting. Memoized on its
-    // values because the helper returns a fresh object each call.
-    const liveInstance = currentZoteroInstanceRef();
-    const instanceUserId = liveInstance?.zoteroUserId ?? null;
-    const instanceLocalId = liveInstance?.zoteroLocalId ?? null;
-    const instanceRef = useMemo<ThreadInstanceRef | null>(
-        () => (instanceUserId === null && instanceLocalId === null
-            ? null
-            : { zoteroUserId: instanceUserId, zoteroLocalId: instanceLocalId }),
-        [instanceUserId, instanceLocalId]
-    );
+    const instanceRef: ThreadInstanceRef | null = useZoteroInstanceRef();
     const scope = showAllInstances ? undefined : (instanceRef ?? undefined);
 
     // Which view this render is showing. Search, item filter and instance scope
@@ -233,10 +224,14 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         () => (showPinnedGroup ? selectPinnedThreads(entities, scope) : EMPTY_THREADS),
         [showPinnedGroup, entities, scope]
     );
-    const groups = useMemo(
-        () => groupThreadsByDate(showPinnedGroup ? visibleRows.filter(t => !t.isPinned) : visibleRows),
-        [showPinnedGroup, visibleRows]
-    );
+    // The unfiltered list also takes the chats responding or waiting on the
+    // user that this view's pages have not returned (e.g. an older chat opened
+    // from a search), so every active chat has a row.
+    const listed = useMemo(() => {
+        if (!showPinnedGroup) return { pinned: EMPTY_THREADS, groups: groupThreadsByDate(visibleRows) };
+        const rows = withActiveChats(visibleRows, [...attention.needsInput, ...attention.responding]);
+        return { pinned: pinnedThreads, groups: groupThreadsByDate(rows.filter(t => !t.isPinned)) };
+    }, [showPinnedGroup, visibleRows, attention, pinnedThreads]);
 
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
         if (!user) return false;
@@ -286,10 +281,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         instanceRef,
         scope,
         rows,
-        visibleRows,
-        showPinnedGroup,
-        pinnedThreads,
-        groups,
+        listed,
         currentThreadId,
         isPinPending: isPinPendingFor,
         selectThread,

@@ -4,8 +4,8 @@
 and HTTP/MCP registrations. It starts with the instance account and preferences and
 stops before account/document/database disposal. Closing a renderer does not stop ingress.
 
-HTTP routes retain the development/staging and authentication gates. Test routes remain
-development-only. MCP retains its independent enable preference and write-tool opt-in;
+HTTP routes retain the development/staging and authentication gates. Test routes
+(`/beaver/test/*`) are registered in development and staging builds only. MCP retains its independent enable preference and write-tool opt-in;
 tool execution checks instance authentication. Registration cleanup checks constructor
 identity and revokes retained/in-flight endpoint invocations. Account replacement discards
 late results, and library-scope revocation closes the provider.

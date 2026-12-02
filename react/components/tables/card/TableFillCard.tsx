@@ -137,7 +137,7 @@ export const TableFillCard: React.FC<TableFillCardProps> = ({ request, onSubmit,
             <Button
                 variant="outline"
                 rightIcon={StopStrokeIcon}
-                ariaLabel="Stop generating"
+                ariaLabel="Stop response"
                 style={{ padding: '2px 5px' }}
                 onClick={onStop}
                 className="flex-none"

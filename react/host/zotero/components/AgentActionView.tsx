@@ -1,4 +1,3 @@
-import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 import { getMergedItemReference } from '../../../atoms/mergeItemsChoices';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
@@ -7,6 +6,7 @@ import { toolResultAtom } from '@beaver/agent-core/run-state/atoms';
 import {
     AgentAction,
     agentActionsForToolcallAtom,
+    errorKeepsChange,
     noPendingApprovalsCoveredCountAtom,
     pendingApprovalsCoveredByFullAccessCountAtom,
     removePendingApprovalAtom,
@@ -30,6 +30,7 @@ import {
 } from '../../../atoms/messageUIState';
 import {
     applyAgentActionsAtom,
+    agentActionsInProgressAtom,
     refreshMergeProposalsAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
@@ -79,7 +80,6 @@ import {
     actionCardProgressMessage,
     createdItemsFullText,
     createItemsFullTextSummary,
-    hasFailedUndo,
     getStatusConfig,
     STALE_APPLY_ANYWAY_TOOLTIP,
     staleProposalDetail,
@@ -95,7 +95,7 @@ import {
     isFullAccessGrantedForRun,
     runApprovalPolicyAtom,
 } from '../../../../src/services/agentRuns/runApprovalPolicy';
-import { dismissActiveEditNotePreview } from '../editNotePreviewLifecycle';
+import { setPermissionModeAtClick } from '../../../agents/approvalVerdict';
 import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
 
@@ -196,7 +196,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
 
     const [isProcessingApproval, setIsProcessingApproval] = useState(false);
     const [isProcessingAction, setIsProcessingAction] = useState(false);
-    const [isUndoError, setIsUndoError] = useState(false);
     const [isExternallyProcessing, setIsExternallyProcessing] = useState(false);
     const [clickedButton, setClickedButton] = useState<'approve' | 'applyAnyway' | 'reject' | 'undo' | 'refresh' | null>(null);
     const prevPendingApprovalRef = useRef<PendingApproval | null>(pendingApproval);
@@ -218,7 +217,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const refreshMergeProposals = useSetAtom(refreshMergeProposalsAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
-    const surfaceWindow = useSurfaceWindow();
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
 
     // Shared with the terminal review row for this tool call. The run belongs
@@ -372,7 +370,10 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
 
     // An answer to this parked card is on its way to the run that resumes it.
     const isParkedAnswerPending = useAtomValue(pendingParkedAnswerIdsAtom).has(toolcallId);
-    const isProcessing = isProcessingApproval || isProcessingAction || isExternallyProcessing || isParkedAnswerPending;
+    // An operation on these actions is running, started here or in another window.
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
+    const isWriting = actions.some((candidate) => inFlightActionIds.has(candidate.id));
+    const isProcessing = isProcessingApproval || isProcessingAction || isExternallyProcessing || isParkedAnswerPending || isWriting;
     const actionDisplayStatus = action ? getCreateAnnotationsDisplayStatus(action) : null;
     const status: ActionStatus | 'awaiting' = (isAwaitingApproval || isProcessing)
         ? 'awaiting'
@@ -393,9 +394,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
             ? { ...baseConfig, showRetry: false }
             : baseConfig;
     const showRefresh = isStaleMerge && !isConfirmAction && status === 'error';
-    // Read off the records, like the Library changes row, so the choice between
-    // re-applying and retrying undo survives a remount.
-    const isUndoRetry = isUndoError || hasFailedUndo(actions);
+    const isUndoRetry = actions.some(errorKeepsChange);
 
     // Every action on this card has settled, but the tool call has not returned:
     // the backend is still working on it (`create_items` holds its result while
@@ -497,13 +496,9 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         // editor, even from a card of another tool, so tear it down first — as
         // every other surface that applies or rejects an action does. The grant
         // is applied either way: a teardown that fails must not strand the card
-        // on a decision the user has already made.
-        let approvedCount = 0;
-        try {
-            await dismissActiveEditNotePreview();
-        } finally {
-            approvedCount = setRunPermissionMode({ runId, fullAccess: true });
-        }
+        // on a decision the user has already made. Granted in the chat shown
+        // at the click.
+        const approvedCount = await setPermissionModeAtClick(runId, true);
         // Refused when the run ended while the preview was being torn down.
         // Nothing was sent, so release the card rather than leaving it waiting
         // for a reply that cannot come.
@@ -519,7 +514,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     const applyActions = useCallback(async (skipStaleCheck: boolean) => {
         if (actions.length === 0 || isProcessing) return;
 
-        setIsUndoError(false);
         setIsProcessingAction(true);
         setClickedButton(skipStaleCheck ? 'applyAnyway' : 'approve');
         try {
@@ -550,8 +544,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         setIsProcessingAction(true);
         setClickedButton('undo');
         try {
-            const result = await undoAgentActions({ actions, window: surfaceWindow });
-            if (result.fatalError) setIsUndoError(true);
+            await undoAgentActions({ actions });
         } finally {
             setIsProcessingAction(false);
             setClickedButton(null);
@@ -573,7 +566,6 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
 
     const handleRetry = useCallback(async () => {
         if (isUndoRetry) {
-            setIsUndoError(false);
             await handleUndo();
         } else {
             await handleApplyPending();

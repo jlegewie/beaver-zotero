@@ -1166,11 +1166,40 @@ export function registerEndpoints(): (() => void) | undefined {
         endpoints['/beaver/test/run-snapshot'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/run-snapshot', request));
         // The instance's run sessions (plugin realm); with `sessionId`, one
         // session's state.
-        endpoints['/beaver/test/runs'] = createEndpoint(async (request: { sessionId?: string } | undefined) => {
+        // `capacity` changes how many chats may run at once; `stopThreadId`
+        // stops that chat as Stop on its row in a chat list does.
+        endpoints['/beaver/test/runs'] = createEndpoint(async (request: { sessionId?: string; capacity?: number; stopThreadId?: string } | undefined) => {
             const runs = Zotero.Beaver.agentRuns;
             if (!runs) return { error: 'agent_runs_unavailable' };
+            if (typeof request?.capacity === 'number') runs.setCapacity(request.capacity);
+            if (typeof request?.stopThreadId === 'string') return { stopped: await runs.stopChat(request.stopThreadId) };
             if (request?.sessionId) return runs.snapshot(request.sessionId) ?? { error: 'session_not_found' };
-            return { sessions: runs.list() };
+            const { entries, atCapacity } = runs.activitySnapshot();
+            return { sessions: runs.list(), activity: entries, atCapacity, unseen: runs.listUnseen(), unsent: runs.listUnsentMessages(), onCard: runs.listMessagesOnCards() };
+        });
+        // A command to a session, as a window's controls send it: `stop`
+        // (with `runId`, only that run), or `approve` / `reject` with `actionId`.
+        endpoints['/beaver/test/run-command'] = createEndpoint(async (request: { sessionId?: string; op?: string; actionId?: string; runId?: string } | undefined) => {
+            const port = request?.sessionId ? Zotero.Beaver.agentRuns?.portOf(request.sessionId) : null;
+            if (!port) return { error: 'session_not_found' };
+            switch (request?.op) {
+                case 'stop': {
+                    // A session parked on a fill stops the fill, as the composer's Stop does.
+                    const fill = port.set('stopParkedFill', request.runId ?? null);
+                    if (fill) return { ok: true, stopped: 'fill' };
+                    if (fill === null) return { ok: false, stopped: null };
+                    await port.set('closeWSConnection', request.runId ?? null);
+                    return { ok: true, stopped: 'run' };
+                }
+                case 'approve':
+                case 'reject': {
+                    if (!request.actionId) return { error: 'action_required' };
+                    const answered = port.set('answerPendingApprovals', { actionIds: [request.actionId], approved: request.op === 'approve' });
+                    return { ok: true, answered };
+                }
+                default:
+                    return { error: 'unknown_op' };
+            }
         });
         endpoints['/beaver/test/chat-stop'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/chat-stop', request));
         endpoints['/beaver/test/chat-continue'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/chat-continue', request));

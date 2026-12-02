@@ -237,6 +237,39 @@ describe('AgentService reconnect handling', () => {
         },
     );
 
+    it.each([
+        [false, "a run the client no longer wants: nothing is sent and the socket closes"],
+        [true, "a run still wanted: the request is sent"],
+    ])("asks right before sending the run request at ready (%s): %s", async (wanted) => {
+        const service = new AgentService("http://localhost:8000");
+        const callbacks = { ...createCallbacks(), shouldSendRequest: vi.fn(() => wanted) };
+        const request = {
+            type: "chat",
+            run_id: "run",
+            thread_id: null,
+            expected_tail_run_id: null,
+            user_prompt: { content: "hello" },
+        } as AgentRunRequest;
+        const pending = service.connect(request, callbacks);
+        await flushMicrotasks();
+        const socket = MockWebSocket.instances[0];
+        socket.emitOpen();
+        socket.emitMessage({
+            event: "ready",
+            thread_admission_version: 1,
+            subscription_status: "active",
+            processing_mode: "fast",
+            indexing_complete: true,
+        });
+        await pending;
+        const sent = socket.send.mock.calls.map(([payload]) => JSON.parse(payload));
+        expect(callbacks.shouldSendRequest).toHaveBeenCalledOnce();
+        expect(sent.some((payload) => payload.type === "chat")).toBe(wanted);
+        expect(callbacks.onReady).toHaveBeenCalledTimes(wanted ? 1 : 0);
+        if (!wanted) expect(socket.close).toHaveBeenCalledWith(1000, "Request withdrawn");
+        service.close();
+    });
+
     // The exported singleton is constructed with no URL, so its socket address
     // comes from the transport config at connect time.
     it('derives the socket URL from config registered after construction', () => {

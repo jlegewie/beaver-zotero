@@ -3748,6 +3748,14 @@ export interface WSCallbacks {
     onReady: (data: WSReadyData) => void;
 
     /**
+     * Asked once the server is ready, immediately before the run request
+     * leaves: whether the run is still wanted. When it answers anything but
+     * `true`, nothing is sent and the socket is closed as the client closes
+     * it on purpose. Left out, the request is always sent.
+     */
+    shouldSendRequest?: () => boolean | undefined;
+
+    /**
      * Called when a chat request is acknowledged and model is validated.
      * This is sent after the chat request is received and validated.
      * @param data Request ack data containing model and charge info

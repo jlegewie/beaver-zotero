@@ -8,10 +8,11 @@
  * in the same realm. Its chat state lives in its own store, which only the
  * session writes; windows render copies of it (`runProjection.ts`).
  *
- * Sessions live in the plugin realm (`addon.agentRuns`), one per chat window,
- * reused for every run the window starts: the transport holds one run at a
- * time, and a new run waits on it for the cancel of a run stopped while
- * reconnecting. A window reaches its session only through a `SessionPort`.
+ * Sessions live in the plugin realm (`addon.agentRuns`): one per chat that a
+ * window shows or that has a run going, reused for each of its runs: the
+ * transport holds one run at a time, and a new run waits on it for the
+ * cancel of a run stopped while reconnecting. Any number of windows view a
+ * session, and only through a `SessionPort`.
  */
 
 import { atom, type createStore, type Getter } from 'jotai/vanilla';
@@ -22,6 +23,7 @@ import {
     type StreamActivityTracker,
 } from '@beaver/agent-core/run-state/streamActivity';
 import type { RunHost } from './runHost';
+import type { Refusal, SessionMessages } from './outgoingMessages';
 import type { SessionPort } from './sessionPort';
 import type { WriterLease } from './threadWriter';
 
@@ -29,6 +31,34 @@ type Store = ReturnType<typeof createStore>;
 
 /** The session a store belongs to: set in each session's own store. */
 const ownSessionAtom = atom<RunSession | null>(null);
+
+/**
+ * Why a session starts writing to its chat. A new response (message, retry,
+ * edit, continue) counts toward the runs allowed at once and is refused
+ * beyond them; `answer` and `automatic` continue an existing run and are
+ * exempt from that capacity check.
+ */
+export type WriterPurpose = 'message' | 'retry' | 'edit' | 'continue' | 'answer' | 'automatic';
+
+/** What the registry is told of, and asked by, a session it holds (`RunSession.hooks`). */
+export interface SessionHooks {
+    /** State outside the store that decides whether the session is busy changed (writer claim, connect loops, retry commit, resume start). */
+    lifecycleChanged(): void;
+    /** Why the session may not start writing now (too many runs), or null. Asked before it claims its chat. */
+    capacityRefusal(purpose: WriterPurpose): Refusal | null;
+    /** The window whose command the session is handling now, if a window issued one. */
+    commandWindow(): string | null;
+    /** Whether a window shows the session's chat (and so reads how a run whose connection was lost ended). */
+    shown(): boolean;
+    /**
+     * A retry replaced run `runId` with `replacementRunId` (the same message,
+     * or with `edited` the user's edit of it, followed like a send).
+     * `retriedBy` is the window that pressed Retry.
+     */
+    messageRetried(runId: string, replacementRunId: string, retriedBy: string | null, edited: boolean): void;
+    /** The windows' messages in the session's chat, from the click until the server admits each one (`OutgoingMessages`). */
+    readonly messages: SessionMessages;
+}
 
 /** A retry committing its removal, and whether the user pressed Stop meanwhile. */
 export interface RetryCommit {
@@ -67,11 +97,21 @@ export class RunSession {
      */
     clientShutDown = false;
 
+    /**
+     * Stops whose cancel is still waiting for the server to end the run and
+     * send its citations (`closeWSConnectionAtom`). The session is not ended
+     * meanwhile, which would close the socket they arrive on.
+     */
+    stopsSettling = 0;
+
     /** Set while a parked-run resume is being started, before its run is installed. */
     parkedResumeStarting = false;
 
     /** Fill resumes the server was not ready for yet, in a row. */
     jobResumeRetries = 0;
+
+    /** The next try of a fill resume the server was not ready for, while one is due. Cleared when the session ends. */
+    jobResumeTimer: ReturnType<typeof setTimeout> | null = null;
 
     /** Set while a message waits for the resume it replaces to park. */
     parkingResumeForMessage = false;
@@ -100,11 +140,62 @@ export class RunSession {
      */
     readonly settlingThreads = new Set<string>();
 
+    /**
+     * The settle of a blocked chat in progress. Every window showing the chat
+     * polls the server; the first to see it idle settles it for all
+     * (`settleBlockedThread`).
+     */
+    blockedSettle: Promise<boolean> | null = null;
+
     /** The session's claim on writing to its chat, while it holds one (`threadWriter.ts`). */
     writerLease: WriterLease | undefined = undefined;
 
     /** Numbers the provisional claims of the session's new chats. */
     draftSeq = 0;
+
+    /** Increases each time the session acquires a new writer lease. */
+    writerSeq = 0;
+
+    /** Set once the session has left its registry; it starts nothing afterwards. */
+    ended = false;
+
+    /** Set by the registry while it holds the session; cleared as the session ends. */
+    hooks: SessionHooks | null = null;
+
+    /**
+     * Set when an operation found the chat deleted on the server (e.g. a
+     * retry's truncation got 404). The operation only records it and fails;
+     * the registry runs the deletion path once the session holds no writer
+     * and no scheduled replacement, or when it ends.
+     */
+    chatGoneOnServer: { threadId: string; generation: number; error: unknown } | null = null;
+
+    /** The window holding the chat's approval-verdict claim (`beginApprovalVerdictAtom`); released when that window closes. */
+    verdictWindow: string | null = null;
+
+    /** Counts the runs the server admitted in this session (its `thread` event). */
+    admissions = 0;
+
+    /** The window preparation that raised the chat's pending flag (`WriterScope.beginPending`), until it ends. */
+    pendingPreparation: symbol | null = null;
+
+    /** Counts the Stops asked of the session (`closeWSConnectionAtom`). */
+    stops = 0;
+
+    /**
+     * When Stop was last asked (ms since epoch; 0 for never). The server may
+     * still be ending that response, so deleting the chat waits for it
+     * (`InstanceAgentRuns.stopForDeletion`).
+     */
+    lastStopAt = 0;
+
+    /**
+     * Counts the times the registry stopped the session's runs while the chat
+     * stayed open (`closeAll`). Each bump gives library operations a new owner
+     * (`sessionOwner`), so writes queued or captured for a stopped run stay
+     * refused while later runs write.
+     */
+    ownerGeneration = 0;
 
     constructor(
         /** The session's private store: the authority for its chat state (`sessionStateAtoms`). */
@@ -119,66 +210,18 @@ export class RunSession {
     }
 }
 
-let installed: RunSession | null = null;
 let installedPort: SessionPort | null = null;
-let beforeFirstUse: (() => void) | null = null;
-let localPortFactory: ((session: RunSession) => SessionPort) | null = null;
 
-function prepareFirstUse(): void {
-    if (!beforeFirstUse) return;
-    const prepare = beforeFirstUse;
-    beforeFirstUse = null;
-    prepare();
-}
-
-/**
- * Make `session`, created in this realm, the one window code here talks to.
- * Unit tests run a window and its session in one realm this way; a Zotero
- * window installs the port of its plugin-realm session instead
- * (`installSessionPort`). `beforeFirstUse` runs once, when the session is
- * first asked for.
- */
-export function installRunSession(session: RunSession, options?: { beforeFirstUse?: () => void }): void {
-    installed = session;
-    installedPort = null;
-    beforeFirstUse = options?.beforeFirstUse ?? null;
-}
-
-/**
- * Make `port` the session window code in this realm talks to. `beforeFirstUse`
- * runs once, when the port is first asked for: the window attaches its
- * projection there, after the modules that define the session's state have
- * loaded.
- */
-export function installSessionPort(port: SessionPort, options?: { beforeFirstUse?: () => void }): void {
-    installed = null;
+/** Make `port` the session window code in this realm talks to. Returns the port it replaces. */
+export function installSessionPort(port: SessionPort): SessionPort | null {
+    const previous = installedPort;
     installedPort = port;
-    beforeFirstUse = options?.beforeFirstUse ?? null;
-}
-
-/** Set by `sessionPort.ts`, so a session installed in this realm gets a port. */
-export function setLocalSessionPortFactory(factory: (session: RunSession) => SessionPort): void {
-    localPortFactory = factory;
-}
-
-/**
- * The session installed in this realm. Only engine code running in the same
- * realm as its session uses this (unit tests); window code uses
- * `getSessionPort()`.
- */
-export function getRunSession(): RunSession {
-    if (!installed) throw new Error('No run session is installed in this realm');
-    prepareFirstUse();
-    return installed;
+    return previous;
 }
 
 /** The port of the session this realm's window code talks to. */
 export function getSessionPort(): SessionPort {
-    prepareFirstUse();
-    if (installedPort) return installedPort;
-    if (!installed) throw new Error('No run session is installed');
-    if (!localPortFactory) throw new Error('Session ports are not loaded');
-    installedPort = localPortFactory(installed);
+    if (!installedPort) throw new Error('No run session is installed');
     return installedPort;
 }
 
@@ -190,10 +233,9 @@ export function ownSessionOf(get: Getter): RunSession | null {
     return get(ownSessionAtom);
 }
 
-/**
- * The session that owns the store `get` reads, or the session installed in
- * this realm for any other store.
- */
+/** The session that owns the store `get` reads. Engine code runs only on a session's own store. */
 export function sessionOf(get: Getter): RunSession {
-    return get(ownSessionAtom) ?? getRunSession();
+    const session = ownSessionOf(get);
+    if (!session) throw new Error('Not a run session\'s store');
+    return session;
 }

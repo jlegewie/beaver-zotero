@@ -38,6 +38,8 @@ function makeItem(libraryID: number, key: string) {
         isAttachment: () => false,
         isNote: () => false,
         isAnnotation: () => false,
+        addToCollection: vi.fn(),
+        save: vi.fn(async () => undefined),
     };
 }
 
@@ -172,8 +174,9 @@ describe('executeCreateCollectionAction', () => {
                 this.parentID = params.parentID;
                 this.key = 'NEWCOLL1';
                 this.saveTx = vi.fn(async () => undefined);
+                this.save = vi.fn(async () => undefined);
                 this.eraseTx = vi.fn(async () => undefined);
-                this.addItems = vi.fn(async () => undefined);
+                this.loadDataType = vi.fn(async () => undefined);
             }),
             Collections: {
                 getByLibrary: vi.fn(() => []), getByLibraryAndKey: vi.fn(() => null) },
@@ -224,6 +227,30 @@ describe('executeCreateCollectionAction', () => {
         expect(res.result_data?.skipped_item_ids).toEqual([]);
     });
 
+    it('checks its run before each item it adds, so a stopped run ends the one transaction that also saves the collection within one save', async () => {
+        let added = 0;
+        const stopping: any = {
+            ...ctx,
+            // The run's socket closes (Zotero quitting) once the first item is added.
+            assertCurrent: () => { if (added >= 1) throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' }); },
+        };
+        vi.mocked(Zotero.Items.getByLibraryAndKeyAsync as any).mockImplementation((libId: number, key: string) => ({
+            ...makeItem(libId, key),
+            save: vi.fn(async () => { added++; }),
+        }));
+        const res = await executeCreateCollectionAction(
+            buildExecuteRequest({ name: 'New Collection', item_ids: ['u-ABCD1234', 'u-EFGH5678', 'u-IJKL9012'] }),
+            stopping,
+        );
+        expect(res.success).toBe(false);
+        expect(added).toBe(1);
+        // The collection is saved in the same transaction, which fails with it: Zotero rolls both back.
+        const collection = vi.mocked(Zotero.Collection as any).mock.instances[0];
+        expect(collection.save).toHaveBeenCalledOnce();
+        expect(collection.saveTx).not.toHaveBeenCalled();
+        expect(vi.mocked(Zotero.DB.executeTransaction)).toHaveBeenCalledOnce();
+    });
+
     it('skips an item_id whose portable library ref is unresolvable on this device', async () => {
         const res = await executeCreateCollectionAction(
             buildExecuteRequest({ name: 'New Collection', item_ids: ['u-ABCD1234', 'g99999-ZZZZ0000'] }),
@@ -232,5 +259,73 @@ describe('executeCreateCollectionAction', () => {
         expect(res.success).toBe(true);
         expect(res.result_data?.items_added).toBe(1);
         expect(res.result_data?.skipped_item_ids).toEqual(['g99999-ZZZZ0000']);
+    });
+});
+
+describe('a create_collection stopped after some of its item saves', () => {
+    let previousZotero: any;
+    beforeEach(() => { previousZotero = (globalThis as any).Zotero; });
+    afterEach(() => { (globalThis as any).Zotero = previousZotero; });
+
+    it('leaves every item, in the database and in memory, as it was before', async () => {
+        const { MockDBConnection } = await import('../../mocks/mockDBConnection');
+        const db = new MockDBConnection();
+        await db.queryAsync('CREATE TABLE collectionItems (collectionID INTEGER, itemID INTEGER)');
+        await db.queryAsync('INSERT INTO collectionItems VALUES (9, 1)');
+        let saves = 0;
+        const readCollections = async (itemId: number) =>
+            (await db.queryAsync('SELECT collectionID FROM collectionItems WHERE itemID = ?', [itemId]) as any[]).map((row) => row.collectionID);
+        const items = [1, 2, 3, 4, 5].map((id) => {
+            const item: any = {
+                ...makeItem(1, `ITEMKEY${id}`), id,
+                collections: id === 1 ? [9] : [],
+                // As Zotero's: `reload(types, true)` reads them from the database again.
+                async reload(types: string[], reloadUnchanged: boolean) {
+                    if (types.includes('collections') && reloadUnchanged) item.collections = await readCollections(id);
+                },
+                addToCollection(collectionId: number) { if (!item.collections.includes(collectionId)) item.collections.push(collectionId); },
+                async save() {
+                    for (const collectionId of item.collections) {
+                        await db.queryAsync('INSERT INTO collectionItems SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM collectionItems WHERE collectionID = ? AND itemID = ?)', [collectionId, id, collectionId, id]);
+                    }
+                    saves++;
+                },
+            };
+            return item;
+        });
+        const before = items.map((item) => [...item.collections]);
+        (globalThis as any).Zotero = {
+            ...previousZotero,
+            Libraries: { get: vi.fn(() => ({ libraryID: 1, name: 'My Library', editable: true })), userLibraryID: 1 },
+            Collection: vi.fn(function (this: any, params: any) {
+                Object.assign(this, params, { key: 'NEWCOLL1', id: 477 });
+                this.save = vi.fn(async () => 477);
+                this.loadDataType = vi.fn(async () => undefined);
+            }),
+            Collections: { getByLibrary: vi.fn(() => []), getByLibraryAndKey: vi.fn(() => null) },
+            Items: {
+                getByLibraryAndKeyAsync: vi.fn(async (_libraryId: number, key: string) => items.find((item) => item.key === key)),
+                // As Zotero's: an item whose collections are loaded already is skipped.
+                loadDataTypes: vi.fn(async () => undefined),
+            },
+            DB: { executeTransaction: (fn: () => Promise<void>) => db.executeTransaction(fn) },
+        };
+        installMutationInstance();
+        (Zotero as any).Beaver.searchableLibraryIds = [1];
+        // The run stops (a Stop, or Zotero quitting) after two of the five saves.
+        const stopping: any = {
+            signal: { aborted: false }, timeoutSeconds: 25, startTime: Date.now(),
+            assertCurrent: () => { if (saves >= 2) throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' }); },
+        };
+
+        const res = await executeCreateCollectionAction({
+            type: 'agent_action_execute_request', request_id: 'e1', action_type: 'create_collection',
+            action_data: { name: 'New Collection', item_ids: items.map((item) => `u-${item.key}`) },
+        } as any, stopping);
+
+        expect(res.success).toBe(false);
+        expect(saves).toBe(2);
+        expect(await db.queryAsync('SELECT collectionID, itemID FROM collectionItems')).toEqual([{ collectionID: 9, itemID: 1 }]);
+        expect(items.map((item) => item.collections)).toEqual(before);
     });
 });

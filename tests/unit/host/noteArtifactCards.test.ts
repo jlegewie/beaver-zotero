@@ -24,7 +24,7 @@ vi.mock('../../../react/host/zotero/agentActionExecution', async () => {
     return {
         applyAgentActionsAtom: atom(null, (_get, _set, args: unknown) => mocks.apply(args)),
         rejectAgentActionsAtom: atom(null, (_get, _set, args: unknown) => mocks.reject(args)),
-        inFlightAgentActionIdsAtom: atom<ReadonlySet<string>>(new Set<string>()),
+        agentActionsInProgressAtom: atom<ReadonlySet<string>>(new Set<string>()),
     };
 });
 vi.mock('../../../react/utils/sourceUtils', () => ({ openSource: (...args: unknown[]) => mocks.openSource(...args) }));

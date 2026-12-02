@@ -56,12 +56,14 @@ export class NotePreviews {
             .map(([editor, entry]) => this.dismissEntry(editor, entry)));
     }
 
-    async detachOwner(owner: string): Promise<void> {
-        await Promise.all([...this.entries.entries()]
-            .filter(([, entry]) => entry.owner === owner).map(async ([editor, entry]) => {
-                try { await this.dismissEntry(editor, entry); }
-                finally { if (this.entries.get(editor) === entry) this.entries.delete(editor); }
-            }));
+    /** Restore the previews `owner` shows. Resolves to whether it showed any. */
+    async detachOwner(owner: string): Promise<boolean> {
+        const owned = [...this.entries.entries()].filter(([, entry]) => entry.owner === owner);
+        await Promise.all(owned.map(async ([editor, entry]) => {
+            try { await this.dismissEntry(editor, entry); }
+            finally { if (this.entries.get(editor) === entry) this.entries.delete(editor); }
+        }));
+        return owned.length > 0;
     }
 }
 

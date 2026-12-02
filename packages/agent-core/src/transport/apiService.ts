@@ -506,8 +506,7 @@ export class ApiService {
     /**
     * Performs a DELETE request
     */
-    async delete(endpoint: string): Promise<void> {
-        await this.request(endpoint, 'DELETE');
-        return;
+    async delete(endpoint: string, options?: Pick<RequestOptions, 'timeoutMs'>): Promise<void> {
+        await withDeadline(options, (deadline) => this.request(endpoint, 'DELETE', undefined, deadline));
     }
 }

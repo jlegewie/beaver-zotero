@@ -1223,6 +1223,18 @@ export class InstanceTableFills {
     }
 
     /**
+     * Stops the running jobs that runs of chat `threadId` started (its chat is
+     * being deleted); rows in flight finish. Returns how many it stopped.
+     */
+    stopForChat(threadId: string): number {
+        let stopped = 0;
+        for (const job of [...this.leases.values()]) {
+            if (job.snapshot.origin.run?.thread_id === threadId && this.stop(job.id)) stopped++;
+        }
+        return stopped;
+    }
+
+    /**
      * The part of a kept plan that `balance` pays for at the plan's prices:
      * its longest run of first rows whose cost fits, as `rows` (the limit a
      * part of the plan is planned with), the `items` among them that are

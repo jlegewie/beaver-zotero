@@ -6,7 +6,7 @@ import { assertLibraryWritable } from '../collections/collectionMutations';
  * These are used by AgentActionView for post-run action handling.
  */
 
-import { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { AgentAction, isLinkedCreateItemResult } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { CreateItemProposedData, CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { cancelTasksForItem } from '../../utils/backgroundTasks';
@@ -23,27 +23,42 @@ interface ExecuteCreateItemActionOptions {
     runId?: string;
     threadId?: string;
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
+    /** Target library from the UI context, for actions that name none (citation imports). */
+    libraryId?: number;
+    /** Selected collection from the UI context, with `libraryId`. */
+    collectionId?: number | null;
+}
+
+function namesLibrary(data: CreateItemProposedData): boolean {
+    return !!data.library_ref || (typeof data.library_id === 'number' && data.library_id > 0) || !!data.library_name;
 }
 
 /**
  * Apply a stored create_item action through the shared executor
  * (`applyCreateItem`). There is no drift check: a new item overwrites nothing.
+ * The action's own library wins; the UI context applies only when it names none.
  */
 export async function executeCreateItemAction(
     action: AgentAction,
     opts?: ExecuteCreateItemActionOptions,
 ): Promise<CreateItemResultData> {
-    return applyCreateItem(action.proposed_data as CreateItemProposedData, unboundedExecutionContext(), {
+    const data = action.proposed_data as CreateItemProposedData;
+    const target = !namesLibrary(data) && opts?.libraryId !== undefined
+        ? { libraryId: opts.libraryId, collectionId: opts.collectionId ?? null }
+        : undefined;
+    return applyCreateItem(data, unboundedExecutionContext(), {
         actionId: action.id,
         onAttachmentResolved: opts?.onAttachmentResolved,
         runId: opts?.runId,
         threadId: opts?.threadId,
+        target,
     });
 }
 
 /**
- * Undo a create_item agent action.
- * Deletes the item that was created from Zotero.
+ * Undo a create_item agent action: erase the item it created. An action linked
+ * to an item the library already had (`isLinkedCreateItemResult`) leaves that
+ * item untouched; only the action's record is undone.
  */
 export async function undoCreateItemAction(action: AgentAction): Promise<void> {
     const resultData = action.result_data as CreateItemResultData | undefined;
@@ -53,6 +68,11 @@ export async function undoCreateItemAction(action: AgentAction): Promise<void> {
     // anyway, so rejecting on the rowid alone fails an undo that would work.
     if (!resultData?.zotero_key || !hasLibraryIdentity(resultData)) {
         throw new Error('Cannot undo: no result data available (item was not created)');
+    }
+
+    if (isLinkedCreateItemResult(resultData)) {
+        logger(`undoCreateItemAction: Keeping item ${modelObjectIdFromReference(resultData)}, which the action linked rather than created`, 1);
+        return;
     }
 
     logger(`undoCreateItemAction: Deleting item ${modelObjectIdFromReference(resultData)}`, 1);
@@ -66,8 +86,11 @@ export async function undoCreateItemAction(action: AgentAction): Promise<void> {
     const resolved = await resolveItemReference(resultData);
 
     if (resolved.status === 'library_unavailable') {
+        // The item stays in a library this computer does not have (e.g. a
+        // group it has not joined): the undo fails, so the action is not
+        // shown undone while the item is still there on other devices.
         logger(`undoCreateItemAction: Library unavailable for ${resultData.library_ref || resultData.library_id}-${resultData.zotero_key}`, 1);
-        return;
+        throw Object.assign(new Error("The item's library isn't available on this computer"), { code: 'library_unavailable' });
     }
 
     if (resolved.status === 'not_found') {

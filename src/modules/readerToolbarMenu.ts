@@ -212,7 +212,7 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
         const menuitem = xulDoc.createXULElement('menuitem');
         menuitem.setAttribute('label', label);
         menuitem.addEventListener('command', () => {
-            void dispatchVisualizerAction(action, reader).catch(Zotero.logError);
+            void dispatchVisualizerAction(action, reader).catch((error) => Zotero.logError(error));
         });
         popup.appendChild(menuitem);
     };
@@ -292,7 +292,7 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
     addItem.setAttribute('label', 'Add custom action\u2026');
     addItem.addEventListener('command', () => {
         void resolveChatWindow(reader._window).then(mainWin =>
-            openPreferencesWindow('actions', undefined, undefined, mainWin)).catch(Zotero.logError);
+            openPreferencesWindow('actions', undefined, undefined, mainWin)).catch((error) => Zotero.logError(error));
     });
     popup.appendChild(addItem);
 
@@ -311,7 +311,7 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
             if (activeSchema === schemaVersion) menuitem.setAttribute('checked', 'true');
             menuitem.addEventListener('command', () => {
                 if (activeSchema === schemaVersion) hideAgentPageView(reader);
-                else void showAgentPageView(reader, schemaVersion).catch(Zotero.logError);
+                else void showAgentPageView(reader, schemaVersion).catch((error) => Zotero.logError(error));
             });
             popup.appendChild(menuitem);
         }

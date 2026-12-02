@@ -55,6 +55,11 @@ export interface PopupMessage {
     duration?: number; // Duration in milliseconds, defaults to POPUP_MESSAGE_DURATION
     /** Optional action button displayed at the bottom of the message */
     button?: PopupMessageButton;
+    /**
+     * The chat the message is about. It closes once its window shows another
+     * chat, unless it offers an action (`button`) (`closeOtherChatNoticesAtom`).
+     */
+    chatId?: string;
     /** @deprecated Use steps for new version messages */
     featureList?: PopupMessageFeature[];
     learnMoreUrl?: string;

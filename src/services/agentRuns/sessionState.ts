@@ -4,9 +4,9 @@
  * These atoms live in the session's private store, which is their authority.
  * A window holds copies of them for rendering, applied by the run projection
  * (`react/runtime/runProjection.ts`); it changes them only through its
- * session's port. Everything else a run touches in the window (agent actions,
- * warnings, popups, citation markers, composer) stays the window's and is
- * reached through the run host.
+ * session's port. Everything else a run touches in the window (warnings,
+ * popups, citation markers, composer) stays the window's and is reached
+ * through the run host.
  *
  * Only primitive atoms belong here. Derived atoms are computed by each store
  * from these.
@@ -36,7 +36,7 @@ import {
 import { clearAllPendingTableCardsAtom, pendingTableCardsAtom, tableCardDraftsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { reattachResolutionAtom, runReplacementNotesAtom } from '@beaver/agent-core/run-state/runResolution';
 import { streamQuietAtom } from '@beaver/agent-core/run-state/streamActivity';
-import { clearAllPendingApprovalsAtom, pendingApprovalsAtom, removePendingApprovalAtom } from './pendingApprovals';
+import { clearAllPendingApprovalsAtom, pendingApprovalsAtom, removePendingApprovalAtom, removePendingApprovalsAtom } from './pendingApprovals';
 import {
     clearParkedAnswersAtom,
     syncParkedCardsAtom,
@@ -49,7 +49,10 @@ import {
 import { clearRunApprovalPolicyAtom, grantCreatedNoteEditsForRunAtom, runApprovalPolicyAtom } from './runApprovalPolicy';
 import { registeredSessionActions } from './sessionActions';
 import { jobWaitAtom } from './jobWait';
-import { admissionUnreachableThreadAtom, threadAdmissionAtom, threadConflictAtom } from './threadAdmission';
+import { agentActionsInProgressAtom, threadAgentActionsAtom } from './chatAgentActions';
+// Registers the operations on agent actions that windows start by name.
+import './agentActionOperations';
+import { admissionUnreachableThreadAtom, historyLoadedAtom, historyLoadFailureAtom, threadAdmissionAtom, threadConflictAtom } from './threadAdmission';
 import { viewedHistoryRevisionAtom } from './threadAdmission';
 import {
     approvalResponseIntentsAtom,
@@ -84,6 +87,9 @@ export function sessionStateAtoms(): ReadonlyArray<readonly [string, SessionStat
         threadRuns: threadRunsAtom,
         activeRun: activeRunAtom,
         citations: citationsAtom,
+        // The chat's agent actions, and those an operation is writing.
+        threadAgentActions: threadAgentActionsAtom,
+        agentActionsInProgress: agentActionsInProgressAtom,
         // Decision cards and their answers.
         pendingApprovals: pendingApprovalsAtom,
         pendingQuestions: pendingQuestionsAtom,
@@ -104,6 +110,8 @@ export function sessionStateAtoms(): ReadonlyArray<readonly [string, SessionStat
         // Server admission and settlement.
         threadAdmission: threadAdmissionAtom,
         threadConflict: threadConflictAtom,
+        historyLoadFailure: historyLoadFailureAtom,
+        historyLoaded: historyLoadedAtom,
         admissionUnreachableThread: admissionUnreachableThreadAtom,
         reattachResolution: reattachResolutionAtom,
         runReplacementNotes: runReplacementNotesAtom,
@@ -139,6 +147,7 @@ function sessionWriteAtoms(): ReadonlyArray<readonly [string, SessionWriteAtom]>
     writeEntries ??= Object.entries({
         clearAllPendingApprovals: clearAllPendingApprovalsAtom,
         removePendingApproval: removePendingApprovalAtom,
+        removePendingApprovals: removePendingApprovalsAtom,
         clearAllPendingQuestions: clearAllPendingQuestionsAtom,
         clearAllPendingBatchApprovals: clearAllPendingBatchApprovalsAtom,
         clearAllPendingCreditConfirmations: clearAllPendingCreditConfirmationsAtom,

@@ -11,9 +11,9 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { convertUTCToLocal } from '../utils/dateUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
-import { awaitingInputLabel } from '../../src/services/threads/awaitingInput';
-import AwaitingInputDot from './AwaitingInputDot';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
+import ThreadRowMark from './ThreadRowMark';
+import { useThreadRowMarks, withActiveChats } from '../atoms/runActivity';
+import { useChatAttention, useZoteroInstanceRef } from '../hooks/useChatAttention';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { getReaderOrNoteContextItem } from '../utils/zoteroTabContext';
 import { buildThreadItemFilter } from '../utils/threadItemFilter';
@@ -43,6 +43,37 @@ function formatCompactTime(utcDateString: string): string {
     return `${Math.floor(diffDays / 30)}mo`;
 }
 
+/** A row of the recent chats, marked by its run. */
+const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadData) => void }> = ({ thread, onSelect }) => {
+    const { status, unseen, words, attention } = useThreadRowMarks(thread);
+    const name = thread.name || 'Unnamed conversation';
+    return (
+        <div
+            className="recent-chats-item"
+            role="button"
+            tabIndex={0}
+            aria-label={[name, formatCompactTime(thread.updatedAt), ...words].join(', ')}
+            onClick={() => onSelect(thread)}
+            onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelect(thread);
+                }
+            }}
+        >
+            <span className="recent-chats-item-title">
+                <span className={`recent-chats-item-name truncate${attention ? ' thread-name-attention' : ''}`} dir="auto">
+                    {name}
+                </span>
+                <ThreadRowMark status={status} unseen={unseen} />
+            </span>
+            <span className="recent-chats-item-time">
+                {formatCompactTime(thread.updatedAt)}
+            </span>
+        </div>
+    );
+};
+
 const RecentChats: React.FC = () => {
     const surfaceWindow = useSurfaceWindow();
     const user = useAtomValue(userAtom);
@@ -58,6 +89,7 @@ const RecentChats: React.FC = () => {
     const views = useAtomValue(threadViewsAtom);
     const loadPage = useSetAtom(loadThreadPageAtom);
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
+    const attention = useChatAttention();
     const { ctx, filter } = useMemo(() => {
         const ctx = !isLibraryTab && selectedTabId ? getReaderOrNoteContextItem(selectedTabId) : null;
         const lookup = ctx ? buildRecentChatsItemLookup(ctx.libraryId, ctx.keys, searchableLibraryIds) : null;
@@ -67,15 +99,22 @@ const RecentChats: React.FC = () => {
         } : null;
         return { ctx, filter };
     }, [isLibraryTab, selectedTabId, searchableLibraryIds]);
-    const instance = currentZoteroInstanceRef();
-    const scope = useMemo(() => instance ?? undefined, [instance?.zoteroUserId, instance?.zoteroLocalId]);
+    const scope = useZoteroInstanceRef() ?? undefined;
     const pageKey = threadViewKey({ userId: user?.id ?? '', showAll: false, scope });
     const itemKey = filter ? threadViewKey({ userId: user?.id ?? '', showAll: false, filter }) : null;
     const itemView = itemKey ? views.get(itemKey) ?? EMPTY_THREAD_VIEW : EMPTY_THREAD_VIEW;
-    const itemRows = resolveThreadView(itemView, entities).filter(thread => !isThreadInstanceMismatch(scope ?? null, thread));
+    const inScope = (thread: ThreadData) => !isThreadInstanceMismatch(scope ?? null, thread);
+    const itemRows = resolveThreadView(itemView, entities).filter(inScope);
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
-    const threads = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
+    // The newest chats by date, ordered and marked as in the history: an
+    // active chat the page has not loaded takes its place by date. A chat
+    // waiting on the user was dated when it began waiting; an older one is
+    // left to the chat-history button. A list of the chats about a file or
+    // note shows only those.
+    const active = [...attention.needsInput, ...attention.responding].filter(inScope);
+    const threads = (useItems ? itemRows : withActiveChats(resolveThreadView(activeView, entities), active))
+        .slice(0, MAX_RECENT);
     const contextType: ContextType = useItems ? ctx?.source === 'reader' ? 'file' : 'note' : 'recent';
     const fetchError = activeView.error;
     const isLoaded = activeView.status === 'ready' || activeView.status === 'error';
@@ -152,30 +191,7 @@ const RecentChats: React.FC = () => {
             </div>
             {fetchError && <ChatLoadFailure error={fetchError} retry={retry} loading={isFetching} />}
             {threads.map(thread => (
-                <div
-                    key={thread.id}
-                    className="recent-chats-item"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${thread.name || 'Unnamed conversation'}, ${formatCompactTime(thread.updatedAt)}${thread.awaitingInput ? `, ${awaitingInputLabel(thread.awaitingInput).toLowerCase()}` : ''}`}
-                    onClick={() => handleSelectThread(thread)}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleSelectThread(thread);
-                        }
-                    }}
-                >
-                    <span className="recent-chats-item-title">
-                        <span className="recent-chats-item-name truncate" dir="auto">
-                            {thread.name || 'Unnamed conversation'}
-                        </span>
-                        {thread.awaitingInput && <AwaitingInputDot awaiting={thread.awaitingInput} />}
-                    </span>
-                    <span className="recent-chats-item-time">
-                        {formatCompactTime(thread.updatedAt)}
-                    </span>
-                </div>
+                <RecentChatRow key={thread.id} thread={thread} onSelect={(row) => void handleSelectThread(row)} />
             ))}
         </div>
     );

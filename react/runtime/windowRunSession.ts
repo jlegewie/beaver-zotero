@@ -1,70 +1,124 @@
 /**
- * This renderer's run session.
+ * The run session this renderer shows.
  *
- * The session runs in the plugin realm (`Zotero.Beaver.agentRuns`). When the
- * window attaches (`attachWindowRunSession`), it registers itself as the
- * session's viewer, installs the session's port for its code, and projects
- * the session's chat state onto its store.
- *
- * A realm without the instance's registry (unit tests) runs a session of its
- * own, created here when this module loads.
+ * Sessions run in the plugin realm (`Zotero.Beaver.agentRuns`), one per chat.
+ * The window installs the shown session's port and projects its state onto
+ * the window store. Switching chats views another session; the previous one
+ * keeps running.
  */
 
-import { createStore } from 'jotai';
-import { agentService } from '@beaver/agent-core/transport/agentService';
-import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { store } from '../store';
-import { RunSession, getSessionPort, installRunSession, installSessionPort } from '../../src/services/agentRuns/runSession';
-import { createSessionPort, type SessionPort } from '../../src/services/agentRuns/sessionPort';
-import { createViewerRunHost } from '../../src/services/agentRuns/runViewer';
+import { getSessionPort, installSessionPort } from '../../src/services/agentRuns/runSession';
+import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { attachRunProjection, type RunProjection } from './runProjection';
 import { sessionStateAtoms } from '../../src/services/agentRuns/sessionState';
 import { createWindowRunViewer } from './windowRunHost';
-import { tryGetWindowRuntime } from './windowRuntime';
+import { showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import type { WindowRuntime } from '../../src/runtime/instance';
+import type { InstanceAgentRuns } from '../../src/services/agentRuns/registry';
+import { shownSessionIdAtom } from '../atoms/runActivity';
+import { keepFollowedMessageBox } from '../atoms/unsentMessages';
+import { messagesOnTheirWayAtom } from '../atoms/messagesOnTheirWay';
 
 let projection: RunProjection | null = null;
+/** Kept after the window starts closing, so a late navigation still sees a shutdown. */
+let registry: InstanceAgentRuns | null = null;
+/** Null once the window starts closing. */
+let attached: WindowRuntime | null = null;
+let openSeq = 0;
 
-/** Project `port`'s state onto this window's store, replacing any earlier projection. */
-function project(port: SessionPort, frameWindow: () => Window | null | undefined): RunProjection {
+/** Show `port`'s chat: its state replaces the window's copies at once, and note previews follow it. */
+function show(port: SessionPort): void {
+    store.set(shownSessionIdAtom, port.sessionId);
+    const left = installSessionPort(port);
     projection?.detach();
-    projection = attachRunProjection(port, store, sessionStateAtoms(), frameWindow);
-    return projection;
+    const runtime = attached;
+    projection = attachRunProjection(port, store, sessionStateAtoms(), () => runtime?.hostWindow);
+    showDiffPreviewsOfShownChat(left);
 }
 
-if (!Zotero.Beaver?.agentRuns) {
-    const viewer = createWindowRunViewer(store);
-    const sessionStore = createStore();
-    const session = new RunSession(
-        sessionStore,
-        agentService,
-        createViewerRunHost(() => tryGetWindowRuntime()?.id, () => viewer, {
-            owner: () => tryGetWindowRuntime()?.id,
-            threadId: () => sessionStore.get(currentThreadIdAtom),
-        }),
-    );
-    installRunSession(session, {
-        // Attached on first use rather than here: the atoms it applies are
-        // defined by modules that import this one.
-        beforeFirstUse: () => {
-            project(createSessionPort(session), () => tryGetWindowRuntime()?.hostWindow);
-        },
+/**
+ * Attach this window to the instance's run sessions, showing a new chat.
+ * Called once the window's runtime is ready, before any surface mounts.
+ */
+export function attachWindowRunSession(runtime: WindowRuntime): void {
+    const runs = Zotero.Beaver?.agentRuns;
+    if (!runs) throw new Error('Agent runs are not available');
+    runs.attachWindow(runtime.id, createWindowRunViewer(store));
+    registry = runs;
+    attached = runtime;
+    show(runs.open(runtime.id, null));
+    // Stop applying session state as soon as the window starts closing (the
+    // registry drops the viewer itself). Keep returned message-box text for
+    // its chat first.
+    Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
+        keepFollowedMessageBox();
+        projection?.detach();
+        projection = null;
+        attached = null;
     });
 }
 
 /**
- * Attach this window to its run session in the plugin realm. Called once the
- * window's runtime is ready, before any surface mounts.
+ * Whether `port` is an idle, empty new chat that "new chat" can reuse. A chat
+ * with a message from this window still on its way is not reusable.
  */
-export function attachWindowRunSession(runtime: WindowRuntime): void {
-    const registry = Zotero.Beaver?.agentRuns;
-    if (!registry) return;
-    const port = registry.attachWindow(runtime.id, createWindowRunViewer(store));
-    installSessionPort(port);
-    const attached = project(port, () => runtime.hostWindow);
-    // Stop applying the session's state as soon as the window starts closing;
-    // the registry ends the session itself.
-    Zotero.Beaver.runtime.addWindowCleanup(runtime, () => attached.detach());
+function isIdleNewChat(port: SessionPort): boolean {
+    return !port.get('currentThreadId') && !port.isBusy() && (port.get('threadRuns') as unknown[]).length === 0
+        && !store.get(messagesOnTheirWayAtom).has(port.sessionId);
+}
+
+/**
+ * Show the session of `threadId` (null: a new chat), creating it if needed;
+ * the previous chat's session keeps running. Returns the shown port, or null
+ * after instance shutdown, when the window keeps its current session and the
+ * caller must change nothing.
+ */
+export function showChatSession(threadId: string | null): SessionPort | null {
+    const current = getSessionPort();
+    if (registry?.isShutDown()) return null;
+    // A window that started closing keeps the chat it shows.
+    if (!registry || !attached) return current;
+    if (threadId === null ? isIdleNewChat(current) : current.get('currentThreadId') === threadId) return current;
+    const port = registry.open(attached.id, threadId);
+    show(port);
+    return port;
+}
+
+/** A chat session held for a load that may still be abandoned. */
+export interface PendingChatSession {
+    readonly port: SessionPort;
+    /** Show the session in this window. */
+    show(): void;
+    /** Abandon the load: release the session unless this window shows it. */
+    cancel(): void;
+}
+
+/** Hold the session of `threadId` unshown, so a load shows it only if it succeeds. */
+export function prepareChatSession(threadId: string): PendingChatSession {
+    const current = getSessionPort();
+    const runs = registry;
+    const runtime = attached;
+    if (!runs || !runtime || runs.isShutDown() || current.get('currentThreadId') === threadId) {
+        return { port: current, show: () => {}, cancel: () => {} };
+    }
+    const token = `${runtime.id}:load:${++openSeq}`;
+    const port = runs.acquire(token, threadId);
+    let settled = false;
+    const release = () => {
+        if (settled) return;
+        settled = true;
+        runs.release(token, port.sessionId);
+    };
+    return {
+        port,
+        show: () => {
+            if (settled || attached !== runtime) return release();
+            show(runs.view(runtime.id, port.sessionId));
+            release();
+        },
+        cancel: release,
+    };
 }
 
 /**
@@ -73,6 +127,5 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
  * rendered.
  */
 export function flushRunProjection(): void {
-    getSessionPort();
     projection?.flush();
 }

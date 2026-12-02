@@ -1,11 +1,11 @@
 import ChatLoadFailure from './ChatLoadFailure';
 import React, { useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { SearchIcon, EditIcon, DeleteIcon, TickIcon, CancelIcon, PinIcon, PinOffIcon } from './icons/icons';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import { isThreadListViewAtom, threadListFilterAtom, showAllThreadInstancesAtom } from '../atoms/ui';
-import { ThreadData } from '../atoms/threads';
+import { ThreadData, shownThreadLoadFailureAtom } from '../atoms/threads';
 import { threadViewsAtom, threadViewKey } from '../atoms/threadList';
 import { userAtom } from '../atoms/auth';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
@@ -14,14 +14,16 @@ import { buildThreadItemFilter } from '../utils/threadItemFilter';
 import { highlightMatch } from '../utils/highlightMatch';
 import { useThreadHistory } from '../hooks/useThreadHistory';
 import { useThreadHistoryScroll } from '../hooks/useThreadHistoryScroll';
+import { useRenameField } from '../hooks/useRenameField';
+import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { ChipButton } from './agentRuns/requestChips/ChipButton';
 import { CSSIcon, CSSItemTypeIcon } from './icons/zotero';
 import ThreadFilterMenu from './ui/menus/ThreadFilterMenu';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import AwaitingInputDot from './AwaitingInputDot';
-import { awaitingInputLabel } from '../../src/services/threads/awaitingInput';
+import ThreadRowMark from './ThreadRowMark';
+import { runActivityByThreadAtom, threadRowMarks, unseenChatsAtom } from '../atoms/runActivity';
 
 interface ThreadListViewProps {
     isWindow?: boolean;
@@ -36,6 +38,7 @@ const FOREIGN_THREAD_TITLE = 'Created in a different Zotero account or profile';
 
 const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) => {
     const setIsThreadListView = useSetAtom(isThreadListViewAtom);
+    const jotaiStore = useStore();
     const user = useAtomValue(userAtom);
     const filter = useAtomValue(threadListFilterAtom);
     const setFilter = useSetAtom(threadListFilterAtom);
@@ -57,15 +60,16 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         view,
         instanceRef,
         rows,
-        visibleRows,
-        pinnedThreads,
-        groups,
         currentThreadId,
     } = history;
     const fetchError = view.error;
+    const activityByThread = useAtomValue(runActivityByThreadAtom);
+    const unseenChats = useAtomValue(unseenChatsAtom);
+    const { pinned: listedPinned, groups: listedGroups } = history.listed;
 
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState('');
+    const renameField = useRenameField();
     const [isSavingRename, setIsSavingRename] = useState(false);
     const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
 
@@ -122,11 +126,14 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     // Thread actions
     const handleSelectThread = async (thread: ThreadData) => {
         // Keep the list open when the load was aborted (e.g. the user
-        // canceled the other-instance confirm) or failed.
-        if (await history.selectThread(thread)) setIsThreadListView(false);
+        // canceled the other-instance confirm). One whose history failed to
+        // load shows the chat's failure, with Try again: the list closes.
+        const loaded = await history.selectThread(thread);
+        if (loaded || jotaiStore.get(shownThreadLoadFailureAtom)?.threadId === thread.id) setIsThreadListView(false);
     };
 
     const handleStartRename = (threadId: string, currentName: string) => {
+        renameField.begin();
         setEditingThreadId(threadId);
         setEditingName(currentName || 'Unnamed conversation');
     };
@@ -147,6 +154,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
 
     const handleRenameKeyDown = (e: React.KeyboardEvent, threadId: string) => {
         e.stopPropagation();
+        if (isImeKeyEvent(e.nativeEvent)) return;
         if (e.key === 'Enter') {
             e.preventDefault();
             handleConfirmRename(threadId);
@@ -168,14 +176,17 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         [filter, rows, instanceRef]
     );
 
-    const displayedCount = groups.reduce((n, group) => n + group.threads.length, 0);
-    const hasVisibleRows = visibleRows.length > 0;
+    const displayedCount = listedGroups.reduce((n, group) => n + group.threads.length, 0);
+    // Any row on screen, including chats the paginated view has not returned
+    // (pinned, active): the empty states must not show beneath them.
+    const hasAnyRows = listedPinned.length > 0 || listedGroups.length > 0;
 
     // The rendered order, as a value that only changes when a row is added,
     // removed or moved — the moments a stationary pointer lands on a new row.
     const rowOrderKey = useMemo(
-        () => `${pinnedThreads.map(t => t.id).join(',')}|${groups.map(g => g.threads.map(t => t.id).join(',')).join(',')}`,
-        [pinnedThreads, groups]
+        () => [listedPinned, ...listedGroups.map(g => g.threads)]
+            .map(threads => threads.map(t => t.id).join(',')).join('|'),
+        [listedPinned, listedGroups]
     );
     useLayoutEffect(() => {
         syncHoverToPointer();
@@ -223,6 +234,15 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
             zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId,
         });
         const pinPending = history.isPinPending(thread.id);
+        const { status, unseen, words, attention } = threadRowMarks(activityByThread.get(thread.id), unseenChats[thread.id], thread.awaitingInput);
+        const label = [
+            threadName,
+            formatTimeAgo(thread.updatedAt),
+            isCurrent && 'current chat',
+            thread.isPinned && 'pinned',
+            ...words,
+            isForeign && FOREIGN_THREAD_TITLE,
+        ].filter(Boolean).join(', ');
 
         return (
             <div
@@ -231,7 +251,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 className={`thread-list-item ${isEditing ? 'thread-list-item-editing' : ''} ${isHovered ? 'thread-list-item-hovered' : ''}`}
                 role={isEditing ? undefined : 'button'}
                 tabIndex={isEditing ? undefined : 0}
-                aria-label={isEditing ? undefined : `${threadName}, ${formatTimeAgo(thread.updatedAt)}${isCurrent ? ', current chat' : ''}${thread.isPinned ? ', pinned' : ''}${thread.awaitingInput ? `, ${awaitingInputLabel(thread.awaitingInput).toLowerCase()}` : ''}${isForeign ? `, ${FOREIGN_THREAD_TITLE}` : ''}`}
+                aria-label={isEditing ? undefined : label}
                 onClick={() => {
                     if (!isEditing) {
                         handleSelectThread(thread);
@@ -256,17 +276,21 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                             type="text"
                             className="thread-rename-input"
                             value={editingName}
-                            onChange={e => setEditingName(e.target.value)}
+                            ref={renameField.ref}
+                            onSelect={e => renameField.track(e.currentTarget)}
+                            onChange={e => {
+                                renameField.track(e.currentTarget);
+                                setEditingName(e.currentTarget.value);
+                            }}
                             onKeyDown={e => handleRenameKeyDown(e, thread.id)}
                             onClick={e => e.stopPropagation()}
-                            autoFocus
                         />
                     ) : (
                         <div className="thread-list-item-title">
-                            <div className="thread-list-item-name truncate" dir="auto">
+                            <div className={`thread-list-item-name truncate${attention ? ' thread-name-attention' : ''}`} dir="auto">
                                 {highlightMatch(threadName, activeQuery)}
                             </div>
-                            {thread.awaitingInput && <AwaitingInputDot awaiting={thread.awaitingInput} />}
+                            <ThreadRowMark status={status} unseen={unseen} />
                         </div>
                     )}
                     <div className="thread-list-item-time">
@@ -441,13 +465,13 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
 
             {/* Thread list */}
             <div className="flex-1 min-h-0 overflow-y-auto px-1" ref={scrollRef}>
-                {pinnedThreads.length > 0 && (
+                {listedPinned.length > 0 && (
                     <div>
                         <div className="thread-group-header">Pinned</div>
-                        {pinnedThreads.map(renderThreadRow)}
+                        {listedPinned.map(renderThreadRow)}
                     </div>
                 )}
-                {groups.map(group => (
+                {listedGroups.map(group => (
                     <div key={group.label}>
                         <div className="thread-group-header">{group.label}</div>
                         {group.threads.map(renderThreadRow)}
@@ -460,7 +484,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 {/* Empty state — prominent variant. With nothing else on screen
                     the hidden chats are the whole story, so they get the full
                     explanation plus the escape hatch instead of a footer note. */}
-                {!isLoading && !hasVisibleRows && !fetchError && canShowHidden && (
+                {!isLoading && !hasAnyRows && !fetchError && canShowHidden && (
                     <div className="display-flex flex-col items-center justify-center gap-3 py-6 text-center px-3 mt-2">
                         <span className="font-color-primary font-semibold text-base">
                             {activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats on this Zotero profile'}
@@ -480,7 +504,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 )}
 
                 {/* Empty state */}
-                {!isLoading && !hasVisibleRows && !fetchError && !canShowHidden && (
+                {!isLoading && !hasAnyRows && !fetchError && !canShowHidden && (
                     <div className="display-flex items-center justify-center py-6">
                         <span className="font-color-tertiary text-sm">
                             {activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats yet'}
@@ -489,14 +513,14 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 )}
 
                 {/* Loading spinner */}
-                {isLoading && !hasVisibleRows && (
+                {isLoading && !hasAnyRows && (
                     <div className="display-flex items-center justify-center py-6">
                         <Spinner size={18} />
                     </div>
                 )}
 
                 <div ref={sentinelRef} style={{ minHeight: view.hasMore ? 32 : 1 }}>
-                    {isLoading && hasVisibleRows && (
+                    {isLoading && hasAnyRows && (
                         <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
                             <Spinner size={16} />
                         </div>
@@ -507,7 +531,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
             {/* Footer: instance-scoping escape hatch. Outside the scroll area so
                 it stays visible, and only while the list has rows — an empty
                 list gets the prominent variant above instead. */}
-            {canShowHidden && hasVisibleRows && (
+            {canShowHidden && hasAnyRows && (
                 <div className="thread-filter-footer-note">
                     {hiddenCountSummary}
                     {' · '}

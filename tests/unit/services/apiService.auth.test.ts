@@ -487,6 +487,25 @@ describe('ApiService version headers', () => {
         expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
     });
 
+    it('honours a deadline on DELETE, also when the server never answers', async () => {
+        fetchMock.mockImplementation((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }));
+
+        await expect(service.delete('/api/v1/threads/t1', { timeoutMs: 20 }))
+            .rejects.toBeInstanceOf(RequestTimeoutError);
+        expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    });
+
+    it('bounds the chat delete and rename requests, which hold the chat until they settle', async () => {
+        const { ThreadService } = await import('@beaver/agent-core/transport/threadService');
+        const threads = new ThreadService('https://api.example.com');
+        fetchMock.mockImplementation(async () => new Response('{"id":"t1"}', { status: 200 }));
+        await threads.deleteThread('t1');
+        await threads.renameThread('t1', 'Renamed');
+        expect(fetchMock.mock.calls.map(([, init]) => [init.method, init.signal instanceof AbortSignal])).toEqual([['DELETE', true], ['PATCH', true]]);
+    });
+
     it('leaves PATCH unbounded when no deadline is given', async () => {
         await expect(service.patch('/api/v1/threads/t1/star', {})).resolves.toEqual({ ok: true });
         expect(fetchMock.mock.calls[0][1].signal).toBeUndefined();

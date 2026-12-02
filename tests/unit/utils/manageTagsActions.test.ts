@@ -8,7 +8,7 @@ vi.mock("@beaver/agent-core/platform/logger", () => ({
 import {
   executeManageTagsAction,
   undoManageTagsAction,
-} from "../../../react/utils/manageTagsActions";
+} from "../../../src/services/manualActions/manageTagsActions";
 
 describe("undoManageTagsAction", () => {
   let item: {

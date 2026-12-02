@@ -24,14 +24,9 @@ import { getCollectionTreeRows, isCollectionTargetViewType } from '../../src/uti
 import { updateNoteItemAtom } from '../atoms/messageComposition';
 import { isLibraryAccessReadyAtom, searchableLibraryIdsAtom } from '../atoms/profile';
 
-const MAX_SELECTED_ITEMS = 10;
+import { registerWindowNotifierObserver } from '../utils/windowNotifierObserver';
 
-/**
- * Module-level variables to track Zotero notifier observer IDs.
- * Persist across hot-reloads to ensure proper cleanup.
- */
-let moduleItemNotifierId: string | null = null;
-let moduleTabNotifierId: string | null = null;
+const MAX_SELECTED_ITEMS = 10;
 
 /**
  * Check if a tab type represents a note tab (loaded, unloaded, or loading).
@@ -263,15 +258,6 @@ export function useZoteroContext() {
         // --- Zotero.Notifier for note tab tracking ---
         // Needed because isLibraryTab is false for both reader and note tabs,
         // so switching between them won't re-trigger this effect.
-        if (moduleTabNotifierId) {
-            try {
-                Zotero.Notifier.unregisterObserver(moduleTabNotifierId);
-            } catch {
-                // ignore
-            }
-            moduleTabNotifierId = null;
-        }
-
         const setNoteItemFromTab = async (tab: any) => {
             const generation = ++noteGeneration;
             const isCurrent = () => !disposed && !mainWindow.closed
@@ -319,12 +305,11 @@ export function useZoteroContext() {
             },
         };
 
-        const tabObserverId = Zotero.Notifier.registerObserver(
+        const unregisterTabObserver = registerWindowNotifierObserver(
             tabObserver,
             ['tab'],
             'beaver-zoteroContextTabObserver',
         );
-        moduleTabNotifierId = tabObserverId;
 
         // --- Set initial state ---
         const viewInfo = readLibraryView(zp);
@@ -365,10 +350,7 @@ export function useZoteroContext() {
             detach(() => cv?.onSelect?.removeListener(handleCollectionSelect));
             detach(() => iv?.onSelect?.removeListener(handleItemSelect));
             detach(() => iv?.onRefresh?.removeListener(handleItemsRefresh));
-            if (moduleTabNotifierId === tabObserverId) {
-                Zotero.Notifier.unregisterObserver(tabObserverId);
-                moduleTabNotifierId = null;
-            }
+            unregisterTabObserver();
         };
     }, [
         isLibraryTab,
@@ -388,15 +370,6 @@ export function useZoteroContext() {
         if (!getContextWindow()?.ZoteroPane) return;
 
         // --- Zotero.Notifier for recently added items ---
-        if (moduleItemNotifierId) {
-            try {
-                Zotero.Notifier.unregisterObserver(moduleItemNotifierId);
-            } catch {
-                // ignore
-            }
-            moduleItemNotifierId = null;
-        }
-
         // Tracked locally so 'modify' (frequent) can skip the query once the
         // library has crossed the threshold — modify can only grow the count
         // (via restore-from-trash), never shrink it, so we can stop re-probing
@@ -443,21 +416,15 @@ export function useZoteroContext() {
             },
         };
 
-        const itemObserverId = Zotero.Notifier.registerObserver(
+        const unregisterItemObserver = registerWindowNotifierObserver(
             itemObserver,
             ['item'],
             'beaver-zoteroContextItemObserver',
         );
-        moduleItemNotifierId = itemObserverId;
 
         queryRecentlyAddedTodayCount().then(setRecentlyAddedTodayCount);
         refreshLibraryItemCount();
 
-        return () => {
-            if (moduleItemNotifierId === itemObserverId) {
-                Zotero.Notifier.unregisterObserver(itemObserverId);
-                moduleItemNotifierId = null;
-            }
-        };
+        return unregisterItemObserver;
     }, [setRecentlyAddedTodayCount, setLibraryItemCount]);
 }

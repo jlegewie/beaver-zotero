@@ -5,8 +5,7 @@
  * resumes and settlement. Everything that belongs to a window rather than to
  * the run reaches it through this interface: what the user has selected, the
  * window's notices and dialogs, and the window-side work that follows stream
- * events (loading item data for display, opening a created table, applying
- * annotations in the open reader).
+ * events (loading item data for display, opening a created table).
  *
  * The engine writes only its session's store. Methods that take a `Setter`
  * receive the run's guarded setter for that store and make their window write
@@ -32,7 +31,7 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { FeatureCreditGrant } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
-import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
+import type { RunScope } from './unrecordedResults';
 
 const runEffectAtom = atom(null, (_get, _set, effect: () => void) => {
     effect();
@@ -53,6 +52,8 @@ export interface RunNotice {
     text: string;
     expire: boolean;
     duration?: number;
+    /** The chat it is about; the host fills it in with the session's chat. */
+    threadId?: string | null;
 }
 
 /** A warning attached to a run. */
@@ -66,36 +67,57 @@ export interface RunWarningInput {
 /** `undo` to undo and retry, `skip` to retry without undoing, `cancel` to abort. */
 export type UndoConfirmResult = 'undo' | 'skip' | 'cancel';
 
+/**
+ * What a command needs from the window that issued it, read at issue time:
+ * by the time the command uses it, that window may show another chat.
+ */
+export interface CommandInputs {
+    /** The model selected in that window. */
+    model: ModelConfig | null;
+    userId: string | null;
+    /**
+     * Ask whether to undo the applied actions among `actions` (from the runs a
+     * retry removes; `tablesChanged` when those runs wrote a table), in a
+     * window that shows the chat, else in the issuing window while it is
+     * open; 'cancel' without either. Returns 'skip' without asking when there
+     * is neither an applied action nor a table written.
+     */
+    confirmUndo(actions: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult;
+}
+
+/** Result of `RunHost.writeAnnotations`, by action id. */
+export interface ReaderAnnotationWrite {
+    successes: Array<{ actionId: string; result: Record<string, any> }>;
+    failures: Array<{ actionId: string; error: string; errorDetails?: Record<string, any> }>;
+}
+
 export interface RunHost {
     // --- Window inputs -----------------------------------------------------
 
-    /** Id of the window the run belongs to, as presence claims know it. */
-    windowId(): string | undefined;
-    /** The model selected in the window. */
-    getModel(): ModelConfig | null;
     /** The signed-in user. */
     getUserId(): string | null;
-    /** Increases on every chat navigation in the window. */
-    navigationSeq(): number;
+    /** The inputs of the command being issued now, for use after it awaits (`CommandInputs`). */
+    commandInputs(): CommandInputs;
     /** Choices the user made on a merge-items approval card. */
     actionChanges(actionId: string): MergeItemsChoices | undefined;
-    /** The agent actions of the chat, which the window owns. */
-    agentActions(): AgentAction[];
-    /** The latest state of a table fill this window runs for the chat. */
-    chatFillSnapshot(jobId: string): TableFillJobSnapshot | undefined;
+    /**
+     * Ask in window `windowId`, while it is open, whether an undo may
+     * overwrite `modifiedFields` the user changed since the action was
+     * applied; false without that window.
+     */
+    confirmOverwrite(windowId: string | null, modifiedFields: string[]): boolean;
 
     // --- Notices and dialogs -----------------------------------------------
 
-    notify(set: Setter, notice: RunNotice): void;
+    /**
+     * Show `notice` in every window that shows the chat; with `windowId`, only
+     * in that window while it is open (for what that window pressed: a
+     * refused message, Retry or edit).
+     */
+    notify(set: Setter, notice: RunNotice, windowId?: string): void;
     addWarning(set: Setter, warning: RunWarningInput): void;
     /** Explain why items the backend asked for are unavailable. */
     reportMissingZoteroData(set: Setter, event: WSMissingZoteroDataEvent): void;
-    /**
-     * Ask whether to undo the applied actions among `actions`, which belong to
-     * the runs a retry removes; `tablesChanged` when those runs wrote a table.
-     * Returns 'skip' without asking when there is neither.
-     */
-    confirmUndo(actions: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult;
     notifyRunComplete(): void;
     notifyCreditConfirmation(event: WSCreditConfirmationRequest): void;
     notifyBatchApproval(event: WSBatchApprovalRequest): void;
@@ -109,7 +131,17 @@ export interface RunHost {
     approvalsRemoved(removed: readonly PendingApproval[]): void;
     /** No approval waits any more. */
     approvalsCleared(): void;
-    dismissDiffPreview(): void;
+    /** A window that left the chat closed its note preview of pending edits; another window may show it now. */
+    notePreviewReleased(): void;
+    /** Close the note diff previews; with `actionIds`, only one that shows an edit of them. */
+    dismissDiffPreview(actionIds?: readonly string[]): void;
+    /**
+     * Create the annotations of `actions` (older per-annotation types) in the
+     * PDF reader of window `windowId` (without one, a window that shows the
+     * chat), which places them, opening their PDF there first. Null once that
+     * window is gone: what it wrote is unknown.
+     */
+    writeAnnotations(windowId: string | null, actions: AgentAction[]): Promise<ReaderAnnotationWrite | null>;
     /** Reload the chat from the server; resolves once the load has finished. */
     reloadThread(threadId: string, userId: string): Promise<unknown>;
     /** Forget edits the user started on prompts of runs that were removed. */
@@ -128,22 +160,14 @@ export interface RunHost {
     /** Keep preloaded page labels for rendering. Render state, not chat history. */
     mergePageLabels(labels: PageLabelsByAttachmentId): void;
     markExternalReferenceImported(set: Setter, externalId: string, ref: ZoteroItemReference): void;
+    /** An imported external reference was undone: it is no longer in the library. */
+    markExternalReferenceDeleted(set: Setter, externalId: string): void;
     /** Undo applied actions, newest first. */
     undoAppliedActions(actions: AgentAction[]): Promise<void>;
     cleanupTemporaryAnnotations(logPrefix: string): Promise<void>;
-    /** The window is closing: hand off or stop the fill its chat waits on. */
-    leaveJobWaitOnClose(): void;
 
-    // --- Agent actions (window state) ------------------------------------------
-
-    addAgentActions(set: Setter, actions: AgentAction[]): void;
-    upsertAgentActions(set: Setter, actions: AgentAction[]): void;
-    /** Drop the actions of runs a retry removed. */
-    removeRunActions(set: Setter, runIds: readonly string[]): void;
-    /** Replace the chat's actions with saved ones, keeping results not yet recorded. */
-    replaceAgentActions(set: Setter, actions: AgentAction[], runIds: ReadonlySet<string>): void;
     /** Applied in Zotero, but the result never reached the server: record it. */
-    recordUndeliveredActions(info: WSUndeliveredActionsInfo, revocationsAtRunStart: number | null): void;
+    recordUndeliveredActions(info: WSUndeliveredActionsInfo, runScope: RunScope): void;
 
     // --- Display enrichment and once-only window effects --------------------
 
@@ -156,8 +180,8 @@ export interface RunHost {
      * result; the same part when there is nothing to build. Never changes `part`.
      */
     upgradeToolReturn(part: ToolReturnPart, toolCallArgs: string | Record<string, any> | null): Promise<ToolReturnPart>;
-    /** Load item data for new agent actions, then auto-apply annotations. */
-    prepareAgentActions(runId: string, actions: AgentAction[]): Promise<void>;
+    /** Load the item data of new agent actions. */
+    prepareAgentActions(actions: AgentAction[]): Promise<void>;
     /** Open the tab of a table the run created. */
     openCreatedTable(tableKey: string, runId: string, toolCallId: string): void;
 }

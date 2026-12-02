@@ -1,4 +1,3 @@
-import { undoMergeItemsAction } from '../../utils/mergeItemsActions';
 import { mergeItemsChoicesAtom } from '../../atoms/mergeItemsChoices';
 /**
  * Dev-only HTTP handlers for driving the chat/run lifecycle headlessly.
@@ -101,9 +100,9 @@ import {
     pendingApprovalsAtom,
     removePendingApprovalAtom,
     threadAgentActionsAtom,
-    undoAgentActionAtom,
     type AgentAction,
 } from '../../agents/agentActions';
+import { undoAgentActionsAtom } from '../../host/zotero/agentActionExecution';
 import type { PendingApproval } from '@beaver/agent-ui/host';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
@@ -120,17 +119,6 @@ import { type CollectionReference } from '@beaver/agent-core/types/zotero';
 import { collectionToReference, viewToAttachment } from '../../utils/zoteroReferences';
 import type { ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { resolveItemReference } from '../../../src/utils/libraryIdentity';
-import { undoEditMetadataAction } from '../../utils/editMetadataActions';
-import { undoCreateCollectionAction } from '../../utils/createCollectionActions';
-import { undoOrganizeItemsAction } from '../../utils/organizeItemsActions';
-import { undoManageTagsAction } from '../../utils/manageTagsActions';
-import { undoManageCollectionsAction } from '../../utils/manageCollectionsActions';
-import { undoCreateNoteAction } from '../../utils/createNoteActions';
-import { undoEditNoteAction, undoEditNoteBatchAction } from '../../utils/editNoteActions';
-import { undoCreateAnnotationsAction } from '../../utils/createAnnotationsActions';
-import { undoCreateItemActions } from '../../utils/createItemActions';
-import { undoImportItemActions } from '../../utils/importItemActions';
-import { undoEditAnnotationsAction } from '../../utils/editAnnotationsActions';
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -354,13 +342,11 @@ function resolveViews(
 // ---------------------------------------------------------------------------
 
 /**
- * Start a fresh thread. Passes `skipActiveRunConfirm`/`skipAutoPopulate` so it
- * never pops a `Zotero.Prompt.confirm` modal or auto-attaches the current Zotero
- * selection — a headless new thread is genuinely empty.
+ * Start a fresh thread. Passes `skipAutoPopulate` so it never auto-attaches
+ * the current Zotero selection — a headless new thread is genuinely empty.
  */
 export async function handleTestNewThreadHttpRequest(request: any) {
     await store.set(newThreadAtom, {
-        skipActiveRunConfirm: true,
         skipAutoPopulate: request?.autoPopulate === true ? false : true,
     });
     return { ok: true, ...currentIds() };
@@ -394,7 +380,7 @@ export async function handleTestChatSendHttpRequest(request: any) {
     }
 
     if (request?.newThread === true) {
-        await store.set(newThreadAtom, { skipActiveRunConfirm: true, skipAutoPopulate: true });
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
     } else {
         // Continue a specific existing thread: load it first if it isn't already the
         // current one. Without this, the send targets whatever thread happens to be
@@ -443,7 +429,8 @@ export async function handleTestChatSendHttpRequest(request: any) {
     if (!sent) {
         return {
             ok: false,
-            error: 'Send was aborted (e.g. a staged item was rejected)',
+            // The send resolves to whether the message's run was installed.
+            error: 'The message was not sent (refused, e.g. too many responses at once or the chat busy, or a staged item was rejected)',
             unresolvedItems,
             unresolvedCollections,
             unresolvedViews,
@@ -476,7 +463,9 @@ export async function handleTestChatContinueHttpRequest(request: any) {
     const runs = store.get(threadRunsAtom);
     const runId = request?.runId ?? runs.at(-1)?.id;
     if (!runId) return { ok: false, error: 'No run to continue', ...currentIds() };
-    await store.set(resumeFromRunAtom, runId);
+    if (await store.set(resumeFromRunAtom, runId) === 'refused') {
+        return { ok: false, error: 'The continuation was refused (too many responses at once, or the chat busy)', ...currentIds() };
+    }
     let settle: SettleReason | null = null;
     if (request?.waitForDone !== false) {
         await sleep(400);
@@ -820,12 +809,10 @@ export async function handleTestTableFillProgressHttpRequest(request?: any) {
 }
 
 /**
- * Undo an applied action. Mirrors the UI undo path (`AgentActionView.handleUndo`
- * / `useEditNoteActions.handleUndo`): first perform the Zotero-side revert via the
- * per-action-type undo helper, THEN flip UI + backend status via
- * `undoAgentActionAtom`. The state atom alone only changes status — it does NOT
- * revert the Zotero change — so dispatching by `action_type` here is required for
- * the revert to actually land in the library.
+ * Undo an applied action as the card's Undo does: an operation of the chat's
+ * session (`undoAgentActionsAtom`), which reverts the change in Zotero and
+ * records the action undone. An edit whose fields the user changed since
+ * applying it asks in this window whether to overwrite them.
  */
 export async function handleTestUndoActionHttpRequest(request: any) {
     const actionId = request?.actionId;
@@ -836,76 +823,21 @@ export async function handleTestUndoActionHttpRequest(request: any) {
     if (!action) {
         return { ok: false, error: `action ${actionId} not found in current thread (load the thread first)` };
     }
-    let reverted: string | Record<string, unknown> = action.action_type;
     try {
-        switch (action.action_type) {
-            case 'edit_metadata': {
-                const result = await undoEditMetadataAction(action, true); // force-revert manual edits
-                reverted = { fieldsReverted: result.fieldsReverted };
-                break;
-            }
-            case 'merge_items':
-                await undoMergeItemsAction(action);
-                break;
-            case 'create_collection':
-                await undoCreateCollectionAction(action);
-                break;
-            case 'organize_items':
-                await undoOrganizeItemsAction(action);
-                break;
-            case 'manage_tags':
-                await undoManageTagsAction(action);
-                break;
-            case 'manage_collections':
-                await undoManageCollectionsAction(action);
-                break;
-            case 'create_note':
-                await undoCreateNoteAction(action);
-                break;
-            case 'edit_note':
-                await undoEditNoteAction(action);
-                break;
-            case 'edit_note_batch':
-                await undoEditNoteBatchAction(action);
-                break;
-            // Both edit_annotations and delete_annotations share this action type.
-            case 'edit_annotations':
-                await undoEditAnnotationsAction(action);
-                break;
-            case 'create_highlight_annotations':
-            case 'create_note_annotations':
-            case 'highlight_annotation':
-            case 'note_annotation':
-                await undoCreateAnnotationsAction(action);
-                break;
-            case 'create_item': {
-                const batch = await undoCreateItemActions([action]);
-                if (batch.failures.length > 0) {
-                    return { ok: false, actionId, error: batch.failures[0].error };
-                }
-                break;
-            }
-            case 'import_item': {
-                const batch = await undoImportItemActions([action]);
-                if (batch.failures.length > 0) {
-                    return { ok: false, actionId, error: batch.failures[0].error };
-                }
-                break;
-            }
-            default:
-                return { ok: false, actionId, error: `undo not supported for action_type ${action.action_type}` };
+        const result = await store.set(undoAgentActionsAtom, { actions: [action] });
+        if (result.failed.length > 0) return { ok: false, actionId, error: result.failed[0].error };
+        if (!result.undone.includes(actionId)) {
+            return { ok: false, actionId, error: result.inProgress?.length ? 'another operation is writing the action' : 'nothing to undo' };
         }
     } catch (error: any) {
         return { ok: false, actionId, error: error?.message || 'undo failed' };
     }
-    // Zotero revert succeeded — now flip UI + backend status.
-    store.set(undoAgentActionAtom, actionId);
     const updated = threadActions().find((a) => a.id === actionId);
     return {
         ok: true,
         actionId,
         status: updated?.status ?? null,
-        reverted,
+        reverted: action.action_type,
     };
 }
 

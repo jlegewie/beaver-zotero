@@ -84,10 +84,6 @@ vi.mock('../../src/services/backgroundExtractor', () => ({
     },
 }));
 
-vi.mock('../../react/eventBus', () => ({
-    default: {},
-}));
-
 vi.mock('../../src/utils/prefs', () => ({
     getPref: vi.fn(),
     setPref: vi.fn(),
@@ -195,7 +191,12 @@ function setupGlobals() {
         account: { subscribe: vi.fn(() => () => {}), dispose: vi.fn().mockResolvedValue(undefined), start: vi.fn() },
         preferences: { dispose: vi.fn() },
         runtime: new BeaverInstance(),
-        mutations: { cancelOwner: vi.fn(), dispose: vi.fn().mockResolvedValue(undefined) },
+        mutations: {
+            cancelOwner: vi.fn(),
+            dispose: vi.fn().mockResolvedValue(undefined),
+            runningOwner: vi.fn(() => null),
+            runningSettled: vi.fn().mockResolvedValue(undefined),
+        },
         itemImport: { dispose: vi.fn() },
         images: { dispose: vi.fn() },
         notePreviews: { detachOwner: vi.fn().mockResolvedValue(undefined) },
@@ -379,7 +380,7 @@ describe('hooks auth lock shutdown cleanup', () => {
         });
     });
 
-    it('holds the quit until running table fills have flushed, and disposes the account after', async () => {
+    it('holds the quit until the runs have ended and running table fills have flushed, and disposes the account after', async () => {
         (globalThis as any).Services.startup.shuttingDown = false;
         (Zotero as any).DBConnection = vi.fn(function () { return { test: vi.fn().mockResolvedValue(undefined) }; });
         (Zotero as any).PreferencePanes = { register: vi.fn().mockResolvedValue(undefined) };
@@ -390,16 +391,17 @@ describe('hooks auth lock shutdown cleanup', () => {
         try {
             const hooks = await loadHooks();
             await hooks.onStartup();
-            expect(addBlocker).toHaveBeenCalledWith('Beaver: flush table fills', expect.any(Function));
+            expect(addBlocker).toHaveBeenCalledWith('Beaver: end chat runs', expect.any(Function));
             const blocker = addBlocker.mock.calls[0][1] as () => Promise<void>;
             const observer = vi.mocked((globalThis as any).Services.obs.addObserver).mock.calls
                 .find(([, topic]: [unknown, string]) => topic === 'quit-application')![0] as { observe(s: unknown, t: string): void };
             let flushed!: () => void;
             const dispose = vi.fn(() => new Promise<void>((resolve) => { flushed = resolve; }));
             (globalThis as any).addon.tableFills = { dispose };
-            // Gecko runs the blocker and the observer in the same phase.
-            const holding = blocker();
+            // Gecko notifies the observers before it runs the phase's blockers.
+            observer.observe(null, 'quit-application-granted');
             observer.observe(null, 'quit-application');
+            const holding = blocker();
             await Promise.resolve();
             await Promise.resolve();
             // The account outlives the flush: its last commit needs it.
@@ -411,6 +413,205 @@ describe('hooks auth lock shutdown cleanup', () => {
         } finally {
             delete (globalThis as any).ChromeUtils;
         }
+    });
+
+    describe('a quit while a library write is running', () => {
+        /**
+         * Zotero's quit, in the order Gecko and Zotero run it: the quit is
+         * granted, the windows close, `quit-application` is observed (Zotero
+         * starts its own shutdown, and the phase's blockers run), and Zotero
+         * calls the plugins' APP_SHUTDOWN, closing its database only once
+         * that has settled.
+         */
+        async function startQuitting(phase: 'appShutdownConfirmed' | 'quitApplicationGranted' = 'appShutdownConfirmed') {
+            (globalThis as any).Services.startup.shuttingDown = false;
+            (Zotero as any).DBConnection = vi.fn(function () { return { test: vi.fn().mockResolvedValue(undefined) }; });
+            (Zotero as any).PreferencePanes = { register: vi.fn().mockResolvedValue(undefined) };
+            const addBlocker = vi.fn();
+            (globalThis as any).ChromeUtils = {
+                importESModule: vi.fn(() => ({ AsyncShutdown: { [phase]: { addBlocker, removeBlocker: vi.fn() } } })),
+            };
+            const hooks = await loadHooks();
+            await hooks.onStartup();
+            expect(addBlocker).toHaveBeenCalledWith('Beaver: end chat runs', expect.any(Function));
+            const blocker = addBlocker.mock.calls[0][1] as () => Promise<void>;
+            const observer = vi.mocked((globalThis as any).Services.obs.addObserver).mock.calls
+                .find(([, topic]: [unknown, string]) => topic === 'quit-application')![0] as { observe(s: unknown, t: string): void };
+            const events: string[] = [];
+            const { LibraryMutations } = await import('../../src/services/libraryMutations');
+            const instance = (globalThis as any).addon;
+            instance.mutations = new LibraryMutations();
+            instance.agentRuns = {
+                cutOff: vi.fn((_reason: string, options?: { keepOpenOwner?: string | null }) => {
+                    const kept = options?.keepOpenOwner?.startsWith('run:') ? options.keepOpenOwner : null;
+                    events.push(kept ? `cut off, sockets closed but ${kept}` : 'cut off, every socket closed');
+                    return kept ? () => { events.push('writing socket closed'); } : null;
+                }),
+                shutdown: vi.fn(() => { events.push('sessions ended'); }),
+                detachWindow: vi.fn(),
+                viewedSession: vi.fn(() => null),
+                portOf: vi.fn(() => null),
+                unrecorded: { dispose: vi.fn() },
+            };
+            instance.account.dispose = vi.fn(async () => { events.push('account disposed'); });
+            instance.syncPause.resumeSyncNow = vi.fn(() => { events.push('sync released'); });
+            return { hooks, blocker, observer, events, mutations: instance.mutations, instance };
+        }
+
+        /** A run's write that runs until `settle` is called. */
+        function runningWrite(mutations: any, owner = 'run:s1') {
+            let settle!: () => void;
+            const done = mutations.run(() => new Promise<void>((resolve) => { settle = resolve; }), { owner });
+            return { done, settle: () => settle() };
+        }
+
+        afterEach(() => { delete (globalThis as any).ChromeUtils; });
+
+        it('cuts off and closes the runs at once, keeps the writing run open and Zotero\'s database open until the write settles, then disposes the account', async () => {
+            const { hooks, blocker, observer, events, mutations, instance } = await startQuitting();
+            const write = runningWrite(mutations);
+            await Promise.resolve();
+            const queuedRan = vi.fn();
+            const queued = mutations.run(async () => { queuedRan(); }, { owner: 'run:s2' });
+            const queuedOutcome = queued.then(() => 'ran', (error: { code?: string }) => error.code);
+
+            observer.observe(null, 'quit-application-granted');
+            // Synchronously, as the quit is granted.
+            expect(events).toEqual(['cut off, sockets closed but run:s1']);
+            const win = makeWindow();
+            vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
+            const unloading = hooks.onMainWindowUnload(win);
+            observer.observe(null, 'quit-application');
+            const holding = blocker();
+            const appShutdown = hooks.onAppShutdown();
+            let databaseMayClose = false;
+            void appShutdown.then(() => { databaseMayClose = true; });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            expect(databaseMayClose).toBe(false);
+            expect(instance.account.dispose).not.toHaveBeenCalled();
+
+            write.settle();
+            await Promise.all([write.done, holding, appShutdown, unloading]);
+            // A write queued behind it never runs.
+            expect(await queuedOutcome).toBe('operation_cancelled');
+            expect(queuedRan).not.toHaveBeenCalled();
+            expect(events.slice(0, 4)).toEqual([
+                'cut off, sockets closed but run:s1',
+                'writing socket closed',
+                'sessions ended',
+                'sync released',
+            ]);
+            await vi.waitFor(() => expect(events).toContain('account disposed'));
+            expect(events.indexOf('account disposed')).toBeGreaterThan(events.indexOf('sessions ended'));
+        });
+
+        it('ends the runs after the bound when the write never settles, without holding Zotero longer', async () => {
+            const { hooks, blocker, observer, events, mutations } = await startQuitting();
+            runningWrite(mutations);
+            await Promise.resolve();
+            vi.useFakeTimers();
+            observer.observe(null, 'quit-application-granted');
+            observer.observe(null, 'quit-application');
+            let released = false;
+            void Promise.all([blocker(), hooks.onAppShutdown()]).then(() => { released = true; });
+            await vi.advanceTimersByTimeAsync(7_000);
+            expect(released).toBe(false);
+            expect(events).not.toContain('sessions ended');
+            await vi.advanceTimersByTimeAsync(1_500);
+            expect(released).toBe(true);
+            // The writing run's socket closes too; its write is Zotero's to finish or roll back.
+            expect(events.slice(0, 3)).toEqual([
+                'cut off, sockets closed but run:s1',
+                'writing socket closed',
+                'sessions ended',
+            ]);
+        });
+
+        it('rolls back a run\'s write still inside a Zotero transaction once the bound passed: its next check of its run fails', async () => {
+            const { MockDBConnection } = await import('../mocks/mockDBConnection');
+            const db = new MockDBConnection();
+            await db.queryAsync('CREATE TABLE tagged (id INTEGER)');
+            const { hooks, blocker, observer, events, mutations, instance } = await startQuitting();
+            vi.useFakeTimers();
+            let runOpen = true;
+            instance.agentRuns.cutOff = vi.fn((_reason: string, options?: { keepOpenOwner?: string | null }) => (
+                options?.keepOpenOwner ? () => { runOpen = false; events.push('writing socket closed'); } : null
+            ));
+            // A batch write: each step checks its run (`checkAborted`), then saves, slowly.
+            const write = mutations.run(() => db.executeTransaction(async () => {
+                for (let id = 1; id <= 3; id++) {
+                    if (!runOpen) throw new Error('Request connection closed');
+                    await db.queryAsync('INSERT INTO tagged VALUES (?)', [id]);
+                    await new Promise((resolve) => setTimeout(resolve, 5_000));
+                }
+            }), { owner: 'run:s1' });
+            const outcome = write.then(() => 'committed', (error: Error) => error.message);
+            await vi.advanceTimersByTimeAsync(0);
+
+            observer.observe(null, 'quit-application-granted');
+            observer.observe(null, 'quit-application');
+            let released = false;
+            void Promise.all([blocker(), hooks.onAppShutdown()]).then(() => { released = true; });
+            await vi.advanceTimersByTimeAsync(7_900);
+            expect(released).toBe(false);
+            await vi.advanceTimersByTimeAsync(200);
+            // Beaver holds the quit no longer than its bound.
+            expect(released).toBe(true);
+            expect(events).toContain('writing socket closed');
+
+            // The transaction's next step fails, and nothing of it is kept.
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await outcome).toBe('Request connection closed');
+            expect(await db.queryAsync('SELECT COUNT(*) AS n FROM tagged')).toEqual([{ n: 0 }]);
+        });
+
+        it.each([
+            ['Beaver is disabled or updated', ['disable']],
+            ['Beaver is disabled or updated, then Zotero quits', ['disable', 'quit']],
+            ['Zotero quits, then Beaver is disabled', ['quit', 'disable']],
+            ['Zotero is asked to quit twice', ['quit', 'quit']],
+        ])('ends the runs and their sessions within its bound, from the first request on, when %s while a write never settles', async (_case, order) => {
+            const { hooks, blocker, observer, events, mutations } = await startQuitting();
+            vi.useFakeTimers();
+            runningWrite(mutations);
+            await vi.advanceTimersByTimeAsync(0);
+            for (const step of order) {
+                if (step === 'disable') void hooks.onShutdown();
+                else observer.observe(null, 'quit-application-granted');
+                await vi.advanceTimersByTimeAsync(1_000);
+            }
+            let released = false;
+            void blocker().then(() => { released = true; });
+            // 8 s from the first request, whichever it was.
+            await vi.advanceTimersByTimeAsync(7_900 - order.length * 1_000);
+            expect(released).toBe(false);
+            await vi.advanceTimersByTimeAsync(200);
+            expect(released).toBe(true);
+            expect(events.filter((event) => event === 'sessions ended')).toHaveLength(1);
+            // One cut-off for every entry point, with the first one's reason.
+            expect(events.filter((event) => event.startsWith('cut off'))).toHaveLength(1);
+        });
+
+        it('ends the runs at once when no write is running', async () => {
+            const { blocker, observer, events } = await startQuitting();
+            observer.observe(null, 'quit-application-granted');
+            await blocker();
+            expect(events.slice(0, 2)).toEqual(['cut off, every socket closed', 'sessions ended']);
+        });
+
+        it('holds the quit before the windows close on Zotero 7, whose platform has no later quit phase', async () => {
+            const { blocker, observer, events, mutations } = await startQuitting('quitApplicationGranted');
+            const write = runningWrite(mutations);
+            await Promise.resolve();
+            observer.observe(null, 'quit-application-granted');
+            let released = false;
+            void blocker().then(() => { released = true; });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            expect(released).toBe(false);
+            write.settle();
+            await vi.waitFor(() => expect(released).toBe(true));
+            expect(events).toContain('sessions ended');
+        });
     });
 
     it('closes the database and stops background services on shutdown', async () => {

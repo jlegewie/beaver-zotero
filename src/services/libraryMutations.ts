@@ -6,16 +6,24 @@ interface QueuedMutation {
 
 /** Serializes complete library read/modify/write operations across renderer realms. */
 export class LibraryMutations {
+    /**
+     * `ownerEnded` tells whether an owner ended without a record here: its
+     * creator knows (a run session's owners), so they add nothing that lasts.
+     */
     constructor(
         private readonly pause: (token: string) => void = () => {},
         private readonly release: (token: string) => void = () => {},
+        private readonly ownerEnded: (owner: string) => boolean = () => false,
     ) {}
 
     private queue: QueuedMutation[] = [];
     private closing = false;
+    /** Owners whose operations are refused from now on: their queued work was cancelled, and work of theirs still settling may not start. */
     private closedOwners = new Set<string>();
     private sequence = 0;
     private active: string | null = null;
+    /** The owner of the operation running now, if it named one. */
+    private activeOwner: string | null = null;
     private activeStartedAt: number | null = null;
     private settlement: Promise<void> = Promise.resolve();
 
@@ -23,8 +31,18 @@ export class LibraryMutations {
         return { pending: this.queue.length, active: this.active, activeStartedAt: this.activeStartedAt, closing: this.closing };
     }
 
+    /** The owner of the operation running now; null when none runs or it named no owner. */
+    runningOwner(): string | null {
+        return this.active ? this.activeOwner : null;
+    }
+
+    /** Resolves once the operation running now has settled (at once when none runs). */
+    runningSettled(): Promise<void> {
+        return this.settlement;
+    }
+
     cancelOwner(owner: string): void {
-        this.closedOwners.add(owner);
+        if (!this.ownerEnded(owner)) this.closedOwners.add(owner);
         for (const job of [...this.queue]) if (job.owner === owner) job.cancel();
     }
 
@@ -32,7 +50,7 @@ export class LibraryMutations {
         const token = `mutation:${++this.sequence}`;
         const cancelled = () => Object.assign(new Error('Library operation cancelled'), { code: 'operation_cancelled' });
         const assertAvailable = () => {
-            if (this.closing || options.signal?.aborted || (options.owner && this.closedOwners.has(options.owner))) throw cancelled();
+            if (this.closing || options.signal?.aborted || (options.owner && (this.closedOwners.has(options.owner) || this.ownerEnded(options.owner)))) throw cancelled();
             options.assertCurrent?.();
         };
         try { assertAvailable(); } catch (error) { return Promise.reject(error); }
@@ -50,6 +68,7 @@ export class LibraryMutations {
                 start: async () => {
                     cleanup();
                     this.active = token;
+                    this.activeOwner = options.owner ?? null;
                     this.activeStartedAt = Date.now();
                     try {
                         assertAvailable();
@@ -63,6 +82,7 @@ export class LibraryMutations {
                     } finally {
                         this.release(token);
                         this.active = null;
+                        this.activeOwner = null;
                         this.activeStartedAt = null;
                     }
                 },

@@ -47,6 +47,8 @@ export interface RunReply {
     response: Record<string, any> | PreparedJsonMessage | null;
     /** Resolves once `response` is set. */
     settled: Promise<void>;
+    /** Whether `settled` has resolved. */
+    done: boolean;
     /** Connection the response was last written to, or null. */
     sentOn: number | null;
     /** Pings already written on `sentOn` when the response was. */
@@ -80,6 +82,11 @@ export class RunLink {
     state: 'live' | 'reattaching' = 'live';
     /** The user stopped the run while it was reattaching; sent once reattached. */
     cancelRequested = false;
+    /** How that held cancel waits once sent (`AgentService.cancel`). */
+    heldCancel: { waitMs: number; closeOnEnd?: boolean } | null = null;
+    /** Settles once the held cancel was sent and settled, or the run is gone. */
+    heldCancelDone: Promise<void> | null = null;
+    private heldCancelSettled: (() => void) | null = null;
     /**
      * The stop is settled: the cancel was sent, or the server ended the run
      * itself. A stopped run dropped without either may still run on.
@@ -125,6 +132,20 @@ export class RunLink {
     end(): void {
         this.clearDeadline();
         this.markEnded();
+        this.settleHeldCancel();
+    }
+
+    /** Hold a cancel until the run is reattached (`heldCancelDone`). */
+    holdCancel(waitMs: number, options: { closeOnEnd?: boolean }): void {
+        this.cancelRequested = true;
+        this.heldCancel = { waitMs, ...options };
+        this.heldCancelDone ??= new Promise<void>((resolve) => { this.heldCancelSettled = resolve; });
+    }
+
+    settleHeldCancel(): void {
+        const settle = this.heldCancelSettled;
+        this.heldCancelSettled = null;
+        settle?.();
     }
 
     /** Whether the backend lets this run outlive its socket. */
@@ -150,12 +171,13 @@ export class RunLink {
     ): { reply: RunReply; settle: (response: RunReply['response']) => void } {
         let resolve!: () => void;
         const settled = new Promise<void>((r) => { resolve = r; });
-        const reply: RunReply = { response: null, settled, sentOn: null, pingMark: 0, action };
+        const reply: RunReply = { response: null, settled, done: false, sentOn: null, pingMark: 0, action };
         this.replies.set(requestId, reply);
         return {
             reply,
             settle: (response) => {
                 reply.response = response;
+                reply.done = true;
                 resolve();
             },
         };
@@ -170,21 +192,28 @@ export class RunLink {
     }
 
     /**
-     * The actions this run applied whose results the server is not known to
-     * have read (see `forgetConfirmedReplies`). Waits for actions still
-     * executing.
+     * Hand `report` the actions this run applied whose results the server is
+     * not known to have read (see `forgetConfirmedReplies`): at once those
+     * whose execution has settled, then each one still executing once it
+     * settles, so an action that never settles holds back no other.
      */
-    async unconfirmedAppliedActions(): Promise<UndeliveredActionResult[]> {
+    reportUnconfirmedAppliedActions(report: (actions: UndeliveredActionResult[]) => void): void {
         const executes = [...this.replies.values()].filter((reply) => reply.action);
-        await Promise.all(executes.map((reply) => reply.settled));
-        const applied: UndeliveredActionResult[] = [];
-        for (const reply of executes) {
+        const applied = (reply: RunReply): UndeliveredActionResult | null => {
             const response = reply.response;
-            if (!response || isPreparedJsonMessage(response)) continue;
-            if (response.type !== 'agent_action_execute_response' || response.success !== true) continue;
-            applied.push({ actionId: reply.action!.actionId, resultData: response.result_data ?? {}, executed: reply.action! });
+            if (!response || isPreparedJsonMessage(response)) return null;
+            if (response.type !== 'agent_action_execute_response' || response.success !== true) return null;
+            return { actionId: reply.action!.actionId, resultData: response.result_data ?? {}, executed: reply.action! };
+        };
+        const settledNow = executes.filter((reply) => reply.done).map(applied).filter((action) => action !== null);
+        if (settledNow.length > 0) report(settledNow);
+        for (const reply of executes) {
+            if (reply.done) continue;
+            void reply.settled.then(() => {
+                const action = applied(reply);
+                if (action) report([action]);
+            });
         }
-        return applied;
     }
 
     /**

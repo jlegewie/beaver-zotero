@@ -65,30 +65,8 @@ describe('default agent data-provider registry', () => {
         const factory = vi.fn(() => ({} as AgentDataProviderMap));
 
         setDefaultAgentDataProvider(factory);
-        resolveDefaultAgentDataProvider({ syncPauseOwner: 'provider-mutating-run' });
+        resolveDefaultAgentDataProvider({ source: 'provider' });
 
-        expect(factory).toHaveBeenCalledWith({ syncPauseOwner: 'provider-mutating-run' });
-    });
-});
-
-describe('sync-pause resume seam', () => {
-    afterEach(() => {
-        vi.resetModules();
-    });
-
-    it('is a no-op when nothing has been registered', async () => {
-        const { notifySyncPauseOwnerSettled } = await import('@beaver/agent-core/transport/agentDataDispatch');
-        expect(() => notifySyncPauseOwnerSettled('local-mutating-run')).not.toThrow();
-    });
-
-    it('forwards the settled owner to the registered handler', async () => {
-        const { setSyncPauseResumeHandler, notifySyncPauseOwnerSettled } =
-            await import('@beaver/agent-core/transport/agentDataDispatch');
-        const handler = vi.fn();
-
-        setSyncPauseResumeHandler(handler);
-        notifySyncPauseOwnerSettled('provider-mutating-run');
-
-        expect(handler).toHaveBeenCalledWith('provider-mutating-run');
+        expect(factory).toHaveBeenCalledWith({ source: 'provider' });
     });
 });

@@ -29,7 +29,11 @@ import {
     runReplacementNotesAtom,
 } from "@beaver/agent-core/run-state/runResolution";
 import { syncParkedCardsAtom } from "./parkedRuns";
+import { applyLoadedAgentActionsAtom, beginAgentActionsRead, type AgentActionsRead } from "./chatAgentActions";
+import { unrecordedResults } from "./unrecordedResults";
 import type { RunSession } from "./runSession";
+import type { ChatLoadError } from "../threads/chatLoadError";
+import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
 
 /**
  * Why this window is waiting for the server to settle a chat, when it knows:
@@ -57,14 +61,44 @@ export interface AdmissionSnapshot {
 }
 export const threadAdmissionAtom = atom<AdmissionSnapshot | null>(null);
 export const threadConflictAtom = atom<string | null>(null);
-export const serverThreadBlockedAtom = atom((get) => {
-    const snapshot = get(threadAdmissionAtom);
+
+/**
+ * A failed history load of the session's chat: the error and the request that
+ * Try again repeats. Set only while the history was never loaded
+ * (`historyLoadedAtom`); cleared by any successful load, from any window.
+ * Every window showing the chat shows the failure instead and cannot send.
+ */
+export const historyLoadFailureAtom = atom<{ threadId: string; error: ChatLoadError; request: HistoryLoadRequest } | null>(null);
+
+/** A chat load request (`loadThreadAtom`) without the asking window. */
+export interface HistoryLoadRequest {
+    user_id: string;
+    threadId: string;
+    threadName?: string;
+    threadIdentity?: { zoteroUserId?: string | null; zoteroLocalId?: string | null };
+    skipInstanceMismatchConfirm?: boolean;
+    preserveDraft?: boolean;
+}
+
+/**
+ * Whether a load of the session's chat succeeded once: a later read that
+ * fails, or one that began earlier and fails late, then shows no load failure.
+ * A read that finds the chat gone (404) still clears the shown history and
+ * takes the chat down the deletion path.
+ */
+export const historyLoadedAtom = atom(false);
+/** Whether `snapshot` blocks `threadId` on the server: a run still active there, or not known to have ended. */
+export function isBlockedSnapshot(snapshot: AdmissionSnapshot | null, threadId: string | null): boolean {
     return (
-        snapshot?.threadId === get(currentThreadIdAtom) &&
+        !!snapshot &&
+        snapshot.threadId === threadId &&
         (snapshot.activity.state === "active" ||
             snapshot.activity.state === "unknown")
     );
-});
+}
+export const serverThreadBlockedAtom = atom((get) =>
+    isBlockedSnapshot(get(threadAdmissionAtom), get(currentThreadIdAtom)),
+);
 
 /**
  * The chat whose activity reads have failed `UNREACHABLE_AFTER_FAILURES`
@@ -92,11 +126,16 @@ export function keepLocalFailuresOnSettle(session: RunSession, threadId: string)
     session.settlingThreads.add(threadId);
 }
 
+/** Whether `run` failed or was stopped before the server saved it, so only local history has it. */
+export function isUnsavedFailure(run: AgentRun | null, savedIds: ReadonlySet<string>): boolean {
+    return !!run && (run.status === "error" || run.status === "canceled") && !savedIds.has(run.id);
+}
+
 /**
  * Saved history with the local failed and stopped runs the server does not
  * have kept where they sit. Runs present in both take the saved copy.
  */
-function mergeLocalFailures(local: AgentRun[], saved: AgentRun[]): AgentRun[] {
+export function mergeLocalFailures(local: AgentRun[], saved: AgentRun[]): AgentRun[] {
     const savedIds = new Set(saved.map((run) => run.id));
     const merged: AgentRun[] = [];
     let next = 0;
@@ -107,7 +146,7 @@ function mergeLocalFailures(local: AgentRun[], saved: AgentRun[]): AgentRun[] {
                 merged.push(savedRun);
                 if (savedRun.id === run.id) break;
             }
-        } else if (run.status === "error" || run.status === "canceled") {
+        } else if (isUnsavedFailure(run, savedIds)) {
             merged.push(run);
         }
     }
@@ -116,8 +155,9 @@ function mergeLocalFailures(local: AgentRun[], saved: AgentRun[]): AgentRun[] {
 
 /**
  * Refresh only persisted history. Composer state and navigation are untouched.
- * `get` and `set` are the session's store; the window's agent actions and
- * tool-return display are updated through its host.
+ * `get` and `set` are the session's store; window displays update through the
+ * host. A pre-read `history` comes with the ticket taken when its read began
+ * (`readTicket`).
  */
 export async function reconcileThread(
     session: RunSession,
@@ -125,9 +165,11 @@ export async function reconcileThread(
     set: Setter,
     isCurrent: () => boolean,
     history?: ThreadRunsResponse,
+    readTicket?: AgentActionsRead,
 ): Promise<boolean> {
     const id = get(currentThreadIdAtom);
     if (!id) return false;
+    const ticket = history && readTicket ? readTicket : beginAgentActionsRead(get, set);
     const guardedSet = ((...args: any[]) =>
         isCurrent() ? (set as any)(...args) : undefined) as Setter;
     const loaded = await loadThreadRuns(id, {
@@ -182,20 +224,51 @@ export async function reconcileThread(
     if (!keepLocal) set(activeRunAtom, null);
     // The saved history may end on a parked run, or no longer does.
     set(syncParkedCardsAtom);
-    session.host.replaceAgentActions(
-        set,
+    set(
+        applyLoadedAgentActionsAtom,
         loaded.agentActions ?? [],
-        new Set([
+        ticket,
+        [
             ...loaded.runs.map((run) => run.id),
             ...(keepLocal && local ? [local.id] : []),
-        ]),
+        ],
     );
+    unrecordedResults().resume();
     set(citationsAtom, loaded.citations);
     set(
         viewedHistoryRevisionAtom,
         Zotero.Beaver?.presence?.getSnapshot().history[id] ?? 0,
     );
     return true;
+}
+
+/**
+ * Settle the session's blocked chat once the server no longer reports it
+ * active. Every window showing the chat polls, so the settle runs once:
+ * concurrent callers share it, later callers find the chat unblocked. A
+ * second settle would replace the history the first kept (local failures the
+ * server never saved) with the server's alone. The settle belongs to the
+ * session, survives the asking window moving on, and stops when the session,
+ * chat or account changes or a new run starts.
+ */
+export function settleBlockedThread(session: RunSession): Promise<boolean> {
+    if (session.blockedSettle) return session.blockedSettle;
+    const { get, set } = session.store;
+    if (!get(serverThreadBlockedAtom)) return Promise.resolve(false);
+    const threadId = get(currentThreadIdAtom);
+    const generation = getCredentialGeneration();
+    // A run started meanwhile owns the chat.
+    const writerSeq = session.writerSeq;
+    const isCurrent = () =>
+        !session.ended &&
+        generation === getCredentialGeneration() &&
+        session.writerSeq === writerSeq &&
+        get(currentThreadIdAtom) === threadId;
+    const settle = reconcileThread(session, get, set, isCurrent).finally(() => {
+        if (session.blockedSettle === settle) session.blockedSettle = null;
+    });
+    session.blockedSettle = settle;
+    return settle;
 }
 
 /** Small admission updates share one shape; server activity retains its run id. */
