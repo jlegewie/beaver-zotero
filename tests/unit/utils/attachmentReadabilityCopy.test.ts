@@ -17,6 +17,17 @@ function info(overrides: Partial<AttachmentReadabilityInfo>): AttachmentReadabil
 
 describe('attachmentReadabilityCopy', () => {
     describe('toReadabilityInfo', () => {
+        it('carries the page-limit flag from validation', () => {
+            expect(toReadabilityInfo({
+                state: 'blocked',
+                isValidating: false,
+                statusCode: 'pdf_needs_ocr',
+                contentKind: 'pdf',
+                pageCount: 1200,
+                pageLimitExceeded: true,
+            }).pageLimitExceeded).toBe(true);
+        });
+
         it('falls back to attachment metadata for the content kind', () => {
             const info = toReadabilityInfo({
                 state: 'unreadable',
@@ -94,7 +105,7 @@ describe('attachmentReadabilityCopy', () => {
 
         it('names the file problem for a PDF without a status code', () => {
             const summary = summarizeRegularItemReadability([
-                info({ state: 'unreadable', contentKind: 'pdf', isPrimary: true }),
+                info({ state: 'unreadable', contentKind: 'pdf', pageCount: 12, isPrimary: true }),
             ]);
 
             expect(summary.label).toBe("PDF file couldn't be read");
@@ -102,11 +113,29 @@ describe('attachmentReadabilityCopy', () => {
 
         it('reports a PDF or EPUB over the page limit as too long', () => {
             expect(summarizeRegularItemReadability([
-                info({ state: 'blocked', contentKind: 'pdf', pageCount: 1200, isPrimary: true }),
+                info({ state: 'blocked', contentKind: 'pdf', pageCount: 1200, pageLimitExceeded: true, isPrimary: true }),
             ]).label).toBe('PDF is too long (1200 pages)');
             expect(summarizeRegularItemReadability([
-                info({ state: 'blocked', contentKind: 'epub', pageCount: 1500, isPrimary: true }),
+                info({ state: 'blocked', contentKind: 'epub', pageCount: 1500, pageLimitExceeded: true, isPrimary: true }),
             ]).label).toBe('EPUB is too long (1500 pages)');
+        });
+
+        it('reports a scanned PDF over the page limit as too long, not as a scanned PDF', () => {
+            const longScan = {
+                state: 'blocked' as const,
+                contentKind: 'pdf' as const,
+                statusCode: 'pdf_needs_ocr',
+                pageCount: 1200,
+                pageLimitExceeded: true,
+            };
+
+            expect(summarizeRegularItemReadability([info({ ...longScan, isPrimary: true })]).label)
+                .toBe('PDF is too long (1200 pages)');
+            expect(summarizeRegularItemReadability([
+                info({ state: 'readable', contentKind: 'pdf', isPrimary: true }),
+                info(longScan),
+            ]).label).toBe("Some PDF attachments can't be read");
+            expect(attachmentIssueLabel(info(longScan))).toBe('PDF is too long (1200 pages)');
         });
 
         it.each([

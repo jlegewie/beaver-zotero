@@ -25,6 +25,8 @@ export interface AttachmentReadabilityInfo {
     statusCode?: string | null;
     contentKind?: ContentKind;
     pageCount?: number | null;
+    /** Blocked for exceeding the page limit, whatever `statusCode` says. */
+    pageLimitExceeded?: boolean;
     /** True for the item's "best" attachment (usually the main PDF). */
     isPrimary: boolean;
 }
@@ -85,6 +87,7 @@ export function toReadabilityInfo(validation: ItemValidationState | undefined): 
         statusCode: validation.statusCode,
         contentKind: validation.contentKind ?? validation.attachmentInfo?.content_kind,
         pageCount: validation.pageCount ?? validation.attachmentInfo?.page_count,
+        pageLimitExceeded: validation.pageLimitExceeded,
         isPrimary: validation.attachmentInfo?.is_primary ?? false,
     };
 }
@@ -98,6 +101,7 @@ function isTypeProblem(info: AttachmentReadabilityInfo): boolean {
  * long), not to a kind of file Beaver can't read.
  */
 function isFileProblem(info: AttachmentReadabilityInfo): boolean {
+    if (info.pageLimitExceeded) return true;
     if (isTypeProblem(info)) return false;
     if (info.statusCode && CATEGORY_DESCRIPTORS[info.statusCode]) return false;
     // An image without a status code is blocked by the model, not the file.
@@ -149,6 +153,11 @@ export function summarizeUnsupportedAttachments(infos: AttachmentReadabilityInfo
 
 /** Short, human reason a single attachment isn't readable. */
 export function attachmentIssueLabel(info: AttachmentReadabilityInfo): string {
+    // Checked first: a long scanned PDF keeps `pdf_needs_ocr` but is blocked for length.
+    if (info.pageLimitExceeded) {
+        const kind = info.contentKind === 'epub' ? 'EPUB' : 'PDF';
+        return info.pageCount != null ? `${kind} is too long (${info.pageCount} pages)` : `${kind} is too long`;
+    }
     switch (info.statusCode) {
         case 'pdf_needs_ocr':
             return 'Scanned PDF — needs a vision model';
@@ -171,10 +180,6 @@ export function attachmentIssueLabel(info: AttachmentReadabilityInfo): string {
     }
 
     const kind = info.contentKind;
-    // PDFs and EPUBs over the page limit are blocked without a distinctive status code.
-    if ((kind === 'pdf' || kind === 'epub') && info.pageCount != null) {
-        return `${kind === 'pdf' ? 'PDF' : 'EPUB'} is too long (${info.pageCount} pages)`;
-    }
     if (kind === 'image') {
         return 'Image needs a vision model';
     }
@@ -207,7 +212,7 @@ const KIND_DESCRIPTOR: Partial<Record<ContentKind, string>> = {
  * and reads naturally; otherwise it is the plain kind. Empty when unknown.
  */
 function attachmentDescriptor(info: AttachmentReadabilityInfo): string {
-    return (info.statusCode && CATEGORY_DESCRIPTORS[info.statusCode])
+    return (!info.pageLimitExceeded && info.statusCode && CATEGORY_DESCRIPTORS[info.statusCode])
         || (info.contentKind && KIND_DESCRIPTOR[info.contentKind])
         || '';
 }
