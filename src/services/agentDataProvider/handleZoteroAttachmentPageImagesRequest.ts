@@ -39,6 +39,8 @@ import {
     FileAccessDeniedError,
     classifyFileAccess,
     fileAccessDeniedMessage,
+    isRemoteFileMissingError,
+    remoteFileMissingMessage,
 } from '../documentExtraction/attachmentSource';
 import { ensurePageLabelsForResolution, resolvePageValue, InvalidPageValueError } from './pageLabelResolution';
 import { declaredPageLabelsFromMetadata, loadPageLabelsForMetadata } from '../documentExtraction/pageLabels';
@@ -256,6 +258,9 @@ export async function handleZoteroAttachmentPageImagesRequest(
                     if (!isRemoteOnly) throw error;
                     logger(`handleZoteroAttachmentPageImagesRequest: Remote download failed: ${error}`, 1);
                     throwIfTimedOut('remote_download_failed_response');
+                    if (isRemoteFileMissingError(error)) {
+                        return errorResponse(remoteFileMissingMessage('PDF', pdfKey), 'file_missing');
+                    }
                     return errorResponse(
                         `Failed to download PDF for ${pdfKey} from remote storage: ${error instanceof Error ? error.message : String(error)}`,
                         'download_failed'
@@ -352,6 +357,9 @@ export async function handleZoteroAttachmentPageImagesRequest(
                 if (!isRemoteOnly) throw error;
                 logger(`handleZoteroAttachmentPageImagesRequest: Remote download failed: ${error}`, 1);
                 throwIfTimedOut('remote_download_failed_response');
+                if (isRemoteFileMissingError(error)) {
+                    return errorResponse(remoteFileMissingMessage('PDF', pdfKey), 'file_missing');
+                }
                 return errorResponse(
                     `Failed to download PDF for ${pdfKey} from remote storage: ${error instanceof Error ? error.message : String(error)}`,
                     'download_failed'

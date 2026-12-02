@@ -6,10 +6,13 @@ import type { ItemValidationState } from '../atoms/itemValidation';
  * shows it (the item-added toast, item chip popups, and source-button
  * tooltips). Keeping the wording in one place stops the surfaces from drifting.
  *
- * Two kinds of failure are distinguished, because they need different language:
- *  - Content failure: a supported kind (PDF/EPUB/text/image) that this instance
- *    couldn't read (scanned, encrypted, corrupt, too long, not downloaded). The
- *    copy names the specific reason, since some are actionable.
+ * Three kinds of failure are distinguished, because they need different language:
+ *  - File problem: this particular file is missing, not downloaded, damaged,
+ *    too large or too long. The copy names that problem and never suggests that
+ *    Beaver can't read the kind of file.
+ *  - Content category: a supported kind Beaver can't read in this form or setup
+ *    (scanned or password-protected PDF, image without a vision model). The copy
+ *    names the category ("Beaver can't read scanned PDF attachments").
  *  - Unsupported type: a kind Beaver doesn't handle (snapshot, Word, video, …).
  *    The copy says the attachment kind isn't supported, grouped by kind.
  *
@@ -50,6 +53,23 @@ const UNSUPPORTED_ATTACHMENT_KIND_LABELS: Partial<Record<ContentKind, string>> =
     archive: 'Archive',
 };
 
+/**
+ * Status codes for a category of file Beaver can't read, rather than a problem
+ * with one file, and the kind adjective naming that category.
+ */
+const CATEGORY_DESCRIPTORS: Readonly<Record<string, string>> = {
+    pdf_needs_ocr: 'scanned PDF',
+    pdf_encrypted: 'password-protected PDF',
+};
+
+/** Nouns for a supported kind's file, composed into "{File} isn't available". */
+const FILE_NOUNS: Partial<Record<ContentKind, string>> = {
+    pdf: 'PDF file',
+    epub: 'EPUB file',
+    text: 'Text file',
+    image: 'Image file',
+};
+
 /** Content kinds whose failure is intrinsic to the file type, not the instance. */
 const TYPE_PROBLEM_KINDS: ReadonlySet<string> = new Set([
     'snapshot', 'linked_url', 'word', 'spreadsheet', 'presentation', 'audio', 'video', 'archive', 'other',
@@ -71,6 +91,21 @@ export function toReadabilityInfo(validation: ItemValidationState | undefined): 
 
 function isTypeProblem(info: AttachmentReadabilityInfo): boolean {
     return !!info.contentKind && TYPE_PROBLEM_KINDS.has(info.contentKind);
+}
+
+/**
+ * True when the issue belongs to this file (missing, damaged, too large or too
+ * long), not to a kind of file Beaver can't read.
+ */
+function isFileProblem(info: AttachmentReadabilityInfo): boolean {
+    if (isTypeProblem(info)) return false;
+    if (info.statusCode && CATEGORY_DESCRIPTORS[info.statusCode]) return false;
+    // An image without a status code is blocked by the model, not the file.
+    return !(info.contentKind === 'image' && !info.statusCode);
+}
+
+function fileNoun(info: AttachmentReadabilityInfo): string {
+    return (info.contentKind && FILE_NOUNS[info.contentKind]) || 'File';
 }
 
 function joinOr(parts: string[]): string {
@@ -125,19 +160,20 @@ export function attachmentIssueLabel(info: AttachmentReadabilityInfo): string {
         case 'pdf_analysis_error':
             return "PDF couldn't be read";
         case 'file_too_large':
-            return 'File is too large to read';
+            return `${fileNoun(info)} is too large to read`;
         case 'file_not_local':
+            return `${fileNoun(info)} isn't available`;
         case 'file_not_local_remote':
-            return "File isn't downloaded";
+            return `${fileNoun(info)} isn't downloaded`;
         case 'epub_no_text':
         case 'epub_invalid':
             return "EPUB couldn't be read";
     }
 
     const kind = info.contentKind;
-    // PDFs over the page limit are blocked without a distinctive status code.
-    if (kind === 'pdf' && info.pageCount != null) {
-        return `PDF is too long (${info.pageCount} pages)`;
+    // PDFs and EPUBs over the page limit are blocked without a distinctive status code.
+    if ((kind === 'pdf' || kind === 'epub') && info.pageCount != null) {
+        return `${kind === 'pdf' ? 'PDF' : 'EPUB'} is too long (${info.pageCount} pages)`;
     }
     if (kind === 'image') {
         return 'Image needs a vision model';
@@ -145,7 +181,8 @@ export function attachmentIssueLabel(info: AttachmentReadabilityInfo): string {
     if (isTypeProblem(info)) {
         return unsupportedKindsLabel([kind!]);
     }
-    return "Couldn't be read";
+    const noun = kind && FILE_NOUNS[kind];
+    return noun ? `${noun} couldn't be read` : "Couldn't be read";
 }
 
 /** Kind adjective composed into "Beaver can't read {X} attachments". */
@@ -170,9 +207,9 @@ const KIND_DESCRIPTOR: Partial<Record<ContentKind, string>> = {
  * and reads naturally; otherwise it is the plain kind. Empty when unknown.
  */
 function attachmentDescriptor(info: AttachmentReadabilityInfo): string {
-    if (info.statusCode === 'pdf_needs_ocr') return 'scanned PDF';
-    if (info.statusCode === 'pdf_encrypted') return 'password-protected PDF';
-    return (info.contentKind && KIND_DESCRIPTOR[info.contentKind]) || '';
+    return (info.statusCode && CATEGORY_DESCRIPTORS[info.statusCode])
+        || (info.contentKind && KIND_DESCRIPTOR[info.contentKind])
+        || '';
 }
 
 export interface RegularItemReadabilitySummary {
@@ -182,9 +219,10 @@ export interface RegularItemReadabilitySummary {
     totalCount: number;
     /**
      * Attachment-scoped headline shown when at least one attachment can't be
-     * read, e.g. "Snapshot attachments are not supported" or "Some scanned PDF
-     * attachments can't be read". Empty when every completed attachment is
-     * readable, there are no attachments, or validation is still in progress.
+     * read, e.g. "Snapshot attachments are not supported", "PDF file isn't
+     * available" or "Some scanned PDF attachments can't be read". Empty when
+     * every completed attachment is readable, there are no attachments, or
+     * validation is still in progress.
      */
     label: string;
 }
@@ -196,7 +234,9 @@ export interface RegularItemReadabilitySummary {
  * usable (organize, tag, cite) even when some attachment content can't be read,
  * so this must not read as an item-level failure. It is produced whenever a
  * completed attachment has an issue, grouping unsupported attachment kinds
- * before falling back to readability language for supported kinds.
+ * before falling back to readability language for supported kinds. When nothing
+ * is readable because of a problem with the file itself, the headline is that
+ * file's issue label, so it never claims Beaver can't read the kind of file.
  */
 export function summarizeRegularItemReadability(
     infos: AttachmentReadabilityInfo[],
@@ -228,6 +268,8 @@ export function summarizeRegularItemReadability(
             label = descriptor
                 ? `Some ${descriptor} attachments can't be read`
                 : "Some attachments can't be read";
+        } else if (isFileProblem(lead)) {
+            label = attachmentIssueLabel(lead);
         } else {
             label = descriptor
                 ? `Beaver can't read ${descriptor} attachments`

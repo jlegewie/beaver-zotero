@@ -29,6 +29,8 @@ import {
     FileAccessDeniedError,
     classifyFileAccess,
     fileAccessDeniedMessage,
+    isRemoteFileMissingError,
+    remoteFileMissingMessage,
 } from '../documentExtraction/attachmentSource';
 import {
     DEFAULT_ATTACHMENT_IMAGE_TIMEOUT_SECONDS,
@@ -180,6 +182,9 @@ export async function handleZoteroAttachmentImageRequest(
             if (!isRemoteOnly) throw error;
             logger(`handleZoteroAttachmentImageRequest: Remote download failed: ${error}`, 1);
             throwIfTimedOut('remote_download_failed_response');
+            if (isRemoteFileMissingError(error)) {
+                return errorResponse(remoteFileMissingMessage('image', imageKey), 'file_missing');
+            }
             return errorResponse(
                 `Failed to download image for ${imageKey} from remote storage: ${error instanceof Error ? error.message : String(error)}`,
                 'download_failed'
