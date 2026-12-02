@@ -149,9 +149,12 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
         attach: 'none',
         prompt: {
             heading: 'What should Beaver search for?',
-            hint: 'Type a topic or research question, or send as is for topics from your library.',
+            hint: 'Type a topic or research question. Examples:',
         },
-        examples: [],
+        examples: [
+            { text: `Key papers on ${TOPIC_PLACEHOLDER}` },
+            { text: `Recent studies and reports on ${TOPIC_PLACEHOLDER}` },
+        ],
         completion: {
             tip: 'The project has its own collection. Attach a collection with @ and Beaver works on its papers.',
             docsUrl: `${DOCS_BASE_URL}/library-management`,
