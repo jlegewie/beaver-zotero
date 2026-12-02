@@ -4,7 +4,7 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { threadEntitiesAtom } from '../atoms/threadList';
 import { showAllThreadInstancesAtom } from '../atoms/ui';
 import type { ThreadData } from '../atoms/threads';
-import { deriveChatAttention, runActivityAtom, shownSessionIdAtom, type ChatAttention } from '../atoms/runActivity';
+import { deriveChatAttention, runActivityAtom, shownSessionIdAtom, unseenChatsAtom, type ChatAttention } from '../atoms/runActivity';
 import { currentZoteroInstanceRef } from '../../src/utils/zoteroInstanceIdentity';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 
@@ -24,7 +24,7 @@ export function useZoteroInstanceRef(): { zoteroUserId: string | null; zoteroLoc
 /**
  * The chats that need the user and the chats responding, in this window: the
  * one derivation behind the active rows the lists have not loaded yet, and
- * the chat-history button's state and counts.
+ * the chat-history button's state and counts (new responses included).
  * Scoped to this Zotero profile unless the window shows every profile's
  * chats, as the lists are.
  */
@@ -34,6 +34,7 @@ export function useChatAttention(): ChatAttention<ThreadData> {
     const showAll = useAtomValue(showAllThreadInstancesAtom);
     const threadId = useAtomValue(currentThreadIdAtom);
     const sessionId = useAtomValue(shownSessionIdAtom);
+    const unseen = useAtomValue(unseenChatsAtom);
     const instanceRef = useZoteroInstanceRef();
     const listed = useCallback(
         (thread: ThreadData) => showAll || !isThreadInstanceMismatch(instanceRef, {
@@ -42,7 +43,7 @@ export function useChatAttention(): ChatAttention<ThreadData> {
         [showAll, instanceRef],
     );
     return useMemo(
-        () => deriveChatAttention({ activity, entities, listed, shown: { threadId, sessionId } }),
-        [activity, entities, listed, threadId, sessionId],
+        () => deriveChatAttention({ activity, entities, listed, shown: { threadId, sessionId }, unseen }),
+        [activity, entities, listed, threadId, sessionId, unseen],
     );
 }

@@ -19,7 +19,8 @@ interface ChatActivityButtonProps {
 
 /**
  * Chat-history button that marks the other chats' state: an animation while
- * one is responding, the awaiting-input dot while one waits for the user.
+ * one is responding, the attention dot while one waits for the user or has a
+ * new response no window showed, as the rows' dot does.
  * Tooltip and accessible name give the counts, from the same derivation as
  * the chat lists (`useChatAttention`).
  */
@@ -34,13 +35,13 @@ const ChatActivityButton: React.FC<ChatActivityButtonProps> = ({
 }) => {
     const { counts } = useChatAttention();
     const working = showActivity && counts.responding > 0;
-    const needsInput = showActivity && counts.needsInput > 0;
+    const attention = showActivity && counts.needsInput + counts.newResponses > 0;
     const summary = showActivity ? chatAttentionSummary(counts) : '';
     const classes = [
         className,
         'chat-activity-button',
         working ? 'chat-activity-working' : '',
-        needsInput ? 'chat-activity-needs-input' : '',
+        attention ? 'chat-activity-attention' : '',
     ].filter(Boolean).join(' ');
     return (
         <Tooltip

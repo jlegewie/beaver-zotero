@@ -12,7 +12,7 @@ import { act } from 'react';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({
-    counts: { responding: 0, needsInput: 0 },
+    counts: { responding: 0, needsInput: 0, newResponses: 0 },
     atCapacity: null as { working: number } | null,
     standalone: false,
     setters: new Map<unknown, ReturnType<typeof vi.fn>>(),
@@ -65,7 +65,7 @@ const button = (showActivity = true) => React.createElement(ChatActivityButton, 
 });
 
 beforeEach(() => {
-    mocks.counts = { responding: 0, needsInput: 0 };
+    mocks.counts = { responding: 0, needsInput: 0, newResponses: 0 };
     mocks.atCapacity = null;
     mocks.standalone = false;
     mocks.setters.clear();
@@ -76,26 +76,34 @@ describe('the chat-history button', () => {
     it('is the plain button while no other chat responds or waits', () => {
         render(button());
         const el = container.querySelector('button')!;
-        expect(el.className).not.toMatch(/chat-activity-(working|needs-input)/);
+        expect(el.className).not.toMatch(/chat-activity-(working|attention)/);
         expect(el.getAttribute('aria-label')).toBe('Show chat history');
     });
 
     it('moves while another chat responds, shows the dot while one waits, and gives the numbers', () => {
-        mocks.counts = { responding: 2, needsInput: 1 };
+        mocks.counts = { responding: 2, needsInput: 1, newResponses: 0 };
         render(button());
         const el = container.querySelector('button')!;
         expect(el.classList.contains('chat-activity-working')).toBe(true);
-        expect(el.classList.contains('chat-activity-needs-input')).toBe(true);
+        expect(el.classList.contains('chat-activity-attention')).toBe(true);
         expect(el.getAttribute('aria-label')).toBe('Show chat history, 2 responding, 1 needs your input');
         expect(container.querySelector('[data-tooltip]')!.getAttribute('data-secondary')).toBe('2 responding · 1 needs your input');
     });
 
+    it('shows the same dot for a new response no window showed, and says so', () => {
+        mocks.counts = { responding: 0, needsInput: 0, newResponses: 2 };
+        render(button());
+        const el = container.querySelector('button')!;
+        expect(el.classList.contains('chat-activity-attention')).toBe(true);
+        expect(el.getAttribute('aria-label')).toBe('Show chat history, 2 new responses');
+    });
+
     it('stays plain where it does not carry the state (the separate window with its list open)', () => {
-        mocks.counts = { responding: 1, needsInput: 1 };
+        mocks.counts = { responding: 1, needsInput: 1, newResponses: 1 };
         render(button(false));
         const el = container.querySelector('button')!;
         expect(el.classList.contains('chat-activity-working')).toBe(false);
-        expect(el.classList.contains('chat-activity-needs-input')).toBe(false);
+        expect(el.classList.contains('chat-activity-attention')).toBe(false);
         expect(el.getAttribute('aria-label')).toBe('Show chat history');
     });
 });

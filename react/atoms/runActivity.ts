@@ -104,9 +104,17 @@ export interface ChatAttention<T> {
     responding: T[];
     /**
      * Per-group counts excluding the shown chat. A running chat without a row
-     * yet (no thread id) still counts.
+     * yet (no thread id) still counts. `newResponses` counts the chats marked
+     * with a new response no window showed (`unseen` 'finished'), as the rows'
+     * attention dot does: neither going nor waiting on the user.
      */
-    counts: { needsInput: number; responding: number };
+    counts: ChatAttentionCounts;
+}
+
+export interface ChatAttentionCounts {
+    needsInput: number;
+    responding: number;
+    newResponses: number;
 }
 
 /**
@@ -115,16 +123,17 @@ export interface ChatAttention<T> {
  * (e.g. another Zotero profile's) are neither listed nor counted; the shown
  * chat is listed but not counted.
  */
-export function deriveChatAttention<T extends AttentionThread>({ activity, entities, listed, shown }: {
+export function deriveChatAttention<T extends AttentionThread>({ activity, entities, listed, shown, unseen = {} }: {
     activity: readonly RunActivity[];
     entities: ReadonlyMap<string, T>;
     listed: (thread: T) => boolean;
     shown: { threadId: string | null; sessionId: string | null };
+    unseen?: UnseenChats;
 }): ChatAttention<T> {
     const live: T[] = [];
     const parked: T[] = [];
     const responding: T[] = [];
-    const counts = { needsInput: 0, responding: 0 };
+    const counts = { needsInput: 0, responding: 0, newResponses: 0 };
     const going = new Set<string>();
     for (const entry of [...activity].sort((a, b) => b.startedAt - a.startedAt)) {
         if (entry.threadId) going.add(entry.threadId);
@@ -144,6 +153,11 @@ export function deriveChatAttention<T extends AttentionThread>({ activity, entit
         parked.push(thread);
         if (thread.id !== shown.threadId) counts.needsInput++;
     }
+    for (const [id, outcome] of Object.entries(unseen)) {
+        const thread = entities.get(id);
+        if (outcome !== 'finished' || !thread || thread.awaitingInput || going.has(id) || !listed(thread) || id === shown.threadId) continue;
+        counts.newResponses++;
+    }
     parked.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return { needsInput: [...live, ...parked], responding, counts };
 }
@@ -160,10 +174,11 @@ export function withActiveChats<T extends { id: string; updatedAt: string }>(row
     return sortThreadsByUpdatedAt([...rows, ...unlisted]);
 }
 
-/** The tooltip line of the chat-history button: "2 responding · 1 needs your input"; '' when nothing is. */
-export function chatAttentionSummary(counts: { needsInput: number; responding: number }): string {
+/** The tooltip line of the chat-history button: "2 responding · 1 needs your input · 1 new response"; '' when nothing is. */
+export function chatAttentionSummary(counts: ChatAttentionCounts): string {
     const parts: string[] = [];
     if (counts.responding > 0) parts.push(`${counts.responding} responding`);
     if (counts.needsInput > 0) parts.push(`${counts.needsInput} ${counts.needsInput === 1 ? 'needs' : 'need'} your input`);
+    if (counts.newResponses > 0) parts.push(`${counts.newResponses} new ${counts.newResponses === 1 ? 'response' : 'responses'}`);
     return parts.join(' · ');
 }

@@ -108,7 +108,7 @@ describe('the limit on chats working at once, from the instance to the composer'
         });
         expect(attention.responding).toEqual([thread]);
         expect(attention.needsInput).toEqual([]);
-        expect(attention.counts).toEqual({ responding: 1, needsInput: 0 });
+        expect(attention.counts).toEqual({ responding: 1, needsInput: 0, newResponses: 0 });
         // The same chat holds the shown chat's Send.
         expect(store.get(sendAtCapacityAtom)).toEqual({ working: 1 });
     });

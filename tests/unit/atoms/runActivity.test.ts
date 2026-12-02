@@ -75,7 +75,7 @@ describe('the chats that need the user and the chats responding', () => {
         });
         expect(attention.needsInput.map((t) => t.id)).toEqual(['q', 'parked-new', 'parked-old']);
         expect(attention.responding.map((t) => t.id)).toEqual(['b', 'a']);
-        expect(attention.counts).toEqual({ needsInput: 3, responding: 2 });
+        expect(attention.counts).toEqual({ needsInput: 3, responding: 2, newResponses: 0 });
     });
 
     it('takes a live run over a stale parked mark: the chat is listed once, by what its session does', () => {
@@ -93,7 +93,7 @@ describe('the chats that need the user and the chats responding', () => {
         });
         expect(attention.responding.map((t) => t.id)).toEqual(['a']);
         expect(attention.needsInput.map((t) => t.id)).toEqual(['parked-new', 'parked-old']);
-        expect(attention.counts).toEqual({ needsInput: 1, responding: 1 });
+        expect(attention.counts).toEqual({ needsInput: 1, responding: 1, newResponses: 0 });
     });
 
     it('counts a new chat the server has not named, and a running chat no list knows yet, without a row', () => {
@@ -106,7 +106,21 @@ describe('the chats that need the user and the chats responding', () => {
         const attention = deriveChatAttention({ activity: [activity('foreign-running', 1)], entities, listed, shown: nothingShown });
         expect(attention.responding).toEqual([]);
         expect(attention.needsInput.map((t) => t.id)).not.toContain('foreign');
-        expect(attention.counts).toEqual({ needsInput: 2, responding: 0 });
+        expect(attention.counts).toEqual({ needsInput: 2, responding: 0, newResponses: 0 });
+    });
+
+    it('counts the chats with a new response no window showed, as their rows mark them', () => {
+        const attention = deriveChatAttention({
+            activity: [activity('b', 1)],
+            entities,
+            listed,
+            shown: { threadId: 'q', sessionId: null },
+            // Counted: a. Not: b responds again, q is shown, parked-new waits
+            // (its dot counts there), foreign is hidden, unknown has no row,
+            // and a failed response shows the alert, not the dot.
+            unseen: { a: 'finished', b: 'finished', q: 'finished', 'parked-new': 'finished', foreign: 'finished', unknown: 'finished', 'parked-old': 'failed' },
+        });
+        expect(attention.counts).toEqual({ needsInput: 2, responding: 1, newResponses: 1 });
     });
 
     it('adds the active chats a list lacks in date order, each chat once, and leaves a complete list as it is', () => {
@@ -130,10 +144,12 @@ describe('the chats that need the user and the chats responding', () => {
     });
 
     it('gives the button the numbers, leaving out a group with none', () => {
-        expect(chatAttentionSummary({ responding: 2, needsInput: 1 })).toBe('2 responding · 1 needs your input');
-        expect(chatAttentionSummary({ responding: 0, needsInput: 3 })).toBe('3 need your input');
-        expect(chatAttentionSummary({ responding: 1, needsInput: 0 })).toBe('1 responding');
-        expect(chatAttentionSummary({ responding: 0, needsInput: 0 })).toBe('');
+        expect(chatAttentionSummary({ responding: 2, needsInput: 1, newResponses: 0 })).toBe('2 responding · 1 needs your input');
+        expect(chatAttentionSummary({ responding: 0, needsInput: 3, newResponses: 0 })).toBe('3 need your input');
+        expect(chatAttentionSummary({ responding: 1, needsInput: 0, newResponses: 0 })).toBe('1 responding');
+        expect(chatAttentionSummary({ responding: 0, needsInput: 1, newResponses: 2 })).toBe('1 needs your input · 2 new responses');
+        expect(chatAttentionSummary({ responding: 0, needsInput: 0, newResponses: 1 })).toBe('1 new response');
+        expect(chatAttentionSummary({ responding: 0, needsInput: 0, newResponses: 0 })).toBe('');
     });
 });
 
