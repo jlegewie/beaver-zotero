@@ -224,11 +224,10 @@ describe('chats that need the user, and chats responding', () => {
 });
 
 describe('a chat whose response ended while no window showed it', () => {
-    it('is bold until opened, with the alert when the response failed, and its label says how it ended', () => {
+    it('carries the alert until opened when the response failed, and its label says how it ended', () => {
         setUnseen({ 'thread-1': 'failed' });
         render();
 
-        expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
         expect(row().querySelector('.thread-unseen-mark')).not.toBeNull();
         expect(row().querySelector('.thread-new-response')).toBeNull();
         expect(rowButton().getAttribute('aria-label')).toBe("Reading list, couldn't finish");
@@ -238,7 +237,6 @@ describe('a chat whose response ended while no window showed it', () => {
         setUnseen({ 'thread-1': 'finished' });
         render();
 
-        expect(row().querySelector('.thread-name-unseen')).not.toBeNull();
         expect(row().querySelector('.thread-new-response')).not.toBeNull();
         expect(row().querySelector('.thread-unseen-mark')).toBeNull();
         expect(rowButton().getAttribute('aria-label')).toBe('Reading list, new response');

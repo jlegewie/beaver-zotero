@@ -45,7 +45,7 @@ function formatCompactTime(utcDateString: string): string {
 
 /** A row of the recent chats, marked by its run. */
 const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadData) => void }> = ({ thread, onSelect }) => {
-    const { status, unseen, words } = useThreadRowMarks(thread);
+    const { status, unseen, words, attention } = useThreadRowMarks(thread);
     const name = thread.name || 'Unnamed conversation';
     return (
         <div
@@ -62,7 +62,7 @@ const RecentChatRow: React.FC<{ thread: ThreadData; onSelect: (thread: ThreadDat
             }}
         >
             <span className="recent-chats-item-title">
-                <span className={`recent-chats-item-name truncate${unseen ? ' thread-name-unseen' : ''}`} dir="auto">
+                <span className={`recent-chats-item-name truncate${attention ? ' thread-name-attention' : ''}`} dir="auto">
                     {name}
                 </span>
                 <ThreadRowMark status={status} unseen={unseen} />

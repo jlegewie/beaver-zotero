@@ -109,7 +109,7 @@ const ThreadRow: React.FC<ThreadRowProps> = ({
     onDelete,
 }) => {
     const name = thread.name || UNNAMED_CHAT;
-    const { status, unseen, words } = useThreadRowMarks(thread);
+    const { status, unseen, words, attention } = useThreadRowMarks(thread);
     const label = [name, ...words].join(', ');
     // Menus render inline, so the row must stay "hovered" while its menu is
     // open even when the pointer travels into the menu.
@@ -218,7 +218,7 @@ const ThreadRow: React.FC<ThreadRowProps> = ({
                 onClick={() => onSelect(thread)}
                 onDoubleClick={() => onStartRename(thread)}
             >
-                <span className={`beaver-window-nav-row-name${unseen ? ' thread-name-unseen' : ''}`} ref={nameRef}>
+                <span className={`beaver-window-nav-row-name${attention ? ' thread-name-attention' : ''}`} ref={nameRef}>
                     <span className="beaver-window-nav-row-name-text">{highlightMatch(name, query)}</span>
                 </span>
             </button>

@@ -234,7 +234,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
             zoteroUserId: thread.zoteroUserId, zoteroLocalId: thread.zoteroLocalId,
         });
         const pinPending = history.isPinPending(thread.id);
-        const { status, unseen, words } = threadRowMarks(activityByThread.get(thread.id), unseenChats[thread.id], thread.awaitingInput);
+        const { status, unseen, words, attention } = threadRowMarks(activityByThread.get(thread.id), unseenChats[thread.id], thread.awaitingInput);
         const label = [
             threadName,
             formatTimeAgo(thread.updatedAt),
@@ -287,7 +287,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                         />
                     ) : (
                         <div className="thread-list-item-title">
-                            <div className={`thread-list-item-name truncate${unseen ? ' thread-name-unseen' : ''}`} dir="auto">
+                            <div className={`thread-list-item-name truncate${attention ? ' thread-name-attention' : ''}`} dir="auto">
                                 {highlightMatch(threadName, activeQuery)}
                             </div>
                             <ThreadRowMark status={status} unseen={unseen} />

@@ -4041,7 +4041,7 @@
     background: var(--fill-senary);
 }
 
-/* The title, and the waiting-chat dot right after it. */
+/* The title, and its row mark right after it. */
 [id^="beaver-pane-"] .thread-list-item-title {
     display: flex;
     align-items: center;
@@ -4228,7 +4228,7 @@
     background: var(--fill-senary);
 }
 
-/* The title, and the waiting-chat dot right after it. */
+/* The title, and its row mark right after it. */
 [id^="beaver-pane-"] .recent-chats-item-title {
     display: flex;
     align-items: center;
@@ -4270,24 +4270,20 @@
     background: var(--accent-blue);
 }
 
+/* A chat with the dot also takes the primary colour for its title, over the
+   grey of the other rows. */
+[id^="beaver-pane-"] .thread-name-attention {
+    color: var(--fill-primary);
+}
+
 /* Centred on Recent's line box, the dot sits above its titles' middle. */
 [id^="beaver-pane-"] .recent-chats-item-title .thread-attention-dot {
     transform: translateY(1px);
 }
 
-/* An unseen response also brings its title forward... */
-[id^="beaver-pane-"] .thread-name-unseen {
-    font-weight: 500;
-    color: var(--fill-primary);
-}
-
-/* ...except in Recent, where the dot alone marks it... */
-[id^="beaver-pane-"] .recent-chats-item-name.thread-name-unseen {
-    font-weight: normal;
-}
-
-/* ...and, in place of the dot when that response failed or was stopped
-   before it finished, a small alert in the grey of the secondary icons. */
+/* In place of the dot, when a response no window showed failed or was
+   stopped before it finished: a small alert in the grey of the secondary
+   icons. */
 [id^="beaver-pane-"] .thread-unseen-mark {
     font-size: 11px;
     color: var(--fill-secondary);
@@ -4632,12 +4628,6 @@
     flex: 1;
     width: auto;
     padding: 6px 8px;
-}
-
-/* Every name here is already in the primary colour, which the sidebar's
-   unseen title gains over its grey rows, so weight alone carries it. */
-#beaver-pane-window .beaver-window-nav-row-name.thread-name-unseen {
-    font-weight: 600;
 }
 
 #beaver-pane-window .beaver-window-nav-row-name {

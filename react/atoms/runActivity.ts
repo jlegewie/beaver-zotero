@@ -74,13 +74,16 @@ export interface ThreadRowMarks {
     unseen: UnseenOutcome | undefined;
     /** The row mark's words for the accessible label ("responding", or else "new response"), as `ThreadRowMark` shows one. */
     words: string[];
+    /** The row shows the attention dot: the chat waits for the user, or has a new response they have not seen. */
+    attention: boolean;
 }
 
 export function threadRowMarks(activity: RunActivity | undefined, unseen: UnseenOutcome | undefined, awaitingInput?: AwaitingInput | null): ThreadRowMarks {
     const status = threadRunStatus(activity, awaitingInput);
     const word = status ? threadRunStatusLabel(status) : unseen ? unseenLabel(unseen).toLowerCase() : '';
     const words = word ? [word] : [];
-    return { status, unseen, words };
+    const attention = status ? status.kind === 'awaiting' : unseen === 'finished';
+    return { status, unseen, words, attention };
 }
 
 /** `threadRowMarks`, subscribed to the activity and unseen atoms. */

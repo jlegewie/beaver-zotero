@@ -45,6 +45,15 @@ describe('a chat\'s mark in a thread list', () => {
         expect(threadRowMarks(undefined, undefined).words).toEqual([]);
     });
 
+    it('marks for attention the rows that show the dot: waiting for the user, or a new response', () => {
+        expect(threadRowMarks(activity('t', 1, { ask_user_question: 1 }), undefined).attention).toBe(true);
+        expect(threadRowMarks(undefined, undefined, { agent_action_approval: 1 }).attention).toBe(true);
+        expect(threadRowMarks(undefined, 'finished').attention).toBe(true);
+        expect(threadRowMarks(activity('t', 1), 'finished').attention).toBe(false);
+        expect(threadRowMarks(undefined, 'failed').attention).toBe(false);
+        expect(threadRowMarks(undefined, undefined).attention).toBe(false);
+    });
+
     it('says how a response no window showed ended', () => {
         expect(unseenLabel('finished')).toBe('New response');
         expect(unseenLabel('failed')).toBe("Couldn't finish");
