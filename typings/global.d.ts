@@ -120,6 +120,9 @@ declare namespace Zotero {
 
         const documentCache: import("../src/services/documentCache").DocumentCache | undefined;
 
+        /** Remote attachment files recently reported missing (404), shared across bundles; see attachmentSource.ts. */
+        const remoteMissingFiles: Map<string, number> | undefined;
+
         const db: {
             /**
              * Initialize the database by creating tables if they don't exist.

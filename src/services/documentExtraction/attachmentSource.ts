@@ -101,6 +101,22 @@ export async function classifyFileAccess<T>(access: Promise<T>): Promise<T> {
     }
 }
 
+/**
+ * True when a remote download failed because remote storage has no copy of the
+ * file (HTTP 404). Zotero marks an attachment for download whenever its
+ * metadata says a file exists, so this is how a file that is missing both
+ * locally and on the server shows up.
+ */
+export function isRemoteFileMissingError(error: unknown): error is PermanentDownloadError {
+    return error instanceof PermanentDownloadError;
+}
+
+/** Agent-facing explanation for a remote download that found no file (`file_missing`). */
+export function remoteFileMissingMessage(fileKind: string, requestKey: string): string {
+    return `The ${fileKind} file for ${requestKey} is not available locally, and remote storage has no copy of it. `
+        + 'The file may never have been synced from the computer it was added on.';
+}
+
 /** Agent-facing explanation for a `file_permission_denied` failure. */
 export function fileAccessDeniedMessage(fileKind: string, requestKey: string): string {
     return `Zotero does not have permission to read the ${fileKind} file for ${requestKey}. `
@@ -274,6 +290,28 @@ const REMOTE_CACHE_MAX = 10;
 // successive handlers in one agent turn do not each re-download it.
 const REMOTE_CACHE_MAX_TOTAL_BYTES = 1000 * 1024 * 1024;
 
+const REMOTE_MISSING_TTL_MS = 5 * 60_000;
+const localRemoteMissingFiles = new Map<string, number>();
+
+/**
+ * Remote files the server recently answered 404 for: attachment and item
+ * version → time of the 404, in insertion (and so expiry) order. Without it
+ * every attach, validation and read of such an item repeats the request.
+ *
+ * The map is owned by the plugin realm (`Zotero.Beaver`), so the renderers'
+ * validation, the agent handlers and an explicit retry share one copy; the
+ * local map only serves a bundle without the plugin instance. It holds
+ * primitives only, so no window realm is kept alive by it.
+ *
+ * Unlike the data cache it is not keyed by content hash: a duplicate
+ * attachment with the same hash may still have its file on the server. The TTL
+ * is short because a 404 can be a sync race (the upload has not landed yet);
+ * the item version also changes once a sync brings the uploaded file's metadata.
+ */
+function remoteMissingFiles(): Map<string, number> {
+    return Zotero.Beaver?.remoteMissingFiles ?? localRemoteMissingFiles;
+}
+
 /**
  * Store a downloaded attachment, evicting expired then oldest entries until it
  * fits both the entry count and the byte budget. A download the caller cannot
@@ -308,6 +346,27 @@ function admitToRemoteCache(cacheKey: string, data: Uint8Array): void {
     remoteDataCache.set(cacheKey, { data, ts: now });
 }
 
+function rememberRemoteMissing(missingKey: string): void {
+    const missing = remoteMissingFiles();
+    const now = Date.now();
+    for (const [key, ts] of missing) {
+        if (now - ts < REMOTE_MISSING_TTL_MS) break;
+        missing.delete(key);
+    }
+    // Re-insert so the entry moves to the end and the map stays in expiry order.
+    missing.delete(missingKey);
+    missing.set(missingKey, now);
+}
+
+/** Forget a cached 404 for an attachment, so an explicit retry asks the server again. */
+export function forgetRemoteFileMissing(libraryId: number, zoteroKey: string): void {
+    const missing = remoteMissingFiles();
+    const prefix = `${libraryId}-${zoteroKey}#`;
+    for (const key of missing.keys()) {
+        if (key.startsWith(prefix)) missing.delete(key);
+    }
+}
+
 async function readRemoteAttachmentData(
     item: Zotero.Item,
     onRemoteFailure?: (error: unknown) => void,
@@ -322,6 +381,16 @@ async function readRemoteAttachmentData(
         cached.ts = Date.now();
         logger(`loadAttachmentData: remote cache hit for ${itemRef} (${(cached.data.length / 1024 / 1024).toFixed(2)}MB)`, 3);
         return cached.data;
+    }
+
+    const missingKey = `${itemRef}#v${item.version || 0}`;
+    const missingAt = remoteMissingFiles().get(missingKey);
+    if (missingAt !== undefined && Date.now() - missingAt < REMOTE_MISSING_TTL_MS) {
+        logger(`loadAttachmentData: remote file recently reported missing for ${itemRef}; not downloading`, 3);
+        // Built in this realm so `isRemoteFileMissingError` recognizes it here.
+        const error = new PermanentDownloadError('File not found on server (404): reported missing in the last few minutes');
+        onRemoteFailure?.(error);
+        throw error;
     }
 
     const inflight = remoteInflight.get(cacheKey);
@@ -340,6 +409,7 @@ async function readRemoteAttachmentData(
         data = await downloadPromise;
         logger(`loadAttachmentData: downloaded remote attachment for ${itemRef} (${(data.length / 1024 / 1024).toFixed(2)}MB in ${Date.now() - startedAt}ms)`, 3);
     } catch (error) {
+        if (isRemoteFileMissingError(error)) rememberRemoteMissing(missingKey);
         onRemoteFailure?.(error);
         throw error;
     } finally {
@@ -421,7 +491,7 @@ export async function loadAttachmentData(args: {
                 kind: 'error',
                 code: 'download_failed',
                 error,
-                permanent: error instanceof PermanentDownloadError,
+                permanent: isRemoteFileMissingError(error),
             };
         }
 
