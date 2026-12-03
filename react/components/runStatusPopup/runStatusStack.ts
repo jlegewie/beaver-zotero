@@ -39,6 +39,8 @@ export interface StackEntry {
     /** What the card is about, so closing it hides exactly that. */
     signature: string;
     awaiting: AwaitingInput | null;
+    /** Its session has a run going (it is in the activity): its card can show and answer what the run does. */
+    live: boolean;
 }
 
 /** A card in the stack, the shown chat's or another chat's. */
@@ -49,6 +51,11 @@ export interface StackCard {
     group: StackGroup;
     /** The card of the chat this sidebar shows. */
     shown: boolean;
+    /**
+     * Another chat whose session has a run going: drawn from that session
+     * (`useOtherChatCard`), with `card` as its summary.
+     */
+    live?: { sessionId: string; threadId: string };
 }
 
 const STATE_RANK: Record<BackgroundState, number> = {
@@ -124,6 +131,7 @@ export function deriveStackEntries({ activity, memory, shown, unseen, carried = 
                 key,
                 signature: `responding:${entry.sessionId}:${key}`,
                 awaiting: null,
+                live: true,
             });
         } else {
             const since = entry.waitingSince ?? entry.startedAt;
@@ -132,8 +140,9 @@ export function deriveStackEntries({ activity, memory, shown, unseen, carried = 
                 threadId: entry.threadId,
                 state: 'needs-input',
                 key: keyOf(entry.sessionId, since),
-                signature: `needs-input:${entry.sessionId}:${since}`,
+                signature: waitSignature(entry.sessionId, { since, revision: memory.waits[entry.sessionId]?.revision ?? 0 }),
                 awaiting: entry.awaiting,
+                live: true,
             });
         }
     }
@@ -145,8 +154,9 @@ export function deriveStackEntries({ activity, memory, shown, unseen, carried = 
             threadId: wait.threadId,
             state: 'needs-input',
             key: keyOf(sessionId, wait.since),
-            signature: `needs-input:${sessionId}:${wait.since}`,
+            signature: waitSignature(sessionId, wait),
             awaiting: wait.awaiting,
+            live: false,
         });
     }
     for (const [sessionId, end] of Object.entries(memory.ends)) {
@@ -159,6 +169,7 @@ export function deriveStackEntries({ activity, memory, shown, unseen, carried = 
             key: keyOf(sessionId, end.at),
             signature: `ended:${sessionId}:${end.at}`,
             awaiting: null,
+            live: false,
         });
     }
     return entries
@@ -181,6 +192,16 @@ export function shownParkedWait({ threadId, activity, memory }: {
     if (!found) return null;
     const [id, wait] = found;
     return { id, wait, key: memory.keys[id] ?? wait.since };
+}
+
+/**
+ * What a waiting chat's card is about: its wait, and the revision of the
+ * cards it waits on (`StackWait.revision`). A card closed here shows again
+ * once the chat asks something more, or an open card is answered elsewhere,
+ * during the same wait, as the shown chat's card does.
+ */
+export function waitSignature(id: string, wait: Pick<StackWait, 'since' | 'revision'>): string {
+    return `needs-input:${id}:${wait.since}:${wait.revision}`;
 }
 
 function compareEntries(a: { key: number; state: BackgroundState; sessionId: string }, b: typeof a): number {

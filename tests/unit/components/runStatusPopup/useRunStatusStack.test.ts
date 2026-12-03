@@ -105,6 +105,18 @@ describe('the status popup stack in a window', () => {
         expect(latest.map((card) => card.id)).toEqual(['chat:c', 'chat:a']);
     });
 
+    it('has the cards of chats with a run going drawn from their sessions, and those of parked chats not', () => {
+        mount();
+        publish([waiting('a', 100, 11_000), responding('b', 12_000)]);
+        expect(latest.map((card) => [card.id, card.live])).toEqual([
+            ['chat:b', { sessionId: 'b', threadId: 'thread-b' }],
+            ['chat:a', { sessionId: 'a', threadId: 'thread-a' }],
+        ]);
+        // Chat a's run parks on its card: it still waits, with no session to read.
+        publish([responding('b', 12_000)]);
+        expect(latest.map((card) => [card.id, card.live])).toEqual([['chat:b', { sessionId: 'b', threadId: 'thread-b' }], ['chat:a', undefined]]);
+    });
+
     it('keeps a parked chat waiting on the user as the shown chat\'s card once opened, until it is answered', () => {
         mount();
         publish([waiting('b', 100, 11_000)]);

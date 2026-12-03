@@ -260,6 +260,33 @@ describe('the instance\'s run sessions', () => {
         expect(beaver().syncPause.releaseOwnerRuns).toHaveBeenCalledWith(`run:${port.sessionId}`);
     });
 
+    it('lets a window answer a chat it does not show through a port that does not keep the chat', async () => {
+        runs.attachWindow('window-1', viewer());
+        const shown = runs.open('window-1', 'thread-1');
+        shown.set('activeRun', streaming());
+        runs.open('window-1', 'thread-2');
+        await flush();
+
+        const port = runs.commandPort('window-1', shown.sessionId)!;
+        expect(port.sessionId).toBe(shown.sessionId);
+        expect((port.get('activeRun') as AgentRun).id).toBe('run-1');
+        // Its commands are the window's: a verdict claim it takes ends with the window.
+        expect(port.set('beginApprovalVerdict')).toBe(true);
+        expect(port.get('approvalVerdictInFlight')).toBe(true);
+        runs.detachWindow('window-1');
+        expect(port.get('approvalVerdictInFlight')).toBe(false);
+        expect(runs.commandPort('window-1', shown.sessionId)).toBeNull();
+
+        // Nothing it took keeps the chat once its run is over.
+        runs.attachWindow('window-2', viewer());
+        expect(runs.commandPort('window-2', shown.sessionId)).not.toBeNull();
+        shown.set('activeRun', { ...streaming(), status: 'completed' });
+        await flush();
+        expect(chatSession(runs, 'thread-1')).toBeNull();
+        expect(runs.commandPort('window-2', shown.sessionId)).toBeNull();
+        expect(runs.commandPort('window-2', 'no-such-session')).toBeNull();
+    });
+
     it('ends an idle chat as soon as nothing views it', () => {
         runs.attachWindow('window-1', viewer());
         const port = runs.open('window-1', 'thread-1');

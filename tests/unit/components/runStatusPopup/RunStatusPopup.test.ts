@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
     card: null as any,
     others: [] as any[],
     stack: null as any[] | null,
+    /** Another chat's full card, by its session; its summary when absent. */
+    otherCards: {} as Record<string, any>,
     batch: null as string | null,
     kind: 'main' as 'main' | 'standalone',
     dispatch: vi.fn(),
@@ -19,6 +21,9 @@ vi.mock('../../../../react/components/runStatusPopup/useRunStatusStack', () => (
         ...(mocks.card ? [{ id: 'shown', card: mocks.card, key: 100, group: 'responding', shown: true }] : []),
         ...mocks.others,
     ],
+}));
+vi.mock('../../../../react/components/runStatusPopup/useOtherChatCard', () => ({
+    useOtherChatCard: (sessionId: string, _threadId: string, summary: unknown) => mocks.otherCards[sessionId] ?? summary,
 }));
 vi.mock('../../../../react/events/eventManager', () => ({ eventManager: { dispatch: mocks.dispatch } }));
 vi.mock('../../../../react/store', () => ({ store: { set: mocks.storeSet } }));
@@ -67,6 +72,7 @@ beforeEach(() => {
     mocks.batch = null;
     mocks.others = [];
     mocks.stack = null;
+    mocks.otherCards = {};
     mocks.dispatch.mockClear();
     mocks.storeSet.mockClear();
     mocks.card = {
@@ -244,6 +250,141 @@ describe('RunStatusPopup stack', () => {
     const cards = () => Array.from(container.querySelectorAll<HTMLElement>('.beaver-run-status-popup__card'));
     const titles = () => cards().map((card) => card.querySelector('.beaver-run-status-popup__title')?.textContent);
     const button = (text: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((candidate) => candidate.textContent?.includes(text));
+
+    it('draws another chat with a run going as its full card, answered right there, in front or fanned out behind', () => {
+        const decide = vi.fn();
+        const waiting = { ...other('a', 'needs-input'), key: 200, live: { sessionId: 'session-a', threadId: 'thread-a' } };
+        mocks.otherCards = {
+            'session-a': {
+                kind: 'approval', runId: 'run-a', threadName: 'Chat a', label: 'Create collection',
+                approveLabel: 'Approve', rejectLabel: 'Reject', decideDisabled: false,
+                onOpen: vi.fn(), onDecide: decide, onDismiss: vi.fn(),
+            },
+        };
+        const shown = { id: 'shown', card: { ...mocks.card, kind: 'running', statusLine: 'Thinking' }, key: 100, group: 'responding', shown: true };
+        mocks.stack = [waiting, shown];
+        render();
+        expect(titles()).toEqual(['Chat a']);
+        act(() => button('Approve')!.click());
+        expect(decide).toHaveBeenCalledExactlyOnceWith(true);
+
+        // Behind the shown chat's card, once the stack fans out.
+        mocks.stack = [shown, { ...waiting, key: 50 }];
+        render();
+        expect(titles()).toEqual(['Test']);
+        act(() => toggle()!.click());
+        expect(titles()).toEqual(['Chat a', 'Test']);
+        act(() => button('Reject')!.click());
+        expect(decide).toHaveBeenLastCalledWith(false);
+    });
+
+    describe('large requests', () => {
+        const live = (id: string, key: number) => ({ ...other(id, 'needs-input'), key, live: { sessionId: `session-${id}`, threadId: `thread-${id}` } });
+        const batchCard = (id: string) => ({
+            kind: 'batch', runId: `run-${id}`, threadName: `Chat ${id}`,
+            approval: { approvalId: `b-${id}`, title: 'Tag 40 items by method', approveLabel: 'Start batch' },
+            onSubmit: vi.fn(), onOpen: vi.fn(), onDismiss: vi.fn(),
+        });
+        const questionCard = (id: string) => ({
+            kind: 'question', runId: `run-${id}`, threadName: `Chat ${id}`,
+            question: { questionId: `q-${id}`, toolcallId: `tc-${id}`, title: null, questions: [{ id: 'q0', question: 'Which period should I cover?', options: [] }] },
+            onSubmit: vi.fn(), onOpen: vi.fn(), onDismiss: vi.fn(),
+        });
+        const shown = () => ({ id: 'shown', card: { ...mocks.card, kind: 'running', statusLine: 'Thinking' }, key: 100, group: 'responding', shown: true });
+        const embedded = (card: HTMLElement) => card.querySelector('.beaver-run-status-popup__embedded');
+        const detail = (card: HTMLElement) => card.querySelector('.beaver-run-status-popup__detail')?.textContent;
+
+        it('draws a batch or a question in full as the front card', () => {
+            mocks.otherCards = { 'session-a': batchCard('a') };
+            mocks.stack = [live('a', 200), shown()];
+            render();
+            expect(container.querySelector('.batch-card')).not.toBeNull();
+            expect(button('Review in chat')).toBeUndefined();
+
+            mocks.otherCards = { 'session-a': questionCard('a') };
+            render();
+            expect(embedded(cards()[0])).not.toBeNull();
+            expect(button('Answer in chat')).toBeUndefined();
+        });
+
+        it('names a batch or a question behind the front card, and sends the user to its chat to answer it', () => {
+            const batch = batchCard('a');
+            const question = questionCard('b');
+            mocks.otherCards = { 'session-a': batch, 'session-b': question };
+            mocks.stack = [shown(), live('a', 60), live('b', 50)];
+            render();
+            act(() => toggle()!.click());
+            expect(titles()).toEqual(['Chat b', 'Chat a', 'Test']);
+            const [questionView, batchView] = cards();
+            expect(container.querySelector('.batch-card')).toBeNull();
+            expect(embedded(questionView)).toBeNull();
+            expect(detail(batchView)).toBe('Tag 40 items by method');
+            expect(detail(questionView)).toBe('Which period should I cover?');
+
+            act(() => button('Review in chat')!.click());
+            expect(batch.onOpen).toHaveBeenCalledOnce();
+            expect(batch.onSubmit).not.toHaveBeenCalled();
+            act(() => button('Answer in chat')!.click());
+            expect(question.onOpen).toHaveBeenCalledOnce();
+        });
+
+        it('keeps the front card\'s request in full as the stack fans out', () => {
+            mocks.otherCards = { 'session-a': questionCard('a') };
+            mocks.stack = [live('a', 200), shown()];
+            render();
+            const [front] = cards();
+            act(() => toggle()!.click());
+            expect(cards().at(-1)).toBe(front);
+            expect(embedded(front)).not.toBeNull();
+            expect(button('Answer in chat')).toBeUndefined();
+        });
+
+        it('names the question by its title, its first question, or what it waits on', () => {
+            const titled = questionCard('a');
+            titled.question = { ...titled.question, title: 'Scope of the review' } as any;
+            const untitled = questionCard('b');
+            untitled.question = { ...untitled.question, questions: [] } as any;
+            mocks.otherCards = { 'session-a': titled, 'session-b': untitled };
+            mocks.stack = [shown(), live('a', 60), live('b', 50)];
+            render();
+            act(() => toggle()!.click());
+            expect(cards().map(detail)).toEqual([
+                'Waiting for your answer to a question',
+                'Scope of the review',
+                'Thinking',
+            ]);
+        });
+
+        it('sends the user to the shown chat from its own question behind another chat\'s card', () => {
+            mocks.card = { ...questionCard('shown'), threadName: 'Test' };
+            mocks.otherCards = { 'session-a': batchCard('a') };
+            mocks.stack = [live('a', 200), { id: 'shown', card: mocks.card, key: 100, group: 'needs-input', shown: true }];
+            render();
+            act(() => toggle()!.click());
+            expect(cards()[0].getAttribute('aria-label')).toBe('Open Beaver: Test');
+            act(() => button('Answer in chat')!.click());
+            expect(mocks.card.onOpen).toHaveBeenCalledOnce();
+            expect(mocks.card.onSubmit).not.toHaveBeenCalled();
+        });
+
+        it('draws every request compact behind the quick prompt\'s composer', () => {
+            mocks.card = { ...questionCard('shown'), threadName: 'Test' };
+            store.set(isQuickPromptOpenAtom, true);
+            mocks.others = [other('a')];
+            render();
+            act(() => toggle()!.click());
+            expect(button('Answer in chat')).toBeDefined();
+            expect(container.querySelector('.beaver-run-status-popup__embedded')).toBeNull();
+        });
+    });
+
+    it('draws another chat whose session is not reachable here as its summary', () => {
+        mocks.stack = [other('a', 'needs-input')];
+        render();
+        expect(titles()).toEqual(['Chat a']);
+        expect(button('Approve')).toBeUndefined();
+        expect(button('Open chat')).toBeDefined();
+    });
 
     it('draws a single card with no edges', () => {
         render();

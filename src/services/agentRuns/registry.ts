@@ -481,6 +481,20 @@ export class InstanceAgentRuns {
     }
 
     /**
+     * A port of `windowId` on session `sessionId`, which the window need not
+     * view: the closed-sidebar popup reads another chat's cards through it
+     * and answers them. It does not hold the session, so the session still
+     * ends once its work does. Commands through it are the window's: notices
+     * they raise show there, and a verdict claim it takes is released when
+     * the window closes. Null when the session or the window is gone.
+     */
+    commandPort(windowId: string, sessionId: string): SessionPort | null {
+        const entry = this.sessions.get(sessionId);
+        if (this.stopped || !entry || entry.session.ended || revoked(entry) || !this.viewers.has(windowId)) return null;
+        return this.portFor(entry, windowId);
+    }
+
+    /**
      * The window closed. Its sessions go on (an idle one leaves the registry);
      * what the window held is released: its holds, an approval-verdict claim,
      * and every wait on its promises (`WindowLifetimes`), so a message it was

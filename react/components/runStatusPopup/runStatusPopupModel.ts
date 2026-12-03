@@ -131,7 +131,9 @@ export type BackgroundState = 'responding' | 'needs-input' | 'finished' | 'faile
 /**
  * A chat other than the one this sidebar shows: responding, waiting on the
  * user, or with a response that ended. It only says so; opening it opens the
- * chat in the sidebar, where it is answered.
+ * chat in the sidebar. While the chat's run goes on, the popup draws the
+ * chat's full card in its place (`useOtherChatCard`), opened and closed as
+ * this one is.
  */
 export interface BackgroundCard extends RunStatusCardBase {
     kind: 'background';

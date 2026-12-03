@@ -54,11 +54,13 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import RunPermissionButton from '../ui/buttons/RunPermissionButton';
 import AskUserQuestionCard from '@beaver/agent-ui/chat/AskUserQuestionCard';
 import BatchApprovalCard from '@beaver/agent-ui/chat/BatchApprovalCard';
+import { LayersIcon } from '@beaver/agent-ui/icons';
 import { RECONNECT_HELD_CAPTION, RECONNECT_UNAVAILABLE_TOOLTIP } from '@beaver/agent-core/transport/connectionFailure';
 import BatchProgressPanel from '../input/BatchProgressPanel';
 import { getAgentActionToolIcon } from '../../host/zotero/components/agentActionViewHelpers';
 import RunPulse from './RunPulse';
 import { useRunStatusStack } from './useRunStatusStack';
+import { useOtherChatCard } from './useOtherChatCard';
 import { applyFrozenOrder, fanStack, foldStack, type StackCard, type StackChip } from './runStatusStack';
 import type {
     ApprovalCard,
@@ -257,6 +259,29 @@ const CreditView: React.FC<{ card: CreditCard }> = ({ card }) => (
 );
 
 /**
+ * A card whose request is too large for a card behind the front one (a
+ * batch to start, a question to answer): what it waits on, and a button that
+ * opens the chat, where the request is answered in full. The front card
+ * draws the request itself.
+ */
+const AnswerInChatView: React.FC<{ card: RunStatusPopupCard; icon: React.FC<React.SVGProps<SVGSVGElement>>; detail: string; action: string }> = ({ card, icon, detail, action }) => (
+    <>
+        <Header
+            card={card}
+            leading={<Mark icon={icon} className="font-color-secondary" />}
+            detail={<span title={detail}>{detail}</span>}
+            detailClassName="font-color-primary"
+        />
+        <div className="beaver-run-status-popup__footer">
+            <div className="flex-1" />
+            <Button variant="outline" style={FOOTER_BUTTON_STYLE} rightIcon={ArrowRightIcon} onClick={card.onOpen}>
+                {action}
+            </Button>
+        </div>
+    </>
+);
+
+/**
  * The batch is approved right here, with the same card the composer shows
  * for it: the backend's title, scope, goal and warnings, the coverage choice,
  * and a field for instructions. The card names the batch itself, so it
@@ -264,13 +289,15 @@ const CreditView: React.FC<{ card: CreditCard }> = ({ card }) => (
  * is blocked on this decision, and Cancel is the way out of it. While the
  * run's connection is recovered both answers are held back, and the card
  * offers Stop instead. Keyed on the request so a new one starts from a fresh
- * draft.
+ * draft. Behind the front card (`compact`), it only names the batch.
  *
  * Its controls are all buttons, links and fields, which the card's click
  * handler leaves alone on its own, so the copy around them still opens
  * Beaver like any other card's background.
  */
-const BatchView: React.FC<{ card: BatchCard }> = ({ card }) => (
+const BatchView: React.FC<{ card: BatchCard; compact: boolean }> = ({ card, compact }) => compact ? (
+    <AnswerInChatView card={card} icon={LayersIcon} detail={card.approval.title} action="Review in chat" />
+) : (
     <div className="beaver-run-status-popup__embedded">
         <BatchApprovalCard
             key={card.approval.approvalId}
@@ -283,11 +310,20 @@ const BatchView: React.FC<{ card: BatchCard }> = ({ card }) => (
     </div>
 );
 
+/** What a question card behind the front one says it asks. */
+function questionSummary(question: QuestionCard['question']): string {
+    const asked = question.title || question.questions[0]?.question;
+    return asked || 'Waiting for your answer to a question';
+}
+
 /**
  * The question is answered right here, with the same card the composer shows
  * for it. Without Stop: a corner popup is not the place to abandon a run.
+ * Behind the front card (`compact`), it only says what it asks.
  */
-const QuestionView: React.FC<{ card: QuestionCard }> = ({ card }) => (
+const QuestionView: React.FC<{ card: QuestionCard; compact: boolean }> = ({ card, compact }) => compact ? (
+    <AnswerInChatView card={card} icon={HelpCircleIcon} detail={questionSummary(card.question)} action="Answer in chat" />
+) : (
     <>
         <Header
             card={card}
@@ -385,10 +421,11 @@ const BACKGROUND_MARK: Record<Exclude<BackgroundState, 'responding' | 'needs-inp
 const AttentionDot: React.FC = () => <span className="thread-attention-dot" aria-hidden="true" />;
 
 /**
- * Another chat: what it is doing, in the chat lists' words. It is not
- * answered here; the card (and, when it waits on the user or ended, its
- * button) opens the chat in the sidebar. The fanned-out stack draws it
- * without the button.
+ * Another chat: what it is doing, in the chat lists' words, for a chat whose
+ * session is not reachable here (its run ended or parked on its cards). The
+ * card (and, when it waits on the user or ended, its button) opens the chat
+ * in the sidebar. The fanned-out stack draws it without the button. A chat
+ * with a run going gets the full card instead (`OtherChatCard`).
  */
 const BackgroundView: React.FC<{ card: BackgroundCard; compact: boolean }> = ({ card, compact }) => {
     const leading = card.state === 'responding'
@@ -426,8 +463,8 @@ const CardView: React.FC<{ card: RunStatusPopupCard; compact: boolean } & WithBa
         case 'running': return <RunningView card={card} batchProgress={batchProgress} />;
         case 'approval': return <ApprovalView card={card} batchProgress={batchProgress} />;
         case 'credit': return <CreditView card={card} />;
-        case 'batch': return <BatchView card={card} />;
-        case 'question': return <QuestionView card={card} />;
+        case 'batch': return <BatchView card={card} compact={compact} />;
+        case 'question': return <QuestionView card={card} compact={compact} />;
         case 'completed': return <CompletedView card={card} />;
         case 'background': return <BackgroundView card={card} compact={compact} />;
     }
@@ -516,6 +553,20 @@ const AnimatedCard: React.FC<{ card: RunStatusPopupCard; shown: boolean; childre
                 {children}
             </div>
         </div>
+    );
+};
+
+/**
+ * Another chat's card while its run goes on: the card the shown chat would
+ * get, read from that chat's session and answered here, or `summary` while
+ * the session cannot be reached.
+ */
+const OtherChatCard: React.FC<{ live: { sessionId: string; threadId: string }; summary: BackgroundCard; compact: boolean }> = ({ live, summary, compact }) => {
+    const card = useOtherChatCard(live.sessionId, live.threadId, summary);
+    return (
+        <AnimatedCard card={card} shown={false}>
+            <CardView card={card} compact={compact} batchProgress={null} />
+        </AnimatedCard>
     );
 };
 
@@ -631,6 +682,8 @@ const StackChips: React.FC<{ chips: StackChip[] }> = ({ chips }) => (
  * stacked with the other chats that are responding, waiting on the user,
  * or have a response no window has shown yet. The newest event
  * is in front (`runStatusStack.ts`); the edges behind it fan the stack out.
+ * Only the front card draws a large request (a batch to start, a question)
+ * in full; behind it, such a card names the request and opens its chat.
  * While the quick prompt is open, its composer (`composer`) is the front
  * card and every chat's card is behind it.
  *
@@ -681,6 +734,9 @@ const RunStatusPopup: React.FC<{ composer?: React.ReactNode }> = ({ composer = n
 
     const renderCard = (stackCard: StackCard) => {
         const { card } = stackCard;
+        if (stackCard.live && card.kind === 'background') {
+            return <OtherChatCard key={stackCard.id} live={stackCard.live} summary={card} compact={stackCard !== front} />;
+        }
         // The panel draws nothing without a batch in flight, and the wrapper is
         // hidden with it (see the stylesheet), so a run without a batch does not
         // pay for the slot.

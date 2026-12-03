@@ -99,6 +99,15 @@ describe('the status popup stack', () => {
         expect(order(entries)).toEqual(['later:responding', 'fill:responding']);
     });
 
+    it('marks the chats with a run going as live, so their cards are drawn from their sessions, and a parked wait or an end as not', () => {
+        const live = stack([[responding('works', 100), waiting('asks', 100, 1_100)]]);
+        expect(live.map((entry) => [entry.sessionId, entry.live])).toEqual([['asks', true], ['works', true]]);
+        const parked = stack([[waiting('parks', 100, 1_100)], []]);
+        expect(parked.map((entry) => entry.live)).toEqual([false]);
+        const ended = stack([[responding('ends', 100)], []], { ended: [{ sessionId: 'ends', outcome: 'finished', at: 1_500, after: 0 }] });
+        expect(ended.map((entry) => [entry.state, entry.live])).toEqual([['finished', false]]);
+    });
+
     it('keeps a chat that parked while waiting until its listed thread no longer waits', () => {
         const snapshots = [[waiting('parks', 100, 1_100)], []];
         expect(order(stack(snapshots))).toEqual(['parks:needs-input']);
@@ -136,10 +145,27 @@ describe('the status popup stack', () => {
         expect(deriveStackEntries({ activity: [], memory: EMPTY_STACK_MEMORY, shown: { sessionId: null, threadId: null }, unseen: { 'thread-old': 'finished' }, dismissed: new Set(), parkedThreadWaits: () => true })).toEqual([]);
     });
 
+    it('shows a closed waiting card again once its chat asks something more in the same wait, but not when its run parks', () => {
+        const asks = waiting('a', 100, 1_100);
+        const [closed] = stack([[asks]]);
+        const dismissed = new Set([closed.signature]);
+        expect(stack([[asks]], { dismissed })).toEqual([]);
+        // Its run parks on the same card: still closed.
+        expect(stack([[asks], []], { dismissed })).toEqual([]);
+        // A second card arrives while the first is still open.
+        const more = { ...asks, awaiting: { ask_user_question: 2 } };
+        expect(order(stack([[asks], [more]], { dismissed }))).toEqual(['a:needs-input']);
+        // Then the first is answered in another window: the second still shows.
+        const [shown] = stack([[asks], [more], [asks]], { dismissed });
+        expect(shown.state).toBe('needs-input');
+        // Closed again, it stays closed as its run parks.
+        expect(stack([[asks], [more], [asks], []], { dismissed: new Set([shown.signature]) })).toEqual([]);
+    });
+
     it('leaves out the chat the sidebar shows, a chat with no id yet, and the cards closed', () => {
         const activity = [responding('shown', 1_100), responding('unnamed', 1_200, null), waiting('closed', 100, 1_300)];
         expect(stack([activity], { shown: { sessionId: 'shown', threadId: null } }).map((entry) => entry.sessionId)).toEqual(['closed']);
-        expect(stack([activity], { shown: { sessionId: null, threadId: 'thread-shown' }, dismissed: new Set(['needs-input:closed:1300']) })).toEqual([]);
+        expect(stack([activity], { shown: { sessionId: null, threadId: 'thread-shown' }, dismissed: new Set(['needs-input:closed:1300:0']) })).toEqual([]);
     });
 
     it('counts the shown chat\'s card as needing the user while it waits on a review', () => {

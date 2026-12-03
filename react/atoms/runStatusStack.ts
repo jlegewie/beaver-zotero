@@ -15,6 +15,8 @@ export interface StackWait {
     threadId: string | null;
     awaiting: AwaitingInput;
     since: number;
+    /** How often the cards it waits on changed during this wait: a card closed here shows again with the next change. */
+    revision: number;
 }
 
 /** A chat whose response ended. */
@@ -53,6 +55,11 @@ function prune(memory: RunStatusStackMemory, live: ReadonlySet<string>, now: num
     return { keys, waits, ends };
 }
 
+function sameAwaiting(a: AwaitingInput, b: AwaitingInput): boolean {
+    const kinds = Object.keys(a);
+    return kinds.length === Object.keys(b).length && kinds.every((kind) => a[kind] === b[kind]);
+}
+
 /** Take in a published activity snapshot. */
 export function noteActivity(memory: RunStatusStackMemory, entries: readonly RunActivity[], now = Date.now()): RunStatusStackMemory {
     const keys = { ...memory.keys };
@@ -74,7 +81,14 @@ export function noteActivity(memory: RunStatusStackMemory, entries: readonly Run
         // leaves. The stack shows a live session by its activity; the wait is
         // retired by the response's end or by its thread no longer waiting.
         if (entry.awaiting && entry.waitingSince) {
-            waits[id] = { threadId: entry.threadId, awaiting: entry.awaiting, since: entry.waitingSince };
+            const previous = waits[id]?.since === entry.waitingSince ? waits[id] : null;
+            const changed = !!previous && !sameAwaiting(previous.awaiting, entry.awaiting);
+            waits[id] = {
+                threadId: entry.threadId,
+                awaiting: entry.awaiting,
+                since: entry.waitingSince,
+                revision: (previous?.revision ?? 0) + (changed ? 1 : 0),
+            };
         }
     }
     return prune({ keys, waits, ends }, new Set(entries.map((entry) => entry.sessionId)), now);

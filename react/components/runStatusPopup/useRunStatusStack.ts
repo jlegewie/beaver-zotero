@@ -31,6 +31,7 @@ import {
     groupOfState,
     orderStack,
     shownParkedWait,
+    waitSignature,
     type StackCard,
 } from './runStatusStack';
 import type { RunStatusPopupCard } from './runStatusPopupModel';
@@ -81,6 +82,7 @@ function useBackgroundCards(enabled: boolean): StackCard[] {
                 onOpen: () => openChatInSidebar(entry.threadId),
                 onDismiss: () => dismiss(entry.signature),
             }),
+            ...(entry.live ? { live: { sessionId: entry.sessionId, threadId: entry.threadId } } : {}),
         }));
     }, [enabled, activity, memory, entities, shownSessionId, shownThreadId, unseen, carried, dismissed, dismiss, deleted]);
 }
@@ -164,13 +166,13 @@ function useShownParkedCard(enabled: boolean): StackCard | null {
 
     useEffect(() => {
         if (!enabled || !threadId || live || parked || !listedAwaiting) return;
-        setMemory((current) => noteWait(current, `thread:${threadId}`, { threadId, awaiting: listedAwaiting, since: Date.now() }));
+        setMemory((current) => noteWait(current, `thread:${threadId}`, { threadId, awaiting: listedAwaiting, since: Date.now(), revision: 0 }));
     }, [enabled, threadId, live, parked, listedAwaiting, setMemory]);
 
     return useMemo(() => {
         // A listed chat that no longer waits was answered or stopped.
         if (!parked || !threadId || (listed && !listedAwaiting)) return null;
-        const signature = `needs-input:${parked.id}:${parked.wait.since}`;
+        const signature = waitSignature(parked.id, parked.wait);
         if (dismissed.has(signature)) return null;
         const card = backgroundCard(
             { sessionId: parked.id, state: 'needs-input', awaiting: listedAwaiting ?? parked.wait.awaiting },

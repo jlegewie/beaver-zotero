@@ -114,4 +114,22 @@ describe('answering every pending approval', () => {
         expect(a.port.set).toHaveBeenCalledExactlyOnceWith('setRunPermissionMode', { runId: 'run-a', fullAccess: true });
         expect(b.port.set).not.toHaveBeenCalled();
     });
+
+    it('answers another chat\'s cards at once, leaving the note preview of the chat on screen alone', async () => {
+        const shown = chat('A', ['a1']);
+        const other = chat('B', ['b1', 'b2']);
+        state.shown = shown.port;
+        const answered = vi.fn();
+        expect(answerApprovalsAtClick({ actionIds: ['b1', 'b2'], approved: false }, answered, other.port as any)).toBe(true);
+        await settle();
+        // The window previews only the chat it shows: nothing was torn down.
+        expect(state.teardown).toBeNull();
+        expect(answered).toHaveBeenCalledExactlyOnceWith(2);
+        expect(other.claimed()).toBe(false);
+        expect(shown.port.set).not.toHaveBeenCalled();
+
+        expect(await setPermissionModeAtClick('run-b', true, other.port as any)).toBe(0);
+        expect(state.teardown).toBeNull();
+        expect(other.port.set).toHaveBeenLastCalledWith('setRunPermissionMode', { runId: 'run-b', fullAccess: true });
+    });
 });

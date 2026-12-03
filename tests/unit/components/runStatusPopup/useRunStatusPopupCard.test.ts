@@ -39,7 +39,12 @@ vi.mock('../../../../react/atoms/ui', async () => {
 });
 vi.mock('../../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
-    return { pendingApprovalsAtom: atom(new Map()) };
+    const { getPendingApprovalIdsCoveredByFullAccess } = await import('../../../../src/services/agentRuns/runApprovalPolicy');
+    const pendingApprovalsAtom = atom(new Map());
+    return {
+        pendingApprovalsAtom,
+        pendingApprovalsCoveredByFullAccessCountAtom: atom((get) => getPendingApprovalIdsCoveredByFullAccess(get(pendingApprovalsAtom).values() as any).length),
+    };
 });
 vi.mock('../../../../react/atoms/agentRunAtoms', async () => {
     const { atom } = await import('jotai');
@@ -67,7 +72,7 @@ vi.mock('../../../../react/host/zotero/editNotePreviewLifecycle', () => ({
     dismissActiveEditNotePreview: mocks.dismissPreview,
 }));
 vi.mock('../../../../react/utils/sourceUtils', () => ({ openNoteByKey: mocks.openNoteByKey }));
-// The chat's session as the popup reaches it at a click: a verdict claims, answers and releases there.
+// The chat's session as the popup reaches it at a click: a verdict claims, answers and releases there, and every other answer goes there.
 vi.mock('../../../../src/services/agentRuns/runSession', async (importOriginal) => {
     let claimed = false;
     const port = {
@@ -77,6 +82,9 @@ vi.mock('../../../../src/services/agentRuns/runSession', async (importOriginal) 
             if (name === 'releaseApprovalVerdict') return void (claimed = false);
             if (name === 'answerPendingApprovals') return mocks.answerPendingApprovals(args);
             if (name === 'setRunPermissionMode') return mocks.setRunPermissionMode(args);
+            if (name === 'sendAskUserQuestionResponse') return mocks.sendQuestionResponse(args);
+            if (name === 'sendCreditConfirmationResponse') return mocks.sendCreditConfirmation(args);
+            if (name === 'sendBatchApprovalResponse') return mocks.sendBatchApproval(args);
         },
     };
     return { ...(await importOriginal<object>()), getSessionPort: () => port };
