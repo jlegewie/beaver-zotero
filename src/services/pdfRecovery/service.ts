@@ -24,6 +24,10 @@
  * A check the user does not finish (the window closed or timed out) leaves
  * the papers of the sites it had not passed for later.
  *
+ * A paper may have several sites, the publisher's first: a repository's copy
+ * (often a preprint) is the fallback. A paper its site does not give moves
+ * on to its next site, which the job then takes the same way.
+ *
  * A background download that got through opens the site to the unattended
  * downloads of chat runs for a while (`SITE_OPEN_MS`). Every download from a
  * site is spaced out (`reserveSiteRequest`), or it starts refusing them.
@@ -60,15 +64,25 @@ export interface PdfRecoveryItemRef {
     itemKey: string;
 }
 
-/** A paper for a job, and the recovery site its PDF comes from. */
-export interface PdfRecoveryJobItem extends PdfRecoveryItemRef {
+/** A recovery site a paper's PDF may come from, and the paper's copy there (`SiteCopy`). */
+export interface PdfRecoverySiteCopy {
     siteHost: string;
     /**
-     * The paper's page on the site, when its import found one there
-     * (`sitePageAmong`): a repository's copy, which the item's own DOI does
-     * not lead to. Without it, the item's DOI link or URL.
+     * The paper's page on the site, when its import found one there: a
+     * repository's copy, which the item's own DOI does not lead to. Without
+     * it, the item's DOI link or URL.
      */
     pageUrl?: string;
+    /** The version of the paper there (`submittedVersion`, ...), which names the PDF's attachment. */
+    version?: string;
+}
+
+/**
+ * A paper for a job: the recovery site its PDF comes from now, and the sites
+ * to try next, in order, when that one does not give it (`recoverableImportCopies`).
+ */
+export interface PdfRecoveryJobItem extends PdfRecoveryItemRef, PdfRecoverySiteCopy {
+    fallbacks?: PdfRecoverySiteCopy[];
 }
 
 export interface PdfRecoveryItemSnapshot extends PdfRecoveryJobItem {
@@ -127,6 +141,8 @@ export interface PdfRecoveryDeps {
 
 interface Job extends PdfRecoveryJobSnapshot {
     generation: number | undefined;
+    /** A check window went before the job was through with it: closed by the user, or timed out. */
+    checkLeft?: boolean;
 }
 
 const challenged = (result: PdfRecoveryFetchResult) => result.status === 'failed' && result.challenged;
@@ -163,18 +179,24 @@ export class InstancePdfRecovery {
      * papers, or ones to try again. Papers on a site that is not one are left
      * out. The card's earlier papers that were added or failed keep their
      * place in the job, so its receipt keeps them; one it left waiting and
-     * does not ask for again leaves the job. A `pageUrl` that does not lead
-     * to the paper's site is dropped. A job already running for `key` is
-     * returned as it is.
+     * does not ask for again leaves the job, and one it asks for again goes
+     * on from the site it had reached. A `pageUrl` that does not lead to its
+     * site is dropped. A job already running for `key` is returned as
+     * it is.
      */
     start(key: string, items: PdfRecoveryJobItem[]): PdfRecoveryJobSnapshot | null {
         const refKey = (item: PdfRecoveryItemRef) => `${item.libraryId}-${item.itemKey}`;
         const wanted = new Map(items.flatMap((item) => {
-            const site = pdfRecoverySite(item.siteHost);
-            if (!site) return [];
-            const pageUrl = item.pageUrl && leadsToSite(site, item.pageUrl) ? { pageUrl: item.pageUrl } : {};
+            const copies = siteCopies([item, ...(item.fallbacks ?? [])]);
+            if (copies.length === 0) return [];
+            const [first, ...rest] = copies;
             const wantedItem: PdfRecoveryItemSnapshot = {
-                libraryId: item.libraryId, itemKey: item.itemKey, siteHost: site.host, ...pageUrl, state: 'waiting', inRun: true,
+                libraryId: item.libraryId,
+                itemKey: item.itemKey,
+                ...first,
+                ...(rest.length > 0 ? { fallbacks: rest } : {}),
+                state: 'waiting',
+                inRun: true,
             };
             return [[refKey(item), wantedItem]];
         }));
@@ -184,7 +206,8 @@ export class InstancePdfRecovery {
             const again = wanted.get(refKey(item));
             if (again) {
                 wanted.delete(refKey(item));
-                return [again];
+                // A paper left waiting resumes from the site it had moved on to.
+                return [item.state === 'waiting' ? { ...item, inRun: true } : again];
             }
             return item.state === 'added' || item.state === 'failed' ? [{ ...item, inRun: false }] : [];
         });
@@ -302,21 +325,35 @@ export class InstancePdfRecovery {
     private async run(job: Job): Promise<void> {
         // Cancelled, or the account changed, while it waited for its turn.
         if (!this.current(job)) return;
-        // The job's sites, in the order of their first paper.
-        const sites = [...new Set(job.items.filter((item) => item.state === 'waiting').map((item) => item.siteHost))]
-            .flatMap((host) => pdfRecoverySite(host) ?? []);
-        // Step 1 (and 3) first, for every site not known to let downloads through.
-        const windowed = sites.filter((site) => this.needsWindow(site));
-        const passed = await this.useWindow(job, windowed);
-        if (!this.current(job)) return;
-        // Then steps 0 and 2: not for a site whose check the window did not pass.
-        for (const site of sites) {
-            if (!this.hasWaiting(job, site) || (windowed.includes(site) && !passed.has(site.host))) continue;
-            await this.downloadInBackground(job, site, passed.has(site.host));
+        // A paper its site does not give moves on to its next site (`fail`),
+        // which a later pass takes when this one did not.
+        let sites = this.waitingSites(job);
+        while (sites.length > 0) {
+            const siteAtStart = new Map(job.items.filter((item) => item.state === 'waiting').map((item) => [item, item.siteHost]));
+            // Step 1 (and 3) first, for every site not known to let downloads through.
+            const windowed = sites.filter((site) => this.needsWindow(site));
+            const passed = await this.useWindow(job, windowed);
             if (!this.current(job)) return;
+            // Then steps 0 and 2: not for a site whose check the window did not pass.
+            for (const site of sites) {
+                if (!this.hasWaiting(job, site) || (windowed.includes(site) && !passed.has(site.host))) continue;
+                await this.downloadInBackground(job, site, passed.has(site.host));
+                if (!this.current(job)) return;
+            }
+            // A check the user left unfinished: its papers are offered again,
+            // and no other window opens. Otherwise papers that moved on to
+            // their next site in this pass get that site in the next one; a
+            // paper still on the site it started the pass on ends the job.
+            if (job.checkLeft || job.items.some((item) => item.state === 'waiting' && siteAtStart.get(item) === item.siteHost)) break;
+            sites = this.waitingSites(job);
         }
-        // A check the user did not finish leaves its papers to be offered again.
         this.finish(job, job.items.some((item) => item.state === 'waiting') ? 'interrupted' : 'done');
+    }
+
+    /** The sites of the job's waiting papers, in the order of their first paper. */
+    private waitingSites(job: Job): PdfRecoverySite[] {
+        return [...new Set(job.items.filter((item) => item.state === 'waiting').map((item) => item.siteHost))]
+            .flatMap((host) => pdfRecoverySite(host) ?? []);
     }
 
     /** Whether the site's papers start in the check window: unless a download got through recently. */
@@ -347,8 +384,8 @@ export class InstancePdfRecovery {
                 this.openUntil.delete(site.host);
                 this.setItem(job, entry, 'waiting');
                 if (!(await this.useWindow(job, [site])).has(site.host)) return;
-                // The window failed this paper: its page leads to another site.
-                if (entry.state !== 'waiting') continue;
+                // The window failed this paper (its page leads to another site), or moved it on to its next site.
+                if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
                 result = await this.download(job, site, entry);
                 if (!this.current(job)) return;
             }
@@ -365,8 +402,14 @@ export class InstancePdfRecovery {
                 await this.useWindow(job, [site]);
                 return;
             }
-            if (result.status === 'added') entry.attachmentKey = result.attachmentKey;
-            this.setItem(job, entry, result.status === 'added' ? 'added' : 'failed');
+            if (result.status === 'added') {
+                entry.attachmentKey = result.attachmentKey;
+                this.setItem(job, entry, 'added');
+            } else if (result.status === 'unavailable') {
+                this.setItem(job, entry, 'failed');
+            } else {
+                this.fail(job, entry);
+            }
         }
     }
 
@@ -394,8 +437,8 @@ export class InstancePdfRecovery {
                     const url = await this.deps.checkUrl(entry);
                     if (!this.current(job)) break;
                     if (!url) {
-                        // Deleted, or its library left the scope.
-                        this.setItem(job, entry, 'failed');
+                        // Deleted, its library left the scope, or it has no page.
+                        this.fail(job, entry);
                         continue;
                     }
                     // A window that downloads loads each paper's page itself.
@@ -416,8 +459,9 @@ export class InstancePdfRecovery {
                     if (outcome === 'clear') passed.add(site.host);
                     if (outcome !== 'elsewhere') break;
                     logger(`pdfRecovery: the page of ${entry.itemKey} does not lead to ${site.name}`, 2);
-                    this.setItem(job, entry, 'failed');
+                    this.fail(job, entry);
                 }
+                if (ended()) job.checkLeft = true;
                 if (ended() || !this.current(job)) return passed;
             }
             return passed;
@@ -467,7 +511,8 @@ export class InstancePdfRecovery {
                 this.setItem(job, entry, 'waiting');
                 return false;
             }
-            this.setItem(job, entry, 'failed');
+            if (result.status === 'unavailable') this.setItem(job, entry, 'failed');
+            else this.fail(job, entry);
         }
         return true;
     }
@@ -522,6 +567,23 @@ export class InstancePdfRecovery {
         return true;
     }
 
+    /**
+     * A paper its site did not give: on to its next site, where it waits,
+     * else failed.
+     */
+    private fail(job: Job, entry: PdfRecoveryItemSnapshot): void {
+        const [next, ...rest] = entry.fallbacks ?? [];
+        if (!next) {
+            this.setItem(job, entry, 'failed');
+            return;
+        }
+        delete entry.pageUrl;
+        delete entry.version;
+        delete entry.fallbacks;
+        Object.assign(entry, next, rest.length > 0 ? { fallbacks: rest } : {});
+        this.setItem(job, entry, 'waiting');
+    }
+
     private setItem(job: Job, entry: PdfRecoveryItemSnapshot, state: PdfRecoveryItemState): void {
         entry.state = state;
         this.publish(job);
@@ -550,4 +612,22 @@ export class InstancePdfRecovery {
             logger(`pdfRecovery: publish failed: ${error}`, 2);
         }
     }
+}
+
+/**
+ * The copies a card asked for, as the job keeps them: on a recovery site, a
+ * page only if it leads there, once per site.
+ */
+function siteCopies(copies: PdfRecoverySiteCopy[]): PdfRecoverySiteCopy[] {
+    const kept = new Map<string, PdfRecoverySiteCopy>();
+    for (const copy of copies) {
+        const site = pdfRecoverySite(copy.siteHost);
+        if (!site || kept.has(site.host)) continue;
+        kept.set(site.host, {
+            siteHost: site.host,
+            ...(copy.pageUrl && leadsToSite(site, copy.pageUrl) ? { pageUrl: copy.pageUrl } : {}),
+            ...(typeof copy.version === 'string' && copy.version ? { version: copy.version } : {}),
+        });
+    }
+    return [...kept.values()];
 }

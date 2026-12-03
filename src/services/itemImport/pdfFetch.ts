@@ -14,7 +14,7 @@ import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolver
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
 import { siteBrowserSource } from '../pdfRecovery/siteBrowserSource';
-import { pdfRecoverySite, siteTakesOaStatus } from '../pdfRecovery/sites';
+import { pdfRecoverySite, publisherFirst, siteCopyAmong, siteTakesOaStatus, type PdfRecoverySite } from '../pdfRecovery/sites';
 import { downloadServerPdf } from '../serverPdfSource';
 import { discardDownloadedFile } from '../pdfAttachmentFetch';
 import { downloadPdfLink, takeResolvedPdf, type PdfLinkDownload } from './pdfLinkImport';
@@ -65,21 +65,25 @@ function guardedPdfSource(candidates: PdfCandidate[]): PdfSource {
 }
 
 /**
- * Beaver's site download (`siteBrowserSource`) at a recovery site that
+ * Beaver's site download (`siteBrowserSource`) at the recovery sites that
  * challenged the downloads tried so far and that a check recently opened
- * (`siteOpen`), for a site Zotero's own requests cannot pass. Only for a work
- * the site gives away, or one whose status is unknown: a paywalled one would
- * spend the site's turns. Null when there is no such site, so the next source
- * is tried.
+ * (`siteOpen`), for sites Zotero's own requests cannot pass: the publisher's
+ * first, then a repository's copy, each from the paper's page there. Only
+ * for a work a site gives away, or one whose status is unknown: a paywalled
+ * one would spend the site's turns. Null when no such site has the file, so
+ * the next source is tried.
  */
-function openSiteBrowserSource(oaStatus: string | null | undefined): PdfSource {
+function openSiteBrowserSource(oaStatus: string | null | undefined, candidates: PdfCandidate[]): PdfSource {
     return async (context) => {
         const recovery = Zotero.Beaver?.pdfRecovery;
-        const site = [...(context.diagnostics?.challengedHosts() ?? [])]
-            .map((host) => pdfRecoverySite(host))
-            .find((candidate) => candidate?.pdfLink && recovery?.siteOpen(candidate)
-                && (oaStatus == null || siteTakesOaStatus(candidate, oaStatus)));
-        return site ? siteBrowserSource(site)(context) : null;
+        const sites = [...new Set([...(context.diagnostics?.challengedHosts() ?? [])].map((host) => pdfRecoverySite(host)))]
+            .filter((site): site is PdfRecoverySite => !!site?.pdfLink && !!recovery?.siteOpen(site)
+                && (oaStatus == null || siteTakesOaStatus(site, oaStatus)));
+        for (const site of publisherFirst(sites)) {
+            const file = await siteBrowserSource(site, siteCopyAmong(site, candidates))(context);
+            if (file) return file;
+        }
+        return null;
     };
 }
 
@@ -167,7 +171,7 @@ export function schedulePdfFetchTask(
                 // Beaver's site download while a check has it open.
                 const sources: PdfSource[] = options.guardedOnly
                     ? [guardedPdfSource(candidates)]
-                    : [zoteroResolverSource(resolvers), openSiteBrowserSource(options.oaStatus)];
+                    : [zoteroResolverSource(resolvers), openSiteBrowserSource(options.oaStatus, candidates)];
                 if (options.oaStatus !== 'closed') sources.push(downloadServerPdf);
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
@@ -216,9 +220,12 @@ export function schedulePdfFetchTask(
                     if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
                         && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
                         const attempts = diagnostics.attempts();
-                        // For the PDF recovery card, before the thread reloads with `blocked_host`.
-                        const blocked = attachedPdf ? undefined
-                            : [...diagnostics.challengedHosts()].map((host) => pdfRecoverySite(host)?.host).find(Boolean);
+                        // For the PDF recovery card, before the thread reloads with `blocked_host`:
+                        // the first challenged site that may recover this work, publishers first,
+                        // else the first one.
+                        const challenged = attachedPdf ? []
+                            : publisherFirst([...diagnostics.challengedHosts()].flatMap((host) => pdfRecoverySite(host) ?? []));
+                        const blocked = (challenged.find((site) => siteTakesOaStatus(site, options.oaStatus)) ?? challenged[0])?.host;
                         if (blocked) Zotero.Beaver.pdfRecovery?.noteBlocked(libraryId, itemKey, blocked);
                         options.onAttachmentResolved?.({
                             threadId: options.threadId,

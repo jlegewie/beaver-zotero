@@ -109,6 +109,11 @@ describe('pdfRecoveryCardModel', () => {
         expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B']);
     });
 
+    it('names the site a paper left waiting had moved on to', () => {
+        const interrupted = job('interrupted', ['waiting'], {}, ['papers.ssrn.com']);
+        expect(pdfRecoveryCardModel([paper('A', true, 'www.thelancet.com')], interrupted)!.text).toBe('SSRN blocked 1 PDF');
+    });
+
     it('offers a paper that needs its PDF only since the job finished, instead of the receipt', () => {
         const finished = job('done', ['added']);
         expect(pdfRecoveryCardModel([paper('A', false)], finished)!.state).toBe('done');
@@ -233,19 +238,23 @@ describe('recoveryCandidates', () => {
         expect(blockedThisSession).toHaveBeenCalledWith(1, 'KEY1');
     });
 
-    it("takes the paper's page on a repository site from the places its import found it free", () => {
+    it("tries the publisher's site first and the repository's copy, with its page and version, after it", () => {
         const pdf_candidates = [
-            { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', source_name: 'The Lancet Planetary Health' },
-            { page_url: 'https://doi.org/10.2139/ssrn.4682996', source_name: 'SSRN Electronic Journal' },
+            { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', version: 'publishedVersion' },
+            { page_url: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' },
         ];
         const result = recoveryCandidates([
-            importAction({ proposed_data: { oa_status: 'gold', publisher_host: 'www.thelancet.com', pdf_candidates }, result_data: { blocked_host: 'papers.ssrn.com' } }),
+            importAction({ proposed_data: { oa_status: 'gold', publisher_host: null, pdf_candidates }, result_data: { blocked_host: 'www.thelancet.com' } }),
+            // An import recorded before The Lancet was a recovery site: SSRN alone.
+            importAction({ id: 'old', proposed_data: { oa_status: 'gold', publisher_host: null, pdf_candidates }, result_data: { zotero_key: 'K2', blocked_host: 'papers.ssrn.com' } }),
             // ScienceDirect's page is the item's own DOI link.
-            importAction({ id: 'sd', proposed_data: { pdf_candidates }, result_data: { zotero_key: 'K2' } }),
+            importAction({ id: 'sd', proposed_data: { pdf_candidates }, result_data: { zotero_key: 'K3' } }),
         ]);
+        const ssrn = { siteHost: 'papers.ssrn.com', pageUrl: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' };
         expect(result).toEqual([
-            { libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'papers.ssrn.com', pageUrl: 'https://doi.org/10.2139/ssrn.4682996' },
-            { libraryRef: 'u', libraryId: 1, itemKey: 'K2', siteHost: 'www.sciencedirect.com' },
+            { libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'www.thelancet.com', fallbacks: [ssrn] },
+            { libraryRef: 'u', libraryId: 1, itemKey: 'K2', ...ssrn },
+            { libraryRef: 'u', libraryId: 1, itemKey: 'K3', siteHost: 'www.sciencedirect.com', fallbacks: [ssrn] },
         ]);
     });
 

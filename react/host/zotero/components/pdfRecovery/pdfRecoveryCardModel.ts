@@ -95,6 +95,8 @@ export function pdfRecoveryCardModel(
     const added = items.filter((item) => item.state === 'added').length;
     const failed = rows.filter((row) => row.state === 'failed');
     const jobState = new Map(items.map((item) => [refKey(item), item.state]));
+    // The site a paper left waiting had reached, which the next job goes on from.
+    const jobSite = new Map(items.map((item) => [refKey(item), item.siteHost]));
     // Papers waiting on a check that no job has had: listed while a job runs too.
     const outside = papers.filter((paper) => paper.needsPdf && !jobState.has(refKey(paper)))
         .map((paper): PdfRecoveryPaperRow => ({ paper }));
@@ -128,7 +130,7 @@ export function pdfRecoveryCardModel(
     // Papers still waiting on a check, which the tray offers first.
     const unchecked = papers.filter((paper) => paper.needsPdf && (!jobState.has(refKey(paper)) || jobState.get(refKey(paper)) === 'waiting'));
     if (unchecked.length > 0) {
-        const blocked = `${sitesSubject(siteNames(unchecked.map((paper) => paper.siteHost)))} blocked ${plural(unchecked.length, 'PDF', 'PDFs')}`;
+        const blocked = `${sitesSubject(siteNames(unchecked.map((paper) => jobSite.get(refKey(paper)) ?? paper.siteHost)))} blocked ${plural(unchecked.length, 'PDF', 'PDFs')}`;
         return {
             state: 'offer',
             text: retryable.length > 0 ? `${blocked} · ${retryable.length} failed` : blocked,

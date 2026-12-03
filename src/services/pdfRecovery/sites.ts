@@ -111,6 +111,13 @@ export const PDF_RECOVERY_SITES: readonly PdfRecoverySite[] = [
         paceMs: 8_000,
     },
     {
+        host: 'www.thelancet.com',
+        domain: 'thelancet.com',
+        name: 'The Lancet',
+        paceMs: 8_000,
+        pdfLink: citationPdfUrl,
+    },
+    {
         host: 'papers.ssrn.com',
         domain: 'ssrn.com',
         name: 'SSRN',
@@ -195,16 +202,33 @@ export function leadsToSite(site: PdfRecoverySite, url: string): boolean {
     return !!doi && !!site.doiPrefix && doi.toLowerCase().startsWith(site.doiPrefix);
 }
 
+/** A place an import found the paper free (`pdf_candidates`): its page, and which version of the paper it holds. */
+export interface FreeCopyCandidate {
+    page_url?: string | null;
+    /** `publishedVersion`, `acceptedVersion` or `submittedVersion`. */
+    version?: string | null;
+}
+
+/** The paper's copy on a recovery site: its page there, when known, and its version. */
+export interface SiteCopy {
+    site: PdfRecoverySite;
+    /** Absent: the item's own DOI link or URL leads there. */
+    pageUrl?: string;
+    version?: string;
+}
+
 /**
- * The paper's page on `site` among the places its import found it free
- * (`pdf_candidates`). A repository's copy has a page of its own, which the
- * item's DOI (the publisher's) does not lead to.
+ * The paper's page on `site` among the places its import found it free, and
+ * the version of the paper there. A repository's copy has a page of its own,
+ * which the item's DOI (the publisher's) does not lead to.
  */
-export function sitePageAmong(
+export function siteCopyAmong(
     site: PdfRecoverySite,
-    candidates: ReadonlyArray<{ page_url?: string | null }> | null | undefined,
-): string | undefined {
-    return candidates?.find((candidate) => !!candidate.page_url && leadsToSite(site, candidate.page_url))?.page_url ?? undefined;
+    candidates: ReadonlyArray<FreeCopyCandidate> | null | undefined,
+): Omit<SiteCopy, 'site'> {
+    const candidate = candidates?.find((entry) => !!entry.page_url && leadsToSite(site, entry.page_url));
+    if (!candidate?.page_url) return {};
+    return { pageUrl: candidate.page_url, ...(candidate.version ? { version: candidate.version } : {}) };
 }
 
 /** Whether the site may recover a work with this OpenAlex status. */
@@ -226,6 +250,36 @@ export function recoverableImportSite(
     const publisherSite = pdfRecoverySite(data?.publisher_host);
     const site = pdfRecoverySite(data?.blocked_host) ?? (publisherSite?.pdfLink ? undefined : publisherSite);
     return site && siteTakesOaStatus(site, data?.oa_status) ? site : undefined;
+}
+
+/** Sites in order, publishers before repositories, whose copy is often a preprint. */
+export function publisherFirst(sites: PdfRecoverySite[]): PdfRecoverySite[] {
+    return [...sites.filter((site) => !site.holdsFreeCopy), ...sites.filter((site) => site.holdsFreeCopy)];
+}
+
+/**
+ * The recovery sites to get an import's PDF from, in order, once its failed
+ * download can be recovered (`recoverableImportSite`): the publisher's own
+ * site first, for the published version, then the repositories holding a
+ * free copy, in the order the import ranked them. Each with the paper's page
+ * there, when the item's own DOI does not lead to it.
+ */
+export function recoverableImportCopies(
+    data: {
+        oa_status?: string | null;
+        publisher_host?: string | null;
+        blocked_host?: string | null;
+        pdf_candidates?: ReadonlyArray<FreeCopyCandidate> | null;
+    } | undefined,
+): SiteCopy[] {
+    const recoverable = recoverableImportSite(data);
+    if (!recoverable) return [];
+    const repositories = (data?.pdf_candidates ?? []).flatMap((candidate) => PDF_RECOVERY_SITES.filter((site) => (
+        site.holdsFreeCopy && !!candidate.page_url && leadsToSite(site, candidate.page_url)
+    )));
+    const sites = [pdfRecoverySite(data?.publisher_host), recoverable, ...repositories]
+        .filter((site): site is PdfRecoverySite => !!site && siteTakesOaStatus(site, data?.oa_status));
+    return [...new Set(publisherFirst(sites))].map((site) => ({ site, ...siteCopyAmong(site, data?.pdf_candidates) }));
 }
 
 /** Titles of challenge pages (Cloudflare, the site's own robot check). */

@@ -20,8 +20,9 @@ import {
     pdfRecoverySiteForUrl,
     doiOfLink,
     leadsToSite,
+    recoverableImportCopies,
     recoverableImportSite,
-    sitePageAmong,
+    siteCopyAmong,
     type PdfRecoverySite,
     type SitePage,
 } from '../../../src/services/pdfRecovery/sites';
@@ -167,16 +168,49 @@ describe("a paper's page on a recovery site", () => {
         expect(leadsToSite(SD, SD_URL)).toBe(true);
     });
 
-    it("takes a repository's own page among the places an import found the paper free", () => {
-        const candidates = [
-            { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', source_name: 'The Lancet Planetary Health' },
-            { page_url: null, url: 'https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=4682996' },
-            { page_url: 'https://trepo.tuni.fi/handle/10024/225456' },
-            { page_url: 'https://doi.org/10.2139/ssrn.4682996', source_name: 'SSRN Electronic Journal' },
-        ];
-        expect(sitePageAmong(SSRN, candidates)).toBe('https://doi.org/10.2139/ssrn.4682996');
-        expect(sitePageAmong(SD, candidates)).toBeUndefined();
-        expect(sitePageAmong(SSRN, undefined)).toBeUndefined();
+    const LANCET_CANDIDATES = [
+        { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', version: 'publishedVersion' },
+        { page_url: null, url: 'https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=4682996' },
+        { page_url: 'https://trepo.tuni.fi/handle/10024/225456', version: 'publishedVersion' },
+        { page_url: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' },
+    ];
+
+    it("takes a repository's own page, and its version, among the places an import found the paper free", () => {
+        expect(siteCopyAmong(SSRN, LANCET_CANDIDATES)).toEqual({ pageUrl: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' });
+        expect(siteCopyAmong(SD, LANCET_CANDIDATES)).toEqual({});
+        expect(siteCopyAmong(SSRN, undefined)).toEqual({});
+    });
+
+    it("tries the publisher's site first and a repository's copy after it", () => {
+        const copies = recoverableImportCopies({ oa_status: 'gold', blocked_host: 'www.thelancet.com', pdf_candidates: LANCET_CANDIDATES });
+        expect(copies.map(({ site, ...copy }) => ({ host: site.host, ...copy }))).toEqual([
+            { host: 'www.thelancet.com' },
+            { host: 'papers.ssrn.com', pageUrl: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' },
+        ]);
+    });
+
+    it('puts the publisher first even when the repository was the site that blocked the download', () => {
+        const copies = recoverableImportCopies({
+            oa_status: 'gold', publisher_host: 'academic.oup.com', blocked_host: 'papers.ssrn.com', pdf_candidates: LANCET_CANDIDATES,
+        });
+        expect(copies.map((copy) => copy.site.host)).toEqual(['academic.oup.com', 'papers.ssrn.com']);
+    });
+
+    it('has no copies for an import the card does not recover, and leaves out sites that do not give the work away', () => {
+        expect(recoverableImportCopies({ oa_status: 'gold', pdf_candidates: LANCET_CANDIDATES })).toEqual([]);
+        expect(recoverableImportCopies(undefined)).toEqual([]);
+        // Green: only the repository holds the free copy.
+        const green = recoverableImportCopies({ oa_status: 'green', publisher_host: 'www.thelancet.com', blocked_host: 'papers.ssrn.com', pdf_candidates: LANCET_CANDIDATES });
+        expect(green.map((copy) => copy.site.host)).toEqual(['papers.ssrn.com']);
+    });
+
+    it('knows The Lancet, whose PDF link the page names', () => {
+        const lancet = pdfRecoverySite('www.thelancet.com')!;
+        expect(lancet.name).toBe('The Lancet');
+        expect(pdfRecoverySiteForUrl('https://www.thelancet.com/journals/lanplh/article/PIIS2542-5196(25)00025-7/fulltext')).toBe(lancet);
+        const html = '<meta name="citation_pdf_url" content="https://www.thelancet.com/pdfs/journals/lanplh/PIIS2542-5196(25)00025-7.pdf" />';
+        expect(lancet.pdfLink!({ url: 'https://www.thelancet.com/journals/lanplh/article/x/fulltext', doi: null, html }))
+            .toBe('https://www.thelancet.com/pdfs/journals/lanplh/PIIS2542-5196(25)00025-7.pdf');
     });
 });
 
@@ -558,6 +592,154 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.windows[0].window.close).toHaveBeenCalled();
         expect(t.fetched()).toEqual([]);
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }] });
+    });
+
+    const LANCET = 'www.thelancet.com';
+    const SSRN_HOST = 'papers.ssrn.com';
+    const SSRN_PAGE = 'https://doi.org/10.2139/ssrn.42';
+    /** A Lancet paper with its SSRN preprint as the fallback. */
+    const withFallback = (itemKey: string): PdfRecoveryJobItem => ({
+        ...item(itemKey, LANCET), fallbacks: [{ siteHost: SSRN_HOST, pageUrl: SSRN_PAGE, version: 'submittedVersion' }],
+    });
+    const pageOf = (ref: PdfRecoveryJobItem) => ref.pageUrl ?? `https://doi.org/10.1016/${ref.itemKey}`;
+
+    it("gets a paper from its next site when its publisher's does not give it, in a later check", async () => {
+        // The copy each download was for, as it was then.
+        const copies: unknown[] = [];
+        const t = setup({ checkUrl: vi.fn(async (ref: PdfRecoveryJobItem) => pageOf(ref)) });
+        const fetch = t.deps.fetch;
+        t.deps.fetch = vi.fn((ref: PdfRecoveryJobItem, ...rest) => {
+            copies.push([ref.siteHost, ref.pageUrl, ref.version]);
+            return fetch(ref, ...rest);
+        });
+        t.results.set('A', [{ status: 'failed', challenged: false }]);
+        t.service.start('answer-1', [withFallback('A')]);
+        await flush();
+        expect(t.deps.openCheck).toHaveBeenCalledWith('https://doi.org/10.1016/A', pdfRecoverySite(LANCET));
+        t.windows[0].state.clear = true;
+        await flush(10);
+        // The Lancet sent no PDF: on to SSRN, whose check is the next window.
+        expect(t.windows).toHaveLength(2);
+        expect(vi.mocked(t.deps.openCheck).mock.calls[1]).toEqual([SSRN_PAGE, pdfRecoverySite(SSRN_HOST)]);
+        expect(t.last()).toMatchObject({ phase: 'checking', checking: { name: 'SSRN' }, items: [{ siteHost: SSRN_HOST, state: 'waiting' }] });
+        expect(t.last().items[0]).not.toHaveProperty('fallbacks');
+        t.windows[1].state.clear = true;
+        await flush(10);
+        expect(copies).toEqual([[LANCET, undefined, undefined], [SSRN_HOST, SSRN_PAGE, 'submittedVersion']]);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added', siteHost: SSRN_HOST }] });
+    });
+
+    it("checks the next site when the paper's page leads elsewhere", async () => {
+        const t = setup({ checkUrl: vi.fn(async (ref: PdfRecoveryJobItem) => pageOf(ref)) });
+        t.service.start('answer-1', [withFallback('A')]);
+        await flush();
+        t.windows[0].state.elsewhere = true;
+        await flush(10);
+        expect(t.windows[0].window.close).toHaveBeenCalled();
+        expect(vi.mocked(t.deps.openCheck).mock.calls[1]).toEqual([SSRN_PAGE, pdfRecoverySite(SSRN_HOST)]);
+        expect(t.fetched()).toEqual([]);
+        t.windows[1].state.clear = true;
+        await flush(10);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added', siteHost: SSRN_HOST }] });
+    });
+
+    it('checks a site again for a paper that moved on to it after its check in this window did not pass', async () => {
+        const t = setup({ checkUrl: vi.fn(async (ref: PdfRecoveryJobItem) => pageOf(ref)) });
+        t.results.set('A', [{ status: 'failed', challenged: false }]);
+        t.service.start('answer-1', [withFallback('A'), item('S', SSRN_HOST)]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        // SSRN's only paper leads elsewhere, so the window does not pass SSRN.
+        expect(t.windows[0].window.show).toHaveBeenCalledWith('https://doi.org/10.1016/S', pdfRecoverySite(SSRN_HOST));
+        t.windows[0].state.elsewhere = true;
+        await flush(10);
+        // The Lancet sent no PDF for A, which moves on to SSRN: a new check there.
+        expect(t.windows).toHaveLength(2);
+        expect(vi.mocked(t.deps.openCheck).mock.calls[1]).toEqual([SSRN_PAGE, pdfRecoverySite(SSRN_HOST)]);
+        t.windows[1].state.clear = true;
+        await flush(10);
+        expect(t.last()).toMatchObject({
+            phase: 'done',
+            items: [{ itemKey: 'A', state: 'added', siteHost: SSRN_HOST }, { itemKey: 'S', state: 'failed' }],
+        });
+    });
+
+    it('goes on from the site a paper had reached when the card asks for it again', async () => {
+        const t = setup({ checkUrl: vi.fn(async (ref: PdfRecoveryJobItem) => pageOf(ref)) });
+        t.results.set('A', [{ status: 'failed', challenged: false }]);
+        t.service.start('answer-1', [withFallback('A')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        // The Lancet sent no PDF; the user closes SSRN's check.
+        t.windows[1].end();
+        await flush(10);
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ siteHost: SSRN_HOST, state: 'waiting' }] });
+        // The card asks again with the paper's full list of sites.
+        t.service.start('answer-1', [withFallback('A')]);
+        await flush();
+        expect(vi.mocked(t.deps.openCheck).mock.calls[2]).toEqual([SSRN_PAGE, pdfRecoverySite(SSRN_HOST)]);
+        t.windows[2].state.clear = true;
+        await flush(10);
+        expect(t.fetched()).toEqual(['A', 'A']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added', siteHost: SSRN_HOST, inRun: true }] });
+    });
+
+    it('opens no other window when the user leaves the check of a site a paper moved on to', async () => {
+        const t = setup({ checkUrl: vi.fn(async (ref: PdfRecoveryJobItem) => (ref.itemKey === 'S' ? null : pageOf(ref))) });
+        t.service.start('answer-1', [item('L', LANCET), item('S', SSRN_HOST), withFallback('A')]);
+        await flush();
+        // Both Lancet pages lead elsewhere: L fails, A moves on to SSRN, whose
+        // check comes next in the same window. S has no page there.
+        t.windows[0].state.elsewhere = true;
+        await flush(10);
+        t.windows[0].state.elsewhere = true;
+        await flush(10);
+        expect(t.windows[0].window.show).toHaveBeenLastCalledWith(SSRN_PAGE, pdfRecoverySite(SSRN_HOST));
+        t.windows[0].end();
+        await flush(10);
+        expect(t.windows).toHaveLength(1);
+        expect(t.last()).toMatchObject({
+            phase: 'interrupted',
+            items: [{ itemKey: 'L', state: 'failed' }, { itemKey: 'S', state: 'failed' }, { itemKey: 'A', siteHost: SSRN_HOST, state: 'waiting' }],
+        });
+    });
+
+    it("does not move on to the next site when the user leaves the publisher's check", async () => {
+        const t = setup();
+        t.service.start('answer-1', [withFallback('A')]);
+        await flush();
+        t.windows[0].end();
+        await flush(10);
+        expect(t.windows).toHaveLength(1);
+        expect(t.fetched()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ siteHost: LANCET, state: 'waiting' }] });
+    });
+
+    it('fails a paper its publisher has no PDF for, without trying its next site', async () => {
+        const t = setup();
+        t.results.set('A', [{ status: 'unavailable' }]);
+        t.service.start('answer-1', [withFallback('A')]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.windows).toHaveLength(1);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed', siteHost: LANCET }] });
+    });
+
+    it('keeps only the next sites it knows, once each, with pages that lead there', () => {
+        const t = setup();
+        const snapshot = t.service.start('answer-1', [{
+            ...item('A', LANCET),
+            fallbacks: [
+                { siteHost: 'www.example.org' },
+                { siteHost: SSRN_HOST, pageUrl: 'https://evil.example/x', version: 'submittedVersion' },
+                { siteHost: LANCET },
+            ],
+        }]);
+        expect(snapshot?.items[0]).toMatchObject({ siteHost: LANCET, fallbacks: [{ siteHost: SSRN_HOST, version: 'submittedVersion' }] });
+        expect(snapshot?.items[0].fallbacks?.[0]).not.toHaveProperty('pageUrl');
     });
 
     it('opens no window when every paper went away', async () => {

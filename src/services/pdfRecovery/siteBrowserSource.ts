@@ -352,8 +352,12 @@ async function waitForSitePage(
     }
 }
 
-/** Keep a downloaded PDF in a private temporary directory, as Zotero's downloads are kept. */
-async function storeFile(bytes: Uint8Array, url: string): Promise<DownloadedFile> {
+/**
+ * Keep a downloaded PDF in a private temporary directory, as Zotero's
+ * downloads are kept. `version` names the attachment, as a resolver's
+ * `articleVersion` does.
+ */
+async function storeFile(bytes: Uint8Array, url: string, version?: string): Promise<DownloadedFile> {
     const directory = (await (Zotero.Attachments as any).createTemporaryStorageDirectory()).path as string;
     const path = PathUtils.join(directory, 'file.pdf');
     try {
@@ -362,7 +366,14 @@ async function storeFile(bytes: Uint8Array, url: string): Promise<DownloadedFile
         await removeDirectory(directory);
         throw error;
     }
-    return { directory, path, url, mimeType: 'application/pdf', accessMethod: SITE_BROWSER_ACCESS_METHOD };
+    return {
+        directory,
+        path,
+        url,
+        mimeType: 'application/pdf',
+        accessMethod: SITE_BROWSER_ACCESS_METHOD,
+        ...(version ? { props: { articleVersion: version } } : {}),
+    };
 }
 
 /**
@@ -375,12 +386,16 @@ async function storeFile(bytes: Uint8Array, url: string): Promise<DownloadedFile
  *
  * @param options.window The check window's `<browser>` to download in, instead of a hidden one.
  * @param options.pageUrl The paper's page on the site, when the item's own DOI does not lead there.
+ * @param options.version The version of the paper there (`submittedVersion`, ...), which names the attachment.
  */
-export function siteBrowserSource(site: PdfRecoverySite, options: { window?: any; pageUrl?: string } = {}): PdfSource {
+export function siteBrowserSource(
+    site: PdfRecoverySite,
+    options: { window?: any; pageUrl?: string; version?: string } = {},
+): PdfSource {
     return async ({ item, signal, assertAccess, diagnostics }) => {
         const pdfLink = site.pdfLink;
         if (!pdfLink) return null;
-        await item.loadDataType('itemData');
+        if (!options.pageUrl) await item.loadDataType('itemData');
         const pageUrl = options.pageUrl ?? itemPageUrl(item);
         if (!pageUrl) return null;
         let host = site.host;
@@ -405,7 +420,7 @@ export function siteBrowserSource(site: PdfRecoverySite, options: { window?: any
             if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
             assertAccess();
             if (!looksLikePdfBytes(bytes)) throw new PdfFetchFailure('not_pdf', `${site.name} sent a file that is not a PDF`);
-            const file = await storeFile(bytes, url || pageUrl);
+            const file = await storeFile(bytes, url || pageUrl, options.version);
             diagnostics?.recordSourceAttempt(SITE_BROWSER_ACCESS_METHOD, host);
             return file;
         } catch (error) {

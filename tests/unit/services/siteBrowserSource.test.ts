@@ -202,7 +202,7 @@ afterEach(() => {
 });
 
 /** Run the source for the OUP paper, letting the fake browser's timers run. */
-async function run(site = OUP, options: { pageUrl?: string } = {}) {
+async function run(site = OUP, options: { pageUrl?: string; version?: string } = {}) {
     const diagnostics = createPdfFetchDiagnostics();
     const pending = siteBrowserSource(site, options)({
         item: ITEM,
@@ -219,6 +219,7 @@ describe('siteBrowserSource', () => {
         const { file, attempts } = await run();
 
         expect(file).toMatchObject({ path: '/tmp/storage/file.pdf', url: PDF_LINK, mimeType: 'application/pdf', accessMethod: SITE_BROWSER_ACCESS_METHOD });
+        expect(file).not.toHaveProperty('props');
         expect(new TextDecoder().decode(written.get('/tmp/storage/file.pdf'))).toBe(PDF_BYTES);
         expect(browsers[0].options).toEqual({ customUserAgent: 'Mozilla/5.0 Firefox' });
         expect(browsers[0].loadedWith.url).toBe(PDF_LINK);
@@ -233,12 +234,13 @@ describe('siteBrowserSource', () => {
         const ssrn = pdfRecoverySite('papers.ssrn.com')!;
         scenario.doiLeadsTo = 'https://www.ssrn.com/abstract=42';
         scenario.pageTitle = 'A paper :: SSRN';
-        const { file } = await run(ssrn, { pageUrl: 'https://doi.org/10.2139/ssrn.42' });
+        const { file } = await run(ssrn, { pageUrl: 'https://doi.org/10.2139/ssrn.42', version: 'submittedVersion' });
 
         expect(browsers[0].requested).toEqual(['https://doi.org/10.2139/ssrn.42']);
         // Built from the SSRN DOI: the page's URL carries no abstract_id.
         expect(browsers[0].loadedWith.url).toBe('https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=42&mirid=1&type=2');
-        expect(file).toMatchObject({ mimeType: 'application/pdf' });
+        // The version names the attachment, as a resolver's `articleVersion` does.
+        expect(file).toMatchObject({ mimeType: 'application/pdf', props: { articleVersion: 'submittedVersion' } });
     });
 
     it("gives up as soon as the paper's page settles on another site", async () => {

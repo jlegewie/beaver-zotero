@@ -9,23 +9,24 @@ import { canOpenCheckWindow } from '../../../../../src/services/pdfRecovery/chec
 import {
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryJobSnapshot,
+    type PdfRecoverySiteCopy,
 } from '../../../../../src/services/pdfRecovery/service';
-import { mayRecoverOaStatus, recoverableImportSite, sitePageAmong } from '../../../../../src/services/pdfRecovery/sites';
+import { mayRecoverOaStatus, recoverableImportCopies } from '../../../../../src/services/pdfRecovery/sites';
 import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
 import { useItemsRevision } from '../importCard/useItemsRevision';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
 import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper } from './pdfRecoveryCardModel';
 
-/** An item an answer imported whose PDF its site's check may have stopped. */
-export interface RecoveryCandidate {
+/**
+ * An item an answer imported whose PDF its site's check may have stopped:
+ * the first recovery site to get it from, and the sites to try after it.
+ */
+export interface RecoveryCandidate extends PdfRecoverySiteCopy {
     libraryRef?: string | null;
     libraryId?: number | null;
     itemKey: string;
-    /** The recovery site whose check stopped it: its main host. */
-    siteHost: string;
-    /** The paper's page on that site, when its import found one there (a repository's copy). */
-    pageUrl?: string;
+    fallbacks?: PdfRecoverySiteCopy[];
 }
 
 export interface PdfRecoveryCardData {
@@ -60,18 +61,21 @@ export function recoveryCandidates(
         // before the thread reloads with it, by this session.
         const blockedHost = result?.blocked_host
             ?? (libraryId != null && result?.zotero_key ? blockedThisSession(libraryId, result.zotero_key) : undefined);
-        const site = recoverableImportSite({
+        // The publisher's site first, then the repositories holding a free copy.
+        const copies = recoverableImportCopies({
             oa_status: importOaStatus(action),
             publisher_host: action.proposed_data.publisher_host,
             blocked_host: blockedHost,
-        });
-        if (!site || !result?.zotero_key) continue;
+            pdf_candidates: action.proposed_data.pdf_candidates,
+        }).map(({ site, pageUrl, version }): PdfRecoverySiteCopy => ({ siteHost: site.host, pageUrl, version }));
+        if (copies.length === 0 || !result?.zotero_key) continue;
+        const [first, ...fallbacks] = copies;
         candidates.push({
             libraryRef: result.library_ref ?? action.proposed_data.library_ref,
             libraryId: result.library_id ?? action.proposed_data.library_id,
             itemKey: result.zotero_key,
-            siteHost: site.host,
-            pageUrl: sitePageAmong(site, action.proposed_data.pdf_candidates),
+            ...first,
+            fallbacks: fallbacks.length > 0 ? fallbacks : undefined,
         });
     }
     return candidates;
@@ -110,6 +114,8 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
             itemKey: candidate.itemKey,
             siteHost: candidate.siteHost,
             pageUrl: candidate.pageUrl,
+            version: candidate.version,
+            fallbacks: candidate.fallbacks,
             needsPdf: !hasPdf && !fetching && libraryAcceptsFiles(libraryId),
             hasPdf,
         });

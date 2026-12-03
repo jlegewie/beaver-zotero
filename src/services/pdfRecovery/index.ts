@@ -71,7 +71,7 @@ async function fetchRecoveryPdf(
         if (options.window && !window) return { status: 'failed', challenged: false };
         // Zotero's download keeps to its own budget (`downloadAttachmentFile`).
         const source: PdfSource = site.pdfLink
-            ? siteBrowserSource(site, { window, pageUrl: ref.pageUrl })
+            ? siteBrowserSource(site, { window, pageUrl: ref.pageUrl, version: ref.version })
             : zoteroResolverSource(buildPdfResolvers(item, {}));
         const outcome = await fetchPdfAttachment(item, [source], signal, assertAccess, diagnostics);
         // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.
