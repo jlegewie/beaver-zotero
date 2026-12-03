@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     downloadServerPdf: vi.fn(),
     isPdfDocument: vi.fn(() => true),
     downloadPdfLink: vi.fn(),
+    siteBrowserSource: vi.fn(),
 }));
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
@@ -21,7 +22,13 @@ vi.mock('../../../src/services/pdfAttachmentFetch', () => ({
     zoteroResolverSource: mocks.zoteroResolverSource,
 }));
 vi.mock('../../../src/services/serverPdfSource', () => ({ downloadServerPdf: mocks.downloadServerPdf }));
-vi.mock('../../../src/utils/attachmentFiles', () => ({ isPdfDocument: mocks.isPdfDocument }));
+vi.mock('../../../src/services/pdfRecovery/siteBrowserSource', () => ({ siteBrowserSource: mocks.siteBrowserSource }));
+vi.mock('../../../src/utils/attachmentFiles', () => ({
+    filterPdfAttachments: async (ids: number[]) => {
+        const items = await Promise.all((ids ?? []).map((id) => Zotero.Items.getAsync(id)));
+        return items.filter((item: any) => item && !item.deleted && mocks.isPdfDocument(item));
+    },
+}));
 vi.mock('../../../src/services/itemImport/pdfLinkImport', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../src/services/itemImport/pdfLinkImport')>()),
     downloadPdfLink: mocks.downloadPdfLink,
@@ -58,7 +65,10 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         await runTask();
 
         const sources = mocks.fetchPdfAttachment.mock.calls[0][1];
-        expect(sources).toEqual([{ resolvers: [{ url: 'https://a.example/x.pdf' }] }, mocks.downloadServerPdf]);
+        expect(sources).toHaveLength(3);
+        expect(sources[0]).toEqual({ resolvers: [{ url: 'https://a.example/x.pdf' }] });
+        expect(sources[1]).toEqual(expect.any(Function));
+        expect(sources[2]).toBe(mocks.downloadServerPdf);
     });
 
     it('does not ask the server for a copy of a paywalled work', async () => {
@@ -66,7 +76,79 @@ describe('schedulePdfFetchTask failure telemetry', () => {
 
         await runTask({ oaStatus: 'closed' });
 
-        expect(mocks.fetchPdfAttachment.mock.calls[0][1]).toEqual([{ resolvers: [{ url: 'https://a.example/x.pdf' }] }]);
+        expect(mocks.fetchPdfAttachment.mock.calls[0][1]).not.toContain(mocks.downloadServerPdf);
+    });
+
+    describe('a recovery site that turned Zotero away', () => {
+        const ready = { signal: new AbortController().signal, assertAccess: () => {} };
+
+        /** The site-download source of a task, run after Zotero's cascade was challenged at `host`. */
+        async function siteSource(host: string | string[], open: boolean, oaStatus: string | null = 'gold', pdfCandidates?: unknown[]) {
+            mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
+            (globalThis as any).Zotero.Beaver.pdfRecovery = { siteOpen: vi.fn(() => open), noteBlocked: vi.fn() };
+            await runTask({ oaStatus, pdfCandidates });
+            const source = mocks.fetchPdfAttachment.mock.calls[0][1][1];
+            const diagnostics = { challengedHosts: () => new Set(Array.isArray(host) ? host : [host]) };
+            const download = vi.fn(async () => ({ path: '/tmp/file.pdf' }));
+            mocks.siteBrowserSource.mockReturnValue(download);
+            const result = await source({ ...ready, item: { ...item, loadDataType: vi.fn() }, diagnostics });
+            return { result, download };
+        }
+
+        it("gets the PDF through Beaver's site download while a check has the site open", async () => {
+            const { result, download } = await siteSource('academic.oup.com', true);
+            expect(result).toEqual({ path: '/tmp/file.pdf' });
+            expect(download).toHaveBeenCalled();
+            expect(mocks.siteBrowserSource).toHaveBeenCalledWith(expect.objectContaining({ host: 'academic.oup.com' }), {});
+        });
+
+        it("tries the publisher's site before a repository's copy, from the copy's own page", async () => {
+            const candidates = [
+                { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', version: 'publishedVersion' },
+                { page_url: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' },
+            ];
+            const first = vi.fn(async () => null);
+            const second = vi.fn(async () => ({ path: '/tmp/ssrn.pdf' }));
+            mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
+            (globalThis as any).Zotero.Beaver.pdfRecovery = { siteOpen: vi.fn(() => true), noteBlocked: vi.fn() };
+            await runTask({ oaStatus: 'gold', pdfCandidates: candidates });
+            const source = mocks.fetchPdfAttachment.mock.calls[0][1][1];
+            mocks.siteBrowserSource.mockReturnValueOnce(first).mockReturnValueOnce(second);
+            // SSRN challenged first, in the attempt order.
+            const diagnostics = { challengedHosts: () => new Set(['papers.ssrn.com', 'www.thelancet.com']) };
+            const result = await source({ ...ready, item: { ...item, loadDataType: vi.fn() }, diagnostics });
+
+            expect(result).toEqual({ path: '/tmp/ssrn.pdf' });
+            expect(mocks.siteBrowserSource.mock.calls).toEqual([
+                [expect.objectContaining({ host: 'www.thelancet.com' }), {}],
+                [expect.objectContaining({ host: 'papers.ssrn.com' }), { pageUrl: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' }],
+            ]);
+        });
+
+        it.each(['closed', 'green'])('spends no turn at the site on a %s work there', async (oaStatus) => {
+            const { result } = await siteSource('academic.oup.com', true, oaStatus);
+            expect(result).toBeNull();
+            expect(mocks.siteBrowserSource).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['a work whose status is unknown', 'academic.oup.com', null],
+            ['a green work on a repository site', 'papers.ssrn.com', 'green'],
+        ])('tries %s', async (_case, host, oaStatus) => {
+            expect((await siteSource(host as string, true, oaStatus)).download).toHaveBeenCalled();
+        });
+
+        it('leaves a closed site to the recovery card', async () => {
+            const { result } = await siteSource('academic.oup.com', false);
+            expect(result).toBeNull();
+            expect(mocks.siteBrowserSource).not.toHaveBeenCalled();
+        });
+
+        it("leaves a site Zotero downloads from itself to Zotero's cascade", async () => {
+            const { result } = await siteSource('www.sciencedirect.com', true);
+            expect(result).toBeNull();
+            expect(mocks.siteBrowserSource).not.toHaveBeenCalled();
+        });
     });
 
     it.each(['gold', null])('keeps the server copy as the fallback for status %s', async (oaStatus) => {
@@ -140,6 +222,67 @@ describe('schedulePdfFetchTask failure telemetry', () => {
             failureReason: 'rate_limited',
             attempts: [{ accessMethod: 'doi', host: 'doi.org', outcome: 'rate_limited', status: 429 }],
         });
+    });
+
+    it("tells the PDF recovery service which site's check stopped a failed download", async () => {
+        const noteBlocked = vi.fn();
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { noteBlocked };
+        mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
+            diagnostics.onAccessMethodStart('doi');
+            diagnostics.onBeforeRequest('https://www.sciencedirect.com/science/article/pii/S1');
+            diagnostics.onRequestError(Object.assign(new Error('skip'), { name: 'ChallengeUrlSkipped' }));
+            return { attachment: null };
+        });
+        const payload = await runTask();
+        expect(noteBlocked).toHaveBeenCalledWith(1, 'ITEM0001', 'www.sciencedirect.com');
+        expect(payload.blockedHost).toBe('www.sciencedirect.com');
+    });
+
+    it("names the publisher whose check stopped a download, or for a green work the repository's", async () => {
+        const noteBlocked = vi.fn();
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { noteBlocked };
+        mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
+            // The repository's copy is one of the import's own candidates, which go before the DOI.
+            for (const url of ['https://papers.ssrn.com/sol3/papers.cfm?abstract_id=1', 'https://www.thelancet.com/journals/x']) {
+                diagnostics.onAccessMethodStart('doi');
+                diagnostics.onBeforeRequest(url);
+                diagnostics.onRequestError(Object.assign(new Error('skip'), { name: 'ChallengeUrlSkipped' }));
+            }
+            return { attachment: null };
+        });
+        expect((await runTask({ oaStatus: 'green' })).blockedHost).toBe('papers.ssrn.com');
+        expect(noteBlocked).toHaveBeenCalledWith(1, 'ITEM0001', 'papers.ssrn.com');
+        // A gold work: the publisher's site, though SSRN's check came first.
+        schedulePdfFetchTask(1, 'ITEM0001', { threadId: 't1', onAttachmentResolved, oaStatus: 'gold' } as any);
+        await mocks.scheduleBackgroundTask.mock.calls[1][2](new AbortController().signal);
+        expect(onAttachmentResolved.mock.calls[1][0].blockedHost).toBe('www.thelancet.com');
+    });
+
+    it('tells the recovery service nothing when the check was on another site', async () => {
+        const noteBlocked = vi.fn();
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { noteBlocked };
+        mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
+            diagnostics.onAccessMethodStart('doi');
+            diagnostics.onBeforeRequest('https://www.jstor.org/x');
+            diagnostics.onRequestError(Object.assign(new Error('skip'), { name: 'ChallengeUrlSkipped' }));
+            return { attachment: null };
+        });
+        await runTask();
+        expect(noteBlocked).not.toHaveBeenCalled();
+    });
+
+    it("names a site by its main host when a journal subdomain's check stopped the download", async () => {
+        const noteBlocked = vi.fn();
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { noteBlocked };
+        mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
+            diagnostics.onAccessMethodStart('doi');
+            diagnostics.onBeforeRequest('https://agupubs.onlinelibrary.wiley.com/doi/10.1029/x');
+            diagnostics.onRequestError({ message: 'HTTP 403', status: 403, xmlhttp: { getResponseHeader: (name: string) => (name === 'cf-mitigated' ? 'challenge' : '') } });
+            return { attachment: null };
+        });
+        const payload = await runTask();
+        expect(noteBlocked).toHaveBeenCalledWith(1, 'ITEM0001', 'onlinelibrary.wiley.com');
+        expect(payload.blockedHost).toBe('onlinelibrary.wiley.com');
     });
 
     it('reports no_attempts when Zotero tried nothing', async () => {

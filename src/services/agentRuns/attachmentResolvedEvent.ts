@@ -11,8 +11,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
-import type { AttachmentResolvedPayload } from '../attachmentResolved';
-import { libraryRefForLibraryID } from '../../utils/libraryIdentity';
+import { attachmentResolvedReport, type AttachmentResolvedPayload } from '../attachmentResolved';
 
 export function emitAttachmentResolved(transport: AgentService, payload: AttachmentResolvedPayload): void {
     if (!payload.threadId) return;
@@ -23,25 +22,5 @@ export function emitAttachmentResolved(transport: AgentService, payload: Attachm
         );
         return;
     }
-    transport.send({
-        type: 'attachment_resolved',
-        thread_id: payload.threadId,
-        action_id: payload.actionId,
-        library_id: payload.libraryId,
-        zotero_key: payload.zoteroKey,
-        library_ref: libraryRefForLibraryID(payload.libraryId) ?? undefined,
-        attachment_status: payload.attachmentStatus,
-        attachment_key: payload.attachmentKey,
-        access_method: payload.accessMethod,
-        elapsed_ms: payload.elapsedMs,
-        failure_reason: payload.failureReason,
-        attempts: payload.attempts?.length
-            ? payload.attempts.map((attempt) => ({
-                access_method: attempt.accessMethod,
-                host: attempt.host,
-                outcome: attempt.outcome,
-                status: attempt.status,
-            }))
-            : undefined,
-    });
+    transport.send({ type: 'attachment_resolved', ...attachmentResolvedReport(payload), thread_id: payload.threadId });
 }

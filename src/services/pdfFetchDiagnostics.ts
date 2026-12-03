@@ -72,6 +72,18 @@ export type PdfFetchFailureReason =
     | 'unsupported_type'
     | 'no_attempts';
 
+/**
+ * A failure a source outside Zotero's resolver cascade has classified
+ * itself: it saw the page, so it knows what stopped it.
+ */
+export class PdfFetchFailure extends Error {
+    /** @param url The page that answered this way, when it says more than the site's host (a check on another host). */
+    constructor(readonly outcome: PdfFailureOutcome, message: string, readonly url?: string) {
+        super(message);
+        this.name = 'PdfFetchFailure';
+    }
+}
+
 interface ClassifiedError {
     outcome: PdfFailureOutcome;
     status?: number;
@@ -88,8 +100,32 @@ function mostInformative<T extends ClassifiedError>(errors: T[]): T | undefined 
     return best;
 }
 
-/** Read a response header from an XHR (`getResponseHeader`) or a fetch `Response` (`headers.get`). */
-function readHeader(response: any, name: string): string {
+/**
+ * Whether a response is a bot check a person can pass: Cloudflare marks every
+ * challenge page it serves (`cf-mitigated: challenge`). A 403 from Cloudflare
+ * without the mark is often the site's own refusal, such as a paywall.
+ * `response` is anything with `getResponseHeader` (an XHR, an HTTP channel)
+ * or `headers.get`.
+ */
+export function isMarkedChallenge(response: unknown): boolean {
+    return readHeader(response, 'cf-mitigated').includes('challenge');
+}
+
+/** The outcome an HTTP error status names, if it names one. */
+export function outcomeOfStatus(status: number): PdfFailureOutcome | undefined {
+    if (status === 429) return 'rate_limited';
+    if (status === 401 || status === 403) return 'forbidden';
+    if (status === 404 || status === 410) return 'not_found';
+    if (status >= 500) return 'server_error';
+    return undefined;
+}
+
+/**
+ * Read a response header, lowercased, from an XHR or a Gecko channel
+ * (`getResponseHeader`) or a fetch `Response` (`headers.get`); '' when it
+ * has none.
+ */
+export function readHeader(response: any, name: string): string {
     try {
         const value = typeof response?.getResponseHeader === 'function'
             ? response.getResponseHeader(name)
@@ -114,7 +150,10 @@ export function classifyRequestError(error: unknown): ClassifiedError {
     const e = error as any;
     const message = String(e?.message ?? '');
 
+    if (e?.name === 'PdfFetchFailure' && PDF_FAILURE_PRIORITY.includes(e.outcome)) return { outcome: e.outcome };
     if (e?.name === 'ChallengeUrlSkipped') return { outcome: 'captcha_skipped' };
+    // Beaver's own pacing held the request back (`SiteBusySkipped`).
+    if (e?.name === 'SiteBusySkipped') return { outcome: 'rate_limited' };
     if (message.startsWith('BrowserRequest:')) return { outcome: 'bot_challenge' };
     if (message === PDF_FETCH_CANCELLED_MESSAGE) return { outcome: 'cancelled' };
 
@@ -129,14 +168,9 @@ export function classifyRequestError(error: unknown): ClassifiedError {
 
     const status = typeof e?.status === 'number' && e.status > 0 ? e.status : undefined;
     if (status !== undefined) {
-        const challenged = readHeader(e.xmlhttp, 'cf-mitigated').includes('challenge')
-            || ((status === 403 || status === 503) && readHeader(e.xmlhttp, 'server').includes('cloudflare'));
-        if (challenged) return { outcome: 'bot_challenge', status };
-        if (status === 429) return { outcome: 'rate_limited', status };
-        if (status === 401 || status === 403) return { outcome: 'forbidden', status };
-        if (status === 404 || status === 410) return { outcome: 'not_found', status };
-        if (status >= 500) return { outcome: 'server_error', status };
-        return { outcome: 'http_error', status };
+        // A 403 or 503 from Cloudflare without the mark is the site's own refusal, such as a paywall.
+        if (isMarkedChallenge(e.xmlhttp)) return { outcome: 'bot_challenge', status };
+        return { outcome: outcomeOfStatus(status) ?? 'http_error', status };
     }
 
     if (isInstance(e, zotero?.HTTP?.TimeoutException)
@@ -156,18 +190,23 @@ function hostOf(url: string): string | undefined {
 }
 
 /**
- * Host of the response an error carries: a fetch `Response` (`url`) or an XHR
+ * URL of the response an error carries: a fetch `Response` (`url`) or an XHR
  * (`responseURL`). Both are the final URL after redirects, which Zotero follows
  * without another `onBeforeRequest`.
  */
-function responseHostOf(error: unknown): string | undefined {
+export function responseUrlOf(error: unknown): string | undefined {
     const response = (error as any)?.xmlhttp;
     try {
         const url = response?.responseURL || response?.url;
-        return typeof url === 'string' && url ? hostOf(url) : undefined;
+        return typeof url === 'string' && url ? url : undefined;
     } catch {
         return undefined;
     }
+}
+
+function responseHostOf(error: unknown): string | undefined {
+    const url = responseUrlOf(error);
+    return url ? hostOf(url) : undefined;
 }
 
 function isDoiResolverHost(host?: string): boolean {
@@ -211,6 +250,12 @@ export interface PdfFetchDiagnostics {
      * after a long cascade is still reported.
      */
     attempts(): PdfFetchAttempt[];
+    /**
+     * Hosts any request was challenged on (`bot_challenge`) or skipped at for
+     * a challenge (`captcha_skipped`). Unlike `attempts()`, which keeps one
+     * error per entry, this counts every error of every entry.
+     */
+    challengedHosts(): Set<string>;
     /**
      * Why the task failed.
      *
@@ -316,6 +361,15 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
                 entry.errors.push({ ...classifyRequestError(error), host });
             }
             entries.push(entry);
+        },
+        challengedHosts() {
+            const hosts = new Set<string>();
+            for (const entry of entries) {
+                for (const error of entry.errors) {
+                    if (error.host && (error.outcome === 'bot_challenge' || error.outcome === 'captcha_skipped')) hosts.add(error.host);
+                }
+            }
+            return hosts;
         },
         attempts() {
             const all = resolve();

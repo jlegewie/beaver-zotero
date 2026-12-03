@@ -1031,11 +1031,12 @@ export const rejectAgentActionAtom = atom(
 
 /**
  * Undo an applied agent action.
- * Updates both UI state and backend.
+ * Updates both UI state and backend; the returned promise settles once the
+ * backend has the undo (or failed to take it).
  */
 export const undoAgentActionAtom = atom(
     null,
-    (_, set, actionId: string) => {
+    (_, set, actionId: string): Promise<void> => {
         // Frontend: Update UI state
         set(threadAgentActionsAtom, (prev: AgentAction[]) => {
             return prev.map((action) => {
@@ -1056,12 +1057,12 @@ export const undoAgentActionAtom = atom(
         // needs to hear.
         forgetUnrecordedResults(set, [actionId]);
         // Backend: Update action state
-        agentActionsService.updateAction(actionId, {
+        return agentActionsService.updateAction(actionId, {
             status: 'undone',
             clear_result_data: true,
             clear_error_message: true,
             clear_error_details: true,
-        }).catch((error) => {
+        }).then(() => undefined, (error) => {
             logger(`undoAgentActionAtom: failed to persist state for action ${actionId}: ${error}`, 1);
         });
     }

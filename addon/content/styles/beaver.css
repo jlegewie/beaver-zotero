@@ -1792,6 +1792,91 @@
     color: var(--fill-tertiary);
 }
 
+/* The import card and, under it while it is closed, the tray of the PDFs a
+   site's check blocked: inset from both sides, square at the top where it
+   meets the card, rounded below. */
+[id^="beaver-pane-"] .import-card-dock {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+[id^="beaver-pane-"] .import-card-tray {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    margin: 0 10px;
+    padding: 6px 0.75rem 6px 0.75rem;
+    border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
+    background-color: var(--beaver-fill-chip);
+    overflow: hidden;
+}
+
+[id^="beaver-pane-"] .import-card-tray-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    /* As tall as the tray's button, so the tray keeps its height without one. */
+    line-height: 20px;
+    font-size: 0.85rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .import-card-tray-progress {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    background-color: var(--accent-blue);
+    transition: width 0.3s ease-in-out;
+}
+
+/* A row's PDF element: a labelled button like the row's others, or grey text. */
+[id^="beaver-pane-"] .import-row-pdf {
+    gap: 3px;
+}
+
+/* Grey text with the button's size and inset, so the row keeps its rhythm. */
+[id^="beaver-pane-"] .import-row-pdf-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px 1px 3px;
+    font-size: 0.9rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .import-row-pdf-status svg {
+    color: var(--fill-tertiary);
+}
+
+/* The open import card's skipped items: a heading, then one line each. */
+[id^="beaver-pane-"] .import-card-section {
+    margin-top: 0.25rem;
+    padding: 0.5rem 0.75rem 0.25rem;
+    border-top: 1px solid var(--fill-quinary);
+    font-size: 0.8rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--fill-tertiary);
+}
+
+[id^="beaver-pane-"] .import-card-skipped-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.25rem 0.75rem;
+}
+
+[id^="beaver-pane-"] .import-card-skipped-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--fill-secondary);
+}
+
 /* The artifact is gone: the reason in grey, nothing to press. */
 [id^="beaver-pane-"] .run-artifact-muted .run-artifact-glyph,
 [id^="beaver-pane-"] .run-artifact-muted .run-artifact-headline {
@@ -1819,6 +1904,9 @@
 @media (prefers-reduced-motion: reduce) {
     [id^="beaver-pane-"] .table-fill-progress-filled,
     [id^="beaver-pane-"] .table-fill-progress-failed {
+        transition: none;
+    }
+    [id^="beaver-pane-"] .import-card-tray-progress {
         transition: none;
     }
 }

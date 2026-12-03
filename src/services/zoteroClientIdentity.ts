@@ -7,16 +7,28 @@
  * itself as the default via `setClientIdentityProvider`.
  */
 
-import { ZOTERO_PLUGIN_CLIENT_TYPE, ZOTERO_PLUGIN_FEATURES } from '@beaver/agent-core/protocol/agentProtocol';
+import { CLIENT_FEATURES, ZOTERO_PLUGIN_CLIENT_TYPE, ZOTERO_PLUGIN_FEATURES } from '@beaver/agent-core/protocol/agentProtocol';
 import { ClientIdentity, setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
 import { buildZoteroInstanceWire } from './zoteroInstanceWire';
 import { extractSchemaVersionsDeclaration } from './documentExtraction/shared/extractionSchemaVersions';
+import { canOpenCheckWindow } from './pdfRecovery/checkWindow';
+
+/**
+ * The features this Zotero declares. The PDF recovery card needs a check
+ * window under a plain browser identity (Zotero 9 and later); without one, the
+ * backend must not point the model to the card.
+ */
+function zoteroClientFeatures(): string[] {
+    return canOpenCheckWindow()
+        ? [...ZOTERO_PLUGIN_FEATURES]
+        : ZOTERO_PLUGIN_FEATURES.filter((feature) => feature !== CLIENT_FEATURES.PDF_RECOVERY);
+}
 
 function resolveZoteroClientIdentity(): ClientIdentity {
     return {
         frontendVersion: Zotero.Beaver?.pluginVersion || '',
         clientType: ZOTERO_PLUGIN_CLIENT_TYPE,
-        clientFeatures: [...ZOTERO_PLUGIN_FEATURES],
+        clientFeatures: zoteroClientFeatures(),
         zoteroInstance: buildZoteroInstanceWire(Zotero.Beaver?.searchableLibraryIds ?? []),
         extractSchemaVersions: extractSchemaVersionsDeclaration(),
     };

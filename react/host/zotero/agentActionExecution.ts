@@ -19,7 +19,7 @@ import { executeEditMetadataAction, undoEditMetadataAction, UndoResult } from '.
 import { executeCreateCollectionAction, undoCreateCollectionAction } from '../../utils/createCollectionActions';
 import { executeOrganizeItemsAction, undoOrganizeItemsAction } from '../../utils/organizeItemsActions';
 import { executeCreateItemActions, undoCreateItemActions } from '../../utils/createItemActions';
-import { executeImportItemActions, undoImportItemActions } from '../../utils/importItemActions';
+import { executeImportItemActions, undoImportItemActions, type ImportTarget } from '../../utils/importItemActions';
 import { executeCreateNoteAction, undoCreateNoteAction } from '../../utils/createNoteActions';
 import { executeManageTagsAction, undoManageTagsAction } from '../../utils/manageTagsActions';
 import { executeManageCollectionsAction, undoManageCollectionsAction } from '../../utils/manageCollectionsActions';
@@ -234,14 +234,25 @@ function unsupportedActionTypeFailures(
  * written again: it is left out before the write and shown as the server has
  * it, and the acknowledgement never replaces a result the server already
  * holds. `skipStaleCheck` is the user's "Apply anyway" for a proposal the
- * library has moved away from.
+ * library has moved away from. `target` is where item imports that name no
+ * library go, captured at the click; without it they go where the user is
+ * looking when they are written. A caller that awaits before calling (as a
+ * batch over several runs does) passes each run's `threadId`, also resolved
+ * at the click.
  */
 export const applyAgentActionsAtom = atom(
     null,
     async (
         get,
         set,
-        { actions, runId, skipStaleCheck = false }: { actions: AgentAction[]; runId: string; skipStaleCheck?: boolean },
+        { actions, runId, skipStaleCheck = false, target, threadId: clickedThreadId }: {
+            actions: AgentAction[];
+            runId: string;
+            skipStaleCheck?: boolean;
+            target?: ImportTarget;
+            /** The run's thread, when the caller resolved it at the click (before awaiting anything). */
+            threadId?: string;
+        },
     ): Promise<ApplyAgentActionsResult> => {
         if (actions.length === 0) return { applied: [], failed: [] };
 
@@ -251,11 +262,18 @@ export const applyAgentActionsAtom = atom(
             return { applied: [], failed: [] };
         }
         // Resolved at the click, before any await can let the view move on.
-        const threadId = getThreadIdForRun(get, runId);
+        const threadId = clickedThreadId ?? getThreadIdForRun(get, runId);
+        const generation = Zotero.Beaver?.account?.getGeneration();
         try {
             const current = await set(withoutActionsAppliedElsewhereAtom, runId, claimed);
             if (current.length === 0) return { applied: [], failed: [] };
-            return await applyClaimedActions(get, set, current, runId, { threadId, skipStaleCheck });
+            // The write takes the account it starts under: one that changed
+            // while the server was read must not receive the click.
+            if (Zotero.Beaver?.account?.getGeneration() !== generation) {
+                logger('agentActionExecution: apply skipped, the account changed', 1);
+                return { applied: [], failed: [] };
+            }
+            return await applyClaimedActions(get, set, current, runId, { threadId, skipStaleCheck, target });
         } finally {
             releaseActions(get, set, claimed);
         }
@@ -273,7 +291,7 @@ async function applyClaimedActions(
     set: Setter,
     claimed: AgentAction[],
     runId: string,
-    { threadId, skipStaleCheck }: { threadId: string | undefined; skipStaleCheck: boolean },
+    { threadId, skipStaleCheck, target }: { threadId: string | undefined; skipStaleCheck: boolean; target?: ImportTarget },
 ): Promise<ApplyAgentActionsResult> {
     const applied: string[] = [];
     const failed: AgentActionFailure[] = [];
@@ -301,7 +319,7 @@ async function applyClaimedActions(
             if (actionsToApply.length === 0) return { applied, failed };
             attempted = actionsToApply;
 
-            const options = { runId, threadId };
+            const options = { runId, threadId, ...target };
             const batchResult = actionType === 'import_item'
                 ? await executeImportItemActions(actionsToApply, options)
                 : await executeCreateItemActions(actionsToApply, options);
@@ -404,8 +422,11 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
             const batchResult = actionType === 'import_item'
                 ? await undoImportItemActions(actionsToUndo)
                 : await undoCreateItemActions(actionsToUndo);
+            // Held until the server has each undo: an apply before then would
+            // read the old applied record and take it for an import made elsewhere.
+            const recorded: Promise<void>[] = [];
             for (const actionId of batchResult.successes) {
-                set(undoAgentActionAtom, actionId);
+                recorded.push(set(undoAgentActionAtom, actionId));
                 undone.push(actionId);
                 const undoneAction = actionsToUndo.find((candidate) => candidate.id === actionId);
                 const externalId = undoneAction ? itemActionExternalId(undoneAction) : undefined;
@@ -417,6 +438,7 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
                 set(setAgentActionsToErrorAtom, [failure.actionId], failure.error, failure.errorDetails);
                 failed.push({ actionId: failure.actionId, error: failure.error, errorDetails: failure.errorDetails });
             }
+            await Promise.all(recorded);
             logger(`agentActionExecution: Undone ${batchResult.successes.length} ${actionType} actions`, 1);
             if (batchResult.failures.length > 0) {
                 logger(`agentActionExecution: Failed to undo ${batchResult.failures.length} ${actionType} actions`, 1);

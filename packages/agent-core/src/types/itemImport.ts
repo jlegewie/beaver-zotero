@@ -181,6 +181,13 @@ export interface ImportItemProposedData {
      */
     oa_status?: string | null;
     /**
+     * Host of the site that serves the work's full text at the publisher
+     * (`www.sciencedirect.com`), from OpenAlex; absent when unknown. Together
+     * with `oa_status`, decides whether a missing PDF can be recovered after
+     * the user passes the site's check.
+     */
+    publisher_host?: string | null;
+    /**
      * Files the record names, attached in this order after the item is
      * written. Absent or null: no known files, so PDF discovery runs. `[]`: the
      * record has no files.
@@ -218,6 +225,18 @@ export interface ImportItemResultData {
     /** library_id-zotero_key of the PDF (or attached file) once available. */
     attachment_key?: string;
     attachment_resolved_at?: string;
+    /**
+     * Host of the site whose human check stopped the PDF download
+     * (`www.sciencedirect.com`), when the download failed on a site the PDF
+     * recovery card handles. Set by the backend from the fetch's attempts.
+     */
+    blocked_host?: string;
+    /**
+     * OpenAlex open-access status of the work its PDF was fetched for, when the
+     * import fetched one. A record prepared afresh at the click (a cited work)
+     * can know it when the stored proposal did not.
+     */
+    oa_status?: string;
     /** library_id-zotero_key of the attached file, when there was one. */
     file_attachment_key?: string;
 }
