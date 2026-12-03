@@ -77,7 +77,8 @@ export type PdfFetchFailureReason =
  * itself: it saw the page, so it knows what stopped it.
  */
 export class PdfFetchFailure extends Error {
-    constructor(readonly outcome: PdfFailureOutcome, message: string) {
+    /** @param url The page that answered this way, when it says more than the site's host (a check on another host). */
+    constructor(readonly outcome: PdfFailureOutcome, message: string, readonly url?: string) {
         super(message);
         this.name = 'PdfFetchFailure';
     }
@@ -97,6 +98,26 @@ function mostInformative<T extends ClassifiedError>(errors: T[]): T | undefined 
         }
     }
     return best;
+}
+
+/**
+ * Whether a response is a bot check a person can pass: Cloudflare marks every
+ * challenge page it serves (`cf-mitigated: challenge`). A 403 from Cloudflare
+ * without the mark is often the site's own refusal, such as a paywall.
+ * `response` is anything with `getResponseHeader` (an XHR, an HTTP channel)
+ * or `headers.get`.
+ */
+export function isMarkedChallenge(response: unknown): boolean {
+    return readHeader(response, 'cf-mitigated').includes('challenge');
+}
+
+/** The outcome an HTTP error status names, if it names one. */
+export function outcomeOfStatus(status: number): PdfFailureOutcome | undefined {
+    if (status === 429) return 'rate_limited';
+    if (status === 401 || status === 403) return 'forbidden';
+    if (status === 404 || status === 410) return 'not_found';
+    if (status >= 500) return 'server_error';
+    return undefined;
 }
 
 /** Read a response header from an XHR (`getResponseHeader`) or a fetch `Response` (`headers.get`). */
@@ -143,14 +164,10 @@ export function classifyRequestError(error: unknown): ClassifiedError {
 
     const status = typeof e?.status === 'number' && e.status > 0 ? e.status : undefined;
     if (status !== undefined) {
-        const challenged = readHeader(e.xmlhttp, 'cf-mitigated').includes('challenge')
+        const challenged = isMarkedChallenge(e.xmlhttp)
             || ((status === 403 || status === 503) && readHeader(e.xmlhttp, 'server').includes('cloudflare'));
         if (challenged) return { outcome: 'bot_challenge', status };
-        if (status === 429) return { outcome: 'rate_limited', status };
-        if (status === 401 || status === 403) return { outcome: 'forbidden', status };
-        if (status === 404 || status === 410) return { outcome: 'not_found', status };
-        if (status >= 500) return { outcome: 'server_error', status };
-        return { outcome: 'http_error', status };
+        return { outcome: outcomeOfStatus(status) ?? 'http_error', status };
     }
 
     if (isInstance(e, zotero?.HTTP?.TimeoutException)
@@ -170,18 +187,23 @@ function hostOf(url: string): string | undefined {
 }
 
 /**
- * Host of the response an error carries: a fetch `Response` (`url`) or an XHR
+ * URL of the response an error carries: a fetch `Response` (`url`) or an XHR
  * (`responseURL`). Both are the final URL after redirects, which Zotero follows
  * without another `onBeforeRequest`.
  */
-function responseHostOf(error: unknown): string | undefined {
+export function responseUrlOf(error: unknown): string | undefined {
     const response = (error as any)?.xmlhttp;
     try {
         const url = response?.responseURL || response?.url;
-        return typeof url === 'string' && url ? hostOf(url) : undefined;
+        return typeof url === 'string' && url ? url : undefined;
     } catch {
         return undefined;
     }
+}
+
+function responseHostOf(error: unknown): string | undefined {
+    const url = responseUrlOf(error);
+    return url ? hostOf(url) : undefined;
 }
 
 function isDoiResolverHost(host?: string): boolean {

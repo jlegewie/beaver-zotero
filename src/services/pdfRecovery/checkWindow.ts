@@ -5,13 +5,16 @@
  * identity: Cloudflare's widget loops when the user agent names Zotero. The
  * window says when its page looks like the site's own (`looksClear`): the
  * check, if the site showed one, is passed; or when the paper's page led to
- * another site instead (`landedElsewhere`). A recovery job then moves the
+ * another site instead (`landedElsewhere`). A page counts as a check by what
+ * the site answered (`isCheckPage`), not only by its title, which the site
+ * words in the user's language. A recovery job then moves the
  * window on to its next site (`show`), or has it download a site's PDFs
  * itself (its `browser`) when only the window gets past that site's check.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getSystemTimers, systemDelay } from '../../utils/systemTimers';
+import { isCheckPage, watchPageResponses, type PageResponse } from './pageResponses';
 import { isOtherSitePage, isSitePage, OFF_SITE_MS, type PdfRecoverySite } from './sites';
 
 /** How long the user has to pass a check, or the window to make progress. */
@@ -60,11 +63,15 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
     let staleLocation: string | null = null;
     /** The page's location at the last look. */
     let lastLocation = '';
+    /** The latest top-level response the window's browser got. */
+    let lastResponse: PageResponse | null = null;
+    let stopWatching: (() => void) | null = null;
 
     const finish = () => {
         if (done) return;
         done = true;
         timers.clearTimeout(deadline);
+        stopWatching?.();
         try {
             if (win && !win.closed) win.close();
         } catch { /* already gone */ }
@@ -94,11 +101,19 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
     // The viewer sets its browser up (identity, then its first page) in its
     // load handler, which marks the window with `viewerOriginalURI`. Nothing
     // else may load into that browser before: it would go under Zotero's identity.
+    // Its responses are watched from the moment the browser exists, so the
+    // answer to the first page counts too.
+    const watch = () => {
+        const page = stopWatching ? null : element();
+        if (page) stopWatching = watchPageResponses(page, (response) => { lastResponse = response; });
+    };
     const ready = (async () => {
         while (!done && !(win && (win as any).viewerOriginalURI !== undefined && element())) {
+            watch();
             if (!win || win.closed) finish();
             else await systemDelay(READY_POLL_MS);
         }
+        watch();
     })();
     const browser = async (): Promise<any> => {
         await ready;
@@ -139,12 +154,13 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
                 elsewhereSince = null;
                 continue;
             }
-            if (isSitePage(site, location, title)) {
+            const check = isCheckPage(lastResponse, location, title);
+            if (!check && isSitePage(site, location, title)) {
                 elsewhereSince = null;
                 clearSince ??= Date.now();
             } else {
                 clearSince = null;
-                elsewhereSince = location !== staleLocation && isOtherSitePage(site, location, title)
+                elsewhereSince = !check && location !== staleLocation && isOtherSitePage(site, location, title)
                     ? elsewhereSince ?? Date.now()
                     : null;
             }

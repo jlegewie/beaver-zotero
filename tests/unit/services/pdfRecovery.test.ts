@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import {
+    CHALLENGE_COOLDOWN_MS,
     InstancePdfRecovery,
     SITE_OPEN_MS,
     type PdfRecoveryDeps,
@@ -26,7 +27,7 @@ import {
     type PdfRecoverySite,
     type SitePage,
 } from '../../../src/services/pdfRecovery/sites';
-import { admitChallengeUrl, ChallengeUrlSkipped, SiteBusySkipped } from '../../../src/utils/pdfChallengeUrls';
+import { admitChallengeUrl, ChallengeUrlSkipped, noteRefusedRequest, SiteBusySkipped } from '../../../src/utils/pdfChallengeUrls';
 import { classifyRequestError } from '../../../src/services/pdfFetchDiagnostics';
 
 const SD = PDF_RECOVERY_SITES[0];
@@ -993,6 +994,156 @@ describe('InstancePdfRecovery.reserveSiteRequest', () => {
     });
 });
 
+describe('InstancePdfRecovery: hosts that turned a download down', () => {
+    /** As a job's download that got through at time 0 leaves the site. */
+    const openSD = (t: ReturnType<typeof setup>) => (t.service as any).openUntil.set(SD.host, SITE_OPEN_MS);
+
+    it('skips a host that challenged a download, on any of its pages, for a while', () => {
+        const t = setup();
+        t.service.noteChallenge('https://www.tandfonline.com/doi/full/10.1/x');
+        expect(t.service.recentlyChallenged('https://www.tandfonline.com/doi/pdf/10.1/y')).toBe(true);
+        expect(t.service.recentlyChallenged('https://WWW.TANDFONLINE.COM/other')).toBe(true);
+        // Another host, even of the same publisher, is its own.
+        expect(t.service.recentlyChallenged('https://tandfonline.com/doi/pdf/10.1/y')).toBe(false);
+        expect(t.service.recentlyChallenged('https://arxiv.org/pdf/1')).toBe(false);
+        t.setNow(CHALLENGE_COOLDOWN_MS - 1);
+        expect(t.service.recentlyChallenged('https://www.tandfonline.com/x')).toBe(true);
+        t.setNow(CHALLENGE_COOLDOWN_MS + 1);
+        expect(t.service.recentlyChallenged('https://www.tandfonline.com/x')).toBe(false);
+    });
+
+    it('ignores URLs it cannot read', () => {
+        const t = setup();
+        t.service.noteChallenge('not a url');
+        expect(t.service.recentlyChallenged('not a url')).toBe(false);
+    });
+
+    it('closes a recovery site that challenged a download', async () => {
+        const t = setup();
+        openSD(t);
+        expect(t.service.siteOpen(SD)).toBe(true);
+        t.service.noteChallenge(SD_URL);
+        expect(t.service.siteOpen(SD)).toBe(false);
+        await expect(t.service.reserveSiteRequest(SD_URL)).rejects.toBeInstanceOf(ChallengeUrlSkipped);
+    });
+
+    it("leaves open a site with its own download, whose plain requests it always challenges", () => {
+        const oup = pdfRecoverySite('academic.oup.com')!;
+        const t = setup();
+        (t.service as any).openUntil.set(oup.host, SITE_OPEN_MS);
+        t.service.noteChallenge('https://academic.oup.com/jamia/article-pdf/1.pdf');
+        // Beaver's browser download still goes there; chat runs' plain requests do too.
+        expect(t.service.siteOpen(oup)).toBe(true);
+        expect(t.service.recentlyChallenged('https://academic.oup.com/x')).toBe(false);
+    });
+
+    it('turns away a download that waited its turn while another one closed the site', async () => {
+        const t = setup();
+        openSD(t);
+        t.setNow(1_000_000);
+        await t.service.reserveSiteRequest(SD_URL);
+        let release!: () => void;
+        vi.mocked(t.deps.delay).mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+        const queued = t.service.reserveSiteRequest(SD_URL);
+        await Promise.resolve();
+        t.service.noteChallenge(SD_URL);
+        release();
+        await expect(queued).rejects.toBeInstanceOf(ChallengeUrlSkipped);
+    });
+
+    it('closes a site on request', () => {
+        const t = setup();
+        openSD(t);
+        t.service.closeSite(SD);
+        expect(t.service.siteOpen(SD)).toBe(false);
+    });
+
+    it('lets a recovery job download from a site that challenged a download, and chat runs once one got through', async () => {
+        const oup = pdfRecoverySite('academic.oup.com')!;
+        const oupUrl = 'https://academic.oup.com/jamia/article/1';
+        let duringJob: boolean | undefined;
+        const t = setup({
+            fetch: vi.fn(async () => {
+                duringJob = t.service.recentlyChallenged(oupUrl);
+                return { status: 'added', attachmentKey: 'PDFA', downloaded: true } as PdfRecoveryFetchResult;
+            }),
+        });
+        t.service.noteChallenge(oupUrl);
+        expect(t.service.recentlyChallenged(oupUrl)).toBe(true);
+        t.service.start('answer-1', [item('A', oup.host)]);
+        await flush();
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(duringJob).toBe(false);
+        // The job's download got through and opened the site.
+        expect(t.last().phase).toBe('done');
+        expect(t.service.recentlyChallenged(oupUrl)).toBe(false);
+    });
+
+    it("has the next job check a site again once a chat run's download met its check", async () => {
+        const t = setup();
+        openSD(t);
+        t.service.noteChallenge(SD_URL);
+        t.service.start('answer-1', [item('A')]);
+        await flush();
+        // Not step 0 (downloads straight away): the window comes first.
+        expect(t.deps.openCheck).toHaveBeenCalledTimes(1);
+        expect(t.fetched()).toEqual([]);
+    });
+});
+
+describe('noteRefusedRequest', () => {
+    let recovery: { noteChallenge: ReturnType<typeof vi.fn>; closeSite: ReturnType<typeof vi.fn> };
+    const xhr = (status: number, headers: Record<string, string>, responseURL = '') => ({
+        message: `HTTP ${status}`,
+        status,
+        xmlhttp: { responseURL, getResponseHeader: (name: string) => headers[name.toLowerCase()] ?? null },
+    });
+    beforeEach(() => {
+        recovery = { noteChallenge: vi.fn(), closeSite: vi.fn() };
+        (globalThis as any).Zotero = { Beaver: { pdfRecovery: recovery } };
+    });
+
+    it.each([
+        ['a Cloudflare challenge header', xhr(403, { 'cf-mitigated': 'challenge' }, 'https://www.wiley.com/x'), 'https://www.wiley.com/x'],
+        ["Zotero's own word for a check its browser met", new Error('BrowserRequest: challenge'), 'https://doi.org/10.1/x'],
+    ])('notes %s as a challenge of its host', (_case, error, url) => {
+        noteRefusedRequest(error, 'https://doi.org/10.1/x');
+        expect(recovery.noteChallenge).toHaveBeenCalledWith(url);
+        expect(recovery.closeSite).not.toHaveBeenCalled();
+    });
+
+    it("closes a recovery site that answered with a rate limit, and leaves other hosts' alone", () => {
+        noteRefusedRequest(xhr(429, {}, SD_URL), SD_URL);
+        expect(recovery.closeSite).toHaveBeenCalledWith(SD);
+        recovery.closeSite.mockClear();
+        noteRefusedRequest(xhr(429, {}, 'https://arxiv.org/pdf/1'), 'https://arxiv.org/pdf/1');
+        // A site with its own download refuses plain requests anyway.
+        noteRefusedRequest(xhr(429, {}, 'https://academic.oup.com/x.pdf'), 'https://academic.oup.com/x.pdf');
+        expect(recovery.closeSite).not.toHaveBeenCalled();
+        expect(recovery.noteChallenge).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["Beaver's own pacing", new SiteBusySkipped(SD_URL)],
+        ['a skipped URL', new ChallengeUrlSkipped(SD_URL)],
+        ['a plain refusal', xhr(403, { server: 'nginx' }, SD_URL)],
+        // Cloudflare in front of a paywall: refused, but no check to wait out.
+        ['a Cloudflare 403 without the challenge mark', xhr(403, { server: 'cloudflare' }, 'https://journals.example/x')],
+        ['a missing file', xhr(404, {}, SD_URL)],
+        ['a network failure', { status: 0, xmlhttp: {} }],
+    ])('takes %s for neither', (_case, error) => {
+        noteRefusedRequest(error, SD_URL);
+        expect(recovery.noteChallenge).not.toHaveBeenCalled();
+        expect(recovery.closeSite).not.toHaveBeenCalled();
+    });
+
+    it('does nothing without the recovery service', () => {
+        (globalThis as any).Zotero = { Beaver: {} };
+        expect(() => noteRefusedRequest(xhr(403, { 'cf-mitigated': 'challenge' }), SD_URL)).not.toThrow();
+    });
+});
+
 describe('admitChallengeUrl', () => {
     const sdUrl = 'https://www.sciencedirect.com/science/article/pii/S1/pdfft';
     beforeEach(() => {
@@ -1018,5 +1169,14 @@ describe('admitChallengeUrl', () => {
     it('refuses a CAPTCHA URL that is not a recovery site', async () => {
         (globalThis as any).Zotero.Beaver.pdfRecovery = { reserveSiteRequest: vi.fn(async () => false) };
         await expect(admitChallengeUrl(sdUrl)).rejects.toBeInstanceOf(ChallengeUrlSkipped);
+    });
+
+    it('skips a URL whose host challenged a download lately', async () => {
+        const recentlyChallenged = vi.fn((url: string) => url.includes('tandfonline'));
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { recentlyChallenged };
+        const skipped = admitChallengeUrl('https://www.tandfonline.com/doi/pdf/10.1/x');
+        await expect(skipped).rejects.toBeInstanceOf(ChallengeUrlSkipped);
+        expect(classifyRequestError(await skipped.catch((error) => error)).outcome).toBe('captcha_skipped');
+        await expect(admitChallengeUrl('https://arxiv.org/pdf/1')).resolves.toBeUndefined();
     });
 });

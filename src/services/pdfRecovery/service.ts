@@ -29,8 +29,13 @@
  * on to its next site, which the job then takes the same way.
  *
  * A background download that got through opens the site to the unattended
- * downloads of chat runs for a while (`SITE_OPEN_MS`). Every download from a
- * site is spaced out (`reserveSiteRequest`), or it starts refusing them.
+ * downloads of chat runs for a while (`SITE_OPEN_MS`); one the site turns
+ * down closes it again (`closeSite`). Every unattended download from a site
+ * is spaced out (`reserveSiteRequest`), or it starts refusing them.
+ *
+ * Any host that answers an unattended download with a bot check, recovery
+ * site or not, is skipped by the others for a while (`noteChallenge`):
+ * asking again only meets the check again, and counts against the user.
  *
  * Jobs run one at a time, in the order they started, so one check window is
  * up at a time and what a job learns about a site holds for the next. A job
@@ -43,6 +48,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
 import type { CheckWindow } from './checkWindow';
+import { hostOfUrl } from './pageResponses';
 import { leadsToSite, pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
 
 export const PDF_RECOVERY_CHANGED_EVENT = 'pdf-recovery:changed';
@@ -51,6 +57,8 @@ export const PDF_RECOVERY_CHANGED_EVENT = 'pdf-recovery:changed';
 export const MAX_PACING_WAIT_MS = 30_000;
 /** How long a download that got through opens the site to chat runs' downloads. */
 export const SITE_OPEN_MS = 2 * 60 * 60_000;
+/** How long unattended downloads skip a host after it answered one with a bot check. */
+export const CHALLENGE_COOLDOWN_MS = 10 * 60_000;
 /** How often the check window is looked at. */
 const POLL_MS = 500;
 
@@ -158,6 +166,8 @@ export class InstancePdfRecovery {
     private nextRequestAt = new Map<string, number>();
     /** Site host → until when chat runs' downloads may go there. */
     private openUntil = new Map<string, number>();
+    /** Host → until when unattended downloads skip it: it answered one with a bot check. */
+    private challengedUntil = new Map<string, number>();
     /** Site host → job downloads in flight, which go there whether or not it is open. */
     private probing = new Map<string, number>();
     /** `libraryId-itemKey` → the recovery site whose check stopped its unattended download. */
@@ -252,6 +262,38 @@ export class InstancePdfRecovery {
         return (this.openUntil.get(site.host) ?? 0) > this.deps.now();
     }
 
+    /** A download from the site was turned down: chat runs stop going there until one gets through again. */
+    closeSite(site: PdfRecoverySite): void {
+        this.openUntil.delete(site.host);
+    }
+
+    /**
+     * Record that `url`'s host answered an unattended download with a bot
+     * check. Other unattended downloads skip the host for a while
+     * (`recentlyChallenged`). A recovery site Zotero downloads from itself
+     * closes (`closeSite`); one with a `pdfLink` refuses every plain request,
+     * so only Beaver's own site download (`siteBrowserSource`) closes it.
+     */
+    noteChallenge(url: string): void {
+        const host = hostOfUrl(url);
+        if (!host) return;
+        this.challengedUntil.set(host, this.deps.now() + CHALLENGE_COOLDOWN_MS);
+        const site = pdfRecoverySiteForUrl(url);
+        if (site && !site.pdfLink) this.closeSite(site);
+    }
+
+    /**
+     * Whether unattended downloads skip `url`: its host answered one with a
+     * bot check lately. A recovery site that a recovery job is downloading
+     * from, or that a download got through to since, is not skipped.
+     */
+    recentlyChallenged(url: string): boolean {
+        const host = hostOfUrl(url);
+        if (!host || (this.challengedUntil.get(host) ?? 0) <= this.deps.now()) return false;
+        const site = pdfRecoverySite(host);
+        return !(site && (this.siteOpen(site) || this.probing.get(site.host)));
+    }
+
     /**
      * Request hook for every unattended PDF download (`onBeforeRequest`).
      * A URL on a recovery site goes through only while the site is open
@@ -292,7 +334,11 @@ export class InstancePdfRecovery {
         if (at - now > maxWaitMs) throw new SiteBusySkipped(url);
         this.nextRequestAt.set(site.host, at + site.paceMs);
         pacedHosts?.add(site.host);
-        if (at > now) await this.deps.delay(at - now);
+        if (at > now) {
+            await this.deps.delay(at - now);
+            // Another download may have closed the site meanwhile.
+            if (!this.siteOpen(site) && !this.probing.get(site.host)) throw new ChallengeUrlSkipped(url);
+        }
     }
 
     dispose(): void {

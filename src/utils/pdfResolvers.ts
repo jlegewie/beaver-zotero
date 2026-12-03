@@ -123,7 +123,8 @@ export function withoutDeadEndLinks(resolvers: unknown[]): unknown[] {
 /**
  * The ordered resolver list for one item.
  *
- * Ours first — the backend ranks them, direct files ahead of landing pages —
+ * Ours first — the backend ranks them, the published version first and direct
+ * files ahead of landing pages within a version —
  * then Zotero's own `doi` / `url` / `oa` / `custom` resolvers, which is how a
  * user's `extensions.zotero.findPDFs.resolvers` still applies. Zotero's 6-URL
  * cap applies only to arrays returned by *function* resolvers, so a directly

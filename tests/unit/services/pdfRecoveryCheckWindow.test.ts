@@ -39,14 +39,43 @@ describe('isOtherSitePage', () => {
 describe('openCheckWindow', () => {
     let page: { currentURI: { spec: string }; contentTitle: string; loadURI: ReturnType<typeof vi.fn> };
     let win: any;
+    let observers: Array<{ observe: (subject: unknown, topic: string) => void }>;
+
+    /** A top-level response of the window's page, as the network observer sees it; then the page shows it. */
+    const respond = (url: string, status: number, headers: Record<string, string>, title: string, target: unknown = page) => {
+        const channel: any = {
+            URI: { spec: url },
+            isDocument: true,
+            loadInfo: { isTopLevelLoad: true },
+            responseStatus: status,
+            notificationCallbacks: { getInterface: () => ({ topFrameElement: target }) },
+            getResponseHeader: (name: string) => {
+                const value = Object.entries(headers).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
+                if (value === undefined) throw new Error('NS_ERROR_NOT_AVAILABLE');
+                return value;
+            },
+        };
+        channel.QueryInterface = () => channel;
+        for (const observer of [...observers]) observer.observe(channel, 'http-on-examine-response');
+        if (target !== page) return;
+        page.currentURI = { spec: url };
+        page.contentTitle = title;
+    };
+    const CHALLENGE = { 'cf-mitigated': 'challenge', Server: 'cloudflare', 'Content-Type': 'text/html' };
 
     beforeEach(() => {
         vi.useFakeTimers();
         (globalThis as any).ChromeUtils = undefined;
         page = { currentURI: { spec: ARTICLE }, contentTitle: 'Just a moment...', loadURI: vi.fn() };
+        observers = [];
+        (globalThis as any).Ci = { nsIHttpChannel: {}, nsILoadContext: {} };
         (globalThis as any).Services = {
             io: { newURI: (spec: string) => ({ spec }) },
             scriptSecurityManager: { getSystemPrincipal: () => 'system' },
+            obs: {
+                addObserver: vi.fn((observer: any) => observers.push(observer)),
+                removeObserver: vi.fn((observer: any) => { observers = observers.filter((o) => o !== observer); }),
+            },
         };
         win = {
             closed: false,
@@ -210,5 +239,79 @@ describe('openCheckWindow', () => {
         win.viewerOriginalURI = 'https://doi.org/10.1016/x';
         await vi.advanceTimersByTimeAsync(100);
         expect(handed).toBe(page);
+    });
+
+    describe('what the site answered', () => {
+        it("does not look clear on a check whose title is in the user's language", async () => {
+            const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+            respond(ARTICLE, 403, CHALLENGE, 'Un instant…');
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(check.looksClear()).toBe(false);
+            // The check passed: the site sends its page.
+            respond(ARTICLE, 200, { 'Content-Type': 'text/html' }, 'Un article - ScienceDirect');
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(check.looksClear()).toBe(true);
+        });
+
+        it('watches the answer to the first page, which the viewer loads itself', async () => {
+            delete win.viewerOriginalURI;
+            const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+            await vi.advanceTimersByTimeAsync(0);
+            respond(ARTICLE, 403, CHALLENGE, 'Bitte warten…');
+            win.viewerOriginalURI = 'https://doi.org/10.1016/x';
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(check.looksClear()).toBe(false);
+        });
+
+        it("does not take a check on another site for where the paper's page led", async () => {
+            const ssrn = pdfRecoverySite('papers.ssrn.com')!;
+            const check = openCheckWindow('https://doi.org/10.1016/x', ssrn);
+            respond('https://www.thelancet.com/journals/lanplh/article/x', 403, CHALLENGE, 'Un momento…');
+            await vi.advanceTimersByTimeAsync(OFF_SITE_MS * 2);
+            expect(check.landedElsewhere()).toBe(false);
+            respond('https://www.thelancet.com/journals/lanplh/article/x', 200, {}, 'A paper - The Lancet');
+            await vi.advanceTimersByTimeAsync(OFF_SITE_MS + 1_000);
+            expect(check.landedElsewhere()).toBe(true);
+        });
+
+        it.each([
+            ["another browser's check", ARTICLE, {}],
+            ["a check of its own browser's on a host the page is not on", 'https://challenges.cloudflare.com/x', undefined],
+        ])('ignores %s', async (_case, url, target) => {
+            const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+            await vi.advanceTimersByTimeAsync(0);
+            if (target) respond(url, 403, CHALLENGE, 'x', target);
+            else {
+                // The response arrives, but the page stays where it is.
+                const shown = { ...page.currentURI };
+                respond(url, 403, CHALLENGE, 'x');
+                page.currentURI = shown;
+            }
+            page.contentTitle = 'An article - ScienceDirect';
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(check.looksClear()).toBe(true);
+        });
+
+        it("takes the site's paywall, which Cloudflare serves without the challenge mark, for its page", async () => {
+            const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+            respond(ARTICLE, 403, { Server: 'cloudflare', 'Content-Type': 'text/html' }, 'An article - ScienceDirect');
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(check.looksClear()).toBe(true);
+        });
+
+        it("takes an ordinary error page of the site's own for its page", async () => {
+            const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+            respond(ARTICLE, 404, { Server: 'nginx' }, 'Page not found - ScienceDirect');
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(check.looksClear()).toBe(true);
+        });
+
+        it('stops watching responses once it goes', async () => {
+            const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(observers).toHaveLength(1);
+            check.close();
+            expect(observers).toHaveLength(0);
+        });
     });
 });
