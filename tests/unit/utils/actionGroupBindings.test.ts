@@ -150,3 +150,28 @@ describe('no context', () => {
         expect(groups.map(g => g.id)).toEqual(['global']);
     });
 });
+
+describe('notesOnly — what an item group acts on', () => {
+    const note = (): Zotero.Item => {
+        const item: any = {
+            id: nextId++, libraryID: 1, key: `N${nextId}`, _type: 'note',
+            isRegularItem: () => false, isAttachment: () => false, isNote: () => true, isInTrash: () => false,
+            getItemTypeIconName: () => 'note', getNoteTitle: () => 'My note',
+        };
+        registry.set(item.id, item);
+        return item;
+    };
+    const NOTE_OR_PAPER = action('note-or-paper', ['items', 'note']);
+
+    it('marks a notes-only selection even when its actions also accept papers', () => {
+        const group = primaryActionGroup(computeActionGroups([NOTE_OR_PAPER], context({ type: 'items_selected', selectedItems: [note()] })));
+        expect(group?.id).toBe('selected');
+        expect(group?.notesOnly).toBe(true);
+    });
+
+    it('does not mark a paper selection whose actions also accept notes', () => {
+        const group = primaryActionGroup(computeActionGroups([NOTE_OR_PAPER], context({ type: 'items_selected', selectedItems: [paper()] })));
+        expect(group?.id).toBe('selected');
+        expect(group?.notesOnly).toBe(false);
+    });
+});

@@ -81,9 +81,11 @@ export function useSlashMenu(
         setSlashSearchQuery('');
     }, []);
 
+    // Built only while the menu is open: every message in the chat history
+    // mounts this hook for its edit overlay.
     const slashMenuItems = useMemo<SearchMenuItem[]>(() => {
+        if (!isSlashMenuOpen) return [];
         const query = slashSearchQuery.toLowerCase();
-        const groups = actionGroups;
 
         // "Create Action" footer
         const createActionItem: SearchMenuItem = {
@@ -125,7 +127,7 @@ export function useSlashMenu(
         };
 
         // Filter each group's actions by query, sort, and drop empty groups
-        const visibleGroups = groups
+        const visibleGroups = actionGroups
             .map(g => ({
                 ...g,
                 filtered: sortByRelevance(
@@ -220,7 +222,7 @@ export function useSlashMenu(
         }
 
         return items;
-    }, [actionGroups, slashSearchQuery, handleSlashSelect, verticalPosition]);
+    }, [isSlashMenuOpen, actionGroups, slashSearchQuery, handleSlashSelect, verticalPosition]);
 
     /** Handle onChange for the textarea when the slash menu is open. Returns true if handled. */
     const handleSlashMenuChange = useCallback((value: string): boolean => {

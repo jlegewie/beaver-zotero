@@ -356,9 +356,9 @@ export const showActionsTrayAtom = atom(
 // ---------------------------------------------------------------------------
 // Bind an action to its targets the moment the user picks it.
 //
-// Shared by every surface that launches an action: the slash menu, the home
-// launcher, action suggestions, the library context menu, and the reader
-// toolbar. Picking an action attaches the items, collections, saved searches
+// Shared by every surface that launches an action: the slash menu, the
+// homepage actions tray and category lists, the library context menu, and the
+// reader toolbar. Picking an action attaches the items, collections, saved searches
 // or views its target type binds to, so what it will run on is visible in the
 // composer and can be edited — or removed — before sending. Nothing is
 // re-bound at send time.
@@ -456,8 +456,8 @@ export const resolveActionForStagingAtom = atom(
 // ---------------------------------------------------------------------------
 // Stage an action as a /command pill in the chat input.
 //
-// Used by the surfaces that do not own an editor handle (home launcher, action
-// suggestions, library context menu, reader toolbar): the pill is handed to
+// Used by the surfaces that do not own an editor handle (homepage actions tray
+// and category lists, library context menu, reader toolbar): the pill is handed to
 // InputArea via `pendingPillInsertsAtom`, which inserts it. The user submits
 // the message themselves. The slash menu owns its editor, so it calls
 // `resolveActionForStagingAtom` and inserts the pill itself.

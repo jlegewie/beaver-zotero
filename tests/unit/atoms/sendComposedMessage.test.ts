@@ -95,9 +95,9 @@ vi.mock('../../../react/utils/promptVariables', () => ({
 }));
 
 // actionVisibility pulls in sourceUtils → supabaseClient; actions.ts only
-// needs `isActionVisible` from it.
+// needs `computeActionGroups` from it.
 vi.mock('../../../react/utils/actionVisibility', () => ({
-    isActionVisible: vi.fn(() => true),
+    computeActionGroups: vi.fn(() => []),
 }));
 
 // converters pulls in src serializers → supabase-backed services; actions.ts

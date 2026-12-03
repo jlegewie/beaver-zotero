@@ -117,6 +117,8 @@ export interface ActionGroup {
     /** A short reference to what the group acts on ("this item", "these
      *  collections"). Set on every group except the global one. */
     subject?: string;
+    /** Set on an item group whose source holds only notes. */
+    notesOnly?: boolean;
     actions: Action[];
     /** Icon to display in group headers */
     iconInfo?: GroupIconInfo;
@@ -157,7 +159,8 @@ function itemGroup(
     const actions = allActions.filter(a => actsOnSelection(a.targets, kinds));
     if (actions.length === 0) return null;
     const subject = id === 'reader' ? 'this file' : items.length === 1 ? 'this item' : 'these items';
-    return { id, ...labels, subject, actions, iconInfo: getIconInfoForItem(items[0]), bind };
+    const notesOnly = kinds.note && !kinds.items && !kinds.attachment;
+    return { id, ...labels, subject, notesOnly, actions, iconInfo: getIconInfoForItem(items[0]), bind };
 }
 
 /**

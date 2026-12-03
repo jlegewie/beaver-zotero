@@ -16,7 +16,7 @@ import { openPreferencesWindow } from "../ui/openPreferencesWindow";
 /** The Preferences › Actions filter that lists what this group can offer. */
 function appliesToFilter(group: ActionGroup): AppliesToFilter {
     if (group.id === 'collection') return 'collection';
-    if (group.id === 'note' || group.actions.every(a => a.targets.includes('note'))) return 'note';
+    if (group.id === 'note' || group.notesOnly) return 'note';
     return 'items';
 }
 

@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
 import Button from "@beaver/agent-ui/primitives/Button";
 import Tooltip from "@beaver/agent-ui/primitives/Tooltip";
-import { QuillWriteIcon, BookSearchIcon, LayersIcon, HighlighterIcon } from "./icons/icons";
+import { categoryIcon } from "./icons/categoryIcons";
 import CategoryPanel from "./CategoryPanel";
 import { ActionCategory } from "@beaver/agent-core/types/actions";
 import { homeLauncherCategoryAtom, HomeLauncherCategoryId } from "../atoms/ui";
@@ -12,7 +12,6 @@ type CategoryId = HomeLauncherCategoryId;
 interface CategoryDef {
     id: CategoryId;
     label: string;
-    icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
     /** The skill category this launcher button maps to. */
     category: ActionCategory;
     /** Tooltip: short value line + concrete examples of what lives in this bucket. */
@@ -22,22 +21,22 @@ interface CategoryDef {
 
 const CATEGORIES: CategoryDef[] = [
     {
-        id: "research", label: "Research", icon: BookSearchIcon, category: "research",
+        id: "research", label: "Research", category: "research",
         tooltipTitle: "Ask and explore your library",
         tooltipDescription: "Grounded answers from full text, plus related work and gaps",
     },
     {
-        id: "write", label: "Write", icon: QuillWriteIcon, category: "write",
+        id: "write", label: "Write", category: "write",
         tooltipTitle: "Write & synthesize",
         tooltipDescription: "Summaries, reviews, and notes drawn from your sources — every claim cited",
     },
     {
-        id: "organize", label: "Organize", icon: LayersIcon, category: "organize",
+        id: "organize", label: "Organize", category: "organize",
         tooltipTitle: "Organize & edit your library",
         tooltipDescription: "Tag, sort, and fix metadata. You approve every change",
     },
     {
-        id: "annotate", label: "Annotate", icon: HighlighterIcon, category: "annotate",
+        id: "annotate", label: "Annotate", category: "annotate",
         tooltipTitle: "AI-powered PDF annotations",
         tooltipDescription: "Highlights and notes added right in your PDF, ready to review",
     },
@@ -118,7 +117,7 @@ const HomeLauncher: React.FC<{ style?: React.CSSProperties }> = ({ style }) => {
                         >
                             <Button
                                 variant={isActive ? "surface" : "outline"}
-                                icon={cat.icon}
+                                icon={categoryIcon(cat.category)}
                                 onClick={() => toggle(cat.id)}
                                 aria-pressed={isActive}
                                 className="home-launcher-button"

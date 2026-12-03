@@ -7,8 +7,8 @@ import { stageActionPillAtom } from '../atoms/actions';
 import type { ActionBinding } from '../utils/actionVisibility';
 
 /**
- * Shared handler for running an action from a homepage surface (the context
- * bar menu and the category lists).
+ * Shared handler for running an action from a homepage surface (the actions
+ * tray and the category lists).
  *
  * Selecting an action stages a /command pill in the chat input and attaches
  * what the binding resolves to; the user adds any extra context and submits
