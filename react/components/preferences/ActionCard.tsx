@@ -8,13 +8,11 @@ import { hasUserInputVariables } from "../../utils/userInputVariables";
 import { exportActionToFile } from "../../utils/actionShareFile";
 import { addPopupMessageAtom } from "../../utils/popupMessageUtils";
 import Button from "@beaver/agent-ui/primitives/Button";
-import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
 import Tooltip from "@beaver/agent-ui/primitives/Tooltip";
-import { MenuItem } from "@beaver/agent-ui/primitives/ContextMenu";
+import IconButton from "@beaver/agent-ui/primitives/IconButton";
 import { categoryIcon } from "../icons/categoryIcons";
 import {
     Icon,
-    ArrowDownIcon,
     InformationCircleIcon,
     DeleteIcon,
     UndoIcon,
@@ -29,8 +27,12 @@ const MAX_DESCRIPTION_LENGTH = 200;
 const MAX_ARGUMENT_HINT_LENGTH = 100;
 const MAX_PROMPT_TEXT_LENGTH = 12000;
 
+// Icon choices: the default icon (no category) and one per known category.
 // Spread from KNOWN_ACTION_CATEGORIES so this picker can't drift from it.
 const CATEGORY_OPTIONS: (KnownActionCategory | undefined)[] = [undefined, ...KNOWN_ACTION_CATEGORIES];
+
+const isKnownCategory = (category: ActionCategory): boolean =>
+    (KNOWN_ACTION_CATEGORIES as readonly string[]).includes(category);
 
 
 /** "Required" marker shown next to mandatory field labels. Muted once the
@@ -57,7 +59,7 @@ const APPLIES_TO_OPTIONS: { key: Exclude<keyof AppliesTo, 'needsFile'>; label: s
     { key: 'items', label: 'Items' },
     { key: 'notes', label: 'Notes' },
     { key: 'collections', label: 'Collections' },
-    { key: 'anywhere', label: 'Anywhere' },
+    { key: 'general', label: 'General' },
 ];
 
 /**
@@ -74,7 +76,7 @@ const AppliesToPicker: React.FC<{
 }> = ({ targets, savedTargets, disabled, onChange }) => {
     const choice = appliesToFromTargets(targets);
     const update = (next: AppliesTo) => {
-        if (!next.items && !next.notes && !next.collections && !next.anywhere) return;
+        if (!next.items && !next.notes && !next.collections && !next.general) return;
         onChange(targetsFromAppliesTo(next, savedTargets));
     };
     return (
@@ -104,7 +106,7 @@ const AppliesToPicker: React.FC<{
                         disabled={disabled}
                         onChange={() => update({ ...choice, needsFile: !choice.needsFile })}
                     />
-                    Needs the item's PDF or EPUB file
+                    Only items with a file (PDF, EPUB, …)
                 </label>
             )}
         </div>
@@ -378,19 +380,14 @@ const ActionCard: React.FC<ActionCardProps> = ({
         : editName;
     const manualNameConflict = !isAutoName && takenCommands.has(toSlashToken(editName));
 
+    // A saved category this build doesn't know (e.g. from an imported action)
+    // gets its own choice, so the picker shows it selected and saving keeps it.
+    const iconOptions: (ActionCategory | undefined)[] = action.category && !isKnownCategory(action.category)
+        ? [...CATEGORY_OPTIONS, action.category]
+        : CATEGORY_OPTIONS;
+
     // Title and prompt are both required to persist an action.
     const canSave = editTitle.trim().length > 0 && editText.trim().length > 0;
-
-    const categoryMenuItems: MenuItem[] = CATEGORY_OPTIONS.map(cat => ({
-        label: categoryLabel(cat),
-        onClick: () => setEditCategory(cat),
-        customContent: (
-            <div className="display-flex flex-row items-center gap-2 w-full min-w-0">
-                <Icon icon={categoryIcon(cat)} size={14} className="font-color-secondary flex-shrink-0" />
-                <span className="flex-1 truncate text-sm font-color-primary">{categoryLabel(cat)}</span>
-            </div>
-        )
-    }));
 
     // --- View mode ---
     if (!isEditing) {
@@ -625,11 +622,34 @@ const ActionCard: React.FC<ActionCardProps> = ({
                     </div>
                 )}
 
+                {/* Icon — the action's category, shown only as its icon */}
+                <div className="display-flex flex-row items-center gap-3 mt-3 min-w-0">
+                    <FieldLabel
+                        label="Icon"
+                        tooltip="The icon shown next to this action."
+                        className="action-field-label-inline"
+                    />
+                    <div className="display-flex flex-row items-center gap-2" role="group" aria-label="Icon">
+                        {iconOptions.map(cat => (
+                            <IconButton
+                                key={cat ?? 'default'}
+                                icon={categoryIcon(cat)}
+                                variant={editCategory === cat ? "surface" : "outline"}
+                                ariaPressed={editCategory === cat}
+                                ariaLabel={cat ? categoryLabel(cat) : 'Default'}
+                                title={cat && !isKnownCategory(cat) ? categoryLabel(cat) : undefined}
+                                disabled={isLocked}
+                                onClick={() => setEditCategory(cat)}
+                            />
+                        ))}
+                    </div>
+                </div>
+
                 {/* Applies to — decides where the action appears */}
                 <div className="display-flex flex-row items-start gap-3 mt-3 min-w-0">
                     <FieldLabel
                         label="Applies to"
-                        tooltip="Where this action appears: on the Beaver homepage, in the slash menu and in Zotero's right-click menu when this is selected. Anywhere: it also runs with nothing selected."
+                        tooltip="Offer this action when one of these is selected or open. General: needs no selection and is always in the slash menu."
                         className="action-field-label-inline mt-1"
                     />
                     <AppliesToPicker
@@ -637,31 +657,6 @@ const ActionCard: React.FC<ActionCardProps> = ({
                         savedTargets={action.targets}
                         disabled={isLocked}
                         onChange={setEditTargets}
-                    />
-                </div>
-
-                {/* Category — only the icon and, for actions that work anywhere,
-                    the homepage category list */}
-                <div className="display-flex flex-row items-center gap-3 mt-3 min-w-0">
-                    <FieldLabel
-                        label="Category"
-                        tooltip="Sets the icon. Doesn't affect where the action appears. Actions that work anywhere are also listed under this category on the Beaver homepage."
-                        className="action-field-label-inline"
-                    />
-                    <MenuButton
-                        menuItems={categoryMenuItems}
-                        variant="outline"
-                        ariaLabel="Select category"
-                        disabled={isLocked}
-                        className="action-field-select"
-                        style={{ width: '200px' }}
-                        customContent={
-                            <div className="display-flex flex-row items-center gap-2 w-full min-w-0">
-                                <Icon icon={categoryIcon(editCategory)} size={14} className="font-color-secondary flex-shrink-0" />
-                                <span className="flex-1 truncate text-base font-color-primary">{categoryLabel(editCategory)}</span>
-                                <Icon icon={ArrowDownIcon} size={14} className="font-color-tertiary flex-shrink-0" />
-                            </div>
-                        }
                     />
                 </div>
 

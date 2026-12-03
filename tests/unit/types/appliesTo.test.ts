@@ -27,7 +27,7 @@ describe('"Applies to" model', () => {
     });
 
     it('stores a new Items choice as paper or file, and "needs the file" as files only', () => {
-        const none = { items: false, needsFile: false, notes: false, collections: false, anywhere: false };
+        const none = { items: false, needsFile: false, notes: false, collections: false, general: false };
         expect(targetsFromAppliesTo({ ...none, items: true })).toEqual(['items', 'attachment']);
         expect(targetsFromAppliesTo({ ...none, items: true, needsFile: true })).toEqual(['attachment']);
         expect(targetsFromAppliesTo({ ...none, items: true }, ['attachment'])).toEqual(['items', 'attachment']);
@@ -35,11 +35,11 @@ describe('"Applies to" model', () => {
     });
 
     it('labels target sets for the action list', () => {
-        expect(appliesToLabel(['global'])).toBe('Anywhere');
+        expect(appliesToLabel(['global'])).toBe('General');
         expect(appliesToLabel(['items', 'attachment'])).toBe('Items');
         expect(appliesToLabel(['attachment'])).toBe('Item files');
-        expect(appliesToLabel(['items', 'collection'])).toBe('Items or collections');
-        expect(appliesToLabel(['items', 'collection', 'global'])).toBe('Items, collections or anywhere');
+        expect(appliesToLabel(['items', 'collection'])).toBe('Items · Collections');
+        expect(appliesToLabel(['items', 'collection', 'global'])).toBe('Items · Collections · General');
     });
 
     it('filters Items to cover both papers and files', () => {

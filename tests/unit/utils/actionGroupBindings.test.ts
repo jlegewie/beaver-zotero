@@ -96,7 +96,7 @@ describe('selected items — one rule for papers and their files', () => {
         expect(group?.actions).toEqual([TAG, SUMMARIZE, TABLE]);
     });
 
-    it('lists an action that also works anywhere under the selection, not under Anywhere', () => {
+    it('lists a general action that also takes a selection under the selection, not under General', () => {
         const groups = computeActionGroups(ALL, context({ type: 'items_selected', selectedItems: [paper()] }));
         expect(groups.find(g => g.id === 'global')?.actions).toEqual([DISCOVER]);
         expect(bindingForAction(TABLE, groups)).toMatchObject({ targetType: 'items' });

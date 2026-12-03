@@ -74,8 +74,8 @@ export const KNOWN_ACTION_CATEGORIES = ["research", "write", "organize", "annota
 export type KnownActionCategory = (typeof KNOWN_ACTION_CATEGORIES)[number];
 
 /**
- * What kind of work an action is. Sets its icon everywhere and, for actions
- * that work anywhere, the homepage category list it is in. Never affects
+ * What kind of work an action is. Sets its icon everywhere and, for general
+ * actions, the homepage category list it is in. Never affects
  * where an action appears: that is `targets` alone.
  *
  * Open vocabulary: any non-empty string is legal. Unknown values are stored
@@ -233,8 +233,8 @@ export interface AppliesTo {
     needsFile: boolean;
     notes: boolean;
     collections: boolean;
-    /** Runs with nothing selected (`global`). */
-    anywhere: boolean;
+    /** General: needs no selection (`global`). */
+    general: boolean;
 }
 
 export function appliesToFromTargets(targets: readonly ActionTargetType[]): AppliesTo {
@@ -245,14 +245,14 @@ export function appliesToFromTargets(targets: readonly ActionTargetType[]): Appl
         needsFile: acceptsFiles && !acceptsItems,
         notes: targets.includes('note'),
         collections: targets.includes('collection'),
-        anywhere: targets.includes('global'),
+        general: targets.includes('global'),
     };
 }
 
 /**
  * Stored targets for an "Applies to" choice. An items choice keeps the item
  * shape of `previous` (`['items']` stays item-level); new ones accept both the
- * paper and its file. A choice with nothing checked works anywhere.
+ * paper and its file. A choice with nothing checked is general.
  */
 export function targetsFromAppliesTo(choice: AppliesTo, previous: readonly ActionTargetType[] = []): ActionTargetType[] {
     const targets: ActionTargetType[] = [];
@@ -263,21 +263,19 @@ export function targetsFromAppliesTo(choice: AppliesTo, previous: readonly Actio
     }
     if (choice.notes) targets.push('note');
     if (choice.collections) targets.push('collection');
-    if (choice.anywhere || targets.length === 0) targets.push('global');
+    if (choice.general || targets.length === 0) targets.push('global');
     return targets;
 }
 
-/** Short label for an action's targets, e.g. "Items or collections". */
+/** Short label for an action's targets, e.g. "Items · Collections". */
 export function appliesToLabel(targets: readonly ActionTargetType[]): string {
     const choice = appliesToFromTargets(targets);
     const parts: string[] = [];
     if (choice.items) parts.push(choice.needsFile ? 'Item files' : 'Items');
     if (choice.notes) parts.push('Notes');
     if (choice.collections) parts.push('Collections');
-    if (choice.anywhere) parts.push('Anywhere');
-    const [first, ...rest] = parts.map((part, i) => (i === 0 ? part : part.toLowerCase()));
-    if (rest.length === 0) return first ?? 'Anywhere';
-    return `${[first, ...rest.slice(0, -1)].join(', ')} or ${rest[rest.length - 1]}`;
+    if (choice.general || parts.length === 0) parts.push('General');
+    return parts.join(' · ');
 }
 
 /** "Applies to" values the Actions preferences list can filter by. */
@@ -287,7 +285,7 @@ export const APPLIES_TO_FILTER_LABELS: Record<AppliesToFilter, string> = {
     items: 'Items',
     note: 'Notes',
     collection: 'Collections',
-    global: 'Anywhere',
+    global: 'General',
 };
 
 /** Whether an action shows under an "Applies to" filter. Items covers files. */
@@ -301,7 +299,7 @@ export const targetsForAppliesToFilter = (filter: AppliesToFilter): ActionTarget
         needsFile: false,
         notes: filter === 'note',
         collections: filter === 'collection',
-        anywhere: filter === 'global',
+        general: filter === 'global',
     });
 
 /** A request to pre-filter the Actions preferences list (and so the defaults

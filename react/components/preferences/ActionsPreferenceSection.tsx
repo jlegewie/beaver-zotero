@@ -105,7 +105,7 @@ const ActionsPreferenceSection: React.FC = () => {
 
     // --- Add Action Handler ---
     // New action inherits the currently active "Applies to"/category filters (falling
-    // back to anywhere / no category when a dimension is unfiltered). Since it always matches
+    // back to general / no category when a dimension is unfiltered). Since it always matches
     // the active filter by construction, filters are left as-is and the new card appears
     // right in the filtered list.
     const handleAddAction = useCallback(() => {
@@ -176,7 +176,7 @@ const ActionsPreferenceSection: React.FC = () => {
 
     // --- Filter menu items ---
     const targetFilterItems: MenuItem[] = useMemo(() => [
-        filterMenuItem('Applies to anything', targetFilter === null, () => setTargetFilter(null)),
+        filterMenuItem('All', targetFilter === null, () => setTargetFilter(null)),
         { label: '', isDivider: true, onClick: () => {} },
         ...APPLIES_TO_FILTER_OPTIONS.map(option =>
             filterMenuItem(APPLIES_TO_FILTER_LABELS[option], targetFilter === option, () => setTargetFilter(option))
@@ -192,7 +192,7 @@ const ActionsPreferenceSection: React.FC = () => {
         filterMenuItem('Uncategorized', categoryFilter === UNCATEGORIZED_FILTER, () => setCategoryFilter(UNCATEGORIZED_FILTER)),
     ], [categoryFilter]);
 
-    const targetButtonLabel = targetFilter ? `Applies to: ${APPLIES_TO_FILTER_LABELS[targetFilter]}` : 'Applies to anything';
+    const targetButtonLabel = targetFilter ? `Applies to: ${APPLIES_TO_FILTER_LABELS[targetFilter]}` : 'Applies to: All';
     const categoryButtonLabel = categoryFilter === null
         ? 'All categories'
         : categoryFilter === UNCATEGORIZED_FILTER
@@ -248,8 +248,7 @@ const ActionsPreferenceSection: React.FC = () => {
                 }
             >
                 Actions are reusable prompts for common research tasks.
-                What an action applies to decides where it appears: with items, notes or collections selected, it shows up under the message box on the Beaver homepage, in the slash menu and in Zotero's right-click menu.
-                Actions that work anywhere are also listed under the homepage category buttons.
+                Beaver offers an action when you select or open something it applies to: on the homepage, in the slash menu and in Zotero's right-click menu.
                 {' '}<DocLink path="actions">Learn more</DocLink>.
             </PageHeader>
 
@@ -257,8 +256,8 @@ const ActionsPreferenceSection: React.FC = () => {
                 <PreferenceToggle
                     checked={showActionsTray}
                     onChange={setShowActionsTray}
-                    title="Suggest actions for your selection"
-                    description="Show the actions for the selected item, collection or open file under the message box on the home page."
+                    title="Suggest Actions"
+                    description="Show actions for your selection below the message box on the homepage."
                 />
             </div>
 

@@ -246,7 +246,7 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     const inContextGroup = new Set(groups.flatMap(g => g.actions));
     const globalActions = allActions.filter(a => a.targets.includes('global') && !inContextGroup.has(a));
     if (globalActions.length > 0) {
-        groups.push({ id: 'global', label: 'Anywhere', actions: globalActions, bind: () => ({ targetType: 'global' }) });
+        groups.push({ id: 'global', label: 'General', actions: globalActions, bind: () => ({ targetType: 'global' }) });
     }
 
     return groups;

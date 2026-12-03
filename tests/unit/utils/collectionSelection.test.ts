@@ -261,7 +261,7 @@ describe('actions that accept a selection or no context', () => {
     const TABLE_ACTION = action('table', ['items', 'collection', 'global']);
     const GLOBAL_ACTION = action('discover', ['global']);
 
-    it('offers the action only under the selected collection, not again under Anywhere', () => {
+    it('offers the action only under the selected collection, not again under General', () => {
         const groups = computeActionGroups(
             [TABLE_ACTION, GLOBAL_ACTION],
             ctx(libraryView([collection(1, 'Methods')])),
@@ -270,7 +270,7 @@ describe('actions that accept a selection or no context', () => {
         expect(groups.find(g => g.id === 'global')?.actions).toEqual([GLOBAL_ACTION]);
     });
 
-    it('offers the action under Anywhere when nothing is selected', () => {
+    it('offers the action under General when nothing is selected', () => {
         const groups = computeActionGroups(
             [TABLE_ACTION, GLOBAL_ACTION],
             ctx(libraryView([], 1, 'library')),
