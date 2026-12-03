@@ -211,3 +211,11 @@ pref("tables.openAfterCreate", true);
 pref("tables.fillWaitSeconds", 480);
 
 pref("cloudPreparationConsent", "");
+
+// Library access for paywalled PDFs (OpenAthens). Local only: never part of
+// the profile, never sent to the backend, never logged.
+pref("libraryAccessLink", "");
+pref("libraryAccessName", "");
+pref("libraryAccessConfirmed", false);
+// Today's library attempts, as JSON {"date":"YYYY-MM-DD","count":n}.
+pref("libraryAccessDaily", "");

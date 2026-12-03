@@ -263,3 +263,62 @@ describe('recoveryCandidates', () => {
         expect(recoveryCandidates([])).toEqual([]);
     });
 });
+
+describe("the card's library papers", () => {
+    const libPaper = (itemKey: string, library: PdfRecoveryPaper['library'] = { waiting: false }, needsPdf = true): PdfRecoveryPaper => ({
+        ...paper(itemKey, needsPdf, 'library'),
+        hasPdf: false,
+        library,
+    });
+    const live = { name: 'Harvard Library', state: 'live' as const };
+    const signedOut = { name: 'Harvard Library', state: 'needs_sign_in' as const };
+
+    it('offers the papers through the library, with a sign-in when it needs one', () => {
+        expect(pdfRecoveryCardModel([libPaper('A'), libPaper('B')], null, live)).toMatchObject({
+            state: 'offer', text: 'Get 2 PDFs through Harvard Library', button: 'get',
+        });
+        expect(pdfRecoveryCardModel([libPaper('A')], null, signedOut)).toMatchObject({
+            state: 'offer', text: '1 PDF may be available through Harvard Library', button: 'sign_in',
+        });
+        expect(pdfRecoveryCardModel([libPaper('A')], null, { ...live, state: 'unknown' })).toMatchObject({ button: 'sign_in' });
+    });
+
+    it('offers sites and the library together with one Get button', () => {
+        expect(pdfRecoveryCardModel([paper('S'), libPaper('A')], null, signedOut)).toMatchObject({
+            state: 'offer', text: '2 PDFs need you', button: 'get',
+        });
+    });
+
+    it('says so when the sign-in timed out', () => {
+        const timedOut = job('interrupted', ['waiting'], { signInTimedOut: true }, ['library']);
+        expect(pdfRecoveryCardModel([libPaper('A')], timedOut, signedOut)).toMatchObject({ text: 'Sign-in timed out', button: 'sign_in' });
+    });
+
+    it('asks the user to sign in in the window, then counts downloads through the library', () => {
+        const checking = { host: 'library', name: 'Harvard Library', index: 1, count: 1, signIn: true };
+        expect(pdfRecoveryCardModel([libPaper('A')], job('checking', ['waiting'], { checking }, ['library']), signedOut))
+            .toMatchObject({ state: 'checking', text: "Sign in in the window. It closes when you're done." });
+        expect(pdfRecoveryCardModel([libPaper('A'), libPaper('B')], job('downloading', ['added', 'downloading'], {}, ['library', 'library']), live))
+            .toMatchObject({ state: 'downloading', text: 'Getting PDFs through Harvard Library (1 of 2)' });
+    });
+
+    it("shows a paper waiting for the library's turn, and one the library gave nothing, on its row", () => {
+        const waiting = libPaper('W', { waiting: true }, false);
+        const ended = libPaper('E', { outcome: 'no_pdf', waiting: false }, false);
+        const model = pdfRecoveryCardModel([waiting, ended], null, live);
+        expect(model).toMatchObject({ state: 'done' });
+        const states = paperPdfStates(model);
+        expect(states.get('1-W')).toMatchObject({ state: 'library_waiting', actionable: false });
+        expect(states.get('1-E')).toMatchObject({ state: 'library_ended', actionable: true });
+    });
+
+    it('takes a failed import with no recovery site through a connected library only', () => {
+        const closed = importAction({ proposed_data: { oa_status: 'closed', publisher_host: 'www.nature.com' } });
+        expect(recoveryCandidates([closed])).toEqual([]);
+        expect(recoveryCandidates([closed], () => undefined, true)).toEqual([
+            { libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'library', fallbacks: undefined },
+        ]);
+        // A paper a recovery site can give goes to its site.
+        expect(recoveryCandidates([importAction()], () => undefined, true).map((c) => c.siteHost)).toEqual([SD]);
+    });
+});

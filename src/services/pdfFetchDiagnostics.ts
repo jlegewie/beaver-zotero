@@ -12,6 +12,13 @@
 /** Message of the error raised when the fetch budget elapses or the task is aborted. */
 export const PDF_FETCH_CANCELLED_MESSAGE = 'PDF fetch cancelled or timed out';
 
+/**
+ * Access method of a download through the user's library. Its checks are
+ * met in the library's own cookie container, so they say nothing about the
+ * site in Zotero's: they never count as challenged hosts.
+ */
+export const LIBRARY_ACCESS_METHOD = 'library';
+
 /** Most attempts reported for one fetch. */
 export const MAX_PDF_FETCH_ATTEMPTS = 12;
 
@@ -64,13 +71,18 @@ export interface PdfFetchAttempt {
     status?: number;
 }
 
-/** Why the task failed: an attempt outcome or one of the task-level reasons. */
+/** Why the task failed: an attempt outcome, one of the task-level reasons, or the library's (`LibraryFailure`). */
 export type PdfFetchFailureReason =
     | PdfFailureOutcome
     | 'no_sources'
     | 'timeout'
     | 'unsupported_type'
-    | 'no_attempts';
+    | 'no_attempts'
+    | 'needs_sign_in'
+    | 'sign_in_failed'
+    | 'needs_check'
+    | 'no_pdf'
+    | 'library_limit';
 
 /**
  * A failure a source outside Zotero's resolver cascade has classified
@@ -365,6 +377,7 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
         challengedHosts() {
             const hosts = new Set<string>();
             for (const entry of entries) {
+                if (entry.accessMethod === LIBRARY_ACCESS_METHOD) continue;
                 for (const error of entry.errors) {
                     if (error.host && (error.outcome === 'bot_challenge' || error.outcome === 'captcha_skipped')) hosts.add(error.host);
                 }

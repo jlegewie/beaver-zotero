@@ -37,6 +37,7 @@ import { DestinationBar, destinationLabel, destinationOf, type Destination } fro
 import { RunArtifactCard, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
 import { paperPdfStates, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { PdfRecoveryCardData } from '../pdfRecovery/usePdfRecoveryCard';
+import { useLibraryAccess } from '../pdfRecovery/useLibraryAccess';
 import { CITATIONS_TOOLCALL_ID, countImports, importCardHeading, importStatus, rowPdfView, type RowPdfView } from './importCardRows';
 import { ImportPdfTray } from './ImportPdfTray';
 import { ImportRowPdf } from './ImportRowPdf';
@@ -267,6 +268,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const recovery = pdfRecovery?.model ?? null;
     const heading = importCardHeading(counts, { importing, pdfs: importedPdfs?.summary });
     const pdfStates = useMemo(() => paperPdfStates(recovery), [recovery]);
+    const libraryName = useLibraryAccess().name ?? undefined;
     const busy = importing > 0;
 
     /**
@@ -415,6 +417,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                                         recovery: key ? pdfStates.get(key) : undefined,
                                         library: key ? importedPdfs?.byItem.get(key) ?? matchedPdfs?.byItem.get(key) : undefined,
                                         onlineUrl: referenceFor(action).open_access_url,
+                                        libraryName,
                                     })}
                                     destination={sharedDestination ? undefined : destinations.get(action.id)?.destination}
                                     cardKey={cardKey}

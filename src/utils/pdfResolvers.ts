@@ -29,6 +29,12 @@ export interface PdfFetchOptions {
      */
     oaStatus?: string | null;
     /**
+     * A paper the user asked for in a chat: the user's library, when one is
+     * connected, is the last source. Never for other imports (table fills,
+     * background jobs).
+     */
+    libraryAccess?: boolean;
+    /**
      * Optional correlation IDs. When provided, the background task emits an
      * attachment_resolved ws event on completion (success or failure) so the
      * backend can update the matching agent action and surface the result to

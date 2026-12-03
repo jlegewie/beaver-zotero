@@ -12,8 +12,10 @@ export { filterPdfAttachments };
 import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTasks';
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
-import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
-import { siteBrowserSource } from '../pdfRecovery/siteBrowserSource';
+import { createPdfFetchDiagnostics, LIBRARY_ACCESS_METHOD, PdfFetchFailure, type PdfFailureOutcome } from '../pdfFetchDiagnostics';
+import { itemDoi } from '../pdfRecovery/itemPage';
+import type { LibraryFailure } from '../pdfRecovery/library/types';
+import { siteBrowserSource, storeFile } from '../pdfRecovery/siteBrowserSource';
 import { pdfRecoverySite, publisherFirst, siteCopyAmong, siteTakesOaStatus, type PdfRecoverySite } from '../pdfRecovery/sites';
 import { downloadServerPdf } from '../serverPdfSource';
 import { discardDownloadedFile } from '../pdfAttachmentFetch';
@@ -87,6 +89,43 @@ function openSiteBrowserSource(oaStatus: string | null | undefined, candidates: 
     };
 }
 
+/** The attempt-trail outcome a library failure is recorded as. */
+const LIBRARY_ATTEMPT_OUTCOMES: Record<LibraryFailure, PdfFailureOutcome> = {
+    needs_sign_in: 'forbidden',
+    sign_in_failed: 'forbidden',
+    needs_check: 'bot_challenge',
+    no_pdf: 'no_pdf_found',
+    library_limit: 'cancelled',
+};
+
+/**
+ * The user's library (`addon.pdfRecovery.library`), when one is connected:
+ * the last source, so only a paper with a DOI that no free source gave
+ * reaches it, and connecting a library never makes an import slower. An
+ * unattended attempt, counted toward `runId`'s limit. `onFailure` learns
+ * why it gave no PDF, which the task reports as its failure reason.
+ */
+function librarySource(runId: string | undefined, onFailure: (reason: LibraryFailure) => void): PdfSource {
+    return async ({ item, signal, assertAccess, diagnostics }) => {
+        const library = Zotero.Beaver?.pdfRecovery?.library;
+        if (!library?.connected()) return null;
+        await item.loadDataType('itemData');
+        const doi = itemDoi(item);
+        if (!doi) return null;
+        const result = await library.fetch({ libraryId: item.libraryID, itemKey: item.key }, { doi, attended: false, runId, signal, assertAccess });
+        if (result.status === 'cancelled') return null;
+        if (result.status === 'failed') {
+            onFailure(result.reason);
+            const failure = new PdfFetchFailure(LIBRARY_ATTEMPT_OUTCOMES[result.reason], `Library: ${result.reason}`);
+            diagnostics?.recordSourceAttempt(LIBRARY_ACCESS_METHOD, result.host ?? '', failure);
+            return null;
+        }
+        diagnostics?.recordSourceAttempt(LIBRARY_ACCESS_METHOD, result.host ?? '');
+        // The DOI link, not the file's: Zotero syncs the attachment's URL, and the file's may name the library.
+        return storeFile(result.bytes, `https://doi.org/${doi}`, undefined, LIBRARY_ACCESS_METHOD);
+    };
+}
+
 /**
  * A check that throws once a PDF may no longer be saved into `libraryId` for
  * this account: the account changed, or the library is excluded, gone or
@@ -129,6 +168,8 @@ export function schedulePdfFetchTask(
             const diagnostics = createPdfFetchDiagnostics();
             // Undefined until resolvers are built, so an earlier failure is not `no_sources`.
             let resolverCount: number | undefined;
+            // Why the library, the last source, gave no PDF: the task's reason when it ran.
+            let libraryFailure: LibraryFailure | undefined;
             let threw = false;
 
             try {
@@ -173,6 +214,9 @@ export function schedulePdfFetchTask(
                     ? [guardedPdfSource(candidates)]
                     : [zoteroResolverSource(resolvers), openSiteBrowserSource(options.oaStatus, candidates)];
                 if (options.oaStatus !== 'closed') sources.push(downloadServerPdf);
+                if (options.libraryAccess && !options.guardedOnly) {
+                    sources.push(librarySource(options.runId, (reason) => { libraryFailure = reason; }));
+                }
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
                     attachedPdf = outcome.attachment;
@@ -238,7 +282,7 @@ export function schedulePdfFetchTask(
                             elapsedMs: Date.now() - startedAt,
                             failureReason: attachedPdf
                                 ? undefined
-                                : diagnostics.failureReason({ resolverCount, threw }),
+                                : libraryFailure ?? diagnostics.failureReason({ resolverCount, threw }),
                             attempts: attempts.length ? attempts : undefined,
                             blockedHost: blocked,
                         });

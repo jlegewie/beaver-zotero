@@ -4,14 +4,26 @@ import type {
     PdfRecoveryJobSnapshot,
 } from '../../../../../src/services/pdfRecovery/service';
 import { pdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
+import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
+import { LIBRARY_ENDED_OUTCOMES, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
 
-/** One paper the card lists, with the recovery site its PDF comes from (`siteHost`). */
+/** One paper the card lists, with the recovery site its PDF comes from (`siteHost`), or `library`. */
 export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
     /** No PDF yet, no download running, and Beaver may save one: what Get PDFs would fetch. */
     needsPdf: boolean;
     /** The item has a PDF now. */
     hasPdf: boolean;
+    /** A library paper: its last library outcome this session, and whether its import's attempt waits for its turn. */
+    library?: { outcome?: LibraryItemOutcome; waiting: boolean };
 }
+
+/** The connected library, as the card names it. */
+export interface PdfRecoveryLibraryView {
+    name: string;
+    state: LibraryState;
+}
+
+const isLibraryPaper = (paper: { siteHost: string }) => paper.siteHost === LIBRARY_TARGET_ID;
 
 export type PdfRecoveryCardState = 'offer' | 'checking' | 'downloading' | 'done';
 
@@ -32,8 +44,8 @@ export interface PdfRecoveryCardModel {
     state: PdfRecoveryCardState;
     /** The tray's line: what is blocked, what a running job does, or how the last one ended. Absent: no tray. */
     text?: string;
-    /** The tray's button: Get PDF(s), or Try again after a job got none or some. */
-    button?: 'get' | 'retry';
+    /** The tray's button: Get PDF(s), Sign in to get PDFs (the library needs a sign-in), or Try again after a job got none or some. */
+    button?: 'get' | 'sign_in' | 'retry';
     /** The papers the tray's button fetches. */
     fetch?: PdfRecoveryPaper[];
     /** Download progress, for the rule along the tray's bottom edge. */
@@ -53,6 +65,14 @@ export const getPdfsLabel = (count: number) => (count === 1 ? 'Get PDF' : 'Get P
 /** The names of the sites of these hosts, in order, once each. */
 function siteNames(hosts: string[]): string[] {
     return [...new Set(hosts.map((host) => pdfRecoverySite(host)?.name ?? host))];
+}
+
+/** "1 PDF", "3 PDFs". */
+const pdfs = (count: number) => plural(count, 'PDF', 'PDFs');
+
+/** A library paper the card no longer offers, with what its row says instead. */
+function libraryEnded(paper: PdfRecoveryPaper): boolean {
+    return !paper.hasPdf && !!paper.library && LIBRARY_ENDED_OUTCOMES.has(paper.library.outcome);
 }
 
 /** "Wiley", "Wiley and SSRN", "ScienceDirect, Wiley and SSRN". */
@@ -78,6 +98,7 @@ function sitesSubject(names: string[]): string {
 export function pdfRecoveryCardModel(
     papers: PdfRecoveryPaper[],
     job: PdfRecoveryJobSnapshot | null,
+    library: PdfRecoveryLibraryView = { name: 'your library', state: 'unknown' },
 ): PdfRecoveryCardModel | null {
     const refKey = (ref: { libraryId: number; itemKey: string }) => `${ref.libraryId}-${ref.itemKey}`;
     const byKey = new Map(papers.map((paper) => [refKey(paper), paper]));
@@ -100,6 +121,11 @@ export function pdfRecoveryCardModel(
     // Papers waiting on a check that no job has had: listed while a job runs too.
     const outside = papers.filter((paper) => paper.needsPdf && !jobState.has(refKey(paper)))
         .map((paper): PdfRecoveryPaperRow => ({ paper }));
+    // Library papers no job has whose row says something of its own: waiting
+    // for the library's turn, or what the library said.
+    const noted = papers.filter((paper) => !paper.needsPdf && !paper.hasPdf && !jobState.has(refKey(paper))
+        && (paper.library?.waiting || libraryEnded(paper)))
+        .map((paper): PdfRecoveryPaperRow => ({ paper }));
 
     if (running) {
         // Counted: the papers this run fetches, not the earlier results it keeps.
@@ -110,17 +136,22 @@ export function pdfRecoveryCardModel(
         const place = checking && checking.count > 1 ? ` (${checking.index} of ${checking.count})` : '';
         // The check usually passes by itself; the window says what, if
         // anything, is left to do, and closing it ends the check.
-        const opening = !checking ? 'Opening the site'
+        const opening = !checking ? 'Opening the site…'
+            : checking.signIn ? 'Sign in in the window. It closes when you\'re done.'
             // The window downloads this site's PDFs itself.
-            : checking.downloads ? `Downloading from ${checking.name}${place}`
-            : `Opening ${checking.name}${place}`;
+            : checking.downloads ? `Downloading from ${checking.name}${place}…`
+            : `Opening ${checking.name}${place}…`;
+        // Library downloads alone run in the background, one at a time.
+        const throughLibrary = run.length > 0 && run.every(isLibraryPaper);
         return job.phase === 'checking'
-            ? { state: 'checking', text: `${opening}…`, rows: [...rows, ...outside] }
+            ? { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] }
             : {
                 state: 'downloading',
-                text: `Downloading PDFs · ${runAdded} of ${run.length}`,
+                text: throughLibrary
+                    ? `Getting PDFs through ${library.name} (${runAdded} of ${run.length})`
+                    : `Downloading PDFs · ${runAdded} of ${run.length}`,
                 progress: { done: runAdded + runFailed, total: run.length },
-                rows: [...rows, ...outside],
+                rows: [...rows, ...outside, ...noted],
             };
     }
 
@@ -130,21 +161,34 @@ export function pdfRecoveryCardModel(
     // Papers still waiting on a check, which the tray offers first.
     const unchecked = papers.filter((paper) => paper.needsPdf && (!jobState.has(refKey(paper)) || jobState.get(refKey(paper)) === 'waiting'));
     if (unchecked.length > 0) {
-        const blocked = `${sitesSubject(siteNames(unchecked.map((paper) => jobSite.get(refKey(paper)) ?? paper.siteHost)))} blocked ${plural(unchecked.length, 'PDF', 'PDFs')}`;
+        const siteOf = (paper: PdfRecoveryPaper) => jobSite.get(refKey(paper)) ?? paper.siteHost;
+        const viaLibrary = unchecked.filter((paper) => siteOf(paper) === LIBRARY_TARGET_ID);
+        const atSites = unchecked.filter((paper) => siteOf(paper) !== LIBRARY_TARGET_ID);
+        // The library needs a sign-in, or may (its session ends when Zotero quits).
+        const signIn = viaLibrary.length > 0 && library.state !== 'live';
+        let line: string;
+        if (viaLibrary.length > 0 && atSites.length > 0) line = `${unchecked.length} PDFs need you`;
+        else if (viaLibrary.length > 0) {
+            line = job?.signInTimedOut ? 'Sign-in timed out'
+                : signIn ? `${pdfs(viaLibrary.length)} may be available through ${library.name}`
+                : `Get ${pdfs(viaLibrary.length)} through ${library.name}`;
+        } else {
+            line = `${sitesSubject(siteNames(atSites.map(siteOf)))} blocked ${pdfs(atSites.length)}`;
+        }
         return {
             state: 'offer',
-            text: retryable.length > 0 ? `${blocked} · ${retryable.length} failed` : blocked,
-            button: 'get',
+            text: retryable.length > 0 ? `${line} · ${retryable.length} failed` : line,
+            button: signIn && atSites.length === 0 ? 'sign_in' : 'get',
             fetch: [...unchecked, ...retryable],
-            rows: [...unchecked.map((paper) => ({ paper })), ...failed.filter((row) => row.paper.needsPdf)],
+            rows: [...unchecked.map((paper) => ({ paper })), ...failed.filter((row) => row.paper.needsPdf), ...noted],
         };
     }
 
     // The receipt of the papers the card's jobs tried.
-    if (total === 0 || (added === 0 && failed.length === 0)) return null;
-    if (failed.length === 0) return { state: 'done', rows };
+    if (total === 0 || (added === 0 && failed.length === 0)) return noted.length > 0 ? { state: 'done', rows: noted } : null;
+    if (failed.length === 0) return { state: 'done', rows: [...rows, ...noted] };
     const retry = retryable.length > 0 ? { button: 'retry' as const, fetch: retryable } : {};
-    return { state: 'done', text: downloadsFailed(failed.length), ...retry, rows };
+    return { state: 'done', text: downloadsFailed(failed.length), ...retry, rows: [...rows, ...noted] };
 }
 
 /**
@@ -154,7 +198,13 @@ export function pdfRecoveryCardModel(
  */
 export interface PaperPdfState {
     paper: PdfRecoveryPaper;
-    state: PdfRecoveryItemState | 'blocked';
+    /**
+     * A job's state, `blocked` while no job has it, or a library paper's own:
+     * `library_waiting` while its import's attempt waits for the library's
+     * turn, `library_ended` when the library gave no PDF or its daily limit
+     * was reached (the row offers the article instead).
+     */
+    state: PdfRecoveryItemState | 'blocked' | 'library_waiting' | 'library_ended';
     /** The row offers its own Get PDF (blocked) or Try again (failed): no job runs. */
     actionable: boolean;
 }
@@ -164,8 +214,17 @@ export function paperPdfStates(model: PdfRecoveryCardModel | null): Map<string, 
     const states = new Map<string, PaperPdfState>();
     for (const row of model?.rows ?? []) {
         const { paper, state } = row;
+        const key = `${paper.libraryId}-${paper.itemKey}`;
+        if (libraryEnded(paper) && (!state || state === 'failed')) {
+            states.set(key, { paper, state: 'library_ended', actionable: true });
+            continue;
+        }
+        if (!state && !paper.needsPdf && paper.library?.waiting) {
+            states.set(key, { paper, state: 'library_waiting', actionable: false });
+            continue;
+        }
         if (!state && !paper.needsPdf) continue;
-        states.set(`${paper.libraryId}-${paper.itemKey}`, state
+        states.set(key, state
             ? { paper, state, actionable: state === 'failed' && !!row.retry }
             : { paper, state: 'blocked', actionable: model!.state === 'offer' });
     }

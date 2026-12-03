@@ -174,6 +174,19 @@ describe('rowPdfView', () => {
         expect(rowPdfView({ onlineUrl: null })).toBeNull();
     });
 
+    it("follows a library paper: its turn, a click through the library, and the article when it gave nothing", () => {
+        const viaLibrary = { ...paper, siteHost: 'library', library: { waiting: false } };
+        expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'library_waiting', actionable: false }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'status', label: 'Waiting for Harvard Library' });
+        expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'blocked', actionable: true }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'get', paper: viaLibrary, tooltip: 'Get the PDF through Harvard Library' });
+        expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'library_ended', actionable: true }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'article', paper: viaLibrary, label: "Couldn't get the PDF through Harvard Library" });
+        const limited = { ...viaLibrary, library: { outcome: 'daily_limit' as const, waiting: false } };
+        expect(rowPdfView({ recovery: { paper: limited, state: 'library_ended', actionable: true } }))
+            .toEqual({ kind: 'article', paper: limited, label: 'Daily library limit reached' });
+    });
+
     it('keeps the online copy for an imported item whose PDF was not saved', () => {
         expect(rowPdfView({ library: { fetching: false }, onlineUrl: 'https://example.org/a.pdf' }))
             .toEqual({ kind: 'online', url: 'https://example.org/a.pdf' });

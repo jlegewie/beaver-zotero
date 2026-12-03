@@ -14,14 +14,15 @@ import { extractSchemaVersionsDeclaration } from './documentExtraction/shared/ex
 import { canOpenCheckWindow } from './pdfRecovery/checkWindow';
 
 /**
- * The features this Zotero declares. The PDF recovery card needs a check
- * window under a plain browser identity (Zotero 9 and later); without one, the
- * backend must not point the model to the card.
+ * The features this Zotero declares. The PDF recovery card and library
+ * access need a check window under a plain browser identity (Zotero 9 and
+ * later); without one, the backend must not point the model to the card.
  */
 function zoteroClientFeatures(): string[] {
+    const needWindow = new Set<string>([CLIENT_FEATURES.PDF_RECOVERY, CLIENT_FEATURES.LIBRARY_ACCESS]);
     return canOpenCheckWindow()
         ? [...ZOTERO_PLUGIN_FEATURES]
-        : ZOTERO_PLUGIN_FEATURES.filter((feature) => feature !== CLIENT_FEATURES.PDF_RECOVERY);
+        : ZOTERO_PLUGIN_FEATURES.filter((feature) => !needWindow.has(feature));
 }
 
 function resolveZoteroClientIdentity(): ClientIdentity {

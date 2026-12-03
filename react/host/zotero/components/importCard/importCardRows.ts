@@ -232,9 +232,11 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }:
 export type RowPdfView =
     | { kind: 'open'; attachmentId: number }
     | { kind: 'online'; url: string }
-    | { kind: 'get'; paper: PdfRecoveryPaper }
+    | { kind: 'get'; paper: PdfRecoveryPaper; tooltip?: string }
     | { kind: 'retry'; paper: PdfRecoveryPaper }
-    | { kind: 'status'; label: 'Waiting…' | 'Downloading…' | 'No PDF'; busy?: boolean };
+    /** The library gave no PDF: what it said, and the paper's article through the library. */
+    | { kind: 'article'; paper: PdfRecoveryPaper; label: string }
+    | { kind: 'status'; label: string; busy?: boolean };
 
 /**
  * Where a row's PDF stands. A paper a site's check blocked follows its
@@ -243,21 +245,36 @@ export type RowPdfView =
  * library, the work links to its open-access copy, if it has one; an item in
  * the library with neither says "No PDF". Null: nothing to show.
  */
-export function rowPdfView({ recovery, library, onlineUrl }: {
-    /** The paper's state in the PDF recovery, if a site's check stopped it. */
+export function rowPdfView({ recovery, library, onlineUrl, libraryName = 'your library' }: {
+    /** The paper's state in the PDF recovery, if a site's check stopped it or the library may have it. */
     recovery?: PaperPdfState;
     /** The item's PDF, when the item is in the library. */
     library?: ItemPdf;
     /** The work's open-access PDF online. */
     onlineUrl?: string | null;
+    /** The connected library's name. */
+    libraryName?: string;
 }): RowPdfView | null {
     switch (recovery?.state) {
         case 'waiting':
             return { kind: 'status', label: 'Waiting…' };
         case 'downloading':
             return { kind: 'status', label: 'Downloading…', busy: true };
+        case 'library_waiting':
+            return { kind: 'status', label: `Waiting for ${libraryName}` };
+        case 'library_ended':
+            return {
+                kind: 'article',
+                paper: recovery.paper,
+                label: recovery.paper.library?.outcome === 'daily_limit'
+                    ? 'Daily library limit reached'
+                    : `Couldn't get the PDF through ${libraryName}`,
+            };
         case 'blocked':
-            if (recovery.actionable) return { kind: 'get', paper: recovery.paper };
+            if (recovery.actionable) {
+                const viaLibrary = recovery.paper.library ? { tooltip: `Get the PDF through ${libraryName}` } : {};
+                return { kind: 'get', paper: recovery.paper, ...viaLibrary };
+            }
             break;
         case 'failed':
             if (recovery.actionable) return { kind: 'retry', paper: recovery.paper };
