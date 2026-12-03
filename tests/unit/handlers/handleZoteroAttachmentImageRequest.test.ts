@@ -36,6 +36,7 @@ vi.mock('../../../src/services/images/imageProcessing', async () => {
 });
 
 import { handleZoteroAttachmentImageRequest } from '../../../src/services/agentDataProvider/handleZoteroAttachmentImageRequest';
+import { PermanentDownloadError } from '../../../src/utils/webAPI';
 import { validateZoteroItemReference as validateReferenceShape } from '../../../src/services/documentExtraction/referenceValidation';
 import {
     resolveToImageAttachment,
@@ -275,6 +276,20 @@ describe('handleZoteroAttachmentImageRequest', () => {
 
         expect(response.error_code).toBe('download_failed');
         expect(response.error).toContain('storage unreachable');
+        expect(response.resolved_attachment).toEqual({ library_id: 1, zotero_key: 'IMG12345' });
+    });
+
+    it('returns file_missing when remote storage has no copy of the file', async () => {
+        setupZoteroEnv({ filePath: false });
+        vi.mocked(isRemoteAccessAvailable).mockReturnValue(true);
+        vi.mocked(loadPdfData).mockRejectedValue(
+            new PermanentDownloadError('File not found on server (404)'),
+        );
+
+        const response = await handleZoteroAttachmentImageRequest(baseRequest() as any);
+
+        expect(response.error_code).toBe('file_missing');
+        expect(response.error).toContain('remote storage has no copy');
         expect(response.resolved_attachment).toEqual({ library_id: 1, zotero_key: 'IMG12345' });
     });
 

@@ -53,6 +53,8 @@ class Addon {
     public exporter = new InstanceExport();
     public images = new InstanceImages();
     public runtime = new BeaverInstance();
+    /** Remote attachment files recently reported missing (404); see attachmentSource.ts. */
+    public remoteMissingFiles = new Map<string, number>();
     public data: {
         alive: boolean;
         config: typeof config;

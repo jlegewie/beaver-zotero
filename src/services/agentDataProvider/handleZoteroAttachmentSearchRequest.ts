@@ -35,7 +35,12 @@ import {
     isRemoteAccessAvailable,
     preflightCachedPdfMeta,
 } from './utils';
-import { fileAccessDeniedMessage, isFileAccessDeniedError } from '../documentExtraction/attachmentSource';
+import {
+    fileAccessDeniedMessage,
+    isFileAccessDeniedError,
+    isRemoteFileMissingError,
+    remoteFileMissingMessage,
+} from '../documentExtraction/attachmentSource';
 import {
     DEFAULT_SEARCH_TIMEOUT_SECONDS,
     MAX_INTERACTIVE_PDF_TIMEOUT_SECONDS,
@@ -231,6 +236,9 @@ export async function handleZoteroAttachmentSearchRequest(
             if (!isRemoteOnly) throw error; // local I/O error — let outer handler deal with it
             logger(`handleZoteroAttachmentSearchRequest: Remote download failed: ${error}`, 1);
             throwIfTimedOut('remote_download_failed_response');
+            if (isRemoteFileMissingError(error)) {
+                return errorResponse(remoteFileMissingMessage('PDF', unique_key), 'file_missing');
+            }
             return errorResponse(
                 `Failed to download PDF from remote storage: ${error instanceof Error ? error.message : String(error)}`,
                 'download_failed'

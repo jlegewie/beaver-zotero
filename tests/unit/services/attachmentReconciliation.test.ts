@@ -16,7 +16,7 @@ vi.mock('../../../src/services/documentExtraction/attachmentResolution', () => (
     getReadableContentKind: (item: any) => item.isRegularItem?.() ? null : mocks.kind, liveAttachmentContentKind: () => mocks.kind,
 }));
 vi.mock('../../../src/services/documentExtraction/attachmentSource', () => ({
-    resolveAttachmentFileSource: mocks.resolve, loadAttachmentData: vi.fn(),
+    resolveAttachmentFileSource: mocks.resolve, loadAttachmentData: vi.fn(), forgetRemoteFileMissing: vi.fn(),
 }));
 vi.mock('../../../src/services/documentExtractionCore', () => ({
     extractAndCacheDocument: mocks.extract, extractAndCacheEpubDocument: mocks.extract,

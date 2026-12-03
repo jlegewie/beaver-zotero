@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    attachmentIssueLabel,
     summarizeRegularItemReadability,
     summarizeUnsupportedAttachments,
     toReadabilityInfo,
@@ -16,6 +17,17 @@ function info(overrides: Partial<AttachmentReadabilityInfo>): AttachmentReadabil
 
 describe('attachmentReadabilityCopy', () => {
     describe('toReadabilityInfo', () => {
+        it('carries the page-limit flag from validation', () => {
+            expect(toReadabilityInfo({
+                state: 'blocked',
+                isValidating: false,
+                statusCode: 'pdf_needs_ocr',
+                contentKind: 'pdf',
+                pageCount: 1200,
+                pageLimitExceeded: true,
+            }).pageLimitExceeded).toBe(true);
+        });
+
         it('falls back to attachment metadata for the content kind', () => {
             const info = toReadabilityInfo({
                 state: 'unreadable',
@@ -76,6 +88,94 @@ describe('attachmentReadabilityCopy', () => {
             expect(summary.label).toBe("Some image attachments can't be read");
         });
 
+        it.each([
+            ['file_not_local', "PDF file isn't available"],
+            ['file_not_local_remote', "PDF file isn't downloaded"],
+            ['file_too_large', 'PDF file is too large to read'],
+            ['pdf_invalid', "PDF couldn't be read"],
+            ['pdf_analysis_error', "PDF couldn't be read"],
+        ])('names the file problem, not the kind, when the only PDF has %s', (statusCode, label) => {
+            const summary = summarizeRegularItemReadability([
+                info({ state: 'blocked', contentKind: 'pdf', statusCode, isPrimary: true }),
+            ]);
+
+            expect(summary.usable).toBe(false);
+            expect(summary.label).toBe(label);
+        });
+
+        it('names the file problem for a PDF without a status code', () => {
+            const summary = summarizeRegularItemReadability([
+                info({ state: 'unreadable', contentKind: 'pdf', pageCount: 12, isPrimary: true }),
+            ]);
+
+            expect(summary.label).toBe("PDF file couldn't be read");
+        });
+
+        it('reports a PDF or EPUB over the page limit as too long', () => {
+            expect(summarizeRegularItemReadability([
+                info({ state: 'blocked', contentKind: 'pdf', pageCount: 1200, pageLimitExceeded: true, isPrimary: true }),
+            ]).label).toBe('PDF is too long (1200 pages)');
+            expect(summarizeRegularItemReadability([
+                info({ state: 'blocked', contentKind: 'epub', pageCount: 1500, pageLimitExceeded: true, isPrimary: true }),
+            ]).label).toBe('EPUB is too long (1500 pages)');
+        });
+
+        it('reports a scanned PDF over the page limit as too long, not as a scanned PDF', () => {
+            const longScan = {
+                state: 'blocked' as const,
+                contentKind: 'pdf' as const,
+                statusCode: 'pdf_needs_ocr',
+                pageCount: 1200,
+                pageLimitExceeded: true,
+            };
+
+            expect(summarizeRegularItemReadability([info({ ...longScan, isPrimary: true })]).label)
+                .toBe('PDF is too long (1200 pages)');
+            expect(summarizeRegularItemReadability([
+                info({ state: 'readable', contentKind: 'pdf', isPrimary: true }),
+                info(longScan),
+            ]).label).toBe("Some PDF attachments can't be read");
+            expect(attachmentIssueLabel(info(longScan))).toBe('PDF is too long (1200 pages)');
+        });
+
+        it.each([
+            ['pdf_needs_ocr', "Beaver can't read scanned PDF attachments"],
+            ['pdf_encrypted', "Beaver can't read password-protected PDF attachments"],
+        ])('names the category Beaver cannot read for %s', (statusCode, label) => {
+            const summary = summarizeRegularItemReadability([
+                info({ state: 'blocked', contentKind: 'pdf', statusCode, isPrimary: true }),
+            ]);
+
+            expect(summary.label).toBe(label);
+        });
+
+        it('says images need a vision model as a category, but names a missing image file', () => {
+            expect(summarizeRegularItemReadability([
+                info({ state: 'blocked', contentKind: 'image' }),
+            ]).label).toBe("Beaver can't read image attachments");
+            expect(summarizeRegularItemReadability([
+                info({ state: 'blocked', contentKind: 'image', statusCode: 'file_not_local' }),
+            ]).label).toBe("Image file isn't available");
+        });
+
+        it('leads with the primary attachment when another attachment is unsupported', () => {
+            const summary = summarizeRegularItemReadability([
+                info({ state: 'unreadable', contentKind: 'snapshot' }),
+                info({ state: 'blocked', contentKind: 'pdf', statusCode: 'file_not_local', isPrimary: true }),
+            ]);
+
+            expect(summary.label).toBe("PDF file isn't available");
+        });
+
+        it('keeps the attachment-scoped wording when another attachment is readable', () => {
+            const summary = summarizeRegularItemReadability([
+                info({ state: 'readable', contentKind: 'epub' }),
+                info({ state: 'blocked', contentKind: 'pdf', statusCode: 'file_not_local', isPrimary: true }),
+            ]);
+
+            expect(summary.label).toBe("Some PDF attachments can't be read");
+        });
+
         it('omits the issue label when completed attachments are readable', () => {
             const summary = summarizeRegularItemReadability([
                 info({ state: 'readable', contentKind: 'pdf', isPrimary: true }),
@@ -86,6 +186,17 @@ describe('attachmentReadabilityCopy', () => {
             expect(summary.readableCount).toBe(1);
             expect(summary.totalCount).toBe(1);
             expect(summary.label).toBe('');
+        });
+    });
+
+    describe('attachmentIssueLabel', () => {
+        it('tells a missing file from one that is only not downloaded', () => {
+            expect(attachmentIssueLabel(info({ state: 'blocked', contentKind: 'epub', statusCode: 'file_not_local' })))
+                .toBe("EPUB file isn't available");
+            expect(attachmentIssueLabel(info({ state: 'blocked', contentKind: 'epub', statusCode: 'file_not_local_remote' })))
+                .toBe("EPUB file isn't downloaded");
+            expect(attachmentIssueLabel(info({ state: 'blocked', statusCode: 'file_not_local' })))
+                .toBe("File isn't available");
         });
     });
 

@@ -14,7 +14,7 @@ import {
     setSupabaseFetchAdapter,
 } from "@beaver/agent-core/transport/supabaseClient";
 import { setCredentialAdapter } from "@beaver/agent-core/transport/credentials";
-import { setTransportConfig, getTransportConfig } from "@beaver/agent-core/transport/config";
+import { setBackendSocketFactory, setTransportConfig, getTransportConfig } from "@beaver/agent-core/transport/config";
 import { isCredentialsBlockedError } from "@beaver/agent-core/types/apiErrors";
 import {
     CONNECTION_TROUBLESHOOTING_URL,
@@ -23,7 +23,7 @@ import {
 } from "@beaver/agent-core/transport/connectionFailure";
 import { registerZoteroSupabaseStorage } from "./zoteroSupabaseStorage";
 import { registerZoteroClientIdentity } from "./zoteroClientIdentity";
-import { prepareServiceRealm } from "../runtime/realm";
+import { openCookieSocket, prepareServiceRealm } from "../runtime/realm";
 import { getPref, setPref } from "../utils/prefs";
 import { libraryRefForLibraryID } from "../utils/libraryIdentity";
 import { clearUserScopedPrefs } from "../utils/clearUserScopedPrefs";
@@ -993,6 +993,8 @@ export function createInstanceAccount(): InstanceAccount {
         supabaseUrl: process.env.SUPABASE_URL ?? "",
         supabaseAnonKey: process.env.SUPABASE_ANON_KEY ?? "",
     });
+    // Run sockets must keep the load balancer's instance cookie.
+    setBackendSocketFactory(openCookieSocket);
     registerZoteroClientIdentity();
     registerZoteroSupabaseStorage();
     setSupabaseAuthPolicy({ forceAutoRefresh: false });

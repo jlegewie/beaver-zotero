@@ -25,6 +25,7 @@ import {
     extractTextDocument,
     fileAccessDeniedMessage,
     loadAttachmentData,
+    remoteFileMissingMessage,
     resolveToReadableAttachment,
     resolveAttachmentFileSource,
 } from '../documentExtraction';
@@ -584,6 +585,14 @@ export async function handleZoteroDocumentRequest(
                         'text',
                     );
                 }
+                if (data.code === 'download_failed' && data.permanent) {
+                    return errorResponse(
+                        remoteFileMissingMessage('text', resolvedKey),
+                        'file_missing',
+                        null,
+                        'text',
+                    );
+                }
                 if (data.code === 'download_failed') {
                     return errorResponse(
                         `Failed to download attachment ${resolvedKey} from remote storage.`,
@@ -822,6 +831,16 @@ export async function handleZoteroDocumentRequest(
 
         const contentKindOnError = result.contentKind
             ?? (result.resolvedAttachment && result.code !== 'unsupported_type' ? 'pdf' : undefined);
+        if (result.code === 'download_failed' && result.permanent) {
+            // The extraction core keeps `download_failed` for background
+            // processing; for the agent, a 404 means the file is missing.
+            return errorResponse(
+                remoteFileMissingMessage('PDF', resolvedKey),
+                'file_missing',
+                result.pageCount,
+                contentKindOnError,
+            );
+        }
         return errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
     } catch (error) {
         // No worker snapshot here: this catch also covers non-PDF document

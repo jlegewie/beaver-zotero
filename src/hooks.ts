@@ -55,6 +55,7 @@ import { initLocale } from "./utils/locale";
 import { clearPref, getPref, setPref } from "./utils/prefs";
 import { addPendingVersionNotification } from "./utils/versionNotificationPrefs";
 import { createZToolkit } from "./utils/ztoolkit";
+import { disposeBackendSockets } from "./runtime/realm";
 
 /** Timeout for individual async shutdown operations to prevent hangs. */
 const SHUTDOWN_TIMEOUT_MS = 3000;
@@ -1166,6 +1167,10 @@ async function disposePlugin(): Promise<void> {
 
         addon.documentCache = undefined;
         await disposeAccountServices();
+        // Only here, after every run session has ended: closing the socket
+        // document ends its sockets with "going away" before a window could
+        // park or close its run. A quit leaves them to end with the process.
+        disposeBackendSockets();
 
         await closePluginDatabase();
 
