@@ -1,6 +1,7 @@
 import { preferencesRevisionAtom } from './preferences';
 import { atom } from 'jotai';
 import { getPref, setPref } from '../../src/utils/prefs';
+import type { BackgroundState } from '../components/runStatusPopup/runStatusPopupModel';
 
 /**
  * The run whose completion the closed-sidebar status popup is reporting.
@@ -28,8 +29,22 @@ export const runStatusPopupCompletionAtom = atom<RunStatusPopupCompletion | null
  * on demand; its controls only clear the preview. Serializable on purpose — it
  * arrives over HTTP.
  */
-export type RunStatusPopupPreview =
-    | { kind: 'running'; threadName?: string; statusLine?: string; stackDepth?: number }
+/** A card the preview draws behind its front card, for another chat. */
+export interface RunStatusPopupPreviewStackItem {
+    state: BackgroundState;
+    threadName?: string;
+    /** The state line; defaults to the lists' words for `state`. */
+    label?: string;
+}
+
+/** What every preview may add: cards behind it (`stack`), or `stackDepth` placeholder cards that respond. */
+interface PreviewStack {
+    stack?: RunStatusPopupPreviewStackItem[];
+    stackDepth?: number;
+}
+
+export type RunStatusPopupPreview = PreviewStack & (
+    | { kind: 'running'; threadName?: string; statusLine?: string }
     | {
         kind: 'approval';
         threadName?: string;
@@ -41,7 +56,6 @@ export type RunStatusPopupPreview =
         actionType?: string;
         approveLabel?: string;
         rejectLabel?: string;
-        stackDepth?: number;
     }
     | {
         kind: 'credit';
@@ -50,7 +64,6 @@ export type RunStatusPopupPreview =
         message?: string;
         approveLabel?: string;
         declineLabel?: string;
-        stackDepth?: number;
     }
     | {
         kind: 'batch';
@@ -67,9 +80,8 @@ export type RunStatusPopupPreview =
         userInstructionsPrefill?: string;
         /** A batch that changes nothing, so the card offers no coverage choice. */
         readOnly?: boolean;
-        stackDepth?: number;
     }
-    | { kind: 'question'; threadName?: string; title?: string; stackDepth?: number }
+    | { kind: 'question'; threadName?: string; title?: string }
     | {
         kind: 'completed';
         threadName?: string;
@@ -79,8 +91,10 @@ export type RunStatusPopupPreview =
         artifacts?: string[];
         /** The changes-card trail, e.g. "2 applied, 1 pending". */
         changes?: string;
-        stackDepth?: number;
-    };
+    }
+    /** Another chat's card in front. */
+    | { kind: 'background'; state?: BackgroundState; threadName?: string; label?: string }
+);
 
 export const runStatusPopupPreviewAtom = atom<RunStatusPopupPreview | null>(null);
 

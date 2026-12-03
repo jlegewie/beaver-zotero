@@ -1686,6 +1686,57 @@ describe('the instance\'s run sessions', () => {
             expect(threads.setAwaitingInput).not.toHaveBeenCalledWith('thread-2', expect.anything());
         });
 
+        it('announces each response that ends, shown or not, but not one that parked on a card or was stopped from a list', async () => {
+            vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
+            const ended = () => published
+                .filter((event) => event.name === 'agent-runs:ended')
+                .map((event) => [event.detail.threadId, event.detail.outcome]);
+            runs.attachWindow('window-1', viewer());
+            const shown = runs.open('window-1', 'thread-shown');
+            shown.set('activeRun', streaming());
+            await flush();
+            admitted(runs, shown);
+            shown.set('activeRun', { ...streaming(), status: 'completed' });
+            await flush();
+
+            const failed = await background('thread-failed');
+            failed.set('activeRun', { ...streaming(), status: 'error' });
+            await flush();
+
+            const parked = await background('thread-parked');
+            parked.set('activeRun', null);
+            parked.set('threadRuns', [parkedRun()]);
+            await flush();
+
+            await background('thread-stopped');
+            expect(await runs.stopChat('thread-stopped')).toBe(true);
+            await flush();
+
+            expect(ended()).toEqual([['thread-shown', 'finished'], ['thread-failed', 'failed']]);
+            const event = published.find((entry) => entry.name === 'agent-runs:ended')!.detail;
+            expect(event).toMatchObject({ sessionId: shown.sessionId, at: expect.any(Number) });
+            // Only the chat no window showed is marked unseen.
+            expect(runs.listUnseen()).toEqual({ 'thread-failed': 'failed' });
+        });
+
+        it('says since when a chat waits on the user, keeps that time while more cards come, and drops it once answered', async () => {
+            const port = await background();
+            const entry = () => runs.activitySnapshot().entries.find((candidate) => candidate.threadId === 'thread-1')!;
+            expect(entry().waitingSince).toBeNull();
+            port.set('pendingQuestions', new Map([['q1', { id: 'q1' }]]));
+            await flush();
+            const since = entry().waitingSince;
+            expect(since).toEqual(expect.any(Number));
+            expect(since).toBeGreaterThanOrEqual(entry().startedAt);
+            port.set('pendingApprovals', new Map([['a1', { id: 'a1' }]]));
+            await flush();
+            expect(entry().waitingSince).toBe(since);
+            port.set('pendingQuestions', new Map());
+            port.set('pendingApprovals', new Map());
+            await flush();
+            expect(entry().waitingSince).toBeNull();
+        });
+
         it('does not mark a chat a window shows, one that parked on a card, or one stopped from a list', async () => {
             vi.spyOn(AgentService.prototype, 'cancel').mockResolvedValue(undefined as never);
             runs.attachWindow('window-1', viewer());

@@ -7,12 +7,8 @@
  * module holds the actions on it.
  */
 import { atom } from 'jotai';
-import { isRunActive } from '@beaver/agent-core/agents/types';
-import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { isWSChatPendingAtom } from './agentRunAtoms';
 import { chatAccessGateAtom } from './chatAccess';
-import { jobWaitAtom } from '../../src/services/agentRuns/jobWait';
 import { addItemsToCurrentMessageItemsAtom, currentReaderAttachmentAtom } from './messageComposition';
 import { newThreadAtom } from './threads';
 import {
@@ -27,12 +23,6 @@ import { getCurrentReader } from '../utils/readerUtils';
 
 export { isQuickPromptOpenAtom, quickPromptStateAtom };
 export type { QuickPromptMode, QuickPromptState };
-
-/** Whether the open thread has a run that a send right now would join or stop. */
-export const hasActiveWorkAtom = atom(
-    // A chat waiting on a fill is busy too: leaving it would stop the fill.
-    (get) => get(isWSChatPendingAtom) || isRunActive(get(activeRunAtom)) || get(jobWaitAtom) !== null,
-);
 
 /**
  * The annotations selected in the open reader, as message items. Only for a
@@ -63,8 +53,8 @@ let openInFlight: Promise<void> | null = null;
 /**
  * Opens the quick prompt. When the account cannot start a chat, the popup says
  * why and offers to open Beaver, which shows the screen that resolves it — the
- * same gates the sidebar puts before its composer. With no run live, the open
- * thread is left the way "New chat" leaves it — cleared, with the current
+ * same gates the sidebar puts before its composer. Otherwise the open thread
+ * is left the way "New chat" leaves it — cleared, with the current
  * selection or open file attached, plus the annotations selected in the
  * reader — but the draft is kept: Escape closes the popup without losing what
  * was typed, and reopening it goes through here again.
@@ -77,15 +67,12 @@ export const openQuickPromptAtom = atom(null, async (get, set) => {
             set(quickPromptStateAtom, { mode: 'blocked', reason: gate });
             return;
         }
-        if (get(hasActiveWorkAtom)) {
-            set(quickPromptStateAtom, { mode: 'busy' });
-            return;
-        }
         // The sidebar may have been left on the chat list; the send should land
         // in the thread view when Beaver is next opened.
         set(isThreadListViewAtom, false);
-        // No confirmation: there is no live work to interrupt (checked above), and
-        // a run that slips in meanwhile must not raise a modal from a hotkey.
+        // No confirmation: a run in the chat being left goes on in its session
+        // (it joins the stack behind the composer), and a hotkey must not
+        // raise a modal.
         await set(newThreadAtom, { preserveDraft: true });
         try {
             const annotations = await selectedReaderAnnotations(get(currentReaderAttachmentAtom));

@@ -253,13 +253,27 @@ describe('QuickPromptPopup', () => {
         expect(mocks.focusToggleButton).not.toHaveBeenCalled();
     });
 
-    it('hands focus from the sent composer to the approval button', async () => {
+    it('returns focus where it was after sending', async () => {
+        const tree = document.createElement('button');
+        document.body.appendChild(tree);
+        tree.focus();
+        mount();
+        await fireShortcut();
+        container.querySelector<HTMLElement>('[data-testid="editor"]')!.focus();
+        act(() => { store.set(isWSChatPendingAtom, true); });
+        expect(store.get(quickPromptStateAtom)).toBeNull();
+        expect(document.activeElement).toBe(tree);
+        tree.remove();
+    });
+
+    it('hands focus from the sent composer to the approval button when it had no place to return to', async () => {
         mount();
         await fireShortcut();
         container.querySelector<HTMLElement>('[data-testid="editor"]')!.focus();
         act(() => { store.set(isWSChatPendingAtom, true); });
         const card = document.createElement('div');
         card.className = 'beaver-run-status-popup__card';
+        card.setAttribute('data-run-status-shown', '');
         const approve = document.createElement('button');
         approve.setAttribute('data-run-status-approve', '');
         card.appendChild(approve);
@@ -320,44 +334,21 @@ describe('QuickPromptPopup', () => {
         expect(store.get(quickPromptStateAtom)).toBeNull();
     });
 
-    it.each([false, true])('focuses the existing run popup without opening a notice (approval: %s)', async (approval) => {
+    it('opens the composer on a fresh chat while the open chat responds and its card is up', async () => {
         store.set(activeRunAtom, run('in_progress'));
         mount();
         const card = document.createElement('div');
         card.className = 'beaver-run-status-popup__card';
+        card.setAttribute('data-run-status-shown', '');
         card.tabIndex = -1;
-        const button = document.createElement('button');
-        button.setAttribute('data-run-status-approve', '');
-        if (approval) card.appendChild(button);
         floatingRoot.appendChild(card);
 
         await fireShortcut();
 
-        expect(document.activeElement).toBe(approval ? button : card);
-        expect(store.get(quickPromptStateAtom)).toBeNull();
-        expect(container.querySelector('.beaver-quick-prompt')).toBeNull();
-        expect(mocks.newThread).not.toHaveBeenCalled();
-    });
-
-    it('shows the busy notice while a run is live without a status popup, and closes when it ends', async () => {
-        store.set(activeRunAtom, run('in_progress'));
-        mount();
-        await fireShortcut();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'busy' });
-        expect(container.querySelector('.beaver-quick-prompt__card--busy')?.textContent).toContain('Beaver is still working');
-        expect(container.querySelector('.stub-composer')).toBeNull();
-        expect(container.querySelector('[data-testid="drop-zone"]')).toBeNull();
-        act(() => { store.set(activeRunAtom, run('completed')); });
-        expect(store.get(quickPromptStateAtom)).toBeNull();
-    });
-
-    it('opens Beaver from the busy notice', async () => {
-        store.set(activeRunAtom, run('in_progress'));
-        mount();
-        await fireShortcut();
-        const open = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Open Beaver'))!;
-        act(() => { open.click(); });
-        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
+        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
+        expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft: true });
+        expect(container.querySelector('.stub-composer')).not.toBeNull();
+        expect(document.activeElement).not.toBe(card);
     });
 
     it('explains a gated account and offers Beaver instead of a composer', async () => {

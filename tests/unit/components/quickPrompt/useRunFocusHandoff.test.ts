@@ -20,6 +20,7 @@ function request() { act(() => start(host, restore)); }
 function addCard(target: HTMLElement = host) {
     const card = target.ownerDocument.createElement('div');
     card.className = 'beaver-run-status-popup__card';
+    card.setAttribute('data-run-status-shown', '');
     card.tabIndex = 0;
     target.appendChild(card);
     return card;

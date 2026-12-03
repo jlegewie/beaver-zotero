@@ -4,16 +4,30 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ card: null as any, batch: null as string | null, kind: 'main' as 'main' | 'standalone' }));
-vi.mock('../../../../react/components/runStatusPopup/useRunStatusPopupCard', () => ({
-    useRunStatusPopupCard: () => mocks.card,
+const mocks = vi.hoisted(() => ({
+    card: null as any,
+    others: [] as any[],
+    stack: null as any[] | null,
+    batch: null as string | null,
+    kind: 'main' as 'main' | 'standalone',
+    dispatch: vi.fn(),
+    storeSet: vi.fn(),
 }));
+// The stack: the shown chat's card (`mocks.card`) in front of the others.
+vi.mock('../../../../react/components/runStatusPopup/useRunStatusStack', () => ({
+    useRunStatusStack: () => mocks.stack ?? [
+        ...(mocks.card ? [{ id: 'shown', card: mocks.card, key: 100, group: 'responding', shown: true }] : []),
+        ...mocks.others,
+    ],
+}));
+vi.mock('../../../../react/events/eventManager', () => ({ eventManager: { dispatch: mocks.dispatch } }));
+vi.mock('../../../../react/store', () => ({ store: { set: mocks.storeSet } }));
 vi.mock('../../../../react/runtime/windowRuntime', () => ({
     tryGetWindowRuntime: () => ({ kind: mocks.kind }),
 }));
 vi.mock('../../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
-    return { isSidebarVisibleAtom: atom(false) };
+    return { isSidebarVisibleAtom: atom(false), isThreadListViewAtom: atom(false), isQuickPromptOpenAtom: atom(false) };
 });
 vi.mock('../../../../react/atoms/runStatusPopup', async () => {
     const { atom } = await import('jotai');
@@ -38,7 +52,7 @@ vi.mock('../../../../react/components/input/BatchProgressPanel', () => ({
 }));
 vi.mock('../../../../react/components/runStatusPopup/RunPulse', () => ({ default: () => null }));
 
-import { isSidebarVisibleAtom } from '../../../../react/atoms/ui';
+import { isQuickPromptOpenAtom, isSidebarVisibleAtom } from '../../../../react/atoms/ui';
 import { runStatusPopupForceVisibleAtom } from '../../../../react/atoms/runStatusPopup';
 import RunStatusPopup from '../../../../react/components/runStatusPopup/RunStatusPopup';
 
@@ -51,8 +65,12 @@ beforeEach(() => {
     (window as any).ResizeObserver = class { observe() {} disconnect() {} };
     mocks.kind = 'main';
     mocks.batch = null;
+    mocks.others = [];
+    mocks.stack = null;
+    mocks.dispatch.mockClear();
+    mocks.storeSet.mockClear();
     mocks.card = {
-        kind: 'approval', runId: 'run-1', threadName: 'Test', label: 'Create collection', stackDepth: 0,
+        kind: 'approval', runId: 'run-1', threadName: 'Test', label: 'Create collection',
         approveLabel: 'Approve', rejectLabel: 'Reject', decideDisabled: false,
         onOpen: vi.fn(), onDecide: vi.fn(), onDismiss: vi.fn(),
     };
@@ -135,7 +153,7 @@ describe('RunStatusPopup keyboard decisions', () => {
 describe('RunStatusPopup batch approval', () => {
     beforeEach(() => {
         mocks.card = {
-            kind: 'batch', runId: 'run-1', threadName: 'Test', stackDepth: 0,
+            kind: 'batch', runId: 'run-1', threadName: 'Test',
             approval: { approvalId: 'b1', approveLabel: 'Start batch' },
             onSubmit: vi.fn(), onOpen: vi.fn(), onDismiss: vi.fn(),
         };
@@ -168,7 +186,7 @@ describe('RunStatusPopup batch approval', () => {
 
 describe('RunStatusPopup batch progress', () => {
     const running = (runId = 'run-1') => ({
-        kind: 'running', runId, threadName: 'Test', statusLine: 'Filing items', stackDepth: 0,
+        kind: 'running', runId, threadName: 'Test', statusLine: 'Filing items',
         onOpen: vi.fn(), onDismiss: vi.fn(),
     });
     const bar = () => container.querySelector<HTMLElement>('.batch-bar');
@@ -207,5 +225,283 @@ describe('RunStatusPopup batch progress', () => {
         mocks.card = running('run-2');
         render();
         expect(bar()?.getAttribute('aria-expanded')).toBe('false');
+    });
+});
+
+describe('RunStatusPopup stack', () => {
+    const other = (id: string, state = 'responding') => ({
+        id: `chat:${id}`,
+        key: 50,
+        group: state === 'needs-input' || state === 'responding' ? state : 'ended',
+        shown: false,
+        card: {
+            kind: 'background', runId: `chat:${id}`, threadName: `Chat ${id}`, state,
+            label: state === 'responding' ? 'Responding' : state === 'needs-input' ? 'Waiting for your approval' : 'New response',
+            onOpen: vi.fn(), onDismiss: vi.fn(),
+        },
+    });
+    const toggle = () => container.querySelector<HTMLButtonElement>('.beaver-run-status-popup__stack-toggle');
+    const cards = () => Array.from(container.querySelectorAll<HTMLElement>('.beaver-run-status-popup__card'));
+    const titles = () => cards().map((card) => card.querySelector('.beaver-run-status-popup__title')?.textContent);
+    const button = (text: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((candidate) => candidate.textContent?.includes(text));
+
+    it('draws a single card with no edges', () => {
+        render();
+        expect(toggle()).toBeNull();
+        expect(container.querySelector('.beaver-run-status-popup')?.getAttribute('data-stack-depth')).toBe('0');
+    });
+
+    it('draws one edge per further chat up to two, and a badge on the top edge while any chat behind waits on the user', () => {
+        mocks.others = [other('a'), other('b')];
+        render();
+        expect(toggle()?.getAttribute('aria-label')).toBe('Show all 3 chats');
+        expect(container.querySelectorAll('.beaver-run-status-popup__layer')).toHaveLength(2);
+        expect(container.querySelector('.thread-attention-dot')).toBeNull();
+        expect(cards()).toHaveLength(1);
+
+        mocks.others = [other('a'), other('b'), other('c'), other('d', 'needs-input')];
+        render();
+        const layers = container.querySelectorAll<HTMLElement>('.beaver-run-status-popup__layer');
+        expect(layers).toHaveLength(2);
+        // Farthest first: the top edge, which carries the badge.
+        expect(layers[0].style.getPropertyValue('--beaver-stack-depth')).toBe('2');
+        expect(layers[0].querySelector('.thread-attention-dot')).not.toBeNull();
+        expect(container.querySelectorAll('.thread-attention-dot')).toHaveLength(1);
+        expect(toggle()?.getAttribute('aria-label')).toBe('Show all 5 chats');
+    });
+
+    it('puts the quick prompt\'s composer in front, with every chat\'s card behind it', () => {
+        mocks.others = [other('a')];
+        act(() => store.set(isQuickPromptOpenAtom, true));
+        const composer = React.createElement('div', { className: 'composer-stub' });
+        act(() => root.render(React.createElement(Provider, { store }, React.createElement(RunStatusPopup, { composer }))));
+        expect(cards()).toHaveLength(0);
+        expect(container.querySelectorAll('.beaver-run-status-popup__layer')).toHaveLength(2);
+        expect(toggle()?.getAttribute('aria-label')).toBe('Show all 2 chats');
+        const stub = container.querySelector('.composer-stub');
+        expect(stub?.parentElement?.classList.contains('beaver-run-status-popup')).toBe(true);
+
+        // Fanned out: the chats above the composer, which stays the same element.
+        act(() => toggle()!.click());
+        expect(titles()).toEqual(['Chat a', 'Test']);
+        expect(container.querySelector('.composer-stub')).toBe(stub);
+        expect(container.querySelector('.beaver-run-status-popup__stack-head')?.textContent).toContain('2 chats');
+
+        // Closed: the newest card is in front again.
+        act(() => store.set(isQuickPromptOpenAtom, false));
+        expect(container.querySelector('.composer-stub')).toBe(stub);
+        expect(cards()).toHaveLength(1);
+    });
+
+    it('puts the run the composer sends in front, though the pointer is still over the popup', () => {
+        const b = other('b');
+        mocks.stack = [b];
+        act(() => store.set(isQuickPromptOpenAtom, true));
+        const composer = React.createElement('div', { className: 'composer-stub' });
+        const draw = () => act(() => root.render(React.createElement(Provider, { store }, React.createElement(RunStatusPopup, { composer }))));
+        draw();
+        const popup = container.querySelector<HTMLElement>('.beaver-run-status-popup')!;
+        act(() => { popup.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })); });
+        // Send: the composer closes and the new run's card is the newest.
+        mocks.stack = [{ id: 'shown', card: mocks.card, key: 100, group: 'responding', shown: true }, b];
+        act(() => store.set(isQuickPromptOpenAtom, false));
+        draw();
+        expect(titles()).toEqual(['Test']);
+    });
+
+    it('leaves the Escape of the composer and its menus to them while fanned out', () => {
+        mocks.others = [other('a'), other('b')];
+        act(() => store.set(isQuickPromptOpenAtom, true));
+        const composer = React.createElement('div', { className: 'beaver-quick-prompt' }, React.createElement('input', { className: 'composer-input' }));
+        act(() => root.render(React.createElement(Provider, { store }, React.createElement(RunStatusPopup, { composer }))));
+        act(() => toggle()!.click());
+        const input = container.querySelector<HTMLElement>('.composer-input')!;
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        expect(cards().length).toBeGreaterThan(0);
+        expect(button('Show less')).toBeDefined();
+    });
+
+    it('names a single chat behind the composer in the singular', () => {
+        mocks.card = null;
+        mocks.others = [other('a')];
+        act(() => store.set(isQuickPromptOpenAtom, true));
+        const composer = React.createElement('div', { className: 'composer-stub' });
+        act(() => root.render(React.createElement(Provider, { store }, React.createElement(RunStatusPopup, { composer }))));
+        expect(toggle()?.getAttribute('aria-label')).toBe('Show 1 chat');
+        act(() => toggle()!.click());
+        expect(container.querySelector('.beaver-run-status-popup__stack-head')?.textContent).toContain('1 chat');
+        expect(container.querySelector('.beaver-run-status-popup__stack-head')?.textContent).not.toContain('1 chats');
+    });
+
+    it('keeps the composer in place when no chat has a card', () => {
+        mocks.card = null;
+        act(() => store.set(isQuickPromptOpenAtom, true));
+        const composer = React.createElement('div', { className: 'composer-stub' });
+        act(() => root.render(React.createElement(Provider, { store }, React.createElement(RunStatusPopup, { composer }))));
+        expect(toggle()).toBeNull();
+        expect(container.querySelector('.beaver-run-status-popup > .composer-stub')).not.toBeNull();
+        act(() => store.set(isQuickPromptOpenAtom, false));
+        expect(container.querySelector('.beaver-run-status-popup')).toBeNull();
+        expect(container.querySelector('.composer-stub')).not.toBeNull();
+    });
+
+    it('fans out from its edges with the next newest right above the front card and chips for the rest, and folds back with Show less or Escape', () => {
+        mocks.others = [other('a'), other('b', 'needs-input'), other('c'), other('d', 'needs-input'), other('e', 'finished'), other('f')];
+        render();
+        act(() => toggle()!.click());
+        // Front card last (nearest the corner); the next newest right above it.
+        expect(titles()).toEqual(['Chat c', 'Chat b', 'Chat a', 'Test']);
+        const chips = Array.from(container.querySelectorAll('.beaver-run-status-popup__stack-chip')).map((chip) => chip.textContent);
+        expect(chips).toEqual(['1 more needs input', '1 more finished', '1 more responding']);
+        expect(container.querySelector('.beaver-run-status-popup__stack-head')?.textContent).toContain('7 chats');
+        // Keyboard focus moves to the control that folds it.
+        expect(document.activeElement?.textContent).toContain('Show less');
+
+        act(() => button('Show less')!.click());
+        expect(cards()).toHaveLength(1);
+        expect(document.activeElement).toBe(toggle());
+
+        act(() => toggle()!.click());
+        const popup = container.querySelector<HTMLElement>('.beaver-run-status-popup')!;
+        act(() => { popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true })); });
+        expect(cards()).toHaveLength(4);
+        act(() => { popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        expect(cards()).toHaveLength(1);
+    });
+
+    it('keeps the Escape that folds it from Zotero\'s own handler', () => {
+        mocks.others = [other('a'), other('b')];
+        render();
+        act(() => toggle()!.click());
+        const reached = vi.fn();
+        document.addEventListener('keydown', reached);
+        const popup = container.querySelector<HTMLElement>('.beaver-run-status-popup')!;
+        act(() => { popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        document.removeEventListener('keydown', reached);
+        expect(cards()).toHaveLength(1);
+        expect(reached).not.toHaveBeenCalled();
+    });
+
+    it('keeps the front card mounted, and so what is typed in it, as the stack fans out and folds', () => {
+        mocks.others = [other('a'), other('b')];
+        render();
+        const [front] = cards();
+        act(() => toggle()!.click());
+        expect(cards().at(-1)).toBe(front);
+        act(() => button('Show less')!.click());
+        expect(cards()[0]).toBe(front);
+    });
+
+    it('opens the chat history from a chip', () => {
+        mocks.others = [other('a'), other('b'), other('c'), other('d', 'needs-input')];
+        render();
+        act(() => toggle()!.click());
+        act(() => button('more needs input')!.click());
+        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+        expect(mocks.storeSet).toHaveBeenCalledWith(expect.anything(), true);
+    });
+
+    it('draws another chat in front with its state and Open chat; fanned out behind, without the button', () => {
+        const waiting = other('a', 'needs-input');
+        mocks.card = null;
+        mocks.others = [waiting, other('b')];
+        render();
+        const [front] = cards();
+        expect(front.getAttribute('aria-label')).toBe('Open chat: Chat a');
+        expect(front.hasAttribute('data-run-status-shown')).toBe(false);
+        expect(front.querySelector('.beaver-run-status-popup__detail')?.textContent).toBe('Waiting for your approval');
+        act(() => button('Open chat')!.click());
+        act(() => front.click());
+        expect(waiting.card.onOpen).toHaveBeenCalledTimes(2);
+
+        mocks.others = [other('b'), waiting];
+        render();
+        act(() => toggle()!.click());
+        expect(titles()).toEqual(['Chat a', 'Chat b']);
+        expect(cards()[0].querySelector('.beaver-run-status-popup__footer')).toBeNull();
+    });
+
+    it('marks the card of the chat the sidebar shows', () => {
+        mocks.others = [other('a')];
+        render();
+        expect(cards()[0].hasAttribute('data-run-status-shown')).toBe(true);
+    });
+
+    it('keeps its order while the pointer is over it, new cards joining behind in turn, and catches up once it leaves', async () => {
+        const shown = { id: 'shown', card: mocks.card, key: 100, group: 'needs-input', shown: true };
+        const a = other('a', 'needs-input');
+        const b = other('b');
+        const c = other('c');
+        mocks.stack = [shown, b];
+        render();
+        const popup = container.querySelector<HTMLElement>('.beaver-run-status-popup')!;
+        act(() => { popup.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })); });
+        // A chat that starts needing the user would come to the front.
+        mocks.stack = [a, shown, b];
+        render();
+        expect(titles()).toEqual(['Test']);
+        // A later, newer arrival still joins behind the earlier one.
+        mocks.stack = [c, a, shown, b];
+        render();
+        act(() => toggle()!.click());
+        expect(titles()).toEqual(['Chat c', 'Chat a', 'Chat b', 'Test']);
+
+        act(() => { popup.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })); });
+        // Focus is still on the control that folds the stack.
+        expect(titles()).toEqual(['Chat c', 'Chat a', 'Chat b', 'Test']);
+        act(() => { (document.activeElement as HTMLElement).blur(); });
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(titles()).toEqual(['Chat b', 'Test', 'Chat a', 'Chat c']);
+    });
+
+    it('keeps its order as the keyboard folds it: focus moves to the toggle, not out of the popup, with or without focus events', () => {
+        const shown = { id: 'shown', card: mocks.card, key: 100, group: 'needs-input', shown: true };
+        mocks.stack = [shown, other('b')];
+        render();
+        act(() => toggle()!.focus());
+        act(() => toggle()!.click());
+        // A newer chat arrives while focus is inside: it joins behind.
+        mocks.stack = [other('a', 'needs-input'), shown, other('b')];
+        render();
+        const popup = container.querySelector<HTMLElement>('.beaver-run-status-popup')!;
+        // A window that is not in front moves focus without focus events.
+        const silence = (event: Event) => event.stopPropagation();
+        document.addEventListener('focusin', silence, true);
+        act(() => { popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        document.removeEventListener('focusin', silence, true);
+        expect(document.activeElement).toBe(toggle());
+        expect(titles()).toEqual(['Test']);
+    });
+
+    it('catches up at once when a card closed from the keyboard took the focus with it', () => {
+        const a = other('a');
+        const b = other('b', 'needs-input');
+        const shown = { id: 'shown', card: mocks.card, key: 100, group: 'needs-input', shown: true };
+        mocks.stack = [a, shown];
+        render();
+        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.focus());
+        // The card closes; its focused button goes without a blur, and the pointer is not over the popup.
+        mocks.stack = [b, shown];
+        render();
+        expect(titles()).toEqual(['Chat b']);
+    });
+
+    it('catches up once the pointer leaves after the focused close button went with its card', async () => {
+        const a = other('a');
+        const b = other('b', 'needs-input');
+        const shown = { id: 'shown', card: mocks.card, key: 100, group: 'needs-input', shown: true };
+        mocks.stack = [a, shown];
+        render();
+        const popup = container.querySelector<HTMLElement>('.beaver-run-status-popup')!;
+        act(() => { popup.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })); });
+        // The front card's close button: chat a's.
+        const close = container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
+        act(() => close.focus());
+        // The card closes; its focused button goes without a blur.
+        mocks.stack = [b, shown];
+        render();
+        expect(titles()).toEqual(['Test']);
+        act(() => { popup.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })); });
+        expect(titles()).toEqual(['Chat b']);
     });
 });

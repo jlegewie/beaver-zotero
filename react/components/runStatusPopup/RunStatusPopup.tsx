@@ -32,14 +32,17 @@ const StatusLine: React.FC<{ text: string }> = ({ text }) => {
     );
 };
 import { useAtomValue } from 'jotai';
-import { isSidebarVisibleAtom } from '../../atoms/ui';
+import { isQuickPromptOpenAtom, isSidebarVisibleAtom, isThreadListViewAtom } from '../../atoms/ui';
 import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
 import { runStatusPopupForceVisibleAtom } from '../../atoms/runStatusPopup';
+import { eventManager } from '../../events/eventManager';
+import { store } from '../../store';
 import {
     AlertIcon,
     ArrowUpRightIcon,
     ArrowRightIcon,
     CancelIcon,
+    ArrowDownIcon,
     CheckmarkCircleIcon,
     DollarCircleIcon,
     HelpCircleIcon,
@@ -55,9 +58,12 @@ import { RECONNECT_HELD_CAPTION, RECONNECT_UNAVAILABLE_TOOLTIP } from '@beaver/a
 import BatchProgressPanel from '../input/BatchProgressPanel';
 import { getAgentActionToolIcon } from '../../host/zotero/components/agentActionViewHelpers';
 import RunPulse from './RunPulse';
-import { useRunStatusPopupCard } from './useRunStatusPopupCard';
+import { useRunStatusStack } from './useRunStatusStack';
+import { applyFrozenOrder, fanStack, foldStack, type StackCard, type StackChip } from './runStatusStack';
 import type {
     ApprovalCard,
+    BackgroundCard,
+    BackgroundState,
     BatchCard,
     CompletedCard,
     CreditCard,
@@ -368,12 +374,54 @@ const CompletedView: React.FC<{ card: CompletedCard }> = ({ card }) => {
     );
 };
 
+/** Another chat's state mark, in the slot the shown chat's marks use. */
+const BACKGROUND_MARK: Record<Exclude<BackgroundState, 'responding' | 'needs-input'>, { icon: React.FC<React.SVGProps<SVGSVGElement>>; className: string }> = {
+    finished: COMPLETED_MARK.completed,
+    failed: COMPLETED_MARK.error,
+    interrupted: COMPLETED_MARK.canceled,
+};
+
+/** The chat lists' attention dot, for another chat that waits on the user. */
+const AttentionDot: React.FC = () => <span className="thread-attention-dot" aria-hidden="true" />;
+
+/**
+ * Another chat: what it is doing, in the chat lists' words. It is not
+ * answered here; the card (and, when it waits on the user or ended, its
+ * button) opens the chat in the sidebar. The fanned-out stack draws it
+ * without the button.
+ */
+const BackgroundView: React.FC<{ card: BackgroundCard; compact: boolean }> = ({ card, compact }) => {
+    const leading = card.state === 'responding'
+        ? <RunPulse />
+        : card.state === 'needs-input'
+            ? <AttentionDot />
+            : <Mark icon={BACKGROUND_MARK[card.state].icon} className={BACKGROUND_MARK[card.state].className} />;
+    return (
+        <>
+            <Header
+                card={card}
+                leading={leading}
+                detail={<span title={card.label}>{card.label}</span>}
+                detailClassName={card.state === 'needs-input' ? 'font-color-primary' : 'font-color-secondary'}
+            />
+            {!compact && card.state !== 'responding' && (
+                <div className="beaver-run-status-popup__footer">
+                    <div className="flex-1" />
+                    <Button variant="outline" style={FOOTER_BUTTON_STYLE} rightIcon={ArrowRightIcon} onClick={card.onOpen}>
+                        Open chat
+                    </Button>
+                </div>
+            )}
+        </>
+    );
+};
+
 /** The cards that draw the run's batch progress: the run is working, or waiting on one of its changes. */
 function showsBatchProgress(card: RunStatusPopupCard): boolean {
     return card.kind === 'running' || card.kind === 'approval';
 }
 
-const CardView: React.FC<{ card: RunStatusPopupCard } & WithBatchProgress> = ({ card, batchProgress }) => {
+const CardView: React.FC<{ card: RunStatusPopupCard; compact: boolean } & WithBatchProgress> = ({ card, compact, batchProgress }) => {
     switch (card.kind) {
         case 'running': return <RunningView card={card} batchProgress={batchProgress} />;
         case 'approval': return <ApprovalView card={card} batchProgress={batchProgress} />;
@@ -381,6 +429,7 @@ const CardView: React.FC<{ card: RunStatusPopupCard } & WithBatchProgress> = ({ 
         case 'batch': return <BatchView card={card} />;
         case 'question': return <QuestionView card={card} />;
         case 'completed': return <CompletedView card={card} />;
+        case 'background': return <BackgroundView card={card} compact={compact} />;
     }
 };
 
@@ -389,7 +438,7 @@ const CardView: React.FC<{ card: RunStatusPopupCard } & WithBatchProgress> = ({ 
  * change of state grows or shrinks it smoothly rather than snapping. The
  * first paint is not animated: a card appearing should not unfold from zero.
  */
-const AnimatedCard: React.FC<{ card: RunStatusPopupCard; children: React.ReactNode }> = ({ card, children }) => {
+const AnimatedCard: React.FC<{ card: RunStatusPopupCard; shown: boolean; children: React.ReactNode }> = ({ card, shown, children }) => {
     const cardRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
         const element = cardRef.current;
@@ -458,7 +507,8 @@ const AnimatedCard: React.FC<{ card: RunStatusPopupCard; children: React.ReactNo
             style={{ height: height ?? undefined }}
             role="button"
             tabIndex={0}
-            aria-label={`Open Beaver: ${card.threadName}`}
+            aria-label={`${shown ? 'Open Beaver' : 'Open chat'}: ${card.threadName}`}
+            data-run-status-shown={shown ? '' : undefined}
             onClick={handleClick}
             onKeyDown={handleKeyDown}
         >
@@ -470,17 +520,134 @@ const AnimatedCard: React.FC<{ card: RunStatusPopupCard; children: React.ReactNo
 };
 
 /**
- * The status of the open thread's run, drawn in the corner of the main window
- * while the sidebar is closed: what the run is doing, the decision it is
- * waiting on with the controls to make it, or what it finished with.
+ * Keeps the order the user sees while the pointer is over the popup or
+ * focus is in it, so a card does not move under a click: cards keep their
+ * places, new ones join behind. The order catches up once both leave, and
+ * whenever `composing` changes: the composer's own send or close is not a
+ * reason to hold the stack (the run it starts takes the front).
+ */
+function useFrozenOrder(cards: StackCard[], visible: boolean, composing: boolean) {
+    const [frozen, setFrozen] = useState(false);
+    const rootRef = useRef<HTMLDivElement>(null);
+    const pointerInside = useRef(false);
+    // The order last drawn: while frozen, each draw starts from it.
+    const shownOrder = useRef<string[] | null>(null);
+    const ordered = applyFrozenOrder(cards, frozen ? shownOrder.current : null);
+    shownOrder.current = ordered.map((card) => card.id);
+
+    // Focus is read from the document rather than tracked by events: a
+    // control removed while focused (a card's close button) sends no blur.
+    const update = useCallback(() => {
+        const root = rootRef.current;
+        const focusInside = !!root && root.contains(root.ownerDocument.activeElement);
+        setFrozen(pointerInside.current || focusInside);
+    }, []);
+    // Hence also checked after every change while frozen: a card closed from
+    // the keyboard takes the focus with it, and nothing else reports that.
+    useEffect(() => {
+        if (frozen) update();
+    });
+
+    useEffect(() => {
+        setFrozen(false);
+    }, [composing]);
+
+    // A popup that stops drawing (the sidebar opened, nothing to say) loses
+    // the pointer without telling: start over.
+    useEffect(() => {
+        if (visible) return;
+        pointerInside.current = false;
+        setFrozen(false);
+    }, [visible]);
+
+    const handlers = {
+        ref: rootRef,
+        onMouseEnter: () => { pointerInside.current = true; update(); },
+        onMouseLeave: () => { pointerInside.current = false; update(); },
+        onFocus: update,
+        // Focus moves on after blur; read where it went once it has.
+        onBlur: () => { rootRef.current?.ownerDocument.defaultView?.setTimeout(update, 0); },
+    };
+    return { ordered, handlers };
+}
+
+/** Opens the sidebar's chat history, where every chat is listed. */
+function openChatHistory(): void {
+    eventManager.dispatch('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+    store.set(isThreadListViewAtom, true);
+}
+
+/**
+ * The edges behind a folded stack's front card, one per card behind it up
+ * to two: one button that fans the stack out. The top edge carries the
+ * attention dot when any chat behind the front card waits on the user.
+ */
+const StackEdges: React.FC<{ edges: StackCard[]; needsYou: boolean; total: number; onExpand: () => void; buttonRef: React.Ref<HTMLButtonElement> }> = ({ edges, needsYou, total, onExpand, buttonRef }) => {
+    return (
+        <button
+            ref={buttonRef}
+            type="button"
+            className="beaver-run-status-popup__stack-toggle"
+            aria-label={total === 1 ? 'Show 1 chat' : `Show all ${total} chats`}
+            aria-expanded={false}
+            onClick={onExpand}
+        >
+            {/* Farthest first, so the nearer edge paints over it. */}
+            {edges.map((card, index) => (
+                <span
+                    key={card.id}
+                    className="beaver-run-status-popup__layer"
+                    style={{ '--beaver-stack-depth': index + 1 } as React.CSSProperties}
+                    aria-hidden="true"
+                >
+                    {needsYou && index === edges.length - 1 && <AttentionDot />}
+                </span>
+            )).reverse()}
+        </button>
+    );
+};
+
+const StackChips: React.FC<{ chips: StackChip[] }> = ({ chips }) => (
+    <div className="beaver-run-status-popup__stack-chips">
+        {chips.map((chip) => (
+            <button
+                key={chip.group}
+                type="button"
+                className="beaver-run-status-popup__stack-chip"
+                onClick={openChatHistory}
+                title="Show the chat history"
+            >
+                {chip.group === 'needs-input' && <AttentionDot />}
+                {chip.label}
+            </button>
+        ))}
+    </div>
+);
+
+/**
+ * The closed-sidebar status popup, in the corner of the main window: the
+ * card of the chat the sidebar shows (what its run is doing, the decision
+ * it waits on with the controls to make it, or what it finished with),
+ * stacked with the other chats that are responding, waiting on the user,
+ * or have a response no window has shown yet. The newest event
+ * is in front (`runStatusStack.ts`); the edges behind it fan the stack out.
+ * While the quick prompt is open, its composer (`composer`) is the front
+ * card and every chat's card is behind it.
  *
  * Always mounted, so the completion tracking in the hook sees a run finish
- * whether or not a card is up; standalone windows already show the chat.
+ * whether or not a card is up, and so is the composer, which listens for
+ * its shortcut; standalone windows already show the chat.
  */
-const RunStatusPopup: React.FC = () => {
-    const card = useRunStatusPopupCard();
+const RunStatusPopup: React.FC<{ composer?: React.ReactNode }> = ({ composer = null }) => {
+    const cards = useRunStatusStack();
     const isSidebarVisible = useAtomValue(isSidebarVisibleAtom);
     const forceVisible = useAtomValue(runStatusPopupForceVisibleAtom);
+    const composing = useAtomValue(isQuickPromptOpenAtom) && !isSidebarVisible;
+    const visible = tryGetWindowRuntime()?.kind !== 'standalone' && cards.length > 0 && (!isSidebarVisible || forceVisible);
+    const { ordered, handlers } = useFrozenOrder(cards, visible, composing);
+    const [expanded, setExpanded] = useState(false);
+    const toggleRef = useRef<HTMLButtonElement>(null);
+    const lessRef = useRef<HTMLButtonElement>(null);
 
     // Expansion of the batch progress lives here rather than in the panel:
     // the card that holds the panel is swapped as the run moves between
@@ -488,38 +655,108 @@ const RunStatusPopup: React.FC = () => {
     // for the run it was opened on, so the next run starts collapsed.
     const [batchExpansion, setBatchExpansion] = useState<{ runId: string; expanded: boolean } | null>(null);
 
-    if (tryGetWindowRuntime()?.kind === 'standalone' || !card || (isSidebarVisible && !forceVisible)) return null;
+    // The front card: the composer while it is open, else the newest card.
+    const front = visible && !composing ? ordered[0] ?? null : null;
+    const behind = visible ? (composing ? ordered : ordered.slice(1)) : [];
+    // The stack folds again whenever the popup goes away, has nothing behind
+    // its front card, or the composer opens or closes in front.
+    const stacked = behind.length > 0;
+    useEffect(() => {
+        if (!visible || !stacked) setExpanded(false);
+    }, [visible, stacked]);
+    useEffect(() => {
+        setExpanded(false);
+    }, [composing]);
+    const isExpanded = expanded && stacked;
 
-    // The panel draws nothing without a batch in flight, and the wrapper is
-    // hidden with it (see the stylesheet), so a run without a batch does not
-    // pay for the slot.
-    const batchExpanded = batchExpansion?.runId === card.runId && batchExpansion.expanded;
-    const batchProgress = showsBatchProgress(card) ? (
-        <div className="beaver-run-status-popup__batch-progress" data-run-status-popup-interactive>
-            <BatchProgressPanel
-                expanded={batchExpanded}
-                onExpandedChange={(expanded) => setBatchExpansion({ runId: card.runId, expanded })}
-            />
-        </div>
-    ) : null;
+    // Keyboard focus follows the control that replaced the one it was on;
+    // before the frozen order's check, so the switch does not read as focus
+    // leaving the popup.
+    const focusAfterToggle = useRef<'less' | 'toggle' | null>(null);
+    useLayoutEffect(() => {
+        const target = focusAfterToggle.current === 'less' ? lessRef.current : focusAfterToggle.current === 'toggle' ? toggleRef.current : null;
+        focusAfterToggle.current = null;
+        target?.focus();
+    }, [isExpanded]);
 
-    // Layers behind the front card stand for the other threads still
-    // running. The count is capped by the model; each layer is a sliver.
-    const layers = Array.from({ length: card.stackDepth }, (_, index) => index + 1);
-
-    return (
-        <div className="beaver-run-status-popup" data-stack-depth={card.stackDepth}>
-            {layers.map((depth) => (
-                <div
-                    key={depth}
-                    className="beaver-run-status-popup__layer"
-                    style={{ '--beaver-stack-depth': depth } as React.CSSProperties}
-                    aria-hidden="true"
+    const renderCard = (stackCard: StackCard) => {
+        const { card } = stackCard;
+        // The panel draws nothing without a batch in flight, and the wrapper is
+        // hidden with it (see the stylesheet), so a run without a batch does not
+        // pay for the slot.
+        const batchExpanded = batchExpansion?.runId === card.runId && batchExpansion.expanded;
+        const batchProgress = stackCard.shown && showsBatchProgress(card) ? (
+            <div className="beaver-run-status-popup__batch-progress" data-run-status-popup-interactive>
+                <BatchProgressPanel
+                    expanded={batchExpanded}
+                    onExpandedChange={(next) => setBatchExpansion({ runId: card.runId, expanded: next })}
                 />
-            ))}
-            <AnimatedCard card={card}>
-                <CardView card={card} batchProgress={batchProgress} />
+            </div>
+        ) : null;
+        return (
+            <AnimatedCard key={stackCard.id} card={card} shown={stackCard.shown}>
+                <CardView card={card} compact={stackCard !== front} batchProgress={batchProgress} />
             </AnimatedCard>
+        );
+    };
+
+    const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+        if (!isExpanded || event.key !== 'Escape' || event.defaultPrevented || isImeKeyEvent(event.nativeEvent)) return;
+        // Only the stack's own controls and cards: the composer and the menus
+        // it portals elsewhere handle their own Escape.
+        const target = event.target as Element;
+        if (!event.currentTarget.contains(target) || target.closest('.beaver-quick-prompt')) return;
+        event.preventDefault();
+        // Zotero's document listener would otherwise move focus to an open reader.
+        event.stopPropagation();
+        focusAfterToggle.current = 'toggle';
+        setExpanded(false);
+    };
+
+    const edges = foldStack(behind);
+    const { drawn, chips } = fanStack(behind);
+    // One keyed list either way, so a card that stays drawn keeps its state
+    // (an answer being typed) as the stack fans out, folds or reorders.
+    // Fanned out, farthest first, so the next newest sits right above the front card.
+    const drawnCards = [...(isExpanded ? [...drawn].reverse() : []), ...(front ? [front] : [])];
+    const shows = drawnCards.length > 0 || composing;
+    // The composer keeps its place in the tree whatever the stack shows, so
+    // cards coming and going do not remount it (and drop focus or a draft).
+    return (
+        <div
+            className={shows ? `beaver-run-status-popup${isExpanded ? ' beaver-run-status-popup--expanded' : ''}` : undefined}
+            data-stack-depth={shows && !isExpanded ? edges.length : undefined}
+            {...handlers}
+            onKeyDown={onKeyDown}
+        >
+            {isExpanded && (
+                <div className="beaver-run-status-popup__stack-head">
+                    <span className="font-color-secondary">{ordered.length === 1 ? '1 chat' : `${ordered.length} chats`}</span>
+                    <div className="flex-1" />
+                    <button
+                        ref={lessRef}
+                        type="button"
+                        className="beaver-run-status-popup__stack-less"
+                        aria-expanded={true}
+                        onClick={() => { focusAfterToggle.current = 'toggle'; setExpanded(false); }}
+                    >
+                        Show less
+                        <Icon icon={ArrowDownIcon} />
+                    </button>
+                </div>
+            )}
+            {isExpanded && chips.length > 0 && <StackChips chips={chips} />}
+            {!isExpanded && edges.length > 0 && (
+                <StackEdges
+                    edges={edges}
+                    needsYou={behind.some((card) => card.group === 'needs-input')}
+                    total={ordered.length}
+                    buttonRef={toggleRef}
+                    onExpand={() => { focusAfterToggle.current = 'less'; setExpanded(true); }}
+                />
+            )}
+            {drawnCards.map(renderCard)}
+            {composer}
         </div>
     );
 };

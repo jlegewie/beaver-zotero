@@ -595,7 +595,7 @@ describe('the dev preview', () => {
         store.set(activeRunAtom, run());
         store.set(runStatusPopupPreviewAtom, { kind: 'approval', count: 2, stackDepth: 5 });
         mount();
-        expect(latest).toMatchObject({ kind: 'approval', approveLabel: 'Approve All', stackDepth: 2 });
+        expect(latest).toMatchObject({ kind: 'approval', approveLabel: 'Approve All' });
 
         act(() => { (latest as any).onDecide(true); });
         expect(store.get(runStatusPopupPreviewAtom)).toBeNull();

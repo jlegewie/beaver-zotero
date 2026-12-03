@@ -12,6 +12,9 @@ export const RUN_ACTIVITY_EVENT = 'agent-runs:activity';
 /** The event windows subscribe to for `addon.agentRuns.listUnseen()`. */
 export const UNSEEN_CHATS_EVENT = 'agent-runs:unseen';
 
+/** The event the registry publishes as a chat's response ends (`RunEnded`). */
+export const RUN_ENDED_EVENT = 'agent-runs:ended';
+
 /** A chat with a run going. */
 export interface RunActivity {
     /** Null until the server assigns the new chat's id. */
@@ -26,6 +29,8 @@ export interface RunActivity {
     awaiting: AwaitingInput | null;
     /** When the session's current work started (ms since epoch). */
     startedAt: number;
+    /** When the chat began waiting on the user (ms since epoch); null while it is not waiting. */
+    waitingSince: number | null;
     /** Counts toward the concurrent-response limit: not waiting on the user or a fill. */
     working: boolean;
 }
@@ -39,6 +44,20 @@ export interface RunActivitySnapshot {
 
 /** How a response that no window showed ended. */
 export type UnseenOutcome = 'finished' | 'failed' | 'interrupted';
+
+/**
+ * A chat's response ended, shown or not: published once per end for the
+ * closed-sidebar popup. Not for a response that parked on cards (the chat
+ * then needs the user), one stopped from a chat list, a deleted chat or
+ * another account's.
+ */
+export interface RunEnded {
+    threadId: string;
+    sessionId: string;
+    outcome: UnseenOutcome;
+    /** When it ended (ms since epoch). */
+    at: number;
+}
 
 /** The chats whose response ended while no window showed them, by thread id. */
 export type UnseenChats = Readonly<Record<string, UnseenOutcome>>;

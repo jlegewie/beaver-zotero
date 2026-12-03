@@ -82,11 +82,11 @@ import {
 } from '../../host/zotero/components/reviewChangeRows';
 import { useArtifactRows, useChangesRows } from '../../host/zotero/components/reviewChanges/useRunActionRows';
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
+import { previewBackgroundCard } from './runStatusStack';
 import {
     deriveRunActivity,
     describePendingApprovals,
     MAX_COMPLETED_ARTIFACTS,
-    MAX_STACK_DEPTH,
     threadDisplayName,
     type RunStatusArtifact,
     type RunStatusPopupCard,
@@ -94,7 +94,7 @@ import {
 
 const EMPTY_RUN_IDS: string[] = [];
 
-/** Opens Beaver on the thread the card describes — today always the open one. */
+/** Opens Beaver on the thread the card describes: the one the sidebar shows. */
 function openBeaver(): void {
     eventManager.dispatch('toggleChat', { forceOpen: true });
 }
@@ -488,7 +488,7 @@ function useLiveCard(): RunStatusPopupCard | null {
     };
 
     if (liveRun) {
-        const base = { runId: liveRun.id, threadName: threadDisplayName(threadName, liveRun), stackDepth: 0, onOpen: openBeaver, onDismiss };
+        const base = { runId: liveRun.id, threadName: threadDisplayName(threadName, liveRun), onOpen: openBeaver, onDismiss };
         if (approvals.length > 0) {
             const summary = describePendingApprovals(approvals, singleTitle);
             const plural = summary.count > 1;
@@ -521,6 +521,7 @@ function useLiveCard(): RunStatusPopupCard | null {
                 ...base,
                 kind: 'running',
                 statusLine: tableCard.scope === 'fill' ? 'Review the proposed fill' : 'Review the proposed table',
+                needsUser: true,
             };
         }
         if (credit) {
@@ -552,7 +553,6 @@ function useLiveCard(): RunStatusPopupCard | null {
             return {
                 runId: run.id,
                 threadName: threadDisplayName(threadName, run),
-                stackDepth: 0,
                 onOpen: openBeaver,
                 onDismiss,
                 kind: 'running',
@@ -563,7 +563,6 @@ function useLiveCard(): RunStatusPopupCard | null {
         return {
             runId: run.id,
             threadName: threadDisplayName(threadName, run),
-            stackDepth: 0,
             onOpen: openBeaver,
             onDismiss,
             kind: 'completed',
@@ -596,7 +595,6 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
     const base = {
         runId: 'preview-run',
         threadName: preview.threadName ?? 'Summarize Legewie et al. 2024 on neighborhood effects',
-        stackDepth: Math.min(Math.max(preview.stackDepth ?? 0, 0), MAX_STACK_DEPTH),
         onOpen: openBeaver,
         onDismiss: clear,
     };
@@ -700,6 +698,8 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
                 changes: preview.changes === undefined ? '2 applied, 1 pending' : preview.changes,
                 onReviewChanges: openBeaver,
             };
+        case 'background':
+            return previewBackgroundCard(preview, base);
     }
 }
 

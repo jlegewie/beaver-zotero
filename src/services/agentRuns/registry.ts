@@ -34,7 +34,7 @@ import { getDeferredToolPreference } from '../agentDataProvider/utils';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
-import { RUN_ACTIVITY_EVENT, UNSEEN_CHATS_EVENT, type RunActivity, type RunActivitySnapshot, type UnseenChats, type UnseenOutcome } from './runActivity';
+import { RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, UNSEEN_CHATS_EVENT, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
 import { UnseenChatRecords, type UnseenRecordStorage } from './unseenChatRecords';
 import { RunSession } from './runSession';
 import { createSessionPort, sessionBusy, sessionOwner, type SessionPort } from './sessionPort';
@@ -136,8 +136,8 @@ interface SessionEntry {
     admissionsAtStart: number;
     /** The session's `admissions` when its current work last parked on a fill, or null. */
     admissionsAtPark: number | null;
-    /** The session's chat waits on the user (`waitingOn`) since its last refresh. */
-    waiting: boolean;
+    /** When the session's chat began waiting on the user (`waitingOn`), as of its last refresh; null while it does not. */
+    waitingSince: number | null;
     /** What ended the session's work from outside, if anything did (`EndCause`). */
     endCause: EndCause | null;
     /** A window showed the session's chat when the instance began to shut down (`cutOff`). */
@@ -777,6 +777,7 @@ export class InstanceAgentRuns {
                 sessionId: entry.session.id,
                 awaiting: waitingOn(entry.session),
                 startedAt: entry.startedAt,
+                waitingSince: entry.waitingSince,
                 working: workingNow.has(entry),
             });
         }
@@ -891,7 +892,7 @@ export class InstanceAgentRuns {
             startedAt: Date.now(),
             admissionsAtStart: 0,
             admissionsAtPark: null,
-            waiting: false,
+            waitingSince: null,
             endCause: null,
             shownAtShutdown: false,
             syncPause: null,
@@ -1021,8 +1022,10 @@ export class InstanceAgentRuns {
         // Listed by when it began waiting on the user, as by when a response
         // ended: a chat that asks something sits at the top of its lists.
         const waiting = busy && !revoked(entry) && !!waitingOn(session);
-        if (waiting && !entry.waiting && entry.threadId && this.responded(entry)) Zotero.Beaver?.threads?.touchThread(entry.threadId);
-        entry.waiting = waiting;
+        const began = waiting && entry.waitingSince === null;
+        if (began && entry.threadId && this.responded(entry)) Zotero.Beaver?.threads?.touchThread(entry.threadId);
+        if (began) entry.waitingSince = Date.now();
+        else if (!waiting) entry.waitingSince = null;
         if (ended) this.responseEnded(entry);
         // A running agent-action operation keeps the session, and so does a
         // Stop still waiting for the stopped answer's citations.
@@ -1037,7 +1040,7 @@ export class InstanceAgentRuns {
         const snapshot = this.activitySnapshot();
         const key = JSON.stringify([
             snapshot.atCapacity,
-            snapshot.entries.map((entry) => [entry.sessionId, entry.threadId, entry.awaiting, entry.working]),
+            snapshot.entries.map((entry) => [entry.sessionId, entry.threadId, entry.awaiting, entry.waitingSince, entry.working]),
         ]);
         if (key === this.publishedActivity) return;
         this.publishedActivity = key;
@@ -1096,7 +1099,7 @@ export class InstanceAgentRuns {
             if (parked) Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
             // Otherwise cut off (it may still have parked; the next list
             // load tells), whatever run the session shows last.
-            else if (!this.shown(entry) && responded) this.markUnseen(threadId, 'interrupted');
+            else if (responded) this.reportEnd(entry, threadId, 'interrupted');
             return;
         }
         const parked = parkedCards(session);
@@ -1105,8 +1108,15 @@ export class InstanceAgentRuns {
         // no resume since (the fill stopped, or its result dismissed) brings
         // nothing new, and is marked as little as a `stopChat`.
         const nothingSinceFill = entry.admissionsAtPark === session.admissions;
-        if (parked || cause?.kind === 'quiet' || this.shown(entry) || !responded || nothingSinceFill) return;
-        this.markUnseen(threadId, outcomeOf(session));
+        if (parked || cause?.kind === 'quiet' || !responded || nothingSinceFill) return;
+        this.reportEnd(entry, threadId, outcomeOf(session));
+    }
+
+    /** Announce a response's end (`RunEnded`), and mark it unseen if no window showed its chat. */
+    private reportEnd(entry: SessionEntry, threadId: string, outcome: UnseenOutcome): void {
+        const ended: RunEnded = { threadId, sessionId: entry.session.id, outcome, at: Date.now() };
+        Zotero.Beaver?.runtime?.publish(RUN_ENDED_EVENT, ended);
+        if (!this.shown(entry)) this.markUnseen(threadId, outcome);
     }
 
     /**

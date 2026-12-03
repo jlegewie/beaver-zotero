@@ -12,7 +12,10 @@
  * falls back to sample copy — see `RunStatusPopupPreview`. The `batch` preview
  * draws the full approval card; combine a `running` or `approval` preview with
  * `/beaver/test/batch-progress-preview` to see live batch progress on the
- * card. `{ tip: true }`
+ * card. Any preview takes `stack: [{ state, threadName?, label? }]` (states:
+ * `responding`, `needs-input`, `finished`, `failed`, `interrupted`) to draw
+ * other chats' cards behind it, or `stackDepth: n` for n responding ones; the
+ * `background` kind puts another chat's card in front. `{ tip: true }`
  * shows the one-time onboarding tip about the popup (`tipInPanel` overrides
  * where it goes); `{ tip: false }` removes it.
  *
@@ -29,7 +32,7 @@ import {
 } from '../../atoms/runStatusPopup';
 
 const PREVIEW_KINDS = new Set<RunStatusPopupPreview['kind']>([
-    'running', 'approval', 'credit', 'batch', 'question', 'completed',
+    'running', 'approval', 'credit', 'batch', 'question', 'completed', 'background',
 ]);
 
 export async function handleTestRunStatusPopupHttpRequest(request: any): Promise<any> {

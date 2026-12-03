@@ -15,9 +15,6 @@ import type { AskUserQuestionAnswer } from '@beaver/agent-core/protocol/agentPro
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
 import { getActionLabel } from '../../host/zotero/components/agentActionViewHelpers';
 
-/** How many threads the popup will layer behind the front card, at most. */
-export const MAX_STACK_DEPTH = 2;
-
 /** Artifacts listed on a completed card before the rest is left to the sidebar. */
 export const MAX_COMPLETED_ARTIFACTS = 3;
 
@@ -40,8 +37,6 @@ interface RunStatusCardBase {
     /** The run the card is about, so state kept beside the card can follow it. */
     runId: string;
     threadName: string;
-    /** Further running threads layered behind this card, capped by MAX_STACK_DEPTH. */
-    stackDepth: number;
     /** Opens Beaver on this thread. The whole card is the target. */
     onOpen: () => void;
     /**
@@ -56,6 +51,8 @@ export interface RunningCard extends RunStatusCardBase {
     kind: 'running';
     /** What the run is doing now: "Thinking", "Generating", or a tool-call label. */
     statusLine: string;
+    /** It waits on the user's review in the sidebar (a proposed table or fill). */
+    needsUser?: boolean;
 }
 
 export interface ApprovalCard extends RunStatusCardBase {
@@ -128,13 +125,29 @@ export interface CompletedCard extends RunStatusCardBase {
     onReviewChanges: () => void;
 }
 
+/** What another chat's card says about it (`BackgroundCard`). */
+export type BackgroundState = 'responding' | 'needs-input' | 'finished' | 'failed' | 'interrupted';
+
+/**
+ * A chat other than the one this sidebar shows: responding, waiting on the
+ * user, or with a response that ended. It only says so; opening it opens the
+ * chat in the sidebar, where it is answered.
+ */
+export interface BackgroundCard extends RunStatusCardBase {
+    kind: 'background';
+    state: BackgroundState;
+    /** The state in the chat lists' words: "Responding", "Waiting for your approval", "New response". */
+    label: string;
+}
+
 export type RunStatusPopupCard =
     | RunningCard
     | ApprovalCard
     | CreditCard
     | BatchCard
     | QuestionCard
-    | CompletedCard;
+    | CompletedCard
+    | BackgroundCard;
 
 export type RunStatusPopupKind = RunStatusPopupCard['kind'];
 

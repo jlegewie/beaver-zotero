@@ -1,4 +1,5 @@
 import { backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS } from '../atoms/backgroundProcessing';
+import { EMPTY_STACK_MEMORY, runStatusStackMemoryAtom } from '../atoms/runStatusStack';
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 import { threadNavigationSettledAtom } from "../atoms/threadNavigation";
 import { preferencesRevisionAtom } from "../atoms/preferences";
@@ -102,6 +103,8 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
             store.set(clearComposerAtom);
             store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
             store.set(clearMessageContextAtom);
+            // The status popup reports nothing of the previous account's chats.
+            store.set(runStatusStackMemoryAtom, EMPTY_STACK_MEMORY);
             // A signed-out verification attempt revokes pending credentials too,
             // but its OTP step/countdown must survive a failed attempt.
             if (!snapshot.authenticating || store.get(sessionAtom))

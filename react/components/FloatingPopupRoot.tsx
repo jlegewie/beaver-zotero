@@ -9,8 +9,8 @@ const FloatingPopupRoot: React.FC = () => {
     return (
         <div ref={containerRef} className="display-flex flex-col">
             <FloatingPopupContainer />
-            <QuickPromptPopup />
-            <RunStatusPopup />
+            {/* The quick prompt's composer is the front card of the status stack. */}
+            <RunStatusPopup composer={<QuickPromptPopup />} />
         </div>
     );
 };
