@@ -98,13 +98,17 @@ describe('setup card steps and Send', () => {
         for (const key of ['start_project', 'research_table', 'literature_review']) {
             expect(summary(key)).toEqual(['prompt:pending:optional']);
             expect(holding(key)).toBeNull();
-            expect(steps(key)[0].text).toContain('send as is and Beaver suggests topics from your library');
             expect(summary(key, { hasInstruction: true })).toEqual(['prompt:done:optional']);
         }
+        for (const key of ['research_table', 'literature_review']) {
+            expect(steps(key)[0].text).toMatch(/send as is .*topics from your library/);
+        }
+        // Sending without a topic still works, but the hint asks for one.
+        expect(steps('start_project')[0].text).not.toMatch(/send as is/);
     });
 
     it('holds Send while a picked example still has its topic placeholder', () => {
-        for (const key of ['research_table', 'literature_review']) {
+        for (const key of ['start_project', 'research_table', 'literature_review']) {
             expect(summary(key, { hasInstruction: true, placeholderLeft: true })).toEqual(['prompt:active']);
             expect(holding(key, { hasInstruction: true, placeholderLeft: true })).toBe('Replace [your topic] with your topic');
             // The placeholder is in the message whatever is attached.

@@ -17,6 +17,10 @@ export const formatPrice = (amount: number, currency: string): string => {
 /** Plan tier shared by both billing intervals: 'plus_monthly', 'plus_annual' and 'plus' → 'plus'. */
 export const getPlanTier = (planId: string): string => planId.replace(/_(monthly|annual)$/, '');
 
+/** Display name of a plan's tier, without its billing interval: 'plus_max_annual' → 'Plus Max'. */
+export const formatPlanTier = (planId: string): string =>
+    getPlanTier(planId).split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+
 export const isAnnualPlanId = (planId: string | null | undefined): boolean => Boolean(planId?.endsWith('_annual'));
 
 /** The same tier billed at the given interval, if it is offered. */

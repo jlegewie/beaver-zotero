@@ -59,3 +59,117 @@ describe("service realm console", () => {
         ]);
     });
 });
+
+describe("backend sockets", () => {
+    type Realm = typeof import("../../../src/runtime/realm");
+
+    class HostSocket {
+        constructor(readonly url: string) {}
+    }
+    class SandboxSocket {
+        constructor(readonly url: string) {}
+    }
+
+    function windowlessBrowser(options: { system: boolean; legacyViewer?: boolean; socket?: boolean }) {
+        const doc = {
+            nodePrincipal: { isSystemPrincipal: options.system },
+            defaultView: options.socket === false ? {} : { WebSocket: HostSocket },
+        };
+        const createViewer = vi.fn(() => {
+            doc.nodePrincipal = { isSystemPrincipal: true };
+        });
+        const docShell = options.legacyViewer
+            ? { createAboutBlankContentViewer: createViewer }
+            : { createAboutBlankDocumentViewer: createViewer };
+        const browser = {
+            document: doc,
+            docShell,
+            close: vi.fn(),
+        };
+        return { browser, createViewer };
+    }
+
+    /** Module state holds the windowless document, so each test loads a fresh copy. */
+    async function load(browser: unknown): Promise<{ realm: Realm; create: ReturnType<typeof vi.fn>; logError: ReturnType<typeof vi.fn> }> {
+        vi.resetModules();
+        const create = vi.fn(() => {
+            if (browser instanceof Error) throw browser;
+            return browser;
+        });
+        const logError = vi.fn();
+        vi.stubGlobal("Services", {
+            appShell: { createWindowlessBrowser: create },
+            scriptSecurityManager: { getSystemPrincipal: () => ({ system: true }) },
+        });
+        vi.stubGlobal("WebSocket", SandboxSocket);
+        vi.stubGlobal("Zotero", { ...Zotero, logError });
+        const realm = await import("../../../src/runtime/realm");
+        return { realm, create, logError };
+    }
+
+    it("opens every socket in one windowless chrome document", async () => {
+        const { browser, createViewer } = windowlessBrowser({ system: true });
+        const { realm, create } = await load(browser);
+
+        const first = realm.openCookieSocket("wss://api.example.com/a");
+        const second = realm.openCookieSocket("wss://api.example.com/b");
+
+        expect(first).toBeInstanceOf(HostSocket);
+        expect(second).toBeInstanceOf(HostSocket);
+        expect((first as unknown as HostSocket).url).toBe("wss://api.example.com/a");
+        expect(create).toHaveBeenCalledOnce();
+        expect(create).toHaveBeenCalledWith(true);
+        expect(createViewer).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["createAboutBlankDocumentViewer", false],
+        ["createAboutBlankContentViewer", true],
+    ])("gives a non-system document the system principal with %s", async (_name, legacyViewer) => {
+        const { browser, createViewer } = windowlessBrowser({ system: false, legacyViewer });
+        const { realm } = await load(browser);
+
+        expect(realm.openCookieSocket("wss://api.example.com/a")).toBeInstanceOf(HostSocket);
+        expect(createViewer).toHaveBeenCalledWith({ system: true }, { system: true });
+    });
+
+    it("falls back to the sandbox socket once, and closes a document without a WebSocket", async () => {
+        const { browser } = windowlessBrowser({ system: true, socket: false });
+        const { realm, create, logError } = await load(browser);
+
+        expect(realm.openCookieSocket("wss://api.example.com/a")).toBeInstanceOf(SandboxSocket);
+        expect(realm.openCookieSocket("wss://api.example.com/b")).toBeInstanceOf(SandboxSocket);
+        expect(browser.close).toHaveBeenCalledOnce();
+        expect(create).toHaveBeenCalledOnce();
+        expect(logError).toHaveBeenCalledOnce();
+    });
+
+    it("falls back to the sandbox socket when no windowless browser can be created", async () => {
+        const { realm, logError } = await load(new Error("no appshell"));
+
+        expect(realm.openCookieSocket("wss://api.example.com/a")).toBeInstanceOf(SandboxSocket);
+        expect(logError).toHaveBeenCalledOnce();
+    });
+
+    it("closes the document on disposal and opens no socket afterwards", async () => {
+        const { browser } = windowlessBrowser({ system: true });
+        const { realm, create } = await load(browser);
+        realm.openCookieSocket("wss://api.example.com/a");
+
+        realm.disposeBackendSockets();
+        realm.disposeBackendSockets();
+
+        expect(browser.close).toHaveBeenCalledOnce();
+        expect(() => realm.openCookieSocket("wss://api.example.com/b")).toThrow("Backend sockets are shut down");
+        expect(create).toHaveBeenCalledOnce();
+    });
+
+    it("disposes cleanly when no socket was ever opened", async () => {
+        const { browser } = windowlessBrowser({ system: true });
+        const { realm, create } = await load(browser);
+
+        realm.disposeBackendSockets();
+
+        expect(create).not.toHaveBeenCalled();
+    });
+});

@@ -6,9 +6,10 @@ import EarnCreditsSection from "../featureCredits/EarnCreditsSection";
 import { Spinner } from '../icons/icons';
 import { activePreferencePageTabAtom } from "../../atoms/ui";
 import { userAtom } from "../../atoms/auth";
-import { creditBreakdownAtom, creditPlanAtom, hasCreditPlanAtom, isCreditPlanPastDueAtom, profileBalanceAtom } from "../../atoms/profile";
+import { creditBreakdownAtom, creditPlanAtom, hasCreditPlanAtom, isCreditPlanPastDueAtom, paymentPastDueNoticeAtom, profileBalanceAtom } from "../../atoms/profile";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useBilling } from "../../hooks/useBilling";
+import { paymentPastDueDetail } from "../billing/PaymentPastDueBanner";
 import { accountService, ScheduledChange, PlanInfo } from "@beaver/agent-core/transport/clients/accountService";
 import { CreditBreakdown, ProfileBalance } from "@beaver/agent-core/types/profile";
 import { getPref, setPref } from "../../../src/utils/prefs";
@@ -20,11 +21,11 @@ import {
     BillingInterval,
     findIntervalCounterpart,
     formatMonthsFree,
+    formatPlanTier,
     formatPrice,
     formatTimeRemaining,
     getMonthsFree,
     getPlanChangeOptions,
-    getPlanTier,
     isAnnualPlanId,
 } from "../../utils/billingPlans";
 
@@ -243,15 +244,14 @@ const PlanCards: React.FC<{ plans: PlanInfo[], subscribe: (sku: string) => Promi
 
 export const formatPlanName = (plan: string | undefined): string => {
     if (!plan) return '';
-    const isAnnual = isAnnualPlanId(plan);
-    const base = getPlanTier(plan).split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-    return isAnnual ? `${base} (Annual)` : base;
+    const base = formatPlanTier(plan);
+    return isAnnualPlanId(plan) ? `${base} (Annual)` : base;
 };
 
 const ScheduledChangeNotice: React.FC<{
     currentPlan: string;
     periodEnd: string | null;
-    onManage: () => Promise<void>;
+    onManage: () => Promise<unknown>;
     disabled: boolean;
 }> = ({ currentPlan, periodEnd, onManage, disabled }) => {
     const surfaceWindow = useSurfaceWindow();
@@ -309,8 +309,9 @@ const BillingSection: React.FC = () => {
     const creditBreakdown = useAtomValue(creditBreakdownAtom);
     const profileBalance = useAtomValue(profileBalanceAtom);
     const isPastDue = useAtomValue(isCreditPlanPastDueAtom);
+    const pastDueNotice = useAtomValue(paymentPastDueNoticeAtom);
     const hasPlan = useAtomValue(hasCreditPlanAtom);
-    const { subscribe, buyCredits, manageSubscription, upgradeSubscription, isLoading: isBillingLoading, error: billingError, errorAction: billingErrorAction, plans, plansLoading, plansError, fetchPlans } = useBilling();
+    const { subscribe, buyCredits, manageSubscription, upgradeSubscription, fixPayment, isLoading: isBillingLoading, error: billingError, errorAction: billingErrorAction, plans, plansLoading, plansError, fetchPlans } = useBilling();
     const creditPacks = plans.filter(p => !p.interval);
     // A failed "Buy Credits" click is reported in the Credits section; every
     // other failed action is reported in the plan card.
@@ -374,12 +375,21 @@ const BillingSection: React.FC = () => {
                             padding: '8px 12px',
                         }}
                     >
-                        <span className="font-color-red text-sm font-medium">
-                            Payment failed. Update your payment method to keep your subscription.
+                        <span className="font-color-red text-sm flex-1 min-w-0">
+                            <span className="font-medium">Payment failed.</span>{' '}
+                            {pastDueNotice
+                                ? paymentPastDueDetail(pastDueNotice)
+                                : 'Update your payment method to keep your subscription.'}
                         </span>
-                        <div className="flex-1" />
-                        <Button variant="outline" onClick={manageSubscription} disabled={isBillingLoading} style={{ padding: '4px 6px' }}>
-                            Update Payment
+                        {/* The preferences window refreshes the profile on focus, so returning from the payment page clears this. */}
+                        <Button
+                            variant="error"
+                            className="flex-none"
+                            onClick={pastDueNotice ? fixPayment : manageSubscription}
+                            disabled={isBillingLoading}
+                            style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}
+                        >
+                            Update payment
                         </Button>
                     </div>
                 )}
@@ -446,7 +456,12 @@ const BillingSection: React.FC = () => {
                                         </span>
                                     )}
                                 </div>
-                                {creditPlan.periodEnd && !creditPlan.cancelAtPeriodEnd && (
+                                {/* A failed renewal leaves the period end in the past: it is when payment was due. */}
+                                {creditPlan.periodEnd && pastDueNotice && pastDueNotice.kind !== 'pending' ? (
+                                    <span className="text-sm font-color-secondary">
+                                        Payment due since {new Date(creditPlan.periodEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: isAnnual ? 'numeric' : undefined })}
+                                    </span>
+                                ) : creditPlan.periodEnd && !creditPlan.cancelAtPeriodEnd && (
                                     <span className="text-sm font-color-secondary">
                                         Renews {new Date(creditPlan.periodEnd).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: isAnnual ? 'numeric' : undefined })}
                                         {' '}({formatTimeRemaining(creditPlan.periodEnd, isAnnual)})

@@ -16,10 +16,15 @@ vi.mock('@beaver/agent-core/transport/attachmentLimits', () => ({
     effectiveMaxFileSizeMB: vi.fn(() => 50),
 }));
 
-const { maybeEnqueueOcrJobMock, mockGetMetadata, mockAnalyzeOCRNeeds } = vi.hoisted(() => ({
+const { maybeEnqueueOcrJobMock, mockGetMetadata, mockAnalyzeOCRNeeds, mockLoadAttachmentData } = vi.hoisted(() => ({
     maybeEnqueueOcrJobMock: vi.fn(),
     mockGetMetadata: vi.fn(),
     mockAnalyzeOCRNeeds: vi.fn(),
+    mockLoadAttachmentData: vi.fn(),
+}));
+
+vi.mock('../../../../src/services/documentExtraction/attachmentSource', () => ({
+    loadAttachmentData: mockLoadAttachmentData,
 }));
 
 vi.mock('../../../../src/services/ocr/enqueueOcr', () => ({
@@ -759,5 +764,71 @@ describe('getAttachmentInfo for mislabelled documents', () => {
             status: 'unreadable',
             status_reason: 'Beaver cannot read other attachments.',
         });
+    });
+});
+
+describe('getAttachmentInfo for remote-only PDFs', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockGetMetadata.mockReset();
+        mockAnalyzeOCRNeeds.mockReset();
+        mockLoadAttachmentData.mockReset();
+        (globalThis as any).Zotero.Beaver = {};
+        vi.mocked(getPref).mockImplementation((pref) => pref === 'accessRemoteFiles');
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+    });
+
+    it('reports a file the server answers 404 for as file_not_local', async () => {
+        mockLoadAttachmentData.mockResolvedValue({
+            kind: 'error',
+            code: 'download_failed',
+            permanent: true,
+            error: new Error('File not found on server (404)'),
+        });
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({
+            content_kind: 'pdf',
+            status: 'unreadable',
+            status_code: 'file_not_local',
+        });
+        expect(info.status_reason).toContain('remote storage has no copy');
+        expect(mockGetMetadata).not.toHaveBeenCalled();
+    });
+
+    it('reports a retryable download failure as file_not_local_remote', async () => {
+        mockLoadAttachmentData.mockResolvedValue({
+            kind: 'error',
+            code: 'download_failed',
+            permanent: false,
+            error: new Error('Network error downloading from ZFS'),
+        });
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'file_not_local_remote' });
+    });
+
+    it('reports a downloaded file over the size limit as file_too_large', async () => {
+        mockLoadAttachmentData.mockResolvedValue({ kind: 'error', code: 'file_too_large', sizeMB: 120, maxMB: 50 });
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'file_too_large' });
+        expect(info.status_reason).toContain('120.0MB');
+    });
+
+    it('analyzes the downloaded bytes when the download succeeds', async () => {
+        mockLoadAttachmentData.mockResolvedValue({ kind: 'ok', data: new Uint8Array([1, 2, 3]) });
+        mockGetMetadata.mockResolvedValue({ pageCount: 9, pageLabels: {}, pages: null });
+        mockAnalyzeOCRNeeds.mockResolvedValue({ needsOCR: false });
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ status: 'readable', page_count: 9 });
+        expect(mockLoadAttachmentData).toHaveBeenCalledWith(expect.objectContaining({
+            source: expect.objectContaining({ kind: 'remote', isRemoteOnly: true }),
+        }));
     });
 });
