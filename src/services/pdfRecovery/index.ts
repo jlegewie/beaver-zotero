@@ -18,20 +18,23 @@ import {
     InstancePdfRecovery,
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryFetchResult,
-    type PdfRecoveryItemRef,
+    type PdfRecoveryJobItem,
 } from './service';
 import { pdfRecoverySite, type PdfRecoverySite } from './sites';
 
-/** The page the user passes the check on; null once the item's library is out of scope. */
-async function checkUrl(ref: PdfRecoveryItemRef): Promise<string | null> {
+/**
+ * The page the user passes the check on: the paper's page on the site, else
+ * its DOI link or URL. Null once the item is gone or its library is out of scope.
+ */
+async function checkUrl(ref: PdfRecoveryJobItem): Promise<string | null> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     try {
         assertAccess();
         const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.itemKey);
         if (!item || item.deleted) return null;
-        await item.loadDataType('itemData');
+        if (!ref.pageUrl) await item.loadDataType('itemData');
         assertAccess();
-        return itemPageUrl(item);
+        return ref.pageUrl ?? itemPageUrl(item);
     } catch {
         return null;
     }
@@ -44,7 +47,7 @@ async function checkUrl(ref: PdfRecoveryItemRef): Promise<string | null> {
  * in the check window (`options.window`).
  */
 async function fetchRecoveryPdf(
-    ref: PdfRecoveryItemRef,
+    ref: PdfRecoveryJobItem,
     site: PdfRecoverySite,
     signal: AbortSignal,
     options: { window?: CheckWindow } = {},
@@ -68,7 +71,7 @@ async function fetchRecoveryPdf(
         if (options.window && !window) return { status: 'failed', challenged: false };
         // Zotero's download keeps to its own budget (`downloadAttachmentFile`).
         const source: PdfSource = site.pdfLink
-            ? siteBrowserSource(site, { window })
+            ? siteBrowserSource(site, { window, pageUrl: ref.pageUrl })
             : zoteroResolverSource(buildPdfResolvers(item, {}));
         const outcome = await fetchPdfAttachment(item, [source], signal, assertAccess, diagnostics);
         // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.

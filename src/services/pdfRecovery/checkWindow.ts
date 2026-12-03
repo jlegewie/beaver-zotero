@@ -4,14 +4,15 @@
  * One paper's page opens in Zotero's basic viewer under a plain Firefox
  * identity: Cloudflare's widget loops when the user agent names Zotero. The
  * window says when its page looks like the site's own (`looksClear`): the
- * check, if the site showed one, is passed. A recovery job then moves the
+ * check, if the site showed one, is passed; or when the paper's page led to
+ * another site instead (`landedElsewhere`). A recovery job then moves the
  * window on to its next site (`show`), or has it download a site's PDFs
  * itself (its `browser`) when only the window gets past that site's check.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getSystemTimers, systemDelay } from '../../utils/systemTimers';
-import { isSitePage, type PdfRecoverySite } from './sites';
+import { isOtherSitePage, isSitePage, OFF_SITE_MS, type PdfRecoverySite } from './sites';
 
 /** How long the user has to pass a check, or the window to make progress. */
 export const CHECK_TIMEOUT_MS = 3 * 60_000;
@@ -26,6 +27,8 @@ export interface CheckWindow {
     signal: AbortSignal;
     /** Whether the window shows the site's own page, not a challenge, and has for a moment. */
     looksClear(): boolean;
+    /** Whether the page the window was sent to led to another site's page, and has stayed there for a while. */
+    landedElsewhere(): boolean;
     /** Show another site's page, for its check. */
     show(url: string, site: PdfRecoverySite): void;
     /** The window's `<browser>` to download in, once the window is set up; null once it is gone. */
@@ -52,6 +55,11 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
     let done = false;
     let win: Window | null = null;
     let clearSince: number | null = null;
+    let elsewhereSince: number | null = null;
+    /** The page shown when `show` was called: it is the previous site's, not where the new page leads. */
+    let staleLocation: string | null = null;
+    /** The page's location at the last look. */
+    let lastLocation = '';
 
     const finish = () => {
         if (done) return;
@@ -111,7 +119,6 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
     void (async () => {
         // Its first page is the viewer's to load.
         await ready;
-        let lastLocation = '';
         while (!done) {
             await systemDelay(POLL_MS);
             if (done) return;
@@ -126,12 +133,21 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
                 location = page?.currentURI?.spec ?? '';
                 title = page?.contentTitle ?? '';
             } catch { /* the page is between loads */ }
-            if (location !== lastLocation || !isSitePage(site, location, title)) {
+            if (location !== lastLocation) {
                 lastLocation = location;
                 clearSince = null;
+                elsewhereSince = null;
                 continue;
             }
-            clearSince ??= Date.now();
+            if (isSitePage(site, location, title)) {
+                elsewhereSince = null;
+                clearSince ??= Date.now();
+            } else {
+                clearSince = null;
+                elsewhereSince = location !== staleLocation && isOtherSitePage(site, location, title)
+                    ? elsewhereSince ?? Date.now()
+                    : null;
+            }
         }
     })().catch((error) => {
         logger(`pdfRecovery: check window polling failed: ${error}`, 1);
@@ -141,6 +157,8 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
     const show = (next: string, nextSite: PdfRecoverySite) => {
         site = nextSite;
         clearSince = null;
+        elsewhereSince = null;
+        staleLocation = lastLocation;
         keepOpen();
         // Not before the viewer loaded its own first page, which would replace this one.
         void ready.then(() => {
@@ -161,6 +179,7 @@ export function openCheckWindow(url: string, firstSite: PdfRecoverySite): CheckW
     return {
         signal: gone.signal,
         looksClear: () => !done && clearSince !== null && Date.now() - clearSince >= SETTLE_MS,
+        landedElsewhere: () => !done && elsewhereSince !== null && Date.now() - elsewhereSince >= OFF_SITE_MS,
         show,
         browser,
         keepOpen,

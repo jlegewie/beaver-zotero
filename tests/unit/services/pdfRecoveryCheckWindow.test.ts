@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import { CHECK_TIMEOUT_MS, openCheckWindow } from '../../../src/services/pdfRecovery/checkWindow';
-import { isSitePage, PDF_RECOVERY_SITES, pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
+import { isOtherSitePage, isSitePage, OFF_SITE_MS, PDF_RECOVERY_SITES, pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
 
 const SD = PDF_RECOVERY_SITES[0];
 const ARTICLE = 'https://www.sciencedirect.com/science/article/pii/S1';
@@ -23,6 +23,16 @@ describe('isSitePage', () => {
         expect(isSitePage(wiley, 'https://agupubs.onlinelibrary.wiley.com/doi/10.1029/x', 'A paper - AGU')).toBe(true);
         expect(isSitePage(wiley, 'https://agupubs.onlinelibrary.wiley.com/doi/10.1029/x', 'Just a moment...')).toBe(false);
         expect(isSitePage(wiley, ARTICLE, 'An article - ScienceDirect')).toBe(false);
+    });
+});
+
+describe('isOtherSitePage', () => {
+    it("is another site's own page, not a challenge, a blank page or the site's", () => {
+        expect(isOtherSitePage(SD, 'https://www.thelancet.com/journals/lanplh/article/x', 'A paper - The Lancet')).toBe(true);
+        expect(isOtherSitePage(SD, 'https://www.thelancet.com/journals/lanplh/article/x', 'Just a moment...')).toBe(false);
+        expect(isOtherSitePage(SD, 'https://www.thelancet.com/journals/lanplh/article/x', '')).toBe(false);
+        expect(isOtherSitePage(SD, 'about:blank', 'x')).toBe(false);
+        expect(isOtherSitePage(SD, ARTICLE, 'An article - ScienceDirect')).toBe(false);
     });
 });
 
@@ -138,6 +148,41 @@ describe('openCheckWindow', () => {
         page.contentTitle = 'A paper | JAMIA';
         await vi.advanceTimersByTimeAsync(2_000);
         expect(check.looksClear()).toBe(true);
+    });
+
+    it("says when the paper's page settled on another site's page, but not on a challenge there", async () => {
+        const ssrn = pdfRecoverySite('papers.ssrn.com')!;
+        const check = openCheckWindow('https://doi.org/10.1016/x', ssrn);
+        page.currentURI = { spec: 'https://www.thelancet.com/journals/lanplh/article/x' };
+        await vi.advanceTimersByTimeAsync(OFF_SITE_MS);
+        // On another site's challenge: the user may be passing it.
+        expect(check.landedElsewhere()).toBe(false);
+        page.contentTitle = 'A paper - The Lancet';
+        await vi.advanceTimersByTimeAsync(OFF_SITE_MS - 1_000);
+        expect(check.landedElsewhere()).toBe(false);
+        // Counted from the first look at the settled page.
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(check.landedElsewhere()).toBe(true);
+        expect(check.looksClear()).toBe(false);
+        // A redirect on to another page starts over.
+        page.currentURI = { spec: 'https://www.thelancet.com/journals/lanplh/article/y' };
+        await vi.advanceTimersByTimeAsync(600);
+        expect(check.landedElsewhere()).toBe(false);
+    });
+
+    it("does not take the previous site's page for where the next one led", async () => {
+        const check = openCheckWindow('https://doi.org/10.1016/x', SD);
+        page.contentTitle = 'An article - ScienceDirect';
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(check.looksClear()).toBe(true);
+        // The next site's page is slow to load: ScienceDirect's stays up.
+        check.show('https://doi.org/10.1093/y', pdfRecoverySite('academic.oup.com')!);
+        await vi.advanceTimersByTimeAsync(OFF_SITE_MS * 2);
+        expect(check.landedElsewhere()).toBe(false);
+        page.currentURI = { spec: 'https://www.example.org/paper' };
+        page.contentTitle = 'A paper';
+        await vi.advanceTimersByTimeAsync(OFF_SITE_MS + 1_000);
+        expect(check.landedElsewhere()).toBe(true);
     });
 
     it('gives the window its full time again while it makes progress, and hands out its browser until it goes', async () => {

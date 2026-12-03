@@ -10,7 +10,7 @@ import {
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryJobSnapshot,
 } from '../../../../../src/services/pdfRecovery/service';
-import { mayRecoverOaStatus, recoverableImportSite } from '../../../../../src/services/pdfRecovery/sites';
+import { mayRecoverOaStatus, recoverableImportSite, sitePageAmong } from '../../../../../src/services/pdfRecovery/sites';
 import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
 import { useItemsRevision } from '../importCard/useItemsRevision';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
@@ -24,6 +24,8 @@ export interface RecoveryCandidate {
     itemKey: string;
     /** The recovery site whose check stopped it: its main host. */
     siteHost: string;
+    /** The paper's page on that site, when its import found one there (a repository's copy). */
+    pageUrl?: string;
 }
 
 export interface PdfRecoveryCardData {
@@ -69,6 +71,7 @@ export function recoveryCandidates(
             libraryId: result.library_id ?? action.proposed_data.library_id,
             itemKey: result.zotero_key,
             siteHost: site.host,
+            pageUrl: sitePageAmong(site, action.proposed_data.pdf_candidates),
         });
     }
     return candidates;
@@ -106,6 +109,7 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
             libraryId,
             itemKey: candidate.itemKey,
             siteHost: candidate.siteHost,
+            pageUrl: candidate.pageUrl,
             needsPdf: !hasPdf && !fetching && libraryAcceptsFiles(libraryId),
             hasPdf,
         });

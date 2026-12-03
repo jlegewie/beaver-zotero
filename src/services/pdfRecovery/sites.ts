@@ -40,6 +40,12 @@ export interface PdfRecoverySite {
      */
     holdsFreeCopy?: boolean;
     /**
+     * The start of the DOIs the site registers for its own copies
+     * (`10.2139/ssrn.`), so a DOI link is known to lead to the site. Only
+     * for a prefix no other site uses.
+     */
+    doiPrefix?: string;
+    /**
      * For a site that turns away every plain request, such as one behind
      * Cloudflare's bot check: the PDF link on a paper's page, which Beaver's
      * site download (`siteBrowserSource`) opens from the page in a hidden
@@ -110,6 +116,7 @@ export const PDF_RECOVERY_SITES: readonly PdfRecoverySite[] = [
         name: 'SSRN',
         paceMs: 8_000,
         holdsFreeCopy: true,
+        doiPrefix: '10.2139/ssrn.',
         pdfLink: ssrnPdfLink,
     },
     {
@@ -164,6 +171,42 @@ export function pdfRecoverySiteForUrl(url: string): PdfRecoverySite | undefined 
     }
 }
 
+/** The DOI a `doi.org` link resolves, if `url` is one. */
+export function doiOfLink(url: string): string | null {
+    try {
+        const parsed = new URL(url);
+        if (!/^(dx\.)?doi\.org$/i.test(parsed.hostname)) return null;
+        const doi = decodeURIComponent(parsed.pathname.slice(1));
+        return /^10\.\d{4,9}\/\S+$/.test(doi) ? doi : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Whether `url` is known to lead to `site`: it is on the site, or it is a
+ * DOI link with the site's own DOI prefix. A publisher's DOI link may lead
+ * to the site or not; it is not known before it loads.
+ */
+export function leadsToSite(site: PdfRecoverySite, url: string): boolean {
+    if (!/^https?:\/\//i.test(url)) return false;
+    if (pdfRecoverySiteForUrl(url) === site) return true;
+    const doi = doiOfLink(url);
+    return !!doi && !!site.doiPrefix && doi.toLowerCase().startsWith(site.doiPrefix);
+}
+
+/**
+ * The paper's page on `site` among the places its import found it free
+ * (`pdf_candidates`). A repository's copy has a page of its own, which the
+ * item's DOI (the publisher's) does not lead to.
+ */
+export function sitePageAmong(
+    site: PdfRecoverySite,
+    candidates: ReadonlyArray<{ page_url?: string | null }> | null | undefined,
+): string | undefined {
+    return candidates?.find((candidate) => !!candidate.page_url && leadsToSite(site, candidate.page_url))?.page_url ?? undefined;
+}
+
 /** Whether the site may recover a work with this OpenAlex status. */
 export function siteTakesOaStatus(site: PdfRecoverySite, oaStatus: string | null | undefined): boolean {
     if (!oaStatus) return false;
@@ -198,4 +241,18 @@ export function isSitePage(site: PdfRecoverySite, location: string, title: strin
     let host = '';
     try { host = new URL(location).hostname; } catch { /* about:blank */ }
     return pdfRecoverySite(host) === site && !!title && !isChallengeTitle(title);
+}
+
+/**
+ * How long a page on another site, not a challenge, must stay up before the
+ * paper's page counts as leading elsewhere: long enough for a redirect
+ * page on the way to the site.
+ */
+export const OFF_SITE_MS = 8_000;
+
+/** Whether a page at `location` titled `title` is another site's own page, not `site`'s and not a challenge. */
+export function isOtherSitePage(site: PdfRecoverySite, location: string, title: string): boolean {
+    let host = '';
+    try { host = new URL(location).hostname; } catch { /* about:blank */ }
+    return !!host && pdfRecoverySite(host) !== site && !!title && !isChallengeTitle(title);
 }

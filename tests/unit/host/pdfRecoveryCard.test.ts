@@ -233,6 +233,22 @@ describe('recoveryCandidates', () => {
         expect(blockedThisSession).toHaveBeenCalledWith(1, 'KEY1');
     });
 
+    it("takes the paper's page on a repository site from the places its import found it free", () => {
+        const pdf_candidates = [
+            { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', source_name: 'The Lancet Planetary Health' },
+            { page_url: 'https://doi.org/10.2139/ssrn.4682996', source_name: 'SSRN Electronic Journal' },
+        ];
+        const result = recoveryCandidates([
+            importAction({ proposed_data: { oa_status: 'gold', publisher_host: 'www.thelancet.com', pdf_candidates }, result_data: { blocked_host: 'papers.ssrn.com' } }),
+            // ScienceDirect's page is the item's own DOI link.
+            importAction({ id: 'sd', proposed_data: { pdf_candidates }, result_data: { zotero_key: 'K2' } }),
+        ]);
+        expect(result).toEqual([
+            { libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'papers.ssrn.com', pageUrl: 'https://doi.org/10.2139/ssrn.4682996' },
+            { libraryRef: 'u', libraryId: 1, itemKey: 'K2', siteHost: 'www.sciencedirect.com' },
+        ]);
+    });
+
     it('is empty for an answer without such imports', () => {
         expect(recoveryCandidates([importAction({ proposed_data: { oa_status: 'closed' } })])).toEqual([]);
         expect(recoveryCandidates([])).toEqual([]);

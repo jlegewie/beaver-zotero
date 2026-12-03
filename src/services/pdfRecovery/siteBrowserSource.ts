@@ -24,7 +24,16 @@ import { withTimeout } from '../itemImport/zoteroApis';
 import { removeDirectory, type DownloadedFile, type PdfSource } from '../pdfAttachmentFetch';
 import { PDF_FETCH_CANCELLED_MESSAGE, PdfFetchFailure } from '../pdfFetchDiagnostics';
 import { itemDoi, itemPageUrl } from './itemPage';
-import { isChallengeTitle, isSitePage, pdfRecoverySite, type PdfRecoverySite, type SitePage } from './sites';
+import {
+    doiOfLink,
+    isChallengeTitle,
+    isOtherSitePage,
+    isSitePage,
+    OFF_SITE_MS,
+    pdfRecoverySite,
+    type PdfRecoverySite,
+    type SitePage,
+} from './sites';
 
 /** Access method this download reports in the attempt trail. */
 export const SITE_BROWSER_ACCESS_METHOD = 'site_browser';
@@ -290,7 +299,7 @@ function windowSiteBrowser(element: any): SiteBrowser {
  * window's end cancels the download).
  *
  * @throws PdfFetchFailure: `bot_challenge` when a challenge stays up,
- * `no_pdf_found` when the paper's page never comes.
+ * `no_pdf_found` when the paper's page never comes or leads to another site.
  */
 async function waitForSitePage(
     target: any,
@@ -303,6 +312,8 @@ async function waitForSitePage(
 ): Promise<string> {
     let started = Date.now();
     let challengedSince: number | null = null;
+    /** Another site's page the paper's page led to, and since when it is up. */
+    let elsewhere = null as { location: string; since: number } | null;
     for (;;) {
         if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
         let location = '';
@@ -319,7 +330,8 @@ async function waitForSitePage(
         if (host && pdfRecoverySite(host) === site) onHost(host);
         if (isSitePage(site, location, title)) return location;
         const now = Date.now();
-        if (isChallengeTitle(title)) {
+        // Only the site's own check blocks it: another site's is where the page led instead.
+        if (isChallengeTitle(title) && (!host || pdfRecoverySite(host) === site)) {
             challengedSince ??= now;
             if (attended) started = now;
             else if (now - challengedSince > CHALLENGE_TIMEOUT_MS) {
@@ -327,6 +339,11 @@ async function waitForSitePage(
             }
         } else {
             challengedSince = null;
+        }
+        if (!isOtherSitePage(site, location, title)) elsewhere = null;
+        else if (elsewhere?.location !== location) elsewhere = { location, since: now };
+        else if (now - elsewhere.since > OFF_SITE_MS) {
+            throw new PdfFetchFailure('no_pdf_found', `The paper's page led to ${host}, not ${site.name}`);
         }
         if (now - started > (attended ? WINDOW_PAGE_TIMEOUT_MS : PAGE_TIMEOUT_MS)) {
             throw new PdfFetchFailure('no_pdf_found', `The paper's page on ${site.name} did not load`);
@@ -349,26 +366,29 @@ async function storeFile(bytes: Uint8Array, url: string): Promise<DownloadedFile
 }
 
 /**
- * A recovery site's PDF for the item, from its page (DOI link or URL), as a
- * PDF source. Null without a page, or for a site without a `pdfLink`. Takes
+ * A recovery site's PDF for the item, from its page on the site (`pageUrl`,
+ * else its DOI link or URL), as a PDF source. Null without a page, or for a
+ * site without a `pdfLink`. Takes
  * the site's turn first (`reserveSiteTurn`): it goes only while a check
  * window or a recent download opened the site, and spaced out. Records one
  * attempt; a failure leaves the next source to try.
  *
  * @param options.window The check window's `<browser>` to download in, instead of a hidden one.
+ * @param options.pageUrl The paper's page on the site, when the item's own DOI does not lead there.
  */
-export function siteBrowserSource(site: PdfRecoverySite, options: { window?: any } = {}): PdfSource {
+export function siteBrowserSource(site: PdfRecoverySite, options: { window?: any; pageUrl?: string } = {}): PdfSource {
     return async ({ item, signal, assertAccess, diagnostics }) => {
         const pdfLink = site.pdfLink;
         if (!pdfLink) return null;
         await item.loadDataType('itemData');
-        const pageUrl = itemPageUrl(item);
+        const pageUrl = options.pageUrl ?? itemPageUrl(item);
         if (!pageUrl) return null;
         let host = site.host;
         try {
             assertAccess();
             await Zotero.Beaver?.pdfRecovery?.reserveSiteTurn(site);
-            const paper = { pageUrl, doi: itemDoi(item) };
+            // The page's DOI: a repository's copy has its own.
+            const paper = { pageUrl, doi: options.pageUrl ? doiOfLink(options.pageUrl) : itemDoi(item) };
             const onHost = (reached: string) => { host = reached; };
             let downloaded: { bytes: Uint8Array; url: string };
             if (options.window) {

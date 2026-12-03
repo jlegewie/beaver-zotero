@@ -18,7 +18,10 @@ import {
     mayRecoverOaStatus,
     pdfRecoverySite,
     pdfRecoverySiteForUrl,
+    doiOfLink,
+    leadsToSite,
     recoverableImportSite,
+    sitePageAmong,
     type PdfRecoverySite,
     type SitePage,
 } from '../../../src/services/pdfRecovery/sites';
@@ -33,13 +36,14 @@ const BLOCKED: PdfRecoveryFetchResult = { status: 'failed', challenged: true };
 /** A check window the test drives: whether its page looks clear, and when it goes. */
 function controllableWindow() {
     /** `closed`: the user closed it, but its signal has not said so yet. */
-    const state = { clear: false, closed: false };
+    const state = { clear: false, elsewhere: false, closed: false };
     const gone = new AbortController();
     const window: CheckWindow = {
         signal: gone.signal,
         looksClear: () => state.clear,
-        // The next site's page starts out as its challenge.
-        show: vi.fn(() => { state.clear = false; }),
+        landedElsewhere: () => state.elsewhere,
+        // The next page starts out as its site's challenge.
+        show: vi.fn(() => { state.clear = false; state.elsewhere = false; }),
         browser: async () => (state.closed || gone.signal.aborted ? null : {}),
         keepOpen: vi.fn(),
         focus: vi.fn(),
@@ -136,6 +140,43 @@ describe('PDF recovery sites', () => {
         expect(mayRecoverOaStatus('green')).toBe(true);
         expect(mayRecoverOaStatus('closed')).toBe(false);
         expect(mayRecoverOaStatus(null)).toBe(false);
+    });
+});
+
+describe("a paper's page on a recovery site", () => {
+    const SSRN = pdfRecoverySite('papers.ssrn.com')!;
+
+    it('reads the DOI of a DOI link only', () => {
+        expect(doiOfLink('https://doi.org/10.2139/ssrn.4682996')).toBe('10.2139/ssrn.4682996');
+        expect(doiOfLink('https://dx.doi.org/10.1016%2FS2542-5196(25)00025-7')).toBe('10.1016/S2542-5196(25)00025-7');
+        expect(doiOfLink('https://papers.ssrn.com/10.2139/ssrn.1')).toBeNull();
+        expect(doiOfLink('https://doi.org/')).toBeNull();
+        expect(doiOfLink('not a url')).toBeNull();
+    });
+
+    it("knows a link leads to the site when it is on the site or a DOI with the site's own prefix", () => {
+        expect(leadsToSite(SSRN, 'https://doi.org/10.2139/ssrn.4682996')).toBe(true);
+        expect(leadsToSite(SSRN, 'https://doi.org/10.2139/SSRN.4682996')).toBe(true);
+        expect(leadsToSite(SSRN, 'https://www.ssrn.com/abstract=4682996')).toBe(true);
+        expect(leadsToSite(SSRN, 'https://doi.org/10.1016/s2542-5196(25)00025-7')).toBe(false);
+        expect(leadsToSite(SSRN, 'https://trepo.tuni.fi/handle/10024/225456')).toBe(false);
+        // Only a web page: the check window opens it.
+        expect(leadsToSite(SSRN, 'file://papers.ssrn.com/etc/passwd')).toBe(false);
+        // A publisher's DOI link may lead to its site, but that is not known before it loads.
+        expect(leadsToSite(SD, 'https://doi.org/10.1016/j.x')).toBe(false);
+        expect(leadsToSite(SD, SD_URL)).toBe(true);
+    });
+
+    it("takes a repository's own page among the places an import found the paper free", () => {
+        const candidates = [
+            { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', source_name: 'The Lancet Planetary Health' },
+            { page_url: null, url: 'https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=4682996' },
+            { page_url: 'https://trepo.tuni.fi/handle/10024/225456' },
+            { page_url: 'https://doi.org/10.2139/ssrn.4682996', source_name: 'SSRN Electronic Journal' },
+        ];
+        expect(sitePageAmong(SSRN, candidates)).toBe('https://doi.org/10.2139/ssrn.4682996');
+        expect(sitePageAmong(SD, candidates)).toBeUndefined();
+        expect(sitePageAmong(SSRN, undefined)).toBeUndefined();
     });
 });
 
@@ -352,6 +393,21 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
     });
 
+    it('keeps the failure of a paper whose page led elsewhere when the check is passed again with the next one', async () => {
+        const t = setup();
+        openSite(t, SD);
+        t.results.set('A', [BLOCKED]);
+        t.service.start('answer-1', [item('A'), item('B')]);
+        await flush();
+        t.windows[0].state.elsewhere = true;
+        await flush(10);
+        t.windows[0].state.clear = true;
+        await flush(10);
+        // A is not downloaded again after its page led elsewhere.
+        expect(t.fetched()).toEqual(['A', 'B']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
+    });
+
     it('leaves a paper waiting when the window goes in the middle of its download', async () => {
         const t = setup({
             fetch: vi.fn((_ref, _site, signal: AbortSignal, options?: { window?: CheckWindow }) => (options?.window
@@ -456,6 +512,52 @@ describe('InstancePdfRecovery jobs', () => {
         await flush(10);
         expect(t.fetched()).toEqual(['B']);
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
+    });
+
+    it("opens the paper's page on the site, not its DOI link, and downloads with it", async () => {
+        const t = setup({ checkUrl: vi.fn(async (ref: PdfRecoveryJobItem) => ref.pageUrl ?? `https://doi.org/10.1016/${ref.itemKey}`) });
+        const SSRN = pdfRecoverySite('papers.ssrn.com')!;
+        t.service.start('answer-1', [{ ...item('S', SSRN.host), pageUrl: 'https://doi.org/10.2139/ssrn.42' }]);
+        await flush();
+        expect(t.deps.openCheck).toHaveBeenCalledWith('https://doi.org/10.2139/ssrn.42', SSRN);
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(vi.mocked(t.deps.fetch).mock.calls[0][0]).toMatchObject({ itemKey: 'S', pageUrl: 'https://doi.org/10.2139/ssrn.42' });
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }] });
+    });
+
+    it('drops a page the card passes that does not lead to the paper\'s site', () => {
+        const t = setup();
+        const snapshot = t.service.start('answer-1', [{ ...item('S', 'papers.ssrn.com'), pageUrl: 'https://evil.example/ssrn' }]);
+        expect(snapshot?.items[0]).not.toHaveProperty('pageUrl');
+    });
+
+    it("fails a paper whose page leads to another site, and checks with the site's next paper", async () => {
+        const t = setup();
+        t.service.start('answer-1', [item('A'), item('B')]);
+        await flush();
+        expect(t.deps.openCheck).toHaveBeenCalledWith('https://doi.org/10.1016/A', SD);
+        t.windows[0].state.elsewhere = true;
+        await flush(10);
+        // The same window shows the next paper's page.
+        expect(t.windows).toHaveLength(1);
+        expect(t.windows[0].window.show).toHaveBeenCalledWith('https://doi.org/10.1016/B', SD);
+        expect(t.last()).toMatchObject({ phase: 'checking', items: [{ state: 'failed' }, { state: 'waiting' }] });
+        t.windows[0].state.clear = true;
+        await flush(10);
+        expect(t.fetched()).toEqual(['B']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
+    });
+
+    it('ends the job without waiting out the window when every page leads to another site', async () => {
+        const t = setup();
+        t.service.start('answer-1', [item('A')]);
+        await flush();
+        t.windows[0].state.elsewhere = true;
+        await flush(10);
+        expect(t.windows[0].window.close).toHaveBeenCalled();
+        expect(t.fetched()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }] });
     });
 
     it('opens no window when every paper went away', async () => {

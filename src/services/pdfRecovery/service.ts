@@ -39,7 +39,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
 import type { CheckWindow } from './checkWindow';
-import { pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
+import { leadsToSite, pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
 
 export const PDF_RECOVERY_CHANGED_EVENT = 'pdf-recovery:changed';
 
@@ -63,6 +63,12 @@ export interface PdfRecoveryItemRef {
 /** A paper for a job, and the recovery site its PDF comes from. */
 export interface PdfRecoveryJobItem extends PdfRecoveryItemRef {
     siteHost: string;
+    /**
+     * The paper's page on the site, when its import found one there
+     * (`sitePageAmong`): a repository's copy, which the item's own DOI does
+     * not lead to. Without it, the item's DOI link or URL.
+     */
+    pageUrl?: string;
 }
 
 export interface PdfRecoveryItemSnapshot extends PdfRecoveryJobItem {
@@ -105,15 +111,15 @@ export type PdfRecoveryFetchResult =
 export interface PdfRecoveryDeps {
     /** The account generation; a job ends when it changes. */
     generation(): number | undefined;
-    /** The page the user passes the check on, for an item: its DOI link or URL. */
-    checkUrl(item: PdfRecoveryItemRef): Promise<string | null>;
+    /** The page the user passes the check on, for an item: its `pageUrl`, else its DOI link or URL. */
+    checkUrl(item: PdfRecoveryJobItem): Promise<string | null>;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
     /**
      * Get one paper's PDF: in the background, or with `window`, in that
      * check window. `signal` aborts when the service is disposed or the
      * window goes; a failure resolves as `failed`.
      */
-    fetch(item: PdfRecoveryItemRef, site: PdfRecoverySite, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
+    fetch(item: PdfRecoveryJobItem, site: PdfRecoverySite, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -157,14 +163,20 @@ export class InstancePdfRecovery {
      * papers, or ones to try again. Papers on a site that is not one are left
      * out. The card's earlier papers that were added or failed keep their
      * place in the job, so its receipt keeps them; one it left waiting and
-     * does not ask for again leaves the job. A job already running for `key`
-     * is returned as it is.
+     * does not ask for again leaves the job. A `pageUrl` that does not lead
+     * to the paper's site is dropped. A job already running for `key` is
+     * returned as it is.
      */
     start(key: string, items: PdfRecoveryJobItem[]): PdfRecoveryJobSnapshot | null {
         const refKey = (item: PdfRecoveryItemRef) => `${item.libraryId}-${item.itemKey}`;
         const wanted = new Map(items.flatMap((item) => {
             const site = pdfRecoverySite(item.siteHost);
-            return site ? [[refKey(item), { libraryId: item.libraryId, itemKey: item.itemKey, siteHost: site.host, state: 'waiting' as const, inRun: true }]] : [];
+            if (!site) return [];
+            const pageUrl = item.pageUrl && leadsToSite(site, item.pageUrl) ? { pageUrl: item.pageUrl } : {};
+            const wantedItem: PdfRecoveryItemSnapshot = {
+                libraryId: item.libraryId, itemKey: item.itemKey, siteHost: site.host, ...pageUrl, state: 'waiting', inRun: true,
+            };
+            return [[refKey(item), wantedItem]];
         }));
         const earlier = this.jobs.get(key);
         const kept = earlier && earlier.generation === this.deps.generation() ? earlier.items : [];
@@ -335,6 +347,8 @@ export class InstancePdfRecovery {
                 this.openUntil.delete(site.host);
                 this.setItem(job, entry, 'waiting');
                 if (!(await this.useWindow(job, [site])).has(site.host)) return;
+                // The window failed this paper: its page leads to another site.
+                if (entry.state !== 'waiting') continue;
                 result = await this.download(job, site, entry);
                 if (!this.current(job)) return;
             }
@@ -371,23 +385,39 @@ export class InstancePdfRecovery {
             for (const [index, site] of sites.entries()) {
                 if (!this.current(job)) return passed;
                 this.setChecking(job, site, index + 1, sites.length);
-                const entry = await this.pageEntry(job, site);
-                if (!this.current(job) || !entry) continue;
-                // A window that downloads loads each paper's page itself. It
-                // opens on the first paper's page, so the viewer's own first
-                // load can only replace that load with the same page; an open
-                // window is not sent anywhere first.
                 const downloads = this.windowSites.has(site.host);
-                if (!window) {
-                    window = this.deps.openCheck(entry.url, site);
-                    this.windows.set(job.key, window);
-                } else if (!downloads) {
-                    window.show(entry.url, site);
+                // The site's first waiting paper shows its check. A paper
+                // that went away, or whose page leads to another site,
+                // fails, and the next one shows it instead.
+                for (const entry of job.items) {
+                    if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
+                    const url = await this.deps.checkUrl(entry);
+                    if (!this.current(job)) break;
+                    if (!url) {
+                        // Deleted, or its library left the scope.
+                        this.setItem(job, entry, 'failed');
+                        continue;
+                    }
+                    // A window that downloads loads each paper's page itself.
+                    // It opens on the first paper's page, so the viewer's own
+                    // first load can only replace that load with the same
+                    // page; an open window is not sent anywhere first.
+                    if (!window) {
+                        window = this.deps.openCheck(url, site);
+                        this.windows.set(job.key, window);
+                    } else if (!downloads) {
+                        window.show(url, site);
+                    }
+                    if (downloads) {
+                        if (await this.downloadInWindow(job, site, window)) passed.add(site.host);
+                        break;
+                    }
+                    const outcome = await this.waitForCheck(job, window);
+                    if (outcome === 'clear') passed.add(site.host);
+                    if (outcome !== 'elsewhere') break;
+                    logger(`pdfRecovery: the page of ${entry.itemKey} does not lead to ${site.name}`, 2);
+                    this.setItem(job, entry, 'failed');
                 }
-                const done = downloads
-                    ? await this.downloadInWindow(job, site, window)
-                    : await this.waitForCheck(job, window);
-                if (done) passed.add(site.host);
                 if (ended() || !this.current(job)) return passed;
             }
             return passed;
@@ -402,24 +432,16 @@ export class InstancePdfRecovery {
         }
     }
 
-    /** The page of the site's first waiting paper; a paper that went away is marked failed. */
-    private async pageEntry(job: Job, site: PdfRecoverySite): Promise<{ url: string } | null> {
-        for (const entry of job.items) {
-            if (entry.state !== 'waiting' || entry.siteHost !== site.host) continue;
-            const url = await this.deps.checkUrl(entry);
-            if (!this.current(job)) return null;
-            if (url) return { url };
-            // Deleted, or its library left the scope.
-            this.setItem(job, entry, 'failed');
-        }
-        return null;
-    }
-
-    /** Step 1: wait until the window shows the site's own page. False when it goes first. */
-    private async waitForCheck(job: Job, window: CheckWindow): Promise<boolean> {
+    /**
+     * Step 1: wait until the window shows the site's own page (`clear`), or
+     * a page on another site the paper's page led to (`elsewhere`). `gone`
+     * when the window goes first.
+     */
+    private async waitForCheck(job: Job, window: CheckWindow): Promise<'clear' | 'elsewhere' | 'gone'> {
         for (;;) {
-            if (!this.current(job) || window.signal.aborted) return false;
-            if (window.looksClear()) return true;
+            if (!this.current(job) || window.signal.aborted) return 'gone';
+            if (window.looksClear()) return 'clear';
+            if (window.landedElsewhere()) return 'elsewhere';
             await this.deps.delay(POLL_MS);
         }
     }

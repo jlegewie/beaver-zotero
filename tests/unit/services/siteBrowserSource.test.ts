@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import { siteBrowserSource, SITE_BROWSER_ACCESS_METHOD } from '../../../src/services/pdfRecovery/siteBrowserSource';
-import { pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
+import { OFF_SITE_MS, pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
 import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
 import { ChallengeUrlSkipped } from '../../../src/utils/pdfChallengeUrls';
 
@@ -32,6 +32,8 @@ interface Scenario {
     pageDelayMs?: number;
     /** The paper's link answers with a PDF from this URL instead of its page. */
     pageIsPdf?: string;
+    /** Where a DOI link leads; the OUP paper's page by default. */
+    doiLeadsTo?: string;
 }
 
 let scenario: Scenario;
@@ -48,6 +50,8 @@ class FakeBrowser {
     loadedWith: any = null;
     pageLoadedWith: any = null;
     listeners: any[] = [];
+    /** The pages `load` was asked for. */
+    requested: string[] = [];
     currentURI = { spec: 'about:blank' };
     _browser: any;
 
@@ -89,7 +93,8 @@ class FakeBrowser {
     }
 
     async load(url: string) {
-        this.showPage(url.startsWith('https://doi.org/') ? PAGE : url);
+        this.requested.push(url);
+        this.showPage(url.startsWith('https://doi.org/') ? scenario.doiLeadsTo ?? PAGE : url);
         return true;
     }
 
@@ -197,9 +202,9 @@ afterEach(() => {
 });
 
 /** Run the source for the OUP paper, letting the fake browser's timers run. */
-async function run() {
+async function run(site = OUP, options: { pageUrl?: string } = {}) {
     const diagnostics = createPdfFetchDiagnostics();
-    const pending = siteBrowserSource(OUP)({
+    const pending = siteBrowserSource(site, options)({
         item: ITEM,
         signal: new AbortController().signal,
         assertAccess: () => {},
@@ -222,6 +227,41 @@ describe('siteBrowserSource', () => {
         expect(browsers[0].loadedWith.params.loadFlags).toBe(256);
         expect(attempts).toEqual([{ accessMethod: SITE_BROWSER_ACCESS_METHOD, host: 'academic.oup.com', outcome: 'ok' }]);
         expect(reserveSiteTurn).toHaveBeenCalledWith(OUP);
+    });
+
+    it("loads a repository's own page of the paper, not the item's DOI link, and reads the page's DOI from it", async () => {
+        const ssrn = pdfRecoverySite('papers.ssrn.com')!;
+        scenario.doiLeadsTo = 'https://www.ssrn.com/abstract=42';
+        scenario.pageTitle = 'A paper :: SSRN';
+        const { file } = await run(ssrn, { pageUrl: 'https://doi.org/10.2139/ssrn.42' });
+
+        expect(browsers[0].requested).toEqual(['https://doi.org/10.2139/ssrn.42']);
+        // Built from the SSRN DOI: the page's URL carries no abstract_id.
+        expect(browsers[0].loadedWith.url).toBe('https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=42&mirid=1&type=2');
+        expect(file).toMatchObject({ mimeType: 'application/pdf' });
+    });
+
+    it("gives up as soon as the paper's page settles on another site", async () => {
+        scenario.doiLeadsTo = 'https://www.thelancet.com/journals/lanplh/article/x';
+        scenario.pageTitle = 'A paper - The Lancet';
+        const diagnostics = createPdfFetchDiagnostics();
+        let file: unknown = 'pending';
+        void siteBrowserSource(OUP)({ item: ITEM, signal: new AbortController().signal, assertAccess: () => {}, diagnostics })
+            .then((result) => { file = result; });
+        await vi.advanceTimersByTimeAsync(OFF_SITE_MS + 1_000);
+        expect(file).toBeNull();
+        expect(diagnostics.attempts()[0]).toMatchObject({ outcome: 'no_pdf_found' });
+        expect(browsers[0].loadedWith).toBeNull();
+    });
+
+    it("does not take another site's check, where the paper's page led, for the site blocking it", async () => {
+        scenario.doiLeadsTo = 'https://www.thelancet.com/journals/lanplh/article/x';
+        scenario.pageTitle = 'Just a moment...';
+        const { file, attempts, challenged } = await run();
+
+        expect(file).toBeNull();
+        expect(attempts[0]).toMatchObject({ outcome: 'no_pdf_found' });
+        expect(challenged).toEqual(new Set());
     });
 
     it('takes the PDF off its own response and then stops watching responses', async () => {
