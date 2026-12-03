@@ -52,6 +52,19 @@ interface Scenario {
     pageIsPdf?: string;
     /** Where a DOI link leads; the OUP paper's page by default. */
     doiLeadsTo?: string;
+    /** How the PDF arrives; a PDF in one piece by default. */
+    file?: FakeFile;
+}
+
+/** A file response: its headers, its body, and how its data arrives. */
+interface FakeFile {
+    headers?: Record<string, string>;
+    body?: string;
+    /** In this many pieces, `gapMs` apart. */
+    pieces?: number;
+    gapMs?: number;
+    /** The site stops sending after the last piece and never ends the response. */
+    stalls?: boolean;
 }
 
 let scenario: Scenario;
@@ -140,12 +153,19 @@ class FakeBrowser {
         return channel;
     }
 
-    /** A PDF response from `url`, as the network observer sees it. */
-    sendPdf(url: string) {
-        const channel = this.respond(url, 200, { 'Content-Type': 'application/pdf; charset=UTF-8' });
-        const bytes = new TextEncoder().encode(PDF_BYTES);
-        channel.listener.onDataAvailable(channel, bytes, 0, bytes.length);
-        channel.listener.onStopRequest(channel, 0);
+    /** A file response from `url` (`scenario.file`, a PDF by default), as the network observer sees it. */
+    sendPdf(url: string, file: FakeFile = scenario.file ?? {}) {
+        const channel = this.respond(url, 200, file.headers ?? { 'Content-Type': 'application/pdf; charset=UTF-8' });
+        const bytes = new TextEncoder().encode(file.body ?? PDF_BYTES);
+        const pieces = file.pieces ?? 1;
+        const size = Math.ceil(bytes.length / pieces);
+        const send = (piece: number) => {
+            const chunk = bytes.subarray(piece * size, (piece + 1) * size);
+            channel.listener.onDataAvailable(channel, chunk, 0, chunk.length);
+            if (piece + 1 < pieces) setTimeout(() => send(piece + 1), file.gapMs ?? 0);
+            else if (!file.stalls) channel.listener.onStopRequest(channel, 0);
+        };
+        send(0);
     }
 
     /** A page arrives: its response, then a new top-level document at its URL. */
@@ -242,8 +262,8 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-/** Run the source for the OUP paper, letting the fake browser's timers run. */
-async function run(site = OUP, options: { pageUrl?: string; version?: string } = {}) {
+/** Run the source for the OUP paper, letting `ms` of the fake browser's timers run. */
+async function run(site = OUP, options: { pageUrl?: string; version?: string } = {}, ms = 60_000) {
     const diagnostics = createPdfFetchDiagnostics();
     const pending = siteBrowserSource(site, options)({
         item: ITEM,
@@ -251,7 +271,11 @@ async function run(site = OUP, options: { pageUrl?: string; version?: string } =
         assertAccess: () => {},
         diagnostics,
     });
-    await vi.advanceTimersByTimeAsync(60_000);
+    let settled = false;
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    await vi.advanceTimersByTimeAsync(ms);
+    // The download must end within `ms`: past it, its timers no longer run.
+    expect(settled, `the download did not end within ${ms} ms`).toBe(true);
     return { file: await pending, attempts: diagnostics.attempts(), challenged: diagnostics.challengedHosts() };
 }
 
@@ -380,12 +404,21 @@ describe('siteBrowserSource', () => {
             expect(await pending).toBeNull();
         });
 
-        it("does not take an ordinary error page of the site's own for a check", async () => {
-            scenario.pageResponse = { status: 403, headers: { Server: 'nginx' }, title: 'Access denied | JAMIA' };
+        it.each([
+            [403, 'forbidden'],
+            [404, 'not_found'],
+            [410, 'not_found'],
+            [503, 'server_error'],
+        ] as const)("names the paper's page answered with HTTP %i, which may look like the site's own page", async (status, outcome) => {
+            scenario.pageResponse = { status, headers: { Server: 'nginx' }, title: 'Adoption of AI in healthcare | JAMIA' };
             const { file, attempts } = await run();
-            // The page is the site's: its PDF link is tried, and answers.
-            expect(file).toMatchObject({ mimeType: 'application/pdf' });
-            expect(attempts[0]).toMatchObject({ outcome: 'ok' });
+            expect(file).toBeNull();
+            expect(attempts[0]).toMatchObject({ outcome });
+            expect(failure()).toMatch(new RegExp(`answered the paper's page with HTTP ${status}`));
+            // Not a check: no PDF link opened, and the site stays open to the next paper.
+            expect(browsers[0].loadedWith).toBeNull();
+            expect(noteChallenge).not.toHaveBeenCalled();
+            expect(closeSite).not.toHaveBeenCalled();
         });
 
         it("goes on once the site's page replaces its check on the same host", async () => {
@@ -418,9 +451,10 @@ describe('siteBrowserSource', () => {
             expect(failure()).toMatch(message);
         });
 
-        it('reports a PDF link that never answers as a network failure', async () => {
+        it('reports a PDF link that never answers as a network failure within seconds', async () => {
             scenario.pdfLink = 'nothing';
-            const { file, attempts } = await run();
+            // The page settles, then the link has ten seconds to answer.
+            const { file, attempts } = await run(OUP, {}, 13_000);
 
             expect(file).toBeNull();
             expect(attempts[0]).toMatchObject({ outcome: 'network_error' });
@@ -483,6 +517,12 @@ describe('siteBrowserSource', () => {
                 scenario.pageTitle = 'A paper - The Lancet';
             }],
             ['a missing file', () => { scenario.pdfLink = 'page'; scenario.pdfLinkAnswer = { url: PDF_LINK, status: 404 }; }],
+            ['the PDF link is refused, as a paywall refuses one paper', () => {
+                scenario.pdfLink = 'page';
+                scenario.pdfLinkAnswer = { url: PDF_LINK, status: 403, headers: { Server: 'cloudflare' } };
+            }],
+            ['a server error', () => { scenario.pdfLink = 'page'; scenario.pdfLinkAnswer = { url: PDF_LINK, status: 502 }; }],
+            ['a PDF that stops arriving', () => { scenario.file = { pieces: 2, gapMs: 1_000, stalls: true }; }],
             ['a page without a PDF link', () => {
                 browsers = [];
                 vi.spyOn(FakeBrowser.prototype, 'getPageData').mockResolvedValue({ documentHTML: '<p>no link</p>' });
@@ -493,6 +533,88 @@ describe('siteBrowserSource', () => {
             expect(file).toBeNull();
             expect(closeSite).not.toHaveBeenCalled();
             vi.restoreAllMocks();
+        });
+    });
+
+    describe('the file the site sends', () => {
+        /** The reason the download logged for its failure. */
+        const failure = () => vi.mocked(logger).mock.calls.map(([line]) => String(line)).find((line) => line.includes(' failed: ')) ?? '';
+
+        it.each([
+            ['as a generic download', { 'Content-Type': 'application/octet-stream' }],
+            ['as an attachment under another type', { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="x.pdf"' }],
+        ])('takes a PDF the site sends %s', async (_case, headers) => {
+            scenario.file = { headers };
+            const { file, attempts } = await run();
+            expect(file).toMatchObject({ mimeType: 'application/pdf', url: PDF_LINK });
+            expect(attempts[0]).toMatchObject({ outcome: 'ok' });
+        });
+
+        it('takes a PDF the paper\'s own link answers with as a generic download', async () => {
+            scenario.pageIsPdf = 'https://academic.oup.com/x.pdf';
+            scenario.file = { headers: { 'Content-Type': 'application/octet-stream' } };
+            const { file } = await run();
+            expect(file).toMatchObject({ mimeType: 'application/pdf' });
+            expect(browsers[0].loadedWith).toBeNull();
+        });
+
+        it('fails at once on a file that is not a PDF', async () => {
+            scenario.file = { headers: { 'Content-Type': 'application/octet-stream' }, body: '<html>Sign in</html>' };
+            // The page settles for two seconds; the file answers right after.
+            const { file, attempts } = await run(OUP, {}, 3_000);
+            expect(file).toBeNull();
+            expect(attempts[0]).toMatchObject({ outcome: 'not_pdf' });
+            expect(failure()).toMatch(/sent a file that is not a PDF/);
+            expect(written.size).toBe(0);
+        });
+
+        it('fails at once when the paper\'s own link answers with a file that is not a PDF', async () => {
+            scenario.pageIsPdf = 'https://academic.oup.com/x.zip';
+            scenario.file = { headers: { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment' }, body: 'PK\u0003\u0004' };
+            const { file, attempts } = await run(OUP, {}, 1_000);
+            expect(file).toBeNull();
+            expect(attempts[0]).toMatchObject({ outcome: 'not_pdf' });
+            expect(browsers[0].loadedWith).toBeNull();
+        });
+
+        it('keeps taking a large PDF for as long as its data keeps arriving', async () => {
+            scenario.file = { pieces: 5, gapMs: 8_000 };
+            const { file } = await run();
+            expect(file).toMatchObject({ mimeType: 'application/pdf' });
+            expect(new TextDecoder().decode(written.get('/tmp/storage/file.pdf'))).toBe(PDF_BYTES);
+        });
+
+        it('keeps taking a large PDF the paper\'s own link answers with past the page\'s deadline', async () => {
+            scenario.pageIsPdf = 'https://academic.oup.com/x.pdf';
+            scenario.file = { pieces: 5, gapMs: 8_000 };
+            const { file } = await run();
+            expect(file).toMatchObject({ mimeType: 'application/pdf' });
+        });
+
+        it('takes a slow PDF that follows a check on the paper\'s page, which stays shown while it arrives', async () => {
+            scenario.pageTitle = 'Just a moment...';
+            const diagnostics = createPdfFetchDiagnostics();
+            const pending = siteBrowserSource(OUP)({ item: ITEM, signal: new AbortController().signal, assertAccess: () => {}, diagnostics });
+            await vi.advanceTimersByTimeAsync(3_000);
+            // The check passed by itself and its page asks for the PDF, which loads no page of its own.
+            browsers[0].sendPdf('https://academic.oup.com/x.pdf', { pieces: 5, gapMs: 4_000 });
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(await pending).toMatchObject({ mimeType: 'application/pdf' });
+            expect(closeSite).not.toHaveBeenCalled();
+            expect(noteChallenge).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['the PDF link', {}],
+            ['the paper\'s own link', { pageIsPdf: 'https://academic.oup.com/x.pdf' }],
+        ])('gives up on a PDF from %s that stops arriving', async (_case, arrange) => {
+            Object.assign(scenario, arrange);
+            scenario.file = { pieces: 2, gapMs: 1_000, stalls: true };
+            const { file, attempts } = await run(OUP, {}, 15_000);
+            expect(file).toBeNull();
+            expect(attempts[0]).toMatchObject({ outcome: 'network_error' });
+            expect(failure()).toMatch(/stopped sending the PDF/);
+            expect(closeSite).not.toHaveBeenCalled();
         });
     });
 
@@ -612,6 +734,18 @@ describe('siteBrowserSource', () => {
             expect(await pending).toMatchObject({ url: PDF_LINK });
             // A refusal in the window says nothing about unattended downloads.
             expect(closeSite).not.toHaveBeenCalled();
+        });
+
+        it('gives up on a PDF that stops arriving after the user passed the check on its link', async () => {
+            scenario.pdfLink = 'page';
+            scenario.pdfLinkAnswer = { ...CF_CHALLENGE, url: PDF_LINK };
+            const { window, pending } = await runInWindow(20_000);
+            // The check passed: the PDF begins, under the check's page, and stops.
+            window.sendPdf(PDF_LINK, { pieces: 2, gapMs: 1_000, stalls: true });
+            await vi.advanceTimersByTimeAsync(12_000);
+            expect(await pending).toBeNull();
+            const failure = vi.mocked(logger).mock.calls.map(([line]) => String(line)).find((line) => line.includes(' failed: ')) ?? '';
+            expect(failure).toMatch(/stopped sending the PDF/);
         });
 
         it('leaves the site as it was when the window gets a page instead of the PDF', async () => {

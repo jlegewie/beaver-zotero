@@ -8,7 +8,7 @@
  * Esbuild-safe; also loaded by the webpack bundle through `checkWindow`.
  */
 
-import { isMarkedChallenge } from '../pdfFetchDiagnostics';
+import { isMarkedChallenge, readHeader } from '../pdfFetchDiagnostics';
 import { isChallengeTitle } from './sites';
 
 /** One top-level document response. */
@@ -17,8 +17,15 @@ export interface PageResponse {
     status: number;
     /** The site answered with a bot check (`isMarkedChallenge`), not, say, its paywall. */
     challenged: boolean;
-    contentType: string;
+    /**
+     * A file rather than a page: typed as a PDF or a generic download, or
+     * sent as an attachment. Sites send a PDF either way.
+     */
+    file: boolean;
 }
+
+/** Content types a site sends a file under when it does not call it a PDF. */
+const DOWNLOAD_TYPES = new Set(['application/octet-stream', 'binary/octet-stream', 'application/download', 'application/x-download', 'application/force-download']);
 
 /** The `<browser>` element a network channel loads into. */
 function channelBrowser(channel: any): unknown {
@@ -46,10 +53,12 @@ export function watchPageResponses(target: unknown, onResponse: (response: PageR
                 channel = subject.QueryInterface(Ci.nsIHttpChannel);
                 // The page itself, not a frame in it.
                 if (!channel.isDocument || !channel.loadInfo?.isTopLevelLoad || channelBrowser(channel) !== target) return;
-                let contentType = '';
-                try { contentType = String(channel.getResponseHeader('Content-Type')).split(';')[0].trim().toLowerCase(); } catch { /* none */ }
                 const status = Number(channel.responseStatus) || 0;
-                response = { url: String(channel.URI?.spec ?? ''), status, challenged: isMarkedChallenge(channel), contentType };
+                const contentType = readHeader(channel, 'content-type').split(';')[0].trim();
+                const file = status >= 200 && status < 300 && (contentType === 'application/pdf'
+                    || DOWNLOAD_TYPES.has(contentType)
+                    || readHeader(channel, 'content-disposition').trimStart().startsWith('attachment'));
+                response = { url: String(channel.URI?.spec ?? ''), status, challenged: isMarkedChallenge(channel), file };
             } catch {
                 return;
             }

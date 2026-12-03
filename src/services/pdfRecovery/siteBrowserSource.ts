@@ -12,7 +12,7 @@
  * waits for the site's own page, takes the PDF link the site's rule names
  * (`pdfLink`), and opens it with the page as referrer: some sites send a
  * request without one back to the page. The file is taken off that
- * browser's own response (`catchPdf`).
+ * browser's own response (`catchFile`).
  *
  * Esbuild-safe; Zotero's browser module is loaded when a download starts.
  */
@@ -51,8 +51,11 @@ const CHALLENGE_TIMEOUT_MS = 8_000;
 const PAGE_HTML_TIMEOUT_MS = 10_000;
 /** How long the site's page runs before its PDF link is opened. */
 const PAGE_SETTLE_MS = 2_000;
-/** Longest wait for the PDF once its link is opened. */
-const PDF_TIMEOUT_MS = 30_000;
+/**
+ * Longest the PDF link may go without answering: no response at all, or no
+ * data while its file arrives. A large file keeps coming as long as it flows.
+ */
+const ANSWER_TIMEOUT_MS = 10_000;
 /** How long a page that loaded instead of the PDF may still lead to it. */
 const PAGE_INSTEAD_GRACE_MS = 3_000;
 const POLL_MS = 250;
@@ -78,21 +81,23 @@ interface SiteBrowser {
 }
 
 /**
- * Take the PDF pages `target` loads, and only its, before Firefox shows
- * or saves them: their response goes to `onPdf` instead. Zotero's MIME
- * handler would take every PDF document Zotero loads while registered.
- * Every top-level response also goes to `onResponse`. Returns the function
- * that stops watching.
+ * Take the files `target` loads, and only its, before Firefox shows or
+ * saves them: a response that carries a file (`PageResponse.file`, a PDF
+ * whatever its type says) goes to `onFile` instead. Zotero's MIME handler
+ * would take every PDF document Zotero loads while registered. Every
+ * top-level response also goes to `onResponse`, and each piece of a file to
+ * `onData`. Returns the function that stops watching.
  */
-function catchPdf(
+function catchFile(
     target: unknown,
-    onPdf: (bytes: Uint8Array, url: string) => void,
+    onFile: (bytes: Uint8Array, url: string) => void,
     onResponse: (response: PageResponse) => void,
+    onData: () => void,
 ): () => void {
     const BinaryInputStream = Components.Constructor('@mozilla.org/binaryinputstream;1', 'nsIBinaryInputStream', 'setInputStream') as any;
     return watchPageResponses(target, (response, channel) => {
         onResponse(response);
-        if (response.contentType !== 'application/pdf') return;
+        if (!response.file) return;
         const chunks: Uint8Array[] = [];
         const listener = {
             onStartRequest() {},
@@ -100,6 +105,7 @@ function catchPdf(
                 const buffer = new ArrayBuffer(count);
                 new BinaryInputStream(stream).readArrayBuffer(count, buffer);
                 chunks.push(new Uint8Array(buffer));
+                onData();
             },
             onStopRequest(_request: unknown, status: number) {
                 if (!Components.isSuccessCode(status)) return;
@@ -109,7 +115,7 @@ function catchPdf(
                     bytes.set(chunk, at);
                     at += chunk.length;
                 }
-                onPdf(bytes, response.url);
+                onFile(bytes, response.url);
             },
             QueryInterface: ChromeUtils.generateQI(['nsIStreamListener', 'nsIRequestObserver']),
         };
@@ -118,19 +124,22 @@ function catchPdf(
             // As Zotero's MIME handler does: the page's own listener sees the load end.
             original.onStopRequest(channel, Components.results.NS_BINDING_ABORTED);
         } catch (error) {
-            logger(`siteBrowserSource: could not take the PDF response: ${error}`, 2);
+            logger(`siteBrowserSource: could not take the file response: ${error}`, 2);
         }
     });
 }
 
 /**
- * Outcomes by which a site turned a download down, rather than lacking the
- * paper's PDF or leading elsewhere.
+ * Outcomes by which a site turned Beaver's downloads down, rather than one
+ * paper's: a refusal (`forbidden`) is most often that paper's paywall.
  */
-const SITE_REFUSALS: ReadonlySet<PdfFailureOutcome> = new Set(['bot_challenge', 'rate_limited', 'forbidden', 'not_pdf']);
+const SITE_REFUSALS: ReadonlySet<PdfFailureOutcome> = new Set(['bot_challenge', 'rate_limited', 'not_pdf']);
 
 /** The URL without its fragment, to compare pages. */
 const withoutHash = (url: string) => url.split('#')[0];
+
+/** A file the site began to send and then stopped sending. */
+const stalledFile = (site: PdfRecoverySite) => new PdfFetchFailure('network_error', `${site.name} stopped sending the PDF`);
 
 /**
  * Why the PDF link gave no PDF, from what the site answered (`response`,
@@ -144,6 +153,8 @@ function noPdfFailure(
     page: string,
     timedOut: boolean,
 ): PdfFetchFailure {
+    // Before the page: a file shows none, so the page still up says nothing about it.
+    if (response?.file) return stalledFile(site);
     if (isCheckPage(response, location, title)) {
         return new PdfFetchFailure('bot_challenge', `${site.name} challenged the PDF link`, response?.challenged ? response.url : location);
     }
@@ -154,6 +165,21 @@ function noPdfFailure(
         ? 'sent the PDF link back to the paper\'s page'
         : `answered the PDF link with a page (HTTP ${status})`;
     return new PdfFetchFailure(outcome, `${site.name} ${answer}, not the PDF`);
+}
+
+/** What a download has seen so far, which both of its waits read. */
+interface DownloadState {
+    /** The PDF the site sent and the host it came from, or why the file it sent is none. */
+    result: { bytes: Uint8Array; host: string | null } | PdfFetchFailure | null;
+    /**
+     * When the latest top-level document loaded: a reused browser (the check
+     * window) shows the previous paper's page until the next one loads.
+     */
+    loadedAt: number | null;
+    /** The latest top-level response, to tell a check or a refusal from the site's page. */
+    lastResponse: PageResponse | null;
+    /** When the site last answered: a response, or a piece of a file. */
+    answeredAt: number;
 }
 
 /**
@@ -171,8 +197,7 @@ async function downloadFromSite(
     assertAccess: () => void,
     onHost: (host: string) => void,
 ): Promise<{ bytes: Uint8Array; url: string }> {
-    // Set by `catchPdf`; typed so the checks below are not narrowed away.
-    let pdf = null as Uint8Array | null;
+    const state: DownloadState = { result: null, loadedAt: null, lastResponse: null, answeredAt: 0 };
     let stopCatching: (() => void) | null = null;
     let progress: { remove(): void } | null = null;
     // Before each request: the library may have left the scope meanwhile.
@@ -181,37 +206,37 @@ async function downloadFromSite(
         assertAccess();
     };
     const target = browser.element;
-    // When the last top-level document loaded: a reused browser (the check
-    // window) shows the previous paper's page until the next one loads.
-    let loadedAt: number | null = null;
-    /** The latest top-level response, to tell a check or a refusal from the site's page. */
-    let lastResponse: PageResponse | null = null;
     try {
         assertCurrent();
         const listener = {
             onLocationChange(webProgress: any, _request: unknown, _location: unknown, flags: number) {
                 if (!webProgress?.isTopLevel || (flags & (Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT ?? 1))) return;
-                loadedAt = Date.now();
+                state.loadedAt = Date.now();
             },
             QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),
         };
         target.webProgress.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_LOCATION);
         progress = { remove: () => target.webProgress?.removeProgressListener(listener) };
         // Before the page loads: a site may answer the page link with the PDF itself.
-        let pdfHost: string | null = null;
-        stopCatching = catchPdf(target, (bytes, url) => {
-            if (pdf) return;
-            pdf = bytes;
-            pdfHost = hostOfUrl(url);
-        }, (response) => { lastResponse = response; });
+        stopCatching = catchFile(target, (bytes, url) => {
+            if (state.result) return;
+            state.result = looksLikePdfBytes(bytes)
+                ? { bytes, host: hostOfUrl(url) }
+                : new PdfFetchFailure('not_pdf', `${site.name} sent a file that is not a PDF`);
+        }, (response) => {
+            state.lastResponse = response;
+            state.answeredAt = Date.now();
+        }, () => { state.answeredAt = Date.now(); });
 
         browser.load(paper.pageUrl);
-        const page = await waitForSitePage(target, site, signal, () => !!pdf, () => loadedAt !== null, () => lastResponse, onHost, browser.attended);
-        if (pdf) {
+        const page = await waitForSitePage(target, site, signal, state, onHost, browser.attended);
+        const early = state.result;
+        if (early instanceof PdfFetchFailure) throw early;
+        if (early) {
             // The link led straight to a PDF, maybe on another host: the
             // attempt is that host's, not proof that the site let it through.
-            if (pdfHost) onHost(pdfHost);
-            return { bytes: pdf, url: page };
+            if (early.host) onHost(early.host);
+            return { bytes: early.bytes, url: page };
         }
 
         // The page's own scripts may still set what its PDF link needs.
@@ -225,36 +250,44 @@ async function downloadFromSite(
         assertCurrent();
 
         // A document that loads after the link opens is a page, not the PDF.
-        loadedAt = null;
-        lastResponse = null;
+        state.loadedAt = null;
+        state.lastResponse = null;
         const pageUri = Services.io.newURI(page);
         const ReferrerInfo = Components.Constructor('@mozilla.org/referrer-info;1', 'nsIReferrerInfo', 'init') as any;
         target.loadURI(Services.io.newURI(link), {
             triggeringPrincipal: Services.scriptSecurityManager.createContentPrincipal(pageUri, {}),
             referrerInfo: new ReferrerInfo(Ci.nsIReferrerInfo.UNSAFE_URL, true, pageUri),
-            // `catchPdf` sees only responses from the network: a PDF served
+            // `catchFile` sees only responses from the network: a PDF served
             // from the cache would never arrive.
             loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE,
         });
 
-        let deadline = Date.now() + PDF_TIMEOUT_MS;
-        while (!pdf) {
+        state.answeredAt = Date.now();
+        for (;;) {
+            // Read through `view`: the callbacks above set these between polls.
+            const view: Readonly<DownloadState> = state;
+            const { result, loadedAt, lastResponse } = view;
+            if (result instanceof PdfFetchFailure) throw result;
+            // The link opened, not where it redirected: that is often a one-time file URL.
+            if (result) return { bytes: result.bytes, url: link };
             assertCurrent();
             const now = Date.now();
             const title = String(target.contentTitle ?? '');
             let location = '';
             try { location = loadedAt === null ? '' : String(target.currentURI?.spec ?? ''); } catch { /* between loads */ }
+            const silent = now - view.answeredAt > ANSWER_TIMEOUT_MS;
+            // A file loads no document of its own: the page still shown (a check
+            // the user passed, say) says nothing while its data arrives.
+            const file = !!lastResponse?.file;
             // The link showed a check: in the window, the user passes it and the PDF follows.
-            if (browser.attended && loadedAt !== null && isCheckPage(lastResponse, location, title)) {
-                deadline = Math.max(deadline, now + PDF_TIMEOUT_MS);
-                loadedAt = now;
-            } else if (now > deadline || (loadedAt !== null && now - loadedAt > PAGE_INSTEAD_GRACE_MS)) {
-                throw noPdfFailure(site, lastResponse, location, title, page, now > deadline);
+            if (!file && browser.attended && loadedAt !== null && isCheckPage(lastResponse, location, title)) {
+                state.answeredAt = now;
+                state.loadedAt = now;
+            } else if (silent || (!file && loadedAt !== null && now - loadedAt > PAGE_INSTEAD_GRACE_MS)) {
+                throw noPdfFailure(site, lastResponse, location, title, page, silent);
             }
             await systemDelay(POLL_MS);
         }
-        // The link opened, not where it redirected: that is often a one-time file URL.
-        return { bytes: pdf, url: link };
     } finally {
         progress?.remove();
         stopCatching?.();
@@ -309,16 +342,17 @@ function windowSiteBrowser(element: any): SiteBrowser {
  * `attended`, a challenge stays up as long as the user takes with it (the
  * window's end cancels the download).
  *
- * @throws PdfFetchFailure: `bot_challenge` when a challenge stays up,
- * `no_pdf_found` when the paper's page never comes or leads to another site.
+ * @throws PdfFetchFailure: `bot_challenge` when a challenge stays up, the
+ * status's outcome (`outcomeOfStatus`) when the site answers the paper's
+ * page with an error, `network_error` when a file it answers with stops
+ * arriving, `no_pdf_found` when the paper's page never comes or leads to
+ * another site.
  */
 async function waitForSitePage(
     target: any,
     site: PdfRecoverySite,
     signal: AbortSignal,
-    pdfArrived: () => boolean,
-    pageLoaded: () => boolean,
-    lastResponse: () => PageResponse | null,
+    state: Readonly<DownloadState>,
     onHost: (host: string) => void,
     attended: boolean,
 ): Promise<string> {
@@ -332,24 +366,35 @@ async function waitForSitePage(
         let title = '';
         try {
             // Until a document loads, the browser still shows what it had.
-            if (pageLoaded()) {
+            if (state.loadedAt !== null) {
                 location = target.currentURI?.spec ?? '';
                 title = String(target.contentTitle ?? '');
             }
         } catch { /* between loads */ }
-        if (pdfArrived()) return location;
-        const host = hostOfUrl(location);
-        if (host && pdfRecoverySite(host) === site) onHost(host);
-        const response = lastResponse();
-        // The site's rate limit, which it may word as its own page.
-        if (response?.status === 429 && host && pdfRecoverySite(host) === site && hostOfUrl(response.url) === host) {
-            throw new PdfFetchFailure('rate_limited', `${site.name} limited its requests`);
+        // The PDF, or a file that is not one, arrived.
+        if (state.result) return location;
+        const response = state.lastResponse;
+        // The paper's link answered with a file. It loads no document of its own,
+        // so the browser still shows what it had (a check, say): only its data
+        // counts, with no deadline while it keeps arriving.
+        if (response?.file) {
+            if (Date.now() - state.answeredAt > ANSWER_TIMEOUT_MS) throw stalledFile(site);
+            await systemDelay(POLL_MS);
+            continue;
         }
+        const host = hostOfUrl(location);
+        const onSite = !!host && pdfRecoverySite(host) === site;
+        if (onSite) onHost(host!);
         const check = isCheckPage(response, location, title);
+        // The site answered the paper's page with an error, which it may word as its own page.
+        const failed = !check && response && onSite && hostOfUrl(response.url) === host
+            ? outcomeOfStatus(response.status)
+            : undefined;
+        if (failed) throw new PdfFetchFailure(failed, `${site.name} answered the paper's page with HTTP ${response!.status}`);
         if (!check && isSitePage(site, location, title)) return location;
         const now = Date.now();
         // Only the site's own check blocks it: another site's is where the page led instead.
-        if (check && (!host || pdfRecoverySite(host) === site)) {
+        if (check && (!host || onSite)) {
             challengedSince ??= now;
             if (attended) started = now;
             else if (now - challengedSince > CHALLENGE_TIMEOUT_MS) {
@@ -437,7 +482,6 @@ export function siteBrowserSource(
             const { bytes, url } = downloaded;
             if (signal.aborted) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
             assertAccess();
-            if (!looksLikePdfBytes(bytes)) throw new PdfFetchFailure('not_pdf', `${site.name} sent a file that is not a PDF`);
             const file = await storeFile(bytes, url || pageUrl, options.version);
             diagnostics?.recordSourceAttempt(SITE_BROWSER_ACCESS_METHOD, host);
             return file;

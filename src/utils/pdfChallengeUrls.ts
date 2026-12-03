@@ -18,7 +18,7 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { classifyRequestError, isMarkedChallenge, responseUrlOf } from '../services/pdfFetchDiagnostics';
+import { classifyRequestError, responseUrlOf } from '../services/pdfFetchDiagnostics';
 import { pdfRecoverySiteForUrl } from '../services/pdfRecovery/sites';
 
 /** Thrown to cancel a request; `downloadFirstAvailableFile` skips the URL. */
@@ -108,9 +108,8 @@ export function noteRefusedRequest(error: unknown, requestedUrl: string): void {
     const url = responseUrlOf(error) ?? requestedUrl;
     if (!url) return;
     const { outcome, status } = classifyRequestError(error);
-    // A check Zotero's browser met (no status), or a response Cloudflare
-    // marked as one: a 403 from Cloudflare alone may be a paywall.
-    if (outcome === 'bot_challenge' && (status === undefined || isMarkedChallenge((error as any)?.xmlhttp))) {
+    // A check Zotero's browser met, or a response Cloudflare marked as one.
+    if (outcome === 'bot_challenge') {
         recovery.noteChallenge(url);
     } else if (status === 429) {
         // A real response, not Beaver's own pacing (`SiteBusySkipped`). A

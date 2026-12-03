@@ -120,8 +120,12 @@ export function outcomeOfStatus(status: number): PdfFailureOutcome | undefined {
     return undefined;
 }
 
-/** Read a response header from an XHR (`getResponseHeader`) or a fetch `Response` (`headers.get`). */
-function readHeader(response: any, name: string): string {
+/**
+ * Read a response header, lowercased, from an XHR or a Gecko channel
+ * (`getResponseHeader`) or a fetch `Response` (`headers.get`); '' when it
+ * has none.
+ */
+export function readHeader(response: any, name: string): string {
     try {
         const value = typeof response?.getResponseHeader === 'function'
             ? response.getResponseHeader(name)
@@ -164,9 +168,8 @@ export function classifyRequestError(error: unknown): ClassifiedError {
 
     const status = typeof e?.status === 'number' && e.status > 0 ? e.status : undefined;
     if (status !== undefined) {
-        const challenged = isMarkedChallenge(e.xmlhttp)
-            || ((status === 403 || status === 503) && readHeader(e.xmlhttp, 'server').includes('cloudflare'));
-        if (challenged) return { outcome: 'bot_challenge', status };
+        // A 403 or 503 from Cloudflare without the mark is the site's own refusal, such as a paywall.
+        if (isMarkedChallenge(e.xmlhttp)) return { outcome: 'bot_challenge', status };
         return { outcome: outcomeOfStatus(status) ?? 'http_error', status };
     }
 
