@@ -59,6 +59,7 @@ import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
 import {
     deriveRunActivity,
     describePendingApprovals,
+    tableReviewLabel,
     threadDisplayName,
     type RunStatusPopupCard,
 } from './runStatusPopupModel';
@@ -382,12 +383,7 @@ export function useLiveRunCard(source: ChatCardSource, base: LiveRunCardBase): L
     }
     if (tableCard) {
         // The card is edited in the sidebar; the popup only points there.
-        return live({
-            ...cardBase,
-            kind: 'running',
-            statusLine: tableCard.scope === 'fill' ? 'Review the proposed fill' : 'Review the proposed table',
-            needsUser: true,
-        });
+        return live({ ...cardBase, kind: 'table', label: tableReviewLabel(tableCard.scope, tableCard.title) });
     }
     if (credit) {
         return live({

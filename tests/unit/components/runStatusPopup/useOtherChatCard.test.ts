@@ -191,6 +191,16 @@ describe('another chat\'s card', () => {
         expect(mocks.shownPort.set).not.toHaveBeenCalled();
     });
 
+    it('says the chat waits on the user\'s review of a proposed table', () => {
+        session.change('activeRun', run());
+        session.change('pendingTableCards', new Map([['t', { card_id: 't', scope: 'create', title: 'Trials' }]]));
+        mount();
+        expect(latest).toMatchObject({ kind: 'table', label: 'Create Table · Trials' });
+
+        session.change('pendingTableCards', new Map([['f', { card_id: 'f', scope: 'fill', title: '' }]]));
+        expect(latest).toMatchObject({ kind: 'table', label: 'Fill Table' });
+    });
+
     it('stops the chat through the instance from its batch card', () => {
         session.change('activeRun', run());
         session.change('pendingBatchApprovals', new Map([['b', { approvalId: 'b', runId: 'run-2', toolcallId: 'tc-b', batchId: 'b' }]]));

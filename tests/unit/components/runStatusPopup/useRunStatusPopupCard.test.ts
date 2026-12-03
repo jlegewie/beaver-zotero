@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
+    storeSet: vi.fn(),
     answerPendingApprovals: vi.fn(),
     setRunPermissionMode: vi.fn(),
     sendCreditConfirmation: vi.fn(),
@@ -35,8 +36,10 @@ vi.mock('../../../../react/events/eventManager', () => ({
 }));
 vi.mock('../../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
-    return { isSidebarVisibleAtom: atom(false) };
+    return { isSidebarVisibleAtom: atom(false), isThreadListViewAtom: atom(false) };
 });
+// The window's store, which opening the chat writes at the click.
+vi.mock('../../../../react/store', () => ({ store: { set: mocks.storeSet } }));
 vi.mock('../../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
     const { getPendingApprovalIdsCoveredByFullAccess } = await import('../../../../src/services/agentRuns/runApprovalPolicy');
@@ -117,7 +120,7 @@ import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pen
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { pendingApprovalsAtom } from '../../../../react/agents/agentActions';
 import { autoReplacementPendingRunIdsAtom, isRunReconnectingAtom } from '../../../../react/atoms/agentRunAtoms';
-import { isSidebarVisibleAtom } from '../../../../react/atoms/ui';
+import { isSidebarVisibleAtom, isThreadListViewAtom } from '../../../../react/atoms/ui';
 import { annotationPanelStateAtom } from '../../../../react/atoms/messageUIState';
 import { runStatusPopupCompletionAtom, runStatusPopupPreviewAtom } from '../../../../react/atoms/runStatusPopup';
 import { useRunStatusPopupCard } from '../../../../react/components/runStatusPopup/useRunStatusPopupCard';
@@ -214,11 +217,12 @@ describe('while a run works', () => {
         expect(latest).toMatchObject({ kind: 'running', statusLine: expect.stringContaining('Fulltext search') });
     });
 
-    it('opens Beaver from the card', () => {
+    it('opens Beaver on the chat from the card, out of its history and with the draft kept', () => {
         store.set(activeRunAtom, run());
         mount();
         latest!.onOpen();
-        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith('toggleChat', { forceOpen: true });
+        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+        expect(mocks.storeSet).toHaveBeenCalledExactlyOnceWith(isThreadListViewAtom, false);
     });
 });
 
@@ -292,6 +296,35 @@ describe('while this window waits on a table fill', () => {
         });
         expect(store.get(runStatusPopupCompletionAtom)).toBeNull();
         expect(latest).toMatchObject({ kind: 'running', runId: 'run-1', statusLine: 'Fill Table: 4 of 10 items complete' });
+    });
+});
+
+describe('when a run parks on the user\'s cards with the sidebar closed', () => {
+    it('reports no new response: the run still waits on the user', () => {
+        store.set(isSidebarVisibleAtom, false);
+        store.set(activeRunAtom, run({ status: 'awaiting_deferred' }));
+        mount();
+        const parked = run({
+            status: 'parked' as any,
+            parked: {
+                version: 1,
+                parked_at: '2026-11-18T12:00:00Z',
+                reason: 'timeout',
+                requests: [{
+                    kind: 'ask_user_question',
+                    tool_call_id: 'call-1',
+                    tool_name: 'ask_user_question',
+                    correlation_id: 'q-1',
+                    request: {},
+                }],
+            } as any,
+        });
+        act(() => {
+            store.set(threadRunsAtom, [parked]);
+            store.set(activeRunAtom, null);
+        });
+        expect(store.get(runStatusPopupCompletionAtom)).toBeNull();
+        expect(latest).toBeNull();
     });
 });
 
@@ -449,7 +482,7 @@ describe('when a run finishes', () => {
         expect(latest?.kind).toBe('running');
 
         set(activeRunAtom, run({ status: 'completed' }));
-        expect(latest).toMatchObject({ kind: 'completed', outcome: 'completed', detail: null, artifacts: [], changes: null });
+        expect(latest).toMatchObject({ kind: 'completed', outcome: 'completed', detail: 'New response', artifacts: [], changes: null });
 
         set(isSidebarVisibleAtom, true);
         expect(store.get(runStatusPopupCompletionAtom)).toBeNull();
@@ -479,7 +512,7 @@ describe('when a run finishes', () => {
         // Reviewing the changes opens Beaver on the answer with its card expanded.
         act(() => { (latest as any).onReviewChanges(); });
         expect(store.get(annotationPanelStateAtom)['run-1:changes']).toMatchObject({ resultsVisible: true });
-        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
+        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
     });
 
     it('does not report a run that finished in front of the user', () => {

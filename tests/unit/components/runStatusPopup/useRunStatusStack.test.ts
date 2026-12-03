@@ -23,14 +23,16 @@ vi.mock('../../../../src/utils/prefs', () => ({
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
-    return { isSidebarVisibleAtom: atom(false) };
+    return { isSidebarVisibleAtom: atom(false), isThreadListViewAtom: atom(false) };
 });
+vi.mock('../../../../react/store', () => ({ store: { set: vi.fn() } }));
 vi.mock('../../../../react/runtime/windowCommands', () => ({ windowCommands: { 'show-chat': mocks.openChat } }));
 vi.mock('../../../../react/runtime/threadProjection', async () => {
     const { atom } = await import('jotai');
     return { threadPresenceAtom: atom({ claims: [], history: {}, deleted: [] as string[] }) };
 });
-vi.mock('../../../../react/components/runStatusPopup/useRunStatusPopupCard', () => ({
+vi.mock('../../../../react/components/runStatusPopup/useRunStatusPopupCard', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     useRunStatusPopupCard: () => mocks.card,
 }));
 
@@ -225,6 +227,16 @@ describe('the status popup stack in a window', () => {
         expect(latest).toEqual([]);
     });
 
+    it('names a parked chat\'s button for what its listed thread waits on now', () => {
+        mount();
+        publish([waiting('a', 100, 11_000)]);
+        publish([]);
+        // Remembered as waiting on an approval; listed as waiting on a question
+        // once the approval was answered on another device and the run parked again.
+        act(() => store.set(threadEntitiesAtom, new Map([['thread-a', { id: 'thread-a', name: 'A', awaitingInput: { ask_user_question: 1 } } as any]])));
+        expect(latest[0].card).toMatchObject({ kind: 'background', action: 'Answer in chat', label: 'Waiting for your answer to a question' });
+    });
+
     it('leaves out a chat deleted here or on another device', () => {
         mount();
         publish([waiting('a', 100, 11_000)]);
@@ -335,6 +347,14 @@ describe('the status popup stack in a window', () => {
         ]);
         expect(latest[1].card).toMatchObject({ label: 'Waiting for your answer to a question' });
         act(() => latest[1].card.onOpen());
+        expect(store.get(runStatusPopupPreviewAtom)).toBeNull();
+    });
+
+    it('clears the preview, rather than opening the shown chat, from a preview card drawn behind', () => {
+        act(() => store.set(runStatusPopupPreviewAtom, { kind: 'running', stack: [{ card: { kind: 'table' } }] }));
+        mount();
+        expect(latest[0].card).toMatchObject({ kind: 'table', threadName: 'Preview chat 1' });
+        act(() => latest[0].card.onOpen());
         expect(store.get(runStatusPopupPreviewAtom)).toBeNull();
     });
 });

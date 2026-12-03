@@ -3,9 +3,11 @@ import type { RunActivity } from '../../../../src/services/agentRuns/runActivity
 import { EMPTY_STACK_MEMORY, noteActivity, noteEnded, type RunStatusStackMemory } from '../../../../react/atoms/runStatusStack';
 import {
     applyFrozenOrder,
+    backgroundAction,
     backgroundLabel,
     deriveStackEntries,
     fanStack,
+    hasAttentionDot,
     foldStack,
     groupOfCard,
     orderStack,
@@ -171,7 +173,7 @@ describe('the status popup stack', () => {
     it('counts the shown chat\'s card as needing the user while it waits on a review', () => {
         const running = { kind: 'running', runId: 'r', threadName: 'T', statusLine: 'Thinking', onOpen: () => {}, onDismiss: () => {} } as const;
         expect(groupOfCard(running)).toBe('responding');
-        expect(groupOfCard({ ...running, statusLine: 'Review the proposed table', needsUser: true })).toBe('needs-input');
+        expect(groupOfCard({ kind: 'table', runId: 'r', threadName: 'T', label: 'Create Table', onOpen: () => {}, onDismiss: () => {} })).toBe('needs-input');
     });
 
     it('brings back a closed responding card once its chat has asked something and responds again', () => {
@@ -225,6 +227,34 @@ describe('folding and fanning the stack', () => {
         const { drawn, chips } = fanStack(behind);
         expect(drawn.map((entry) => entry.id)).toEqual(['b', 'c', 'd']);
         expect(chips.map((chip) => chip.label)).toEqual(['1 more needs input', '1 more finished', '1 more responding']);
+    });
+
+    it('names the button that opens another chat for what waits there', () => {
+        expect(backgroundAction('responding')).toBeNull();
+        expect(backgroundAction('needs-input', { ask_user_question: 2 })).toBe('Answer in chat');
+        expect(backgroundAction('needs-input', { agent_action_approval: 1, batch_approval: 1 })).toBe('Review in chat');
+        expect(backgroundAction('needs-input', { table_card: 1 })).toBe('Review in chat');
+        expect(backgroundAction('needs-input', { ask_user_question: 1, table_card: 1 })).toBe('Open chat');
+        expect(backgroundAction('needs-input', { some_new_card: 1 })).toBe('Open chat');
+        expect(backgroundAction('needs-input')).toBe('Open chat');
+        for (const state of ['finished', 'failed', 'interrupted'] as const) expect(backgroundAction(state)).toBe('Open chat');
+    });
+
+    it('dots the cards of chats that wait on the user or have a new response, and the chips that hold one', () => {
+        const ended = (id: string, state: 'finished' | 'failed'): StackCard => ({ ...card(id, 1, 'ended'), card: { kind: 'background', state } as StackCard['card'] });
+        expect(hasAttentionDot(card('a', 1, 'needs-input'))).toBe(true);
+        expect(hasAttentionDot(ended('b', 'finished'))).toBe(true);
+        expect(hasAttentionDot(ended('c', 'failed'))).toBe(false);
+        expect(hasAttentionDot(card('d', 1))).toBe(false);
+        // The shown chat's own completed card, as a folded edge or a chip carries it.
+        const completed = (outcome: 'completed' | 'error' | 'canceled'): StackCard => ({ ...card('s', 1, 'ended'), card: { kind: 'completed', outcome } as StackCard['card'] });
+        expect(hasAttentionDot(completed('completed'))).toBe(true);
+        expect(hasAttentionDot(completed('error'))).toBe(false);
+        expect(hasAttentionDot(completed('canceled'))).toBe(false);
+
+        const fill = [card('x', 9), card('y', 8), card('z', 7)];
+        expect(fanStack([...fill, ended('c', 'failed')]).chips).toEqual([{ group: 'ended', count: 1, label: '1 more finished', attention: false }]);
+        expect(fanStack([...fill, ended('c', 'failed'), ended('b', 'finished')]).chips[0].attention).toBe(true);
     });
 
     it('keeps a frozen order, dropping cards that left and adding new ones behind', () => {

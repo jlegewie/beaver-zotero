@@ -472,6 +472,24 @@
     text-overflow: ellipsis;
 }
 
+/* A detail in words (what the card waits on, how it ended) takes up to two
+ * lines, so the part naming the thing is not the part cut off. */
+.beaver-run-status-popup__detail-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+/* An error's message, under the header and in line with its text. */
+.beaver-run-status-popup__error-body {
+    padding-left: 30px;
+    font-size: 0.875rem;
+    line-height: 18px;
+}
+
 .beaver-run-status-popup__error-preview {
     white-space: pre-wrap;
     overflow-wrap: anywhere;

@@ -43,7 +43,6 @@ import {
     ArrowRightIcon,
     CancelIcon,
     ArrowDownIcon,
-    CheckmarkCircleIcon,
     DollarCircleIcon,
     HelpCircleIcon,
     Icon,
@@ -54,14 +53,14 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import RunPermissionButton from '../ui/buttons/RunPermissionButton';
 import AskUserQuestionCard from '@beaver/agent-ui/chat/AskUserQuestionCard';
 import BatchApprovalCard from '@beaver/agent-ui/chat/BatchApprovalCard';
-import { LayersIcon } from '@beaver/agent-ui/icons';
+import { LayersIcon, TableIcon } from '@beaver/agent-ui/icons';
 import { RECONNECT_HELD_CAPTION, RECONNECT_UNAVAILABLE_TOOLTIP } from '@beaver/agent-core/transport/connectionFailure';
 import BatchProgressPanel from '../input/BatchProgressPanel';
 import { getAgentActionToolIcon } from '../../host/zotero/components/agentActionViewHelpers';
 import RunPulse from './RunPulse';
 import { useRunStatusStack } from './useRunStatusStack';
 import { useOtherChatCard } from './useOtherChatCard';
-import { applyFrozenOrder, fanStack, foldStack, type StackCard, type StackChip } from './runStatusStack';
+import { applyFrozenOrder, fanStack, foldStack, hasAttentionDot, type StackCard, type StackChip } from './runStatusStack';
 import type {
     ApprovalCard,
     BackgroundCard,
@@ -72,6 +71,7 @@ import type {
     QuestionCard,
     RunningCard,
     RunStatusPopupCard,
+    TableReviewCard,
 } from './runStatusPopupModel';
 
 /** The compact control sizing the card's footer buttons share. */
@@ -83,6 +83,9 @@ const MARK_SIZE = 16;
 const Mark: React.FC<{ icon: React.FC<React.SVGProps<SVGSVGElement>>; className?: string }> = ({ icon, className = '' }) => (
     <Icon icon={icon} size={MARK_SIZE} className={className} />
 );
+
+/** The chat lists' attention dot: a chat that waits on the user, or has a response they have not seen. */
+const AttentionDot: React.FC = () => <span className="thread-attention-dot" aria-hidden="true" />;
 
 /**
  * Whether a click on the card should open Beaver. Buttons, menus and the
@@ -117,6 +120,15 @@ const ErrorPreview: React.FC<{ text: string }> = ({ text }) => {
     );
 };
 
+/**
+ * A card's second line as text: what it waits on or how it ended ("Create
+ * Collection · School choice"). Up to two lines, so the part that names the
+ * thing survives; the whole text is the tooltip.
+ */
+const DetailText: React.FC<{ text: string }> = ({ text }) => (
+    <span className="beaver-run-status-popup__detail-text" title={text}>{text}</span>
+);
+
 const Header: React.FC<{
     card: RunStatusPopupCard;
     title?: string;
@@ -124,7 +136,9 @@ const Header: React.FC<{
     /** The second line; null for a card whose title is the whole story. */
     detail: React.ReactNode;
     detailClassName?: string;
-}> = ({ card, title = card.threadName, leading, detail, detailClassName = 'font-color-secondary' }) => (
+    /** Offer the close button; off for a card whose own controls are the way out. */
+    closable?: boolean;
+}> = ({ card, title = card.threadName, leading, detail, detailClassName = 'font-color-secondary', closable = true }) => (
     <div className="beaver-run-status-popup__header">
         <div className="beaver-run-status-popup__leading">{leading}</div>
         <div className="beaver-run-status-popup__text">
@@ -138,14 +152,26 @@ const Header: React.FC<{
         {/* Shown on hover so the card stays quiet; closing is remembered for
             this card only (see the hook), so the run's next request still
             gets through. */}
-        <div className="beaver-run-status-popup__trailing beaver-run-status-popup__dismiss">
-            <IconButton
-                icon={CancelIcon}
-                variant="ghost-secondary"
-                onClick={card.onDismiss}
-                ariaLabel="Close"
-            />
-        </div>
+        {closable && (
+            <div className="beaver-run-status-popup__trailing beaver-run-status-popup__dismiss">
+                <IconButton
+                    icon={CancelIcon}
+                    variant="ghost-secondary"
+                    onClick={card.onDismiss}
+                    ariaLabel="Close"
+                />
+            </div>
+        )}
+    </div>
+);
+
+/** The one button of a card that sends the user to its chat, named for what waits there. */
+const OpenChatFooter: React.FC<{ label: string; onOpen: () => void }> = ({ label, onOpen }) => (
+    <div className="beaver-run-status-popup__footer">
+        <div className="flex-1" />
+        <Button variant="outline" style={FOOTER_BUTTON_STYLE} rightIcon={ArrowRightIcon} onClick={onOpen}>
+            {label}
+        </Button>
     </div>
 );
 
@@ -161,14 +187,30 @@ interface WithBatchProgress {
     batchProgress: React.ReactNode;
 }
 
-const RunningView: React.FC<{ card: RunningCard } & WithBatchProgress> = ({ card, batchProgress }) => (
+/**
+ * The run at work, or the table it proposes: reviewed and edited in the
+ * sidebar, so that card points there. One view for both keeps the batch
+ * progress mounted as the run moves on to a table, with the summary of a
+ * batch it just finished still open.
+ */
+const RunningView: React.FC<{ card: RunningCard | TableReviewCard } & WithBatchProgress> = ({ card, batchProgress }) => (
     <>
-        <Header
-            card={card}
-            leading={<RunPulse />}
-            detail={<StatusLine text={card.statusLine} />}
-        />
+        {card.kind === 'table' ? (
+            <Header
+                card={card}
+                leading={<Mark icon={TableIcon} className="font-color-secondary" />}
+                detail={<DetailText text={card.label} />}
+                detailClassName="font-color-primary"
+            />
+        ) : (
+            <Header
+                card={card}
+                leading={<RunPulse />}
+                detail={<StatusLine text={card.statusLine} />}
+            />
+        )}
         {batchProgress}
+        {card.kind === 'table' && <OpenChatFooter label="Review in chat" onOpen={card.onOpen} />}
     </>
 );
 
@@ -182,7 +224,7 @@ const ApprovalView: React.FC<{ card: ApprovalCard } & WithBatchProgress> = ({ ca
                     className="font-color-secondary"
                 />
             )}
-            detail={<span title={card.label}>{card.label}</span>}
+            detail={<DetailText text={card.label} />}
             detailClassName="font-color-primary"
         />
         {batchProgress}
@@ -228,7 +270,7 @@ const CreditView: React.FC<{ card: CreditCard }> = ({ card }) => (
         <Header
             card={card}
             leading={<Mark icon={DollarCircleIcon} className="font-color-secondary" />}
-            detail={<span title={card.title}>{card.title}</span>}
+            detail={<DetailText text={card.title} />}
             detailClassName="font-color-primary"
         />
         <div className="beaver-run-status-popup__body font-color-secondary">{card.message}</div>
@@ -260,54 +302,59 @@ const CreditView: React.FC<{ card: CreditCard }> = ({ card }) => (
 
 /**
  * A card whose request is too large for a card behind the front one (a
- * batch to start, a question to answer): what it waits on, and a button that
- * opens the chat, where the request is answered in full. The front card
- * draws the request itself.
+ * batch to start, a question to answer), or is made in the sidebar only (a
+ * proposed table): what it waits on, and a button that opens the chat, where
+ * the request is answered in full. The front card draws a batch or a
+ * question itself.
  */
 const AnswerInChatView: React.FC<{ card: RunStatusPopupCard; icon: React.FC<React.SVGProps<SVGSVGElement>>; detail: string; action: string }> = ({ card, icon, detail, action }) => (
     <>
         <Header
             card={card}
             leading={<Mark icon={icon} className="font-color-secondary" />}
-            detail={<span title={detail}>{detail}</span>}
+            detail={<DetailText text={detail} />}
             detailClassName="font-color-primary"
         />
-        <div className="beaver-run-status-popup__footer">
-            <div className="flex-1" />
-            <Button variant="outline" style={FOOTER_BUTTON_STYLE} rightIcon={ArrowRightIcon} onClick={card.onOpen}>
-                {action}
-            </Button>
-        </div>
+        <OpenChatFooter label={action} onOpen={card.onOpen} />
     </>
 );
 
 /**
  * The batch is approved right here, with the same card the composer shows
  * for it: the backend's title, scope, goal and warnings, the coverage choice,
- * and a field for instructions. The card names the batch itself, so it
- * stands without the popup's header — and without a close button: the run
- * is blocked on this decision, and Cancel is the way out of it. While the
- * run's connection is recovered both answers are held back, and the card
- * offers Stop instead. Keyed on the request so a new one starts from a fresh
- * draft. Behind the front card (`compact`), it only names the batch.
+ * and a field for instructions. Under the popup's header, which names the
+ * chat, without a close button: the run is blocked on this decision, and
+ * Cancel is the way out of it. While the run's connection is recovered both
+ * answers are held back, and the card offers Stop instead. Keyed on the
+ * request so a new one starts from a fresh draft. Behind the front card
+ * (`compact`), it only names the batch.
  *
  * Its controls are all buttons, links and fields, which the card's click
  * handler leaves alone on its own, so the copy around them still opens
  * Beaver like any other card's background.
  */
 const BatchView: React.FC<{ card: BatchCard; compact: boolean }> = ({ card, compact }) => compact ? (
-    <AnswerInChatView card={card} icon={LayersIcon} detail={card.approval.title} action="Review in chat" />
+    <AnswerInChatView card={card} icon={LayersIcon} detail={`Start Batch · ${card.approval.title}`} action="Review in chat" />
 ) : (
-    <div className="beaver-run-status-popup__embedded">
-        <BatchApprovalCard
-            key={card.approval.approvalId}
-            approval={card.approval}
-            onSubmit={card.onSubmit}
-            disabled={card.disabled}
-            heldCaption={card.disabled ? RECONNECT_HELD_CAPTION : undefined}
-            onStop={card.onStop}
+    <>
+        <Header
+            card={card}
+            leading={<Mark icon={LayersIcon} className="font-color-secondary" />}
+            detail={null}
+            closable={false}
         />
-    </div>
+        <div className="beaver-run-status-popup__embedded">
+            <BatchApprovalCard
+                key={card.approval.approvalId}
+                approval={card.approval}
+                onSubmit={card.onSubmit}
+                disabled={card.disabled}
+                heldCaption={card.disabled ? RECONNECT_HELD_CAPTION : undefined}
+                onStop={card.onStop}
+                hideIcon
+            />
+        </div>
+    </>
 );
 
 /** What a question card behind the front one says it asks. */
@@ -342,26 +389,35 @@ const QuestionView: React.FC<{ card: QuestionCard; compact: boolean }> = ({ card
     </>
 );
 
-/** The error outcome wears the run error display's icon; a clean finish, a check. */
-const COMPLETED_MARK: Record<CompletedCard['outcome'], { icon: React.FC<React.SVGProps<SVGSVGElement>>; className: string }> = {
-    completed: { icon: CheckmarkCircleIcon, className: 'font-color-green' },
+/** The run error display's icon for a response that did not finish; a clean finish wears the attention dot. */
+const ENDED_MARK: Record<Exclude<CompletedCard['outcome'], 'completed'>, { icon: React.FC<React.SVGProps<SVGSVGElement>>; className: string }> = {
     error: { icon: AlertIcon, className: 'font-color-red' },
     canceled: { icon: AlertIcon, className: 'font-color-secondary' },
 };
 
-const CompletedView: React.FC<{ card: CompletedCard }> = ({ card }) => {
-    const mark = COMPLETED_MARK[card.outcome];
-    const hasRows = card.artifacts.length > 0 || card.changes !== null;
+/**
+ * The chat's finished response: how it ended, what it made (its artifact
+ * rows and changes, in front only), and the button that opens it. A clean
+ * finish wears the attention dot, as every response the user has not seen
+ * does in the popup.
+ */
+const CompletedView: React.FC<{ card: CompletedCard; compact: boolean }> = ({ card, compact }) => {
+    const hasRows = !compact && (card.artifacts.length > 0 || card.changes !== null);
     return (
         <>
             <Header
                 card={card}
-                leading={<Mark icon={mark.icon} className={mark.className} />}
-                title={card.outcome === 'error' ? card.detail ?? 'An error occurred' : undefined}
-                detail={card.outcome === 'error'
-                    ? card.errorMessage ? <ErrorPreview text={card.errorMessage} /> : null
-                    : card.detail}
+                leading={card.outcome === 'completed'
+                    ? <AttentionDot />
+                    : <Mark icon={ENDED_MARK[card.outcome].icon} className={ENDED_MARK[card.outcome].className} />}
+                detail={<DetailText text={card.detail} />}
+                detailClassName={card.outcome === 'error' ? 'font-color-primary' : 'font-color-secondary'}
             />
+            {card.outcome === 'error' && card.errorMessage && (
+                <div className="beaver-run-status-popup__error-body font-color-secondary">
+                    <ErrorPreview text={card.errorMessage} />
+                </div>
+            )}
             {hasRows && (
                 <div className="beaver-run-status-popup__rows">
                     {card.artifacts.map((artifact) => (
@@ -400,37 +456,30 @@ const CompletedView: React.FC<{ card: CompletedCard }> = ({ card }) => {
                     )}
                 </div>
             )}
-            <div className="beaver-run-status-popup__footer">
-                <div className="flex-1" />
-                <Button variant="outline" style={FOOTER_BUTTON_STYLE} rightIcon={ArrowRightIcon} onClick={card.onOpen}>
-                    Open Beaver
-                </Button>
-            </div>
+            <OpenChatFooter label="Open chat" onOpen={card.onOpen} />
         </>
     );
 };
 
-/** Another chat's state mark, in the slot the shown chat's marks use. */
-const BACKGROUND_MARK: Record<Exclude<BackgroundState, 'responding' | 'needs-input'>, { icon: React.FC<React.SVGProps<SVGSVGElement>>; className: string }> = {
-    finished: COMPLETED_MARK.completed,
-    failed: COMPLETED_MARK.error,
-    interrupted: COMPLETED_MARK.canceled,
+/** Another chat's mark for a response that did not finish, in the slot the shown chat's marks use. */
+const BACKGROUND_MARK: Record<Exclude<BackgroundState, 'responding' | 'needs-input' | 'finished'>, { icon: React.FC<React.SVGProps<SVGSVGElement>>; className: string }> = {
+    failed: ENDED_MARK.error,
+    interrupted: ENDED_MARK.canceled,
 };
-
-/** The chat lists' attention dot, for another chat that waits on the user. */
-const AttentionDot: React.FC = () => <span className="thread-attention-dot" aria-hidden="true" />;
 
 /**
  * Another chat: what it is doing, in the chat lists' words, for a chat whose
- * session is not reachable here (its run ended or parked on its cards). The
- * card (and, when it waits on the user or ended, its button) opens the chat
- * in the sidebar. The fanned-out stack draws it without the button. A chat
+ * session is not reachable here (its run ended or parked on its cards). Its
+ * button, named for what waits in the chat, opens it in the sidebar, as the
+ * card does; a chat that is responding needs nothing and has none. A chat
  * with a run going gets the full card instead (`OtherChatCard`).
  */
-const BackgroundView: React.FC<{ card: BackgroundCard; compact: boolean }> = ({ card, compact }) => {
+const BackgroundView: React.FC<{ card: BackgroundCard }> = ({ card }) => {
+    // The chat lists' marks: the dot for a chat waiting on the user and for a
+    // new response, an alert for one that failed or was stopped.
     const leading = card.state === 'responding'
         ? <RunPulse />
-        : card.state === 'needs-input'
+        : card.state === 'needs-input' || card.state === 'finished'
             ? <AttentionDot />
             : <Mark icon={BACKGROUND_MARK[card.state].icon} className={BACKGROUND_MARK[card.state].className} />;
     return (
@@ -438,35 +487,29 @@ const BackgroundView: React.FC<{ card: BackgroundCard; compact: boolean }> = ({ 
             <Header
                 card={card}
                 leading={leading}
-                detail={<span title={card.label}>{card.label}</span>}
+                detail={<DetailText text={card.label} />}
                 detailClassName={card.state === 'needs-input' ? 'font-color-primary' : 'font-color-secondary'}
             />
-            {!compact && card.state !== 'responding' && (
-                <div className="beaver-run-status-popup__footer">
-                    <div className="flex-1" />
-                    <Button variant="outline" style={FOOTER_BUTTON_STYLE} rightIcon={ArrowRightIcon} onClick={card.onOpen}>
-                        Open chat
-                    </Button>
-                </div>
-            )}
+            {card.action && <OpenChatFooter label={card.action} onOpen={card.onOpen} />}
         </>
     );
 };
 
-/** The cards that draw the run's batch progress: the run is working, or waiting on one of its changes. */
+/** The cards that draw the run's batch progress: the run is working, or waiting on one of its changes or its table. */
 function showsBatchProgress(card: RunStatusPopupCard): boolean {
-    return card.kind === 'running' || card.kind === 'approval';
+    return card.kind === 'running' || card.kind === 'table' || card.kind === 'approval';
 }
 
 const CardView: React.FC<{ card: RunStatusPopupCard; compact: boolean } & WithBatchProgress> = ({ card, compact, batchProgress }) => {
     switch (card.kind) {
-        case 'running': return <RunningView card={card} batchProgress={batchProgress} />;
+        case 'running':
+        case 'table': return <RunningView card={card} batchProgress={batchProgress} />;
         case 'approval': return <ApprovalView card={card} batchProgress={batchProgress} />;
         case 'credit': return <CreditView card={card} />;
         case 'batch': return <BatchView card={card} compact={compact} />;
         case 'question': return <QuestionView card={card} compact={compact} />;
-        case 'completed': return <CompletedView card={card} />;
-        case 'background': return <BackgroundView card={card} compact={compact} />;
+        case 'completed': return <CompletedView card={card} compact={compact} />;
+        case 'background': return <BackgroundView card={card} />;
     }
 };
 
@@ -544,7 +587,7 @@ const AnimatedCard: React.FC<{ card: RunStatusPopupCard; shown: boolean; childre
             style={{ height: height ?? undefined }}
             role="button"
             tabIndex={0}
-            aria-label={`${shown ? 'Open Beaver' : 'Open chat'}: ${card.threadName}`}
+            aria-label={`Open chat: ${card.threadName}`}
             data-run-status-shown={shown ? '' : undefined}
             onClick={handleClick}
             onKeyDown={handleKeyDown}
@@ -631,7 +674,8 @@ function openChatHistory(): void {
 /**
  * The edges behind a folded stack's front card, one per card behind it up
  * to two: one button that fans the stack out. The top edge carries the
- * attention dot when any chat behind the front card waits on the user.
+ * attention dot when any chat behind the front card waits on the user or has
+ * a new response.
  */
 const StackEdges: React.FC<{ edges: StackCard[]; needsYou: boolean; total: number; onExpand: () => void; buttonRef: React.Ref<HTMLButtonElement> }> = ({ edges, needsYou, total, onExpand, buttonRef }) => {
     return (
@@ -668,7 +712,7 @@ const StackChips: React.FC<{ chips: StackChip[] }> = ({ chips }) => (
                 onClick={openChatHistory}
                 title="Show the chat history"
             >
-                {chip.group === 'needs-input' && <AttentionDot />}
+                {chip.attention && <AttentionDot />}
                 {chip.label}
             </button>
         ))}
@@ -805,7 +849,7 @@ const RunStatusPopup: React.FC<{ composer?: React.ReactNode }> = ({ composer = n
             {!isExpanded && edges.length > 0 && (
                 <StackEdges
                     edges={edges}
-                    needsYou={behind.some((card) => card.group === 'needs-input')}
+                    needsYou={behind.some(hasAttentionDot)}
                     total={ordered.length}
                     buttonRef={toggleRef}
                     onExpand={() => { focusAfterToggle.current = 'less'; setExpanded(true); }}

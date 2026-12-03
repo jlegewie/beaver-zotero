@@ -14,7 +14,7 @@
  * Pure: the hook next door subscribes to the atoms and calls these.
  */
 import type { RunActivity, UnseenChats, UnseenOutcome } from '../../../src/services/agentRuns/runActivity';
-import { awaitingInputLabel, type AwaitingInput } from '../../../src/services/threads/awaitingInput';
+import { awaitingInputGroup, awaitingInputLabel, type AwaitingInput } from '../../../src/services/threads/awaitingInput';
 import type { RunStatusStackMemory, StackWait } from '../../atoms/runStatusStack';
 import type { RunStatusPopupPreview } from '../../atoms/runStatusPopup';
 import { unseenLabel } from '../../atoms/runActivity';
@@ -74,10 +74,23 @@ export function groupOfState(state: BackgroundState): StackGroup {
 export function groupOfCard(card: RunStatusPopupCard): StackGroup {
     switch (card.kind) {
         case 'background': return groupOfState(card.state);
-        case 'running': return card.needsUser ? 'needs-input' : 'responding';
+        case 'running': return 'responding';
         case 'completed': return 'ended';
         default: return 'needs-input';
     }
+}
+
+/**
+ * The button that opens another chat, named for what waits there: "Answer in
+ * chat" for a question, "Review in chat" for an approval, a batch or a table,
+ * and "Open chat" for anything else. Null for a chat that is responding: it
+ * needs nothing from the user.
+ */
+export function backgroundAction(state: BackgroundState, awaiting: AwaitingInput | null = null): string | null {
+    if (state === 'responding') return null;
+    if (state !== 'needs-input' || !awaiting) return 'Open chat';
+    const group = awaitingInputGroup(awaiting);
+    return group === 'question' ? 'Answer in chat' : group ? 'Review in chat' : 'Open chat';
 }
 
 /** The state line of another chat's card, in the chat lists' words. */
@@ -225,11 +238,25 @@ export function foldStack(behind: readonly StackCard[]): StackCard[] {
     return behind.slice(0, MAX_STACK_EDGES);
 }
 
+/**
+ * Whether a card carries the attention dot, as its chat's row in the chat
+ * lists does: the chat waits on the user, or has a new response no window
+ * showed. A failed or stopped response keeps its alert mark instead.
+ */
+export function hasAttentionDot(card: Pick<StackCard, 'group' | 'card'>): boolean {
+    if (card.group === 'needs-input') return true;
+    const { card: shown } = card;
+    return (shown.kind === 'background' && shown.state === 'finished')
+        || (shown.kind === 'completed' && shown.outcome === 'completed');
+}
+
 /** A chip of the fanned-out stack: the cards it did not draw, by group. */
 export interface StackChip {
     group: StackGroup;
     count: number;
     label: string;
+    /** One of its cards carries the attention dot. */
+    attention: boolean;
 }
 
 const CHIP_ORDER: StackGroup[] = ['needs-input', 'ended', 'responding'];
@@ -237,14 +264,15 @@ const CHIP_ORDER: StackGroup[] = ['needs-input', 'ended', 'responding'];
 /** The fanned-out stack: the cards behind its front card that it draws (next newest first), and chips for the rest. */
 export function fanStack(behind: readonly StackCard[]): { drawn: StackCard[]; chips: StackChip[] } {
     const drawn = behind.slice(0, MAX_FANNED_BEHIND);
-    const counts = new Map<StackGroup, number>();
-    for (const card of behind.slice(MAX_FANNED_BEHIND)) counts.set(card.group, (counts.get(card.group) ?? 0) + 1);
-    const chips = CHIP_ORDER.filter((group) => counts.has(group)).map((group) => {
-        const count = counts.get(group)!;
+    const rest = behind.slice(MAX_FANNED_BEHIND);
+    const chips = CHIP_ORDER.flatMap((group) => {
+        const cards = rest.filter((card) => card.group === group);
+        const count = cards.length;
+        if (count === 0) return [];
         const label = group === 'needs-input'
             ? `${count} more ${count === 1 ? 'needs' : 'need'} input`
             : group === 'ended' ? `${count} more finished` : `${count} more responding`;
-        return { group, count, label };
+        return [{ group, count, label, attention: cards.some(hasAttentionDot) }];
     });
     return { drawn, chips };
 }
@@ -274,6 +302,7 @@ export function backgroundCard(
         threadName: threadDisplayName(threadName, null),
         state: entry.state,
         label: backgroundLabel(entry.state, entry.awaiting),
+        action: backgroundAction(entry.state, entry.awaiting),
         ...actions,
     };
 }
@@ -284,12 +313,14 @@ export function previewBackgroundCard(
     base: { threadName: string; onOpen: () => void; onDismiss: () => void },
 ): BackgroundCard {
     const state = preview.state ?? 'needs-input';
+    const awaiting = state === 'needs-input' ? preview.awaiting ?? { agent_action_approval: 1 } : null;
     return {
         kind: 'background',
         runId: 'preview-run',
         threadName: base.threadName,
         state,
-        label: preview.label ?? backgroundLabel(state, state === 'needs-input' ? { agent_action_approval: 1 } : null),
+        label: preview.label ?? backgroundLabel(state, awaiting),
+        action: backgroundAction(state, awaiting),
         onOpen: base.onOpen,
         onDismiss: base.onDismiss,
     };

@@ -29,13 +29,21 @@ export const runStatusPopupCompletionAtom = atom<RunStatusPopupCompletion | null
  * on demand; its controls only clear the preview. Serializable on purpose — it
  * arrives over HTTP.
  */
-/** A card the preview draws behind its front card, for another chat. */
-export interface RunStatusPopupPreviewStackItem {
-    state: BackgroundState;
-    threadName?: string;
-    /** The state line; defaults to the lists' words for `state`. */
-    label?: string;
-}
+/**
+ * A card the preview draws behind its front card: another chat's summary
+ * (`state`), or any card the preview can draw in front (`card`), to see how it
+ * looks behind.
+ */
+export type RunStatusPopupPreviewStackItem =
+    | {
+        state: BackgroundState;
+        threadName?: string;
+        /** The state line; defaults to the lists' words for `state`. */
+        label?: string;
+        /** What a `needs-input` chat waits on, by card kind; a question by default. */
+        awaiting?: Record<string, number>;
+    }
+    | { card: RunStatusPopupPreviewCard };
 
 /** What every preview may add: cards behind it (`stack`), or `stackDepth` placeholder cards that respond. */
 interface PreviewStack {
@@ -43,8 +51,10 @@ interface PreviewStack {
     stackDepth?: number;
 }
 
-export type RunStatusPopupPreview = PreviewStack & (
+/** A card the preview draws, without the cards behind it. */
+export type RunStatusPopupPreviewCard =
     | { kind: 'running'; threadName?: string; statusLine?: string }
+    | { kind: 'table'; threadName?: string; scope?: 'create' | 'fill'; title?: string }
     | {
         kind: 'approval';
         threadName?: string;
@@ -93,8 +103,9 @@ export type RunStatusPopupPreview = PreviewStack & (
         changes?: string;
     }
     /** Another chat's card in front. */
-    | { kind: 'background'; state?: BackgroundState; threadName?: string; label?: string }
-);
+    | { kind: 'background'; state?: BackgroundState; threadName?: string; label?: string; awaiting?: Record<string, number> };
+
+export type RunStatusPopupPreview = PreviewStack & RunStatusPopupPreviewCard;
 
 export const runStatusPopupPreviewAtom = atom<RunStatusPopupPreview | null>(null);
 

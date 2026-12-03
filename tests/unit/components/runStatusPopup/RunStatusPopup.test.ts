@@ -102,6 +102,19 @@ describe('RunStatusPopup visibility', () => {
     it('shows a completed response in a main window with its sidebar closed', () => {
         expect(render()).not.toBeNull();
     });
+    it('marks a clean finish with the attention dot and an error with its alert, each with Open chat', () => {
+        const card = render();
+        expect(card.querySelector('.beaver-run-status-popup__leading .thread-attention-dot')).not.toBeNull();
+        expect(card.querySelector('.beaver-run-status-popup__footer')?.textContent).toBe('Open chat');
+        mocks.card = { ...mocks.card, outcome: 'error', detail: 'Something went wrong', errorMessage: 'The model could not be reached.' };
+        const failed = render();
+        // The chat keeps its name; the error is its detail, the message under it.
+        expect(failed.querySelector('.beaver-run-status-popup__title')?.textContent).toBe('Test');
+        expect(failed.querySelector('.beaver-run-status-popup__detail')?.textContent).toBe('Something went wrong');
+        expect(failed.querySelector('.beaver-run-status-popup__error-body')?.textContent).toBe('The model could not be reached.');
+        expect(failed.querySelector('.beaver-run-status-popup__leading .thread-attention-dot')).toBeNull();
+        expect(failed.querySelector('.beaver-run-status-popup__leading svg, .beaver-run-status-popup__leading [class*="font-color-red"]')).not.toBeNull();
+    });
     it('hides a completed response while the main sidebar is open', () => {
         store.set(isSidebarVisibleAtom, true);
         expect(render()).toBeNull();
@@ -115,11 +128,11 @@ describe('RunStatusPopup visibility', () => {
 });
 
 describe('RunStatusPopup keyboard decisions', () => {
-    it('gives the card background the same Open Beaver action for mouse and keyboard', () => {
+    it('gives the card background the same Open chat action for mouse and keyboard', () => {
         const card = render();
         press(card);
         act(() => card.click());
-        expect(card.getAttribute('aria-label')).toBe('Open Beaver: Test');
+        expect(card.getAttribute('aria-label')).toBe('Open chat: Test');
         expect(mocks.card.onOpen).toHaveBeenCalledTimes(2);
         expect(mocks.card.onDecide).not.toHaveBeenCalled();
     });
@@ -164,11 +177,11 @@ describe('RunStatusPopup batch approval', () => {
             onSubmit: vi.fn(), onOpen: vi.fn(), onDismiss: vi.fn(),
         };
     });
-    it('draws the shared approval card alone, with no header and no close button', () => {
+    it('draws the shared approval card under a header naming the chat, with no close button', () => {
         render();
         const card = container.querySelector<HTMLElement>('.batch-card')!;
         expect(card.dataset.approval).toBe('b1');
-        expect(container.querySelector('.beaver-run-status-popup__header')).toBeNull();
+        expect(container.querySelector('.beaver-run-status-popup__title')?.textContent).toBe('Test');
         expect(container.querySelector('[aria-label="Close"]')).toBeNull();
     });
     it('opens Beaver from the copy around its controls, but not from the controls', () => {
@@ -197,7 +210,7 @@ describe('RunStatusPopup batch progress', () => {
     });
     const bar = () => container.querySelector<HTMLElement>('.batch-bar');
 
-    it('shows the progress on the working and approval cards only, and leaves it out with no batch', () => {
+    it('shows the progress on the working, table and approval cards only, and leaves it out with no batch', () => {
         mocks.card = running();
         render();
         expect(bar()).toBeNull();
@@ -214,6 +227,21 @@ describe('RunStatusPopup batch progress', () => {
         mocks.card = { ...running(), kind: 'credit', title: 'T', message: 'M', approveLabel: 'Continue', declineLabel: 'Wrap up', decideDisabled: false, onDecide: vi.fn() };
         render();
         expect(bar()).toBeNull();
+    });
+
+    it('keeps the same progress panel mounted as the run moves on to proposing a table', () => {
+        mocks.batch = 'Filed 184 items';
+        mocks.card = running();
+        render();
+        const panel = bar();
+        act(() => panel!.click());
+
+        mocks.card = { ...running(), kind: 'table', label: 'Create Table · Trials' };
+        render();
+        // The same element: a remounted panel would drop a batch already finished.
+        expect(bar()).toBe(panel);
+        expect(bar()?.getAttribute('aria-expanded')).toBe('true');
+        expect(container.textContent).toContain('Review in chat');
     });
 
     it('keeps the disclosure open while the card changes under it, and folds it for the next run', () => {
@@ -243,6 +271,7 @@ describe('RunStatusPopup stack', () => {
         card: {
             kind: 'background', runId: `chat:${id}`, threadName: `Chat ${id}`, state,
             label: state === 'responding' ? 'Responding' : state === 'needs-input' ? 'Waiting for your approval' : 'New response',
+            action: state === 'responding' ? null : state === 'needs-input' ? 'Review in chat' : 'Open chat',
             onOpen: vi.fn(), onDismiss: vi.fn(),
         },
     });
@@ -318,7 +347,7 @@ describe('RunStatusPopup stack', () => {
             const [questionView, batchView] = cards();
             expect(container.querySelector('.batch-card')).toBeNull();
             expect(embedded(questionView)).toBeNull();
-            expect(detail(batchView)).toBe('Tag 40 items by method');
+            expect(detail(batchView)).toBe('Start Batch · Tag 40 items by method');
             expect(detail(questionView)).toBe('Which period should I cover?');
 
             act(() => button('Review in chat')!.click());
@@ -337,6 +366,27 @@ describe('RunStatusPopup stack', () => {
             expect(cards().at(-1)).toBe(front);
             expect(embedded(front)).not.toBeNull();
             expect(button('Answer in chat')).toBeUndefined();
+        });
+
+        it('says a proposed table waits on the user, and sends them to the chat to review it, in front or behind', () => {
+            const table = {
+                kind: 'table', runId: 'run-a', threadName: 'Chat a', label: 'Create Table · Trials',
+                onOpen: vi.fn(), onDismiss: vi.fn(),
+            };
+            mocks.otherCards = { 'session-a': table };
+            mocks.stack = [live('a', 200), shown()];
+            render();
+            const [front] = cards();
+            expect(detail(front)).toBe('Create Table · Trials');
+            expect(front.querySelector('.shimmer-text')).toBeNull();
+            act(() => button('Review in chat')!.click());
+            expect(table.onOpen).toHaveBeenCalledOnce();
+
+            mocks.stack = [shown(), live('a', 50)];
+            render();
+            act(() => toggle()!.click());
+            expect(detail(cards()[0])).toBe('Create Table · Trials');
+            expect(button('Review in chat')).toBeDefined();
         });
 
         it('names the question by its title, its first question, or what it waits on', () => {
@@ -361,7 +411,7 @@ describe('RunStatusPopup stack', () => {
             mocks.stack = [live('a', 200), { id: 'shown', card: mocks.card, key: 100, group: 'needs-input', shown: true }];
             render();
             act(() => toggle()!.click());
-            expect(cards()[0].getAttribute('aria-label')).toBe('Open Beaver: Test');
+            expect(cards()[0].getAttribute('aria-label')).toBe('Open chat: Test');
             act(() => button('Answer in chat')!.click());
             expect(mocks.card.onOpen).toHaveBeenCalledOnce();
             expect(mocks.card.onSubmit).not.toHaveBeenCalled();
@@ -383,7 +433,7 @@ describe('RunStatusPopup stack', () => {
         render();
         expect(titles()).toEqual(['Chat a']);
         expect(button('Approve')).toBeUndefined();
-        expect(button('Open chat')).toBeDefined();
+        expect(button('Review in chat')).toBeDefined();
     });
 
     it('draws a single card with no edges', () => {
@@ -409,6 +459,41 @@ describe('RunStatusPopup stack', () => {
         expect(layers[0].querySelector('.thread-attention-dot')).not.toBeNull();
         expect(container.querySelectorAll('.thread-attention-dot')).toHaveLength(1);
         expect(toggle()?.getAttribute('aria-label')).toBe('Show all 5 chats');
+    });
+
+    it('marks a chat with a new response with the attention dot, as the chat lists do, and one that failed with its alert', () => {
+        mocks.others = [other('a', 'finished'), other('b')];
+        render();
+        expect(container.querySelector('.beaver-run-status-popup__layer .thread-attention-dot')).not.toBeNull();
+
+        mocks.others = [other('a', 'finished'), other('b', 'failed'), other('c')];
+        render();
+        act(() => toggle()!.click());
+        const marks = cards().map((card) => !!card.querySelector('.beaver-run-status-popup__leading .thread-attention-dot'));
+        expect(titles()).toEqual(['Chat c', 'Chat b', 'Chat a', 'Test']);
+        expect(marks).toEqual([false, false, true, false]);
+    });
+
+    it('leaves the finished card\'s rows to the front: behind it, the card keeps its header and button', () => {
+        mocks.card = {
+            ...mocks.card, kind: 'completed', outcome: 'completed', detail: 'Response finished', changes: null, hiddenArtifactCount: 0,
+            artifacts: [{ key: 'n', actionType: 'create_note', label: 'Created Note', title: 'Summary' }],
+        };
+        render();
+        expect(container.querySelector('.beaver-run-status-popup__rows')).not.toBeNull();
+        mocks.stack = [{ ...other('a', 'needs-input'), key: 200 }, { id: 'shown', card: mocks.card, key: 100, group: 'ended', shown: true }];
+        render();
+        act(() => toggle()!.click());
+        const shownCard = cards().find((card) => card.hasAttribute('data-run-status-shown'))!;
+        expect(shownCard.querySelector('.beaver-run-status-popup__rows')).toBeNull();
+        expect(shownCard.querySelector('.beaver-run-status-popup__footer')?.textContent).toBe('Open chat');
+    });
+
+    it('puts the dot on a chip that holds a new response', () => {
+        mocks.others = [other('c'), other('d'), other('e'), other('a', 'finished')];
+        render();
+        act(() => toggle()!.click());
+        expect(button('1 more finished')!.querySelector('.thread-attention-dot')).not.toBeNull();
     });
 
     it('puts the quick prompt\'s composer in front, with every chat\'s card behind it', () => {
@@ -542,7 +627,7 @@ describe('RunStatusPopup stack', () => {
         expect(mocks.storeSet).toHaveBeenCalledWith(expect.anything(), true);
     });
 
-    it('draws another chat in front with its state and Open chat; fanned out behind, without the button', () => {
+    it('draws another chat with its state and the button that opens it, in front or fanned out behind', () => {
         const waiting = other('a', 'needs-input');
         mocks.card = null;
         mocks.others = [waiting, other('b')];
@@ -551,7 +636,7 @@ describe('RunStatusPopup stack', () => {
         expect(front.getAttribute('aria-label')).toBe('Open chat: Chat a');
         expect(front.hasAttribute('data-run-status-shown')).toBe(false);
         expect(front.querySelector('.beaver-run-status-popup__detail')?.textContent).toBe('Waiting for your approval');
-        act(() => button('Open chat')!.click());
+        act(() => button('Review in chat')!.click());
         act(() => front.click());
         expect(waiting.card.onOpen).toHaveBeenCalledTimes(2);
 
@@ -559,7 +644,9 @@ describe('RunStatusPopup stack', () => {
         render();
         act(() => toggle()!.click());
         expect(titles()).toEqual(['Chat a', 'Chat b']);
-        expect(cards()[0].querySelector('.beaver-run-status-popup__footer')).toBeNull();
+        expect(cards()[0].querySelector('.beaver-run-status-popup__footer')?.textContent).toBe('Review in chat');
+        // A chat that is responding needs nothing, and has no button.
+        expect(cards()[1].querySelector('.beaver-run-status-popup__footer')).toBeNull();
     });
 
     it('marks the card of the chat the sidebar shows', () => {

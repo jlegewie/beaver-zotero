@@ -18,8 +18,8 @@ import { useReattachResolutionView } from '../agentRuns/RunResolutionNotices';
 import { REATTACH_CHECKING_SHORT, REATTACH_STILL_RUNNING_SHORT } from '@beaver/agent-core/transport/connectionFailure';
 import { useStopRun } from '../../hooks/useStopRun';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
-import { isSidebarVisibleAtom } from '../../atoms/ui';
-import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
+import { isSidebarVisibleAtom, isThreadListViewAtom } from '../../atoms/ui';
+import { store } from '../../store';
 import { setAnnotationPanelStateAtom } from '../../atoms/messageUIState';
 import {
     dismissRunStatusPopupCardAtom,
@@ -28,6 +28,7 @@ import {
     runStatusPopupEnabledAtom,
     runStatusPopupPreviewAtom,
     type RunStatusPopupPreview,
+    type RunStatusPopupPreviewCard,
 } from '../../atoms/runStatusPopup';
 import { eventManager } from '../../events/eventManager';
 import { openNoteByKey } from '../../utils/sourceUtils';
@@ -42,31 +43,39 @@ import {
 import { useArtifactRows, useChangesRows } from '../../host/zotero/components/reviewChanges/useRunActionRows';
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
 import { previewBackgroundCard } from './runStatusStack';
+import { unseenLabel } from '../../atoms/runActivity';
 import { useLiveRunCard, type ChatCardSource } from './useLiveRunCard';
 import {
     MAX_COMPLETED_ARTIFACTS,
+    tableReviewLabel,
     threadDisplayName,
+    type CompletedCard,
     type RunStatusArtifact,
     type RunStatusPopupCard,
 } from './runStatusPopupModel';
 
 const EMPTY_RUN_IDS: string[] = [];
 
-/** Opens Beaver on the thread the card describes: the one the sidebar shows. */
-function openBeaver(): void {
-    eventManager.dispatch('toggleChat', { forceOpen: true });
+/**
+ * Opens Beaver on the thread the card describes, the one the sidebar shows:
+ * on the chat itself, not its history, with the message box as the user left
+ * it, as another chat's card opens that chat.
+ */
+export function openShownChat(): void {
+    eventManager.dispatch('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+    store.set(isThreadListViewAtom, false);
 }
 
 /**
  * Records a run that finished while the sidebar was closed, so the completed
  * card can report it, and forgets it as soon as the sidebar is open or
- * another run has taken the thread over. A run that parked while this window
- * waits on its fill has not finished: the resume that continues it does.
+ * another run has taken the thread over. A run that parked has not finished:
+ * it waits on the user (the stack's waiting card says so) or on a fill, and
+ * the resume that continues it finishes the response.
  */
 function useCompletionTracking(): void {
     const summary = useAtomValue(lastRunSummaryAtom);
     const isSidebarVisible = useAtomValue(isSidebarVisibleAtom);
-    const waitedRunId = useAtomValue(jobWaitAtom)?.runId ?? null;
     const setCompletion = useSetAtom(runStatusPopupCompletionAtom);
     const previousRef = useRef(summary);
 
@@ -83,13 +92,12 @@ function useCompletionTracking(): void {
             setCompletion(null);
         }
         const wasLive = previous?.id === summary.id && isRunActive(previous);
-        // A run that parked on the fill this window waits on has not finished;
-        // one whose fill returned within the live wait has.
-        const parkedOnFill = waitedRunId === summary.id && summary.status === 'parked';
-        if (wasLive && !isRunActive(summary) && !isSidebarVisible && !parkedOnFill) {
+        // A run whose fill returned within the live wait has finished.
+        const ended = !isRunActive(summary) && summary.status !== 'parked';
+        if (wasLive && ended && !isSidebarVisible) {
             setCompletion({ runId: summary.id, completedAt: Date.now() });
         }
-    }, [summary, isSidebarVisible, setCompletion, waitedRunId]);
+    }, [summary, isSidebarVisible, setCompletion]);
 
     useEffect(() => {
         if (isSidebarVisible) setCompletion(null);
@@ -188,7 +196,7 @@ function useLiveCard(): RunStatusPopupCard | null {
     const threadName = useAtomValue(currentThreadNameAtom);
     const completion = useAtomValue(runStatusPopupCompletionAtom);
     const setCompletion = useSetAtom(runStatusPopupCompletionAtom);
-    const live = useLiveRunCard(useShownChatSource(), { onOpen: openBeaver, onDismiss: dismiss });
+    const live = useLiveRunCard(useShownChatSource(), { onOpen: openShownChat, onDismiss: dismiss });
     const isLive = live !== null;
 
     const completed = useCompletedDetails(isLive ? null : completion?.runId ?? null);
@@ -203,7 +211,7 @@ function useLiveCard(): RunStatusPopupCard | null {
         if (completedRunId) {
             setPanelState({ key: `${completedRunId}:changes`, updates: { resultsVisible: true } });
         }
-        openBeaver();
+        openShownChat();
     }, [completedRunId, setPanelState]);
 
     if (!enabled) return null;
@@ -226,7 +234,7 @@ function useLiveCard(): RunStatusPopupCard | null {
             return {
                 runId: run.id,
                 threadName: threadDisplayName(threadName, run),
-                onOpen: openBeaver,
+                onOpen: openShownChat,
                 onDismiss,
                 kind: 'running',
                 statusLine: resolutionView === 'still_running' ? REATTACH_STILL_RUNNING_SHORT : REATTACH_CHECKING_SHORT,
@@ -236,14 +244,12 @@ function useLiveCard(): RunStatusPopupCard | null {
         return {
             runId: run.id,
             threadName: threadDisplayName(threadName, run),
-            onOpen: openBeaver,
+            onOpen: openShownChat,
             onDismiss,
             kind: 'completed',
             outcome,
             // The same title the run error display puts on its header.
-            detail: outcome === 'error'
-                ? getRunErrorTitle(run.error?.type)
-                : outcome === 'canceled' ? 'Response was interrupted' : null,
+            detail: endedDetail(outcome, run.error?.type),
             errorMessage: outcome === 'error'
                 ? stripRunErrorTypePrefix(run.error?.message ?? '', run.error?.type)
                 : undefined,
@@ -257,23 +263,44 @@ function useLiveCard(): RunStatusPopupCard | null {
     return null;
 }
 
+/**
+ * How a response ended, in the words another chat's card uses for it, or the
+ * run error display's title for an error.
+ */
+function endedDetail(outcome: CompletedCard['outcome'], errorType: string | undefined): string {
+    if (outcome === 'error') return getRunErrorTitle(errorType);
+    return unseenLabel(outcome === 'canceled' ? 'interrupted' : 'finished');
+}
+
 /** A card built from the dev preview; its decisions only clear the preview. */
 function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCard | null {
     const setPreview = useSetAtom(runStatusPopupPreviewAtom);
     const [mode, setMode] = useState<RunPermissionMode>('ask');
     const clear = useCallback(() => setPreview(null), [setPreview]);
     useEffect(() => { setMode('ask'); }, [preview]);
+    return preview ? previewCard(preview, { clear, mode, setMode }) : null;
+}
 
-    if (!preview) return null;
+/**
+ * The card a dev preview draws, in front or behind (`previewStack`). Its
+ * decisions and its close only call `clear`; its permission menu keeps
+ * `mode`.
+ */
+export function previewCard(
+    preview: RunStatusPopupPreviewCard,
+    { clear, mode, setMode }: { clear: () => void; mode: RunPermissionMode; setMode: (mode: RunPermissionMode) => void },
+): RunStatusPopupCard {
     const base = {
         runId: 'preview-run',
         threadName: preview.threadName ?? 'Summarize Legewie et al. 2024 on neighborhood effects',
-        onOpen: openBeaver,
+        onOpen: openShownChat,
         onDismiss: clear,
     };
     switch (preview.kind) {
         case 'running':
             return { ...base, kind: 'running', statusLine: preview.statusLine ?? 'Reading Smith 2020, p. 5-10' };
+        case 'table':
+            return { ...base, kind: 'table', label: tableReviewLabel(preview.scope ?? 'create', preview.title ?? 'Methods by paper') };
         case 'approval': {
             const count = preview.count ?? 1;
             const plural = count > 1;
@@ -357,9 +384,7 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
                 ...base,
                 kind: 'completed',
                 outcome: preview.outcome ?? 'completed',
-                detail: preview.outcome === 'error'
-                    ? getRunErrorTitle(preview.errorType)
-                    : preview.outcome === 'canceled' ? 'Response was interrupted' : null,
+                detail: endedDetail(preview.outcome ?? 'completed', preview.errorType),
                 artifacts: (preview.artifacts ?? ['Summary: Smith 2014']).map((title, index) => ({
                     key: `preview-${index}`,
                     actionType: 'create_note',
@@ -369,7 +394,7 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
                 })),
                 hiddenArtifactCount: 0,
                 changes: preview.changes === undefined ? '2 applied, 1 pending' : preview.changes,
-                onReviewChanges: openBeaver,
+                onReviewChanges: openShownChat,
             };
         case 'background':
             return previewBackgroundCard(preview, base);

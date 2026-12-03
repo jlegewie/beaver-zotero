@@ -21,9 +21,8 @@ import {
 import { windowCommands } from '../../runtime/windowCommands';
 import { threadPresenceAtom } from '../../runtime/threadProjection';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { eventManager } from '../../events/eventManager';
 import { parseAwaitingInput } from '../../../src/services/threads/awaitingInput';
-import { useRunStatusPopupCard } from './useRunStatusPopupCard';
+import { openShownChat, previewCard, useRunStatusPopupCard } from './useRunStatusPopupCard';
 import {
     backgroundCard,
     deriveStackEntries,
@@ -33,6 +32,7 @@ import {
     shownParkedWait,
     waitSignature,
     type StackCard,
+    type StackEntry,
 } from './runStatusStack';
 import type { RunStatusPopupCard } from './runStatusPopupModel';
 
@@ -41,6 +41,18 @@ function openChatInSidebar(threadId: string): void {
     void windowCommands['show-chat']({ threadId }).catch((error: unknown) => {
         logger(`RunStatusPopup: opening chat ${threadId} failed: ${error}`, 1);
     });
+}
+
+/**
+ * A parked chat's entry with what its listed thread waits on now: its cards
+ * may have changed since the wait was remembered (some answered on another
+ * device, and the run parked again on others). A live chat's entry is
+ * already current.
+ */
+function withListedWait(entry: StackEntry, listedAwaitingInput: unknown): StackEntry {
+    if (entry.live || entry.state !== 'needs-input') return entry;
+    const listed = parseAwaitingInput(listedAwaitingInput);
+    return listed ? { ...entry, awaiting: listed } : entry;
 }
 
 /** The other chats' cards, newest first; none while the popup is turned off. */
@@ -78,7 +90,7 @@ function useBackgroundCards(enabled: boolean): StackCard[] {
             key: entry.key,
             group: groupOfState(entry.state),
             shown: false,
-            card: backgroundCard(entry, entities.get(entry.threadId)?.name, {
+            card: backgroundCard(withListedWait(entry, entities.get(entry.threadId)?.awaitingInput), entities.get(entry.threadId)?.name, {
                 onOpen: () => openChatInSidebar(entry.threadId),
                 onDismiss: () => dismiss(entry.signature),
             }),
@@ -87,23 +99,33 @@ function useBackgroundCards(enabled: boolean): StackCard[] {
     }, [enabled, activity, memory, entities, shownSessionId, shownThreadId, unseen, carried, dismissed, dismiss, deleted]);
 }
 
-/** The preview's cards behind its front card: `stack`, or `stackDepth` chats responding. */
+/**
+ * The preview's cards behind its front card: `stack` (other chats' summaries,
+ * or any preview card), or `stackDepth` chats responding.
+ */
 function previewStack(preview: RunStatusPopupPreview, clear: () => void): StackCard[] {
     const items: RunStatusPopupPreviewStackItem[] = preview.stack
         ?? Array.from({ length: Math.max(0, Math.min(preview.stackDepth ?? 0, 6)) }, () => ({ state: 'responding' }));
     return items.map((item, index) => {
+        const place = { id: `preview:${index}`, key: items.length - index, shown: false };
+        if ('card' in item) {
+            // Opening it clears the preview, as the summaries' do, rather
+            // than opening the chat the sidebar shows.
+            const card = {
+                ...previewCard(
+                    { threadName: `Preview chat ${index + 1}`, ...item.card },
+                    { clear, mode: 'ask', setMode: () => {} },
+                ),
+                onOpen: clear,
+            };
+            return { ...place, group: groupOfCard(card), card };
+        }
         const card = backgroundCard(
-            { sessionId: `preview-${index}`, state: item.state, awaiting: item.state === 'needs-input' ? { ask_user_question: 1 } : null },
+            { sessionId: `preview-${index}`, state: item.state, awaiting: item.state === 'needs-input' ? item.awaiting ?? { ask_user_question: 1 } : null },
             item.threadName ?? `Preview chat ${index + 1}`,
             { onOpen: clear, onDismiss: clear },
         );
-        return {
-            id: `preview:${index}`,
-            key: items.length - index,
-            group: groupOfState(item.state),
-            shown: false,
-            card: item.label ? { ...card, label: item.label } : card,
-        };
+        return { ...place, group: groupOfState(item.state), card: item.label ? { ...card, label: item.label } : card };
     });
 }
 
@@ -177,7 +199,7 @@ function useShownParkedCard(enabled: boolean): StackCard | null {
         const card = backgroundCard(
             { sessionId: parked.id, state: 'needs-input', awaiting: listedAwaiting ?? parked.wait.awaiting },
             listed?.name,
-            { onOpen: () => eventManager.dispatch('toggleChat', { forceOpen: true }), onDismiss: () => dismiss(signature) },
+            { onOpen: openShownChat, onDismiss: () => dismiss(signature) },
         );
         return { id: 'shown', card, key: parked.key, group: 'needs-input', shown: true };
     }, [parked, threadId, listed, listedAwaiting, dismissed, dismiss]);
