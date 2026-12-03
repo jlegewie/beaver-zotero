@@ -496,6 +496,7 @@ async function handleResolvePopulationHttpRequest(request: any) {
         has_attachments: request.has_attachments ?? null,
         max_items: request.max_items ?? 1000,
         exclude_item_ids: request.exclude_item_ids ?? [],
+        order: request.order === 'newest_first' ? 'newest_first' : null,
     };
 
     const response = await handleResolvePopulationRequest(wsRequest);
@@ -529,6 +530,7 @@ async function handleResolvePopulationHttpRequest(request: any) {
         any_conditions_applied: response.any_conditions_applied,
         standalone_attachments_included: response.standalone_attachments_included,
         sibling_snapshots_skipped: response.sibling_snapshots_skipped,
+        order_applied: response.order_applied,
         // A dropped condition widens the population; the caller must not act on
         // ids that came back with a warning.
         warnings: response.warnings,

@@ -156,6 +156,7 @@ const DECLARATION_ONLY_FEATURES = [
     'batch_jobs',
     'citation_graph',
     'population_any_conditions',
+    'population_newest',
     'batch_item_display',
     'item_links',
     'continuation_new_run',

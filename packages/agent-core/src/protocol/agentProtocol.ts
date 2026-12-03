@@ -1883,6 +1883,12 @@ export interface WSResolvePopulationRequest extends WSBaseEvent {
      * ignored it.
      */
     exclude_item_ids?: string[] | null;
+    /**
+     * 'newest_first' sorts matches by date added, most recent first, before
+     * truncation to `max_items`. Omitted = oldest first. A handler that
+     * applies it MUST echo it in `order_applied`.
+     */
+    order?: 'newest_first' | null;
 }
 
 /** Response to resolve_population request */
@@ -1980,6 +1986,8 @@ export interface WSResolvePopulationResponse {
      * resolution of a request that asked for it; absent otherwise.
      */
     sibling_snapshots_skipped?: number | null;
+    /** Echoes the request's `order` when it was applied; absent otherwise. */
+    order_applied?: 'newest_first' | null;
     error?: string | null;
     error_code?: string | null;
     /** Available libraries (only included when error_code is 'library_not_found' or 'library_unavailable') */
@@ -3195,6 +3203,12 @@ export const CLIENT_FEATURES = {
      * resolves a population WIDER than the one the batch described.
      */
     POPULATION_ANY_CONDITIONS: 'population_any_conditions',
+    /**
+     * `resolve_population` honors `order: 'newest_first'` and echoes it in
+     * `order_applied`, so a batch can take the most recently added N items of
+     * a larger population.
+     */
+    POPULATION_NEWEST: 'population_newest',
     /**
      * This client answers `item_display_request`: the display fields of a
      * batch population, asked once when the batch starts so the receipt can
