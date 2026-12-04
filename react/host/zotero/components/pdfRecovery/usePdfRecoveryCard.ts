@@ -20,6 +20,8 @@ import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroun
 import { useItemsRevision } from '../importCard/useItemsRevision';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
+import { usePreference } from '../../../../hooks/usePreference';
+import { getPref } from '../../../../../src/utils/prefs';
 import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper } from './pdfRecoveryCardModel';
 
 /**
@@ -36,8 +38,17 @@ export interface RecoveryCandidate extends PdfRecoverySiteCopy {
 export interface PdfRecoveryCardData {
     /** The card's key, which keys its recovery job: the answer's first run id. */
     cardKey: string;
-    model: PdfRecoveryCardModel;
+    /** The tray's PDFs and job; null when only `connectLibrary` has something to say. */
+    model: PdfRecoveryCardModel | null;
+    /**
+     * With no library connected: how many imported papers still lack a PDF that
+     * a university library might give (a DOI, no free copy on a recovery
+     * site), for the card's "Connect your library" line. 0 once it was dismissed.
+     */
+    connectLibrary: number;
 }
+
+const isLibraryPaper = (paper: { siteHost: string }) => paper.siteHost === LIBRARY_TARGET_ID;
 
 /** A work's open-access status: as its PDF fetch had it, else as proposed. */
 function importOaStatus(action: AgentAction): string | null | undefined {
@@ -141,15 +152,19 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
  */
 function withLibrary(papers: PdfRecoveryPaper[], library: LibraryAccessSnapshot): PdfRecoveryPaper[] {
     return papers.map((paper) => {
-        if (paper.siteHost !== LIBRARY_TARGET_ID) return paper;
+        // Without a connected library its papers are only prospects for connecting one: no attempts, no limit.
+        if (paper.siteHost !== LIBRARY_TARGET_ID || !library.connected) return paper;
         const key = `${paper.libraryId}-${paper.itemKey}`;
         const recorded = library.outcomes[key];
-        const ended = LIBRARY_ENDED_OUTCOMES.has(recorded) || library.dailyLimitReached;
+        // The daily limit stops only a paper Beaver would otherwise get: not one in a library it may not write.
+        const limited = library.dailyLimitReached && paper.needsPdf && !LIBRARY_ENDED_OUTCOMES.has(recorded);
+        const ended = LIBRARY_ENDED_OUTCOMES.has(recorded) || limited;
         return {
             ...paper,
             needsPdf: paper.needsPdf && !ended,
             library: {
-                outcome: library.dailyLimitReached && !LIBRARY_ENDED_OUTCOMES.has(recorded) ? 'daily_limit' : recorded,
+                outcome: limited ? 'daily_limit' : recorded,
+                detail: library.details[key],
                 waiting: library.waiting.includes(key) || library.running === key,
             },
         };
@@ -167,13 +182,23 @@ function withLibrary(papers: PdfRecoveryPaper[], library: LibraryAccessSnapshot)
  * into), the downloads blocked this session, and a look at the library,
  * repeated when the library, its searchable scope or a PDF download changes.
  */
-export function useRecoveryPapers(actions: AgentAction[]): PdfRecoveryPaper[] | null {
+export function useRecoveryPapers(
+    actions: AgentAction[],
+    /**
+     * Without a library connected, list the papers a library might give too,
+     * for the import card's "Connect your library" line, until it is dismissed.
+     */
+    { libraryProspects = false }: { libraryProspects?: boolean } = {},
+): PdfRecoveryPaper[] | null {
     // A download that fails this session can make an import a candidate:
     // re-derive when one of the answer's open-access imports finishes fetching,
     // and once on subscribing, in case one finished before.
     const [fetchesSettled, setFetchesSettled] = useState(0);
     const library = useLibraryAccess();
-    const libraryConnected = library.connected;
+    // Read only by the import card, which shows the line.
+    const [promptDismissed] = usePreference(() => libraryProspects && getPref('libraryAccessPromptDismissed') === true);
+    // Library papers: through the connected library, or as prospects for connecting one.
+    const libraryConnected = library.connected || (libraryProspects && !promptDismissed);
     const watchedKeys = useMemo(() => new Set(actions.flatMap((action) => (
         isImportItemAgentAction(action) && action.status === 'applied' && action.result_data?.zotero_key
         && (libraryConnected || mayRecoverOaStatus(importOaStatus(action)))
@@ -192,9 +217,9 @@ export function useRecoveryPapers(actions: AgentAction[]): PdfRecoveryPaper[] | 
         return unsubscribe;
     }, [watchedKeys]);
     const derived = useMemo(
-        () => (canOpenCheckWindow() ? recoveryCandidates(actions, blockedThisSession, library.connected) : []),
+        () => (canOpenCheckWindow() ? recoveryCandidates(actions, blockedThisSession, libraryConnected) : []),
         // `fetchesSettled`: re-read the session's blocked downloads when a fetch settles.
-        [actions, fetchesSettled, library.connected],
+        [actions, fetchesSettled, libraryConnected],
     );
     // Kept identical while nothing changed, so a settled fetch does not re-read the library.
     const signature = JSON.stringify(derived);
@@ -237,7 +262,7 @@ export function useRecoveryPapers(actions: AgentAction[]): PdfRecoveryPaper[] | 
 export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryPaper[] | null): PdfRecoveryCardData | null {
     const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
     const hasPapers = papers !== null;
-    const { name: libraryName, state: libraryState } = useLibraryAccess();
+    const { name: libraryName, state: libraryState, connected } = useLibraryAccess();
 
     // The job, from the plugin's published snapshots.
     useEffect(() => {
@@ -253,8 +278,13 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
 
     // Null while there is nothing to show, so the answer's review block can tell.
     return useMemo(() => {
-        const library = { name: libraryName ?? 'your library', state: libraryState };
-        const model = key && papers ? pdfRecoveryCardModel(papers, job, library) : null;
-        return model && key ? { cardKey: key, model } : null;
-    }, [key, papers, job, libraryName, libraryState]);
+        if (!key || !papers) return null;
+        const library = { name: libraryName ?? 'your university library', state: libraryState };
+        // Without a connected library, its papers are only prospects (`useRecoveryPapers`
+        // lists them until the line is dismissed): the card offers none of them.
+        const offered = connected ? papers : papers.filter((paper) => !isLibraryPaper(paper));
+        const connectLibrary = connected ? 0 : papers.filter((paper) => isLibraryPaper(paper) && paper.needsPdf).length;
+        const model = pdfRecoveryCardModel(offered, job, library);
+        return model || connectLibrary > 0 ? { cardKey: key, model, connectLibrary } : null;
+    }, [key, papers, job, libraryName, libraryState, connected]);
 }

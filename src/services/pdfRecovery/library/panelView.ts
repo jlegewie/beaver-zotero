@@ -10,6 +10,9 @@
  *   to do (`attention`); how the work went once it is done;
  * - footer: what closing the window does, and when it closes by itself.
  *
+ * The page's address has its own strip over the page, which the panel fills
+ * from the browser itself.
+ *
  * Every line describes something Beaver observed; where Beaver can't know
  * (whether a check will ask for a click, whether a sign-in page will ask for
  * a password), the line says "if".
@@ -24,9 +27,12 @@ export const CHECK_ATTENTION_MS = 8_000;
 /** Below this much time left, the window says when it will give up even when it doesn't know it needs the user. */
 const SHOW_GIVING_UP_MS = 4 * 60_000;
 
-/** The window's own timers, in ms from now: when it closes once done, and when it gives up waiting. */
+/**
+ * The window's own timers, in ms from now: when it closes once done
+ * (`paused` while the pointer is on its banner), and when it gives up waiting.
+ */
 export interface LibraryPanelTimers {
-    closingIn: number | null;
+    closingIn: number | 'paused' | null;
     givesUpIn: number | null;
 }
 
@@ -44,7 +50,7 @@ export interface LibraryPanelView {
     mode: 'working' | 'attention' | 'done' | 'done_empty';
     /** The window's job. */
     headline: string;
-    /** "Paper 2 of 5", or "1 of 5 papers done"; null when nothing is counted. */
+    /** "1 of 5 done": the papers that ended, PDF or not, as the card counts them; null when nothing is counted. */
     count: string | null;
     /** "1 PDF so far". */
     tally: string | null;
@@ -53,7 +59,7 @@ export interface LibraryPanelView {
     subject: { text: string; paper: boolean } | null;
     /** What the window does now, or how the work ended. */
     status: string | null;
-    /** Where the page is, what the user can do, or why papers got no PDF. */
+    /** What the user can do, or why papers got no PDF. */
     detail: string | null;
     /** What closing the window does; null once done. */
     footer: string | null;
@@ -106,13 +112,19 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
     if (outcome === 'added') return 'Got the PDF.';
     if (outcome === 'needs_sign_in') return `${library} needs you to sign in.`;
     if (outcome === 'sign_in_failed') return `The sign-in to ${library} went round in a loop.`;
-    if (outcome === 'library_limit' || outcome === 'daily_limit') return "Not tried: today's library limit is reached.";
+    if (outcome === 'library_limit' || outcome === 'daily_limit') return `Not tried: Beaver's daily limit for ${library} is reached.`;
     switch (detail) {
         case 'check_not_cleared':
         case 'check_on_pdf_link':
             return "Stopped at the publisher's check.";
         case 'consent_page':
             return 'Stopped: the publisher asks to confirm sharing your sign-in.';
+        case 'check_site':
+            return "Not tried: the publisher's check stopped an earlier paper.";
+        case 'load_stalled':
+            return `The link through ${library} never started loading.`;
+        case 'page_not_loaded':
+            return "The article page couldn't be read.";
         case 'not_article':
             return "The link didn't lead to the article.";
         case 'no_pdf_link':
@@ -154,7 +166,7 @@ function summary(results: readonly LibraryResult[], added: number, library: stri
 
 /** The window's banner for the library's state `snapshot`, at time `at`. */
 export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, timers: LibraryPanelTimers): LibraryPanelView {
-    const library = snapshot.name ?? 'your library';
+    const library = snapshot.name ?? 'your university library';
     const { activity, session } = snapshot;
     const { results, total } = session;
     const done = results.length;
@@ -174,8 +186,7 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
     }
     const count = total === 0 ? null
         : signInOnly ? plural(total, 'paper')
-        : paper ? `Paper ${Math.min(done + 1, total)} of ${total}`
-        : `${done} of ${plural(total, 'paper')} done`;
+        : `${done} of ${total} done`;
     // A sign-in with no papers to try is the window's whole job.
     const headline = total > 0 ? `Getting PDFs through ${library}` : `Signing in to ${library}`;
 
@@ -194,7 +205,9 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
             status,
             detail,
             footer: null,
-            timer: `This window closes in ${countdown(timers.closingIn)}.`,
+            timer: timers.closingIn === 'paused'
+                ? 'This window stays open while the pointer is on it.'
+                : `This window closes in ${countdown(timers.closingIn)}.`,
         };
     }
 
@@ -214,7 +227,7 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
         segments,
         subject,
         status,
-        detail: current?.ask ?? (activity?.host ? `Site: ${activity.host}` : null),
+        detail: current?.ask ?? null,
         footer: 'Closing this window stops getting PDFs.',
         timer: showTimer ? `Closes in ${countdown(timers.givesUpIn!)} if no new page loads.` : null,
     };

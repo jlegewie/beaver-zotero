@@ -99,6 +99,7 @@ declare namespace _ZoteroTypes {
       "libraryAccessName": string;
       "libraryAccessConfirmed": boolean;
       "libraryAccessDaily": string;
+      "libraryAccessPromptDismissed": boolean;
     };
   }
 }

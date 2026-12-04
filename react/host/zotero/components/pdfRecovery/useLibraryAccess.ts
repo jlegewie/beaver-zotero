@@ -12,6 +12,7 @@ const DISCONNECTED: LibraryAccessSnapshot = {
     waiting: [],
     running: null,
     outcomes: {},
+    details: {},
     dailyLimitReached: false,
     activity: null,
     session: { total: 0, results: [], signedIn: false },

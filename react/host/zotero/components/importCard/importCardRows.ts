@@ -7,6 +7,7 @@ import {
     type AgentAction,
     type ItemCreatingAgentAction,
 } from '@beaver/agent-core/agents/agentActionTypes';
+import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
 import type { PaperPdfState, PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { ItemPdf } from './useImportedPdfs';
 
@@ -235,7 +236,7 @@ export type RowPdfView =
     | { kind: 'online'; url: string }
     | { kind: 'get'; paper: PdfRecoveryPaper; tooltip?: string }
     | { kind: 'retry'; paper: PdfRecoveryPaper }
-    /** The library gave no PDF: what it said, and the paper's article through the library. */
+    /** The library gave no PDF: why, as the library's window says it, and the paper's article through the library. */
     | { kind: 'article'; paper: PdfRecoveryPaper; label: string }
     | { kind: 'status'; label: string; busy?: boolean };
 
@@ -246,7 +247,7 @@ export type RowPdfView =
  * library, the work links to its open-access copy, if it has one; an item in
  * the library with neither says "No PDF". Null: nothing to show.
  */
-export function rowPdfView({ recovery, library, onlineUrl, libraryName = 'your library' }: {
+export function rowPdfView({ recovery, library, onlineUrl, libraryName = 'your university library' }: {
     /** The paper's state in the PDF recovery, if a site's check stopped it or the library may have it. */
     recovery?: PaperPdfState;
     /** The item's PDF, when the item is in the library. */
@@ -260,17 +261,11 @@ export function rowPdfView({ recovery, library, onlineUrl, libraryName = 'your l
         case 'waiting':
             return { kind: 'status', label: 'Waiting…' };
         case 'downloading':
-            return { kind: 'status', label: 'Downloading…', busy: true };
+            return { kind: 'status', label: 'Getting PDF…', busy: true };
         case 'library_waiting':
             return { kind: 'status', label: `Waiting for ${libraryName}` };
         case 'library_ended':
-            return {
-                kind: 'article',
-                paper: recovery.paper,
-                label: recovery.paper.library?.outcome === 'daily_limit'
-                    ? 'Daily library limit reached'
-                    : `Couldn't get the PDF through ${libraryName}`,
-            };
+            return { kind: 'article', paper: recovery.paper, label: libraryEndedText(recovery.paper, libraryName) };
         case 'blocked':
             if (recovery.actionable) {
                 const viaLibrary = recovery.paper.library ? { tooltip: `Get the PDF through ${libraryName}` } : {};
@@ -283,8 +278,19 @@ export function rowPdfView({ recovery, library, onlineUrl, libraryName = 'your l
     }
     if (library) {
         if (library.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId };
-        if (library.fetching) return { kind: 'status', label: 'Downloading…', busy: true };
+        if (library.fetching) return { kind: 'status', label: 'Getting PDF…', busy: true };
     }
     if (onlineUrl) return { kind: 'online', url: onlineUrl };
     return library ? { kind: 'status', label: 'No PDF' } : null;
+}
+
+/**
+ * Why the library gave a paper no PDF, in the words of the library's window,
+ * without the final period (the row's tooltip goes on). An attempt that
+ * doesn't say why names the library.
+ */
+function libraryEndedText(paper: PdfRecoveryPaper, libraryName: string): string {
+    const outcome = paper.library?.outcome;
+    if (!outcome || (outcome === 'no_pdf' && !paper.library?.detail)) return `Couldn't get the PDF through ${libraryName}`;
+    return lastText(outcome, paper.library?.detail, libraryName).replace(/\.$/, '');
 }

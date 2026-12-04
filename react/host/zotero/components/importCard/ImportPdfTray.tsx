@@ -3,12 +3,12 @@ import Button from '@beaver/agent-ui/primitives/Button';
 import { DownloadIcon } from '@beaver/agent-ui/icons';
 import { RepeatIcon } from '../../../../components/icons/icons';
 import { RunArtifactOpenButton } from '../reviewChanges/RunArtifactCard';
-import { getPdfsLabel, type PdfRecoveryCardModel } from '../pdfRecovery/pdfRecoveryCardModel';
+import { getPdfsLabel, signInLabel, type PdfRecoveryCardModel } from '../pdfRecovery/pdfRecoveryCardModel';
 
 /**
  * The tray under a collapsed import card: the PDFs a site's check blocked, or
- * that the user's library may have, one line and one button. Get PDF(s) (or
- * Sign in to get PDFs) starts the job keyed by the card; while its window is
+ * that the user's university library may have, one line and one button. Get
+ * PDF(s) (or Sign in to get PDF(s)) starts the job keyed by the card; while its window is
  * up, ↗ brings it forward (closing that window ends the check or the
  * sign-in); downloads draw their progress along the bottom edge.
  */
@@ -30,7 +30,7 @@ export const ImportPdfTray: React.FC<{ cardKey: string; model: PdfRecoveryCardMo
                     onClick={() => recovery()?.start(cardKey, fetch)}
                     className="flex-none whitespace-nowrap"
                 >
-                    {model.button === 'get' ? getPdfsLabel(fetch.length) : model.button === 'sign_in' ? 'Sign in to get PDFs' : 'Try again'}
+                    {model.button === 'get' ? getPdfsLabel(fetch.length) : model.button === 'sign_in' ? signInLabel(fetch.length) : 'Try again'}
                 </Button>
             )}
             {progress !== null && (

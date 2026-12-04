@@ -2,8 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 const timeouts: Array<() => void> = [];
+const delays: number[] = [];
+const cleared = new Set<number>();
 vi.mock('../../../src/utils/systemTimers', () => ({
-    getSystemTimers: () => ({ setTimeout: (callback: () => void) => timeouts.push(callback), clearTimeout: () => {} }),
+    getSystemTimers: () => ({
+        // A cleared timer's callback does nothing when a test runs it.
+        setTimeout: (callback: () => void, ms: number) => {
+            delays.push(ms);
+            const id = timeouts.length + 1;
+            timeouts.push(() => { if (!cleared.has(id)) callback(); });
+            return id;
+        },
+        clearTimeout: (id: number) => cleared.add(id),
+    }),
 }));
 vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({ watchPageResponses: () => () => {} }));
 
@@ -13,7 +24,14 @@ import { LibraryPanel } from '../../../src/services/pdfRecovery/library/panel';
 function fakeWindow() {
     const listeners: Record<string, Array<(event: any) => void>> = {};
     const nodes: Record<string, any> = {};
-    const node = () => ({ hidden: false, textContent: '', style: {}, append: vi.fn(), setAttribute: vi.fn(), getAttribute: () => null, replaceChildren: vi.fn(), parentElement: null });
+    const node = () => {
+        const own: Record<string, Array<() => void>> = {};
+        return {
+            hidden: false, textContent: '', style: {}, append: vi.fn(), setAttribute: vi.fn(), getAttribute: () => null, replaceChildren: vi.fn(), parentElement: null,
+            addEventListener: (type: string, listener: () => void) => (own[type] ??= []).push(listener),
+            dispatch: (type: string) => (own[type] ?? []).forEach((listener) => listener()),
+        };
+    };
     const win: any = {
         closed: false,
         screen: {},
@@ -22,7 +40,13 @@ function fakeWindow() {
             documentElement: node(),
             getElementById: (id: string) => (nodes[id] ??= node()),
             createElementNS: () => node(),
-            createXULElement: () => ({ setAttribute: vi.fn(), browsingContext: {} }),
+            createXULElement: () => (win.browser = {
+                setAttribute: vi.fn(),
+                browsingContext: {},
+                currentURI: null as any,
+                securityUI: { state: 0 },
+                webProgress: { addProgressListener: (listener: any) => { win.progress = listener; }, removeProgressListener: vi.fn() },
+            }),
         },
         addEventListener: (type: string, listener: (event: any) => void) => (listeners[type] ??= []).push(listener),
         close: vi.fn(() => { win.closed = true; }),
@@ -40,6 +64,8 @@ describe('LibraryPanel', () => {
 
     beforeEach(() => {
         timeouts.length = 0;
+        delays.length = 0;
+        cleared.clear();
         win = fakeWindow();
         (globalThis as any).Services = { ww: { openWindow: vi.fn(() => win) }, io: { newURI: (url: string) => url }, scriptSecurityManager: { getSystemPrincipal: () => ({}) } };
         (globalThis as any).Zotero = { getMainWindow: () => null, Utilities: { Internal: { activate: vi.fn() } } };
@@ -50,12 +76,12 @@ describe('LibraryPanel', () => {
         (globalThis as any).Zotero = saved.Zotero;
     });
 
-    const panel = () => new LibraryPanel({
+    const panel = (results: Array<{ title: string; outcome: 'added' | 'no_pdf' }> = []) => new LibraryPanel({
         userContextId: 4_000_001,
         userAgent: () => 'UA',
         snapshot: () => ({
-            connected: true, name: 'Example Library', state: 'live', waiting: [], running: null, outcomes: {},
-            dailyLimitReached: false, activity: null, session: { total: 1, results: [], signedIn: false },
+            connected: true, name: 'Example Library', state: 'live', waiting: [], running: null, outcomes: {}, details: {},
+            dailyLimitReached: false, activity: null, session: { total: results.length || 1, results, signedIn: false },
         }),
         resetSession: vi.fn(),
     });
@@ -86,5 +112,64 @@ describe('LibraryPanel', () => {
         expect(hold.signal.aborted).toBe(true);
         expect(hold.endedBy()).toBe('user');
         expect(await hold.browser()).toBeNull();
+    });
+
+    it('stays longer when a paper got no PDF, and not at all while the pointer is on the banner', async () => {
+        const hold = panel([{ title: 'A', outcome: 'added' }, { title: 'B', outcome: 'no_pdf' }]).hold({ timeoutMs: 60_000 });
+        win.fire('unload', 'about:blank');
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await hold.browser();
+        hold.close();
+        expect(delays.at(-1)).toBe(15_000);
+        const timer = win.document.getElementById('beaver-library-timer');
+        expect(timer.textContent).toBe('This window closes in 15 s.');
+
+        win.document.getElementById('beaver-library-banner').dispatch('mouseenter');
+        expect(timer.textContent).toBe('This window stays open while the pointer is on it.');
+        // The countdown it had doesn't close the window under the pointer.
+        timeouts.forEach((run) => run());
+        expect(win.close).not.toHaveBeenCalled();
+
+        win.document.getElementById('beaver-library-banner').dispatch('mouseleave');
+        expect(timer.textContent).toBe('This window closes in 15 s.');
+        timeouts.at(-1)!();
+        expect(win.close).toHaveBeenCalled();
+    });
+
+    it("follows the page's address as it changes, with a lock only when Gecko reports the page secure", async () => {
+        const saved = (globalThis as any).Ci;
+        (globalThis as any).ChromeUtils = { generateQI: () => () => {} };
+        (globalThis as any).Ci = {
+            nsIWebProgress: { NOTIFY_LOCATION: 0x80, NOTIFY_SECURITY: 0x40 },
+            nsIWebProgressListener: { STATE_IS_SECURE: 0x2, STATE_IS_BROKEN: 0x1 },
+        };
+        try {
+            const hold = panel().hold({ timeoutMs: 60_000 });
+            win.fire('unload', 'about:blank');
+            win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+            await hold.browser();
+            const host = win.document.getElementById('beaver-library-host');
+            const strip = win.document.getElementById('beaver-library-address');
+
+            // An https page Gecko reports as broken (mixed content): its host, no lock.
+            win.browser.currentURI = { scheme: 'https', host: 'login.example.edu' };
+            win.browser.securityUI.state = 0x2 | 0x1;
+            win.progress.onLocationChange({ isTopLevel: true });
+            expect(host.textContent).toBe('login.example.edu');
+            expect(strip.setAttribute).toHaveBeenLastCalledWith('data-secure', 'false');
+
+            // Its security settles: the lock shows at once, with no render tick.
+            win.browser.securityUI.state = 0x2;
+            win.progress.onSecurityChange({ isTopLevel: true });
+            expect(strip.setAttribute).toHaveBeenLastCalledWith('data-secure', 'true');
+
+            // A frame's navigation leaves the strip alone.
+            win.browser.currentURI = { scheme: 'https', host: 'frame.example.com' };
+            win.progress.onLocationChange({ isTopLevel: false });
+            expect(host.textContent).toBe('login.example.edu');
+        } finally {
+            (globalThis as any).Ci = saved;
+            delete (globalThis as any).ChromeUtils;
+        }
     });
 });

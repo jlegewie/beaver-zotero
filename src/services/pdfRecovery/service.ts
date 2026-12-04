@@ -462,7 +462,7 @@ export class InstancePdfRecovery {
             return;
         }
         const fetchLibrary = this.deps.fetchLibrary;
-        const name = library.name() ?? 'your library';
+        const name = library.name() ?? 'your university library';
         const papers = waiting();
         job.signInTimedOut = undefined;
         // Counted in the window's progress from the start, not as each one's turn comes.

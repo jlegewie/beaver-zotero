@@ -63,6 +63,14 @@
             </html:div>
         </html:div>
     </html:header>
+    <!-- The page's address: where the user signs in. Filled from the page's browser. -->
+    <html:div id="beaver-library-address" class="bl-address" data-secure="false">
+        <svg:svg class="bl-lock" viewBox="0 0 16 16" aria-hidden="true">
+            <svg:rect x="3.5" y="7" width="9" height="7" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <svg:path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.3" />
+        </svg:svg>
+        <html:span id="beaver-library-host" class="bl-host" />
+    </html:div>
     <vbox id="beaver-library-page" flex="1" />
     <html:footer id="beaver-library-footer">
         <html:span id="beaver-library-footer-text" />

@@ -14,6 +14,7 @@ function snapshot(activity: LibraryActivity | null, results: LibraryResult[] = [
         waiting: [],
         running: null,
         outcomes: {},
+        details: {},
         dailyLimitReached: false,
         activity,
         session: { total, results, signedIn },
@@ -31,12 +32,12 @@ const got = (title: string): LibraryResult => ({ title, outcome: 'added' });
 const missed = (title: string): LibraryResult => ({ title, outcome: 'no_pdf', detail: 'pdf_link_refused' });
 
 describe('libraryPanelView', () => {
-    it('counts the paper being tried among every paper Beaver knows it will try, one bar segment each', () => {
+    it('counts the papers done among every paper Beaver knows it will try, one bar segment each', () => {
         const view = libraryPanelView(snapshot(paper('opening'), [got('A')], 3), NOW, NO_TIMERS);
         expect(view).toMatchObject({
             mode: 'working',
             headline: 'Getting PDFs through Harvard Library',
-            count: 'Paper 2 of 3',
+            count: '1 of 3 done',
             tally: '1 PDF so far',
             subject: { text: 'Organizational Consolidation', paper: true },
             status: 'Opening the paper through Harvard Library…',
@@ -51,18 +52,18 @@ describe('libraryPanelView', () => {
         ]);
     });
 
-    it('says what the page is doing, and on which site', () => {
+    it('says what the page is doing; the address strip, not the card, says where', () => {
         const view = (activity: LibraryActivity) => libraryPanelView(snapshot(activity, [], 1), NOW, NO_TIMERS);
         expect(view(paper('check', { host: 'journals.sagepub.com' }))).toMatchObject({
             status: 'The publisher is checking this browser…',
-            detail: 'Site: journals.sagepub.com',
+            detail: null,
         });
         expect(view(paper('pdf', { link: { index: 2, count: 3 } })).status).toBe('Opening PDF link 2 of 3…');
         expect(view(paper('pdf', { link: { index: 1, count: 1 } })).status).toBe('Opening the PDF link…');
         expect(view(paper('downloading')).status).toBe('Downloading the PDF…');
         expect(libraryPanelView(snapshot(null, [got('A')], 2), NOW, NO_TIMERS)).toMatchObject({
             status: 'Waiting for the next paper…',
-            count: '1 of 2 papers done',
+            count: '1 of 2 done',
             subject: null,
         });
     });
@@ -120,7 +121,7 @@ describe('libraryPanelView', () => {
         const done = libraryPanelView(snapshot(null, [got('A'), missed('B'), got('C')]), NOW, { closingIn: 4_200, givesUpIn: null });
         expect(done).toMatchObject({
             mode: 'done',
-            count: '3 of 3 papers done',
+            count: '3 of 3 done',
             tally: '2 PDFs',
             subject: null,
             status: 'Got PDFs for 2 of 3 papers.',
@@ -128,6 +129,9 @@ describe('libraryPanelView', () => {
             footer: null,
             timer: 'This window closes in 5 s.',
         });
+        // The pointer on the banner holds the window open, still saying how it went.
+        expect(libraryPanelView(snapshot(null, [got('A')]), NOW, { closingIn: 'paused', givesUpIn: null }))
+            .toMatchObject({ mode: 'done', status: 'Got the PDF.', timer: 'This window stays open while the pointer is on it.' });
         const view = (results: LibraryResult[]) => libraryPanelView(snapshot(null, results), NOW, DONE);
         expect(view([got('A')])).toMatchObject({ status: 'Got the PDF.', detail: 'It is saved in Zotero.' });
         expect(view([got('A'), got('B')]).status).toBe('Got both PDFs.');

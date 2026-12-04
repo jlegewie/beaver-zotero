@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../../src/utils/prefs';
@@ -6,13 +6,14 @@ import { canOpenCheckWindow } from '../../../src/services/pdfRecovery/checkWindo
 import { parseLibraryLink } from '../../../src/services/pdfRecovery/library/link';
 import type { SignInOutcome } from '../../../src/services/pdfRecovery/library/access';
 import { useLibraryAccess } from '../../host/zotero/components/pdfRecovery/useLibraryAccess';
+import { takeLibrarySettingsFocus } from '../../host/zotero/components/pdfRecovery/libraryPrompt';
 import { SectionDescription, SectionLabel, SettingsGroup, SettingsRow } from './components/SettingsElements';
 
 /** What the section says under its fields. */
 type Status = 'idle' | 'connecting' | SignInOutcome;
 
 const STATUS_TEXT: Record<Exclude<Status, 'idle' | 'signed_in'>, string> = {
-    connecting: 'Sign in in the window. It closes when you\'re done.',
+    connecting: 'Sign in in the window if it asks. It closes when you\'re done.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link.',
     closed: 'Not connected yet.',
     timed_out: 'Not connected yet: sign-in timed out.',
@@ -40,6 +41,30 @@ const LibraryLinkSection: React.FC = () => {
     const [status, setStatus] = useState<Status>('idle');
     const parsed = parseLibraryLink(link);
     const problem = linkProblem(link);
+
+    // Opened from the import card's "Connect library": show the link field,
+    // now or when the open window is brought forward on it.
+    const linkInput = useRef<HTMLInputElement>(null);
+    useEffect(() => {
+        const win = linkInput.current?.ownerDocument?.defaultView;
+        if (!win) return;
+        const timers: number[] = [];
+        const reveal = () => {
+            if (!linkInput.current || !takeLibrarySettingsFocus()) return;
+            if (!linkInput.current.disabled) linkInput.current.focus();
+            // The sections above it fill in as their data loads, pushing it
+            // down: scroll to it again while they settle.
+            for (const after of [0, 300, 1_000]) {
+                timers.push(win.setTimeout(() => linkInput.current?.scrollIntoView({ block: 'center' }), after));
+            }
+        };
+        reveal();
+        win.addEventListener('focus', reveal);
+        return () => {
+            win.removeEventListener('focus', reveal);
+            timers.forEach((timer) => win.clearTimeout(timer));
+        };
+    }, []);
 
     // An empty field shows the connected library's name, or one taken from the link.
     useEffect(() => {
@@ -88,6 +113,7 @@ const LibraryLinkSection: React.FC = () => {
                 />
                 <div className="display-flex flex-col gap-2" style={{ padding: '0 12px 10px' }}>
                     <input
+                        ref={linkInput}
                         type="text"
                         value={link}
                         onChange={(event) => setLink(event.target.value)}

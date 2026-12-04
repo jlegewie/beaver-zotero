@@ -122,6 +122,8 @@ export interface LibraryAccessSnapshot {
     running: string | null;
     /** Each paper's last library outcome this session, by `${libraryId}-${itemKey}`. */
     outcomes: Record<string, LibraryItemOutcome>;
+    /** What ended each failed paper's last attempt, when known, by the same key. */
+    details: Record<string, LibraryFailureDetail>;
     /** Today's attempts reached the daily limit. */
     dailyLimitReached: boolean;
     /** What the library's window is doing, while it does something. */

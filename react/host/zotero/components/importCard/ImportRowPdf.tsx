@@ -78,7 +78,7 @@ export const ImportRowPdf: React.FC<{ view: RowPdfView | null; onFetch: (view: E
                 />
             );
         case 'retry':
-            return <PdfButton icon={RepeatIcon} label="Retry PDF" tooltip="PDF not downloaded · Try again" onClick={() => onFetch(view)} />;
+            return <PdfButton icon={RepeatIcon} label="Retry PDF" tooltip="No PDF yet · Try again" onClick={() => onFetch(view)} />;
         case 'status':
             return (
                 <span className="import-row-pdf-status">

@@ -155,6 +155,8 @@ export class LibraryAccess {
     private waiting: Waiting[] = [];
     private running: string | null = null;
     private outcomes = new Map<string, LibraryItemOutcome>();
+    /** What ended each failed paper's last attempt, when the attempt knows. */
+    private details = new Map<string, LibraryFailureDetail>();
     private runCounts = new Map<string, number>();
     /** Base domain → when its next attempt may start. */
     private nextAt = new Map<string, number>();
@@ -225,6 +227,7 @@ export class LibraryAccess {
             waiting: this.waiting.map((entry) => entry.key),
             running: this.running,
             outcomes: Object.fromEntries([...this.outcomes].filter(([, outcome]) => this.current(outcome))),
+            details: Object.fromEntries([...this.details].filter(([key]) => this.current(this.outcomes.get(key)))),
             dailyLimitReached: this.dailyLimitReached(),
             activity: this.activity,
             session: this.session_(),
@@ -416,6 +419,7 @@ export class LibraryAccess {
         this.deps.saveConfig({ prefix, name, confirmed: false });
         this.deps.clearContainer();
         this.outcomes.clear();
+        this.details.clear();
         this.setState('unknown');
         const outcome = await this.signIn(libraryArticleLink(prefix, LIBRARY_TEST_DOI));
         const saved = this.deps.config();
@@ -456,6 +460,7 @@ export class LibraryAccess {
         this.deps.saveConfig(null);
         this.deps.clearContainer();
         this.outcomes.clear();
+        this.details.clear();
         this.libraryState = 'unknown';
         this.publish();
     }
@@ -654,6 +659,8 @@ export class LibraryAccess {
         else if (result.status === 'failed') {
             this.outcomes.set(key, result.reason === 'library_limit' && this.dailyLimitReached() ? 'daily_limit' : result.reason);
         }
+        if (result.status === 'failed' && result.detail && result.detail !== 'not_saved') this.details.set(key, result.detail);
+        else if (result.status !== 'cancelled') this.details.delete(key);
         return result;
     }
 

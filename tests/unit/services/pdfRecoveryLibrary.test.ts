@@ -769,6 +769,17 @@ describe('LibraryAccess', () => {
         expect(library.connected()).toBe(false);
     });
 
+    it('publishes why a paper got no PDF, until its next attempt says otherwise', async () => {
+        const { library, setRespond } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'no_pdf', host: 'www.publisher.com', detail: 'pdf_link_refused' }));
+        await library.fetch(ref('A'), fetchOptions());
+        expect(library.snapshot()).toMatchObject({ outcomes: { '1-A': 'no_pdf' }, details: { '1-A': 'pdf_link_refused' } });
+
+        setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' }));
+        await library.fetch(ref('A'), fetchOptions());
+        expect(library.snapshot().details).toEqual({});
+    });
+
     it('publishes its queue and outcomes', async () => {
         const { library, published } = setup();
         await library.fetch(ref('A'), fetchOptions());

@@ -160,7 +160,7 @@ describe('rowPdfView', () => {
         expect(rowPdfView({ recovery: { paper, state: 'blocked', actionable: true } })).toEqual({ kind: 'get', paper });
         expect(rowPdfView({ recovery: { paper, state: 'waiting', actionable: false } })).toEqual({ kind: 'status', label: 'Waiting…' });
         expect(rowPdfView({ recovery: { paper, state: 'downloading', actionable: false } }))
-            .toEqual({ kind: 'status', label: 'Downloading…', busy: true });
+            .toEqual({ kind: 'status', label: 'Getting PDF…', busy: true });
         expect(rowPdfView({ recovery: { paper, state: 'failed', actionable: true }, library: { fetching: false } }))
             .toEqual({ kind: 'retry', paper });
     });
@@ -170,7 +170,7 @@ describe('rowPdfView', () => {
             .toEqual({ kind: 'open', attachmentId: 7 });
         expect(rowPdfView({ recovery: { paper, state: 'blocked', actionable: false }, library: { fetching: false } }))
             .toEqual({ kind: 'status', label: 'No PDF' });
-        expect(rowPdfView({ library: { fetching: true } })).toEqual({ kind: 'status', label: 'Downloading…', busy: true });
+        expect(rowPdfView({ library: { fetching: true } })).toEqual({ kind: 'status', label: 'Getting PDF…', busy: true });
     });
 
     it('links a work not imported to its open-access PDF, and shows nothing without one', () => {
@@ -187,8 +187,23 @@ describe('rowPdfView', () => {
         expect(rowPdfView({ recovery: { paper: viaLibrary, state: 'library_ended', actionable: true }, libraryName: 'Harvard Library' }))
             .toEqual({ kind: 'article', paper: viaLibrary, label: "Couldn't get the PDF through Harvard Library" });
         const limited = { ...viaLibrary, library: { outcome: 'daily_limit' as const, waiting: false } };
-        expect(rowPdfView({ recovery: { paper: limited, state: 'library_ended', actionable: true } }))
-            .toEqual({ kind: 'article', paper: limited, label: 'Daily library limit reached' });
+        expect(rowPdfView({ recovery: { paper: limited, state: 'library_ended', actionable: true }, libraryName: 'Harvard Library' }))
+            .toEqual({ kind: 'article', paper: limited, label: "Not tried: Beaver's daily limit for Harvard Library is reached" });
+    });
+
+    it('says why the library gave a paper no PDF, as its window did', () => {
+        const ended = (library: object) => ({ ...paper, siteHost: 'library', library: { waiting: false, ...library } });
+        const label = (library: object) => (rowPdfView({
+            recovery: { paper: ended(library), state: 'library_ended', actionable: true },
+            libraryName: 'Harvard Library',
+        }) as { label: string }).label;
+        expect(label({ outcome: 'no_pdf', detail: 'pdf_link_refused' })).toBe("The publisher didn't send a PDF");
+        expect(label({ outcome: 'no_pdf', detail: 'check_on_pdf_link' })).toBe("Stopped at the publisher's check");
+        expect(label({ outcome: 'sign_in_failed' })).toBe('The sign-in to Harvard Library went round in a loop');
+        expect(label({ outcome: 'no_pdf', detail: 'load_stalled' })).toBe('The link through Harvard Library never started loading');
+        expect(label({ outcome: 'no_pdf', detail: 'page_not_loaded' })).toBe("The article page couldn't be read");
+        // An attempt that doesn't say why names the library.
+        expect(label({ outcome: 'no_pdf' })).toBe("Couldn't get the PDF through Harvard Library");
     });
 
     it('keeps the online copy for an imported item whose PDF was not saved', () => {

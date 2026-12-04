@@ -219,3 +219,5 @@ pref("libraryAccessName", "");
 pref("libraryAccessConfirmed", false);
 // Today's library attempts, as JSON {"date":"YYYY-MM-DD","count":n}.
 pref("libraryAccessDaily", "");
+// The import card's "Connect your library" line was dismissed.
+pref("libraryAccessPromptDismissed", false);

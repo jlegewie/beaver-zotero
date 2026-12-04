@@ -5,7 +5,7 @@ import type {
 } from '../../../../../src/services/pdfRecovery/service';
 import { pdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
-import { LIBRARY_ENDED_OUTCOMES, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
+import { LIBRARY_ENDED_OUTCOMES, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
 
 /** One paper the card lists, with the recovery site its PDF comes from (`siteHost`), or `library`. */
 export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
@@ -13,8 +13,11 @@ export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
     needsPdf: boolean;
     /** The item has a PDF now. */
     hasPdf: boolean;
-    /** A library paper: its last library outcome this session, and whether its import's attempt waits for its turn. */
-    library?: { outcome?: LibraryItemOutcome; waiting: boolean };
+    /**
+     * A library paper: its last library outcome this session, what ended that
+     * attempt (when known), and whether its import's attempt waits for its turn.
+     */
+    library?: { outcome?: LibraryItemOutcome; detail?: LibraryFailureDetail; waiting: boolean };
 }
 
 /** The connected library, as the card names it. */
@@ -44,7 +47,7 @@ export interface PdfRecoveryCardModel {
     state: PdfRecoveryCardState;
     /** The tray's line: what is blocked, what a running job does, or how the last one ended. Absent: no tray. */
     text?: string;
-    /** The tray's button: Get PDF(s), Sign in to get PDFs (the library needs a sign-in), or Try again after a job got none or some. */
+    /** The tray's button: Get PDF(s), Sign in to get PDF(s) (the library needs a sign-in), or Try again after a job got none or some. */
     button?: 'get' | 'sign_in' | 'retry';
     /** The papers the tray's button fetches. */
     fetch?: PdfRecoveryPaper[];
@@ -56,11 +59,14 @@ export interface PdfRecoveryCardModel {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** "Download failed", "2 downloads failed". */
-const downloadsFailed = (count: number) => (count === 1 ? 'Download failed' : `${count} downloads failed`);
+/** "No PDF for 1 paper", "No PDF for 3 papers": the papers a job tried that are still without one. */
+const noPdfFor = (count: number) => `No PDF for ${plural(count, 'paper', 'papers')}`;
 
 /** The tray's Get button label, for one paper or several. */
 export const getPdfsLabel = (count: number) => (count === 1 ? 'Get PDF' : 'Get PDFs');
+
+/** The tray's sign-in button label, for one paper or several. */
+export const signInLabel = (count: number) => (count === 1 ? 'Sign in to get PDF' : 'Sign in to get PDFs');
 
 /** The names of the sites of these hosts, in order, once each. */
 function siteNames(hosts: string[]): string[] {
@@ -98,7 +104,7 @@ function sitesSubject(names: string[]): string {
 export function pdfRecoveryCardModel(
     papers: PdfRecoveryPaper[],
     job: PdfRecoveryJobSnapshot | null,
-    library: PdfRecoveryLibraryView = { name: 'your library', state: 'unknown' },
+    library: PdfRecoveryLibraryView = { name: 'your university library', state: 'unknown' },
 ): PdfRecoveryCardModel | null {
     const refKey = (ref: { libraryId: number; itemKey: string }) => `${ref.libraryId}-${ref.itemKey}`;
     const byKey = new Map(papers.map((paper) => [refKey(paper), paper]));
@@ -133,25 +139,24 @@ export function pdfRecoveryCardModel(
         // The check usually passes by itself; the window says what, if
         // anything, is left to do, and closing it ends the check.
         const opening = !checking ? 'Opening the site…'
-            : checking.signIn ? 'Sign in in the window. It closes when you\'re done.'
+            // The sign-in page may let the user through without asking; the window goes on to the papers.
+            : checking.signIn ? 'Sign in in the window if it asks. Beaver then gets the PDFs.'
             // The window downloads this site's PDFs itself.
-            : checking.downloads ? `Downloading from ${checking.name}${place}…`
+            : checking.downloads ? `Getting PDFs from ${checking.name}${place}…`
             : `Opening ${checking.name}${place}…`;
         // The library's window downloads its papers one at a time, counted apart from any sites'.
         const libraryWindow = job.phase === 'checking' && !!checking?.downloads && checking.host === LIBRARY_TARGET_ID;
         if (job.phase === 'checking' && !libraryWindow) return { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] };
-        // Counted: the papers this run fetches, not the earlier results it keeps.
+        // Counted: the papers this run fetches, not the earlier results it keeps;
+        // "2 of 5" is how many of them are done, PDF or not, as everywhere else.
         const run = items.filter((item) => item.inRun && (!libraryWindow || isLibraryPaper(item)));
-        const runAdded = run.filter((item) => item.state === 'added').length;
-        const runFailed = run.filter((item) => item.state === 'failed').length;
+        const runDone = run.filter((item) => item.state === 'added' || item.state === 'failed').length;
         // Library downloads alone run one at a time, in its window or the background.
         const throughLibrary = run.length > 0 && run.every(isLibraryPaper);
         return {
             state: libraryWindow ? 'checking' : 'downloading',
-            text: throughLibrary
-                ? `Getting PDFs through ${library.name} (${runAdded} of ${run.length})`
-                : `Downloading PDFs · ${runAdded} of ${run.length}`,
-            progress: { done: runAdded + runFailed, total: run.length },
+            text: `Getting PDFs${throughLibrary ? ` through ${library.name}` : ''} (${runDone} of ${run.length})`,
+            progress: { done: runDone, total: run.length },
             rows: [...rows, ...outside, ...noted],
         };
     }
@@ -168,8 +173,9 @@ export function pdfRecoveryCardModel(
         // The library needs a sign-in, or may (its session ends when Zotero quits).
         const signIn = viaLibrary.length > 0 && library.state !== 'live';
         let line: string;
-        if (viaLibrary.length > 0 && atSites.length > 0) line = `${unchecked.length} PDFs need you`;
-        else if (viaLibrary.length > 0) {
+        if (viaLibrary.length > 0 && atSites.length > 0) {
+            line = `${sitesSubject(siteNames(atSites.map(siteOf)))} blocked ${pdfs(atSites.length)} · ${viaLibrary.length} through ${library.name}`;
+        } else if (viaLibrary.length > 0) {
             line = job?.signInTimedOut ? 'Sign-in timed out'
                 : signIn ? `${pdfs(viaLibrary.length)} may be available through ${library.name}`
                 : `Get ${pdfs(viaLibrary.length)} through ${library.name}`;
@@ -178,18 +184,42 @@ export function pdfRecoveryCardModel(
         }
         return {
             state: 'offer',
-            text: retryable.length > 0 ? `${line} · ${retryable.length} failed` : line,
+            text: retryable.length > 0 ? `${line} · no PDF for ${retryable.length}` : line,
             button: signIn && atSites.length === 0 ? 'sign_in' : 'get',
             fetch: [...unchecked, ...retryable],
-            rows: [...unchecked.map((paper) => ({ paper })), ...failed.filter((row) => row.paper.needsPdf), ...noted],
+            // A failed library paper the card no longer offers (its limit, or the library
+            // gave nothing) keeps its row, which says why.
+            rows: [...unchecked.map((paper) => ({ paper })), ...failed.filter((row) => row.paper.needsPdf || libraryEnded(row.paper)), ...noted],
         };
     }
 
-    // The receipt of the papers the card's jobs tried.
-    if (total === 0 || (added === 0 && failed.length === 0)) return noted.length > 0 ? { state: 'done', rows: noted } : null;
-    if (failed.length === 0) return { state: 'done', rows: [...rows, ...noted] };
+    // Library papers the daily limit kept from being tried, whether a job had
+    // them (it reached the limit partway) or not: the tray says so, as nothing else does.
+    const limited = [...rows, ...noted].some((row) => !row.paper.hasPdf && row.paper.library?.outcome === 'daily_limit');
+    const limitLine = `Beaver's daily limit for ${library.name} is reached. Try again tomorrow.`;
+    // The receipt of the papers the card's jobs tried. A failed paper that has
+    // its PDF now (attached by hand since) no longer counts as missing.
+    const missing = failed.filter((row) => !row.paper.hasPdf);
     const retry = retryable.length > 0 ? { button: 'retry' as const, fetch: retryable } : {};
-    return { state: 'done', text: downloadsFailed(failed.length), ...retry, rows: [...rows, ...noted] };
+    if (limited) return { state: 'done', text: limitLine, ...retry, rows: [...rows, ...noted] };
+    if (total === 0 || (added === 0 && failed.length === 0)) return noted.length > 0 ? { state: 'done', rows: noted } : null;
+    if (missing.length === 0) return { state: 'done', rows: [...rows, ...noted] };
+    return { state: 'done', text: noPdfFor(missing.length), ...retry, rows: [...rows, ...noted] };
+}
+
+/**
+ * What the one line under a collapsed import card shows: the PDF tray, the
+ * "Connect library" prompt (`connectLibrary` papers a university library
+ * might give, while none is connected), or nothing.
+ *
+ * The tray comes first while it offers PDFs or a job runs. Once a job has
+ * ended, the prompt replaces its receipt: each paper that got no PDF keeps
+ * its own Try again on its row, and a library is the likelier way to get it.
+ */
+export function importCardLine(model: PdfRecoveryCardModel | null, connectLibrary: number): 'tray' | 'connect' | null {
+    const connect = connectLibrary > 0;
+    if (model?.text && !(connect && model.state === 'done')) return 'tray';
+    return connect ? 'connect' : null;
 }
 
 /**

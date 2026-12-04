@@ -8,12 +8,14 @@
  * It opens in the middle of the screen at one size and never moves or
  * resizes itself; it comes forward when the user has something to do. Its
  * banner (`libraryPanelView`) says what it is doing, how far it has got, and
- * when it will close.
+ * when it will close; a strip over the page shows the page's address, so the
+ * user sees where they sign in.
  *
  * One caller holds the window at a time (`hold`), in the library's queue
  * turn; a recovery job keeps the hold a sign-in gave it. The window closes a
  * few seconds after the hold ends, once the library has nothing left to try
- * there. The user closing it ends the hold.
+ * there (longer when a paper got no PDF, and not while the pointer is on the
+ * banner, so its reasons can be read). The user closing it ends the hold.
  *
  * Plugin realm only. Never logs a URL.
  */
@@ -29,6 +31,8 @@ const WINDOW_URL = 'chrome://beaver/content/libraryWindow.xhtml';
 const SIZE = { width: 760, height: 640 };
 /** How long the window stays, saying how it went, once the library has nothing left to try there. */
 const CLOSE_AFTER_MS = 5_000;
+/** As long, when a paper got no PDF: the bar's tooltips say why. */
+const CLOSE_AFTER_FAILED_MS = 15_000;
 const TICK_MS = 1_000;
 
 /** The library's window as its holder sees it: the page it shows, and how the hold ended. */
@@ -80,6 +84,8 @@ export class LibraryPanel {
     private current: Hold | null = null;
     private snapshot: LibraryAccessSnapshot | null = null;
     private stopWatching: (() => void) | null = null;
+    /** Stops following the page's address: its navigations and security changes. */
+    private stopFollowingAddress: (() => void) | null = null;
     private lastResponse: PageResponse | null = null;
     private changedAt = Date.now();
     private mode: LibraryPanelView['mode'] | null = null;
@@ -88,6 +94,8 @@ export class LibraryPanel {
     private closeTimer: any = null;
     /** When the window closes (ms), once it has nothing left to do. */
     private closingAt: number | null = null;
+    /** The pointer is on the banner: the window doesn't close under it. */
+    private pointerOnBanner = false;
     private timerModule: ReturnType<typeof getSystemTimers> | null = null;
 
     constructor(private readonly deps: LibraryPanelDeps) {}
@@ -172,7 +180,7 @@ export class LibraryPanel {
         let view: LibraryPanelView;
         try {
             view = libraryPanelView(this.state(), now, {
-                closingIn: this.closingAt !== null ? this.closingAt - now : null,
+                closingIn: this.closingAt !== null ? this.closingAt - now : this.closePaused() ? 'paused' : null,
                 givesUpIn: this.current ? this.current.givesUpAt - now : null,
             });
         } catch (error) {
@@ -197,6 +205,7 @@ export class LibraryPanel {
         text('beaver-library-detail', view.detail);
         text('beaver-library-footer-text', view.footer);
         text('beaver-library-timer', view.timer);
+        this.renderAddress();
         const bar = doc.getElementById('beaver-library-bar');
         // Rebuilt only when a segment changes, so the current one's pulse runs on.
         const key = JSON.stringify(view.segments);
@@ -216,6 +225,57 @@ export class LibraryPanel {
         if (view.mode !== this.mode) {
             if (view.mode === 'attention') this.activate();
             this.mode = view.mode;
+        }
+    }
+
+    /**
+     * The page's address in the strip over it: its host, and a lock only when
+     * Gecko reports the page secure (not for a broken connection or mixed
+     * content). Shown in the window only; never logged.
+     */
+    private renderAddress(): void {
+        const doc = this.win?.document;
+        const strip = doc?.getElementById('beaver-library-address');
+        const node = doc?.getElementById('beaver-library-host');
+        if (!strip || !node) return;
+        let host = '';
+        let secure = false;
+        try {
+            const uri = this.element?.currentURI;
+            if (uri && (uri.scheme === 'https' || uri.scheme === 'http')) {
+                host = String(uri.host ?? '');
+                const state = Number(this.element?.securityUI?.state ?? 0);
+                const flags = Ci.nsIWebProgressListener;
+                secure = (state & (flags.STATE_IS_SECURE ?? 0x2)) !== 0 && (state & (flags.STATE_IS_BROKEN ?? 0x1)) === 0;
+            }
+        } catch { /* no page yet */ }
+        if (node.textContent !== host) {
+            node.textContent = host;
+            node.setAttribute('title', host);
+        }
+        strip.setAttribute('data-secure', String(secure));
+    }
+
+    /**
+     * Update the address strip as soon as the top-level page changes or its
+     * security does, so it never shows the previous page under a new form.
+     */
+    private followAddress(element: any): void {
+        try {
+            const listener = {
+                onLocationChange: (webProgress: any) => { if (webProgress?.isTopLevel) this.renderAddress(); },
+                onSecurityChange: (webProgress: any) => { if (webProgress?.isTopLevel !== false) this.renderAddress(); },
+                QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),
+            };
+            element.webProgress.addProgressListener(listener, (Ci.nsIWebProgress.NOTIFY_LOCATION ?? 0x80) | (Ci.nsIWebProgress.NOTIFY_SECURITY ?? 0x40));
+            // The listener is held weakly: this closure keeps it alive until the window goes.
+            this.stopFollowingAddress = () => {
+                try {
+                    element.webProgress?.removeProgressListener(listener);
+                } catch { /* the browser is gone */ }
+            };
+        } catch (error) {
+            logger(`libraryPanel: could not follow the page's address: ${error instanceof Error ? error.name : 'error'}`, 2);
         }
     }
 
@@ -245,7 +305,13 @@ export class LibraryPanel {
             return;
         }
         if (!this.idle()) return;
-        this.closingAt = Date.now() + CLOSE_AFTER_MS;
+        // Paused while the pointer is on the banner: leaving it starts the countdown again.
+        if (this.pointerOnBanner) {
+            this.render();
+            return;
+        }
+        const after = this.state().session.results.some((result) => result.outcome !== 'added') ? CLOSE_AFTER_FAILED_MS : CLOSE_AFTER_MS;
+        this.closingAt = Date.now() + after;
         this.closeTimer = this.timers.setTimeout(() => {
             this.closeTimer = null;
             if (this.current || !this.idle()) {
@@ -253,8 +319,25 @@ export class LibraryPanel {
                 return;
             }
             this.close();
-        }, CLOSE_AFTER_MS);
+        }, after);
         this.render();
+    }
+
+    /** Nothing holds the window and nothing is left to do, but the pointer on the banner keeps it open. */
+    private closePaused(): boolean {
+        return this.pointerOnBanner && !this.current && !!this.element && this.idle();
+    }
+
+    /** The pointer came onto the banner or left it: pause the closing countdown, or start it again. */
+    private pointerMoved(onBanner: boolean): void {
+        if (this.pointerOnBanner === onBanner) return;
+        this.pointerOnBanner = onBanner;
+        if (onBanner) {
+            this.cancelClose();
+            this.render();
+        } else {
+            this.scheduleClose();
+        }
     }
 
     private idle(): boolean {
@@ -313,8 +396,12 @@ export class LibraryPanel {
                         ['usercontextid', String(this.deps.userContextId)], ['flex', '1'], ['disableglobalhistory', 'true'],
                     ]) element.setAttribute(name, value);
                     doc.getElementById('beaver-library-page').append(element);
+                    const banner = doc.getElementById('beaver-library-banner');
+                    banner?.addEventListener('mouseenter', () => this.pointerMoved(true));
+                    banner?.addEventListener('mouseleave', () => this.pointerMoved(false));
                     element.browsingContext.customUserAgent = this.deps.userAgent();
                     this.element = element;
+                    this.followAddress(element);
                     // The page's responses, by container: the browser may change process as pages load.
                     this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response) => {
                         this.lastResponse = response;
@@ -343,8 +430,11 @@ export class LibraryPanel {
         this.abandonReady?.();
         this.abandonReady = null;
         this.mode = null;
+        this.pointerOnBanner = false;
         this.stopWatching?.();
         this.stopWatching = null;
+        this.stopFollowingAddress?.();
+        this.stopFollowingAddress = null;
         this.timers.clearTimeout(this.tick);
         this.tick = null;
         this.cancelClose();

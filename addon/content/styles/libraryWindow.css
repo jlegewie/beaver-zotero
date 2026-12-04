@@ -288,6 +288,40 @@
     }
 }
 
+/* The page's address, over the page: always there, so nothing moves when it changes. */
+
+.bl-address {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    box-sizing: border-box;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--bl-border);
+    background: var(--bl-bg);
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+.bl-lock {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    visibility: hidden;
+}
+
+.bl-address[data-secure="true"] .bl-lock {
+    visibility: visible;
+}
+
+.bl-host {
+    min-width: 0;
+    color: var(--bl-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* The library page, and the footer under it. */
 
 #beaver-library-page {

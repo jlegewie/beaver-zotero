@@ -293,7 +293,7 @@ export function schedulePdfFetchTask(
         {
             itemKey,
             libraryId,
-            progressMessage: 'Finding PDF...',
+            progressMessage: 'Getting PDF…',
         }
     );
 }
