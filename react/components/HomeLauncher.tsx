@@ -9,6 +9,9 @@ import { bindingForAction } from "../utils/actionVisibility";
 import { balancedRows, homeActionUnavailableReason } from "../utils/homeActions";
 import { useActionRunner } from "../hooks/useActionRunner";
 import { actionIcon } from "./icons/categoryIcons";
+import { SettingsIcon } from "./icons/icons";
+import { useSurfaceWindow } from "../runtime/SurfaceWindowContext";
+import { openPreferencesWindow } from "../ui/openPreferencesWindow";
 
 /** Most buttons in a row, and the fewest the launcher drops to when a row of
  *  that many does not fit. */
@@ -68,13 +71,16 @@ function useLauncherLayout(ref: React.RefObject<HTMLElement | null>, labelsKey: 
  * click stages the action in the input, bound to the selection when the action
  * takes one. A button whose action cannot run now (it needs Plus Tools the next
  * message would not get, or a selection there is none of) stays on screen,
- * greyed, and its tooltip says why.
+ * greyed, and its tooltip says why. Under the rows, a quiet "Customize" link
+ * to Preferences › Actions shows while the pointer or keyboard focus is in the
+ * launcher (always, when there are no buttons).
  */
 const HomeLauncher: React.FC = () => {
     const actions = useAtomValue(homeActionsAtom);
     const groups = useAtomValue(actionGroupsAtom);
     const plusToolsAccess = useAtomValue(plusToolsAccessAtom);
     const { runAction } = useActionRunner({ replaceStaged: true });
+    const surfaceWindow = useSurfaceWindow();
     const reasonIdPrefix = useId();
     const rootRef = useRef<HTMLDivElement>(null);
     const rowLength = useLauncherLayout(rootRef, actions.map(action => action.shortTitle ?? action.title).join('\n'));
@@ -125,12 +131,20 @@ const HomeLauncher: React.FC = () => {
     };
 
     return (
-        <div ref={rootRef} className="home-launcher py-1">
+        <div ref={rootRef} className="home-launcher py-15" data-empty={actions.length === 0 || undefined}>
             {balancedRows(actions, rowLength).map(row => (
                 <div key={row.map(action => action.id).join(' ')} className="home-launcher-row">
                     {row.map(renderButton)}
                 </div>
             ))}
+            <Button
+                variant="ghost-tertiary"
+                icon={SettingsIcon}
+                className="home-launcher-customize"
+                onClick={() => openPreferencesWindow('actions', undefined, undefined, surfaceWindow)}
+            >
+                Customize
+            </Button>
         </div>
     );
 };

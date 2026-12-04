@@ -3890,6 +3890,20 @@
     padding: 0.4rem 0.75rem;
 }
 
+/* "Customize" under the rows: hidden until the pointer or keyboard focus is in
+   the launcher. Opacity only, so it keeps its space (nothing shifts as it
+   appears) and stays reachable with Tab. Always shown with no buttons. */
+[id^="beaver-pane-"] .home-launcher .home-launcher-customize {
+    font-size: 0.85rem;
+    gap: 0.3rem;
+    opacity: 0;
+    transition: opacity 0.15s ease-in-out, color 0.2s ease-in-out;
+}
+
+[id^="beaver-pane-"] .home-launcher:is(:hover, :focus-within, [data-empty]) .home-launcher-customize {
+    opacity: 1;
+}
+
 [id^="beaver-pane-"] .home-launcher .home-launcher-button[aria-disabled="true"] {
     cursor: default;
     color: var(--fill-tertiary);
