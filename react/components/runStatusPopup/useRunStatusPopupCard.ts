@@ -59,7 +59,7 @@ import {
     tableCallLine,
     tableCallText,
 } from '@beaver/agent-core/run-state/jobCalls';
-import { setAnnotationPanelStateAtom } from '../../atoms/messageUIState';
+import { setAnnotationPanelStateAtom, setToolExpandedAtom } from '../../atoms/messageUIState';
 import {
     dismissRunStatusPopupCardAtom,
     runStatusPopupCompletionAtom,
@@ -83,6 +83,8 @@ import {
     type ReviewRow,
 } from '../../host/zotero/components/reviewChangeRows';
 import { useArtifactRows, useChangesRows } from '../../host/zotero/components/reviewChanges/useRunActionRows';
+import { useImportActions } from '../../host/zotero/components/importCard/useImportActions';
+import { countImports, importCardHeading } from '../../host/zotero/components/importCard/importCardRows';
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
 import {
     deriveRunActivity,
@@ -345,11 +347,14 @@ interface CompletedDetails {
     artifacts: RunStatusArtifact[];
     hiddenArtifactCount: number;
     changes: string | null;
+    imports: string | null;
+    /** The answer's first run, which keys its import card. */
+    firstRunId: string | null;
 }
 
 /**
- * What a finished answer produced and changed, from the same rows the
- * sidebar's artifacts list and changes card are built from. An answer that
+ * What a finished answer produced, imported and changed, from the same rows
+ * the sidebar's artifacts list, import card and changes card are built from. An answer that
  * was continued spans its whole resume chain, as those surfaces do.
  */
 function useCompletedDetails(runId: string | null): CompletedDetails {
@@ -360,6 +365,7 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
     );
     const artifactRows = useArtifactRows(runIds);
     const changesRows = useChangesRows(runIds);
+    const importActions = useImportActions(runIds);
 
     return useMemo(() => {
         const run = chain.length > 0 ? chain[chain.length - 1] : null;
@@ -374,8 +380,10 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
             })),
             hiddenArtifactCount: artifactRows.length - shown.length,
             changes: changesRows.length > 0 ? (getChangesCardHeading(changesRows).trail ?? '') : null,
+            imports: importActions.length > 0 ? importCardHeading(countImports(importActions)).headline : null,
+            firstRunId: chain[0]?.id ?? null,
         };
-    }, [chain, artifactRows, changesRows]);
+    }, [chain, artifactRows, changesRows, importActions]);
 }
 
 /**
@@ -479,6 +487,13 @@ function useLiveCard(): RunStatusPopupCard | null {
         }
         openBeaver();
     }, [completedRunId, setPanelState]);
+    // The import card keys its expansion by the answer's first run.
+    const setToolExpanded = useSetAtom(setToolExpandedAtom);
+    const importCardKey = completed.firstRunId;
+    const onReviewImports = useCallback(() => {
+        if (importCardKey) setToolExpanded({ key: `imports:${importCardKey}`, expanded: true });
+        openBeaver();
+    }, [importCardKey, setToolExpanded]);
 
     if (!enabled) return null;
 
@@ -597,6 +612,8 @@ function useLiveCard(): RunStatusPopupCard | null {
             hiddenArtifactCount: completed.hiddenArtifactCount,
             changes: completed.changes,
             onReviewChanges,
+            imports: completed.imports,
+            onReviewImports,
         };
     }
 
@@ -717,6 +734,8 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
                 hiddenArtifactCount: 0,
                 changes: preview.changes === undefined ? '2 applied, 1 pending' : preview.changes,
                 onReviewChanges: openBeaver,
+                imports: preview.imports ?? null,
+                onReviewImports: openBeaver,
             };
     }
 }

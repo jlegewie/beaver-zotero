@@ -175,6 +175,21 @@ export function isPdfDocument(item: Zotero.Item): boolean {
     return attachmentDocumentType(item) === 'pdf';
 }
 
+/**
+ * Filter attachment IDs to return only PDF attachments.
+ */
+export async function filterPdfAttachments(attachmentIds: number[]): Promise<Zotero.Item[]> {
+    if (!attachmentIds || attachmentIds.length === 0) return [];
+    
+    const attachments = await Promise.all(
+        attachmentIds.map(id => Zotero.Items.getAsync(id))
+    );
+    
+    return attachments.filter((a): a is Zotero.Item => 
+        a && !a.deleted && isPdfDocument(a)
+    );
+}
+
 /** Check whether an attachment is an EPUB, including mislabelled ones. */
 export function isEpubDocument(item: Zotero.Item): boolean {
     return attachmentDocumentType(item) === 'epub';

@@ -1,7 +1,7 @@
 import React from 'react';
 import { TextPart } from '@beaver/agent-core/agents/types';
 import MarkdownRenderer from '../messages/MarkdownRenderer';
-import { stripCitationMarkerChars } from '../../utils/citationPreprocessing';
+import { stripCitationMarkerChars } from '@beaver/agent-core/citations/citationGrammar';
 
 interface TextPartViewProps {
     part: TextPart;

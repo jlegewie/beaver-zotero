@@ -34,6 +34,7 @@ class Addon {
     public preferences?: import("./services/instancePreferences").InstancePreferences;
     public account?: import("./services/instanceAccount").InstanceAccount;
     public tableFills?: import("./services/tableFills/service").InstanceTableFills;
+    public pdfRecovery?: import("./services/pdfRecovery/service").InstancePdfRecovery;
     public agentRuns?: import("./services/agentRuns/registry").InstanceAgentRuns;
     public notePreviews = new NotePreviews();
     public syncPause = createSyncPauseService();
@@ -54,6 +55,8 @@ class Addon {
     public exporter = new InstanceExport();
     public images = new InstanceImages();
     public runtime = new BeaverInstance();
+    /** Remote attachment files recently reported missing (404); see attachmentSource.ts. */
+    public remoteMissingFiles = new Map<string, number>();
     public data: {
         alive: boolean;
         config: typeof config;

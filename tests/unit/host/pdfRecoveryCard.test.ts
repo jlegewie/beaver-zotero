@@ -1,0 +1,265 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
+vi.mock('../../../react/runtime/backgroundTasks', () => ({ getTasksForItem: () => [], subscribeToTasks: () => () => {} }));
+vi.mock('../../../react/runtime/windowRuntime', () => ({ tryGetWindowRuntime: () => undefined }));
+
+import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import type { PdfRecoveryJobSnapshot } from '../../../src/services/pdfRecovery/service';
+import {
+    paperPdfStates,
+    pdfRecoveryCardModel,
+    type PdfRecoveryPaper,
+} from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
+import { recoveryCandidates } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
+
+const SD = 'www.sciencedirect.com';
+
+const paper = (itemKey: string, needsPdf = true, siteHost = SD): PdfRecoveryPaper => ({
+    libraryId: 1,
+    itemKey,
+    siteHost,
+    needsPdf,
+    hasPdf: !needsPdf,
+});
+
+const job = (
+    phase: PdfRecoveryJobSnapshot['phase'],
+    states: string[],
+    extra: Partial<PdfRecoveryJobSnapshot> = {},
+    hosts: string[] = [],
+): PdfRecoveryJobSnapshot => ({
+    key: 'run-1',
+    phase,
+    items: states.map((state, index) => ({ libraryId: 1, itemKey: String.fromCharCode(65 + index), siteHost: hosts[index] ?? SD, state: state as any, inRun: true })),
+    ...extra,
+});
+
+function importAction(overrides: Record<string, any> = {}): AgentAction {
+    return {
+        id: overrides.id ?? 'action-1',
+        action_type: 'import_item',
+        status: overrides.status ?? 'applied',
+        proposed_data: {
+            source: { kind: 'identifier' },
+            oa_status: 'gold',
+            publisher_host: 'www.sciencedirect.com',
+            library_ref: 'u',
+            ...overrides.proposed_data,
+        },
+        result_data: overrides.result_data === null ? undefined : {
+            library_id: 1,
+            zotero_key: 'KEY1',
+            attachment_status: 'failed',
+            ...overrides.result_data,
+        },
+    } as unknown as AgentAction;
+}
+
+describe('pdfRecoveryCardModel', () => {
+    it('offers the papers that still need a PDF', () => {
+        const model = pdfRecoveryCardModel([paper('A'), paper('B'), paper('C', false)], null)!;
+        expect(model).toMatchObject({ state: 'offer', text: 'ScienceDirect blocked 2 PDFs', button: 'get' });
+        expect(model.fetch?.map((p) => p.itemKey)).toEqual(['A', 'B']);
+        expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B']);
+        expect(pdfRecoveryCardModel([paper('A')], null)!.text).toBe('ScienceDirect blocked 1 PDF');
+    });
+
+    it('shows nothing when no paper needs a PDF and no job ran', () => {
+        expect(pdfRecoveryCardModel([paper('A', false)], null)).toBeNull();
+        expect(pdfRecoveryCardModel([], null)).toBeNull();
+    });
+
+    it('offers again after an unfinished or cancelled check, as before it', () => {
+        for (const phase of ['interrupted', 'cancelled'] as const) {
+            expect(pdfRecoveryCardModel([paper('A')], job(phase, ['waiting']))!)
+                .toEqual(pdfRecoveryCardModel([paper('A')], null));
+        }
+    });
+
+    it('says which site it opens while the check runs, with no button', () => {
+        const checking = { host: SD, name: 'ScienceDirect', index: 1, count: 1 };
+        const model = pdfRecoveryCardModel([paper('A')], job('checking', ['waiting'], { checking }))!;
+        expect(model).toMatchObject({ state: 'checking', text: 'Opening ScienceDirect…' });
+        expect(model.button).toBeUndefined();
+        expect(pdfRecoveryCardModel([paper('A')], job('checking', ['waiting']))!.text).toBe('Opening the site…');
+    });
+
+    it('names every site a paper is waiting on, and which check comes when', () => {
+        const papers = [paper('A'), paper('W', true, 'onlinelibrary.wiley.com'), paper('S', true, 'papers.ssrn.com')];
+        expect(pdfRecoveryCardModel(papers.slice(0, 2), null)!.text).toBe('ScienceDirect and Wiley blocked 2 PDFs');
+        expect(pdfRecoveryCardModel(papers.slice(1, 2), null)!.text).toBe('Wiley blocked 1 PDF');
+        expect(pdfRecoveryCardModel(papers, null)!.text).toBe('3 sites blocked 3 PDFs');
+        const checking = { host: 'papers.ssrn.com', name: 'SSRN', index: 2, count: 3 };
+        expect(pdfRecoveryCardModel(papers, job('checking', ['added', 'waiting', 'waiting'], { checking }))!.text)
+            .toBe('Opening SSRN (2 of 3)…');
+        // A site only the window gets PDFs from: the window downloads them.
+        const downloads = { host: 'onlinelibrary.wiley.com', name: 'Wiley', index: 1, count: 1, downloads: true };
+        expect(pdfRecoveryCardModel(papers, job('checking', ['waiting', 'downloading', 'waiting'], { checking: downloads }))!)
+            .toMatchObject({ state: 'checking', text: 'Downloading from Wiley…' });
+    });
+
+    it('after an unfinished check, offers the papers still to check and the failed ones together', () => {
+        const hosts = [SD, 'onlinelibrary.wiley.com', 'papers.ssrn.com'];
+        const interrupted = job('interrupted', ['waiting', 'failed', 'added'], {}, hosts);
+        const papers = [paper('A'), paper('B', true, hosts[1]), paper('C', false, hosts[2])];
+        const model = pdfRecoveryCardModel(papers, interrupted)!;
+        expect(model).toMatchObject({ state: 'offer', text: 'ScienceDirect blocked 1 PDF · 1 failed', button: 'get' });
+        expect(model.fetch?.map((p) => p.itemKey)).toEqual(['A', 'B']);
+        expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B']);
+    });
+
+    it('names the site a paper left waiting had moved on to', () => {
+        const interrupted = job('interrupted', ['waiting'], {}, ['papers.ssrn.com']);
+        expect(pdfRecoveryCardModel([paper('A', true, 'www.thelancet.com')], interrupted)!.text).toBe('SSRN blocked 1 PDF');
+    });
+
+    it('offers a paper that needs its PDF only since the job finished, instead of the receipt', () => {
+        const finished = job('done', ['added']);
+        expect(pdfRecoveryCardModel([paper('A', false)], finished)!.state).toBe('done');
+        const model = pdfRecoveryCardModel([paper('A', false), paper('N', true, 'papers.ssrn.com')], finished)!;
+        expect(model).toMatchObject({ state: 'offer', text: 'SSRN blocked 1 PDF' });
+        expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['N']);
+    });
+
+    it('names only the sites whose check an offered paper still waits on', () => {
+        // ScienceDirect's paper failed for another reason; SSRN's is new since the job.
+        const model = pdfRecoveryCardModel([paper('A'), paper('N', true, 'papers.ssrn.com')], job('done', ['failed']))!;
+        expect(model).toMatchObject({ state: 'offer', text: 'SSRN blocked 1 PDF · 1 failed' });
+        expect(model.fetch?.map((p) => p.itemKey)).toEqual(['N', 'A']);
+        expect(model.rows.map((row) => [row.paper.itemKey, !!row.retry])).toEqual([['N', false], ['A', true]]);
+        // A failed paper attached by hand since is no longer counted or offered again.
+        const attached = pdfRecoveryCardModel([{ ...paper('A', false), hasPdf: true }, paper('N', true, 'papers.ssrn.com')], job('done', ['failed']))!;
+        expect(attached.text).toBe('SSRN blocked 1 PDF');
+        expect(attached.rows.map((row) => row.paper.itemKey)).toEqual(['N']);
+        // The paper left waiting got its PDF elsewhere meanwhile: its site is no longer named.
+        const interrupted = job('interrupted', ['waiting', 'failed'], {}, [SD, 'onlinelibrary.wiley.com']);
+        const after = pdfRecoveryCardModel([paper('A', false), paper('B', true, 'onlinelibrary.wiley.com'), paper('N', true, 'papers.ssrn.com')], interrupted)!;
+        expect(after.text).toBe('SSRN blocked 1 PDF · 1 failed');
+    });
+
+    it('counts only the papers this run fetches, and keeps listing a paper still waiting on a check', () => {
+        const items = job('downloading', ['added', 'failed', 'downloading']).items;
+        items[0].inRun = false;
+        items[1].inRun = false;
+        const model = pdfRecoveryCardModel(
+            [paper('A', false), paper('B'), paper('C'), paper('W', true, 'onlinelibrary.wiley.com')],
+            { ...job('downloading', []), items },
+        )!;
+        expect(model).toMatchObject({ text: 'Downloading PDFs · 0 of 1', progress: { done: 0, total: 1 } });
+        expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B', 'C', 'W']);
+    });
+
+    it('gives each paper its PDF state while downloading, and no row its own button', () => {
+        const model = pdfRecoveryCardModel([paper('A'), paper('B'), paper('C')], job('downloading', ['added', 'downloading', 'waiting']))!;
+        expect(model).toMatchObject({ state: 'downloading', text: 'Downloading PDFs · 1 of 3', progress: { done: 1, total: 3 } });
+        expect([...paperPdfStates(model).values()].map((state) => state.state)).toEqual(['added', 'downloading', 'waiting']);
+        const failing = pdfRecoveryCardModel([paper('A')], job('downloading', ['failed', 'downloading']))!;
+        expect(paperPdfStates(failing).get('1-A')).toMatchObject({ state: 'failed', actionable: false });
+    });
+
+    it('reports nothing once every PDF arrived, and offers Try again for the papers that failed', () => {
+        const done = pdfRecoveryCardModel([], job('done', ['added', 'added']))!;
+        expect(done).toMatchObject({ state: 'done' });
+        expect(done.text).toBeUndefined();
+        expect(done.button).toBeUndefined();
+        // Some added: the tray says how many did not, and tries them again; so does each row.
+        const partial = pdfRecoveryCardModel([paper('A', false), paper('B'), paper('C', false)], job('done', ['added', 'failed', 'added']))!;
+        expect(partial).toMatchObject({ text: 'Download failed', button: 'retry', fetch: [{ itemKey: 'B' }] });
+        expect(paperPdfStates(partial).get('1-B')).toMatchObject({ state: 'failed', actionable: true });
+        const allFailed = pdfRecoveryCardModel([paper('A'), paper('B')], job('done', ['failed', 'failed']))!;
+        expect(allFailed).toMatchObject({ text: '2 downloads failed', button: 'retry', fetch: [{ itemKey: 'A' }, { itemKey: 'B' }] });
+        // A paper the card can no longer get (its library excluded, or attached since) is not tried again.
+        expect(pdfRecoveryCardModel([paper('A', false), paper('B')], job('done', ['failed', 'failed']))!.fetch?.map((p) => p.itemKey)).toEqual(['B']);
+        expect(pdfRecoveryCardModel([paper('A', false)], job('done', ['failed']))!.button).toBeUndefined();
+        expect(pdfRecoveryCardModel([], job('done', ['failed']))!).toMatchObject({ text: 'Download failed' });
+    });
+});
+
+describe('the PDF state of an import card row', () => {
+    it('offers a blocked paper its own Get PDF, and leaves papers with nothing to report out', () => {
+        const states = paperPdfStates(pdfRecoveryCardModel([paper('A'), paper('B', false)], null));
+        expect([...states.entries()].map(([key, state]) => [key, state.state, state.actionable])).toEqual([['1-A', 'blocked', true]]);
+        expect(paperPdfStates(null).size).toBe(0);
+    });
+
+    it('offers no Get PDF on a row while a job runs', () => {
+        const checking = { host: SD, name: 'ScienceDirect', index: 1, count: 1 };
+        const model = pdfRecoveryCardModel([paper('A'), paper('W', true, 'onlinelibrary.wiley.com')], job('checking', ['waiting'], { checking }));
+        expect(paperPdfStates(model).get('1-W')).toMatchObject({ state: 'blocked', actionable: false });
+    });
+});
+
+describe('recoveryCandidates', () => {
+    it('takes applied open-access imports on a tested site', () => {
+        const result = recoveryCandidates([
+            importAction(),
+            importAction({ id: 'green', proposed_data: { oa_status: 'green' }, result_data: { zotero_key: 'K2' } }),
+            importAction({ id: 'other', proposed_data: { publisher_host: 'www.cell.com' }, result_data: { zotero_key: 'K3' } }),
+            importAction({ id: 'pending', status: 'pending', result_data: { zotero_key: 'K4' } }),
+            importAction({ id: 'none', result_data: null }),
+        ]);
+        expect(result).toEqual([{ libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'www.sciencedirect.com' }]);
+    });
+
+    it("takes each import's site, in the answer's order", () => {
+        const result = recoveryCandidates([
+            importAction({ id: 'wiley', proposed_data: { oa_status: 'hybrid', publisher_host: null }, result_data: { zotero_key: 'W1', blocked_host: 'onlinelibrary.wiley.com' } }),
+            importAction({ id: 'sd' }),
+            importAction({ id: 'ssrn', proposed_data: { oa_status: 'green', publisher_host: null }, result_data: { zotero_key: 'S1', blocked_host: 'papers.ssrn.com' } }),
+            importAction({ id: 'wiley2', proposed_data: { oa_status: 'gold', publisher_host: 'agupubs.onlinelibrary.wiley.com' }, result_data: { zotero_key: 'W2', blocked_host: 'onlinelibrary.wiley.com' } }),
+            // Failed at Wiley, but not on its check.
+            importAction({ id: 'wiley3', proposed_data: { oa_status: 'gold', publisher_host: 'onlinelibrary.wiley.com' }, result_data: { zotero_key: 'W3' } }),
+        ]);
+        expect(result.map((candidate) => [candidate.itemKey, candidate.siteHost])).toEqual([
+            ['W1', 'onlinelibrary.wiley.com'],
+            ['KEY1', 'www.sciencedirect.com'],
+            ['S1', 'papers.ssrn.com'],
+            ['W2', 'onlinelibrary.wiley.com'],
+        ]);
+    });
+
+    it("takes the site the download ran into when OpenAlex names none", () => {
+        const result = recoveryCandidates([
+            importAction({ proposed_data: { oa_status: 'hybrid', publisher_host: null }, result_data: { blocked_host: 'www.sciencedirect.com' } }),
+            importAction({ id: 'unknown', proposed_data: { oa_status: 'hybrid', publisher_host: null }, result_data: { zotero_key: 'K2' } }),
+        ]);
+        expect(result.map((candidate) => [candidate.itemKey, candidate.siteHost])).toEqual([['KEY1', 'www.sciencedirect.com']]);
+    });
+
+    it("takes the site this session's download ran into before the thread reloads with it", () => {
+        const blockedThisSession = vi.fn((libraryId: number, itemKey: string) => (
+            libraryId === 1 && itemKey === 'KEY1' ? 'www.sciencedirect.com' : undefined
+        ));
+        const result = recoveryCandidates([
+            importAction({ proposed_data: { oa_status: 'hybrid', publisher_host: null, library_ref: null } }),
+        ], blockedThisSession);
+        expect(result[0]?.siteHost).toBe('www.sciencedirect.com');
+        expect(blockedThisSession).toHaveBeenCalledWith(1, 'KEY1');
+    });
+
+    it("tries the publisher's site first and the repository's copy, with its page and version, after it", () => {
+        const pdf_candidates = [
+            { page_url: 'https://doi.org/10.1016/s2542-5196(25)00025-7', version: 'publishedVersion' },
+            { page_url: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' },
+        ];
+        const result = recoveryCandidates([
+            importAction({ proposed_data: { oa_status: 'gold', publisher_host: null, pdf_candidates }, result_data: { blocked_host: 'www.thelancet.com' } }),
+            // An import recorded before The Lancet was a recovery site: SSRN alone.
+            importAction({ id: 'old', proposed_data: { oa_status: 'gold', publisher_host: null, pdf_candidates }, result_data: { zotero_key: 'K2', blocked_host: 'papers.ssrn.com' } }),
+            // ScienceDirect's page is the item's own DOI link.
+            importAction({ id: 'sd', proposed_data: { pdf_candidates }, result_data: { zotero_key: 'K3' } }),
+        ]);
+        const ssrn = { siteHost: 'papers.ssrn.com', pageUrl: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' };
+        expect(result).toEqual([
+            { libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'www.thelancet.com', fallbacks: [ssrn] },
+            { libraryRef: 'u', libraryId: 1, itemKey: 'K2', ...ssrn },
+            { libraryRef: 'u', libraryId: 1, itemKey: 'K3', siteHost: 'www.sciencedirect.com', fallbacks: [ssrn] },
+        ]);
+    });
+
+    it('is empty for an answer without such imports', () => {
+        expect(recoveryCandidates([importAction({ proposed_data: { oa_status: 'closed' } })])).toEqual([]);
+        expect(recoveryCandidates([])).toEqual([]);
+    });
+});

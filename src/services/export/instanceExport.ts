@@ -363,6 +363,24 @@ export class InstanceExport {
         return renderNoteMarkdown(this.getRuntime(), content, textDirection);
     }
 
+    /**
+     * A source as the Markdown an export writes, returned instead of saved:
+     * Copy puts it on the clipboard, so copied citations, sources and links
+     * are those of a Markdown export. Item links point into the library.
+     */
+    async renderMarkdown(source: ExportSource, options: Pick<ExportRequest, 'styleId' | 'locale'> = {}): Promise<string> {
+        const citationService = this.citationService();
+        const runtime = this.getRuntime();
+        const doc = runtime.parseExportSource(source);
+        const { citations } = await formatExportCitations(doc, source.citations, citationService, {
+            styleId: options.styleId,
+            locale: options.locale,
+            liveCitations: false,
+        });
+        const bibliographyTitle = citations.styleClass === 'note' ? 'Bibliography' : 'References';
+        return runtime.writeMarkdown({ doc, citations, options: { linkItems: true, bibliographyTitle, frontMatter: null } }).markdown;
+    }
+
     private async choosePath(exportFormat: ExportFormat, title: string, context: ExportContext): Promise<string | null> {
         const format = FORMATS[exportFormat];
         const parent = context.window ?? Zotero.Beaver?.runtime?.resolveWindow(context.windowId)?.hostWindow;
@@ -642,7 +660,8 @@ export class InstanceExport {
             }
             case 'latex': {
                 const citationPackage = request.citationPackage === 'natbib' ? 'natbib' : 'biblatex';
-                const cited = citations.clusters.flatMap(cluster => cluster.items);
+                // Web pages are cited in the link form; their entries list them in the bibliography.
+                const cited = [...citations.clusters.flatMap(cluster => cluster.items), ...(citations.webPages ?? []).map(page => ({ id: page.id, uris: [page.url], itemData: page.itemData }))];
                 const bibliography = cited.length > 0
                     ? await buildBibliographyFile(cited, citationPackage === 'natbib' ? 'bibtex' : 'biblatex')
                     : null;

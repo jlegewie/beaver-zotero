@@ -18,7 +18,7 @@ import { atom, type Setter } from 'jotai/vanilla';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { Citation } from '@beaver/agent-core/types/citations';
-import type { AgentRun, ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
+import type { ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
 import type {
     WSAskUserQuestionRequest,
     WSBatchApprovalRequest,
@@ -92,9 +92,10 @@ export interface RunHost {
     reportMissingZoteroData(set: Setter, event: WSMissingZoteroDataEvent): void;
     /**
      * Ask whether to undo the applied actions among `actions`, which belong to
-     * the runs a retry removes. Returns 'skip' without asking when none was applied.
+     * the runs a retry removes; `tablesChanged` when those runs wrote a table.
+     * Returns 'skip' without asking when there is neither.
      */
-    confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
+    confirmUndo(actions: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult;
     notifyRunComplete(): void;
     notifyCreditConfirmation(event: WSCreditConfirmationRequest): void;
     notifyBatchApproval(event: WSBatchApprovalRequest): void;

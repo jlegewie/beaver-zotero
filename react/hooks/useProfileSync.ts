@@ -8,6 +8,33 @@ import { tryGetWindowRuntime } from '../runtime/windowRuntime';
 export const triggerProfileRefresh = () => Zotero.Beaver.account?.refresh(true);
 
 /**
+ * Returns a function that makes a window refresh the profile each time it
+ * regains focus, until `isPending` is false. For a change made on a billing
+ * page: Stripe confirms it by webhook, which can land a little after the user
+ * returns, so one refresh on return is not always enough. The listener lives
+ * on the window, not a component, so a card that unmounts meanwhile still
+ * clears; it goes with the renderer.
+ */
+export function refreshProfileOnReturnWhile(isPending: () => boolean): (win: Window) => void {
+    const refreshingWindows = new WeakSet<Window>();
+    return (win) => {
+        if (refreshingWindows.has(win)) return;
+        refreshingWindows.add(win);
+        const onFocus = () => {
+            // A closing renderer (window closed, plugin reloaded) no longer
+            // receives profile updates, so `isPending` would never clear.
+            if (!isPending() || !tryGetWindowRuntime()) {
+                win.removeEventListener('focus', onFocus);
+                refreshingWindows.delete(win);
+                return;
+            }
+            void triggerProfileRefresh();
+        };
+        win.addEventListener('focus', onFocus);
+    };
+}
+
+/**
  * Report whether this renderer shows Beaver, so the instance account can refresh
  * the profile often while Beaver is in use and rarely while it is hidden.
  */

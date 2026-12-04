@@ -143,15 +143,18 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
     },
     {
         key: 'start_project',
-        title: 'Start a research project',
-        subtitle: 'A collection of your papers, plus new ones Beaver finds',
+        title: 'Find sources for a new project',
+        subtitle: 'A new collection: your papers, plus new ones Beaver finds',
         actionId: 'builtin-start-project',
         attach: 'none',
         prompt: {
-            heading: 'What is the project about?',
-            hint: 'Type a topic or research question, or send as is and Beaver suggests topics from your library.',
+            heading: 'What should Beaver search for?',
+            hint: 'Type a topic or research question. Examples:',
         },
-        examples: [],
+        examples: [
+            { text: `Key papers on ${TOPIC_PLACEHOLDER}` },
+            { text: `Recent studies and reports on ${TOPIC_PLACEHOLDER}` },
+        ],
         completion: {
             tip: 'The project has its own collection. Attach a collection with @ and Beaver works on its papers.',
             docsUrl: `${DOCS_BASE_URL}/library-management`,

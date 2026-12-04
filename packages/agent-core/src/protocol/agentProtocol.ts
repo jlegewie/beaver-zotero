@@ -1883,6 +1883,12 @@ export interface WSResolvePopulationRequest extends WSBaseEvent {
      * ignored it.
      */
     exclude_item_ids?: string[] | null;
+    /**
+     * 'newest_first' sorts matches by date added, most recent first, before
+     * truncation to `max_items`. Omitted = oldest first. A handler that
+     * applies it MUST echo it in `order_applied`.
+     */
+    order?: 'newest_first' | null;
 }
 
 /** Response to resolve_population request */
@@ -1980,6 +1986,8 @@ export interface WSResolvePopulationResponse {
      * resolution of a request that asked for it; absent otherwise.
      */
     sibling_snapshots_skipped?: number | null;
+    /** Echoes the request's `order` when it was applied; absent otherwise. */
+    order_applied?: 'newest_first' | null;
     error?: string | null;
     error_code?: string | null;
     /** Available libraries (only included when error_code is 'library_not_found' or 'library_unavailable') */
@@ -3196,6 +3204,12 @@ export const CLIENT_FEATURES = {
      */
     POPULATION_ANY_CONDITIONS: 'population_any_conditions',
     /**
+     * `resolve_population` honors `order: 'newest_first'` and echoes it in
+     * `order_applied`, so a batch can take the most recently added N items of
+     * a larger population.
+     */
+    POPULATION_NEWEST: 'population_newest',
+    /**
      * This client answers `item_display_request`: the display fields of a
      * batch population, asked once when the batch starts so the receipt can
      * name the items each row stands for. A client without a handler drops
@@ -3287,6 +3301,20 @@ export const CLIENT_FEATURES = {
      * (`plan_id` with `limit`). Without it the backend offers no trial.
      */
     TABLE_FILL_TRIAL: 'table_fill_trial',
+    /**
+     * A resume of a parked run (`deferred_results`) that ends canceled always
+     * closes the parked run, whenever the cancel lands, so the client closes
+     * its cards on Stop (see `findOpenParkedRun`). Without it the backend
+     * leaves the parked run open when the resume is stopped before it runs.
+     */
+    STOP_CLOSES_PARKED_RUN: 'stop_closes_parked_run',
+    /**
+     * The client offers to recover the PDFs of open-access imports a site's
+     * human check stopped (`publisher_host`, `oa_status` on `import_item`),
+     * in a card under the answer. With it, the `create_items` result tells the
+     * model about that card instead of leaving the PDFs unexplained.
+     */
+    PDF_RECOVERY: 'pdf_recovery',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-/** Each hidden browser takes the next load outcome; prints log their order. */
-const state = { loads: [] as boolean[], created: 0, destroyed: 0, events: [] as string[] };
+/**
+ * Each hidden browser takes the next load outcome (`true` once none are left;
+ * an Error outcome is thrown); prints log their order.
+ */
+const state = { loads: [] as (boolean | undefined | Error)[], created: 0, destroyed: 0, events: [] as string[] };
 
 class FakeHiddenBrowser {
     browsingContext = {
@@ -15,7 +18,11 @@ class FakeHiddenBrowser {
         },
     };
     constructor() { state.created += 1; }
-    async load() { return state.loads.shift() ?? true; }
+    async load() {
+        const outcome = state.loads.length ? state.loads.shift() : true;
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+    }
     async waitForDocument() {}
     destroy() { state.destroyed += 1; }
 }
@@ -72,6 +79,25 @@ describe('printHtmlToPdf', () => {
         expect(files.has('/out/a.pdf')).toBe(true);
         expect(state.created).toBe(2);
         expect(state.destroyed).toBe(2);
+    });
+
+    it('prints at once when the load returns nothing, as on Zotero 7', async () => {
+        const { printHtmlToPdf } = await import('../../../src/services/export/printPdf');
+        state.loads = [undefined];
+        await printHtmlToPdf('<p>x</p>', '/out/z7-load.pdf', { title: 'Z7', page });
+        expect(files.has('/out/z7-load.pdf')).toBe(true);
+        expect(state.created).toBe(1);
+        expect(state.destroyed).toBe(1);
+    });
+
+    it('fails with the load error when the load throws, and destroys the browser', async () => {
+        const { printHtmlToPdf } = await import('../../../src/services/export/printPdf');
+        state.loads = [new Error('Hidden browser could not start')];
+        await expect(printHtmlToPdf('<p>x</p>', '/out/g.pdf', { title: 'G', page }))
+            .rejects.toThrow('Hidden browser could not start');
+        expect(state.created).toBe(1);
+        expect(state.destroyed).toBe(1);
+        expect(files.has('/out/g.pdf')).toBe(false);
     });
 
     it('loads HiddenBrowser from the Zotero 7 JSM when the ES module is missing', async () => {

@@ -55,6 +55,29 @@ export interface AckActionsResponse {
     skipped?: AckSkippedAction[];
 }
 
+/** The outcome of an import's background PDF fetch, as the backend's `attachment_resolved` event carries it. */
+export interface AttachmentResolvedReport {
+    thread_id?: string;
+    action_id?: string;
+    library_id: number;
+    zotero_key: string;
+    library_ref?: string;
+    attachment_status: 'available' | 'failed';
+    attachment_key?: string;
+    access_method?: string;
+    elapsed_ms?: number;
+    failure_reason?: string;
+    blocked_host?: string;
+    attempts?: Array<{ access_method?: string; host?: string; outcome: string; status?: number }>;
+}
+
+/**
+ * What became of an outcome reported outside a run. `pending`: the action is
+ * not recorded as applied with this item yet; report it again once its
+ * acknowledgement lands. The others are final.
+ */
+export type AttachmentResolutionOutcome = 'recorded' | 'pending' | 'other_item' | 'resolved' | 'not_found';
+
 export interface UpdateActionRequest {
     status?: ActionStatus;
     error_message?: string;
@@ -312,6 +335,17 @@ export class AgentActionsService extends ApiService {
         };
 
         return this.post<AckActionsResponse>('/api/v1/agent-actions/ack', request, options);
+    }
+
+    /**
+     * Store the outcome of the background PDF fetch of an import applied
+     * outside a run on its action: no run is there to take it.
+     */
+    async reportAttachmentResolved(
+        report: AttachmentResolvedReport & { action_id: string },
+        options?: RequestOptions,
+    ): Promise<{ outcome: AttachmentResolutionOutcome }> {
+        return this.post<{ outcome: AttachmentResolutionOutcome }>('/api/v1/agent-actions/attachment-resolved', report, options);
     }
 
     /**

@@ -852,6 +852,10 @@ export async function handleResolvePopulationRequest(
         const excludedKeys = excludedZoteroKeys(request.exclude_item_ids, library.libraryID);
         const hasExclusion = excludedKeys.size > 0;
 
+        // Newest-first lets a capped page hold the most recently added matches.
+        const newestFirst = request.order === 'newest_first';
+        const orderApplied = newestFirst ? { order_applied: 'newest_first' as const } : {};
+
         // Count-only: skip the id/order query. Unavailable when excluding —
         // which items to drop (and thus the count) is only knowable from the rows.
         if (maxItems === 0 && !hasExclusion) {
@@ -882,6 +886,9 @@ export async function handleResolvePopulationRequest(
                 standalone_attachments_included: includeStandalone,
                 ...siblingSnapshots,
                 excluded_count: 0,
+                // Order does not change a count; echoed so the caller can tell
+                // this build knew the field.
+                ...orderApplied,
             };
         }
 
@@ -892,9 +899,10 @@ export async function handleResolvePopulationRequest(
         const keptRows = hasExclusion
             ? rows.filter(row => !excludedKeys.has(row.key))
             : rows;
+        const direction = newestFirst ? -1 : 1;
         keptRows.sort((a, b) => {
-            if (a.dateAdded !== b.dateAdded) return a.dateAdded < b.dateAdded ? -1 : 1;
-            return a.itemID - b.itemID;
+            if (a.dateAdded !== b.dateAdded) return (a.dateAdded < b.dateAdded ? -1 : 1) * direction;
+            return (a.itemID - b.itemID) * direction;
         });
         const excludedCount = rows.length - keptRows.length;
 
@@ -940,6 +948,7 @@ export async function handleResolvePopulationRequest(
             // Always set, including 0. Presence tells the caller this build
             // applied `exclude_item_ids`.
             excluded_count: excludedCount,
+            ...orderApplied,
         };
     } catch (error) {
         logger(`handleResolvePopulationRequest: Error: ${error}`, 1);

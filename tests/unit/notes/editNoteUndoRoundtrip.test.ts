@@ -230,7 +230,7 @@ function makeAction(
     zoteroKey: string,
     oldString: string,
     newString: string,
-    operation: 'str_replace' | 'str_replace_all' | 'append' | 'rewrite' = 'str_replace',
+    operation: 'str_replace' | 'str_replace_all' | 'append' | 'rewrite' | 'insert_after' | 'insert_before' = 'str_replace',
     resultData?: EditNoteResultData,
 ): AgentAction {
     return {
@@ -367,7 +367,7 @@ async function applyEdit(opts: {
     noteHtml: string;
     oldString: string;
     newString: string;
-    operation?: 'str_replace' | 'str_replace_all' | 'append' | 'rewrite';
+    operation?: 'str_replace' | 'str_replace_all' | 'append' | 'rewrite' | 'insert_after' | 'insert_before';
     applyPMNormalization?: boolean;
 }): Promise<{
     item: ReturnType<typeof createMockNoteItem>;
@@ -1419,6 +1419,45 @@ describe('list editing edge cases', () => {
         const restored = await undoEdit(item, action);
         expect(restored).not.toContain('new content');
     });
+
+    it.each([
+        ['insert_after', '<li>\nSecond item\n</li><li>New item</li>'],
+        ['insert_before', '<li>New item</li><li>\nSecond item\n</li>'],
+    ] as const)('%s next to a compactly written item adds an item and undoes exactly', async (operation, applied) => {
+        const { item, action } = await applyEdit({
+            noteHtml: NOTE_WITH_LIST,
+            oldString: '<li>Second item</li>',
+            newString: '<li>New item</li>',
+            operation,
+        });
+        expect(item._getHtml()).toContain(applied);
+
+        const restored = await undoEdit(item, action);
+        expect(restored).toBe(stripDataCitationItems(NOTE_WITH_LIST));
+    });
+
+    it('a batch with a deletion and an insert next to a compactly written item undoes exactly', async () => {
+        Zotero.Libraries.get = vi.fn(() => ({ editable: true })) as any;
+        const item = createMockNoteItem(NOTE_WITH_LIST);
+        resolveNoteAsync(item);
+        const action = makeAction(1, 'TESTKEY', '', '');
+        action.action_type = 'edit_note_batch';
+        action.proposed_data = {
+            library_id: 1, zotero_key: 'TESTKEY',
+            edits: [
+                { index: 0, operation: 'str_replace', old_string: '<p>After the list.</p>', new_string: '' },
+                { index: 1, operation: 'insert_after', old_string: '<li>Third item</li>', new_string: '<li>Fourth item</li>' },
+            ],
+        } as any;
+        action.result_data = await executeEditNoteOrBatchAction(action);
+        action.status = 'applied';
+        expect(item._getHtml()).toContain('<li>\nThird item\n</li><li>Fourth item</li>');
+        expect(item._getHtml()).not.toContain('After the list.');
+
+        invalidateSimplificationCache('1-TESTKEY');
+        await undoEditNoteOrBatchAction(action);
+        expect(stripDataCitationItems(item._getHtml())).toBe(stripDataCitationItems(NOTE_WITH_LIST));
+    });
 });
 
 
@@ -2382,5 +2421,35 @@ describe('empty note batch apply and undo', () => {
         expect(item._getHtml()).toContain('<p>First content</p>');
         await undoEditNoteOrBatchAction(action);
         expect(item._getHtml()).toBe('');
+    });
+});
+
+describe('list inserts undone after the editor re-serializes the note', () => {
+    beforeEach(() => { Zotero.Libraries.get = vi.fn(() => ({ editable: true })) as any; });
+
+    async function applyReserializeUndo(note: string, edits: any[]) {
+        const item = createMockNoteItem(note);
+        resolveNoteAsync(item);
+        const action = makeAction(1, 'TESTKEY', '', '');
+        action.action_type = 'edit_note_batch';
+        action.proposed_data = { library_id: 1, zotero_key: 'TESTKEY', edits } as any;
+        action.result_data = await executeEditNoteOrBatchAction(action);
+        action.status = 'applied';
+        item._setHtml(normalizeNoteHtml(item._getHtml()));
+        const applied = item._getHtml();
+        invalidateSimplificationCache('1-TESTKEY');
+        await undoEditNoteOrBatchAction(action);
+        return { applied, restored: stripDataCitationItems(item._getHtml()) };
+    }
+
+    it.each([
+        ['a compact anchor', '<li>Second item</li>'],
+        ['an anchor as read_note shows it', '<li>\nSecond item\n</li>'],
+    ])('inserts an item after an item with %s and undoes exactly', async (_case, oldString) => {
+        const { applied, restored } = await applyReserializeUndo(NOTE_WITH_LIST, [
+            { index: 0, operation: 'insert_after', old_string: oldString, new_string: '<li>New item</li>' },
+        ]);
+        expect(applied).toContain('<li>\nSecond item\n</li>\n<li>\nNew item\n</li>\n<li>\nThird item');
+        expect(restored).toBe(stripDataCitationItems(NOTE_WITH_LIST));
     });
 });

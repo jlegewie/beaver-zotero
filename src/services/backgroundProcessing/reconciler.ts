@@ -7,7 +7,11 @@ import type { QueueDB } from '../backgroundQueue/jobExecutor';
 import { expectedExtractionSchemaVersion } from '../documentExtraction/shared/extractionSchemaVersions';
 import { getReadableContentKind } from '../documentExtraction/attachmentResolution';
 import { recordReadingOutcome } from '../documentExtraction/readingOutcome';
-import { loadAttachmentData, resolveAttachmentFileSource } from '../documentExtraction/attachmentSource';
+import {
+    forgetRemoteFileMissing,
+    loadAttachmentData,
+    resolveAttachmentFileSource,
+} from '../documentExtraction/attachmentSource';
 import {
     isLegacyRemoteIdentity,
     observeAttachmentSource,
@@ -327,6 +331,7 @@ export class ReconcilerService {
                 const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.zoteroKey);
                 if (item && item.parentID) await Zotero.Items.getAsync(item.parentID);
                 if (!item || safeIsInTrash(item) !== false || !isBackgroundProcessingLibraryEnabled(ref.libraryId)) continue;
+                forgetRemoteFileMissing(ref.libraryId, ref.zoteroKey);
                 const kind = getReadableContentKind(item);
                 if (kind === 'text') {
                     const attemptedAt = Date.now();

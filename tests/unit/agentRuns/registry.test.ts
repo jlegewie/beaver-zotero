@@ -218,7 +218,7 @@ describe('the host of a session that runs for a window', () => {
         expect(host.getUserId()).toBeNull();
         expect(host.agentActions()).toEqual([]);
         expect(host.navigationSeq()).toBe(-1);
-        expect(host.confirmUndo([], [])).toBe('cancel');
+        expect(host.confirmUndo([], false)).toBe('cancel');
         const part = { part_kind: 'tool-return' } as any;
         expect(await host.upgradeToolReturn(part, null)).toBe(part);
         // Nothing left to show a notification for.

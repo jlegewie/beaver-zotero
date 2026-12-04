@@ -41,6 +41,7 @@
     "./src/parse/markdown.ts",
     "./src/citations/citationTargets.ts",
     "./src/citations/externalCsl.ts",
+    "./src/citations/webPages.ts",
     "./src/citations/inlineHtml.ts",
     "./src/citations/noteIndices.ts",
     "./src/citations/citationNotes.ts",

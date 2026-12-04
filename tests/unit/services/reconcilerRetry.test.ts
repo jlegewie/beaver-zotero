@@ -21,6 +21,7 @@ vi.mock('../../../src/services/documentExtraction/attachmentResolution', () => (
 }));
 vi.mock('../../../src/services/documentExtraction/attachmentSource', () => ({
     resolveAttachmentFileSource: mocks.resolveAttachmentFileSource,
+    forgetRemoteFileMissing: vi.fn(),
 }));
 vi.mock('../../../src/services/documentFileIdentity', () => ({
     getFileSignature: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('../../../src/services/ocr/enqueueOcr', () => ({
 }));
 
 import { ReconcilerService } from '../../../src/services/backgroundProcessing/reconciler';
+import { forgetRemoteFileMissing } from '../../../src/services/documentExtraction/attachmentSource';
 import { OCR_ENGINE_VERSION, OCR_PRIORITY_ON_DEMAND } from '../../../src/services/ocr/constants';
 
 const ENTITLED = { hasOcrAccess: true, hasSearchIndexAccess: true };
@@ -394,6 +396,8 @@ describe('ReconcilerService.retryAttachments', () => {
         expect(await db.getBackgroundDeadLetters()).toEqual([]);
         // The cache remembers terminal verdicts; a retry must not re-read one.
         expect(invalidate).toHaveBeenCalledWith(1, 'CRASHED1');
+        // Nor may it reuse a remembered 404 without asking the server again.
+        expect(forgetRemoteFileMissing).toHaveBeenCalledWith(1, 'CRASHED1');
         const row = await db.getAttachmentProcessingState(1, 'CRASHED1');
         expect(row).toMatchObject({ extractStatus: null, lastError: 'user_retry' });
         expect((await db.getBackgroundQueueStats(Date.now())).byJobType.document_extract ?? 0).toBe(1);

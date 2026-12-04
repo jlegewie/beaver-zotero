@@ -98,7 +98,7 @@ import {
     wsReconnectingAtom,
     wsRetryAtom,
 } from '@beaver/agent-core/run-state/atoms';
-import { isJobDeferral } from '@beaver/agent-core/protocol/jobCallProtocol';
+import { isJobDeferral, type WSJobWaitResponse } from '@beaver/agent-core/protocol/jobCallProtocol';
 import { jobWaitAtom, settleJobWait } from './jobWait';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { CITATION_TAG_PATTERN } from '@beaver/agent-core/citations/citationGrammar';
@@ -140,7 +140,7 @@ import {
     removePendingTableCardAtom,
     removePendingTableCardForToolCallAtom,
 } from '@beaver/agent-core/run-state/pendingTableCards';
-import { openParkedRunAtom, type OpenParkedRun } from '@beaver/agent-core/run-state/parkedRun';
+import { findOpenParkedRun, openParkedRunAtom, resendableParkedAnswer, type OpenParkedRun } from '@beaver/agent-core/run-state/parkedRun';
 import {
     addLiveCardAnswerAtom,
     carryLiveAnswersIntoParkedRunAtom,
@@ -157,7 +157,7 @@ import {
 } from './parkedRuns';
 import { isCreateCard, isFillCard } from '@beaver/agent-core/protocol/tableCardProtocol';
 import type { WSTableCardRequest, WSTableCardResponse, WSTableCardStale } from '@beaver/agent-core/protocol/tableCardProtocol';
-import { tableRecordFromMetadata } from '@beaver/agent-core/run-state/tableResults';
+import { removedRunsWroteTables, tableRecordFromMetadata } from '@beaver/agent-core/run-state/tableResults';
 import { readCreditThreshold } from '../../utils/creditThreshold';
 import { isToolResultView } from '@beaver/agent-core/run-state/toolResultViews';
 import { selectLiveBatchProgress } from '@beaver/agent-core/run-state/batchProgress';
@@ -2480,13 +2480,19 @@ interface RegenerateRunOptions {
     walkResumeChain: boolean;
     /** Replacement prompt; defaults to the target run's own prompt. */
     editedPrompt?: BeaverAgentPrompt;
+    /**
+     * Resume rather than retry: the target is the failed last run of an
+     * answer to a parked run's cards, which is sent to that run again.
+     */
+    resendParkedAnswers?: boolean;
     /** Failure message for the generic error card. */
     failureMessage: string;
 }
 
 /**
  * Regenerate a response from a specific run. The single implementation behind
- * every user-driven retry (retry button, error-card retry, edit-and-retry).
+ * every user-driven retry (retry button, error-card retry, edit-and-retry),
+ * and behind resuming a failed answer to a parked run's cards.
  *
  * Flow:
  * 1. Find the run to regenerate from (canceling it first if still live)
@@ -2505,7 +2511,7 @@ async function startRegenerateRunOwned(
     runId: string,
     options: RegenerateRunOptions,
 ): Promise<void> {
-    const { logPrefix, walkResumeChain, editedPrompt, failureMessage } = options;
+    const { logPrefix, walkResumeChain, editedPrompt, resendParkedAnswers = false, failureMessage } = options;
     logger(`${logPrefix}: Regenerating from run ${runId}`, 1);
 
     // One retry at a time: retry controls of other runs stay clickable while
@@ -2570,6 +2576,12 @@ async function startRegenerateRunOwned(
 
         if (!targetRun) {
             logger(`${logPrefix}: Run ${runId} not found`, 1);
+            return;
+        }
+        // A resume replaces only the failed runs that end the thread; a run
+        // started since is not one of them, and is left running.
+        if (resendParkedAnswers && activeRun) {
+            logger(`${logPrefix}: Run ${activeRun.id} started since; not resuming ${runId}`, 1);
             return;
         }
 
@@ -2725,6 +2737,26 @@ async function startRegenerateRunOwned(
             }
         }
 
+        // Resuming a failed answer to a parked run's cards replaces the answer
+        // and its failed continuations, which must still end the thread, and
+        // sends what the parked run still waits on.
+        if (resendParkedAnswers) {
+            const answer = resendableParkedAnswer(targetRun, threadRuns);
+            const answerIndex = answer ? threadRuns.indexOf(answer) : -1;
+            if (!answer || !Object.keys(openParkedAnswers(answer.user_prompt, findOpenParkedRun(threadRuns.slice(0, answerIndex)))).length) {
+                logger(`${logPrefix}: Run ${targetRun.id} cannot be resumed with its answers`, 1);
+                session.host.notify(set, {
+                    type: 'warning',
+                    title: 'Cannot try again',
+                    text: 'This response can no longer continue from where it stopped. Use Start over to run it again from your message.',
+                    expire: true,
+                });
+                return;
+            }
+            targetRun = answer;
+            runIndex = answerIndex;
+        }
+
         // Get thread ID from the target run (may not be set in currentThreadIdAtom yet).
         // Deliberately read after the cancel above: a first run's `thread` event
         // can land during that flush, and reading earlier would miss the id and
@@ -2748,8 +2780,9 @@ async function startRegenerateRunOwned(
         // the consent and must precede the truncate POST: a user who cancels
         // preserves history and leaves any canceled response stopped. Undo executes after the
         // backend confirms, so a failed POST changes nothing. With nothing to
-        // undo, the host returns 'skip' without asking.
-        const confirmResult: UndoConfirmResult = session.host.confirmUndo(actionsInRemovedRuns, removedRuns, options.window);
+        // undo and no table written, the host returns 'skip' without asking.
+        const tablesChanged = removedRunsWroteTables(threadRuns, new Set(runIdsToRemove));
+        const confirmResult: UndoConfirmResult = session.host.confirmUndo(actionsInRemovedRuns, tablesChanged, options.window);
         if (confirmResult === 'cancel') {
             return;
         }
@@ -2843,17 +2876,34 @@ async function startRegenerateRunOwned(
         );
         session.host.citationsChanged(set);
 
+        // The answers resent, in place of the stored prompt; set before the
+        // reset, which keeps the parked run's other cards open as a resume does.
+        let replacementPrompt = editedPrompt ?? targetRun.user_prompt;
+        if (resendParkedAnswers) {
+            const agent = Zotero.Beaver?.tableFills?.agent;
+            const answers = Object.fromEntries(
+                Object.entries(openParkedAnswers(targetRun.user_prompt, get(openParkedRunAtom))).map(([id, answer]) =>
+                    [id, isJobWaitAnswer(answer) && agent ? agent.resendAnswer(answer) : answer]),
+            );
+            if (!Object.keys(answers).length) throw new Error('The parked run is no longer open');
+            replacementPrompt = { content: '', deferred_results: answers, resumes_run_id: targetRun.user_prompt.resumes_run_id };
+            set(parkedAnswersInFlightAtom, new Set(Object.keys(answers)));
+            const wait = get(jobWaitAtom);
+            if (wait && wait.toolCallId in answers) set(jobWaitAtom, null);
+        }
+
         // Reset WS state and set pending
-        set(prepareForNewRunAtom);
+        set(prepareForNewRunAtom, { keepParkedCards: resendParkedAnswers });
         set(isWSChatPendingAtom, true);
 
         // Build model selection options
         const modelOptions = buildModelSelectionOptions(model);
-        const customInstructions = getPref('customInstructions') || undefined;
+        // A resume sends no custom instructions (`startParkedResumeOwned`).
+        const customInstructions = resendParkedAnswers ? undefined : getPref('customInstructions') || undefined;
 
         // Create new AgentRun shell with the replacement prompt
         const { run: newRun, request } = createAgentRunShell(
-            editedPrompt ?? targetRun.user_prompt,
+            replacementPrompt,
             threadId,
             userId,
             model.name,
@@ -2990,14 +3040,28 @@ export const resumeFromRunAtom = sessionAction('resumeFromRun',
     async (
         get,
         set,
-        params: string | { runId: string; userMessage?: string },
+        params: string | { runId: string; userMessage?: string; window?: Window },
     ) => {
         const session = sessionOf(get);
-        // A bare id from the callers that have nothing to add (the error
-        // card's resume button), or the object form from the continue card,
-        // which may carry what the user typed.
-        const { runId, userMessage } =
-            typeof params === 'string' ? { runId: params, userMessage: undefined } : params;
+        // A bare id from the callers that have nothing to add, or the object
+        // form from the error card and the continue card, which may carry
+        // what the user typed.
+        const { runId, userMessage, window } =
+            typeof params === 'string' ? { runId: params, userMessage: undefined, window: undefined } : params;
+        // A failed answer to a parked run's cards that cannot itself be
+        // continued: send its answers to the parked run again.
+        const runs = get(allRunsAtom);
+        const failedRun = runs.find(run => run.id === runId);
+        if (failedRun && !failedRun.error?.is_resumable && resendableParkedAnswer(failedRun, runs)) {
+            await startRegenerateRun(session, get, set, runId, {
+                window,
+                logPrefix: 'resumeFromRunAtom',
+                walkResumeChain: false,
+                resendParkedAnswers: true,
+                failureMessage: 'Failed to resume run',
+            });
+            return;
+        }
         await startContinuationRun(session, get, set, runId, {
             requireResumable: true,
             trigger: 'user',
@@ -3062,8 +3126,8 @@ export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocall
     // its reattach goes on only to deliver the cancel.
     set(wsReconnectingAtom, null);
     // Close the run's cards (for parallel tool calls that were awaiting the
-    // user). A resume stopped before it ran its tools leaves the parked run
-    // open, and its cards stay.
+    // user). A stopped resume closes the parked run it resumed, and its cards
+    // with it (`findOpenParkedRun`).
     set(parkedAnswerQueueAtom, new Map());
     settleLiveCardAnswers(set, false);
     settleRunCards(get, set);
@@ -3088,6 +3152,14 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
     // back. Until the server confirms, the chat waits for it.
     const activeRun = get(activeRunAtom);
     const stopIsHeld = !!activeRun && isRunActive(activeRun) && session.agentService.isReattaching(activeRun.id);
+    // A run stopped before the server named its thread (`onThread`) can still
+    // be saved as the thread's latest run: the next send accepts it as the
+    // tail, as it does once `onThread` has claimed the run.
+    const threadId = get(currentThreadIdAtom);
+    const admission = get(threadAdmissionAtom);
+    if (activeRun && isRunActive(activeRun) && threadId && admission?.threadId === threadId && !admission.unconfirmedRunId) {
+        setAdmission(set, threadId, admission.tailRunId, admission.activity, activeRun.id, admission.reason);
+    }
     // The stopped run no longer waits on its fill (its abort stops it), and
     // the run's own end is not heard once its callbacks are revoked.
     if (activeRun && get(jobWaitAtom)?.runId === activeRun.id) set(jobWaitAtom, null);
@@ -3748,6 +3820,23 @@ export const flushParkedAnswersAtom = sessionAction('flushParkedAnswers',async (
         if (get(parkedAnswerQueueAtom).size > 0) scheduleParkedAnswerFlush(session);
     }
 });
+
+function isJobWaitAnswer(answer: ParkedCardAnswer): answer is WSJobWaitResponse {
+    return answer.type === 'job_wait_response';
+}
+
+/**
+ * The answers of a retried resume that can be sent again: those to cards of
+ * `open` still open, leaving out any that name an item of a library excluded
+ * since; their cards stay open. A job call's result is filtered as it leaves
+ * (`resendAnswer`). Empty when `open` is not the run the resume answered.
+ */
+function openParkedAnswers(prompt: BeaverAgentPrompt, open: OpenParkedRun | null): Record<string, ParkedCardAnswer> {
+    const fills = Zotero.Beaver?.tableFills;
+    if (!fills || !open || open.runId !== prompt.resumes_run_id) return {};
+    return Object.fromEntries(Object.entries(prompt.deferred_results ?? {}).filter(([toolCallId, answer]) =>
+        open.toolCallIds.has(toolCallId) && (isJobWaitAnswer(answer) || fills.sendable(answer))));
+}
 
 /**
  * Start the run that resumes a parked run with the user's answers. Returns

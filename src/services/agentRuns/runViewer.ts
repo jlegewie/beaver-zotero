@@ -17,7 +17,7 @@ import type { Setter } from 'jotai/vanilla';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import type { Citation } from '@beaver/agent-core/types/citations';
-import type { AgentRun, ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
+import type { ToolCallPart, ToolReturnPart } from '@beaver/agent-core/agents/types';
 import type {
     FeatureCreditGrant,
     WSDeferredApprovalRequest,
@@ -59,7 +59,7 @@ export interface RunViewer extends NotificationTarget {
     notify(gate: RunGate, notice: RunNotice): void;
     addWarning(gate: RunGate, warning: RunWarningInput): void;
     reportMissingZoteroData(gate: RunGate, event: WSMissingZoteroDataEvent): void;
-    confirmUndo(actions: AgentAction[], removedRuns: readonly AgentRun[], win?: Window): UndoConfirmResult;
+    confirmUndo(actions: AgentAction[], tablesChanged: boolean, win?: Window): UndoConfirmResult;
 
     // --- Window-side effects -----------------------------------------------
     /** Refresh the note diff previews a new approval affects. */
@@ -139,7 +139,7 @@ export function createViewerRunHost(
         notify: (set, notice) => viewer()?.notify(gate(set), notice),
         addWarning: (set, warning) => viewer()?.addWarning(gate(set), warning),
         reportMissingZoteroData: (set, event) => viewer()?.reportMissingZoteroData(gate(set), event),
-        confirmUndo: (actions, removedRuns, win) => viewer()?.confirmUndo(actions, removedRuns, win) ?? 'cancel',
+        confirmUndo: (actions, tablesChanged, win) => viewer()?.confirmUndo(actions, tablesChanged, win) ?? 'cancel',
         notifyRunComplete: () => withTarget((target) => notifyRunComplete(target)),
         notifyCreditConfirmation: (event) => withTarget((target) => notifyCreditConfirmation(target, event)),
         notifyBatchApproval: (event) => withTarget((target) => notifyBatchApproval(target, event)),

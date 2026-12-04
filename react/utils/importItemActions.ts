@@ -7,17 +7,35 @@ export type { ImportBatchExecuteResult, ImportBatchUndoResult } from '../../src/
 
 type ExecuteOptions = NonNullable<Parameters<typeof operations.executeImportItemActions>[1]>;
 
+/** Where an import that names no library goes. */
+export interface ImportTarget {
+    libraryId: number;
+    collectionId: number | null;
+}
+
 /**
  * The UI context's target, for actions that name no library (citation imports):
  * the library being viewed and, in the library tab, the selected collection.
  */
-async function withContextTarget(options: ExecuteOptions): Promise<ExecuteOptions> {
+export async function captureImportTarget(): Promise<ImportTarget> {
     const win = getContextWindow();
+    // Read before the library lookup awaits, so both come from the view at the click.
+    const collectionId = getLibraryViewCollection(win)?.id ?? null;
     const context = await getZoteroTargetContext(win);
     return {
+        libraryId: context.targetLibraryId ?? Zotero.Libraries.userLibraryID,
+        collectionId,
+    };
+}
+
+/** Fills in the target the caller left out; a target captured earlier (a null collection included) stands. */
+async function withContextTarget(options: ExecuteOptions): Promise<ExecuteOptions> {
+    if (options.libraryId !== undefined && options.collectionId !== undefined) return options;
+    const target = await captureImportTarget();
+    return {
         ...options,
-        libraryId: options.libraryId ?? context.targetLibraryId ?? Zotero.Libraries.userLibraryID,
-        collectionId: options.collectionId ?? getLibraryViewCollection(win)?.id ?? null,
+        libraryId: options.libraryId ?? target.libraryId,
+        collectionId: options.collectionId !== undefined ? options.collectionId : target.collectionId,
     };
 }
 
@@ -26,7 +44,8 @@ export async function executeImportItemActions(
     options: ExecuteOptions = {},
 ): ReturnType<typeof operations.executeImportItemActions> {
     const owner = captureWindowMutationOptions();
-    const resolved = await withContextTarget({ ...options, onAttachmentResolved: captureAttachmentCompletion() });
+    // Each fetch's outcome is stored on its action from the plugin (no run is there to take it).
+    const resolved = await withContextTarget(options);
     return runWindowOperation('executeImportItemActions', [actions, resolved], owner);
 }
 

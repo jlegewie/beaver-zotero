@@ -1071,7 +1071,8 @@ describe('retry via synchronous truncation', () => {
             } as any);
         }
 
-        const TABLES_NOTE = 'Changes to tables are kept. To go back, use Version history in the table.';
+        const TABLES_NOTE = 'This response created or filled tables. Retrying leaves those tables unchanged, '
+            + 'but Beaver might create or fill a table again.';
 
         it('notes that tables are kept when the dialog lists other changes', async () => {
             chatStore().set(threadRunsAtom, [makeRun('a'), makeTableRun('b')]);
@@ -1097,15 +1098,209 @@ describe('retry via synchronous truncation', () => {
             expect(promptConfirmMock.mock.calls[0][0].text).not.toContain('tables');
         });
 
-        it('retries without a dialog when the only changes are to tables', async () => {
+        it('asks before retrying a response whose only changes are to tables', async () => {
             chatStore().set(threadRunsAtom, [makeRun('a'), makeTableRun('b')]);
             truncateMock.mockImplementation(async (_thread, ids) => okReport(ids));
+            promptConfirmMock.mockReturnValue(0); // 'Retry'
 
             await store.set(regenerateFromRunAtom, { runId: 'b' });
 
-            expect(promptConfirmMock).not.toHaveBeenCalled();
+            expect(promptConfirmMock).toHaveBeenCalledOnce();
+            const options = promptConfirmMock.mock.calls[0][0];
+            expect(options.text).toContain(TABLES_NOTE);
+            expect(options.text).not.toMatch(/credit|cost/i);
+            expect(options.button0).toBe('Retry');
+            expect(options.button2).toBeUndefined();
             expect(connectMock).toHaveBeenCalled();
             expect(threadRunIds()).toEqual(['a']);
+        });
+
+        it('leaves the thread intact when that confirmation is canceled', async () => {
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeTableRun('b')]);
+            promptConfirmMock.mockReturnValue(1); // cancel, also Escape
+
+            await store.set(regenerateFromRunAtom, { runId: 'b' });
+
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(threadRunIds()).toEqual(['a', 'b']);
+            expect(store.get(isWSChatPendingAtom)).toBe(false);
+        });
+    });
+
+    describe('a failed answer to a parked run\'s cards', () => {
+        const ANSWER = { type: 'ask_user_question_response', question_id: 'q-1', answers: ['Yes'] };
+        const JOB_ANSWER = { type: 'job_wait_response', request_id: 'resume-tc-job', job_id: 'job-1', status: 'done', result: { kind: 'table_fill' } };
+
+        /** A run that parked on a question and a fill, after writing a table. */
+        function makeParkedRun(id: string): AgentRun {
+            const deferral = (toolCallId: string, kind: string) => ({
+                kind, tool_call_id: toolCallId, tool_name: kind, correlation_id: `corr-${toolCallId}`,
+                request: { toolcall_id: toolCallId, question_id: 'q-1' },
+            });
+            return makeRun(id, {
+                status: 'parked',
+                model_messages: [
+                    { kind: 'response', parts: [{ part_kind: 'tool-call', tool_name: 'create_table', tool_call_id: 'tc-create', args: {} }] },
+                    {
+                        kind: 'request',
+                        parts: [{
+                            part_kind: 'tool-return', tool_name: 'create_table', tool_call_id: 'tc-create', content: { ok: true },
+                            metadata: { view: { view_type: 'table', record: { reference: { kind: 'table', key: 'TABLE001', title: 'Papers' } } } },
+                        }],
+                    },
+                    {
+                        kind: 'response',
+                        parts: [
+                            { part_kind: 'tool-call', tool_name: 'ask_user_question', tool_call_id: 'tc-q', args: {} },
+                            { part_kind: 'tool-call', tool_name: 'fill_table', tool_call_id: 'tc-job', args: {} },
+                        ],
+                    },
+                ],
+                parked: {
+                    version: 1, parked_at: '2026-11-28T10:00:00Z', reason: 'timeout',
+                    requests: [deferral('tc-q', 'ask_user_question'), deferral('tc-job', 'table_fill')],
+                },
+            } as any);
+        }
+
+        function makeAnswerRun(id: string, deferredResults: Record<string, any>): AgentRun {
+            return makeRun(id, {
+                status: 'error',
+                error: { type: 'authentication_error', message: '401' },
+                user_prompt: { content: '', resumes_run_id: 'parked', deferred_results: deferredResults },
+            } as any);
+        }
+
+        beforeEach(() => {
+            truncateMock.mockImplementation(async (_thread, ids) => okReport(ids));
+            (Zotero as any).Beaver.tableFills = { sendable: () => true, agent: { resendAnswer: (answer: unknown) => answer } };
+        });
+
+        it('Retry starts the whole response over, after asking about its table', async () => {
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeParkedRun('parked'), makeAnswerRun('answer', { 'tc-q': ANSWER })]);
+            promptConfirmMock.mockReturnValue(0); // Retry
+
+            await store.set(regenerateFromRunAtom, { runId: 'answer' });
+
+            expect(promptConfirmMock.mock.calls[0][0].text).toContain('created or filled tables');
+            expect(truncateMock).toHaveBeenCalledWith('thread-1', ['parked', 'answer'], 'a');
+            expect(sentRequest().user_prompt).toEqual({ content: 'prompt for parked' });
+        });
+
+        it('Retry of a response that finished after its cards starts it over', async () => {
+            const answer = { ...makeAnswerRun('answer', { 'tc-q': ANSWER }), status: 'completed', error: undefined } as AgentRun;
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeParkedRun('parked'), answer]);
+            promptConfirmMock.mockReturnValue(0); // Retry
+
+            await store.set(regenerateFromRunAtom, { runId: 'answer' });
+
+            expect(truncateMock).toHaveBeenCalledWith('thread-1', ['parked', 'answer'], 'a');
+            expect(sentRequest().user_prompt.content).toBe('prompt for parked');
+        });
+
+        it('Resume removes only the answer and sends it to the parked run again', async () => {
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeParkedRun('parked'), makeAnswerRun('answer', { 'tc-q': ANSWER })]);
+
+            await store.set(resumeFromRunAtom, { runId: 'answer' });
+
+            // The parked run wrote a table, but it is not removed: no dialog.
+            expect(promptConfirmMock).not.toHaveBeenCalled();
+            expect(truncateMock).toHaveBeenCalledWith('thread-1', ['answer'], 'parked');
+            expect(threadRunIds()).toEqual(['a', 'parked']);
+            const request = sentRequest();
+            expect(request.expected_tail_run_id).toBe('parked');
+            expect(request.retry_trigger).toBe('user');
+            expect(request.user_prompt).toEqual({ content: '', deferred_results: { 'tc-q': ANSWER }, resumes_run_id: 'parked' });
+        });
+
+        it('asks first when the failed answer created the table its approval was for', async () => {
+            // The answer approved a create_table call parked with the question; it
+            // may have run before the answer failed.
+            const answer = makeAnswerRun('answer', { 'tc-q': ANSWER, 'tc-approved': { type: 'table_card_response', card_id: 'card-1', approved: true } });
+            const parked = makeParkedRun('parked');
+            (parked.model_messages[2] as any).parts.push({ part_kind: 'tool-call', tool_name: 'create_table', tool_call_id: 'tc-approved', args: {} });
+            chatStore().set(threadRunsAtom, [makeRun('a'), parked, answer]);
+            promptConfirmMock.mockReturnValue(1); // cancel
+
+            await store.set(resumeFromRunAtom, { runId: 'answer' });
+
+            expect(promptConfirmMock).toHaveBeenCalledOnce();
+            expect(promptConfirmMock.mock.calls[0][0].text).toContain('created or filled tables');
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(threadRunIds()).toEqual(['a', 'parked', 'answer']);
+        });
+
+        it('resumes from the answer when the continuation of it failed too', async () => {
+            const continuation = makeRun('continued', {
+                status: 'error',
+                user_prompt: { content: '', is_resume: true, resumes_run_id: 'answer' },
+            });
+            chatStore().set(threadRunsAtom, [
+                makeRun('a'), makeParkedRun('parked'), makeAnswerRun('answer', { 'tc-q': ANSWER }), continuation,
+            ]);
+
+            await store.set(resumeFromRunAtom, { runId: 'continued' });
+
+            expect(truncateMock).toHaveBeenCalledWith('thread-1', ['answer', 'continued'], 'parked');
+            expect(sentRequest().user_prompt.deferred_results).toEqual({ 'tc-q': ANSWER });
+            expect(sentRequest().user_prompt.resumes_run_id).toBe('parked');
+        });
+
+        it('sends a fill result again as it may leave the device now', async () => {
+            const resendAnswer = vi.fn((answer: any) => ({ ...answer, result: { kind: 'table_fill', refiltered: true } }));
+            (Zotero as any).Beaver.tableFills = { sendable: () => true, agent: { resendAnswer } };
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeParkedRun('parked'), makeAnswerRun('answer', { 'tc-job': JOB_ANSWER })]);
+
+            await store.set(resumeFromRunAtom, { runId: 'answer' });
+
+            expect(resendAnswer).toHaveBeenCalledWith(JOB_ANSWER);
+            expect(sentRequest().user_prompt.deferred_results['tc-job'].result).toEqual({ kind: 'table_fill', refiltered: true });
+        });
+
+        it('leaves out an answer that names an item of a library excluded since, keeping its card open', async () => {
+            const EXCLUDED = { type: 'table_card_response', card_id: 'card-1', approved: true, sources: [{ type: 'items', ids: ['g7-EXCLUDED'] }] };
+            (Zotero as any).Beaver.tableFills.sendable = (value: unknown) => !JSON.stringify(value).includes('g7-');
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeParkedRun('parked'), makeAnswerRun('answer', { 'tc-q': ANSWER, 'tc-job': EXCLUDED })]);
+
+            await store.set(resumeFromRunAtom, { runId: 'answer' });
+
+            expect(sentRequest().user_prompt.deferred_results).toEqual({ 'tc-q': ANSWER });
+            expect(JSON.stringify(sentRequest())).not.toContain('g7-EXCLUDED');
+        });
+
+        it('leaves a later response alone when asked to resume an earlier failed answer', async () => {
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeParkedRun('parked'), makeAnswerRun('answer', { 'tc-q': ANSWER }), makeRun('later')]);
+
+            await store.set(resumeFromRunAtom, { runId: 'answer' });
+
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(threadRunIds()).toEqual(['a', 'parked', 'answer', 'later']);
+        });
+
+        it('does nothing when the parked run is no longer open', async () => {
+            const closed = { ...makeParkedRun('parked'), status: 'completed', parked: undefined } as AgentRun;
+            chatStore().set(threadRunsAtom, [makeRun('a'), closed, makeAnswerRun('answer', { 'tc-q': ANSWER })]);
+
+            await store.set(resumeFromRunAtom, { runId: 'answer' });
+
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(threadRunIds()).toEqual(['a', 'parked', 'answer']);
+        });
+
+        it('refuses, removing nothing, when no answer may be sent again', async () => {
+            (Zotero as any).Beaver.tableFills.sendable = () => false;
+            chatStore().set(threadRunsAtom, [makeRun('a'), makeParkedRun('parked'), makeAnswerRun('answer', { 'tc-q': ANSWER })]);
+
+            await store.set(resumeFromRunAtom, { runId: 'answer' });
+
+            expect(truncateMock).not.toHaveBeenCalled();
+            expect(connectMock).not.toHaveBeenCalled();
+            expect(threadRunIds()).toEqual(['a', 'parked', 'answer']);
+            expect(popupTitles()).toContain('Cannot try again');
+            expect(store.get(isWSChatPendingAtom)).toBe(false);
+            expect(store.get(retryPendingRunIdAtom)).toBeNull();
         });
     });
 
@@ -1363,7 +1558,7 @@ describe('retry via synchronous truncation', () => {
         it('removes the whole resume chain, not just the failed resume run', async () => {
             chatStore().set(threadRunsAtom, [
                 makeRun('a'),
-                makeRun('root'),
+                makeRun('root', { status: 'error' }),
             ]);
             chatStore().set(activeRunAtom, makeRun('failed', {
                 status: 'error',

@@ -1404,6 +1404,61 @@ describe('handleResolvePopulationRequest', () => {
             expect(response.item_ids).toEqual(['g287629-4BXI95WE']);
         });
 
+        it('keeps the most recently added matches under newest_first and echoes it', async () => {
+            searchResultIds = [1, 2, 3, 4, 5];
+            seedItem(1, { dateAdded: '2024-05-01 00:00:00' });
+            seedItem(2, { dateAdded: '2024-04-01 00:00:00' });
+            seedItem(3, { dateAdded: '2024-03-01 00:00:00' });
+            seedItem(4, { dateAdded: '2024-02-01 00:00:00' });
+            seedItem(5, { dateAdded: '2024-01-01 00:00:00' });
+
+            const response = await handleResolvePopulationRequest(
+                makeRequest({ max_items: 2, order: 'newest_first' }),
+            );
+
+            expect(response.item_ids).toEqual(['u-KEY1', 'u-KEY2']);
+            expect(response.total_count).toBe(5);
+            expect(response.truncated).toBe(true);
+            expect(response.order_applied).toBe('newest_first');
+        });
+
+        it('echoes newest_first on a count-only request', async () => {
+            searchResultIds = [1, 2];
+            seedItem(1);
+            seedItem(2);
+
+            const response = await handleResolvePopulationRequest(
+                makeRequest({ max_items: 0, order: 'newest_first' }),
+            );
+
+            expect(response.item_ids).toEqual([]);
+            expect(response.total_count).toBe(2);
+            expect(response.order_applied).toBe('newest_first');
+        });
+
+        it('leaves out order_applied when no order was asked for', async () => {
+            searchResultIds = [1];
+            seedItem(1);
+
+            const response = await handleResolvePopulationRequest(makeRequest());
+
+            expect(response.order_applied).toBeUndefined();
+        });
+
+        it('applies exclusions before keeping the newest', async () => {
+            searchResultIds = [1, 2, 3];
+            seedItem(1, { dateAdded: '2024-03-01 00:00:00' });
+            seedItem(2, { dateAdded: '2024-02-01 00:00:00' });
+            seedItem(3, { dateAdded: '2024-01-01 00:00:00' });
+
+            const response = await handleResolvePopulationRequest(
+                makeRequest({ max_items: 1, order: 'newest_first', exclude_item_ids: ['u-KEY1'] }),
+            );
+
+            expect(response.item_ids).toEqual(['u-KEY2']);
+            expect(response.total_count).toBe(2);
+        });
+
         it('breaks a dateAdded tie by itemID', async () => {
             searchResultIds = [7, 3, 5];
             seedItem(7, { dateAdded: '2024-01-01 00:00:00' });

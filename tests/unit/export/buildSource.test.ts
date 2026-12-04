@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import { buildResponseBlocks, buildThreadBlocks, unwrapNoteTags } from '@beaver/agent-export/source/buildSource';
+import { buildResponseBlocks, buildThreadBlocks } from '@beaver/agent-export/source/buildSource';
 import { parseExportSource } from '@beaver/agent-export/parse/parseExportDoc';
 import { activityLabelParts } from '@beaver/agent-export/activity';
 
@@ -51,32 +51,18 @@ describe('buildResponseBlocks', () => {
     });
 });
 
-describe('unwrapNoteTags', () => {
-    it('inlines the body of a legacy <note> tag', () => {
-        expect(unwrapNoteTags('Before <note title="T">Inside</note> after')).toEqual([
-            { type: 'markdown', markdown: 'Before \n\nInside\n\n after' },
-        ]);
-    });
-
-    it('leaves note tags written inside code alone', () => {
-        const text = 'Example:\n\n```xml\n<note title="T">Body</note>\n```\n\nAnd `<note>` inline.';
-        expect(unwrapNoteTags(text)).toEqual([{ type: 'markdown', markdown: text }]);
-    });
-
-    it('does not let an unclosed tag in code consume a later real note', () => {
+describe('legacy note sections', () => {
+    it('keep their title as a heading and their body, and are left alone inside code', () => {
         const text = 'Write `<note>` like this.\n\n<note title="Real">Line one\n\nLine two</note>\n\nAfter.';
-        expect(unwrapNoteTags(text)).toEqual([
-            {
-                type: 'markdown',
-                markdown: 'Write `<note>` like this.\n\n\n\nLine one\n\nLine two\n\n\n\nAfter.',
-            },
-        ]);
-    });
-
-    it('keeps an unterminated note to the end of the text', () => {
-        expect(unwrapNoteTags('<note title="T">Still writing')).toEqual([
-            { type: 'markdown', markdown: 'Still writing' },
-        ]);
+        const blocks = buildResponseBlocks([{
+            id: 'r', user_prompt: { content: 'Q' },
+            model_messages: [{ kind: 'response', parts: [{ part_kind: 'text', content: text }] }],
+        } as any]);
+        expect(blocks).toHaveLength(1);
+        const markdown = (blocks[0] as { markdown: string }).markdown;
+        expect(markdown).toContain('Write `<note>` like this.');
+        expect(markdown).toContain('---\n## Real\n\nLine one\n\nLine two\n\n---\n');
+        expect(markdown).not.toContain('<note title');
     });
 });
 

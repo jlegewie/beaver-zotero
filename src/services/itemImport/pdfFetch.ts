@@ -6,11 +6,15 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { isPdfDocument } from '../../utils/attachmentFiles';
+import { filterPdfAttachments } from '../../utils/attachmentFiles';
+
+export { filterPdfAttachments };
 import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTasks';
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics } from '../pdfFetchDiagnostics';
+import { siteBrowserSource } from '../pdfRecovery/siteBrowserSource';
+import { pdfRecoverySite, publisherFirst, siteCopyAmong, siteTakesOaStatus, type PdfRecoverySite } from '../pdfRecovery/sites';
 import { downloadServerPdf } from '../serverPdfSource';
 import { discardDownloadedFile } from '../pdfAttachmentFetch';
 import { downloadPdfLink, takeResolvedPdf, type PdfLinkDownload } from './pdfLinkImport';
@@ -61,18 +65,43 @@ function guardedPdfSource(candidates: PdfCandidate[]): PdfSource {
 }
 
 /**
- * Filter attachment IDs to return only PDF attachments.
+ * Beaver's site download (`siteBrowserSource`) at the recovery sites that
+ * challenged the downloads tried so far and that a check recently opened
+ * (`siteOpen`), for sites Zotero's own requests cannot pass: the publisher's
+ * first, then a repository's copy, each from the paper's page there. Only
+ * for a work a site gives away, or one whose status is unknown: a paywalled
+ * one would spend the site's turns. Null when no such site has the file, so
+ * the next source is tried.
  */
-export async function filterPdfAttachments(attachmentIds: number[]): Promise<Zotero.Item[]> {
-    if (!attachmentIds || attachmentIds.length === 0) return [];
-    
-    const attachments = await Promise.all(
-        attachmentIds.map(id => Zotero.Items.getAsync(id))
-    );
-    
-    return attachments.filter((a): a is Zotero.Item => 
-        a && !a.deleted && isPdfDocument(a)
-    );
+function openSiteBrowserSource(oaStatus: string | null | undefined, candidates: PdfCandidate[]): PdfSource {
+    return async (context) => {
+        const recovery = Zotero.Beaver?.pdfRecovery;
+        const sites = [...new Set([...(context.diagnostics?.challengedHosts() ?? [])].map((host) => pdfRecoverySite(host)))]
+            .filter((site): site is PdfRecoverySite => !!site?.pdfLink && !!recovery?.siteOpen(site)
+                && (oaStatus == null || siteTakesOaStatus(site, oaStatus)));
+        for (const site of publisherFirst(sites)) {
+            const file = await siteBrowserSource(site, siteCopyAmong(site, candidates))(context);
+            if (file) return file;
+        }
+        return null;
+    };
+}
+
+/**
+ * A check that throws once a PDF may no longer be saved into `libraryId` for
+ * this account: the account changed, or the library is excluded, gone or
+ * read-only.
+ */
+export function pdfSaveAccessCheck(libraryId: number): () => void {
+    const generation = Zotero.Beaver.account?.getGeneration();
+    return () => {
+        const library = Zotero.Libraries.get(libraryId);
+        if (generation !== Zotero.Beaver.account?.getGeneration()) throw new Error('Account changed');
+        if (!Zotero.Beaver.libraryScopeInitialized || !Zotero.Beaver.searchableLibraryIds?.includes(libraryId)
+            || !library || !library.editable || library.filesEditable === false) {
+            throw new Error('Library is excluded or unavailable');
+        }
+    };
 }
 
 /** Schedule PDF discovery outside the mutation queue and coordinate only its attachment save. */
@@ -83,14 +112,7 @@ export function schedulePdfFetchTask(
 ): void {
     const taskId = generateTaskId('pdf_fetch', libraryId, itemKey);
     const generation = Zotero.Beaver.account?.getGeneration();
-    const assertAccess = () => {
-        const library = Zotero.Libraries.get(libraryId);
-        if (generation !== Zotero.Beaver.account?.getGeneration()) throw new Error('Account changed');
-        if (!Zotero.Beaver.libraryScopeInitialized || !Zotero.Beaver.searchableLibraryIds?.includes(libraryId)
-            || !library || !library.editable || library.filesEditable === false) {
-            throw new Error('Library is excluded or unavailable');
-        }
-    };
+    const assertAccess = pdfSaveAccessCheck(libraryId);
 
     scheduleBackgroundTask(
         taskId,
@@ -141,10 +163,16 @@ export function schedulePdfFetchTask(
                 logger(`schedulePdfFetchTask: Trying ${resolverCount} sources for ${itemKey}`, 2);
                 // Where to look, in order; the first source with a file wins.
                 // The user's own download comes first; the backend's cached
-                // open-access copy is the fallback for when it fails.
-                // A PDF-link import never reaches Zotero's own resolvers.
-                const first: PdfSource = options.guardedOnly ? guardedPdfSource(candidates) : zoteroResolverSource(resolvers);
-                const sources: PdfSource[] = [first, downloadServerPdf];
+                // open-access copy is the fallback for when it fails, except
+                // for a work OpenAlex rated paywalled when the proposal was
+                // made: such works have not had a cached copy.
+                // A PDF-link import never reaches Zotero's own resolvers. A
+                // site that turned Zotero away is tried once more through
+                // Beaver's site download while a check has it open.
+                const sources: PdfSource[] = options.guardedOnly
+                    ? [guardedPdfSource(candidates)]
+                    : [zoteroResolverSource(resolvers), openSiteBrowserSource(options.oaStatus, candidates)];
+                if (options.oaStatus !== 'closed') sources.push(downloadServerPdf);
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
                     attachedPdf = outcome.attachment;
@@ -192,6 +220,13 @@ export function schedulePdfFetchTask(
                     if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
                         && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
                         const attempts = diagnostics.attempts();
+                        // For the PDF recovery card, before the thread reloads with `blocked_host`:
+                        // the first challenged site that may recover this work, publishers first,
+                        // else the first one.
+                        const challenged = attachedPdf ? []
+                            : publisherFirst([...diagnostics.challengedHosts()].flatMap((host) => pdfRecoverySite(host) ?? []));
+                        const blocked = (challenged.find((site) => siteTakesOaStatus(site, options.oaStatus)) ?? challenged[0])?.host;
+                        if (blocked) Zotero.Beaver.pdfRecovery?.noteBlocked(libraryId, itemKey, blocked);
                         options.onAttachmentResolved?.({
                             threadId: options.threadId,
                             actionId: options.actionId,
@@ -205,6 +240,7 @@ export function schedulePdfFetchTask(
                                 ? undefined
                                 : diagnostics.failureReason({ resolverCount, threw }),
                             attempts: attempts.length ? attempts : undefined,
+                            blockedHost: blocked,
                         });
                     }
                 }

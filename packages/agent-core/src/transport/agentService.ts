@@ -8,7 +8,7 @@
  */
 
 import { credentials, getCredentialGeneration, assertCredentialGeneration } from './credentials';
-import { getApiBaseUrl } from './config';
+import { getApiBaseUrl, openBackendSocket } from './config';
 import { logger } from '../platform/logger';
 import { AgentRun, type ParkedCardAnswer } from '../agents/types';
 import type { AgentAction } from '../agents/agentActionTypes';
@@ -773,7 +773,7 @@ export class AgentService {
             this.callbacks = wrappedCallbacks;
             let wsInstance: WebSocket;
             try {
-                wsInstance = new WebSocket(wsUrl);
+                wsInstance = openBackendSocket(wsUrl);
                 this.ws = wsInstance;
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
@@ -2165,9 +2165,11 @@ export class AgentService {
         // during the flush wait below, the deferred close must not tear it down.
         const connectionIdToCancel = this.connectionId;
 
-        // Send cancel message to backend
+        // Send cancel message to backend. It names the run, so the server
+        // stops that run even when the cancel arrives before the run's request
+        // (Stop while the socket waits for `ready`).
         logger('AgentService: Sending cancel message', 1);
-        this.ws.send(JSON.stringify({ type: 'cancel' }));
+        this.ws.send(JSON.stringify({ type: 'cancel', run_id: this.run?.runId }));
         if (this.run) this.run.stopSettled = true;
 
         // Wait for the message to be flushed, or for the run to end.

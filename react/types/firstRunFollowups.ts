@@ -47,7 +47,7 @@ const COMPARE_TO_LIBRARY: FirstRunFollowup = {
  * built-in action id (mirrors the ids in `react/atoms/whereToStart.ts`).
  */
 export const WHERE_TO_START_FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
-    // Start a research project — created a collection and populated it.
+    // Find sources for a new project — created a collection and populated it.
     'builtin-start-project': [
         {
             id: 'project_overview_note',
@@ -77,12 +77,12 @@ export const WHERE_TO_START_FOLLOWUPS: Record<string, FirstRunFollowup[]> = {
         RELATED_IN_LIBRARY,
         FIND_RELATED_ONLINE,
     ],
-    // Tidy up the library — a first batch of filing/tagging/metadata is done.
+    // Tidy up the library — a first task is done and a next step suggested.
     'builtin-tidy-up': [
         {
             id: 'continue_next_batch',
-            title: 'Continue with the next batch',
-            prompt: 'Continue tidying up the next batch of items using the same approach.',
+            title: 'Continue with the next step',
+            prompt: 'Go ahead with the next step you suggested. If you did not suggest one, continue with the items that remain, using the same approach.',
         },
         {
             id: 'design_tag_vocabulary',

@@ -48,6 +48,15 @@ const GATING_ACTION_TYPES = new Set<string>(['confirm_extraction', 'confirm_exte
 const CITATIONS_TOOLCALL_ID = 'citations';
 
 /**
+ * Whether this action imports an item, from a citation or a `create_items`
+ * call. Imports are neither changes nor artifacts: the answer's import card
+ * lists them all, with the PDFs they still lack.
+ */
+export function isImportAction(action: AgentAction): boolean {
+    return changeTypeKey(action) === 'create_item';
+}
+
+/**
  * Types whose result is a thing the user opens rather than a change to record.
  *
  * Deliberately narrow: a note has content worth reading, so at the bottom of a
@@ -307,7 +316,8 @@ export function isBulkApplicable(action: AgentAction): boolean {
  * Every change the run proposed belongs here whatever became of it, so the card
  * is the run's durable record and a row does not vanish out from under the click
  * that resolved it. The only actions held back are the ones another surface
- * owns: a live approval, a citation import, and the types with no apply path.
+ * owns: a live approval, an import (the import card's), and the types with no
+ * apply path.
  */
 export function buildReviewRows(
     actions: AgentAction[],
@@ -333,6 +343,7 @@ export function buildReviewRows(
         if (UNAPPLIABLE_ACTION_TYPES.has(action.action_type)) continue;
         if (liveApprovalActionIds?.has(action.id)) continue;
 
+        if (isImportAction(action)) continue;
         if (isArtifactAction(action) !== (include === 'artifacts')) continue;
 
         const toolcallId = action.toolcall_id;

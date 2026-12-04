@@ -1,0 +1,272 @@
+import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
+import { externalWorkKeys, webPageId } from '@beaver/agent-core/citations/externalRecords';
+import {
+    isItemCreatingAgentAction,
+    itemActionExternalId,
+    isUnconfirmedAction,
+    type AgentAction,
+    type ItemCreatingAgentAction,
+} from '@beaver/agent-core/agents/agentActionTypes';
+import type { PaperPdfState, PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
+import type { ItemPdf } from './useImportedPdfs';
+
+/** Tool-call id of the imports an answer offers for the works it cited. */
+export const CITATIONS_TOOLCALL_ID = 'citations';
+
+/**
+ * Where an import stands, as its row and the card's header report it:
+ * - `pending`: proposed, not decided (every citation until the user acts).
+ * - `failed`: the import failed and can be tried again.
+ * - `unconfirmed`: the outcome never came back; the item may be in the library.
+ * - `imported`: in the library (an undo that failed leaves it there too).
+ * - `in_library`: the work was already in the library, so nothing was imported.
+ * - `skipped`: rejected, or imported and then undone.
+ */
+export type ImportStatus = 'pending' | 'failed' | 'unconfirmed' | 'imported' | 'in_library' | 'skipped';
+
+export function importStatus(action: ItemCreatingAgentAction): ImportStatus {
+    switch (action.status) {
+        case 'pending':
+            return 'pending';
+        case 'applied':
+            return 'imported';
+        case 'rejected':
+        case 'undone':
+            return 'skipped';
+        default:
+            if (action.error_details?.error_code === 'already_in_library') return 'in_library';
+            if (isUnconfirmedAction(action)) return 'unconfirmed';
+            // An error that kept its result is an undo that failed: the item is still there.
+            return action.result_data?.zotero_key ? 'imported' : 'failed';
+    }
+}
+
+/**
+ * One import per work: a pending import of a web page that is a paper (its
+ * record names a DOI, arXiv id or PMID) is left out when the answer also cites
+ * that work's own record, as the sources list merges the two.
+ */
+export function withoutDuplicateWebPages(
+    actions: ItemCreatingAgentAction[],
+    references: Record<string, ExternalReference>,
+): ItemCreatingAgentAction[] {
+    const keysOf = (action: ItemCreatingAgentAction) => {
+        const id = itemActionExternalId(action);
+        return id ? externalWorkKeys(references[id]) : [];
+    };
+    const isWebPage = (action: ItemCreatingAgentAction) => !!webPageId(itemActionExternalId(action));
+    const works = new Set(actions.filter((action) => !isWebPage(action)).flatMap(keysOf));
+    return actions.filter((action) => !(isWebPage(action) && action.status === 'pending' && keysOf(action).some((key) => works.has(key))));
+}
+
+/** Rows that still ask for a decision lead, then what is in the library, then what was skipped. */
+const STATUS_RANK: Record<ImportStatus, number> = {
+    pending: 0,
+    failed: 0,
+    unconfirmed: 0,
+    imported: 1,
+    in_library: 1,
+    skipped: 2,
+};
+
+export interface BuildImportActionsOptions {
+    /** Action ids with a live approval: the in-stream card owns their whole tool call. */
+    liveApprovalActionIds?: ReadonlySet<string>;
+    /** The thread's external references, for web-page duplicates. */
+    references: Record<string, ExternalReference>;
+    /** A work's citation count, for the order within a status. */
+    citationCount: (action: ItemCreatingAgentAction) => number;
+}
+
+/**
+ * Every item import of one answer, from every run it spans and every tool call
+ * (the `create_items` calls and the cited works), for the import card: rows
+ * that still ask for a decision first, then the imported ones, then the
+ * skipped ones, each by citation count. Skipped imports stay listed, so
+ * they can be imported after all; the card has no dismiss.
+ */
+export function buildImportActions(
+    actionsByRun: AgentAction[][],
+    { liveApprovalActionIds, references, citationCount }: BuildImportActionsOptions,
+): ItemCreatingAgentAction[] {
+    const imports = actionsByRun.flat().filter(isItemCreatingAgentAction);
+    // A live approval claims its whole tool call, as the in-stream card renders
+    // and applies the call as one unit.
+    const claimed = new Set(imports
+        .filter((action) => liveApprovalActionIds?.has(action.id) && action.toolcall_id)
+        .map((action) => `${action.run_id}:${action.toolcall_id}`));
+    // An import without a tool call is the card's unless a live approval names it.
+    const unclaimed = imports.filter((action) => action.toolcall_id
+        ? !claimed.has(`${action.run_id}:${action.toolcall_id}`)
+        : !liveApprovalActionIds?.has(action.id));
+    // Web-page duplicates are merged among the cited works only: a tool call's
+    // import was asked for by name.
+    const isCited = (action: ItemCreatingAgentAction) => action.toolcall_id === CITATIONS_TOOLCALL_ID;
+    const cited = new Set(withoutDuplicateWebPages(unclaimed.filter(isCited), references));
+    const actions = unclaimed.filter((action) => !isCited(action) || cited.has(action));
+    const rank = (action: ItemCreatingAgentAction) => STATUS_RANK[importStatus(action)];
+    return actions
+        .map((action, index) => ({ action, index, count: citationCount(action) }))
+        .sort((a, b) => rank(a.action) - rank(b.action) || b.count - a.count || a.index - b.index)
+        .map(({ action }) => action);
+}
+
+/** The counts the card's header reports. */
+export interface ImportCounts {
+    total: number;
+    pending: number;
+    failed: number;
+    unconfirmed: number;
+    imported: number;
+    inLibrary: number;
+    skipped: number;
+    /** Of the pending ones, those the answer cited (the rest a `create_items` call proposed). */
+    pendingCited: number;
+}
+
+export function countImports(actions: ItemCreatingAgentAction[]): ImportCounts {
+    const counts: ImportCounts = { total: actions.length, pending: 0, failed: 0, unconfirmed: 0, imported: 0, inLibrary: 0, skipped: 0, pendingCited: 0 };
+    for (const action of actions) {
+        const status = importStatus(action);
+        if (status === 'pending') {
+            counts.pending += 1;
+            if (action.toolcall_id === CITATIONS_TOOLCALL_ID) counts.pendingCited += 1;
+        } else if (status === 'failed') counts.failed += 1;
+        else if (status === 'unconfirmed') counts.unconfirmed += 1;
+        else if (status === 'imported') counts.imported += 1;
+        else if (status === 'in_library') counts.inLibrary += 1;
+        else counts.skipped += 1;
+    }
+    return counts;
+}
+
+export interface ImportCardHeading {
+    headline: string;
+    condition?: string;
+    warning?: string;
+}
+
+/** Whether the imported items have their PDFs, as the library has them now. */
+export interface ImportedPdfs {
+    /** Imported items (or ones already in the library) found in the library. */
+    items: number;
+    /** Of those, the ones with a PDF. */
+    withPdf: number;
+    /** A PDF download for one of them is still running. */
+    fetching: boolean;
+}
+
+const items = (count: number) => `${count} ${count === 1 ? 'item' : 'items'}`;
+
+/** "All with PDFs", "4 of 6 with PDFs", "No PDFs", or the downloads still running. */
+function pdfSummary(pdfs: ImportedPdfs | undefined): string | undefined {
+    if (!pdfs || pdfs.items === 0) return undefined;
+    if (pdfs.fetching) return 'Getting PDFs…';
+    if (pdfs.withPdf === pdfs.items) return pdfs.items === 1 ? 'With PDF' : 'All with PDFs';
+    if (pdfs.withPdf === 0) return pdfs.items === 1 ? 'No PDF' : 'No PDFs';
+    return `${pdfs.withPdf} of ${pdfs.items} with PDFs`;
+}
+
+export interface ImportCardHeadingOptions {
+    /** Items an import started from the card is writing now. */
+    importing?: number;
+    /** Whether the imported items have PDFs; reported once nothing is left to decide. */
+    pdfs?: ImportedPdfs;
+}
+
+/**
+ * The card's two lines. Line one says where the answer's imports stand. Line
+ * two holds one plain clause (where the items came from, what is left to
+ * review, or whether the imported items have PDFs) and at most one problem,
+ * in the warning. Skipped items and items that were already in the library
+ * are shown on their rows only; an item already in the library counts as
+ * imported, since it is there either way.
+ */
+export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }: ImportCardHeadingOptions = {}): ImportCardHeading {
+    const { total, pending, failed, unconfirmed, imported, inLibrary, skipped, pendingCited } = counts;
+    const done = imported + inLibrary;
+    const toImport = pending + failed;
+    // An import whose outcome never came back: the item may be in the library.
+    const notConfirmed = unconfirmed > 0 ? `${unconfirmed} not confirmed` : undefined;
+
+    if (importing > 0) {
+        return {
+            headline: `Importing ${items(importing)}…`,
+            condition: done > 0 ? `${done} of ${total} imported` : undefined,
+        };
+    }
+    if (done === 0 && toImport > 0) {
+        const origin = pending === 0 ? undefined
+            : pendingCited === pending ? 'Cited in this answer'
+            : pendingCited === 0 ? 'Suggested by Beaver'
+            : 'Not in your library yet';
+        return {
+            headline: `${items(toImport)} to import`,
+            condition: origin,
+            warning: failed > 0 ? (pending === 0 ? 'Import failed' : `${failed} failed`) : notConfirmed,
+        };
+    }
+    if (done === 0 && unconfirmed > 0) {
+        return { headline: `${items(unconfirmed)} not confirmed`, condition: `Check ${unconfirmed === 1 ? 'it' : 'them'} in Zotero` };
+    }
+    if (done === 0) {
+        return { headline: `${items(skipped)} skipped` };
+    }
+    if (toImport > 0 || unconfirmed > 0) {
+        return {
+            headline: `${done} of ${items(total)} imported`,
+            condition: pending > 0 ? `${pending} to review` : undefined,
+            warning: failed > 0 ? `${failed} failed` : notConfirmed,
+        };
+    }
+    if (imported === 0) {
+        return { headline: 'Already in your library', condition: items(inLibrary) };
+    }
+    return { headline: `${items(done)} imported`, condition: pdfSummary(pdfs) };
+}
+
+/**
+ * A row's one PDF element: a button when there is something to do (open the
+ * PDF, open it online, get it, try again), grey text when there is not.
+ */
+export type RowPdfView =
+    | { kind: 'open'; attachmentId: number }
+    | { kind: 'online'; url: string }
+    | { kind: 'get'; paper: PdfRecoveryPaper }
+    | { kind: 'retry'; paper: PdfRecoveryPaper }
+    | { kind: 'status'; label: 'Waiting…' | 'Downloading…' | 'No PDF'; busy?: boolean };
+
+/**
+ * Where a row's PDF stands. A paper a site's check blocked follows its
+ * recovery (get it, waiting, downloading, failed); an item in the library
+ * otherwise opens its PDF or shows its download. Without a PDF in the
+ * library, the work links to its open-access copy, if it has one; an item in
+ * the library with neither says "No PDF". Null: nothing to show.
+ */
+export function rowPdfView({ recovery, library, onlineUrl }: {
+    /** The paper's state in the PDF recovery, if a site's check stopped it. */
+    recovery?: PaperPdfState;
+    /** The item's PDF, when the item is in the library. */
+    library?: ItemPdf;
+    /** The work's open-access PDF online. */
+    onlineUrl?: string | null;
+}): RowPdfView | null {
+    switch (recovery?.state) {
+        case 'waiting':
+            return { kind: 'status', label: 'Waiting…' };
+        case 'downloading':
+            return { kind: 'status', label: 'Downloading…', busy: true };
+        case 'blocked':
+            if (recovery.actionable) return { kind: 'get', paper: recovery.paper };
+            break;
+        case 'failed':
+            if (recovery.actionable) return { kind: 'retry', paper: recovery.paper };
+            break;
+    }
+    if (library) {
+        if (library.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId };
+        if (library.fetching) return { kind: 'status', label: 'Downloading…', busy: true };
+    }
+    if (onlineUrl) return { kind: 'online', url: onlineUrl };
+    return library ? { kind: 'status', label: 'No PDF' } : null;
+}

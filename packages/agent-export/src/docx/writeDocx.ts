@@ -43,7 +43,7 @@ import {
     type ParagraphChild,
 } from 'docx';
 import type { MdBlock, MdBlockLayout, MdFootnoteDefinition, MdImage, MdInline, MdTable, MdTableCell } from '../mdast';
-import { exportLinkTarget } from '../links';
+import { exportLinkTarget, isWebLink } from '../links';
 import { columnWeights, isNoteTable, tableGrid } from '../note/tableGrid';
 import { imageDisplayWidth, imageFallback, imageHeightRatio, PIXELS_PER_INCH } from '../note/images';
 import { hexDigits } from '../note/colors';
@@ -53,6 +53,7 @@ import { activityLabelParts } from '../activity';
 import { escapeXml, parseXml, stripInvalidXmlChars, type XmlElement } from '../math/xml';
 import { assignNotePlacements, sectionFootnoteDefinitions, type NotePlacement } from '../citations/noteIndices';
 import { parseCslHtml, type StyledSegment } from '../citations/inlineHtml';
+import { webPageCitationHtml, webPageEntryHtml } from '../citations/webPages';
 import { BIBLIOGRAPHY_FIELD_CODE, citationFieldCode, documentPreferenceProperties } from './zoteroFields';
 import {
     DOCX_THEME,
@@ -201,8 +202,21 @@ function emboldened(block: MdBlock): MdBlock {
     return block;
 }
 
+/** Entry layout when only web pages are listed: a hanging indent of half an inch, as most author-date styles use. */
+const WEB_PAGE_ENTRY_LAYOUT = { indent: 720, firstLineIndent: -720, lineSpacing: 240, entrySpacing: 0, tabStops: [] };
+
 /** Hidden bookmark on a markdown footnote's first reference mark. */
 const footnoteBookmark = (footnoteId: number) => `_RefBeaverNote${footnoteId}`;
+
+/** Runs for styled citation-processor output, with its web links as hyperlinks. */
+function linkedSegmentRuns(segments: StyledSegment[], base: Marks): Child[] {
+    return segments.map(segment => {
+        const [run] = segmentRuns([segment], segment.link ? { ...base, hyperlink: true } : base);
+        return segment.link && isWebLink(segment.link)
+            ? new ExternalHyperlink({ link: segment.link.trim(), children: [run] })
+            : run;
+    });
+}
 
 /** Runs for styled citation-processor output. */
 function segmentRuns(segments: StyledSegment[], base: Marks = {}): TextRun[] {
@@ -544,6 +558,10 @@ class DocxWriter {
             const separator = runs.length > 0 ? ' ' : '';
             runs.push(textRun(`${separator}${text}`, marks));
         }
+        for (const page of cluster.webPages ?? []) {
+            if (runs.length > 0) runs.push(textRun(' ', marks));
+            runs.push(...linkedSegmentRuns(parseCslHtml(webPageCitationHtml(page)), marks));
+        }
         return runs;
     }
 
@@ -825,9 +843,9 @@ class DocxWriter {
     // -- Document ------------------------------------------------------------
 
     private bibliography(): Paragraph[] {
-        const bibliography = this.input.citations.bibliography;
-        if (!bibliography || bibliography.entries.length === 0) return [];
-        const { layout } = bibliography;
+        const { bibliography, webPages = [] } = this.input.citations;
+        if ((!bibliography || bibliography.entries.length === 0) && webPages.length === 0) return [];
+        const layout = bibliography?.layout ?? WEB_PAGE_ENTRY_LAYOUT;
         const indent = {
             left: layout.indent,
             ...(layout.firstLineIndent < 0 ? { hanging: -layout.firstLineIndent } : { firstLine: layout.firstLineIndent }),
@@ -839,14 +857,24 @@ class DocxWriter {
         const tabStops = layout.tabStops.filter(position => position >= 0)
             .map(position => ({ type: TabStopType.LEFT, position }));
         const live = this.input.options.liveCitations;
-        const last = bibliography.entries.length - 1;
-        const paragraphs = bibliography.entries.map((entry, index) => {
+        const entries = bibliography?.entries ?? [];
+        const last = entries.length - 1;
+        const paragraphs = entries.map((entry, index) => {
             const children: Child[] = [];
             if (live && index === 0) children.push(fieldChar('begin'), fieldInstruction(BIBLIOGRAPHY_FIELD_CODE), fieldChar('separate'));
             children.push(...segmentRuns(trimSegments(parseCslHtml(entry))));
             if (live && index === last) children.push(fieldChar('end'));
             return new Paragraph({ style: STYLE.bibliography, indent, spacing, ...(tabStops.length ? { tabStops } : {}), children });
         });
+        // Web pages follow the bibliography field, so refreshing it in Word keeps them.
+        for (const page of webPages) {
+            paragraphs.push(new Paragraph({
+                style: STYLE.bibliography,
+                indent,
+                spacing,
+                children: linkedSegmentRuns(trimSegments(parseCslHtml(webPageEntryHtml(page))), {}),
+            }));
+        }
         return [
             new Paragraph({ heading: HeadingLevel.HEADING_1, children: [textRun(this.input.options.bibliographyTitle)] }),
             ...paragraphs,

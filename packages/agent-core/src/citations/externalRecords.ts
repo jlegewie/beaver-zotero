@@ -68,6 +68,56 @@ export function webPageId(externalId: string | null | undefined): string | null 
     return match ? `web-${match[1].toUpperCase()}` : null;
 }
 
+/**
+ * The keys a record names its work by: its DOI, an arXiv id as the DataCite
+ * DOI arXiv registers (version dropped), and its PMID — the same rules the
+ * backend uses to list a web page as its paper.
+ */
+export function externalWorkKeys(reference: ExternalReference | null | undefined): string[] {
+    const ids = reference?.identifiers;
+    if (!ids) return [];
+    const keys: string[] = [];
+    const doi = typeof ids.doi === 'string' ? ids.doi.trim().toLowerCase() : '';
+    if (doi) keys.push(doi);
+    const arxiv = typeof ids.arXivID === 'string'
+        ? ids.arXivID.trim().replace(/^arxiv:/i, '').replace(/v\d+$/i, '').toLowerCase()
+        : '';
+    if (arxiv) keys.push(`10.48550/arxiv.${arxiv}`);
+    const pmid = typeof ids.pmid === 'string' ? ids.pmid.trim() : '';
+    if (/^\d+$/.test(pmid)) keys.push(`pmid:${Number(pmid)}`);
+    return keys;
+}
+
+/**
+ * One source per work among cited external records: a web page whose record
+ * names a work (a DOI, an arXiv id or a PMID: a journal landing page, an arXiv
+ * page, a PDF link) stands for another cited record of that work, or for an
+ * earlier cited page of it. Works win over pages whatever the order they were
+ * cited in. Returns the id each such page stands for; a page that names no
+ * cited work is not in the map.
+ */
+export function webPagesCitedAsWorks(
+    externalIds: Iterable<string>,
+    references: Record<string, ExternalReference | undefined>,
+): Map<string, string> {
+    const ids = [...new Set(externalIds)];
+    const keeperByKey = new Map<string, string>();
+    const claim = (id: string) => {
+        for (const key of externalWorkKeys(references[id])) if (!keeperByKey.has(key)) keeperByKey.set(key, id);
+    };
+    for (const id of ids) if (!webPageId(id)) claim(id);
+    const merged = new Map<string, string>();
+    for (const id of ids) {
+        if (!webPageId(id)) continue;
+        // A cited work wins over an earlier page, whichever identifier names it.
+        const keepers = externalWorkKeys(references[id]).map((key) => keeperByKey.get(key)).filter((keeper): keeper is string => !!keeper);
+        const keeper = keepers.find((candidate) => !webPageId(candidate)) ?? keepers[0];
+        if (keeper && keeper !== id) merged.set(id, keeper);
+        else claim(id);
+    }
+    return merged;
+}
+
 /** The source that natively supplies ids of a namespace. */
 const SUPPLIER_BY_NAMESPACE: Record<ExternalIdNamespace, string> = {
     openalex: 'openalex',

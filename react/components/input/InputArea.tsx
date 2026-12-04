@@ -440,10 +440,13 @@ const InputArea: React.FC<InputAreaProps> = ({
             store.set(pendingPillInsertsAtom, queue.slice(1));
             const editor = editorHandleRef.current;
             if (!editor) return;
-            const { argumentText, selectText, replaceActionIds } = pendingPillInsert;
+            const { argumentText, selectText, replaceActionIds, swapActionIds } = pendingPillInsert;
             // Pills this one takes the place of go first, every one of them,
             // with their text.
             for (const actionId of replaceActionIds ?? []) editor.removeCommandsWithArguments(actionId);
+            // Or it takes the place of one, keeping the text the user wrote
+            // (it focuses the editor itself).
+            if (swapActionIds?.length && editor.replaceCommands(swapActionIds, descriptor)) return;
             // Staged with text for after the command (an example the user
             // picked): reuse a pill of the same action rather than adding a
             // second one, and replace whatever follows it.

@@ -203,6 +203,7 @@ describe('ItemValidationManager unified attachment-info validation', () => {
             severity: 'error',
             contentKind: 'pdf',
             pageCount: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+            pageLimitExceeded: true,
         });
         expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
     });
@@ -293,6 +294,7 @@ describe('resultFromAttachmentInfo', () => {
             statusCode: undefined,
             contentKind: 'pdf',
             pageCount: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+            pageLimitExceeded: true,
         });
         expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
     });
@@ -310,8 +312,24 @@ describe('resultFromAttachmentInfo', () => {
             statusCode: undefined,
             contentKind: 'epub',
             pageCount: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+            pageLimitExceeded: true,
         });
         expect(result.reason).toContain('EPUB has');
+        expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
+    });
+
+    it('blocks over-page-limit scanned PDFs for length and keeps their status code', () => {
+        const result = resultFromAttachmentInfo(attachmentInfo({
+            status: 'unreadable',
+            status_code: 'pdf_needs_ocr',
+            page_count: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+        }), { canHandleOCRLocally: true });
+
+        expect(result).toMatchObject({
+            state: 'blocked',
+            statusCode: 'pdf_needs_ocr',
+            pageLimitExceeded: true,
+        });
         expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
     });
 

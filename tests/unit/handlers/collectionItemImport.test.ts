@@ -76,6 +76,16 @@ it('reports a refused batch item with card wording and its code', async () => {
     }
 });
 
+it("imports a stored create_item that names no library into the caller's library and collection, and one that names its library there", async () => {
+    collections[1].addItem = vi.fn();
+    (globalThis as any).Zotero.DB = { executeTransaction: async (fn: () => Promise<unknown>) => fn() };
+    const target = { libraryId: 7, collectionId: 20 };
+    await manualExecute({ id: 'a1', proposed_data: { item: { title: 'Paper' } } } as any, target);
+    expect(collections[1].addItem).toHaveBeenCalledOnce();
+    await manualExecute({ id: 'a2', proposed_data: { library_ref: 'g12345', item: { title: 'Paper' } } } as any, target);
+    expect(collections[1].addItem).toHaveBeenCalledOnce();
+});
+
 it('creates the item without an approved membership that no longer exists', async () => {
     collections.pop();
     const result = await applyCreateItemData({ item: { title: 'Paper' }, collection_ids: ['g12345-SAMEKEY1'] } as any, { libraryId: 7 });

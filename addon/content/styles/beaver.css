@@ -1033,6 +1033,117 @@
     }
 }
 
+/* The find-sources showcase (showcases/FindSourcesShowcase): a chat that grows
+ * as Beaver searches, follows citations and imports papers. It sits right on
+ * the note, without a panel of its own, and grows down from the top; once it
+ * runs past the slot, it slides up (the component sets the offset) and fades
+ * out at the top, as the sidebar scrolls. Sized in px like the other
+ * showcases, and scoped under `.beaver-root` to outrank the message card's
+ * rules. */
+.beaver-sources-showcase__stage {
+    position: relative;
+    height: 196px;
+    overflow: hidden;
+}
+
+.beaver-sources-showcase__stage--scrolled {
+    mask-image: linear-gradient(to bottom, transparent 0%, black 22%);
+}
+
+.beaver-root .beaver-sources-showcase__chat {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 2px 2px 4px 2px;
+    color: var(--fill-primary);
+    font-size: 11px;
+    line-height: 15px;
+    transition: transform 420ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.beaver-root .beaver-sources-showcase__chat > * {
+    flex-shrink: 0;
+}
+
+.beaver-root .beaver-sources-showcase__prompt {
+    margin-bottom: 3px;
+    padding: 6px 8px;
+}
+
+.beaver-root .beaver-sources-showcase__note {
+    margin: 3px 0 0 0;
+}
+
+.beaver-root .beaver-sources-showcase__tool {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding-left: 2px;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .beaver-sources-showcase__tool-label {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.beaver-root .beaver-sources-showcase__tool-count {
+    flex: none;
+}
+
+.beaver-root .beaver-sources-showcase__import {
+    margin-top: 3px;
+    border: 1px solid var(--fill-quinary);
+    border-radius: 6px;
+}
+
+.beaver-root .beaver-sources-showcase__import-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .beaver-sources-showcase__paper {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 3px 8px;
+    border-top: 1px solid var(--fill-quinary);
+}
+
+.beaver-root .beaver-sources-showcase__paper-title {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.beaver-root .beaver-sources-showcase__paper-byline {
+    flex: none;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .beaver-sources-showcase__enter {
+    animation: beaverShowcaseCardIn 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .beaver-root .beaver-sources-showcase__enter {
+        animation: none;
+    }
+
+    .beaver-root .beaver-sources-showcase__chat {
+        transition: none;
+    }
+}
+
 /* The export tip's visual (featureTips/NoteExportTipShowcase): the end of a
  * response with the note's row and its export menu, then the document in Word, cross-fading in one slot
  * sized for the open menu, with a pointer that walks through the clicks.
@@ -1466,6 +1577,16 @@
     max-height: none;
 }
 
+/* A floating release note is wider than the corner's other cards, to give its
+ * showcase room. It keeps its right edge where theirs is and grows to the left,
+ * past the corner container's own width: the negative left margin is the extra
+ * width (its parent is a plain block, so this cannot be done by alignment). */
+#beaver-pane-floating-popup .source-preview.beaver-popup-message--release {
+    box-sizing: border-box;
+    width: 372px;
+    margin-left: calc(100% - 372px);
+}
+
 @keyframes fadeIn {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -1501,7 +1622,7 @@
     background-color: var(--beaver-fill-bar);
     border-bottom: 1px solid var(--fill-quinary);
 }
-/* On home the notice is the tray under the input (`.feature-credits-home`). */
+/* On home the notice is a tray under the input (`.home-tray`). */
 .beaver-root .table-plus-tools-notice.is-tray {
     flex-direction: row;
     align-items: flex-start;
@@ -1671,6 +1792,91 @@
     color: var(--fill-tertiary);
 }
 
+/* The import card and, under it while it is closed, the tray of the PDFs a
+   site's check blocked: inset from both sides, square at the top where it
+   meets the card, rounded below. */
+[id^="beaver-pane-"] .import-card-dock {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+[id^="beaver-pane-"] .import-card-tray {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    margin: 0 10px;
+    padding: 6px 0.75rem 6px 0.75rem;
+    border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
+    background-color: var(--beaver-fill-chip);
+    overflow: hidden;
+}
+
+[id^="beaver-pane-"] .import-card-tray-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    /* As tall as the tray's button, so the tray keeps its height without one. */
+    line-height: 20px;
+    font-size: 0.85rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .import-card-tray-progress {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    background-color: var(--accent-blue);
+    transition: width 0.3s ease-in-out;
+}
+
+/* A row's PDF element: a labelled button like the row's others, or grey text. */
+[id^="beaver-pane-"] .import-row-pdf {
+    gap: 3px;
+}
+
+/* Grey text with the button's size and inset, so the row keeps its rhythm. */
+[id^="beaver-pane-"] .import-row-pdf-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px 1px 3px;
+    font-size: 0.9rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .import-row-pdf-status svg {
+    color: var(--fill-tertiary);
+}
+
+/* The open import card's skipped items: a heading, then one line each. */
+[id^="beaver-pane-"] .import-card-section {
+    margin-top: 0.25rem;
+    padding: 0.5rem 0.75rem 0.25rem;
+    border-top: 1px solid var(--fill-quinary);
+    font-size: 0.8rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--fill-tertiary);
+}
+
+[id^="beaver-pane-"] .import-card-skipped-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.25rem 0.75rem;
+}
+
+[id^="beaver-pane-"] .import-card-skipped-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--fill-secondary);
+}
+
 /* The artifact is gone: the reason in grey, nothing to press. */
 [id^="beaver-pane-"] .run-artifact-muted .run-artifact-glyph,
 [id^="beaver-pane-"] .run-artifact-muted .run-artifact-headline {
@@ -1698,6 +1904,9 @@
 @media (prefers-reduced-motion: reduce) {
     [id^="beaver-pane-"] .table-fill-progress-filled,
     [id^="beaver-pane-"] .table-fill-progress-failed {
+        transition: none;
+    }
+    [id^="beaver-pane-"] .import-card-tray-progress {
         transition: none;
     }
 }
@@ -3501,6 +3710,142 @@
 
 [id^="beaver-pane-"] .welcome-page-button:hover {
     background-color: var(--fill-quarternary);
+}
+
+/* ── Home composer dock and trays ──
+ * At most one tray sits under the homepage input: the feature-credit card or
+ * line, the research-table notice, or the actions tray. A tray is inset from
+ * both sides and its top slides up behind the input's bottom edge, so only
+ * its sides and rounded bottom show. The inset is at least the input's corner
+ * radius, so the tray's top corners stay hidden behind the input's flat
+ * bottom. */
+.beaver-root .home-composer-dock {
+    --home-tray-inset: 10px;
+    display: flex;
+    flex-direction: column;
+}
+
+/* Above the tray, so the input's opaque surface covers the tucked-in top. */
+.beaver-root .home-composer-dock > :first-child {
+    position: relative;
+    z-index: 1;
+}
+
+.beaver-root .home-tray {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: calc(-1 * var(--beaver-radius-card)) var(--home-tray-inset) 0;
+    padding: calc(10px + var(--beaver-radius-card)) calc(var(--beaver-card-pad-x) - 4px) 10px var(--beaver-card-pad-x);
+    border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
+    background-color: var(--beaver-fill-chip);
+    font-size: 0.95rem;
+}
+
+/* A tray holding a single line. */
+.beaver-root .home-tray.is-line {
+    padding-top: calc(6px + var(--beaver-radius-card));
+    padding-bottom: 6px;
+}
+
+/* ── Slide presence ──
+ * Content that slides out from behind what sits above it (`useSlidePresence`).
+ * The slot's one grid row grows from nothing to the content's height. The
+ * content keeps its full height and sits at the bottom of the clip, so it
+ * appears to slide out rather than unroll; the clip hides the part still above
+ * the slot's top edge. */
+.beaver-root .slide-presence {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.2s ease-out;
+}
+
+.beaver-root .slide-presence[data-open="true"] {
+    grid-template-rows: 1fr;
+}
+
+.beaver-root .slide-presence-clip {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.beaver-root .slide-presence-clip > * {
+    flex-shrink: 0;
+}
+
+/* Still ends with a transition, so the content unmounts once closed. */
+@media (prefers-reduced-motion: reduce) {
+    .beaver-root .slide-presence {
+        transition-duration: 1ms;
+    }
+}
+
+/* ── Home actions tray ──
+ * Right-aligned, so the start of the line stays free for other content, and
+ * capped so a long title doesn't run across a wide window. */
+.beaver-root .home-actions-tray {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+}
+
+/* The button's tooltip wraps it in its own element (the menu and tooltip
+ * render after it); both must be allowed to shrink for a long label to
+ * truncate. The wrapper's negative margin keeps the caret where it would sit
+ * without the button's hover padding. */
+.beaver-root .home-actions-tray > :first-child {
+    min-width: 0;
+    max-width: min(calc(100% + 6px), 18rem);
+    margin: -3px -6px -3px 0;
+}
+
+.beaver-root .home-actions-tray button.home-actions-tray-button {
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* A quiet line like the feature-credits line. */
+.beaver-root button.home-actions-tray-button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    font-size: inherit;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .home-actions-tray-caret {
+    opacity: 0.6;
+}
+
+/* The menu's title: what the actions act on, with the object's own icon and
+ * full label (including "attached"), which the tray line leaves out. Ruled
+ * off from the actions like the menu's other divider. */
+.beaver-root .home-actions-menu-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 8px 8px;
+    border-bottom: 1px solid var(--fill-quinary);
+    min-width: 0;
+}
+
+.beaver-root .home-actions-menu-header-lead {
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+.beaver-root .home-actions-menu-header-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-weight: 500;
+    color: var(--fill-primary);
 }
 
 /* ── Home launcher: category buttons ──
@@ -6729,29 +7074,7 @@
     background-color: var(--beaver-fill-subtle);
     font-size: 0.95rem;
 }
-/* On home the card is a tray tucked under the chat input its steps fill in.
-   The input keeps its own shape; the tray is inset from both sides and its
-   top slides up behind the input's bottom edge, so only its sides and
-   rounded bottom show. The inset is at least the input's corner radius, so
-   the tray's top corners stay hidden behind the input's flat bottom. */
-.beaver-root .feature-credits-dock {
-    --feature-credits-tray-inset: 10px;
-    display: flex;
-    flex-direction: column;
-}
-/* Above the tray, so the input's opaque surface covers the tucked-in top. */
-.beaver-root .feature-credits-dock > :first-child {
-    position: relative;
-    z-index: 1;
-}
-.beaver-root .feature-credits-home {
-    gap: 6px;
-    margin: calc(-1 * var(--beaver-radius-card)) var(--feature-credits-tray-inset) 0;
-    padding: calc(10px + var(--beaver-radius-card)) calc(var(--beaver-card-pad-x) - 4px) 10px var(--beaver-card-pad-x);
-    border: 0;
-    border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
-    background-color: var(--beaver-fill-chip);
-}
+/* On home the card is a tray under the chat input (`.home-tray`). */
 .beaver-root .feature-credits-home .feature-credits-title {
     font-size: 1rem;
 }
@@ -6860,10 +7183,6 @@
 /* The one-line prompt for existing users: a quiet button, only as wide as
    its text and arrow, lined up with the card's title. Hovering darkens the
    text and arrow instead of filling the row. */
-.beaver-root .feature-credits-teaser {
-    padding-top: calc(6px + var(--beaver-radius-card));
-    padding-bottom: 6px;
-}
 .beaver-root .feature-credits-teaser .feature-credits-row {
     flex: 0 1 auto;
     width: auto;

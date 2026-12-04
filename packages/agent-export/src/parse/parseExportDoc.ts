@@ -430,7 +430,7 @@ export function parseExportSource(source: Pick<ExportSource, 'title' | 'blocks'>
         flushGroup();
         sections.push(block.type === 'note'
             ? { kind: 'note', title: block.title, children: builder.parse(block.markdown), scope: scope++ }
-            : { kind: 'user', children: plainTextBlocks(block.text), scope: scope++ });
+            : { kind: 'user', children: plainTextBlocks(block.text), scope: scope++, ...(block.link ? { link: block.link } : {}) });
     }
     flushGroup();
     return { title: source.title, sections, clusters: builder.clusters };

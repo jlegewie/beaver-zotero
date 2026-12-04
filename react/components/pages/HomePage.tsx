@@ -3,12 +3,16 @@ import { useAtomValue } from 'jotai';
 import { allLibrariesExcludedAtom } from "../../atoms/profile";
 import RecentChats from "../RecentChats";
 import HomeLauncher from "../HomeLauncher";
+import HomeActionsTray from "../HomeActionsTray";
+import { showActionsTrayAtom } from "../../atoms/actions";
 import FeatureCreditsCard from "../featureCredits/FeatureCreditsCard";
 import FeatureCreditsTeaser from "../featureCredits/FeatureCreditsTeaser";
 import { featureCreditEntriesAtom, featureCreditsCardVisibleAtom, featureCreditsTeaserVisibleAtom } from "../../atoms/featureCredits";
 import { isCreditsFirstRunAtom } from "../../atoms/firstRun";
 import { activeFeatureTaskAtom } from "../../atoms/featureCreditRuns";
 import InputArea from "../input/InputArea";
+import PaymentPastDueBanner from "../billing/PaymentPastDueBanner";
+import PlanEndingBanner from "../billing/PlanEndingBanner";
 import TablePlusToolsNotice from "../input/TablePlusToolsNotice";
 import { tablePlusToolsNoticeAtom } from "../../atoms/chatAccess";
 import DragDropWrapper from "../input/DragDropWrapper";
@@ -43,6 +47,7 @@ const AllLibrariesExcludedMessage = () => (
 
 const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
     const allLibrariesExcluded = useAtomValue(allLibrariesExcludedAtom);
+    const showActionsTray = useAtomValue(showActionsTrayAtom);
     const featureCreditsVisible = useAtomValue(featureCreditsCardVisibleAtom);
     const featureCreditEntries = useAtomValue(featureCreditEntriesAtom);
     const activeFeatureTask = useAtomValue(activeFeatureTaskAtom);
@@ -75,6 +80,8 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
             {/* Scrollable top section */}
             <div className={`display-flex flex-col flex-1 overflow-y-auto scrollbar px-3 pt-4 ${cardOnScreen ? 'pb-3' : ''}`}>
                 <div className="display-flex flex-col flex-1 gap-4 beaver-content-column">
+                    <PaymentPastDueBanner />
+                    <PlanEndingBanner />
                     {/* Top spacer. The window has the height to sit the
                         greeting lower, where the eye lands first. */}
                     <div className="flex-1" style={{ minHeight: '2vh', maxHeight: isWindow ? '18vh' : '4vh' }} />
@@ -85,15 +92,17 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
                         {isCreditsFirstRun ? 'Welcome! Where should we start?' : 'How can I help you?'}
                     </div>
 
-                    {/* Input area. Feature-credit tasks sit in a tray tucked
-                        under the input their steps fill in, in place of the
-                        launcher. */}
-                    <div className="feature-credits-dock">
+                    {/* Input area, with at most one tray tucked under it.
+                        Feature-credit tasks take the launcher's place; the
+                        table notice and the feature-credit trays take
+                        precedence over the actions tray. */}
+                    <div className="home-composer-dock">
                         <DragDropWrapper>
                             <InputArea inputRef={inputRef} verticalPosition="below" hideTablePlusToolsNotice />
                         </DragDropWrapper>
                         {showTableNotice && <TablePlusToolsNotice placement="tray" />}
                         {showFeatureCredits && (showTeaser ? <FeatureCreditsTeaser /> : <FeatureCreditsCard />)}
+                        {showActionsTray && !allLibrariesExcluded && !showTableNotice && !trayOnScreen && <HomeActionsTray />}
                     </div>
 
                     {/* Action launcher — category row + expandable panels */}

@@ -22,6 +22,11 @@ export interface ItemValidationResult {
     statusCode?: string | null;
     contentKind?: ContentKind;
     pageCount?: number | null;
+    /**
+     * Blocked because the document has more pages than the page limit.
+     * `statusCode` still carries the file's own code (e.g. `pdf_needs_ocr`).
+     */
+    pageLimitExceeded?: boolean;
     attachmentInfo?: AttachmentInfo;
 }
 
@@ -180,7 +185,7 @@ export function resultFromAttachmentInfo(
             const label = info.content_kind === 'epub' ? 'EPUB' : 'PDF';
             return blockedResult(
                 `${label} has ${info.page_count} pages, which exceeds the ${maxPageCount}-page limit.`,
-                base,
+                { ...base, pageLimitExceeded: true },
             );
         }
     }

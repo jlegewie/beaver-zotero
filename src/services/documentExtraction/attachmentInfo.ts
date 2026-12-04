@@ -6,6 +6,7 @@ import { isAttachmentAvailableRemotely } from '../../utils/webAPI';
 import { effectiveMaxFileSizeMB } from '@beaver/agent-core/transport/attachmentLimits';
 import { isRemoteFilePath, makeRemoteFilePath } from '../documentFileIdentity';
 import type { DocumentCacheMetadata } from '../documentCache';
+import type { AttachmentDataResult } from './attachmentSource';
 import { getContentKind } from './attachmentResolution';
 import { isReadableContentKind, type AttachmentInfo, type ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import { getPDFPageCountFromFulltext, getPDFPageCountFromWorker } from './shared/pageCount';
@@ -290,10 +291,17 @@ async function resolvePdfInfo(
     let sourceSizeBytes = 0;
     let pdfData: Uint8Array;
     try {
-        pdfData = isRemote
-            ? await loadRemoteData(attachment, availability.filePath)
-            : await IOUtils.read(availability.filePath);
-        sourceSizeBytes = isRemote ? pdfData.byteLength : 0;
+        if (isRemote) {
+            const loaded = await loadRemoteData(attachment, availability.filePath);
+            if (loaded.kind === 'error') {
+                logger(`getAttachmentInfo: failed to download PDF data: ${loaded.error ?? loaded.code}`, 1);
+                return statusFromRemoteLoadFailure(loaded);
+            }
+            pdfData = loaded.data;
+            sourceSizeBytes = pdfData.byteLength;
+        } else {
+            pdfData = await IOUtils.read(availability.filePath);
+        }
     } catch (error) {
         logger(`getAttachmentInfo: failed to load PDF data: ${error}`, 1);
         return { page_count: null, status: 'unreadable', status_reason: 'Failed to load attachment file.' };
@@ -524,16 +532,45 @@ function resolveSnapshotInfo(
     });
 }
 
-async function loadRemoteData(attachment: Zotero.Item, filePath: string): Promise<Uint8Array> {
+async function loadRemoteData(attachment: Zotero.Item, filePath: string): Promise<AttachmentDataResult> {
     const { loadAttachmentData } = await import('./attachmentSource');
-    const result = await loadAttachmentData({
+    return loadAttachmentData({
         item: attachment,
         source: { kind: 'remote', filePath, isRemoteOnly: true },
     });
-    if (result.kind === 'ok') {
-        return result.data;
+}
+
+/**
+ * Status for a remote-only file whose download failed. A 404 means the file is
+ * neither here nor in remote storage, which is the `file_not_local` case that
+ * `checkAttachmentAvailability` reports when Zotero already knows it. Other
+ * failures leave the file in remote storage, out of reach for now.
+ */
+function statusFromRemoteLoadFailure(
+    failure: Extract<AttachmentDataResult, { kind: 'error' }>,
+): Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'> {
+    if (failure.permanent) {
+        return {
+            page_count: null,
+            status: 'unreadable',
+            status_code: 'file_not_local',
+            status_reason: 'File is not available locally, and remote storage has no copy of it.',
+        };
     }
-    throw result.error ?? new Error(result.code);
+    if (failure.code === 'file_too_large') {
+        return {
+            page_count: null,
+            status: 'unreadable',
+            status_code: 'file_too_large',
+            status_reason: `File size of ${(failure.sizeMB ?? 0).toFixed(1)}MB exceeds the ${failure.maxMB}MB limit.`,
+        };
+    }
+    return {
+        page_count: null,
+        status: 'unreadable',
+        status_code: 'file_not_local_remote',
+        status_reason: 'File is not available locally and could not be downloaded from remote storage.',
+    };
 }
 
 /**

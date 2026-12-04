@@ -22,8 +22,10 @@ vi.mock('../../../src/utils/webAPI', async () => {
 });
 
 import {
+    forgetRemoteFileMissing,
     isFileAccessDeniedError,
     isLocalFileReadDenied,
+    isRemoteFileMissingError,
     loadAttachmentData,
     resolveAttachmentFileSource,
 } from '../../../src/services/documentExtraction/attachmentSource';
@@ -32,6 +34,7 @@ import {
     loadPdfData,
 } from '../../../src/services/documentExtraction/pdfData';
 import { createTimeoutController, TimeoutError } from '../../../src/services/agentDataProvider/timeout';
+import { PermanentDownloadError } from '../../../src/utils/webAPI';
 
 function makeAttachment(overrides: Partial<Zotero.Item> = {}): Zotero.Item {
     const key = `KEY${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
@@ -245,6 +248,101 @@ describe('attachmentSource', () => {
             source: { kind: 'remote', filePath: 'remote:k:1-REMOTE03-v1', isRemoteOnly: true },
         });
         expect(remote).toMatchObject({ kind: 'error', code: 'download_failed' });
+    });
+
+    it('flags a 404 as permanent and does not request the same file again', async () => {
+        const item = makeAttachment({ key: 'MISSING1' });
+        const source = { kind: 'remote', filePath: 'remote:k:1-MISSING1-v1', isRemoteOnly: true } as const;
+        const onRemoteDownloadFailure = vi.fn();
+        mockGetAttachmentDataInMemory.mockRejectedValue(new PermanentDownloadError('File not found on server (404)'));
+
+        const first = await loadAttachmentData({ item, source, onRemoteDownloadFailure });
+        const second = await loadAttachmentData({ item, source, onRemoteDownloadFailure });
+
+        expect(first).toMatchObject({ kind: 'error', code: 'download_failed', permanent: true });
+        expect(second).toMatchObject({ kind: 'error', code: 'download_failed', permanent: true });
+        expect(isRemoteFileMissingError((second as { error?: unknown }).error)).toBe(true);
+        expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(1);
+        expect(onRemoteDownloadFailure).toHaveBeenCalledTimes(2);
+    });
+
+    it('requests a file again once its item version changes after a 404', async () => {
+        const source = { kind: 'remote', filePath: 'remote:k:1-MISSING2-v1', isRemoteOnly: true } as const;
+        mockGetAttachmentDataInMemory.mockRejectedValueOnce(new PermanentDownloadError('File not found on server (404)'));
+
+        await loadAttachmentData({ item: makeAttachment({ key: 'MISSING2', version: 1 }), source });
+        const synced = await loadAttachmentData({ item: makeAttachment({ key: 'MISSING2', version: 2 }), source });
+
+        expect(synced).toEqual({ kind: 'ok', data: new Uint8Array([1, 2, 3]) });
+        expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(2);
+    });
+
+    it('still requests a duplicate attachment that shares the missing file hash', async () => {
+        const source = { kind: 'remote', filePath: 'remote:h:shared-hash', isRemoteOnly: true } as const;
+        mockGetAttachmentDataInMemory.mockRejectedValueOnce(new PermanentDownloadError('File not found on server (404)'));
+
+        await loadAttachmentData({ item: makeAttachment({ key: 'DUPEA001', attachmentSyncedHash: 'shared-hash' }), source });
+        const duplicate = await loadAttachmentData({
+            item: makeAttachment({ key: 'DUPEB001', attachmentSyncedHash: 'shared-hash' }),
+            source,
+        });
+
+        expect(duplicate).toEqual({ kind: 'ok', data: new Uint8Array([1, 2, 3]) });
+        expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(2);
+    });
+
+    it('requests the file again after an explicit retry forgets the 404', async () => {
+        const item = makeAttachment({ key: 'RETRY001' });
+        const source = { kind: 'remote', filePath: 'remote:k:1-RETRY001-v1', isRemoteOnly: true } as const;
+        mockGetAttachmentDataInMemory.mockRejectedValueOnce(new PermanentDownloadError('File not found on server (404)'));
+
+        await loadAttachmentData({ item, source });
+        forgetRemoteFileMissing(1, 'RETRY001');
+        const retried = await loadAttachmentData({ item, source });
+
+        expect(retried).toEqual({ kind: 'ok', data: new Uint8Array([1, 2, 3]) });
+        expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(2);
+    });
+
+    it('shares remembered 404s through the plugin instance, so every bundle sees them', async () => {
+        const shared = new Map<string, number>();
+        const previousBeaver = (globalThis as any).Zotero.Beaver;
+        (globalThis as any).Zotero.Beaver = { data: { env: 'production' }, ...previousBeaver, remoteMissingFiles: shared };
+        try {
+            const source = { kind: 'remote', filePath: 'remote:k:1-SHARED01-v1', isRemoteOnly: true } as const;
+            mockGetAttachmentDataInMemory.mockRejectedValueOnce(new PermanentDownloadError('File not found on server (404)'));
+            await loadAttachmentData({ item: makeAttachment({ key: 'SHARED01' }), source });
+            expect([...shared.keys()]).toEqual(['1-SHARED01#v1']);
+
+            // An entry another bundle recorded is honored and recognized here.
+            shared.set('1-OTHER001#v1', Date.now());
+            const other = await loadAttachmentData({
+                item: makeAttachment({ key: 'OTHER001' }),
+                source: { kind: 'remote', filePath: 'remote:k:1-OTHER001-v1', isRemoteOnly: true },
+            });
+            expect(other).toMatchObject({ kind: 'error', code: 'download_failed', permanent: true });
+            expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(1);
+
+            forgetRemoteFileMissing(1, 'OTHER001');
+            expect(shared.has('1-OTHER001#v1')).toBe(false);
+        } finally {
+            if (previousBeaver === undefined) delete (globalThis as any).Zotero.Beaver;
+            else (globalThis as any).Zotero.Beaver = previousBeaver;
+        }
+    });
+
+    it('does not remember retryable download failures', async () => {
+        const item = makeAttachment({ key: 'FLAKY001' });
+        const source = { kind: 'remote', filePath: 'remote:k:1-FLAKY001-v1', isRemoteOnly: true } as const;
+        mockGetAttachmentDataInMemory.mockRejectedValueOnce(new Error('Network error downloading from ZFS'));
+
+        const failed = await loadAttachmentData({ item, source });
+        const retried = await loadAttachmentData({ item, source });
+
+        expect(failed).toMatchObject({ kind: 'error', code: 'download_failed', permanent: false });
+        expect(isRemoteFileMissingError((failed as { error?: unknown }).error)).toBe(false);
+        expect(retried).toEqual({ kind: 'ok', data: new Uint8Array([1, 2, 3]) });
+        expect(mockGetAttachmentDataInMemory).toHaveBeenCalledTimes(2);
     });
 
     it('returns file_permission_denied when the OS refuses to open a local file', async () => {

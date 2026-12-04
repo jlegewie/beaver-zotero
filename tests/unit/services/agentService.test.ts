@@ -55,7 +55,7 @@ import {
     HEARTBEAT_TIMEOUT_MS,
     HEARTBEAT_UPLOAD_TIMEOUT_MS,
 } from '@beaver/agent-core/transport/agentService';
-import { setTransportConfig } from '@beaver/agent-core/transport/config';
+import { setBackendSocketFactory, setTransportConfig } from '@beaver/agent-core/transport/config';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import type { AgentRunRequest, WSCallbacks } from '@beaver/agent-core/protocol/agentProtocol';
 
@@ -496,11 +496,13 @@ describe('AgentService reconnect handling', () => {
     it('keeps a stopped run\'s socket open until the backend has ended the run', async () => {
         const service = new AgentService('https://api.example.com');
         const callbacks = createCallbacks();
-        const socket = await completeConnect(service, callbacks, { type: 'stop-settle' } as AgentRunRequest);
+        const socket = await completeConnect(service, callbacks, { type: 'stop-settle', run_id: 'run-1' } as unknown as AgentRunRequest);
 
         let settled = false;
         const cancelling = service.cancel(2000, { closeOnEnd: true }).then(() => { settled = true; });
-        expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toEqual({ type: 'cancel' });
+        // The cancel names its run, so the server stops that run even when the
+        // cancel reaches it before the run's request.
+        expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toEqual({ type: 'cancel', run_id: 'run-1' });
 
         // Past the old fixed flush: the backend is still persisting the run.
         await vi.advanceTimersByTimeAsync(400);
@@ -1245,6 +1247,27 @@ describe('AgentService connection heartbeat', () => {
         socket.send.mock.calls
             .map(([raw]) => JSON.parse(raw as string))
             .filter((m) => m.type === 'ping');
+
+    it('opens its socket through the registered backend socket factory', async () => {
+        const opened: string[] = [];
+        setBackendSocketFactory((url) => {
+            opened.push(url);
+            return new MockWebSocket(url) as unknown as WebSocket;
+        });
+        vi.stubGlobal('WebSocket', class extends MockWebSocket {
+            constructor(url: string) {
+                super(url);
+                throw new Error('the global WebSocket must not be used');
+            }
+        });
+        try {
+            const socket = await connect(new AgentService('https://api.example.com', {}), createCallbacks(), false);
+            expect(opened).toEqual([socket.url]);
+            expect(socket.url).toMatch(/^wss:\/\/api\.example\.com\//);
+        } finally {
+            setBackendSocketFactory(null);
+        }
+    });
 
     it('sends no pings and never times out against a backend without heartbeat support', async () => {
         const callbacks = createCallbacks();

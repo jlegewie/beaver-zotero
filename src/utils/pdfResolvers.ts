@@ -23,6 +23,12 @@ export interface PdfFetchOptions {
      */
     guardedOnly?: boolean;
     /**
+     * OpenAlex open-access status of the work when the backend made the
+     * proposal. `closed` skips the backend's open-access copy, which works
+     * rated paywalled have not had. Absent when unknown.
+     */
+    oaStatus?: string | null;
+    /**
      * Optional correlation IDs. When provided, the background task emits an
      * attachment_resolved ws event on completion (success or failure) so the
      * backend can update the matching agent action and surface the result to
@@ -117,7 +123,8 @@ export function withoutDeadEndLinks(resolvers: unknown[]): unknown[] {
 /**
  * The ordered resolver list for one item.
  *
- * Ours first — the backend ranks them, direct files ahead of landing pages —
+ * Ours first — the backend ranks them, the published version first and direct
+ * files ahead of landing pages within a version —
  * then Zotero's own `doi` / `url` / `oa` / `custom` resolvers, which is how a
  * user's `extensions.zotero.findPDFs.resolvers` still applies. Zotero's 6-URL
  * cap applies only to arrays returned by *function* resolvers, so a directly
