@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ handler: undefined as any, current: true, begin: vi.fn(), items: vi.fn(), collections: vi.fn(), views: vi.fn(), stage: vi.fn() }));
+const mocks = vi.hoisted(() => ({ handler: undefined as any, navigation: 0, begin: vi.fn(), newThread: vi.fn(), stage: vi.fn() }));
+vi.mock('react', () => ({ useRef: (current: any) => ({ current }) }));
 vi.mock('jotai', () => ({ useSetAtom: (atom: any) => atom, useAtomValue: (atom: any) => atom }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: { id: 'user' } }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: [1] }));
-vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: vi.fn() }));
-vi.mock('../../../react/atoms/messageComposition', () => ({ currentMessageItemsAtom: mocks.items, currentMessageCollectionsAtom: mocks.collections, currentMessageViewsAtom: mocks.views }));
+vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: mocks.newThread, threadNavigationSeqAtom: {} }));
+vi.mock('../../../react/store', () => ({ store: { get: () => mocks.navigation } }));
 vi.mock('../../../react/atoms/actions', () => ({ stageActionPillAtom: mocks.stage }));
 vi.mock('../../../react/utils/popupMessageUtils', () => ({ addPopupMessageAtom: vi.fn() }));
 vi.mock('../../../react/utils/zoteroReferences', () => ({
@@ -20,43 +21,54 @@ import { useContextMenuActionHandler } from '../../../react/hooks/useContextMenu
 import { addPopupMessageAtom } from '../../../react/utils/popupMessageUtils';
 const detail = { actionId: 'action', actionTitle: 'Action', targetType: 'item', itemIds: [42], collections: [] };
 beforeEach(() => {
-    vi.clearAllMocks(); vi.useFakeTimers(); mocks.current = true;
-    mocks.begin.mockResolvedValue(() => mocks.current);
+    vi.clearAllMocks(); mocks.navigation = 0;
+    // Starts the thread through the hook's callback, like the real helper.
+    mocks.begin.mockImplementation(async (newThread: any) => { await newThread({ skipAutoPopulate: true }); return () => true; });
     vi.stubGlobal('Zotero', { Items: {
         getAsync: vi.fn(async () => [{ id: 42, isNote: () => false }]),
         loadDataTypes: vi.fn(async () => {}),
     } });
     useContextMenuActionHandler();
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
-it('leaves the composer alone after cancelling new-thread confirmation', async () => {
+afterEach(() => { vi.unstubAllGlobals(); });
+it('stages nothing after cancelling new-thread confirmation', async () => {
     mocks.begin.mockResolvedValue(null);
-    await mocks.handler(detail); await vi.runAllTimersAsync();
-    expect(Zotero.Items.getAsync).not.toHaveBeenCalled();
-    expect(mocks.items).not.toHaveBeenCalled();
+    await mocks.handler(detail);
     expect(mocks.stage).not.toHaveBeenCalled();
 });
-it('does not stage an action after navigation during item hydration', async () => {
-    vi.mocked(Zotero.Items.loadDataTypes).mockImplementation(async () => { mocks.current = false; });
-    await mocks.handler(detail); await vi.runAllTimersAsync();
-    expect(mocks.items).not.toHaveBeenCalled();
-    expect(mocks.stage).not.toHaveBeenCalled();
+it('starts the new thread with the loaded items, then stages the action', async () => {
+    await mocks.handler(detail);
+    const context = { items: [expect.objectContaining({ id: 42 })], collections: [], views: [] };
+    expect(Zotero.Items.loadDataTypes).toHaveBeenCalledBefore(mocks.newThread);
+    expect(mocks.newThread).toHaveBeenCalledWith({ skipAutoPopulate: true, attachments: context });
+    expect(mocks.stage).toHaveBeenCalledWith(expect.objectContaining({ contextOverride: context }));
 });
-it('stages the action when its navigation remains current', async () => {
-    await mocks.handler(detail); await vi.runAllTimersAsync();
-    expect(mocks.items).toHaveBeenCalledOnce();
+it('drops a right-click that a later one supersedes while its items load', async () => {
+    let release!: (items: any[]) => void;
+    vi.mocked(Zotero.Items.getAsync).mockImplementationOnce(() => new Promise<any[]>((resolve) => { release = resolve; }));
+    const first = mocks.handler({ ...detail, actionId: 'first' });
+    await mocks.handler({ ...detail, actionId: 'second' });
+    release([{ id: 42, isNote: () => false }]); await first;
+    expect(Zotero.Items.loadDataTypes).toHaveBeenCalledOnce();
+    expect(mocks.newThread).toHaveBeenCalledOnce();
     expect(mocks.stage).toHaveBeenCalledOnce();
+    expect(mocks.stage).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'second' }));
+});
+it('leaves a chat the user opened while the items loaded', async () => {
+    vi.mocked(Zotero.Items.loadDataTypes).mockImplementationOnce(async () => { mocks.navigation++; });
+    await mocks.handler(detail);
+    expect(mocks.newThread).not.toHaveBeenCalled();
+    expect(mocks.stage).not.toHaveBeenCalled();
 });
 it('attaches the right-clicked special view and binds the action to it', async () => {
     await mocks.handler({
         ...detail, targetType: 'collection', itemIds: [],
         views: [{ libraryId: 1, type: 'unfiled', name: 'Unfiled Items' }],
     });
-    await vi.runAllTimersAsync();
     const view = { type: 'special_collection', special_collection: 'unfiled', library_id: 1, name: 'Unfiled Items' };
     expect(addPopupMessageAtom).not.toHaveBeenCalled();
-    expect(mocks.collections).not.toHaveBeenCalled();
-    expect(mocks.views).toHaveBeenCalledWith([view]);
+    expect(Zotero.Items.getAsync).not.toHaveBeenCalled();
+    expect(mocks.newThread).toHaveBeenCalledWith({ skipAutoPopulate: true, attachments: { items: [], collections: [], views: [view] } });
     expect(mocks.stage).toHaveBeenCalledWith(expect.objectContaining({
         targetType: 'collection',
         contextOverride: { items: [], collections: [], views: [view] },
@@ -64,7 +76,6 @@ it('attaches the right-clicked special view and binds the action to it', async (
 });
 it('refuses a collection action over a view in an excluded library', async () => {
     await mocks.handler({ ...detail, targetType: 'collection', itemIds: [], views: [{ libraryId: 3, type: 'unfiled', name: 'Unfiled Items' }] });
-    await vi.runAllTimersAsync();
     expect(addPopupMessageAtom).toHaveBeenCalledOnce();
     expect(mocks.begin).not.toHaveBeenCalled();
     expect(mocks.stage).not.toHaveBeenCalled();
