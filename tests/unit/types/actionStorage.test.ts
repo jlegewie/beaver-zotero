@@ -496,6 +496,12 @@ describe('built-in action catalog', () => {
             .toEqual(['builtin-find-papers', 'builtin-research-table']);
     });
 
+    it('keeps every built-in hint short enough to show after its /command in the sidebar', () => {
+        for (const action of BUILTIN_ACTIONS) {
+            expect((action.argumentHint ?? '').length, action.id).toBeLessThanOrEqual(30);
+        }
+    });
+
     it('requires an argument for /annotate only', () => {
         const required = BUILTIN_ACTIONS.filter(a => a.argumentRequired).map(a => a.id);
         expect(required).toEqual(['builtin-annotate']);

@@ -63,7 +63,8 @@ const HomeActionsSetting: React.FC = () => {
                         {/* What the action does: its description, or for a
                             custom one without, the full title the short one
                             abbreviates. */}
-                        <span className="text-base font-color-tertiary truncate flex-1">
+                        {/* The row truncates it; hovering shows it whole. */}
+                        <span className="text-base font-color-tertiary truncate flex-1" title={action.description || undefined}>
                             {action.description || (action.shortTitle ? action.title : '')}
                         </span>
                         <IconButton

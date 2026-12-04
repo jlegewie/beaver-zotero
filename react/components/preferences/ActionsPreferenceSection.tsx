@@ -222,8 +222,9 @@ const ActionsPreferenceSection: React.FC = () => {
     return (
         <>
             <PageHeader title="Actions">
-                Actions are reusable prompts for common research tasks.
-                Beaver offers an action when you select or open something it applies to: on the homepage, in the slash menu and in Zotero's right-click menu.
+                <strong>Actions</strong> are ready-made prompts for research tasks you repeat: finding papers, writing a literature review, color-coding a PDF.
+                Start one from the buttons on the home screen, from the bar under the message box when something is selected or open, by typing <strong>/</strong> in the message box, or from Zotero's right-click menu.
+                Edit the ones below or create your own.
                 {' '}<DocLink path="actions">Learn more</DocLink>.
             </PageHeader>
 
