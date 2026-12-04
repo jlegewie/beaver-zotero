@@ -53,11 +53,11 @@ describe('home action ids', () => {
         expect(resolveHomeActions(['b', 'gone', 'a'], [a, b])).toEqual([b, a]);
     });
 
-    it('defaults to five built-ins that all run without a selection', () => {
+    it('defaults to five built-ins, of which only Annotate needs a selection', () => {
         expect(DEFAULT_HOME_ACTION_IDS).toHaveLength(5);
         const defaults = resolveHomeActions(DEFAULT_HOME_ACTION_IDS, BUILTIN_ACTIONS);
         expect(defaults.map(a => a.id)).toEqual(DEFAULT_HOME_ACTION_IDS);
-        for (const a of defaults) expect(a.targets, a.id).toContain('global');
+        expect(defaults.filter(a => !a.targets.includes('global')).map(a => a.shortTitle ?? a.title)).toEqual(['Annotate']);
     });
 });
 

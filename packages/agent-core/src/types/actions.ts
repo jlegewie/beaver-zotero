@@ -121,15 +121,6 @@ export interface Action {
      *  stripped from custom actions on save. Duplicating a locked action yields
      *  an unlocked, editable copy. Defaults to unlocked when absent. */
     locked?: boolean;
-    /** Built-in-only, code-defined: the action needs the user to say what they
-     *  want after its /command, so Send stays disabled while the message holds
-     *  no text besides the command pills. Not part of the override model or the
-     *  share schema, and stripped from custom actions like `locked`. */
-    argumentRequired?: boolean;
-    /** Built-in-only lead-in for the hint shown while a required argument is
-     *  missing, completed with " after /<command>" (e.g. "Describe what to
-     *  highlight"). Absent → a generic lead-in. */
-    argumentRequiredHint?: string;
     /** Built-in-only: a shorter title for compact surfaces such as the
      *  homepage buttons. Dropped when the user retitles the action. */
     shortTitle?: string;
@@ -139,12 +130,9 @@ export interface Action {
     requiresPlusTools?: boolean;
 }
 
-/** Fields only the code-defined built-ins may carry (see `locked`,
- *  `argumentRequired`). */
+/** Fields only the code-defined built-ins may carry (see `locked`). */
 export type BuiltinOnlyActionField =
     | "locked"
-    | "argumentRequired"
-    | "argumentRequiredHint"
     | "shortTitle"
     | "requiresPlusTools";
 
@@ -156,8 +144,6 @@ export type BuiltinOnlyActionField =
 export function stripBuiltinOnlyFields<T extends object>(action: T): Omit<T, BuiltinOnlyActionField> {
     const {
         locked: _locked,
-        argumentRequired: _required,
-        argumentRequiredHint: _hint,
         shortTitle: _shortTitle,
         requiresPlusTools: _requiresPlusTools,
         ...rest

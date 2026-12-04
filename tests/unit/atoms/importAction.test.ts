@@ -131,19 +131,20 @@ describe('locked action mutation guards', () => {
 });
 
 describe('built-in-only fields on duplicated actions', () => {
-    it('drops argumentRequired when a built-in is duplicated into a custom action', () => {
-        const annotate = BUILTIN_ACTIONS.find(a => a.id === 'builtin-annotate')!;
-        const store = makeStore([annotate]);
+    it('drops the built-in-only fields when a built-in is duplicated into a custom action', () => {
+        const table = BUILTIN_ACTIONS.find(a => a.id === 'builtin-research-table')!;
+        const store = makeStore([table]);
 
-        const result = store.set(importActionAtom, { ...annotate, title: `${annotate.title} (copy)` });
+        const result = store.set(importActionAtom, { ...table, title: `${table.title} (copy)` });
 
-        expect(result.action.argumentRequired).toBeUndefined();
-        expect(result.action.argumentRequiredHint).toBeUndefined();
         const saved = saveActionCustomizationsMock.mock.calls[0][0];
         const copy = saved.custom.find((a: Action) => a.id === result.action.id);
-        expect(copy.argumentRequired).toBeUndefined();
-        // The built-in itself keeps it: it is not an override field.
-        expect(saved.overrides[annotate.id]).toBeUndefined();
+        for (const field of ['locked', 'shortTitle', 'requiresPlusTools'] as const) {
+            expect(result.action[field], field).toBeUndefined();
+            expect(copy[field], field).toBeUndefined();
+        }
+        // The built-in itself keeps them: they are not override fields.
+        expect(saved.overrides[table.id]).toBeUndefined();
     });
 });
 

@@ -34,7 +34,6 @@ import {
     messageItemDataRevisionAtom,
     currentMessageViewsAtom,
     attachCommandTargetsAtom,
-    currentMessageContentAtom,
     currentMessagePillsAtom,
 } from './messageComposition';
 import { CollectionReference, collectionReferenceKey } from '@beaver/agent-core/types/zotero';
@@ -47,7 +46,6 @@ import { MessageAttachment, ViewAttachment, isViewAttachment, messageAttachmentI
 import { toValidatedMessageAttachment } from '../types/attachments/converters';
 import { resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
-import { getActionRequirementBlock, type ActionRequirementBlock } from '../utils/actionRequirements';
 import { activeFeatureTaskAtom, featureTaskForMessage } from './featureCreditRuns';
 import { DEFAULT_HOME_ACTION_IDS, parseHomeActionIds, resolveHomeActions, serializeHomeActionIds } from '../utils/homeActions';
 
@@ -121,7 +119,7 @@ export const saveActionsAtom = atom(
                 }
             } else {
                 // Custom action — strip runtime-only `lastUsed` and the
-                // built-in-only fields (`locked`, `argumentRequired`: code-defined,
+                // built-in-only fields (`locked` and the like: code-defined,
                 // they must never live in user data) before persisting.
                 const { lastUsed: _lastUsed, ...rest } = stripBuiltinOnlyFields(action);
                 newCustom.push(rest);
@@ -195,8 +193,9 @@ export const importActionAtom = atom(
         const name = commandRenamed ? command : incoming.name;
 
         // Strip local/runtime and built-in-only fields the importer owns.
-        // `locked` and `argumentRequired` never ride along: a duplicated or
-        // imported action is the user's, and its editor cannot show them.
+        // `locked` and the other built-in-only fields never ride along: a
+        // duplicated or imported action is the user's, and its editor cannot
+        // show them.
         const { lastUsed: _lastUsed, deprecated: _deprecated, ...rest } = stripBuiltinOnlyFields(incoming);
         const newAction: Action = {
             ...rest,
@@ -542,24 +541,6 @@ export const stageActionPillAtom = atom(
         return true;
     },
 );
-
-// ---------------------------------------------------------------------------
-// Required input for the composer's /command pills.
-//
-// While a pill's action requires text after its /command and the message
-// holds none, the composer disables Send and its tooltip shows the hint. See
-// `getActionRequirementBlock`.
-// ---------------------------------------------------------------------------
-
-export const actionRequirementBlockAtom = atom<ActionRequirementBlock | null>((get) => {
-    const pills = get(currentMessagePillsAtom);
-    if (pills.length === 0) return null;
-    return getActionRequirementBlock({
-        content: get(currentMessageContentAtom),
-        pills,
-        actions: get(actionsAtom),
-    });
-});
 
 // ---------------------------------------------------------------------------
 // Build the structured wire actions for the /command pills in a message.

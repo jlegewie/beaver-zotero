@@ -13,7 +13,7 @@ import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD } from './zoteroContext';
 import { isUsingBeaverCreditsAtom, selectBeaverModelAtom } from './models';
 import { preferencesRevisionAtom } from './preferences';
 import { getPref, setPref } from '../../src/utils/prefs';
-import { actionRequirementBlockAtom, stageActionPillAtom } from './actions';
+import { stageActionPillAtom } from './actions';
 import {
     addCollectionsToCurrentMessageAtom,
     composerSourceSearchTextAtom,
@@ -37,7 +37,7 @@ import {
     type DocumentStatus,
     type SetupStep,
 } from '../utils/featureCredits';
-import { hasTextBesidesPills, textBesidesPills, type ActionRequirementBlock } from '../utils/actionRequirements';
+import { textBesidesPills } from '../utils/commandPillText';
 import { itemValidationResultsAtom, type ItemValidationState } from './itemValidation';
 import { getReadableContentKind } from '../../src/services/documentExtraction/attachmentResolution';
 import { activeFeatureTaskAtom } from './featureCreditRuns';
@@ -195,7 +195,7 @@ export const leaveFeatureTaskAtom = atom(null, (get, set) => {
     if (!definition) return;
     const pills = get(currentMessagePillsAtom);
     if (pills.some((pill) => pill.actionId !== definition.actionId)) return;
-    if (hasTextBesidesPills(get(currentMessageContentAtom), pills)) return;
+    if (textBesidesPills(get(currentMessageContentAtom), pills).trim()) return;
     // Only the text and the /command: attachments, the reader context that
     // comes with them, and files still being attached stay.
     if (pills.length > 0) {
@@ -358,12 +358,13 @@ export const featureTaskSetupStepsAtom = atom<SetupStep[] | null>((get) => {
 });
 
 /**
- * Why Send waits for the open setup card: the first required step not yet
- * done, or null. Applies only while the message would start the task (its
- * setup is open, the task is not done and its /command is in the chat
- * input); the action itself runs without these steps elsewhere.
+ * Why the composer holds Send for the open setup card, as the Send button's
+ * tooltip: the first required step not yet done, or null. Applies only while
+ * the message would start the task (its setup is open, the task is not done
+ * and its /command is in the chat input); the action itself runs without
+ * these steps elsewhere.
  */
-export const featureTaskSendBlockAtom = atom<ActionRequirementBlock | null>((get) => {
+export const featureTaskSendBlockAtom = atom<{ hint: string } | null>((get) => {
     const key = get(activeFeatureTaskAtom);
     if (!key) return null;
     const entry = get(featureCreditEntriesAtom)?.find(({ definition }) => definition.key === key);
@@ -373,11 +374,3 @@ export const featureTaskSendBlockAtom = atom<ActionRequirementBlock | null>((get
     const hint = steps && sendHoldHint(steps);
     return hint ? { hint } : null;
 });
-
-/**
- * Why the composer holds Send, or null: an open setup step first (the step
- * the card accents), then a /command whose action needs text it lacks.
- */
-export const composerSendBlockAtom = atom<ActionRequirementBlock | null>(
-    (get) => get(featureTaskSendBlockAtom) ?? get(actionRequirementBlockAtom),
-);

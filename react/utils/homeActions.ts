@@ -9,13 +9,14 @@ import { Action, appliesToFromTargets, type ActionTargetType } from '@beaver/age
 import { contextGroupForAction, type ActionGroup } from './actionVisibility';
 import type { PlusToolsAccess } from './plusToolsAccess';
 
-/** The buttons a new user sees, in order. None needs a selection, so a default
- *  button is never unavailable for lack of one. */
+/** The buttons a new user sees, in order. Annotate (`/color-code`) works on a
+ *  file and is unavailable until one is open or selected; the others run
+ *  without a selection. */
 export const DEFAULT_HOME_ACTION_IDS: readonly string[] = [
     'builtin-find-papers',
     'builtin-collection-literature-review',
     'builtin-research-table',
-    'builtin-annotate',
+    'builtin-color-code',
     'builtin-tidy-up',
 ];
 

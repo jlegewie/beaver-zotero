@@ -147,7 +147,6 @@ vi.mock('../../../src/utils/libraryIdentity', () => ({
 // =============================================================================
 
 import {
-    actionRequirementBlockAtom,
     actionsAtom,
     buildEditedPromptActionsAtom,
     resolveActionForStagingAtom,
@@ -157,7 +156,6 @@ import {
 } from '../../../react/atoms/actions';
 import {
     currentMessageCollectionsAtom,
-    currentMessageContentAtom,
     currentMessageItemsAtom,
     currentMessagePillsAtom,
     currentMessageViewsAtom,
@@ -798,44 +796,5 @@ describe('stageActionPillAtom', () => {
         expect(store.get(currentMessageItemsAtom)).toEqual([]);
         expect(store.get(currentMessageCollectionsAtom)).toEqual([]);
         expect(store.get(currentMessageViewsAtom)).toEqual([]);
-    });
-});
-
-describe('actionRequirementBlockAtom', () => {
-    const annotate: Action = {
-        id: 'builtin-annotate',
-        name: 'annotate',
-        title: 'Annotate',
-        text: 'Annotate.',
-        targets: ['global'],
-        argumentRequired: true,
-        argumentRequiredHint: 'Describe what to highlight',
-    };
-    const pill = (action: Action, targetType?: Action['targets'][number]) =>
-        ({ commandName: action.name!, actionId: action.id, targetType, title: action.title });
-
-    function compose(actions: Action[], content: string, pills: any[]) {
-        const store = makeStore(actions);
-        store.set(currentMessageContentAtom, content);
-        store.set(currentMessagePillsAtom, pills);
-        return store;
-    }
-
-    it('blocks a command that needs text until text follows it', () => {
-        const store = compose([annotate], '/annotate ', [pill(annotate)]);
-        expect(store.get(actionRequirementBlockAtom)).toEqual({ hint: 'Describe what to highlight after /annotate' });
-        store.set(currentMessageContentAtom, '/annotate the methods');
-        expect(store.get(actionRequirementBlockAtom)).toBeNull();
-    });
-
-    it('does not block an action with nothing attached', () => {
-        const sortAction: Action = { id: 'custom-sort', name: 'sort', title: 'Sort', text: 'Sort.', targets: ['items', 'collection'] };
-        const store = compose([sortAction], '/sort ', [pill(sortAction, 'items')]);
-        expect(store.get(actionRequirementBlockAtom)).toBeNull();
-    });
-
-    it('does not block without pills', () => {
-        const store = compose([annotate], '', []);
-        expect(store.get(actionRequirementBlockAtom)).toBeNull();
     });
 });

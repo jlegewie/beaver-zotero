@@ -399,31 +399,6 @@ describe('actionStorage', () => {
         expect(getActionCommand(review)).toBe('literature-review');
     });
 
-    // ── Required arguments (built-in-only, like `locked`) ───────────────
-
-    it('keeps argumentRequired on a built-in through field overrides', () => {
-        const annotate = BUILTIN_ACTIONS.find(a => a.id === 'builtin-annotate')!;
-        saveActionCustomizations({
-            version: 1,
-            overrides: { [annotate.id]: { title: 'Highlight', text: 'My own prompt', targets: ['attachment'] } },
-            custom: [],
-        });
-        const merged = getMergedActions().find(a => a.id === annotate.id)!;
-        expect(merged.title).toBe('Highlight');
-        expect(merged.argumentRequired).toBe(true);
-        expect(merged.argumentRequiredHint).toBe(annotate.argumentRequiredHint);
-    });
-
-    it('ignores argumentRequired smuggled into a stored override', () => {
-        const annotate = BUILTIN_ACTIONS.find(a => a.id === 'builtin-annotate')!;
-        Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({
-            version: 1,
-            overrides: { [annotate.id]: { argumentRequired: false } },
-            custom: [],
-        }));
-        expect(getMergedActions().find(a => a.id === annotate.id)?.argumentRequired).toBe(true);
-    });
-
     it('drops the short title when the user retitles a built-in', () => {
         const review = BUILTIN_ACTIONS.find(a => a.id === 'builtin-collection-literature-review')!;
         expect(getMergedActions().find(a => a.id === review.id)?.shortTitle).toBe('Literature review');
@@ -440,26 +415,6 @@ describe('actionStorage', () => {
         expect(read.shortTitle).toBeUndefined();
         expect(read.requiresPlusTools).toBeUndefined();
     });
-
-    it('strips argumentRequired from custom actions, read and written', () => {
-        const custom = {
-            id: 'custom-required',
-            title: 'Custom action',
-            text: 'Do the thing',
-            targets: ['global'],
-            argumentRequired: true,
-            argumentRequiredHint: 'Say what',
-        };
-        Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({ version: 1, overrides: {}, custom: [custom] }));
-        const read = getMergedActions().find(a => a.id === 'custom-required')!;
-        expect(read.argumentRequired).toBeUndefined();
-        expect(read.argumentRequiredHint).toBeUndefined();
-
-        saveActionCustomizations({ version: 1, overrides: {}, custom: [custom as any] });
-        const stored = JSON.parse(prefStore.get('extensions.zotero.beaver.actions') as string);
-        expect(stored.custom[0].argumentRequired).toBeUndefined();
-        expect(stored.custom[0].argumentRequiredHint).toBeUndefined();
-    });
 });
 
 describe('built-in action catalog', () => {
@@ -470,11 +425,10 @@ describe('built-in action catalog', () => {
         expect(new Set(ids).size).toBe(ids.length);
     });
 
-    it('keeps /table optional-argument so it can run on an attached collection or items', () => {
+    it('keeps /table able to run on an attached collection, items or a topic', () => {
         const table = byId('builtin-research-table')!;
         expect(getActionCommand(table)).toBe('table');
         expect(table.targets).toEqual(expect.arrayContaining(['collection', 'items', 'global']));
-        expect(table.argumentRequired).toBeUndefined();
     });
 
     it('offers /find-papers on a topic, on selected papers and on a collection, with Plus Tools', () => {
@@ -482,6 +436,12 @@ describe('built-in action catalog', () => {
         expect(getActionCommand(findPapers)).toBe('find-papers');
         expect(findPapers.targets).toEqual(expect.arrayContaining(['items', 'attachment', 'collection', 'global']));
         expect(findPapers.requiresPlusTools).toBe(true);
+    });
+
+    it('folds /annotate into /color-code, shown as Annotate on the home screen', () => {
+        expect(byId('builtin-annotate')).toBeUndefined();
+        expect(ARCHIVED_ACTIONS.some(a => a.id === 'builtin-annotate')).toBe(true);
+        expect(byId('builtin-color-code')?.shortTitle).toBe('Annotate');
     });
 
     it('folds /discover, /find-similar and /find-gaps into /find-papers', () => {
@@ -502,10 +462,4 @@ describe('built-in action catalog', () => {
         }
     });
 
-    it('requires an argument for /annotate only', () => {
-        const required = BUILTIN_ACTIONS.filter(a => a.argumentRequired).map(a => a.id);
-        expect(required).toEqual(['builtin-annotate']);
-        expect(byId('builtin-annotate')!.argumentRequiredHint).toBeTruthy();
-        expect(byId('builtin-annotate')!.argumentHint).toBeTruthy();
-    });
 });
