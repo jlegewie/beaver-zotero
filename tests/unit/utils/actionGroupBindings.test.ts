@@ -126,7 +126,7 @@ describe('attached items', () => {
         const item = paper([pdf()]);
         const group = primaryActionGroup(computeActionGroups(ALL, context({}, [item])));
         expect(group?.id).toBe('manual');
-        expect(group?.bind(TAG)).toEqual({});
+        expect(group?.bind(TAG)).toEqual({ items: [item] });
     });
 
     it('attaches the paper\'s file for a file-only action', () => {

@@ -31,10 +31,9 @@ import {
     addCollectionsToCurrentMessageAtom,
     currentMessageCollectionsAtom,
     pendingPillInsertsAtom,
-    addItemsToCurrentMessageItemsAtom,
     messageItemDataRevisionAtom,
     currentMessageViewsAtom,
-    addViewsToCurrentMessageAtom,
+    attachCommandTargetsAtom,
     currentMessageContentAtom,
     currentMessagePillsAtom,
 } from './messageComposition';
@@ -385,6 +384,10 @@ export const resolveActionForStagingAtom = atom(
          *  overlay passes false: it carries its own attachment list, which the
          *  regenerate path extends on submit. */
         attachToComposer?: boolean;
+        /** Actions whose commands this one takes the place of: what they
+         *  attached and this one does not bind is removed (see
+         *  `attachCommandTargetsAtom`). */
+        replaces?: string[];
     }): SlashCommandDescriptor | null => {
         const { actionId, targetType, contextOverride, attachToComposer = true } = payload;
         const action = get(actionsAtom).find(a => a.id === actionId);
@@ -433,13 +436,16 @@ export const resolveActionForStagingAtom = atom(
         }
 
         if (attachToComposer) {
-            // Goes through the shared add path, so the targets are validated in
-            // the background like any other attachment the user adds.
-            if (items.length > 0) void set(addItemsToCurrentMessageItemsAtom, items);
-            // Merged rather than replaced: the composer may already carry
-            // collections the user attached.
-            if (collections.length > 0) set(addCollectionsToCurrentMessageAtom, collections);
-            if (views.length > 0) set(addViewsToCurrentMessageAtom, views);
+            set(attachCommandTargetsAtom, {
+                actionId: action.id,
+                items,
+                collections,
+                views,
+                // Bound without a target type, the action runs on items the
+                // input already carries: nothing is attached, but they stay.
+                using: targetType ? undefined : contextOverride?.items,
+                replaces: payload.replaces,
+            });
         }
 
         set(markActionUsedAtom, action.id);
@@ -480,25 +486,41 @@ export const stageActionPillAtom = atom(
         selectText?: string;
         /** Actions whose pills this one replaces (see `PendingPillInsert`). */
         replaceActionIds?: string[];
+        /** Take the place of every /command in the chat input, keeping the text
+         *  the user wrote around them, and of those still waiting to be
+         *  inserted, which are dropped. What they attached and this one does
+         *  not bind is removed. */
+        replaceStaged?: boolean;
     }): boolean => {
+        const queued = get(pendingPillInsertsAtom);
+        const swapActionIds = payload.replaceStaged
+            ? [...new Set([
+                ...get(currentMessagePillsAtom).map(pill => pill.actionId),
+                ...queued.map(insert => insert.descriptor.actionId),
+            ])]
+            : [];
         const descriptor = set(resolveActionForStagingAtom, {
             actionId: payload.actionId,
             targetType: payload.targetType,
             fallbackTitle: payload.fallbackTitle,
             contextOverride: payload.contextOverride,
+            replaces: swapActionIds,
         });
         if (!descriptor) return false;
         // Queue rather than replace: an editor claims a pill on a timer, so one
         // staged moments ago may still be waiting, and dropping it would lose an
         // action the user launched whose targets are already attached.
         set(pendingPillInsertsAtom, [
-            ...get(pendingPillInsertsAtom),
+            // Commands still queued that this pick takes the place of never
+            // reach the editor.
+            ...(payload.replaceStaged ? [] : queued),
             {
                 descriptor,
                 targetWindow: payload.targetWindow,
                 argumentText: payload.argumentText,
                 selectText: payload.selectText,
                 replaceActionIds: payload.replaceActionIds,
+                ...(swapActionIds.length > 0 ? { swapActionIds } : {}),
             },
         ]);
         return true;

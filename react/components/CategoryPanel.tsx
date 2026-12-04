@@ -25,7 +25,7 @@ interface CategoryPanelProps {
 const CategoryPanel: React.FC<CategoryPanelProps> = ({ category, style }) => {
     const allActions = useAtomValue(actionsAtom);
     const groups = useAtomValue(actionGroupsAtom);
-    const { runAction, isBusy } = useActionRunner();
+    const { runAction, isBusy } = useActionRunner({ replaceStaged: true });
 
     const actions = allActions.filter(a => a.targets.includes('global') && a.category === category);
 

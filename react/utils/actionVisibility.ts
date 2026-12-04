@@ -104,7 +104,9 @@ export interface ActionBinding {
      *  items already attached to the message, so nothing is added. */
     targetType?: ActionTargetType;
     /** Items to attach instead of resolving `targetType` against the live
-     *  Zotero state (attached items swapped for their paper or file). */
+     *  Zotero state (attached items swapped for their paper or file). Without
+     *  a target type, the attached items the action runs on: nothing is added,
+     *  but a pick that takes the place of another keeps them. */
     items?: Zotero.Item[];
 }
 
@@ -210,7 +212,7 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
         push(itemGroup('manual', manual, allActions, getManualLabels(manual), action => {
             const resolved = resolveItemTargets(action.targets, manual);
             const manualIds = new Set(manual.map(i => i.id));
-            if (resolved.items.every(i => manualIds.has(i.id))) return {};
+            if (resolved.items.every(i => manualIds.has(i.id))) return { items: resolved.items };
             return { targetType: resolved.targetType ?? undefined, items: resolved.items };
         }));
     }

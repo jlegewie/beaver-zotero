@@ -12,10 +12,13 @@ import type { ActionBinding } from '../utils/actionVisibility';
  *
  * Selecting an action stages a /command pill in the chat input and attaches
  * what the binding resolves to; the user adds any extra context and submits
- * themselves. The action's prompt is resolved at send time. `isBusy` is true
- * while a run is streaming or pending.
+ * themselves. The action's prompt is resolved at send time. With
+ * `replaceStaged` (the tray and the category lists), a pick takes the place of
+ * any /command already in the input, keeping the text the user wrote, since
+ * picking again there means "this one instead". `isBusy` is true while a run
+ * is streaming or pending.
  */
-export function useActionRunner() {
+export function useActionRunner({ replaceStaged = false }: { replaceStaged?: boolean } = {}) {
     const isStreaming = useAtomValue(isStreamingAtom);
     const isPending = useAtomValue(isWSChatPendingAtom);
     const stageActionPill = useSetAtom(stageActionPillAtom);
@@ -31,8 +34,9 @@ export function useActionRunner() {
             targetType: binding.targetType,
             contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
             targetWindow: sourceWindow ?? undefined,
+            replaceStaged,
         });
-    }, [isBusy, stageActionPill]);
+    }, [isBusy, replaceStaged, stageActionPill]);
 
     return { runAction, isBusy };
 }

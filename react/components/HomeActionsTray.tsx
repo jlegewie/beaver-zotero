@@ -31,7 +31,7 @@ function appliesToFilter(group: ActionGroup): AppliesToFilter {
  */
 const HomeActionsTray: React.FC = () => {
     const group = primaryActionGroup(useAtomValue(actionGroupsAtom));
-    const { runAction, isBusy } = useActionRunner();
+    const { runAction, isBusy } = useActionRunner({ replaceStaged: true });
     const surfaceWindow = useSurfaceWindow();
     const { ref, present, open, onTransitionEnd } = useSlidePresence<HTMLDivElement>(!!group);
 
