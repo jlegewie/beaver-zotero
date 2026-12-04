@@ -10,7 +10,7 @@ import { addPopupMessageAtom } from "../../utils/popupMessageUtils";
 import Button from "@beaver/agent-ui/primitives/Button";
 import Tooltip from "@beaver/agent-ui/primitives/Tooltip";
 import IconButton from "@beaver/agent-ui/primitives/IconButton";
-import { categoryIcon } from "../icons/categoryIcons";
+import { actionIcon, categoryIcon } from "../icons/categoryIcons";
 import {
     Icon,
     InformationCircleIcon,
@@ -400,7 +400,7 @@ const ActionCard: React.FC<ActionCardProps> = ({
                 <div className="display-flex flex-col flex-1 min-w-0" style={{ gap: '3px' }}>
                     <div className="display-flex flex-row items-center gap-3">
                         <Icon
-                            icon={categoryIcon(action.category)}
+                            icon={actionIcon(action)}
                             size={15}
                             className="font-color-secondary flex-shrink-0"
                         />

@@ -126,7 +126,7 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
         needsPapers: true,
         examples: [],
         completion: {
-            tip: 'To color-code another PDF, open it and type /color-code. For your own colors and categories,',
+            tip: 'To color-code another PDF, open it and click Annotate on the home screen or type /color-code. For your own colors and categories,',
             customAction: {
                 label: 'create a custom action',
                 template: {

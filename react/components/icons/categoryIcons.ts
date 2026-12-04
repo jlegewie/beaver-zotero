@@ -1,6 +1,6 @@
 import React from 'react';
-import { Action, ActionCategory, KnownActionCategory } from '@beaver/agent-core/types/actions';
-import { BookSearchIcon, HighlighterIcon, LayersIcon, QuillWriteIcon, TableIcon, ZapIcon } from './icons';
+import { ActionCategory, KnownActionCategory } from '@beaver/agent-core/types/actions';
+import { BookSearchIcon, HighlighterIcon, LayersIcon, QuillWriteIcon, ZapIcon } from './icons';
 
 type IconComponent = React.ComponentType<React.SVGProps<SVGSVGElement>>;
 
@@ -21,12 +21,6 @@ const CATEGORY_ICONS = new Map<string, IconComponent>(Object.entries(CATEGORY_IC
 export const categoryIcon = (category: ActionCategory | undefined): IconComponent =>
     (category && CATEGORY_ICONS.get(category)) || ZapIcon;
 
-/** Built-ins whose own icon says more than their category's. */
-const ACTION_ICONS = new Map<string, IconComponent>([
-    ['builtin-research-table', TableIcon],
-]);
-
-/** The icon for an action on the homepage buttons: its own, if it has one,
- *  otherwise its category's. */
-export const actionIcon = (action: Pick<Action, 'id' | 'category'>): IconComponent =>
-    ACTION_ICONS.get(action.id) ?? categoryIcon(action.category);
+/** The icon for an action: its own, if it has one, otherwise its category's.
+ *  Shared with the /command hover card so every surface agrees. */
+export { actionIcon } from '@beaver/agent-ui/chat/actionPopup';

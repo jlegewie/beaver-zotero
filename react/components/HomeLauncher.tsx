@@ -7,6 +7,7 @@ import { actionGroupsAtom, homeActionsAtom } from "../atoms/actions";
 import { plusToolsAccessAtom } from "../atoms/chatAccess";
 import { bindingForAction } from "../utils/actionVisibility";
 import { balancedRows, homeActionUnavailableReason } from "../utils/homeActions";
+import { actionPlusToolsReason } from "../utils/plusToolsAccess";
 import { useActionRunner } from "../hooks/useActionRunner";
 import { actionIcon } from "./icons/categoryIcons";
 import { SettingsIcon } from "./icons/icons";
@@ -71,7 +72,8 @@ function useLauncherLayout(ref: React.RefObject<HTMLElement | null>, labelsKey: 
  * click stages the action in the input, bound to the selection when the action
  * takes one. A button whose action cannot run now (it needs Plus Tools the next
  * message would not get, or a selection there is none of) stays on screen,
- * greyed, and its tooltip says why. Under the rows, a quiet "Customize" link
+ * greyed, and its tooltip (on hover or keyboard focus) says why; clicking one
+ * that lacks Plus Tools offers the fix. Under the rows, a quiet "Customize" link
  * to Preferences › Actions shows while the pointer or keyboard focus is in the
  * launcher (always, when there are no buttons).
  */
@@ -87,12 +89,16 @@ const HomeLauncher: React.FC = () => {
 
     const renderButton = (action: Action) => {
         const unavailable = homeActionUnavailableReason(action, { groups, plusToolsAccess });
+        // Missing Plus Tools still take a click: the runner's popup offers the
+        // fix. A missing selection has nothing to offer.
+        const inert = unavailable !== null && !actionPlusToolsReason(action, plusToolsAccess);
         const label = action.shortTitle ?? action.title;
         const reasonId = `${reasonIdPrefix}-${action.id}`;
         return (
             <Tooltip
                 key={action.id}
                 content={action.title}
+                openOnFocus
                 padding={false}
                 width="220px"
                 customContent={
@@ -104,18 +110,19 @@ const HomeLauncher: React.FC = () => {
                     </div>
                 }
             >
-                {/* Unavailable is aria-disabled, not disabled: Gecko sends no
-                    mouse events to a disabled button, so its tooltip would
+                {/* Greyed while unavailable. Only a button whose click does
+                    nothing is aria-disabled, and never `disabled`: Gecko sends
+                    no mouse events to a disabled button, so its tooltip would
                     never say why. */}
                 <Button
                     variant="outline"
                     icon={actionIcon(action)}
-                    aria-disabled={unavailable !== null || undefined}
-                    // The tooltip opens on hover only; assistive tech reads
-                    // the reason from here.
+                    data-unavailable={unavailable !== null || undefined}
+                    aria-disabled={inert || undefined}
+                    // Assistive tech reads the reason from here.
                     aria-describedby={unavailable !== null ? reasonId : undefined}
                     onClick={(e) => {
-                        if (unavailable !== null) return;
+                        if (inert) return;
                         // An action that also takes a selection runs on it
                         // when one is in context, as from the slash menu.
                         runAction(action, bindingForAction(action, groups), e.currentTarget.ownerDocument.defaultView);

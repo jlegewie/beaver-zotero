@@ -3904,10 +3904,13 @@
     opacity: 1;
 }
 
-[id^="beaver-pane-"] .home-launcher .home-launcher-button[aria-disabled="true"] {
-    cursor: default;
+[id^="beaver-pane-"] .home-launcher .home-launcher-button[data-unavailable] {
     color: var(--fill-tertiary);
     background-color: transparent;
+}
+
+[id^="beaver-pane-"] .home-launcher .home-launcher-button[aria-disabled="true"] {
+    cursor: default;
 }
 
 [id^="beaver-pane-"] .card {

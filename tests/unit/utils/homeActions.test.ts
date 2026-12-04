@@ -72,7 +72,7 @@ describe('homeActionUnavailableReason', () => {
         expect(reason(findPapers, [])).toBeNull();
         expect(reason(findPapers, [], { status: 'ready', model: 'own' })).toBeNull();
         expect(reason(findPapers, [], { status: 'plus-tools-off', model: 'own' }))
-            .toMatch(/Beaver model or turn on Plus Tools/);
+            .toMatch(/Beaver model or turn on Plus Tools in Settings, API Keys/);
         expect(reason(findPapers, [], { status: 'no-credits', model: 'beaver', plusToolsOn: false })).toMatch(/credits/);
     });
 
@@ -81,8 +81,17 @@ describe('homeActionUnavailableReason', () => {
     });
 
     it('offers an action that needs a selection only while one it accepts is in context', () => {
-        expect(reason(colorCode, [group('global', [general])])).toBe('Open or select a file to use this action.');
+        expect(reason(colorCode, [group('global', [general])]))
+            .toBe('Open a file, or select a paper that has one, to use this action.');
         expect(reason(colorCode, [group('reader', [colorCode])])).toBeNull();
+    });
+
+    it('says the selection has no usable file when items are selected but none has one', () => {
+        expect(reason(colorCode, [group('selected', [general]), group('global', [general])]))
+            .toBe('What is selected has no file this action can use. Open a file, or select a paper that has one.');
+        // A browsed collection is not a selection of items.
+        expect(reason(colorCode, [group('collection', [general])]))
+            .toBe('Open a file, or select a paper that has one, to use this action.');
     });
 
     it('matches the group by action id, not object identity', () => {
@@ -92,6 +101,8 @@ describe('homeActionUnavailableReason', () => {
 
 describe('missingSelectionReason', () => {
     it('names what the action accepts', () => {
+        expect(missingSelectionReason(['attachment'])).toBe('Open a file, or select a paper that has one, to use this action.');
+        expect(missingSelectionReason(['attachment', 'collection'])).toBe('Open or select a file or a collection to use this action.');
         expect(missingSelectionReason(['items', 'attachment'])).toBe('Select an item to use this action.');
         expect(missingSelectionReason(['note'])).toBe('Select a note to use this action.');
         expect(missingSelectionReason(['items', 'collection'])).toBe('Select an item or a collection to use this action.');

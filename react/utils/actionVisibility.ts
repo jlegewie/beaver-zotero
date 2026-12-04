@@ -199,7 +199,10 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     // the live reader context resolves both (see resolveTargetContext).
     const readerAtt = ctx.zotero.type === 'reader' ? ctx.zotero.readerAttachment : null;
     if (readerAtt && itemTargetKind(readerAtt) === 'attachment') {
-        push(itemGroup('reader', [readerAtt], allActions, { label: getItemLabel(readerAtt) }, action => ({
+        // Named by its paper: a file's own title is often just "PDF".
+        const paper = readOrFallback(() => readerAtt.parentItem, undefined);
+        const label = getItemLabel(paper && paper.isRegularItem() ? paper : readerAtt);
+        push(itemGroup('reader', [readerAtt], allActions, { label }, action => ({
             targetType: resolveItemTargets(action.targets, [readerAtt]).targetType ?? undefined,
         })));
     }

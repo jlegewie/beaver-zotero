@@ -76,4 +76,11 @@ describe('action group labels for items whose data is not loaded', () => {
         expect(computeActionGroups(ACTIONS, context({}, [unloadedAttachment()]))[0]?.subject).toBe('this item');
         expect(computeActionGroups(ACTIONS, context({}, [unloadedAttachment(), unloadedAttachment()]))[0]?.subject).toBe('these items');
     });
+
+    it('names the reader file by its paper', () => {
+        const paper = { isRegularItem: () => true, isAttachment: () => false, isNote: () => false } as unknown as Zotero.Item;
+        const pdf = { ...unloadedAttachment(), parentItem: paper } as unknown as Zotero.Item;
+        const groups = computeActionGroups(ACTIONS, context({ type: 'reader', readerAttachment: pdf } as any, []));
+        expect(groups.find(g => g.id === 'reader')?.label).toBe('Mock Item');
+    });
 });

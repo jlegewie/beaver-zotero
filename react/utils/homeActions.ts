@@ -7,7 +7,7 @@
  */
 import { Action, appliesToFromTargets, type ActionTargetType } from '@beaver/agent-core/types/actions';
 import { contextGroupForAction, type ActionGroup } from './actionVisibility';
-import type { PlusToolsAccess } from './plusToolsAccess';
+import { actionPlusToolsReason, type PlusToolsAccess } from './plusToolsAccess';
 
 /** The buttons a new user sees, in order. Annotate (`/color-code`) works on a
  *  file and is unavailable until one is open or selected; the others run
@@ -60,6 +60,10 @@ export function resolveHomeActions(ids: readonly string[], actions: readonly Act
     });
 }
 
+/** Groups that hold items the user selected, attached or opened (not a
+ *  browsed collection, which is selected whenever the library is shown). */
+const ITEM_GROUP_IDS: ReadonlySet<string> = new Set(['reader', 'note', 'manual', 'selected']);
+
 /**
  * Why a homepage button cannot be used now, or null when it can: its action
  * is built on Plus Tools and the next message would not get them, or it needs
@@ -70,24 +74,26 @@ export function homeActionUnavailableReason(
     action: Action,
     { groups, plusToolsAccess }: { groups: readonly ActionGroup[]; plusToolsAccess: PlusToolsAccess },
 ): string | null {
-    if (action.requiresPlusTools && plusToolsAccess.status !== 'ready') return plusToolsReason(plusToolsAccess);
-    if (!action.targets.includes('global') && !contextGroupForAction(action, groups)) {
-        return missingSelectionReason(action.targets);
+    const plusTools = actionPlusToolsReason(action, plusToolsAccess);
+    if (plusTools) return plusTools;
+    if (action.targets.includes('global') || contextGroupForAction(action, groups)) return null;
+    // A file action with items in context: say the problem is the items.
+    if (fileOnly(action.targets) && groups.some(group => ITEM_GROUP_IDS.has(group.id))) {
+        return 'What is selected has no file this action can use. Open a file, or select a paper that has one.';
     }
-    return null;
+    return missingSelectionReason(action.targets);
 }
 
-function plusToolsReason(access: PlusToolsAccess): string {
-    if (access.status === 'plus-tools-off') {
-        return 'Needs Plus Tools. Switch to the Beaver model or turn on Plus Tools in settings.';
-    }
-    if (access.status === 'no-credits') return 'Needs Plus Tools, which use Beaver credits. You have none left.';
-    return 'Needs Plus Tools.';
+/** True when an action runs only on files (a PDF or similar, or the paper's). */
+function fileOnly(targets: readonly ActionTargetType[]): boolean {
+    const choice = appliesToFromTargets(targets);
+    return choice.items && choice.needsFile && !choice.notes && !choice.collections;
 }
 
 /** What to select for an action that does not run without a selection, e.g.
  *  "Select an item or a collection". */
 export function missingSelectionReason(targets: readonly ActionTargetType[]): string {
+    if (fileOnly(targets)) return 'Open a file, or select a paper that has one, to use this action.';
     const choice = appliesToFromTargets(targets);
     const options: string[] = [];
     if (choice.items) options.push(choice.needsFile ? 'a file' : 'an item');

@@ -36,7 +36,7 @@ const HomeActionsSetting: React.FC = () => {
     const addItems: MenuItem[] = actions
         .filter(action => !ids.includes(action.id) && action.text.trim().length > 0)
         .map(action => ({
-            label: action.title,
+            label: action.shortTitle ?? action.title,
             icon: actionIcon(action),
             onClick: () => setHomeActionIds([...ids, action.id]),
         }));
@@ -70,21 +70,21 @@ const HomeActionsSetting: React.FC = () => {
                         <IconButton
                             icon={ArrowUpIcon}
                             variant="ghost-secondary"
-                            ariaLabel={`Move ${action.title} up`}
+                            ariaLabel={`Move ${action.shortTitle ?? action.title} up`}
                             disabled={index === 0}
                             onClick={() => move(index, -1)}
                         />
                         <IconButton
                             icon={ArrowDownIcon}
                             variant="ghost-secondary"
-                            ariaLabel={`Move ${action.title} down`}
+                            ariaLabel={`Move ${action.shortTitle ?? action.title} down`}
                             disabled={index === homeActions.length - 1}
                             onClick={() => move(index, 1)}
                         />
                         <IconButton
                             icon={CancelIcon}
                             variant="ghost-secondary"
-                            ariaLabel={`Remove ${action.title} from the home screen`}
+                            ariaLabel={`Remove ${action.shortTitle ?? action.title} from the home screen`}
                             onClick={() => setHomeActionIds(ids.filter(id => id !== action.id))}
                         />
                     </div>

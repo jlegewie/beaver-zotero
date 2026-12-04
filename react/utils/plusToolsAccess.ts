@@ -11,6 +11,7 @@
  * Pure: `plusToolsAccessAtom` (`react/atoms/chatAccess.ts`) gathers the inputs.
  */
 
+import type { Action } from '@beaver/agent-core/types/actions';
 import type { ChatAccessGate } from '../atoms/chatAccess';
 
 /** Which model the chat input runs on. */
@@ -72,4 +73,15 @@ export function getTablePlusToolsNotice(access: PlusToolsAccess, tableCount: num
         return { fix: 'get-credits', tableCount };
     }
     return null;
+}
+
+/** Why an action built on Plus Tools cannot start now, or null when it can
+ *  (or does not need them). */
+export function actionPlusToolsReason(action: Pick<Action, 'requiresPlusTools'>, access: PlusToolsAccess): string | null {
+    if (!action.requiresPlusTools || access.status === 'ready') return null;
+    if (access.status === 'plus-tools-off') {
+        return 'Needs Plus Tools. Switch to the Beaver model or turn on Plus Tools in Settings, API Keys.';
+    }
+    if (access.status === 'no-credits') return 'Needs Plus Tools, which use Beaver credits. You have none left.';
+    return 'Needs Plus Tools.';
 }
