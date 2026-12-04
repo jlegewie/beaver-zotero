@@ -132,6 +132,15 @@ export const currentMessageItemsAtom = atom(
         const origins = get(automaticMessageItemKeysAtom);
         const nextOrigins = new Set([...origins].filter(key => retained.has(key)));
         if (nextOrigins.size !== origins.size) set(automaticMessageItemKeysAtom, nextOrigins);
+        // An item that leaves the input is no longer a command's: attached
+        // again later, it is the user's.
+        const removed = previous.map(messageItemKey).filter(key => !retained.has(key));
+        if (removed.length > 0) {
+            const staged = get(stagedCommandAttachmentsAtom);
+            const pruned = Object.fromEntries(Object.entries(staged).map(([actionId, entry]) =>
+                [actionId, { ...entry, items: entry.items.filter(key => !removed.includes(key)) }]));
+            set(stagedCommandAttachmentsAtom, pruned);
+        }
         set(messageItemsAtom, items);
 
         // Items from a library not opened this session carry only primary
@@ -262,6 +271,10 @@ export interface PendingPillInsert {
     /** Actions whose pills this one replaces: every pill of each is removed,
      *  with its text, before this pill is placed. */
     replaceActionIds?: string[];
+    /** Actions whose pills this one takes the place of, keeping the text
+     *  around them: the first such pill becomes this one and the others go.
+     *  With none of them in the editor, the pill is inserted as usual. */
+    swapActionIds?: string[];
 }
 
 /**
@@ -276,6 +289,21 @@ export interface PendingPillInsert {
  * which the user has already seen take effect on their attachments.
  */
 export const pendingPillInsertsAtom = atom<PendingPillInsert[]>([]);
+
+/** Keys of the attachments one /command added to the chat input. */
+export interface StagedCommandAttachments {
+    items: string[];
+    collections: string[];
+    views: string[];
+}
+
+/**
+ * What each /command staged in the chat input added to its attachments, by
+ * action id: only what the input did not carry yet. When a pick takes the
+ * place of earlier commands, what they added and it does not use is removed
+ * (see `attachCommandTargetsAtom`). Cleared with the composer.
+ */
+export const stagedCommandAttachmentsAtom = atom<Record<string, StagedCommandAttachments>>({});
 
 /**
  * The /command pills currently in the message, in document order — the shared
@@ -369,6 +397,7 @@ export const clearComposerAtom = atom(
         if (get(pendingPillInsertsAtom).length > 0) {
             set(pendingPillInsertsAtom, []);
         }
+        set(stagedCommandAttachmentsAtom, {});
         set(composerResetTokenAtom, get(composerResetTokenAtom) + 1);
     }
 );
@@ -589,6 +618,85 @@ export const addItemsToCurrentMessageItemsAtom = atom(
         // SourceButton will show: spinner → checkmark/error
         validateItemsInBackground(get, set, newItems);
     }
+);
+
+/**
+ * Attach the targets an action was staged with, and record what the chat input
+ * did not carry yet as that action's (see `stagedCommandAttachmentsAtom`).
+ *
+ * With `replaces`, the action takes the place of those actions' commands: it
+ * takes over what they added and it binds as well, and what they added that it
+ * does not bind is removed, unless it now comes from the Zotero selection.
+ * Anything the user attached themselves stays.
+ */
+export const attachCommandTargetsAtom = atom(
+    null,
+    (get, set, payload: {
+        actionId: string;
+        items: Zotero.Item[];
+        collections: CollectionReference[];
+        views: ViewAttachment[];
+        /** Attached items the action runs on without attaching them again. */
+        using?: Zotero.Item[];
+        replaces?: string[];
+    }) => {
+        const { actionId, items, collections, views, using = [], replaces = [] } = payload;
+        const had = {
+            items: new Set(get(currentMessageItemsAtom).map(messageItemKey)),
+            collections: new Set(get(currentMessageCollectionsAtom).map(collectionReferenceKey)),
+            views: new Set(get(currentMessageViewsAtom).map(messageAttachmentKey)),
+        };
+        const bound = {
+            items: new Set([...items, ...using].map(messageItemKey)),
+            collections: new Set(collections.map(collectionReferenceKey)),
+            views: new Set(views.map(messageAttachmentKey)),
+        };
+
+        // Goes through the shared add path, so the targets are validated in
+        // the background like any other attachment the user adds.
+        if (items.length > 0) void set(addItemsToCurrentMessageItemsAtom, items);
+        // Merged rather than replaced: the composer may already carry
+        // collections the user attached.
+        if (collections.length > 0) set(addCollectionsToCurrentMessageAtom, collections);
+        if (views.length > 0) set(addViewsToCurrentMessageAtom, views);
+
+        const staged = { ...get(stagedCommandAttachmentsAtom) };
+        const replacedEntries = replaces.map(id => staged[id]).filter((entry): entry is StagedCommandAttachments => !!entry);
+        for (const id of replaces) delete staged[id];
+        // A second pill of the same action keeps what the first one added.
+        const kept = staged[actionId];
+        const replaced = (kind: keyof StagedCommandAttachments) => new Set(replacedEntries.flatMap(entry => entry[kind]));
+        const owned = (kind: keyof StagedCommandAttachments) => [...new Set([
+            ...(kept?.[kind] ?? []),
+            ...[...bound[kind]].filter(key => !had[kind].has(key)),
+            ...[...replaced(kind)].filter(key => bound[kind].has(key)),
+        ])];
+        staged[actionId] = { items: owned('items'), collections: owned('collections'), views: owned('views') };
+        set(stagedCommandAttachmentsAtom, staged);
+
+        const dropped = (kind: keyof StagedCommandAttachments) =>
+            new Set([...replaced(kind)].filter(key => !bound[kind].has(key)));
+        const droppedItems = dropped('items');
+        if (droppedItems.size > 0) {
+            const automatic = get(automaticMessageItemKeysAtom);
+            for (const item of get(currentMessageItemsAtom)) {
+                const key = messageItemKey(item);
+                if (droppedItems.has(key) && !automatic.has(key)) set(removeItemFromMessageAtom, item);
+            }
+        }
+        const droppedCollections = dropped('collections');
+        if (droppedCollections.size > 0) {
+            const automatic = new Set(get(automaticMessageCollectionsAtom).map(collectionReferenceKey));
+            set(currentMessageCollectionsAtom, current => current.filter(collection => {
+                const key = collectionReferenceKey(collection);
+                return !droppedCollections.has(key) || automatic.has(key);
+            }));
+        }
+        const droppedViews = dropped('views');
+        if (droppedViews.size > 0) {
+            set(currentMessageViewsAtom, current => current.filter(view => !droppedViews.has(messageAttachmentKey(view))));
+        }
+    },
 );
 
 /**

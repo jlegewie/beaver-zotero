@@ -52,7 +52,7 @@ vi.mock('../../../react/utils/promptVariables', () => ({
 }));
 
 vi.mock('../../../react/utils/actionVisibility', () => ({
-    isActionVisible: vi.fn(() => true),
+    computeActionGroups: vi.fn(() => []),
 }));
 
 vi.mock('../../../react/types/attachments/converters', () => ({
