@@ -8,12 +8,12 @@ import type { ActionBinding } from '../utils/actionVisibility';
 
 /**
  * Shared handler for running an action from a homepage surface (the actions
- * tray and the category lists).
+ * tray and the action buttons).
  *
  * Selecting an action stages a /command pill in the chat input and attaches
  * what the binding resolves to; the user adds any extra context and submits
  * themselves. The action's prompt is resolved at send time. With
- * `replaceStaged` (the tray and the category lists), a pick takes the place of
+ * `replaceStaged` (the tray and the buttons), a pick takes the place of
  * any /command already in the input, keeping the text the user wrote, since
  * picking again there means "this one instead". `isBusy` is true while a run
  * is streaming or pending.

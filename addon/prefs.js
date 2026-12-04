@@ -71,6 +71,9 @@ pref("windowSidebarCollapsed", false);
 // Show the actions for the selected item, collection or open file under the
 // message box on the home page.
 pref("showActionsTray", true);
+// The actions shown as buttons on the home page: a JSON array of action ids,
+// or empty for the default set.
+pref("homeActions", "");
 // Whether the "Get more out of Beaver" feature-credits card on the home screen was dismissed.
 pref("featureCreditsCardDismissed", false);
 // Whether the one-line "Earn free credits" prompt that leads existing users to the

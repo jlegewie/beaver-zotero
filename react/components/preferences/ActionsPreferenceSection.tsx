@@ -13,10 +13,11 @@ import { addPopupMessageAtom } from "../../utils/popupMessageUtils";
 import { getActionCommand } from "@beaver/agent-ui/composer/slashCommands";
 import { isBuiltinAction, getActionCustomizations, getHiddenBuiltinActions, hasOldCustomPrompts } from "../../types/actionStorage";
 import ActionCard from "./ActionCard";
+import HomeActionsSetting from "./HomeActionsSetting";
 import PreferenceToggle from "./PreferenceToggle";
 import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
 import { MenuItem } from "@beaver/agent-ui/primitives/ContextMenu";
-import {DocLink, PageHeader} from "./components/SettingsElements";
+import {DocLink, PageHeader, SectionLabel} from "./components/SettingsElements";
 
 // Filter dimensions. "Applies to" decides where an action appears (Items
 // covers both papers and their files); `category` only sets its icon. Both are
@@ -252,14 +253,18 @@ const ActionsPreferenceSection: React.FC = () => {
                 {' '}<DocLink path="actions">Learn more</DocLink>.
             </PageHeader>
 
+            <SectionLabel>Home screen</SectionLabel>
+            <HomeActionsSetting />
             <div className="mt-4">
                 <PreferenceToggle
                     checked={showActionsTray}
                     onChange={setShowActionsTray}
                     title="Suggest Actions"
-                    description="Show actions for your selection below the message box on the homepage."
+                    description="Show actions for your selection below the message box on the home screen."
                 />
             </div>
+
+            <SectionLabel>All actions</SectionLabel>
 
             {/* Filter toolbar — narrow the list by target and/or category */}
             <div className="display-flex flex-row flex-1 items-center gap-3 flex-wrap mb-15 mt-4" style={{ paddingLeft: '2px' }}>

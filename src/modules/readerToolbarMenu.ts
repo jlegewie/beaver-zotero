@@ -49,7 +49,7 @@ const AGENT_PAGE_VIEW_SCHEMAS = ['5', '4'];
 const DROPMARKER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" fill="none"><path fill="currentColor" d="m0 2.707 4 4 4-4L7.293 2 4 5.293.707 2z"/></svg>`;
 
 // ---------------------------------------------------------------------------
-// Category icons — match the React UI (homepage launcher, Actions preferences,
+// Category icons — match the React UI (actions tray, Actions preferences,
 // slash menu). Inline data-URI SVGs because native XUL menuitems can't render
 // React icons. Zap for missing/unknown categories.
 // ---------------------------------------------------------------------------

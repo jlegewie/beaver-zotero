@@ -15,7 +15,7 @@ import { truncateText } from '../utils/stringUtils';
  * client-agnostic.
  */
 
-/** Category icons matching the homepage launcher. Zap for missing/unknown categories. */
+/** Category icons matching the actions tray and slash menu. Zap for missing/unknown categories. */
 const CATEGORY_ICON_ENTRIES = {
     research: BookSearchIcon,
     write: QuillWriteIcon,

@@ -49,6 +49,7 @@ import { resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
 import { getActionRequirementBlock, type ActionRequirementBlock } from '../utils/actionRequirements';
 import { activeFeatureTaskAtom, featureTaskForMessage } from './featureCreditRuns';
+import { DEFAULT_HOME_ACTION_IDS, parseHomeActionIds, resolveHomeActions, serializeHomeActionIds } from '../utils/homeActions';
 
 // ---------------------------------------------------------------------------
 // Base atom — initialised once from prefs + built-ins
@@ -352,11 +353,26 @@ export const showActionsTrayAtom = atom(
     },
 );
 
+/** Ids of the actions on the homepage buttons, in order: the user's list from
+ *  Preferences › Actions, or the default set. */
+export const homeActionIdsAtom = atom(
+    (get): string[] => {
+        get(preferencesRevisionAtom);
+        return parseHomeActionIds(getPref('homeActions')) ?? [...DEFAULT_HOME_ACTION_IDS];
+    },
+    (_get, _set, ids: string[]) => {
+        setPref('homeActions', serializeHomeActionIds(ids));
+    },
+);
+
+/** The actions on the homepage buttons, in order. */
+export const homeActionsAtom = atom((get) => resolveHomeActions(get(homeActionIdsAtom), get(actionsAtom)));
+
 // ---------------------------------------------------------------------------
 // Bind an action to its targets the moment the user picks it.
 //
 // Shared by every surface that launches an action: the slash menu, the
-// homepage actions tray and category lists, the library context menu, and the
+// homepage actions tray and buttons, the library context menu, and the
 // reader toolbar. Picking an action attaches the items, collections, saved searches
 // or views its target type binds to, so what it will run on is visible in the
 // composer and can be edited — or removed — before sending. Nothing is
@@ -463,7 +479,7 @@ export const resolveActionForStagingAtom = atom(
 // Stage an action as a /command pill in the chat input.
 //
 // Used by the surfaces that do not own an editor handle (homepage actions tray
-// and category lists, library context menu, reader toolbar): the pill is handed to
+// and buttons, library context menu, reader toolbar): the pill is handed to
 // InputArea via `pendingPillInsertsAtom`, which inserts it. The user submits
 // the message themselves. The slash menu owns its editor, so it calls
 // `resolveActionForStagingAtom` and inserts the pill itself.

@@ -424,6 +424,23 @@ describe('actionStorage', () => {
         expect(getMergedActions().find(a => a.id === annotate.id)?.argumentRequired).toBe(true);
     });
 
+    it('drops the short title when the user retitles a built-in', () => {
+        const review = BUILTIN_ACTIONS.find(a => a.id === 'builtin-collection-literature-review')!;
+        expect(getMergedActions().find(a => a.id === review.id)?.shortTitle).toBe('Literature review');
+        saveActionCustomizations({ version: 1, overrides: { [review.id]: { title: 'Grant background' } }, custom: [] });
+        const merged = getMergedActions().find(a => a.id === review.id)!;
+        expect(merged.title).toBe('Grant background');
+        expect(merged.shortTitle).toBeUndefined();
+    });
+
+    it('strips shortTitle and requiresPlusTools from custom actions', () => {
+        const custom = { id: 'custom-plus', title: 'Mine', text: 'Do it', targets: ['global'], shortTitle: 'M', requiresPlusTools: true };
+        Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({ version: 1, overrides: {}, custom: [custom] }));
+        const read = getMergedActions().find(a => a.id === 'custom-plus')!;
+        expect(read.shortTitle).toBeUndefined();
+        expect(read.requiresPlusTools).toBeUndefined();
+    });
+
     it('strips argumentRequired from custom actions, read and written', () => {
         const custom = {
             id: 'custom-required',
@@ -458,6 +475,25 @@ describe('built-in action catalog', () => {
         expect(getActionCommand(table)).toBe('table');
         expect(table.targets).toEqual(expect.arrayContaining(['collection', 'items', 'global']));
         expect(table.argumentRequired).toBeUndefined();
+    });
+
+    it('offers /find-papers on a topic, on selected papers and on a collection, with Plus Tools', () => {
+        const findPapers = byId('builtin-find-papers')!;
+        expect(getActionCommand(findPapers)).toBe('find-papers');
+        expect(findPapers.targets).toEqual(expect.arrayContaining(['items', 'attachment', 'collection', 'global']));
+        expect(findPapers.requiresPlusTools).toBe(true);
+    });
+
+    it('folds /discover, /find-similar and /find-gaps into /find-papers', () => {
+        for (const id of ['builtin-whats-new', 'builtin-find-similar', 'builtin-collection-gaps']) {
+            expect(byId(id), id).toBeUndefined();
+            expect(ARCHIVED_ACTIONS.some(a => a.id === id), id).toBe(true);
+        }
+    });
+
+    it('marks only the external-search and table actions as needing Plus Tools', () => {
+        expect(BUILTIN_ACTIONS.filter(a => a.requiresPlusTools).map(a => a.id).sort())
+            .toEqual(['builtin-find-papers', 'builtin-research-table']);
     });
 
     it('requires an argument for /annotate only', () => {

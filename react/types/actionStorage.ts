@@ -141,7 +141,11 @@ export const getMergedActions = (): Action[] => {
         const merged: Action = { ...builtin };
         if (override) {
             const o = normalizeStoredOverride(override);
-            if (o.title !== undefined) merged.title = o.title;
+            if (o.title !== undefined) {
+                merged.title = o.title;
+                // The short title abbreviates the shipped one, not the user's.
+                delete merged.shortTitle;
+            }
             if (o.text !== undefined) merged.text = o.text;
             if (o.description !== undefined) merged.description = o.description;
             if (o.name !== undefined) merged.name = o.name;

@@ -74,8 +74,7 @@ export const KNOWN_ACTION_CATEGORIES = ["research", "write", "organize", "annota
 export type KnownActionCategory = (typeof KNOWN_ACTION_CATEGORIES)[number];
 
 /**
- * What kind of work an action is. Sets its icon everywhere and, for general
- * actions, the homepage category list it is in. Never affects
+ * What kind of work an action is. Sets its icon everywhere. Never affects
  * where an action appears: that is `targets` alone.
  *
  * Open vocabulary: any non-empty string is legal. Unknown values are stored
@@ -111,7 +110,7 @@ export interface Action {
     targets: ActionTargetType[];
     /** Clients this action supports. Absent → runs in any client. */
     client?: ActionClient[];
-    category?: ActionCategory;     // Icon and homepage category list; never affects where the action appears
+    category?: ActionCategory;     // Icon; never affects where the action appears
     argumentHint?: string;         // Hint shown during autocomplete to indicate expected arguments
     sortOrder?: number;            // Lower = higher in list
     deprecated?: boolean;          // For phasing out built-ins
@@ -131,11 +130,23 @@ export interface Action {
      *  missing, completed with " after /<command>" (e.g. "Describe what to
      *  highlight"). Absent → a generic lead-in. */
     argumentRequiredHint?: string;
+    /** Built-in-only: a shorter title for compact surfaces such as the
+     *  homepage buttons. Dropped when the user retitles the action. */
+    shortTitle?: string;
+    /** Built-in-only: the action is built on Plus Tools (external search,
+     *  research tables), so surfaces that launch it in one click offer it only
+     *  while the next message gets them. */
+    requiresPlusTools?: boolean;
 }
 
 /** Fields only the code-defined built-ins may carry (see `locked`,
  *  `argumentRequired`). */
-export type BuiltinOnlyActionField = "locked" | "argumentRequired" | "argumentRequiredHint";
+export type BuiltinOnlyActionField =
+    | "locked"
+    | "argumentRequired"
+    | "argumentRequiredHint"
+    | "shortTitle"
+    | "requiresPlusTools";
 
 /**
  * Drop the built-in-only fields from an action. Custom, duplicated and
@@ -143,8 +154,14 @@ export type BuiltinOnlyActionField = "locked" | "argumentRequired" | "argumentRe
  * a user-owned action must not carry behavior its editor cannot show or change.
  */
 export function stripBuiltinOnlyFields<T extends object>(action: T): Omit<T, BuiltinOnlyActionField> {
-    const { locked: _locked, argumentRequired: _required, argumentRequiredHint: _hint, ...rest } =
-        action as T & Partial<Record<BuiltinOnlyActionField, unknown>>;
+    const {
+        locked: _locked,
+        argumentRequired: _required,
+        argumentRequiredHint: _hint,
+        shortTitle: _shortTitle,
+        requiresPlusTools: _requiresPlusTools,
+        ...rest
+    } = action as T & Partial<Record<BuiltinOnlyActionField, unknown>>;
     return rest as Omit<T, BuiltinOnlyActionField>;
 }
 

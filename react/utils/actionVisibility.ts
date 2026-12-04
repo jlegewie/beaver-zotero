@@ -262,12 +262,18 @@ export function primaryActionGroup(groups: ActionGroup[]): ActionGroup | null {
     return groups.find(g => g.id !== 'global') ?? null;
 }
 
+/** The first context group (not the general one) that lists an action: what
+ *  it runs on when launched outside a group. */
+export function contextGroupForAction(action: Action, groups: readonly ActionGroup[]): ActionGroup | undefined {
+    return groups.find(g => g.id !== 'global' && g.actions.some(a => a.id === action.id));
+}
+
 /**
- * Binding for an action launched outside a group (a homepage category list):
+ * Binding for an action launched outside a group (a homepage button):
  * the first context group that lists it, else no context.
  */
-export function bindingForAction(action: Action, groups: ActionGroup[]): ActionBinding {
-    const group = groups.find(g => g.id !== 'global' && g.actions.includes(action));
+export function bindingForAction(action: Action, groups: readonly ActionGroup[]): ActionBinding {
+    const group = contextGroupForAction(action, groups);
     return group ? group.bind(action) : { targetType: 'global' };
 }
 

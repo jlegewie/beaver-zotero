@@ -105,7 +105,7 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
                         {showActionsTray && !allLibrariesExcluded && !showTableNotice && !trayOnScreen && <HomeActionsTray />}
                     </div>
 
-                    {/* Action launcher — category row + expandable panels */}
+                    {/* Action launcher — one button per home-screen action */}
                     {allLibrariesExcluded ? (
                         <AllLibrariesExcludedMessage />
                     ) : (

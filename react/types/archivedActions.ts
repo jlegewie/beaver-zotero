@@ -111,4 +111,45 @@ export const ARCHIVED_ACTIONS: Action[] = [
         deprecated: true,
     },
 
+    // ── Removed after v0.28.1 ───────────────────────────────────────────
+
+    // Folded into builtin-find-papers, which searches on a topic, for papers
+    // like the attached ones, or for what an attached collection is missing.
+    {
+        id: 'builtin-whats-new',
+        name: 'discover',
+        title: 'Discover new research',
+        description: 'Find notable recent or influential papers in your area that are not yet in your library.',
+        text: 'Find notable research I should know about in my area of interest.\n\nStep 1. Determine the focus: if I named a topic or question, use that. Otherwise, infer what I am currently working on from my most recent \nadditions. If there are multiple plausible topics, proceed with the most likely one and note the alternatives in your response; only ask me to choose when you genuinely cannot tell which I mean.\n\nStep 2. Run 1-2 parallel topic searches in my own library to understand what I already have in my library.\n\nStep 3. Run 2-3 external topic searches to find notable work in this area outside of my library. If external search is not available, stop here and tell me plainly: this action needs it, and I can get it by switching to the Beaver model or enabling Plus Tools in settings. Do not work around it — never invent a DOI or a title in order to look it up. Prioritize a mix of recent papers (last 2-3 \nyears) and influential work I appear to be missing. Return up to 8 papers not yet in my library ranked by relevance. For each, provide the \nauthors, publiation year, title, journal name, citation count (if available), and one sentence on why it matters to me. Always cite the external \nreference using a citation tag so I can add the ones I want. Do not add anything to my library. Just present the list.\n\nFormat your final response like this:\n\n[Short, high-level overview of what you found]\n\n1. **Smith (2019)**. Title of reference. *Name of Journal* (citations: X)\n[1-2 sentence on why this reference is relevant ending with a citation to the item]\n\n2. ... (repeat for up to 8 references)\n\n**Recap**: [End with a short recap of what you found and how it fits into my current work]',
+        argumentHint: 'Name a topic or research question',
+        targets: ['global'],
+        locked: true,
+        sortOrder: 510,
+        deprecated: true,
+    },
+
+    {
+        id: 'builtin-find-similar',
+        name: 'find-similar',
+        title: 'Find similar papers',
+        description: 'Search for research outside of your library to find closely related work.',
+        text: 'Find papers closely related to this item.\n\nSteps:\n1. Identify what makes this paper distinctive: its topic, method, data or population, and central claim. The abstract and metadata are usually enough; for a long document without a useful abstract, use the extract tool if available instead of reading it.\n2. Run external searches from more than one of those angles so the results are not one-dimensional. If external search is not available, say so in one line and tell me I can switch to the Beaver model or enable Plus Tools in settings, then search my own library from those same angles instead. Never present library results as if they were new work found outside it.\n3. Check which results are already in my library.\n\nFormat: a ranked list of up to 8 papers. For each, give authors (year), title, and one sentence on why it is relevant. Clearly mark the papers I already have, and cite the rest as external references so I can add them. If you fell back to searching my library, say so at the top and mark every result as one I already have.\n\nIf the item has no abstract or full text, work from the title and metadata and say so. If my message names a specific kind of similarity (same method, same data, competing argument), prioritize it. If multiple items are attached, handle each separately.',
+        argumentHint: 'Optional: similar how, e.g. method, data, or theory',
+        targets: ['items', 'attachment'],
+        sortOrder: 120,
+        deprecated: true,
+    },
+
+    {
+        id: 'builtin-collection-gaps',
+        name: 'find-gaps',
+        title: 'What am I missing in this collection?',
+        description: 'Analyze this collection and suggest papers that fill its most important gaps.',
+        text: 'Analyze this collection and tell me what is missing.\n\nSteps:\n1. Survey the collection: the topics, methods, populations or cases, time periods, and perspectives it represents.\n2. Identify 2-4 specific gaps — subtopics, methods, or viewpoints that the collection\'s own scope implies but does not cover. Anchor each gap in what the collection is evidently about; do not invent adjacent topics.\n3. For each gap, use external search to find strong papers that would fill it. Also check whether good candidates are already in my library but outside this collection. If external search is not available, say so in one line and tell me I can switch to the Beaver model or enable Plus Tools in settings, then base your suggestions only on my library and on works actually cited in the collection\'s items. Never invent a DOI or a title in order to look it up — look up only references you have actually seen.\n\nFormat: organize by gap. For each, give 1-2 sentences on what is missing and why it matters, then the suggested papers (up to 8 total across all gaps), each with a one-sentence rationale, cited as external references. Mark any suggestion that is already elsewhere in my library.\n\nIf the collection is small (under about 5 items), say the analysis is provisional and interpret its scope generously.',
+        argumentHint: 'Optional: what kind of gaps to look for',
+        targets: ['collection'],
+        sortOrder: 400,
+        deprecated: true,
+    },
+
 ];

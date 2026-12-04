@@ -43,18 +43,6 @@ export const BUILTIN_ACTIONS: Action[] = [
     },
 
     {
-        id: 'builtin-find-similar',
-        name: 'find-similar',
-        title: 'Find similar papers',
-        description: 'Search for research outside of your library to find closely related work.',
-        text: 'Find papers closely related to this item.\n\nSteps:\n1. Identify what makes this paper distinctive: its topic, method, data or population, and central claim. The abstract and metadata are usually enough; for a long document without a useful abstract, use the extract tool if available instead of reading it.\n2. Run external searches from more than one of those angles so the results are not one-dimensional. If external search is not available, say so in one line and tell me I can switch to the Beaver model or enable Plus Tools in settings, then search my own library from those same angles instead. Never present library results as if they were new work found outside it.\n3. Check which results are already in my library.\n\nFormat: a ranked list of up to 8 papers. For each, give authors (year), title, and one sentence on why it is relevant. Clearly mark the papers I already have, and cite the rest as external references so I can add them. If you fell back to searching my library, say so at the top and mark every result as one I already have.\n\nIf the item has no abstract or full text, work from the title and metadata and say so. If my message names a specific kind of similarity (same method, same data, competing argument), prioritize it. If multiple items are attached, handle each separately.',
-        argumentHint: 'Optional: similar how, e.g. method, data, or theory',
-        targets: ['items', 'attachment'],
-        category: 'research',
-        sortOrder: 120,
-    },
-
-    {
         id: 'builtin-tag-items',
         name: 'auto-tag',
         title: 'Auto-tag',
@@ -135,18 +123,6 @@ export const BUILTIN_ACTIONS: Action[] = [
     // ═══════════════════════════════════════════════════════════════════
 
     {
-        id: 'builtin-collection-gaps',
-        name: 'find-gaps',
-        title: 'What am I missing in this collection?',
-        description: 'Analyze this collection and suggest papers that fill its most important gaps.',
-        text: 'Analyze this collection and tell me what is missing.\n\nSteps:\n1. Survey the collection: the topics, methods, populations or cases, time periods, and perspectives it represents.\n2. Identify 2-4 specific gaps — subtopics, methods, or viewpoints that the collection\'s own scope implies but does not cover. Anchor each gap in what the collection is evidently about; do not invent adjacent topics.\n3. For each gap, use external search to find strong papers that would fill it. Also check whether good candidates are already in my library but outside this collection. If external search is not available, say so in one line and tell me I can switch to the Beaver model or enable Plus Tools in settings, then base your suggestions only on my library and on works actually cited in the collection\'s items. Never invent a DOI or a title in order to look it up — look up only references you have actually seen.\n\nFormat: organize by gap. For each, give 1-2 sentences on what is missing and why it matters, then the suggested papers (up to 8 total across all gaps), each with a one-sentence rationale, cited as external references. Mark any suggestion that is already elsewhere in my library.\n\nIf the collection is small (under about 5 items), say the analysis is provisional and interpret its scope generously.',
-        argumentHint: 'Optional: what kind of gaps to look for',
-        targets: ['collection'],
-        category: 'research',
-        sortOrder: 400,
-    },
-
-    {
         id: 'builtin-collection-organize-sub-collections',
         name: 'organize-sub-collections',
         title: 'Organize into thematic sub-collections',
@@ -175,12 +151,30 @@ export const BUILTIN_ACTIONS: Action[] = [
         id: 'builtin-collection-literature-review',
         name: 'literature-review',
         title: 'Write a literature review',
+        shortTitle: 'Literature review',
         description: 'Write a thematic, cited literature review as a Zotero note from a collection, selected papers, or a topic.',
         text: 'Write a literature review. Load the `research_reports` capability and follow its process.\n\nIf my message asks for something other than a review, such as checking the claims in a draft, finding passages or answering a question about a few papers, do that instead.\n\nWhat to review:\n- If a collection, saved search, or view is attached, review it.\n- If two or more items are attached, review those items.\n- If a research table is attached, or open while my message names no topic, review the papers in the table.\n- Otherwise, review the topic in my message. If I named no topic, ask me what to cover.\n\nWrite a full draft unless my message asks for an outline or a single section, and follow what my message says about purpose, length, structure and citation style.\n\nIf that capability is not available: organize by theme rather than paper by paper, cite specific passages for each claim, and save the review as a Zotero note.',
         argumentHint: 'Topic, purpose, and length, e.g. "grant background, 2,000 words" or "outline"',
         targets: ['items', 'collection', 'global'],
         category: 'write',
         sortOrder: 502,
+    },
+
+    // Searches beyond the library: on a topic, for papers like the attached
+    // ones, or for what an attached collection is missing. Presents a list
+    // and changes nothing; the import card adds what the user picks.
+    {
+        id: 'builtin-find-papers',
+        name: 'find-papers',
+        title: 'Find papers',
+        description: 'Search beyond your library for papers on a topic, like the selected ones, or missing from a collection.',
+        text: 'Find papers I should read.\n\nFirst decide what to search for:\n- If my message names a topic or research question, search for that. Anything attached only adds context.\n- Otherwise, if papers are attached, find work closely related to them. Identify what makes them distinctive (topic, method, data or population, central claim) from their abstracts and metadata, and search from those angles. If my message names a kind of similarity (same method, same data, a competing argument), prioritize it.\n- Otherwise, if a collection, saved search or view is attached, find what it is missing. Survey what it covers, identify 2-4 gaps its own scope implies (subtopics, methods, populations or perspectives, not adjacent topics), and search for strong papers that fill each one.\n- Otherwise, infer what I am working on from my most recent additions to my library. If several topics are plausible, go with the most likely one and name the alternatives in one line; ask me only when you genuinely cannot tell.\n\nSteps:\n1. Search external sources from several angles: an academic database, PubMed as well for a biomedical or clinical topic, and web search only when reports or other grey literature matter for the topic. If external search is not available, stop and tell me plainly: this action needs it, and I can get it by switching to the Beaver model or enabling Plus Tools in settings. Do not work around it, and never invent a DOI or a title in order to look it up.\n2. Search my library from the same angles and leave out what I already have. Mention a strong match I already have in one line instead of listing it as new.\n3. Rank the new papers by relevance to what I asked, with a mix of influential and recent work.\n\nFormat your response like this:\n\n[One or two sentences on what you searched for and what you found]\n\n1. **Smith (2019)**. Title of the paper. *Name of Journal* (citations: X)\n[One sentence on why it matters for what I asked, ending with a citation to the external reference]\n\n2. ... (up to 15 papers; fewer when fewer are clearly relevant, never padded to reach a number)\n\nGroup the list under short headings when the papers fall into distinct themes or gaps. Always cite each external reference with a citation tag so I can add the ones I want. Do not add anything to my library or create a collection unless I ask: just present the list.',
+        argumentHint: 'Topic or research question',
+        targets: ['items', 'attachment', 'collection', 'global'],
+        category: 'research',
+        locked: true,
+        requiresPlusTools: true,
+        sortOrder: 504,
     },
 
     {
@@ -202,26 +196,15 @@ export const BUILTIN_ACTIONS: Action[] = [
         id: 'builtin-research-table',
         name: 'table',
         title: 'Create a research table',
+        shortTitle: 'Compare papers',
         description: 'Ask the same questions of every paper in a collection, a selection, or on a topic.',
         text: 'Create a research table that asks the same questions of every paper.\n\nIf my message asks for something else, such as adding a citation, finding where a paper or book discusses something, finding which papers discuss something without questions to ask of each, pulling values or findings out of one paper, or checking a claim, do that instead and do not create a table. A table needs at least three papers answering the same questions.\n\nSteps:\n1. Determine the papers:\n   - If a collection, saved search, or view is attached, the table covers it.\n   - If two or more items are attached, the table covers those items.\n   - Otherwise, the table covers the topic in my message: search my library from several angles and use the papers clearly on that topic, including a single attached paper if it fits. If my message names no topic, ask me what the table should cover, or, when one paper is attached, which papers to compare it with.\n   When the table covers attached papers, my message says what to compare, not which papers to include.\n2. Decide what to compare. If my message says, build the columns around that. Otherwise, skim the titles and abstracts (a representative sample for a large collection) to see what the papers have in common, then pick the 4-6 questions a researcher in this field would most want answered side by side, such as the research question, design, data or sample, setting, and main finding. Adapt them to these papers rather than using a generic template.\n3. Make each column one specific question that a single paper can answer on its own. Leave out questions most papers will not report and questions that only make sense across papers, such as which study is strongest.\n4. Create the table and file it in the collection its papers come from, if they come from one. I can review and edit the papers and columns on the create card, so do not ask me to confirm them in chat first.',
         argumentHint: 'Topic, or what to compare, e.g. methods or findings',
         targets: ['items', 'collection', 'global'],
         category: 'research',
         locked: true,
+        requiresPlusTools: true,
         sortOrder: 506,
-    },
-
-    {
-        id: 'builtin-whats-new',
-        name: 'discover',
-        title: 'Discover new research',
-        description: 'Find notable recent or influential papers in your area that are not yet in your library.',
-        text: 'Find notable research I should know about in my area of interest.\n\nStep 1. Determine the focus: if I named a topic or question, use that. Otherwise, infer what I am currently working on from my most recent \nadditions. If there are multiple plausible topics, proceed with the most likely one and note the alternatives in your response; only ask me to choose when you genuinely cannot tell which I mean.\n\nStep 2. Run 1-2 parallel topic searches in my own library to understand what I already have in my library.\n\nStep 3. Run 2-3 external topic searches to find notable work in this area outside of my library. If external search is not available, stop here and tell me plainly: this action needs it, and I can get it by switching to the Beaver model or enabling Plus Tools in settings. Do not work around it — never invent a DOI or a title in order to look it up. Prioritize a mix of recent papers (last 2-3 \nyears) and influential work I appear to be missing. Return up to 8 papers not yet in my library ranked by relevance. For each, provide the \nauthors, publiation year, title, journal name, citation count (if available), and one sentence on why it matters to me. Always cite the external \nreference using a citation tag so I can add the ones I want. Do not add anything to my library. Just present the list.\n\nFormat your final response like this:\n\n[Short, high-level overview of what you found]\n\n1. **Smith (2019)**. Title of reference. *Name of Journal* (citations: X)\n[1-2 sentence on why this reference is relevant ending with a citation to the item]\n\n2. ... (repeat for up to 8 references)\n\n**Recap**: [End with a short recap of what you found and how it fits into my current work]',
-        argumentHint: 'Name a topic or research question',
-        targets: ['global'],
-        category: 'research',
-        locked: true,
-        sortOrder: 510,
     },
 
     {
@@ -254,6 +237,7 @@ export const BUILTIN_ACTIONS: Action[] = [
         id: 'builtin-tidy-up',
         name: 'tidy-up',
         title: 'Tidy up my library',
+        shortTitle: 'Organize',
         description: 'Find what needs organizing (unfiled items, tags, duplicates or metadata) then clean it up.',
         text: "Help me tidy up my library. Work in four steps.\n\nStep 1 — Explore. Find what needs attention without changing anything yet, and learn how I organize so your changes fit in.\n- Load the `zotero_library_organization`, `zotero_advanced_search` and `batch_jobs` capabilities together in your first step, plus `zotero_duplicates` if it is offered. If you expect to fix metadata, load `zotero_metadata_editing` in that same step.\n- How I organize: `list_collections` and `list_tags` for the library I'm working in. Note whether I use tags, collections or both; how my collections nest (topics with subtopics); and the style of my tags (casing, separators, typical length). Tell topic collections apart from collections that mark a stage of my workflow (an inbox, \"to read\", \"to sort\"), a project or deliverable (a thesis chapter, a course, a grant), or tests and archives. Tags can mark workflow too (\"to-read\", \"unread\").\n- Filing backlogs I set up myself: an inbox, \"to sort\" or \"unsorted\" collection or tag holding many items is a list I meant to file. A reading list (\"to read\", \"unread\") is not one: its items wait to be read, not filed.\n- How big each kind of mess is. Note the `total_count` of each search; do not page through the results here.\n    - Recent items: `list_items` for the library I'm working in with 'sort_by': 'dateAdded', 'sort_order': 'desc', 'limit': 20, 'item_category': 'regular'\n    - Unfiled items: `zotero_search` with condition `{'field': 'unfiled', 'operator': 'true'}`\n    - Untagged items: `zotero_search` with condition `{'field': 'tag', 'operator': 'doesNotContain', 'value': ''}`\n    - Journal articles missing an abstract or DOI: two `zotero_search` calls, each with conditions `{'field': 'itemType', 'operator': 'is', 'value': 'journalArticle'}` and `{'field': 'abstractNote', 'operator': 'doesNotContain', 'value': ''}` (first call) or `{'field': 'DOI', 'operator': 'doesNotContain', 'value': ''}` (second call). `zotero_search` has no `any_conditions`, and `join_mode: 'any'` would match every journal article\n    - Duplicates: `find_duplicates`, when available\n    - Use `get_metadata` on a few recent items to spot incorrect or missing metadata\n\nStep 2 — Choose what to do. If my message names a task, a scope (a collection, my recent items) or a constraint (only tags, no new collections), follow it exactly; it replaces your own choice. If I ask for suggestions or a plan, propose concrete changes item by item (which item goes where, which tags it gets) and change nothing until I confirm.\nOtherwise decide yourself and go straight to Step 3 without asking. Weigh how I organize against what you found and pick the 1-2 highest-impact tasks. A backlog I set up (an inbox collection, a \"to sort\" tag) comes first when its items still need work, since I already marked them as waiting; if most of them are already filed elsewhere, offer to clear it instead. Unless I asked for it, do not start with merging duplicates, since each merge asks for my approval: offer it as the next step. Strong candidates:\n- File unfiled or inbox items into my collections\n- Tag untagged items, if I organize with tags\n- Fill missing abstracts and DOIs\n- If I barely use tags: design a small, consistent tag vocabulary\n- If a collection has outgrown itself: split it into topic subcollections\n- Clean up a messy tag list (duplicates, near-duplicates, inconsistent naming) — not a batch job: it works on the tag list with `manage_tags`, so keep it to a reviewable chunk of about 20 tags and say what remains\nA task that touches only a few items (under about 10) is quick: do it, then continue with the next task in the same turn instead of stopping.\nOnly ask first — with the `ask_user_question` tool, or plain text if it is unavailable — when the tasks are genuinely different in kind and you cannot judge which I would want. Keep it to the 2-3 top tasks, each with a specific count, plus an 'All of it' option. A batch asks me to approve it before anything changes, so its approval card is already my chance to redirect you.\n\nStep 3 — Do the work. One task at a time. When a task covers more than about 35 items, run it as one batch job over its whole population; decide the scope before you start it (a population's `newest` takes the most recently added items first), since cancelling an approved batch to change its scope wastes my approval. At or below about 35 items, do the work directly, with one call per destination or tag set rather than one per item. Decide from metadata alone whenever you can, without reading attachments.\n- Collections: file each item into the most specific existing collection that fits (a matching subcollection rather than its parent). Do not file into workflow, test or archive collections unless I asked, or into project collections (a thesis chapter, a course) unless I asked or organize mainly by project. An item that fits no existing collection stays where it is rather than going into a weak match; keep those apart from items already filed where they belong. Once the filing is done, group them by subject: for each theme shared by about 5 or more of them, propose a new collection (its name in my style, where it nests, how many items and two or three of them), all in one proposal, and create them only once I agree. Create them right away only if I asked for new collections. Never remove an item from a collection it is already in; after filing items out of an inbox, offer to remove them from it as the next step.\n- Tags: 1-4 subject tags per item. Reuse my existing tags wherever they fit; write new ones in the same style as my most-used subject tags (casing, separators, length). Avoid generic tags (\"research\", \"article\", a year) and never add workflow tags I did not ask for.\n- Metadata: fill only genuinely missing fields, verified against external sources rather than guessed, and cover every field I named. Skip fields that are legitimately absent for an item type (for example, a DOI for a book). Most items in a screening pass need nothing — that is expected.\n- Duplicates: review each group before merging and keep different editions, preprints and their published versions, and chapters and books apart. Each merge is approved on its own, so take up to about 10 groups and say how many remain. An unfiled item that duplicates a filed one should be merged, not filed a second time; if it is not merged yet, leave it out of the filing and count it with the duplicates that remain.\n\nSummary: open with one line naming the task and, if you chose it, why. Then give the counts of what changed and 3-5 example items with the change made to each (for example \"Smith 2020 → Neuroscience\") so I can spot-check. Say what remains: the rest of a population too large for one batch, items that fit no collection, and the other messes you found with their counts. Do not list every changed item.\n\nStep 4 — Suggest a next step. Offer one useful follow-up based on what you saw, and wait for me to confirm before doing it. Good follow-ups: the new collections you proposed for items that fit none of mine, merging the duplicates you found, the next task from Step 2, the remainder of a population too large for one batch, or checks beyond recent items — for example `zotero_search` with condition `{'field': 'abstractNote', 'operator': 'doesNotContain', 'value': ''}` and `'fields': ['DOI']` shows items missing an abstract with each DOI inline. Books, reports and similar types legitimately have no DOI, so treat a missing-DOI count as approximate.\n",
         argumentHint: 'Optional: what to focus on (e.g. filing, tags, duplicates or metadata)',
@@ -263,7 +247,7 @@ export const BUILTIN_ACTIONS: Action[] = [
         sortOrder: 530,
     },
 
-    // Uncategorized: not shown on the homepage launcher, available from the
+    // Uncategorized and not on the home screen by default: available from the
     // slash menu. A quick, tool-free answer for definitions and clarifications.
     {
         id: 'builtin-quick',

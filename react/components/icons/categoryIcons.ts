@@ -1,6 +1,6 @@
 import React from 'react';
-import { ActionCategory, KnownActionCategory } from '@beaver/agent-core/types/actions';
-import { BookSearchIcon, HighlighterIcon, LayersIcon, QuillWriteIcon, ZapIcon } from './icons';
+import { Action, ActionCategory, KnownActionCategory } from '@beaver/agent-core/types/actions';
+import { BookSearchIcon, HighlighterIcon, LayersIcon, QuillWriteIcon, TableIcon, ZapIcon } from './icons';
 
 type IconComponent = React.ComponentType<React.SVGProps<SVGSVGElement>>;
 
@@ -15,8 +15,18 @@ const CATEGORY_ICON_ENTRIES = {
 const CATEGORY_ICONS = new Map<string, IconComponent>(Object.entries(CATEGORY_ICON_ENTRIES));
 
 /**
- * The icon for an action's category — the same one the homepage category
- * buttons use. Zap for no category or one this build doesn't know.
+ * The icon for an action's category. Zap for no category or one this build
+ * doesn't know.
  */
 export const categoryIcon = (category: ActionCategory | undefined): IconComponent =>
     (category && CATEGORY_ICONS.get(category)) || ZapIcon;
+
+/** Built-ins whose own icon says more than their category's. */
+const ACTION_ICONS = new Map<string, IconComponent>([
+    ['builtin-research-table', TableIcon],
+]);
+
+/** The icon for an action on the homepage buttons: its own, if it has one,
+ *  otherwise its category's. */
+export const actionIcon = (action: Pick<Action, 'id' | 'category'>): IconComponent =>
+    ACTION_ICONS.get(action.id) ?? categoryIcon(action.category);
