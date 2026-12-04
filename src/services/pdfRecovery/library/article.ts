@@ -47,32 +47,49 @@ export function isArticlePage(page: SitePage, targetBase: string | null): boolea
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * A link on the page to the paper's file on an Atypon platform
- * (`/doi/pdf|pdfdirect|epdf/<doi>`), else SAGE's reader (`/doi/reader/<doi>`),
- * as the file's own link (`/doi/pdf…/<doi>?download=true`); a reader is
- * swapped for `pdf`.
+ * An Atypon platform's file links to the paper (`/doi/<kind>/<doi>`), in page
+ * order, as the files' own links (`?download=true`); a reader is swapped for `pdf`.
  */
-function atyponPdfLink(page: SitePage): string | null {
-    if (!page.doi) return null;
-    const linkTo = (kinds: string) => new RegExp(`href\\s*=\\s*["']([^"']*/doi/(${kinds})/${escapeRegExp(page.doi!)})(?:[?#][^"']*)?["']`, 'i');
-    const match = linkTo('pdf|pdfdirect|epdf').exec(page.html) ?? linkTo('reader').exec(page.html);
-    if (!match) return null;
-    try {
-        const kind = match[2].toLowerCase() === 'pdfdirect' ? 'pdfdirect' : 'pdf';
-        const url = new URL(match[1].replace(/\/doi\/(?:pdf|pdfdirect|epdf|reader)\//i, `/doi/${kind}/`), page.url);
-        url.search = '?download=true';
-        return url.href;
-    } catch {
-        return null;
+function atyponLinks(page: SitePage, kinds: string): string[] {
+    if (!page.doi) return [];
+    // The DOI in the link's own path, not in a query or fragment that names another link.
+    const pattern = new RegExp(`href\\s*=\\s*["']([^"'?#]*/doi/(${kinds})/${escapeRegExp(page.doi)})(?:[?#][^"']*)?["']`, 'gi');
+    const links: string[] = [];
+    for (const match of page.html.matchAll(pattern)) {
+        try {
+            const kind = match[2].toLowerCase() === 'pdfdirect' ? 'pdfdirect' : 'pdf';
+            const url = new URL(match[1].replace(/\/doi\/[a-z]+\//i, `/doi/${kind}/`), page.url);
+            url.search = '?download=true';
+            links.push(url.href);
+        } catch { /* not a link */ }
     }
+    return links;
+}
+
+/** Most PDF links one attempt tries. */
+const MAX_PDF_LINKS = 3;
+
+/**
+ * The article page's PDF links, most likely first: a recovery site's own
+ * rule when the page is on one (Wiley's `citation_pdf_url` opens its reader,
+ * not the file), `citation_pdf_url`, the Atypon file links to the paper's
+ * DOI, then its Atypon reader (SAGE's only link).
+ */
+export function libraryPdfLinks(page: SitePage): string[] {
+    const links = [
+        pdfRecoverySite(hostOf(page.url))?.pdfLink?.(page),
+        citationPdfUrl(page),
+        ...atyponLinks(page, 'pdf|pdfdirect|epdf'),
+        ...atyponLinks(page, 'reader'),
+    ].filter((link): link is string => !!link);
+    return [...new Set(links)].slice(0, MAX_PDF_LINKS);
 }
 
 /**
- * The PDF link on the paper's article page: a recovery site's own rule when
- * the page is on one (Wiley's `citation_pdf_url` opens its reader, not the
- * file), else `citation_pdf_url`, else an Atypon file link.
+ * Whether the page asks the user to confirm sharing their sign-in with the
+ * publisher, as Atypon sites do once per publisher, at whichever address
+ * (`/action/authenticateSharedSP`, `/action/saml2post`): its consent form.
  */
-export function libraryPdfLink(page: SitePage): string | null {
-    const siteLink = pdfRecoverySite(hostOf(page.url))?.pdfLink;
-    return (siteLink && siteLink(page)) || citationPdfUrl(page) || atyponPdfLink(page);
+export function isConsentPage(html: string): boolean {
+    return /\bsaml__consent__form\b/.test(html);
 }

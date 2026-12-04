@@ -11,9 +11,9 @@ import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdf
 import { createPdfFetchDiagnostics, LIBRARY_ACCESS_METHOD } from '../pdfFetchDiagnostics';
 import { filterPdfAttachments } from '../../utils/attachmentFiles';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
-import { openCheckWindow, type CheckWindow } from './checkWindow';
+import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindow';
 import { itemDoi, itemPageUrl } from './itemPage';
-import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess, type LibraryFetchResult } from './library/access';
+import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess } from './library/access';
 import { runLibraryAttempt } from './library/attempt';
 import { LIBRARY_TARGET_ID, libraryArticleLink } from './library/link';
 import { createLibraryAccess } from './library/zotero';
@@ -50,15 +50,14 @@ async function checkUrl(ref: PdfRecoveryJobItem, library: LibraryAccess): Promis
 }
 
 /**
- * Get one paper's PDF through the library: in the background, through the
- * library's queue (a click on the card, so not counted toward a run's
- * limit), or in the library's window (`options.window`).
+ * Get one paper's PDF through the library, in the library's window
+ * (`options.window`): the user asked for it, from the card.
  */
 async function fetchLibraryPdf(
     library: LibraryAccess,
     ref: PdfRecoveryJobItem,
     signal: AbortSignal,
-    options: { window?: CheckWindow } = {},
+    options: { window: PageWindow },
 ): Promise<PdfRecoveryFetchResult> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     try {
@@ -74,31 +73,38 @@ async function fetchLibraryPdf(
         if (existing.length > 0) return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
         const doi = itemDoi(item);
         if (!doi || !library.connected()) return { status: 'failed', challenged: false };
-        let result: LibraryFetchResult;
-        if (options.window) {
-            const element = await options.window.browser();
-            if (!element) return { status: 'failed', challenged: false };
-            const browser = windowSiteBrowser(element);
-            result = await library.attemptHere(ref, { doi, signal, assertAccess }, (input) => runLibraryAttempt(browser, {
+        const title = String(item.getField('title') || '') || null;
+        const element = await options.window.browser();
+        if (!element) return { status: 'failed', challenged: false };
+        const browser = windowSiteBrowser(element);
+        let added: { attachmentKey: string; downloaded: boolean } | null = null;
+        // Saved within the attempt, so the window counts a PDF only once Zotero has it.
+        const result = await library.attemptHere(ref, { doi, title, signal, assertAccess }, async (input) => {
+            const found = await runLibraryAttempt(browser, {
                 url: libraryArticleLink(input.prefix, input.doi),
                 doi: input.doi,
                 targetBase: input.targetBase,
                 userContextId: LIBRARY_USER_CONTEXT_ID,
                 signal: input.signal,
-            mayLoad: input.mayLoad,
-            }));
-        } else {
-            result = await library.fetch(ref, { doi, attended: true, signal, assertAccess });
-        }
-        if (result.status !== 'pdf') {
-            return { status: 'failed', challenged: result.status === 'failed' && result.reason === 'needs_check' };
-        }
-        assertAccess();
-        // The DOI link, not the file's: Zotero syncs the attachment's URL, and the file's may name the library.
-        const file = await storeFile(result.bytes, `https://doi.org/${doi}`, undefined, LIBRARY_ACCESS_METHOD);
-        const outcome = await fetchPdfAttachment(item, [async () => file], signal, assertAccess);
-        // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.
-        if (outcome.attachment) return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome };
+                mayLoad: input.mayLoad,
+                onStep: input.onStep,
+            });
+            if (found.status !== 'pdf') return found;
+            input.onStep('saving', { host: found.host });
+            try {
+                assertAccess();
+                // The DOI link, not the file's: Zotero syncs the attachment's URL, and the file's may name the library.
+                const file = await storeFile(found.bytes, `https://doi.org/${doi}`, undefined, LIBRARY_ACCESS_METHOD);
+                const outcome = await fetchPdfAttachment(item, [async () => file], signal, assertAccess);
+                // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.
+                if (outcome.attachment) added = { attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome };
+            } catch (error) {
+                logger(`pdfRecovery: ${ref.itemKey}'s library PDF couldn't be saved: ${error instanceof Error ? error.name : 'error'}`, 2);
+            }
+            return added ? found : { status: 'failed', reason: 'no_pdf', host: found.host, detail: 'not_saved' };
+        });
+        if (result.status === 'pdf' && added) return { status: 'added', ...(added as { attachmentKey: string; downloaded: boolean }) };
+        return { status: 'failed', challenged: result.status === 'failed' && result.reason === 'needs_check' };
     } catch (error) {
         logger(`pdfRecovery: ${ref.itemKey} through the library failed: ${error instanceof Error ? error.name : 'error'}`, 2);
     }

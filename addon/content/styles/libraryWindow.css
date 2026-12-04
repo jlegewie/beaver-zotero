@@ -1,0 +1,143 @@
+/* The library's window (libraryWindow.xhtml): a banner over the library page. */
+
+:root {
+    --bl-bg: #ffffff;
+    --bl-fg: #1f2328;
+    --bl-muted: #59636e;
+    --bl-border: #d8dee4;
+    --bl-track: #e7ebef;
+    --bl-accent: #2f6fde;
+    --bl-needs-bg: #fff4d6;
+    --bl-needs-border: #e3b341;
+    --bl-needs-fg: #5c3d00;
+    background: var(--bl-bg);
+    color: var(--bl-fg);
+    font: message-box;
+    font-size: 13px;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bl-bg: #1e1f22;
+        --bl-fg: #e6e6e6;
+        --bl-muted: #a0a4a8;
+        --bl-border: #3a3d42;
+        --bl-track: #34373c;
+        --bl-accent: #6aa0ff;
+        --bl-needs-bg: #3a2f12;
+        --bl-needs-border: #a57d1c;
+        --bl-needs-fg: #f3d68a;
+    }
+}
+
+#beaver-library-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--bl-border);
+}
+
+.beaver-library-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+#beaver-library-logo {
+    width: 28px;
+    height: 28px;
+    flex: none;
+}
+
+.beaver-library-titles {
+    flex: 1;
+    min-width: 0;
+}
+
+#beaver-library-brand {
+    font-weight: 600;
+    font-size: 14px;
+}
+
+#beaver-library-headline {
+    color: var(--bl-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#beaver-library-progress-text {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    color: var(--bl-muted);
+}
+
+#beaver-library-progress {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bl-track);
+    overflow: hidden;
+}
+
+#beaver-library-progress-fill {
+    height: 100%;
+    width: 0;
+    background: var(--bl-accent);
+    transition: width 300ms ease;
+}
+
+#beaver-library-tally,
+#beaver-library-last {
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+#beaver-library-paper {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#beaver-library-step {
+    color: var(--bl-fg);
+}
+
+#beaver-library-last {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#beaver-library-needs {
+    padding: 8px 10px;
+    border: 1px solid var(--bl-needs-border);
+    border-radius: 6px;
+    background: var(--bl-needs-bg);
+    color: var(--bl-needs-fg);
+}
+
+#beaver-library-needs-title {
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+#beaver-library-page {
+    min-height: 120px;
+}
+
+#beaver-library-footer {
+    padding: 6px 12px;
+    border-top: 1px solid var(--bl-border);
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+:root[data-mode="attention"] #beaver-library-needs {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bl-needs-border) 35%, transparent);
+}

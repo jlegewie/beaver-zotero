@@ -13,6 +13,8 @@ const DISCONNECTED: LibraryAccessSnapshot = {
     running: null,
     outcomes: {},
     dailyLimitReached: false,
+    activity: null,
+    session: { done: 0, added: 0, total: 0, last: null },
 };
 
 /** The user's library as the plugin publishes it: connected or not, its state, its queue and its papers' outcomes. */

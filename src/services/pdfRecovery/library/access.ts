@@ -20,17 +20,22 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import type { CheckWindow } from '../checkWindow';
+import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
 import { hostOf, isOpenAthensHost, type RedirectChain } from './chain';
 import { libraryArticleLink } from './link';
+import type { LibraryStepDetails } from './attempt';
 import {
     LIBRARY_DAILY_LIMIT,
     LIBRARY_RUN_LIMIT,
     type LibraryAccessSnapshot,
+    type LibraryActivity,
     type LibraryFailure,
+    type LibraryFailureDetail,
     type LibraryItemOutcome,
+    type LibrarySession,
     type LibraryState,
+    type LibraryStep,
 } from './types';
 
 /**
@@ -56,17 +61,17 @@ const POLL_MS = 500;
 /** What a library attempt in a browser found. */
 export type LibraryAttemptResult =
     | { status: 'pdf'; bytes: Uint8Array; url: string; host: string | null }
-    | { status: 'failed'; reason: Exclude<LibraryFailure, 'library_limit'>; host: string | null };
+    | { status: 'failed'; reason: Exclude<LibraryFailure, 'library_limit'>; host: string | null; detail?: LibraryFailureDetail };
 
 /** What a paper's library fetch came to. `host` is the publisher's, never a library or sign-in host. */
 export type LibraryFetchResult =
     | { status: 'pdf'; bytes: Uint8Array; url: string; host: string | null }
-    | { status: 'failed'; reason: LibraryFailure; host: string | null }
+    | { status: 'failed'; reason: LibraryFailure; host: string | null; detail?: LibraryFailureDetail }
     | { status: 'cancelled' };
 
 /** A window in the library's container, and the redirect chain its pages made. */
 export interface LibraryWindow {
-    window: CheckWindow;
+    window: LibraryWindowHandle;
     chain: RedirectChain;
 }
 
@@ -81,6 +86,8 @@ export interface LibraryAttemptInput {
     signal: AbortSignal;
     /** Whether the attempt may still navigate: same link, and the paper still allowed to leave the computer. */
     mayLoad(): boolean;
+    /** Report a step the attempt observes, for the library's window. */
+    onStep(step: LibraryStep, details: LibraryStepDetails): void;
 }
 
 /** The library link as saved: `confirmed` once a sign-in through it was. */
@@ -94,12 +101,14 @@ export interface LibraryAccessDeps {
     /** The saved library link, if any. */
     config(): LibraryConfig | null;
     saveConfig(config: LibraryConfig | null): void;
-    /** One paper's attempt in a hidden browser in the library's container. */
+    /** One paper's attempt in the library's window, where it needs nothing from the user. */
     attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult>;
     /** The base domain of a DOI's registered target, from doi.org's handle API. */
     targetBase(doi: string): Promise<string | null>;
-    /** Open a window in the library's container on `url`. */
+    /** Open the library's window for the user on `url`. */
     openWindow(url: string): LibraryWindow;
+    /** Close the library's window, whoever holds it. */
+    closeAllWindows(): void;
     /** Remove everything the library's container holds: its cookies, and with them the sign-in. */
     clearContainer(): void;
     /** The day's attempt count, as stored. */
@@ -115,9 +124,9 @@ export interface LibraryAccessDeps {
 /** Who a paper's fetch is for. */
 export interface LibraryFetchOptions {
     doi: string;
-    /** A click on the card: it doesn't count toward the run's limit. */
-    attended: boolean;
-    /** The run whose import asked, for its limit. */
+    /** The paper's title, for the library's window. */
+    title?: string | null;
+    /** The run whose import asked, for its limit; none for a click on the card. */
     runId?: string;
     signal: AbortSignal;
     /**
@@ -148,6 +157,12 @@ export class LibraryAccess {
     private runCounts = new Map<string, number>();
     /** Base domain → when its next attempt may start. */
     private nextAt = new Map<string, number>();
+    /**
+     * Base domains whose check (or consent page) stopped an unattended attempt this
+     * session: their papers go to the library's window without another try,
+     * until a PDF from one gets through the window.
+     */
+    private checkSites = new Set<string>();
     /** The library's window, while one is open. */
     private window: LibraryWindow | null = null;
     private disposed = false;
@@ -155,6 +170,17 @@ export class LibraryAccess {
     private session = 0;
     /** The running attempt, aborted by a (dis)connect. */
     private active: AbortController | null = null;
+    /** What the library's window does now, and the paper it does it for. */
+    private activity: LibraryActivity | null = null;
+    private activityKey: string | null = null;
+    /** The window's session: papers finished, PDFs got, the latest result. */
+    private sessionDone = 0;
+    private sessionAdded = 0;
+    private sessionLast: LibrarySession['last'] = null;
+    /** Which window session an attempt belongs to: `resetSession` starts the next. */
+    private windowSession = 0;
+    /** Papers a recovery job will try in turn, announced so the window can count them. */
+    private expected = new Set<string>();
 
     constructor(private readonly deps: LibraryAccessDeps) {}
 
@@ -200,8 +226,38 @@ export class LibraryAccess {
             running: this.running,
             outcomes: Object.fromEntries([...this.outcomes].filter(([, outcome]) => this.current(outcome))),
             dailyLimitReached: this.dailyLimitReached(),
+            activity: this.activity,
+            session: this.session_(),
         };
     }
+
+    /** The window's session; its total counts every paper Beaver knows it will still try there. */
+    private session_(): LibrarySession {
+        const coming = new Set(this.expected);
+        if (this.activityKey) coming.add(this.activityKey);
+        return { done: this.sessionDone, added: this.sessionAdded, total: this.sessionDone + coming.size, last: this.sessionLast };
+    }
+
+    /** Announce papers a recovery job will try in turn, so the window counts them; `unexpect` when the job ends. */
+    expect(refs: Array<{ libraryId: number; itemKey: string }>): void {
+        for (const ref of refs) this.expected.add(refKey(ref));
+        this.publish();
+    }
+
+    unexpect(refs: Array<{ libraryId: number; itemKey: string }>): void {
+        for (const ref of refs) this.expected.delete(refKey(ref));
+        this.publish();
+    }
+
+    /** The library's window closed: its next session counts from zero, without papers still finishing in the old one. */
+    resetSession(): void {
+        this.windowSession += 1;
+        this.sessionDone = 0;
+        this.sessionAdded = 0;
+        this.sessionLast = null;
+        this.publish();
+    }
+
 
     /** Whether today's attempts reached the daily limit. */
     dailyLimitReached(): boolean {
@@ -209,20 +265,23 @@ export class LibraryAccess {
     }
 
     /**
-     * Get a paper's PDF through the library, in its turn. Ends at once, without
-     * queueing, while the library needs a sign-in or a limit is reached.
+     * Get a paper's PDF through the library, in its turn, in an attempt that asks nothing of the user.
+     * Ends at once, without queueing, while the library needs a sign-in, when
+     * its publisher's check stopped an earlier such attempt this session
+     * (`needs_check`), or when a limit is reached.
      */
     async fetch(ref: { libraryId: number; itemKey: string }, options: LibraryFetchOptions): Promise<LibraryFetchResult> {
         const key = refKey(ref);
-        const refused = this.refusal(options);
-        if (refused) return this.refuse(key, refused);
+        const refused = this.refusal(options, null, true);
+        // A limit waits for the publisher: one whose check stopped an attempt goes to the window instead.
+        if (refused && !(refused.status === 'failed' && refused.reason === 'library_limit')) return this.refuse(key, refused);
         if (!this.allowed(options)) return { status: 'cancelled' };
         let targetBase: string | null = null;
         try {
             targetBase = await this.deps.targetBase(options.doi);
         } catch { /* recognised by its DOI alone */ }
         if (options.signal.aborted) return { status: 'cancelled' };
-        const refusedLater = this.refusal(options);
+        const refusedLater = this.refusal(options, targetBase, true);
         if (refusedLater) return this.refuse(key, refusedLater);
 
         return new Promise<LibraryFetchResult>((resolve) => {
@@ -244,7 +303,7 @@ export class LibraryAccess {
                 this.running = key;
                 this.publish();
                 try {
-                    this.settle(entry, await this.attemptAtTurn(options, targetBase, this.deps.attempt, true));
+                    this.settle(entry, await this.attemptAtTurn(key, options, targetBase, this.deps.attempt, true));
                 } finally {
                     this.running = null;
                     this.publish();
@@ -261,7 +320,7 @@ export class LibraryAccess {
      */
     async attemptHere(
         ref: { libraryId: number; itemKey: string },
-        options: Omit<LibraryFetchOptions, 'attended' | 'runId'>,
+        options: Omit<LibraryFetchOptions, 'runId'>,
         browse: (input: LibraryAttemptInput) => Promise<LibraryAttemptResult>,
     ): Promise<LibraryFetchResult> {
         const key = refKey(ref);
@@ -270,7 +329,7 @@ export class LibraryAccess {
         try {
             targetBase = await this.deps.targetBase(options.doi);
         } catch { /* recognised by its DOI alone */ }
-        const result = await this.attemptAtTurn({ ...options, attended: true }, targetBase, browse, false);
+        const result = await this.attemptAtTurn(key, options, targetBase, browse, false);
         if (result.status === 'pdf') this.outcomes.set(key, 'added');
         this.record(key, result);
         this.publish();
@@ -313,6 +372,9 @@ export class LibraryAccess {
         this.holdForSignIn();
         let opened: LibraryWindow | null = null;
         try {
+            this.activity = { title: null, step: 'sign_in', since: this.deps.now(), host: null };
+            // The window opens showing the sign-in, not what it last showed.
+            this.publish();
             opened = this.openWindow(url);
             const outcome = await this.waitForSignIn(opened);
             if (outcome === 'signed_in') this.setState('live');
@@ -325,6 +387,7 @@ export class LibraryAccess {
             throw error;
         } finally {
             this.signingIn = false;
+            if (!this.activityKey) this.activity = null;
             this.publish();
         }
     }
@@ -400,11 +463,13 @@ export class LibraryAccess {
         this.endSession();
         this.window?.window.close();
         this.endWaiting(null);
+        this.deps.closeAllWindows();
     }
 
     /** End the running attempt: the link it used is gone. */
     private endSession(): void {
         this.session += 1;
+        this.checkSites.clear();
         this.active?.abort();
     }
 
@@ -424,25 +489,37 @@ export class LibraryAccess {
         }
     }
 
-    /** Why a paper can't have an attempt now, if it can't. */
-    private refusal(options: LibraryFetchOptions): LibraryFetchResult | null {
+    /**
+     * Why a paper can't have an attempt now, if it can't. Unattended (`hidden`),
+     * once its publisher (`targetBase`) is known: that publisher's check
+     * stopped an unattended attempt this session.
+     */
+    private refusal(options: LibraryFetchOptions, targetBase: string | null, hidden: boolean): LibraryFetchResult | null {
         if (!this.connected()) return { status: 'cancelled' };
         if (this.libraryState === 'needs_sign_in' || this.signingIn) return { status: 'failed', reason: 'needs_sign_in', host: null };
-        if (this.dailyLimitReached() || (!options.attended && !!options.runId && (this.runCounts.get(options.runId) ?? 0) >= LIBRARY_RUN_LIMIT)) {
+        if (hidden && targetBase && this.checkSites.has(targetBase)) {
+            return { status: 'failed', reason: 'needs_check', host: null, detail: 'check_site' };
+        }
+        if (this.dailyLimitReached() || (!!options.runId && (this.runCounts.get(options.runId) ?? 0) >= LIBRARY_RUN_LIMIT)) {
             return { status: 'failed', reason: 'library_limit', host: null };
         }
         return null;
     }
 
-    /** One attempt in `browse`, within `LIBRARY_ATTEMPT_BUDGET_MS` when `budgeted`. */
+    /**
+     * One attempt in `browse`: unattended, in a hidden browser within
+     * `LIBRARY_ATTEMPT_BUDGET_MS`, or in the library's window for the user,
+     * where it is shown as the window's activity and counted in its session.
+     */
     private async attemptAtTurn(
+        key: string,
         options: LibraryFetchOptions,
         targetBase: string | null,
         browse: (input: LibraryAttemptInput) => Promise<LibraryAttemptResult>,
-        budgeted: boolean,
+        hidden: boolean,
     ): Promise<LibraryFetchResult> {
         if (options.signal.aborted) return { status: 'cancelled' };
-        const refused = this.refusal(options);
+        const refused = this.refusal(options, targetBase, hidden);
         if (refused) return refused;
         const config = this.deps.config();
         if (!config?.confirmed) return { status: 'cancelled' };
@@ -452,15 +529,53 @@ export class LibraryAccess {
         const wait = (this.nextAt.get(pace) ?? 0) - this.deps.now();
         if (wait > 0) await this.deps.delay(wait);
         if (options.signal.aborted || session !== this.session || !this.allowed(options)) return { status: 'cancelled' };
-        if (!options.attended && options.runId) this.runCounts.set(options.runId, (this.runCounts.get(options.runId) ?? 0) + 1);
+        if (options.runId) this.runCounts.set(options.runId, (this.runCounts.get(options.runId) ?? 0) + 1);
         this.deps.writeDaily({ date: this.deps.today(), count: this.dailyCount() + 1 });
+        if (hidden) return this.attemptIn(options, targetBase, browse, hidden, config.prefix, session);
+        // Zotero's rich-text title markup (`<i>`, `<b>`) isn't the window's to show.
+        const title = options.title?.replace(/<[^>]+>/g, '').trim() || null;
+        this.activityKey = key;
+        this.expected.delete(key);
+        this.activity = { title, step: 'opening', since: this.deps.now(), host: null };
+        this.publish();
+        const windowSession = this.windowSession;
+        const result = await this.attemptIn(options, targetBase, browse, hidden, config.prefix, session);
+        if (this.activityKey === key) {
+            this.activity = null;
+            this.activityKey = null;
+        }
+        // Its window closed meanwhile, or it was stopped: no window's session counts it as done.
+        if (windowSession !== this.windowSession || result.status === 'cancelled') {
+            this.publish();
+            return result;
+        }
+        this.sessionDone += 1;
+        if (result.status === 'pdf') this.sessionAdded += 1;
+        this.sessionLast = {
+            title,
+            outcome: result.status === 'pdf' ? 'added' : result.status === 'failed' ? result.reason : 'cancelled',
+            ...(result.status === 'failed' && result.detail ? { detail: result.detail } : {}),
+        };
+        this.publish();
+        return result;
+    }
 
+    /** The admitted attempt itself: its budget, its outcome for the library's state, and the publisher's pacing. */
+    private async attemptIn(
+        options: LibraryFetchOptions,
+        targetBase: string | null,
+        browse: (input: LibraryAttemptInput) => Promise<LibraryAttemptResult>,
+        hidden: boolean,
+        prefix: string,
+        session: number,
+    ): Promise<LibraryFetchResult> {
+        const pace = targetBase ?? '';
         const budget = new AbortController();
         this.active = budget;
         const stop = () => budget.abort();
         options.signal.addEventListener('abort', stop, { once: true });
         let expired = false;
-        if (budgeted) {
+        if (hidden) {
             void this.deps.delay(LIBRARY_ATTEMPT_BUDGET_MS).then(() => {
                 expired = true;
                 budget.abort();
@@ -468,7 +583,12 @@ export class LibraryAccess {
         }
         try {
             const mayLoad = () => !budget.signal.aborted && session === this.session && this.allowed(options);
-            const result = await browse({ prefix: config.prefix, doi: options.doi, targetBase, signal: budget.signal, mayLoad });
+            const onStep = (step: LibraryStep, details: LibraryStepDetails) => {
+                if (!this.activity || session !== this.session) return;
+                this.activity = { ...this.activity, step, since: this.deps.now(), host: details.host ?? this.activity.host, link: details.link };
+                this.publish();
+            };
+            const result = await browse({ prefix, doi: options.doi, targetBase, signal: budget.signal, mayLoad, onStep });
             if (session !== this.session) {
                 // Its pages may have set cookies after the container was cleared.
                 this.deps.clearContainer();
@@ -477,11 +597,16 @@ export class LibraryAccess {
             if (options.signal.aborted || !this.allowed(options)) return { status: 'cancelled' };
             if (result.status === 'pdf') {
                 this.setState('live');
+                // Past the publisher's check: attempts that ask nothing of the user may get past it now too.
+                if (targetBase) this.checkSites.delete(targetBase);
                 return result;
             }
             if (result.reason === 'needs_sign_in') this.setState('needs_sign_in');
+            if (result.reason === 'needs_check' && hidden && targetBase) this.checkSites.add(targetBase);
             // A check still up when time ran out is one the window can pass.
-            return expired && result.reason !== 'needs_sign_in' && result.reason !== 'needs_check' ? { ...result, reason: 'no_pdf' } : result;
+            return expired && result.reason !== 'needs_sign_in' && result.reason !== 'needs_check'
+                ? { ...result, reason: 'no_pdf', detail: 'timed_out' }
+                : result;
         } catch (error) {
             if (session !== this.session) this.deps.clearContainer();
             if (options.signal.aborted || session !== this.session) return { status: 'cancelled' };
@@ -502,7 +627,8 @@ export class LibraryAccess {
             const quiet = window.quietFor();
             if (chain.enteredOpenAthens && chain.phase === 'returned' && quiet >= SIGNED_IN_QUIET_MS) return 'signed_in';
             const host = hostOf(window.location());
-            if (!chain.enteredOpenAthens && host && !isOpenAthensHost(host) && quiet >= UNCONFIRMED_QUIET_MS
+            // Only a page this sign-in loaded: a reused window may still show the previous one.
+            if (!chain.enteredOpenAthens && host && !isOpenAthensHost(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS
                 && !isCheckPage(window.lastResponse(), window.location(), window.title())) {
                 return 'unconfirmed';
             }
@@ -512,7 +638,9 @@ export class LibraryAccess {
 
     /** Note a failed paper's outcome; the caller publishes. */
     private record(key: string, result: LibraryFetchResult): LibraryFetchResult {
-        if (result.status === 'failed') {
+        // The library gave the PDF; Zotero couldn't save it: the paper may be tried again.
+        if (result.status === 'failed' && result.detail === 'not_saved') this.outcomes.delete(key);
+        else if (result.status === 'failed') {
             this.outcomes.set(key, result.reason === 'library_limit' && this.dailyLimitReached() ? 'daily_limit' : result.reason);
         }
         return result;

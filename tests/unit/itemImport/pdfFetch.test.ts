@@ -342,20 +342,20 @@ describe("schedulePdfFetchTask: the user's library", () => {
         item.getField = vi.fn((field: string) => (field === 'DOI' ? DOI : ''));
         item.loadDataType = vi.fn();
         let source: any;
+        const diagnostics = { recordSourceAttempt: vi.fn() };
         mocks.fetchPdfAttachment.mockImplementation(async (_item: unknown, sources: any[]) => {
             source = sources[sources.length - 1];
-            const diagnostics = { recordSourceAttempt: vi.fn() };
             const file = await source({ item, signal: new AbortController().signal, diagnostics, assertAccess: () => {} });
             return { attachment: null, file, diagnostics };
         });
         const payload = await runTask({ libraryAccess: true, runId: 'run-1', ...options });
-        return { fetch, payload, sources: mocks.fetchPdfAttachment.mock.calls[0][1] as unknown[] };
+        return { fetch, payload, diagnostics, sources: mocks.fetchPdfAttachment.mock.calls[0][1] as unknown[] };
     }
 
     it('is the last source, and asks unattended for the run', async () => {
         const { fetch, sources } = await librarySourceOf({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/a.pdf', host: 'www.publisher.com' });
         expect(sources).toHaveLength(4);
-        expect(fetch).toHaveBeenCalledWith({ libraryId: 1, itemKey: 'ITEM0001' }, expect.objectContaining({ doi: DOI, attended: false, runId: 'run-1' }));
+        expect(fetch).toHaveBeenCalledWith({ libraryId: 1, itemKey: 'ITEM0001' }, expect.objectContaining({ doi: DOI, runId: 'run-1' }));
         // Saved under the DOI link: the file's own URL may name the library, and Zotero syncs it.
         expect(mocks.storeFile).toHaveBeenCalledWith(expect.any(Uint8Array), `https://doi.org/${DOI}`, undefined, 'library');
     });
@@ -363,6 +363,11 @@ describe("schedulePdfFetchTask: the user's library", () => {
     it("reports the library's failure as the task's failure reason", async () => {
         const { payload } = await librarySourceOf({ status: 'failed', reason: 'needs_sign_in', host: null });
         expect(payload).toMatchObject({ attachmentStatus: 'failed', failureReason: 'needs_sign_in' });
+    });
+
+    it("records the library's own reason with its attempt", async () => {
+        const { diagnostics } = await librarySourceOf({ status: 'failed', reason: 'no_pdf', host: 'www.publisher.com', detail: 'pdf_link_refused' });
+        expect(diagnostics.recordSourceAttempt).toHaveBeenCalledWith('library', 'www.publisher.com', expect.anything(), 'pdf_link_refused');
     });
 
     it('is not a source without the option or for a PDF-link import', async () => {

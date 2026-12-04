@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<?xml-stylesheet href="chrome://global/skin/" type="text/css"?>
+<?xml-stylesheet href="chrome://beaver/content/styles/libraryWindow.css" type="text/css"?>
+<!DOCTYPE window>
+<!-- The library's window: a banner with what Beaver is doing, and the library page below it. Filled in by the plugin (src/services/pdfRecovery/library/panel.ts). -->
+<window
+    id="beaver-library-window"
+    orient="vertical"
+    width="440"
+    height="420"
+    title="Beaver"
+    windowtype="beaver:library"
+    data-mode="compact"
+    xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+    xmlns:html="http://www.w3.org/1999/xhtml">
+    <html:header id="beaver-library-banner">
+        <html:div class="beaver-library-top">
+            <html:img id="beaver-library-logo" src="chrome://beaver/content/icons/beaver.png" alt="" />
+            <html:div class="beaver-library-titles">
+                <html:div id="beaver-library-brand">Beaver</html:div>
+                <html:div id="beaver-library-headline" />
+            </html:div>
+            <html:div id="beaver-library-progress-text" hidden="hidden" />
+        </html:div>
+        <html:div id="beaver-library-progress" hidden="hidden"><html:div id="beaver-library-progress-fill" /></html:div>
+        <html:div id="beaver-library-tally" hidden="hidden" />
+        <html:div id="beaver-library-now">
+            <html:div id="beaver-library-paper" hidden="hidden" />
+            <html:div id="beaver-library-step" hidden="hidden" />
+        </html:div>
+        <html:div id="beaver-library-needs" role="alert" hidden="hidden">
+            <html:div id="beaver-library-needs-title" />
+            <html:div id="beaver-library-needs-text" />
+        </html:div>
+        <html:div id="beaver-library-last" hidden="hidden" />
+    </html:header>
+    <vbox id="beaver-library-page" flex="1" />
+    <html:footer id="beaver-library-footer" />
+</window>

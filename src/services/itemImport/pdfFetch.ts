@@ -112,12 +112,12 @@ function librarySource(runId: string | undefined, onFailure: (reason: LibraryFai
         await item.loadDataType('itemData');
         const doi = itemDoi(item);
         if (!doi) return null;
-        const result = await library.fetch({ libraryId: item.libraryID, itemKey: item.key }, { doi, attended: false, runId, signal, assertAccess });
+        const result = await library.fetch({ libraryId: item.libraryID, itemKey: item.key }, { doi, runId, signal, assertAccess });
         if (result.status === 'cancelled') return null;
         if (result.status === 'failed') {
             onFailure(result.reason);
             const failure = new PdfFetchFailure(LIBRARY_ATTEMPT_OUTCOMES[result.reason], `Library: ${result.reason}`);
-            diagnostics?.recordSourceAttempt(LIBRARY_ACCESS_METHOD, result.host ?? '', failure);
+            diagnostics?.recordSourceAttempt(LIBRARY_ACCESS_METHOD, result.host ?? '', failure, result.detail);
             return null;
         }
         diagnostics?.recordSourceAttempt(LIBRARY_ACCESS_METHOD, result.host ?? '');

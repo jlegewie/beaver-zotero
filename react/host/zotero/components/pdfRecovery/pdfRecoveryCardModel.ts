@@ -128,10 +128,6 @@ export function pdfRecoveryCardModel(
         .map((paper): PdfRecoveryPaperRow => ({ paper }));
 
     if (running) {
-        // Counted: the papers this run fetches, not the earlier results it keeps.
-        const run = items.filter((item) => item.inRun);
-        const runAdded = run.filter((item) => item.state === 'added').length;
-        const runFailed = run.filter((item) => item.state === 'failed').length;
         const checking = job.checking;
         const place = checking && checking.count > 1 ? ` (${checking.index} of ${checking.count})` : '';
         // The check usually passes by itself; the window says what, if
@@ -141,25 +137,17 @@ export function pdfRecoveryCardModel(
             // The window downloads this site's PDFs itself.
             : checking.downloads ? `Downloading from ${checking.name}${place}…`
             : `Opening ${checking.name}${place}…`;
-        if (job.phase === 'checking') {
-            // The library's window downloads its papers one at a time: counted apart from any sites'.
-            if (checking?.downloads && checking.host === LIBRARY_TARGET_ID) {
-                const viaLibrary = run.filter(isLibraryPaper);
-                const libraryAdded = viaLibrary.filter((item) => item.state === 'added').length;
-                const libraryFailed = viaLibrary.filter((item) => item.state === 'failed').length;
-                return {
-                    state: 'checking',
-                    text: `Getting PDFs through ${library.name} (${libraryAdded} of ${viaLibrary.length})`,
-                    progress: { done: libraryAdded + libraryFailed, total: viaLibrary.length },
-                    rows: [...rows, ...outside, ...noted],
-                };
-            }
-            return { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] };
-        }
-        // Library downloads alone run in the background, one at a time.
+        // The library's window downloads its papers one at a time, counted apart from any sites'.
+        const libraryWindow = job.phase === 'checking' && !!checking?.downloads && checking.host === LIBRARY_TARGET_ID;
+        if (job.phase === 'checking' && !libraryWindow) return { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] };
+        // Counted: the papers this run fetches, not the earlier results it keeps.
+        const run = items.filter((item) => item.inRun && (!libraryWindow || isLibraryPaper(item)));
+        const runAdded = run.filter((item) => item.state === 'added').length;
+        const runFailed = run.filter((item) => item.state === 'failed').length;
+        // Library downloads alone run one at a time, in its window or the background.
         const throughLibrary = run.length > 0 && run.every(isLibraryPaper);
         return {
-            state: 'downloading',
+            state: libraryWindow ? 'checking' : 'downloading',
             text: throughLibrary
                 ? `Getting PDFs through ${library.name} (${runAdded} of ${run.length})`
                 : `Downloading PDFs · ${runAdded} of ${run.length}`,

@@ -129,6 +129,13 @@ describe('attempt tracking', () => {
         expect(diagnostics.attempts()).toEqual([expect.objectContaining({ accessMethod: 'library', host: 'www.sciencedirect.com', outcome: 'bot_challenge' })]);
     });
 
+    it("reports the library's own reason as its attempt's outcome", () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        diagnostics.recordSourceAttempt(LIBRARY_ACCESS_METHOD, 'www.pnas.org', new PdfFetchFailure('bot_challenge', 'Library: needs_check'), 'consent_page');
+        expect(diagnostics.challengedHosts().size).toBe(0);
+        expect(diagnostics.attempts()).toEqual([{ accessMethod: 'library', host: 'www.pnas.org', outcome: 'consent_page' }]);
+    });
+
     it('reports a page that loads without yielding a file as no_pdf_found', () => {
         const diagnostics = createPdfFetchDiagnostics();
         diagnostics.onAccessMethodStart('doi');

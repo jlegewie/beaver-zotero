@@ -118,6 +118,11 @@ export class RedirectChain {
     /** One URL reached three times from elsewhere, or too many documents: a sign-in loop. */
     looping = false;
 
+    /** Whether `url` loaded as a document in this chain. */
+    saw(url: string): boolean {
+        return this.seen.has(url) || url === this.last;
+    }
+
     /**
      * Record the next document response and return its phase. A bot check
      * (`challenged`) and a page loading itself again, as a check does once it

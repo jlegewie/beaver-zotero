@@ -12,7 +12,7 @@ import {
     type LibraryConfig,
     type LibraryWindow,
 } from '../../../src/services/pdfRecovery/library/access';
-import { isArticlePage, libraryPdfLink, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
+import { isArticlePage, isConsentPage, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
 import {
     RedirectChain,
     baseDomain,
@@ -195,20 +195,55 @@ describe('article page', () => {
     });
 
     it('takes citation_pdf_url, else an Atypon file link', () => {
-        expect(libraryPdfLink(page('https://www.publisher.com/a', '<meta name="citation_pdf_url" content="/pdf/a.pdf">'))).toBe('https://www.publisher.com/pdf/a.pdf');
-        expect(libraryPdfLink(page('https://journals.example.org/doi/10.1000/xyz123', `<a href="/doi/epdf/${DOI}?src=x">PDF</a>`)))
-            .toBe(`https://journals.example.org/doi/pdf/${DOI}?download=true`);
-        expect(libraryPdfLink(page('https://www.publisher.com/a', '<p>No file</p>'))).toBeNull();
+        expect(libraryPdfLinks(page('https://www.publisher.com/a', '<meta name="citation_pdf_url" content="/pdf/a.pdf">'))).toEqual(['https://www.publisher.com/pdf/a.pdf']);
+        expect(libraryPdfLinks(page('https://journals.example.org/doi/10.1000/xyz123', `<a href="/doi/epdf/${DOI}?src=x">Read</a>`)))
+            .toEqual([`https://journals.example.org/doi/pdf/${DOI}?download=true`]);
+        expect(libraryPdfLinks(page('https://www.publisher.com/a', '<p>No file</p>'))).toEqual([]);
     });
 
     it('takes the file behind SAGE\'s eReader link', () => {
         const html = `<a href="/doi/suppl/${DOI}/suppl_file/s1.pdf">Supplement</a><a href="/doi/reader/${DOI}" class="btn btn--pdf">View PDF/EPUB</a>`;
-        expect(libraryPdfLink(page(`https://journals.sagepub.com/doi/${DOI}`, html))).toBe(`https://journals.sagepub.com/doi/pdf/${DOI}?download=true`);
+        expect(libraryPdfLinks(page(`https://journals.sagepub.com/doi/${DOI}`, html))[0]).toBe(`https://journals.sagepub.com/doi/pdf/${DOI}?download=true`);
+    });
+
+    it('lists the page\'s PDF links in order, at most three, without repeats, and no other "PDF" links', () => {
+        const html = [
+            '<meta name="citation_pdf_url" content="/content/a.pdf">',
+            `<a href="/doi/reader/${DOI}">Read online</a>`,
+            `<a href="/doi/pdf/${DOI}">Download</a>`,
+            `<a href="/doi/pdf/${DOI}">Download PDF</a>`,
+            '<a href="/doi/pdf/10.1000/related">PDF</a>',
+            '<a href="/asset/s1.pdf">Supporting Information (PDF)</a>',
+        ].join('');
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))).toEqual([
+            'https://journals.example.org/content/a.pdf',
+            `https://journals.example.org/doi/pdf/${DOI}?download=true`,
+        ]);
+    });
+
+    it('recognises a publisher\'s consent page for sharing the sign-in', () => {
+        const form = '<form action="/action/authenticateSharedSP" class="saml__consent__form" method="post"></form>';
+        expect(isConsentPage(form)).toBe(true);
+        expect(isConsentPage('<form action="/action/saml2post" class="saml__consent__form" method="post"></form>')).toBe(true);
+        expect(isConsentPage('<p>Redirecting…</p>')).toBe(false);
+    });
+
+    it('ignores a link to another paper whose query names this paper\'s file', () => {
+        const html = `<a href="/doi/pdf/10.1000/related?next=/doi/pdf/${DOI}">PDF</a>`;
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))).toEqual([]);
+    });
+
+    it('keeps each distinct Atypon file link, in page order', () => {
+        const html = `<a href="/doi/pdf/${DOI}">Download</a><a href="/doi/pdfdirect/${DOI}">Download</a>`;
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))).toEqual([
+            `https://journals.example.org/doi/pdf/${DOI}?download=true`,
+            `https://journals.example.org/doi/pdfdirect/${DOI}?download=true`,
+        ]);
     });
 
     it('prefers a file link on the page to a reader link before it', () => {
         const html = `<a href="/doi/reader/${DOI}">Read</a><a href="/doi/pdfdirect/${DOI}">Download PDF</a>`;
-        expect(libraryPdfLink(page(`https://journals.example.org/doi/${DOI}`, html))).toBe(`https://journals.example.org/doi/pdfdirect/${DOI}?download=true`);
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))[0]).toBe(`https://journals.example.org/doi/pdfdirect/${DOI}?download=true`);
     });
 });
 
@@ -257,6 +292,7 @@ function setup(overrides: Partial<LibraryAccessDeps> = {}) {
             return respond(input);
         }),
         targetBase: vi.fn(async () => 'publisher.com'),
+        closeAllWindows: vi.fn(),
         openWindow: vi.fn(() => {
             const next = signInWindow();
             windows.push(next);
@@ -291,9 +327,11 @@ function setup(overrides: Partial<LibraryAccessDeps> = {}) {
 }
 
 const ref = (itemKey: string) => ({ libraryId: 1, itemKey });
-const fetchOptions = (overrides: Partial<{ attended: boolean; runId: string; signal: AbortSignal; doi: string }> = {}) => ({
-    doi: DOI, attended: false, runId: 'run-1', signal: new AbortController().signal, ...overrides,
+const fetchOptions = (overrides: Partial<{ runId: string; signal: AbortSignal; doi: string }> = {}) => ({
+    doi: DOI, runId: 'run-1', signal: new AbortController().signal, ...overrides,
 });
+/** A click on the card: no run. */
+const clickOptions = () => ({ doi: DOI, signal: new AbortController().signal });
 
 /** Let queued promise chains run. */
 const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); };
@@ -356,17 +394,128 @@ describe('LibraryAccess', () => {
         expect(over).toMatchObject({ status: 'failed', reason: 'library_limit' });
         expect(library.outcome(ref('OVER'))).toBe('library_limit');
         expect((await library.fetch(ref('OTHER-RUN'), fetchOptions({ runId: 'run-2' }))).status).toBe('pdf');
-        expect((await library.fetch(ref('CLICK'), fetchOptions({ attended: true }))).status).toBe('pdf');
+        expect((await library.fetch(ref('CLICK'), clickOptions())).status).toBe('pdf');
         expect(attempts).toHaveLength(LIBRARY_RUN_LIMIT + 2);
     });
 
-    it('stops at the daily limit, attended or not, and starts again the next day', async () => {
+    it('sends a publisher\'s later papers to the window once its check stopped a hidden attempt, until the window gets one', async () => {
+        const { library, setRespond, attempts } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com', detail: 'check_not_cleared' }));
+        expect(await library.fetch(ref('A'), fetchOptions())).toMatchObject({ reason: 'needs_check', detail: 'check_not_cleared' });
+        expect(await library.fetch(ref('B'), fetchOptions())).toMatchObject({ reason: 'needs_check', detail: 'check_site' });
+        expect(attempts).toHaveLength(1);
+        expect(library.outcome(ref('B'))).toBe('needs_check');
+
+        const browse = vi.fn(async () => ({ status: 'pdf' as const, bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' }));
+        expect((await library.exclusive(() => library.attemptHere(ref('B'), { doi: DOI, signal: new AbortController().signal }, browse))).status).toBe('pdf');
+        setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' }));
+        expect((await library.fetch(ref('C'), fetchOptions())).status).toBe('pdf');
+        expect(attempts).toHaveLength(2);
+    });
+
+    it('does not try a paper already waiting when its publisher\'s check stops the attempt ahead of it', async () => {
+        const { library, setRespond, attempts } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com' }));
+        const results = await Promise.all([library.fetch(ref('A'), fetchOptions()), library.fetch(ref('B'), fetchOptions())]);
+        expect(attempts).toHaveLength(1);
+        expect(results[1]).toMatchObject({ reason: 'needs_check', detail: 'check_site' });
+    });
+
+    it('sends a check publisher\'s papers to the window rather than refusing them at the run\'s limit', async () => {
+        const targetBase = vi.fn(async (doi: string) => (doi === 'checked' ? 'checked.com' : 'open.com'));
+        const { library, setRespond } = setup({ targetBase });
+        setRespond(async ({ doi }) => (doi === 'checked'
+            ? { status: 'failed', reason: 'needs_check', host: 'www.checked.com' }
+            : { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.open.com' }));
+        await library.fetch(ref('C0'), fetchOptions({ doi: 'checked' }));
+        for (let n = 1; n < LIBRARY_RUN_LIMIT; n++) await library.fetch(ref(`K${n}`), fetchOptions({ doi: `open-${n}` }));
+        expect(await library.fetch(ref('OVER'), fetchOptions({ doi: 'open-over' }))).toMatchObject({ reason: 'library_limit' });
+        expect(await library.fetch(ref('C1'), fetchOptions({ doi: 'checked' }))).toMatchObject({ reason: 'needs_check', detail: 'check_site' });
+    });
+
+    it('applies the publisher memory to a card\'s background downloads too', async () => {
+        const { library, setRespond, attempts } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com' }));
+        await library.fetch(ref('A'), clickOptions());
+        expect(await library.fetch(ref('B'), clickOptions())).toMatchObject({ reason: 'needs_check', detail: 'check_site' });
+        expect(attempts).toHaveLength(1);
+    });
+
+    it('shows the window\'s paper and its steps as its activity, and counts the session', async () => {
+        const { library, published } = setup();
+        library.expect([ref('W1'), ref('W2')]);
+        const browse = vi.fn(async (input: any) => {
+            input.onStep('check', { host: 'www.publisher.com' });
+            return { status: 'pdf' as const, bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' };
+        });
+        const signal = new AbortController().signal;
+        await library.exclusive(() => library.attemptHere(ref('W1'), { doi: DOI, title: 'Paper 1', signal }, browse));
+        const activities = published.map((snapshot) => snapshot.activity).filter(Boolean);
+        expect(activities[0]).toMatchObject({ title: 'Paper 1', step: 'opening' });
+        expect(activities).toContainEqual(expect.objectContaining({ title: 'Paper 1', step: 'check', host: 'www.publisher.com' }));
+        expect(published.find((snapshot) => snapshot.activity?.title === 'Paper 1')?.session).toMatchObject({ done: 0, total: 2 });
+        expect(library.snapshot()).toMatchObject({ activity: null, session: { done: 1, added: 1, total: 2, last: { title: 'Paper 1', outcome: 'added' } } });
+        library.unexpect([ref('W1'), ref('W2')]);
+        expect(library.snapshot().session.total).toBe(1);
+        library.resetSession();
+        expect(library.snapshot().session).toEqual({ done: 0, added: 0, total: 0, last: null });
+    });
+
+    it('leaves a paper still finishing in a closed window out of the next window\'s session', async () => {
+        const { library } = setup();
+        let finish!: () => void;
+        const browse = vi.fn(() => new Promise<LibraryAttemptResult>((resolve) => {
+            finish = () => resolve({ status: 'failed', reason: 'no_pdf', host: null });
+        }));
+        const running = library.exclusive(() => library.attemptHere(ref('W'), { doi: DOI, title: 'Stopped paper', signal: new AbortController().signal }, browse));
+        await flush();
+        library.resetSession();
+        finish();
+        await running;
+        expect(library.snapshot()).toMatchObject({ activity: null, session: { done: 0, added: 0, total: 0, last: null } });
+    });
+
+    it('does not count a stopped paper as done in the window', async () => {
+        const { library } = setup();
+        const stop = new AbortController();
+        const browse = vi.fn(async () => {
+            stop.abort();
+            return { status: 'failed' as const, reason: 'no_pdf' as const, host: null };
+        });
+        expect(await library.exclusive(() => library.attemptHere(ref('W'), { doi: DOI, signal: stop.signal }, browse))).toEqual({ status: 'cancelled' });
+        expect(library.snapshot().session).toMatchObject({ done: 0, last: null });
+    });
+
+    it('shows nothing in the window for attempts that ask nothing of the user', async () => {
+        const { library, published } = setup();
+        await library.fetch(ref('A'), fetchOptions());
+        expect(published.every((snapshot) => snapshot.activity === null && snapshot.session.total === 0)).toBe(true);
+    });
+
+    it('forgets the publishers whose check stopped it when the link is disconnected', async () => {
+        const { library, setRespond, attempts, setConfig } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com' }));
+        await library.fetch(ref('A'), fetchOptions());
+        library.disconnect();
+        setConfig({ prefix: PREFIX, name: 'Example Library', confirmed: true });
+        await library.fetch(ref('B'), fetchOptions());
+        expect(attempts).toHaveLength(2);
+    });
+
+    it('keeps a paper retryable when the library gave its PDF but Zotero could not save it', async () => {
+        const { library } = setup();
+        const browse = vi.fn(async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: null, detail: 'not_saved' as const }));
+        await library.exclusive(() => library.attemptHere(ref('S'), { doi: DOI, signal: new AbortController().signal }, browse));
+        expect(library.outcome(ref('S'))).toBeUndefined();
+    });
+
+    it('stops at the daily limit, clicked or not, and starts again the next day', async () => {
         const { library, setDaily, daily } = setup();
         setDaily({ date: '2026-12-03', count: LIBRARY_DAILY_LIMIT - 1 });
-        expect((await library.fetch(ref('A'), fetchOptions({ attended: true }))).status).toBe('pdf');
+        expect((await library.fetch(ref('A'), clickOptions())).status).toBe('pdf');
         expect(daily()).toEqual({ date: '2026-12-03', count: LIBRARY_DAILY_LIMIT });
         expect(library.dailyLimitReached()).toBe(true);
-        const refused = await library.fetch(ref('B'), fetchOptions({ attended: true }));
+        const refused = await library.fetch(ref('B'), clickOptions());
         expect(refused).toMatchObject({ status: 'failed', reason: 'library_limit' });
         expect(library.outcome(ref('B'))).toBe('daily_limit');
         expect(library.snapshot().outcomes).toHaveProperty('1-B', 'daily_limit');
@@ -473,7 +622,7 @@ describe('LibraryAccess', () => {
         const result = library.fetch(ref('A'), fetchOptions());
         await flush();
         expire();
-        expect(await result).toEqual({ status: 'failed', reason: 'no_pdf', host: 'www.publisher.com' });
+        expect(await result).toEqual({ status: 'failed', reason: 'no_pdf', host: 'www.publisher.com', detail: 'timed_out' });
     });
 
     it('turns a failing attempt into no PDF', async () => {
@@ -549,6 +698,19 @@ describe('LibraryAccess', () => {
             expect(library.connected()).toBe(false);
         });
 
+        it('does not take a page this sign-in did not load as the sign-in\'s result', async () => {
+            const { library, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(PREFIX, 'Example Library');
+            await flush();
+            // A reused window still shows the previous publisher page; the new chain has only reached the redirector.
+            windows[0].visit([`${PREFIX}x`], 3_000);
+            windows[0].state.location = 'https://www.publisher.com/previous';
+            await flush();
+            windows[0].end('user');
+            expect(await connecting).toBe('closed');
+        });
+
         it('waits while the window sits at the university sign-in, until the user closes it', async () => {
             const { library, windows, setConfig } = setup();
             setConfig(null);
@@ -572,7 +734,7 @@ describe('LibraryAccess', () => {
         it('refuses papers while a sign-in holds the queue, then lets them through', async () => {
             const { library, windows } = setup();
             const signingIn = library.signIn('https://go.openathens.net/x');
-            expect(await library.fetch(ref('A'), fetchOptions({ attended: true }))).toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+            expect(await library.fetch(ref('A'), clickOptions())).toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
             await flush();
             windows[0].visit(['https://www.nature.com/a', 'https://login.openathens.net/x', 'https://www.nature.com/a']);
             expect(await signingIn).toBe('signed_in');

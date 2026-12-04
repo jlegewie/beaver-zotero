@@ -55,7 +55,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
-import type { CheckWindow } from './checkWindow';
+import type { CheckWindow, PageWindow } from './checkWindow';
 import type { LibraryAccess } from './library/access';
 import { LIBRARY_TARGET_ID } from './library/link';
 import { hostOfUrl } from './pageResponses';
@@ -159,12 +159,8 @@ export interface PdfRecoveryDeps {
     fetch(item: PdfRecoveryJobItem, site: PdfRecoverySite, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
     /** The user's library, when the plugin has one to offer. */
     library?: LibraryAccess;
-    /**
-     * Get one paper's PDF through the library: in the background, through its
-     * queue, or with `window`, in the library's window. `failed` is
-     * `challenged` when a site check stopped it.
-     */
-    fetchLibrary?(item: PdfRecoveryJobItem, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
+    /** Get one paper's PDF through the library, in the library's window `window`. */
+    fetchLibrary?(item: PdfRecoveryJobItem, signal: AbortSignal, options: { window: PageWindow }): Promise<PdfRecoveryFetchResult>;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -183,7 +179,7 @@ export class InstancePdfRecovery {
     /** Settles when the job started last ends: one job runs at a time. */
     private jobTurn: Promise<void> = Promise.resolve();
     /** Job key → its check window, while open. */
-    private windows = new Map<string, CheckWindow>();
+    private windows = new Map<string, PageWindow>();
     /** Sites only the check window gets PDFs from (step 3), this session. */
     private windowSites = new Set<string>();
     private nextRequestAt = new Map<string, number>();
@@ -453,11 +449,10 @@ export class InstancePdfRecovery {
     }
 
     /**
-     * The job's library papers: a sign-in window when the library needs one,
-     * then the papers whose library attempt met a site check, downloaded in
-     * that window (or one of their own), then the rest in the background,
-     * through the library's queue. A window the user closes, or whose time
-     * runs out, leaves the papers waiting.
+     * The job's library papers, all in the library's window: the user asked
+     * for them, and only a window gets past most publishers' checks. A
+     * sign-in first when the library needs one. A window the user closes, or
+     * whose time runs out, leaves the papers waiting.
      */
     private async runLibrary(job: Job): Promise<void> {
         const library = this.deps.library;
@@ -466,17 +461,22 @@ export class InstancePdfRecovery {
             for (const entry of waiting()) this.setItem(job, entry, 'failed');
             return;
         }
+        const fetchLibrary = this.deps.fetchLibrary;
         const name = library.name() ?? 'your library';
-        const needsSignIn = library.state() !== 'live';
-        const checkPapers = waiting().filter((entry) => library.outcome(entry) === 'needs_check');
+        const papers = waiting();
         job.signInTimedOut = undefined;
-        if (needsSignIn || checkPapers.length > 0) {
-            if (needsSignIn) library.holdForSignIn();
+        // Counted in the window's progress from the start, not as each one's turn comes.
+        library.expect(papers);
+        // Held from now, so no import queues behind a sign-in already due.
+        if (library.state() !== 'live') library.holdForSignIn();
+        try {
             await library.exclusive(async () => {
-                let window: CheckWindow | null = null;
+                let window: PageWindow | null = null;
                 try {
                     if (!this.current(job)) return;
-                    if (needsSignIn) {
+                    // At its turn: an import ahead of it may have found the sign-in expired, or got through.
+                    if (library.state() === 'live') library.releaseSignIn();
+                    else {
                         const url = library.signInLink();
                         if (!url) return;
                         this.setChecking(job, { host: LIBRARY_TARGET_ID, name, index: 1, count: 1, signIn: true });
@@ -489,7 +489,7 @@ export class InstancePdfRecovery {
                             return;
                         }
                     }
-                    for (const entry of checkPapers) {
+                    for (const entry of papers) {
                         if (!this.current(job)) return;
                         if (entry.state !== 'waiting') continue;
                         const url = await this.deps.checkUrl(entry);
@@ -505,7 +505,7 @@ export class InstancePdfRecovery {
                         this.setChecking(job, { host: LIBRARY_TARGET_ID, name, index: 1, count: 1, downloads: true });
                         window.keepOpen();
                         this.setItem(job, entry, 'downloading');
-                        const result = await this.deps.fetchLibrary!(entry, window.signal, { window });
+                        const result = await fetchLibrary(entry, window.signal, { window });
                         if (!this.current(job)) return;
                         if (result.status === 'added') {
                             entry.attachmentKey = result.attachmentKey;
@@ -530,19 +530,8 @@ export class InstancePdfRecovery {
                     }
                 }
             });
-            if (!this.current(job) || job.checkLeft) return;
-        }
-        for (const entry of waiting()) {
-            if (!this.current(job)) return;
-            this.setItem(job, entry, 'downloading');
-            const result = await this.deps.fetchLibrary(entry, this.abort.signal);
-            if (!this.current(job)) return;
-            if (result.status === 'added') {
-                entry.attachmentKey = result.attachmentKey;
-                this.setItem(job, entry, 'added');
-            } else {
-                this.fail(job, entry);
-            }
+        } finally {
+            library.unexpect(papers);
         }
     }
 

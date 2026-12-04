@@ -340,7 +340,7 @@ export async function hiddenSiteBrowser(options: { userContextId?: number } = {}
     };
 }
 
-/** The check window's browser, which keeps the plain Firefox identity (and the container) the window opened with. */
+/** A window's browser, which keeps the plain Firefox identity (and the container) it was set up with. */
 export function windowSiteBrowser(element: any): SiteBrowser {
     return {
         element,

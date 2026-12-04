@@ -9,6 +9,8 @@
  * Esbuild-safe: no `react/*` imports, no bare `addon`.
  */
 
+import type { LibraryFailureDetail } from './pdfRecovery/library/types';
+
 /** Message of the error raised when the fetch budget elapses or the task is aborted. */
 export const PDF_FETCH_CANCELLED_MESSAGE = 'PDF fetch cancelled or timed out';
 
@@ -66,7 +68,8 @@ export interface PdfFetchAttempt {
      * or its redirect was skipped.
      */
     host?: string;
-    outcome: PdfFetchOutcome;
+    /** What happened; for the user's library (`LIBRARY_ACCESS_METHOD`), its own reason when it gave one. */
+    outcome: PdfFetchOutcome | LibraryFailureDetail;
     /** HTTP status of the error that decided the outcome, when it had one. */
     status?: number;
 }
@@ -233,6 +236,8 @@ interface Entry {
     errors: Array<ClassifiedError & { host?: string }>;
     /** Set once the entry's outcome is known beyond what its errors say. */
     final?: PdfFetchOutcome;
+    /** The user's library's own account of its failure, reported as the outcome. */
+    libraryDetail?: LibraryFailureDetail;
 }
 
 export interface PdfFetchDiagnostics {
@@ -253,9 +258,10 @@ export interface PdfFetchDiagnostics {
      * Record one request to a source outside Zotero's resolver cascade as a
      * finished attempt: a success without `error`, otherwise a failure
      * classified like a cascade error. Recorded even after the cascade
-     * stopped, since such a source runs on its own budget.
+     * stopped, since such a source runs on its own budget. A failed library
+     * attempt's `libraryDetail` stands as its outcome on the wire.
      */
-    recordSourceAttempt(accessMethod: string, host: string, error?: unknown): void;
+    recordSourceAttempt(accessMethod: string, host: string, error?: unknown, libraryDetail?: LibraryFailureDetail): void;
     /**
      * Wire-ready attempts in order, capped at {@link MAX_PDF_FETCH_ATTEMPTS}.
      * Over the cap the last attempt is kept, so a fallback source that runs
@@ -318,7 +324,7 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             return {
                 ...(entry.accessMethod ? { accessMethod: entry.accessMethod } : {}),
                 ...(host ? { host } : {}),
-                outcome,
+                outcome: entry.libraryDetail ?? outcome,
                 ...(worst?.status !== undefined ? { status: worst.status } : {}),
             };
         });
@@ -364,13 +370,14 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             const entry = latest();
             if (entry) entry.final = 'not_pdf';
         },
-        recordSourceAttempt(accessMethod, host, error) {
+        recordSourceAttempt(accessMethod, host, error, libraryDetail) {
             const entry: Entry = { accessMethod, host, requests: 1, errors: [] };
             if (error === undefined) {
                 entry.final = 'ok';
                 succeeded = true;
             } else {
                 entry.errors.push({ ...classifyRequestError(error), host });
+                if (libraryDetail) entry.libraryDetail = libraryDetail;
             }
             entries.push(entry);
         },

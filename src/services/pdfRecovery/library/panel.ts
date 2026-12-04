@@ -1,0 +1,368 @@
+/**
+ * The library's window: Beaver's own window
+ * (`chrome://beaver/content/libraryWindow.xhtml`) for what the user asked of
+ * the library (a sign-in, the PDFs a card offers), its pages in the library's
+ * cookie container. Publishers' checks clear in a window the system draws,
+ * which a hidden browser isn't, so the window stays on top while it works.
+ *
+ * It opens in the middle of the screen at one size and never moves or
+ * resizes itself; it comes forward when the user has something to do. Its
+ * banner (`libraryPanelView`) says what it is doing, how far it has got, and
+ * when it will close.
+ *
+ * One caller holds the window at a time (`hold`), in the library's queue
+ * turn; a recovery job keeps the hold a sign-in gave it. The window closes a
+ * few seconds after the hold ends, once the library has nothing left to try
+ * there. The user closing it ends the hold.
+ *
+ * Plugin realm only. Never logs a URL.
+ */
+
+import { logger } from '@beaver/agent-core/platform/logger';
+import { getSystemTimers } from '../../../utils/systemTimers';
+import type { PageWindow } from '../checkWindow';
+import { watchPageResponses, type PageResponse } from '../pageResponses';
+import { libraryPanelView, type LibraryPanelView } from './panelView';
+import type { LibraryAccessSnapshot } from './types';
+
+const WINDOW_URL = 'chrome://beaver/content/libraryWindow.xhtml';
+const SIZE = { width: 760, height: 640 };
+/** How long the window stays, saying how it went, once the library has nothing left to try there. */
+const CLOSE_AFTER_MS = 5_000;
+const TICK_MS = 1_000;
+
+/** The library's window as its holder sees it: the page it shows, and how the hold ended. */
+export interface LibraryWindowHandle extends PageWindow {
+    /** The page the window shows now ('' between loads). */
+    location(): string;
+    /** The page's title now. */
+    title(): string;
+    /** The latest top-level response the window got. */
+    lastResponse(): PageResponse | null;
+    /** How long the window has shown the same page, with no new top-level response. */
+    quietFor(): number;
+    /** Why the hold ended: the user closed the window, its time ran out, or Beaver let go. Null while held. */
+    endedBy(): 'user' | 'timeout' | 'beaver' | null;
+}
+
+export interface LibraryPanelDeps {
+    userContextId: number;
+    userAgent(): string;
+    /** The library's state, when the window opens before it has been told any. */
+    snapshot(): LibraryAccessSnapshot;
+    /** The window closed: its next session counts from zero. */
+    resetSession(): void;
+}
+
+export interface LibraryHoldOptions {
+    /** A page to show once the window is ready. */
+    url?: string;
+    /** How long the hold lasts without `keepOpen`. */
+    timeoutMs: number;
+    /** Told every top-level response of the window's pages while the hold lasts. */
+    onResponse?: (response: PageResponse) => void;
+}
+
+interface Hold {
+    options: LibraryHoldOptions;
+    endedBy: 'user' | 'timeout' | 'beaver' | null;
+    /** When the hold gives up waiting (ms). */
+    givesUpAt: number;
+    end(by: 'user' | 'timeout' | 'beaver'): void;
+}
+
+export class LibraryPanel {
+    private win: any = null;
+    private element: any = null;
+    private ready: Promise<any> | null = null;
+    /** Settles `ready` with null when the window goes before it is set up. */
+    private abandonReady: (() => void) | null = null;
+    private current: Hold | null = null;
+    private snapshot: LibraryAccessSnapshot | null = null;
+    private stopWatching: (() => void) | null = null;
+    private lastResponse: PageResponse | null = null;
+    private changedAt = Date.now();
+    private mode: LibraryPanelView['mode'] | null = null;
+    private closingByBeaver = false;
+    private tick: any = null;
+    private closeTimer: any = null;
+    /** When the window closes (ms), once it has nothing left to do. */
+    private closingAt: number | null = null;
+    private timerModule: ReturnType<typeof getSystemTimers> | null = null;
+
+    constructor(private readonly deps: LibraryPanelDeps) {}
+
+    /** Loaded on first use: the window's timers outlive any one Zotero window. */
+    private get timers(): ReturnType<typeof getSystemTimers> {
+        this.timerModule ??= getSystemTimers();
+        return this.timerModule;
+    }
+
+    /** Hold the window, opening it if needed. A new hold ends the previous one. */
+    hold(options: LibraryHoldOptions): LibraryWindowHandle {
+        // The previous hold ends after this one takes the window, so the window stays open between them.
+        const previous = this.current;
+        const gone = new AbortController();
+        let deadline: any = null;
+        const hold: Hold = {
+            options,
+            endedBy: null,
+            givesUpAt: 0,
+            end: (by) => {
+                if (hold.endedBy) return;
+                hold.endedBy = by;
+                this.timers.clearTimeout(deadline);
+                if (this.current === hold) this.current = null;
+                gone.abort();
+                // The window gave up waiting: its work didn't finish, so it says no "done" either.
+                if (by === 'timeout' && !this.current) {
+                    this.close();
+                    return;
+                }
+                this.render();
+                this.scheduleClose();
+            },
+        };
+        this.current = hold;
+        previous?.end('beaver');
+        // The page and its quiet time are this hold's from now on.
+        this.lastResponse = null;
+        this.changedAt = Date.now();
+        this.cancelClose();
+        const keepOpen = () => {
+            if (hold.endedBy) return;
+            this.timers.clearTimeout(deadline);
+            hold.givesUpAt = Date.now() + options.timeoutMs;
+            deadline = this.timers.setTimeout(() => hold.end('timeout'), options.timeoutMs);
+        };
+        keepOpen();
+        const ready = this.open();
+        if (options.url) {
+            void ready.then((element) => {
+                if (!element || hold.endedBy) return;
+                try {
+                    element.loadURI(Services.io.newURI(options.url!), { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });
+                } catch (error) {
+                    logger(`libraryPanel: could not load the library page: ${error instanceof Error ? error.name : 'error'}`, 1);
+                    hold.end('beaver');
+                }
+            });
+        }
+        const ended = new Promise<null>((resolve) => gone.signal.addEventListener('abort', () => resolve(null), { once: true }));
+        return {
+            signal: gone.signal,
+            location: () => this.read().location,
+            title: () => this.read().title,
+            lastResponse: () => this.lastResponse,
+            quietFor: () => Date.now() - this.changedAt,
+            endedBy: () => hold.endedBy,
+            // Null once the hold ends, even if the window never finished opening.
+            browser: async () => (hold.endedBy ? null : (await Promise.race([ready, ended])) ?? null),
+            keepOpen,
+            focus: () => this.activate(),
+            close: () => hold.end('beaver'),
+        };
+    }
+
+    /** Show the library's state `snapshot` in the banner (the latest one without it); bring the window forward when it needs the user. */
+    render(snapshot?: LibraryAccessSnapshot): void {
+        if (snapshot) this.snapshot = snapshot;
+        if (!this.win || this.win.closed) return;
+        const now = Date.now();
+        let view: LibraryPanelView;
+        try {
+            view = libraryPanelView(this.state(), now, {
+                closingIn: this.closingAt !== null ? this.closingAt - now : null,
+                givesUpIn: this.current ? this.current.givesUpAt - now : null,
+            });
+        } catch (error) {
+            logger(`libraryPanel: could not show the state: ${error}`, 2);
+            return;
+        }
+        const doc = this.win.document;
+        const text = (id: string, value: string | null) => {
+            const node = doc.getElementById(id);
+            if (!node) return;
+            node.textContent = value ?? '';
+            node.hidden = !value;
+        };
+        text('beaver-library-headline', view.headline);
+        text('beaver-library-progress-text', view.progress?.text ?? null);
+        text('beaver-library-tally', view.tally);
+        text('beaver-library-paper', view.paper);
+        text('beaver-library-step', view.step);
+        text('beaver-library-last', view.last);
+        text('beaver-library-footer', view.footer);
+        const bar = doc.getElementById('beaver-library-progress');
+        if (bar) bar.hidden = !view.progress;
+        const fill = doc.getElementById('beaver-library-progress-fill');
+        if (fill && view.progress) fill.style.width = `${Math.round((view.progress.done / Math.max(view.progress.total, 1)) * 100)}%`;
+        const needs = doc.getElementById('beaver-library-needs');
+        if (needs) needs.hidden = !view.needsYou;
+        text('beaver-library-needs-title', view.needsYou?.title ?? null);
+        text('beaver-library-needs-text', view.needsYou?.text ?? null);
+        doc.documentElement.setAttribute('data-mode', view.mode);
+        doc.title = view.needsYou ? `Beaver: ${view.needsYou.title}` : `Beaver: ${view.headline}`;
+        if (view.mode !== this.mode) {
+            if (view.mode === 'attention') this.activate();
+            this.mode = view.mode;
+        }
+    }
+
+    /** Close the window, ending the hold. */
+    close(): void {
+        this.cancelClose();
+        if (!this.win) return;
+        this.closingByBeaver = true;
+        try {
+            if (!this.win.closed) this.win.close();
+        } catch { /* already gone */ }
+        this.gone('beaver');
+    }
+
+    private state(): LibraryAccessSnapshot {
+        this.snapshot ??= this.deps.snapshot();
+        return this.snapshot;
+    }
+
+    /** Close the window soon, saying so, if nothing holds it and the library has nothing left to do in it. */
+    private scheduleClose(): void {
+        this.cancelClose();
+        if (!this.win || this.current) return;
+        // A window that never finished opening has nothing to show: it goes with its hold.
+        if (!this.element) {
+            this.close();
+            return;
+        }
+        if (!this.idle()) return;
+        this.closingAt = Date.now() + CLOSE_AFTER_MS;
+        this.closeTimer = this.timers.setTimeout(() => {
+            this.closeTimer = null;
+            if (this.current || !this.idle()) {
+                this.cancelClose();
+                return;
+            }
+            this.close();
+        }, CLOSE_AFTER_MS);
+        this.render();
+    }
+
+    private idle(): boolean {
+        const { activity, session } = this.state();
+        return !activity && session.total <= session.done;
+    }
+
+    private cancelClose(): void {
+        if (this.closeTimer) this.timers.clearTimeout(this.closeTimer);
+        this.closeTimer = null;
+        this.closingAt = null;
+    }
+
+    private read(): { location: string; title: string } {
+        try {
+            return { location: String(this.element?.currentURI?.spec ?? ''), title: String(this.element?.contentTitle ?? '') };
+        } catch {
+            return { location: '', title: '' };
+        }
+    }
+
+    /** Open the window, or return the open one's browser. Settles with null if the window goes first. */
+    private open(): Promise<any> {
+        if (this.ready && this.win && !this.win.closed) return this.ready;
+        this.closingByBeaver = false;
+        this.mode = null;
+        let win: any;
+        try {
+            // In the middle of the screen Zotero is on; the user may move it, and it stays where they put it.
+            const screen = Zotero.getMainWindow?.()?.screen;
+            const width = Math.min(SIZE.width, screen?.availWidth ?? SIZE.width);
+            const height = Math.min(SIZE.height, screen?.availHeight ?? SIZE.height);
+            const at = screen
+                ? `,left=${(screen.availLeft ?? 0) + Math.round((screen.availWidth - width) / 2)},top=${(screen.availTop ?? 0) + Math.round((screen.availHeight - height) / 2)}`
+                : ',centerscreen';
+            win = (Services.ww as any).openWindow(null, WINDOW_URL, '_blank', `chrome,dialog=no,alwaysontop,resizable,width=${width},height=${height}${at}`, null);
+        } catch (error) {
+            logger(`libraryPanel: could not open the window: ${error}`, 1);
+            return Promise.resolve(null);
+        }
+        this.win = win;
+        // The window's own document unloading is its closing; the blank document it opens with unloads first.
+        win.addEventListener('unload', (event: any) => {
+            if (String(event?.target?.location?.href ?? event?.target?.URL ?? '').startsWith('about:blank')) return;
+            this.gone(this.closingByBeaver ? 'beaver' : 'user');
+        });
+        this.ready = new Promise<any>((resolve) => {
+            this.abandonReady = () => resolve(null);
+            win.addEventListener('load', () => {
+                if (this.win !== win) return;
+                try {
+                    const doc = win.document;
+                    const element = doc.createXULElement('browser');
+                    for (const [name, value] of [
+                        ['type', 'content'], ['remote', 'true'], ['maychangeremoteness', 'true'],
+                        ['usercontextid', String(this.deps.userContextId)], ['flex', '1'], ['disableglobalhistory', 'true'],
+                    ]) element.setAttribute(name, value);
+                    doc.getElementById('beaver-library-page').append(element);
+                    element.browsingContext.customUserAgent = this.deps.userAgent();
+                    this.element = element;
+                    // The page's responses, by container: the browser may change process as pages load.
+                    this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response) => {
+                        this.lastResponse = response;
+                        this.changedAt = Date.now();
+                        this.current?.options.onResponse?.(response);
+                    });
+                    this.render();
+                    this.activate();
+                    this.startTicking();
+                    resolve(element);
+                } catch (error) {
+                    logger(`libraryPanel: could not set the window up: ${error}`, 1);
+                    resolve(null);
+                }
+            }, { once: true });
+        });
+        return this.ready;
+    }
+
+    /** The window went: end the hold, and start the next session from zero. */
+    private gone(by: 'user' | 'beaver'): void {
+        if (!this.win) return;
+        this.win = null;
+        this.element = null;
+        this.ready = null;
+        this.abandonReady?.();
+        this.abandonReady = null;
+        this.mode = null;
+        this.stopWatching?.();
+        this.stopWatching = null;
+        this.timers.clearTimeout(this.tick);
+        this.tick = null;
+        this.cancelClose();
+        this.current?.end(by);
+        this.deps.resetSession();
+    }
+
+    private startTicking(): void {
+        const next = () => {
+            this.tick = this.timers.setTimeout(() => {
+                if (!this.win) return;
+                this.render();
+                if (!this.current && !this.closeTimer && this.idle()) this.scheduleClose();
+                next();
+            }, TICK_MS);
+        };
+        next();
+    }
+
+    private activate(): void {
+        const win = this.win;
+        if (!win || win.closed) return;
+        try {
+            const activate = (Zotero as any).Utilities?.Internal?.activate;
+            if (typeof activate === 'function') activate(win);
+            else win.focus();
+        } catch (error) {
+            logger(`libraryPanel: could not bring the window forward: ${error}`, 2);
+        }
+    }
+}

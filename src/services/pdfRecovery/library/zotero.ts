@@ -1,12 +1,13 @@
 /**
  * The library service wired to Zotero: its saved link (local preferences
- * only), its cookie container, its hidden browser and its window.
+ * only), its cookie container, its hidden browser for attempts that ask
+ * nothing of the user, and its window (`LibraryPanel`) for the user's.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref, setPref } from '../../../utils/prefs';
 import { systemDelay } from '../../../utils/systemTimers';
-import { canOpenCheckWindow, openCheckWindow, type CheckWindow } from '../checkWindow';
+import { canOpenCheckWindow } from '../checkWindow';
 import { hiddenSiteBrowser } from '../siteBrowserSource';
 import {
     LIBRARY_USER_CONTEXT_ID,
@@ -15,10 +16,12 @@ import {
     type LibraryAttemptInput,
     type LibraryAttemptResult,
     type LibraryConfig,
+    type LibraryWindow,
 } from './access';
 import { runLibraryAttempt } from './attempt';
 import { baseDomain, hostOf, RedirectChain } from './chain';
 import { libraryArticleLink, parseLibraryLink } from './link';
+import { LibraryPanel } from './panel';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './types';
 
 /** The saved link, when it is one Beaver can use on this Zotero (9 and later). */
@@ -76,7 +79,11 @@ async function targetBase(doi: string): Promise<string | null> {
     return base;
 }
 
-/** One paper's attempt in a hidden browser of its own, in the library's container. */
+/**
+ * One paper's attempt in a hidden browser of its own, in the library's
+ * container: nothing the user would see. It ends at the university's sign-in
+ * and at a check that doesn't clear.
+ */
 async function attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult> {
     const browser = await hiddenSiteBrowser({ userContextId: LIBRARY_USER_CONTEXT_ID });
     try {
@@ -93,17 +100,16 @@ async function attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult
     }
 }
 
-/** A window in the library's container, reading its redirect chain; each new page gives it its full time again. */
-function openWindow(url: string): { window: CheckWindow; chain: RedirectChain } {
+/** The library's window for the user, reading its redirect chain; each new page gives it its full time again. */
+function openWindow(panel: LibraryPanel, url: string): LibraryWindow {
     const chain = new RedirectChain();
-    let window: CheckWindow | null = null;
-    window = openCheckWindow(url, null, {
-        userContextId: LIBRARY_USER_CONTEXT_ID,
+    const window = panel.hold({
+        // The window shows what it showed until an attempt loads the paper.
+        url: url === 'about:blank' ? undefined : url,
         timeoutMs: SIGN_IN_TIMEOUT_MS,
-        logLabel: 'the library page',
         onResponse: (response) => {
             if (!response.file) chain.push(response.url);
-            window?.keepOpen();
+            window.keepOpen();
         },
     });
     return { window, chain };
@@ -116,12 +122,21 @@ function today(): string {
 }
 
 export function createLibraryAccess(): LibraryAccess {
-    return new LibraryAccess({
+    // The window shows the library's state: created first, it reads the library once both exist.
+    let library: LibraryAccess | null = null;
+    const panel = new LibraryPanel({
+        userContextId: LIBRARY_USER_CONTEXT_ID,
+        userAgent: () => (Zotero as any).VersionHeader.getPlainFirefoxUA(),
+        snapshot: () => library!.snapshot(),
+        resetSession: () => library?.resetSession(),
+    });
+    library = new LibraryAccess({
         config: readConfig,
         saveConfig,
         attempt,
         targetBase,
-        openWindow,
+        openWindow: (url) => openWindow(panel, url),
+        closeAllWindows: () => panel.close(),
         clearContainer,
         readDaily: () => {
             try {
@@ -133,8 +148,12 @@ export function createLibraryAccess(): LibraryAccess {
         },
         writeDaily: (value) => setPref('libraryAccessDaily', JSON.stringify(value)),
         today,
-        publish: (snapshot) => Zotero.Beaver.runtime.publish(LIBRARY_ACCESS_CHANGED_EVENT, snapshot),
+        publish: (snapshot) => {
+            panel.render(snapshot);
+            Zotero.Beaver.runtime.publish(LIBRARY_ACCESS_CHANGED_EVENT, snapshot);
+        },
         now: () => Date.now(),
         delay: systemDelay,
     });
+    return library;
 }
