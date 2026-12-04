@@ -141,18 +141,31 @@ export function pdfRecoveryCardModel(
             // The window downloads this site's PDFs itself.
             : checking.downloads ? `Downloading from ${checking.name}${place}…`
             : `Opening ${checking.name}${place}…`;
+        if (job.phase === 'checking') {
+            // The library's window downloads its papers one at a time: counted apart from any sites'.
+            if (checking?.downloads && checking.host === LIBRARY_TARGET_ID) {
+                const viaLibrary = run.filter(isLibraryPaper);
+                const libraryAdded = viaLibrary.filter((item) => item.state === 'added').length;
+                const libraryFailed = viaLibrary.filter((item) => item.state === 'failed').length;
+                return {
+                    state: 'checking',
+                    text: `Getting PDFs through ${library.name} (${libraryAdded} of ${viaLibrary.length})`,
+                    progress: { done: libraryAdded + libraryFailed, total: viaLibrary.length },
+                    rows: [...rows, ...outside, ...noted],
+                };
+            }
+            return { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] };
+        }
         // Library downloads alone run in the background, one at a time.
         const throughLibrary = run.length > 0 && run.every(isLibraryPaper);
-        return job.phase === 'checking'
-            ? { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] }
-            : {
-                state: 'downloading',
-                text: throughLibrary
-                    ? `Getting PDFs through ${library.name} (${runAdded} of ${run.length})`
-                    : `Downloading PDFs · ${runAdded} of ${run.length}`,
-                progress: { done: runAdded + runFailed, total: run.length },
-                rows: [...rows, ...outside, ...noted],
-            };
+        return {
+            state: 'downloading',
+            text: throughLibrary
+                ? `Getting PDFs through ${library.name} (${runAdded} of ${run.length})`
+                : `Downloading PDFs · ${runAdded} of ${run.length}`,
+            progress: { done: runAdded + runFailed, total: run.length },
+            rows: [...rows, ...outside, ...noted],
+        };
     }
 
     // A failed paper the card can no longer get (attached by hand since, or

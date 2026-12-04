@@ -200,6 +200,16 @@ describe('article page', () => {
             .toBe(`https://journals.example.org/doi/pdf/${DOI}?download=true`);
         expect(libraryPdfLink(page('https://www.publisher.com/a', '<p>No file</p>'))).toBeNull();
     });
+
+    it('takes the file behind SAGE\'s eReader link', () => {
+        const html = `<a href="/doi/suppl/${DOI}/suppl_file/s1.pdf">Supplement</a><a href="/doi/reader/${DOI}" class="btn btn--pdf">View PDF/EPUB</a>`;
+        expect(libraryPdfLink(page(`https://journals.sagepub.com/doi/${DOI}`, html))).toBe(`https://journals.sagepub.com/doi/pdf/${DOI}?download=true`);
+    });
+
+    it('prefers a file link on the page to a reader link before it', () => {
+        const html = `<a href="/doi/reader/${DOI}">Read</a><a href="/doi/pdfdirect/${DOI}">Download PDF</a>`;
+        expect(libraryPdfLink(page(`https://journals.example.org/doi/${DOI}`, html))).toBe(`https://journals.example.org/doi/pdfdirect/${DOI}?download=true`);
+    });
 });
 
 /** A sign-in window the test drives through its chain. */

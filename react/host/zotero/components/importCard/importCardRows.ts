@@ -159,26 +159,27 @@ export interface ImportedPdfs {
 const items = (count: number) => `${count} ${count === 1 ? 'item' : 'items'}`;
 
 /** "All with PDFs", "4 of 6 with PDFs", "No PDFs", or the downloads still running. */
-function pdfSummary(pdfs: ImportedPdfs | undefined): string | undefined {
+function pdfSummary(pdfs: ImportedPdfs | undefined, imported: number): string | undefined {
     if (!pdfs || pdfs.items === 0) return undefined;
     if (pdfs.fetching) return 'Getting PDFs…';
-    if (pdfs.withPdf === pdfs.items) return pdfs.items === 1 ? 'With PDF' : 'All with PDFs';
-    if (pdfs.withPdf === 0) return pdfs.items === 1 ? 'No PDF' : 'No PDFs';
-    return `${pdfs.withPdf} of ${pdfs.items} with PDFs`;
+    // Out of every item the headline counts: one no longer in the library (trashed) has no PDF here.
+    const of = Math.max(imported, pdfs.items);
+    if (pdfs.withPdf === of) return of === 1 ? 'With PDF' : 'All with PDFs';
+    if (pdfs.withPdf === 0) return of === 1 ? 'No PDF' : 'No PDFs';
+    return `${pdfs.withPdf} of ${of} with PDFs`;
 }
 
 export interface ImportCardHeadingOptions {
     /** Items an import started from the card is writing now. */
     importing?: number;
-    /** Whether the imported items have PDFs; reported once nothing is left to decide. */
+    /** Whether the imported items have PDFs; reported once some are imported. */
     pdfs?: ImportedPdfs;
 }
 
 /**
  * The card's two lines. Line one says where the answer's imports stand. Line
- * two holds one plain clause (where the items came from, what is left to
- * review, or whether the imported items have PDFs) and at most one problem,
- * in the warning. Skipped items and items that were already in the library
+ * two holds one plain clause (where the items came from, or whether the
+ * imported items have PDFs) and at most one problem, in the warning. Skipped items and items that were already in the library
  * are shown on their rows only; an item already in the library counts as
  * imported, since it is there either way.
  */
@@ -215,14 +216,14 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }:
     if (toImport > 0 || unconfirmed > 0) {
         return {
             headline: `${done} of ${items(total)} imported`,
-            condition: pending > 0 ? `${pending} to review` : undefined,
+            condition: pdfSummary(pdfs, done),
             warning: failed > 0 ? `${failed} failed` : notConfirmed,
         };
     }
     if (imported === 0) {
         return { headline: 'Already in your library', condition: items(inLibrary) };
     }
-    return { headline: `${items(done)} imported`, condition: pdfSummary(pdfs) };
+    return { headline: `${items(done)} imported`, condition: pdfSummary(pdfs, done) };
 }
 
 /**

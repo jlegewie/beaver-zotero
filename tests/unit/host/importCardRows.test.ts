@@ -101,9 +101,13 @@ describe('importCardHeading', () => {
             .toEqual({ headline: '2 items to import', condition: 'Not in your library yet' });
     });
 
-    it('counts every row once some are imported, and says only what is left to review', () => {
+    it('counts every row once some are imported, and says whether the imported ones have PDFs', () => {
         const actions = [imp({ status: 'applied' }), imp({ status: 'applied' }), imp({ status: 'applied' }), imp(), imp(), imp(), imp(), imp({ status: 'rejected' })];
-        expect(heading(actions)).toEqual({ headline: '3 of 8 items imported', condition: '4 to review' });
+        expect(heading(actions)).toEqual({ headline: '3 of 8 items imported' });
+        expect(heading(actions, { pdfs: { items: 3, withPdf: 3, fetching: false } }))
+            .toEqual({ headline: '3 of 8 items imported', condition: 'All with PDFs' });
+        // One imported item is gone from the library (trashed): the other two have PDFs.
+        expect(heading(actions, { pdfs: { items: 2, withPdf: 2, fetching: false } }).condition).toBe('2 of 3 with PDFs');
     });
 
     it('reports one problem, as a warning', () => {

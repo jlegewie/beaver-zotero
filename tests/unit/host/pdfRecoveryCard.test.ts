@@ -302,6 +302,20 @@ describe("the card's library papers", () => {
             .toMatchObject({ state: 'downloading', text: 'Getting PDFs through Harvard Library (1 of 2)' });
     });
 
+    it('counts the papers the library window downloads', () => {
+        const checking = { host: 'library', name: 'Harvard Library', index: 1, count: 1, downloads: true };
+        const papers = [libPaper('A'), libPaper('B'), libPaper('C')];
+        expect(pdfRecoveryCardModel(papers, job('checking', ['added', 'failed', 'downloading'], { checking }, ['library', 'library', 'library']), live))
+            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (1 of 3)', progress: { done: 2, total: 3 } });
+    });
+
+    it('counts only the library papers while its window downloads in a batch with a site', () => {
+        const checking = { host: 'library', name: 'Harvard Library', index: 2, count: 2, downloads: true };
+        const mixed = job('checking', ['added', 'added', 'downloading'], { checking }, ['onlinelibrary.wiley.com', 'library', 'library']);
+        expect(pdfRecoveryCardModel([paper('A', true, 'onlinelibrary.wiley.com'), libPaper('B'), libPaper('C')], mixed, live))
+            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (1 of 2)', progress: { done: 1, total: 2 } });
+    });
+
     it("shows a paper waiting for the library's turn, and one the library gave nothing, on its row", () => {
         const waiting = libPaper('W', { waiting: true }, false);
         const ended = libPaper('E', { outcome: 'no_pdf', waiting: false }, false);

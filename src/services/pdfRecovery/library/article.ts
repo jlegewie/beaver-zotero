@@ -48,17 +48,18 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 
 /**
  * A link on the page to the paper's file on an Atypon platform
- * (`/doi/pdf|pdfdirect|epdf/<doi>`), as the file's own link
- * (`/doi/pdf…/<doi>?download=true`); the reader (`epdf`) is swapped for `pdf`.
+ * (`/doi/pdf|pdfdirect|epdf/<doi>`), else SAGE's reader (`/doi/reader/<doi>`),
+ * as the file's own link (`/doi/pdf…/<doi>?download=true`); a reader is
+ * swapped for `pdf`.
  */
 function atyponPdfLink(page: SitePage): string | null {
     if (!page.doi) return null;
-    const pattern = new RegExp(`href\\s*=\\s*["']([^"']*/doi/(pdf|pdfdirect|epdf)/${escapeRegExp(page.doi)})(?:[?#][^"']*)?["']`, 'i');
-    const match = pattern.exec(page.html);
+    const linkTo = (kinds: string) => new RegExp(`href\\s*=\\s*["']([^"']*/doi/(${kinds})/${escapeRegExp(page.doi!)})(?:[?#][^"']*)?["']`, 'i');
+    const match = linkTo('pdf|pdfdirect|epdf').exec(page.html) ?? linkTo('reader').exec(page.html);
     if (!match) return null;
     try {
-        const kind = match[2].toLowerCase() === 'epdf' ? 'pdf' : match[2].toLowerCase();
-        const url = new URL(match[1].replace(/\/doi\/(?:pdf|pdfdirect|epdf)\//i, `/doi/${kind}/`), page.url);
+        const kind = match[2].toLowerCase() === 'pdfdirect' ? 'pdfdirect' : 'pdf';
+        const url = new URL(match[1].replace(/\/doi\/(?:pdf|pdfdirect|epdf|reader)\//i, `/doi/${kind}/`), page.url);
         url.search = '?download=true';
         return url.href;
     } catch {
