@@ -180,29 +180,39 @@ export class LibraryPanel {
             return;
         }
         const doc = this.win.document;
+        // Slots keep their place when empty: only their text changes.
         const text = (id: string, value: string | null) => {
             const node = doc.getElementById(id);
-            if (!node) return;
+            if (!node || node.textContent === (value ?? '')) return;
             node.textContent = value ?? '';
-            node.hidden = !value;
+            // One-line slots cut long text off: the whole of it shows on hover.
+            node.setAttribute('title', value ?? '');
         };
         text('beaver-library-headline', view.headline);
-        text('beaver-library-progress-text', view.progress?.text ?? null);
+        text('beaver-library-count', view.count);
         text('beaver-library-tally', view.tally);
-        text('beaver-library-paper', view.paper);
-        text('beaver-library-step', view.step);
-        text('beaver-library-last', view.last);
-        text('beaver-library-footer', view.footer);
-        const bar = doc.getElementById('beaver-library-progress');
-        if (bar) bar.hidden = !view.progress;
-        const fill = doc.getElementById('beaver-library-progress-fill');
-        if (fill && view.progress) fill.style.width = `${Math.round((view.progress.done / Math.max(view.progress.total, 1)) * 100)}%`;
-        const needs = doc.getElementById('beaver-library-needs');
-        if (needs) needs.hidden = !view.needsYou;
-        text('beaver-library-needs-title', view.needsYou?.title ?? null);
-        text('beaver-library-needs-text', view.needsYou?.text ?? null);
+        text('beaver-library-subject', view.subject?.text ?? null);
+        doc.getElementById('beaver-library-subject')?.parentElement?.setAttribute('data-paper', String(view.subject?.paper ?? false));
+        text('beaver-library-status', view.status);
+        text('beaver-library-detail', view.detail);
+        text('beaver-library-footer-text', view.footer);
+        text('beaver-library-timer', view.timer);
+        const bar = doc.getElementById('beaver-library-bar');
+        // Rebuilt only when a segment changes, so the current one's pulse runs on.
+        const key = JSON.stringify(view.segments);
+        if (bar && bar.getAttribute('data-key') !== key) {
+            bar.setAttribute('data-key', key);
+            const segments = view.segments.map((segment) => {
+                const node = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+                node.className = 'bl-segment';
+                node.setAttribute('data-state', segment.state);
+                node.setAttribute('title', segment.label);
+                return node;
+            });
+            bar.replaceChildren(...segments);
+        }
         doc.documentElement.setAttribute('data-mode', view.mode);
-        doc.title = view.needsYou ? `Beaver: ${view.needsYou.title}` : `Beaver: ${view.headline}`;
+        doc.title = view.mode !== 'working' && view.status ? `Beaver: ${view.status}` : `Beaver: ${view.headline}`;
         if (view.mode !== this.mode) {
             if (view.mode === 'attention') this.activate();
             this.mode = view.mode;
@@ -249,7 +259,7 @@ export class LibraryPanel {
 
     private idle(): boolean {
         const { activity, session } = this.state();
-        return !activity && session.total <= session.done;
+        return !activity && session.total <= session.results.length;
     }
 
     private cancelClose(): void {

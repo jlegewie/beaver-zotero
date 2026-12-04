@@ -13,7 +13,7 @@ import { LibraryPanel } from '../../../src/services/pdfRecovery/library/panel';
 function fakeWindow() {
     const listeners: Record<string, Array<(event: any) => void>> = {};
     const nodes: Record<string, any> = {};
-    const node = () => ({ hidden: false, textContent: '', style: {}, append: vi.fn(), setAttribute: vi.fn() });
+    const node = () => ({ hidden: false, textContent: '', style: {}, append: vi.fn(), setAttribute: vi.fn(), getAttribute: () => null, replaceChildren: vi.fn(), parentElement: null });
     const win: any = {
         closed: false,
         screen: {},
@@ -21,6 +21,7 @@ function fakeWindow() {
             title: '',
             documentElement: node(),
             getElementById: (id: string) => (nodes[id] ??= node()),
+            createElementNS: () => node(),
             createXULElement: () => ({ setAttribute: vi.fn(), browsingContext: {} }),
         },
         addEventListener: (type: string, listener: (event: any) => void) => (listeners[type] ??= []).push(listener),
@@ -54,7 +55,7 @@ describe('LibraryPanel', () => {
         userAgent: () => 'UA',
         snapshot: () => ({
             connected: true, name: 'Example Library', state: 'live', waiting: [], running: null, outcomes: {},
-            dailyLimitReached: false, activity: null, session: { done: 0, added: 0, total: 1, last: null },
+            dailyLimitReached: false, activity: null, session: { total: 1, results: [], signedIn: false },
         }),
         resetSession: vi.fn(),
     });

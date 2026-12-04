@@ -453,12 +453,12 @@ describe('LibraryAccess', () => {
         const activities = published.map((snapshot) => snapshot.activity).filter(Boolean);
         expect(activities[0]).toMatchObject({ title: 'Paper 1', step: 'opening' });
         expect(activities).toContainEqual(expect.objectContaining({ title: 'Paper 1', step: 'check', host: 'www.publisher.com' }));
-        expect(published.find((snapshot) => snapshot.activity?.title === 'Paper 1')?.session).toMatchObject({ done: 0, total: 2 });
-        expect(library.snapshot()).toMatchObject({ activity: null, session: { done: 1, added: 1, total: 2, last: { title: 'Paper 1', outcome: 'added' } } });
+        expect(published.find((snapshot) => snapshot.activity?.title === 'Paper 1')?.session).toMatchObject({ results: [], total: 2 });
+        expect(library.snapshot()).toMatchObject({ activity: null, session: { total: 2, results: [{ title: 'Paper 1', outcome: 'added' }] } });
         library.unexpect([ref('W1'), ref('W2')]);
         expect(library.snapshot().session.total).toBe(1);
         library.resetSession();
-        expect(library.snapshot().session).toEqual({ done: 0, added: 0, total: 0, last: null });
+        expect(library.snapshot().session).toEqual({ total: 0, results: [], signedIn: false });
     });
 
     it('leaves a paper still finishing in a closed window out of the next window\'s session', async () => {
@@ -472,7 +472,7 @@ describe('LibraryAccess', () => {
         library.resetSession();
         finish();
         await running;
-        expect(library.snapshot()).toMatchObject({ activity: null, session: { done: 0, added: 0, total: 0, last: null } });
+        expect(library.snapshot()).toMatchObject({ activity: null, session: { total: 0, results: [] } });
     });
 
     it('does not count a stopped paper as done in the window', async () => {
@@ -483,7 +483,7 @@ describe('LibraryAccess', () => {
             return { status: 'failed' as const, reason: 'no_pdf' as const, host: null };
         });
         expect(await library.exclusive(() => library.attemptHere(ref('W'), { doi: DOI, signal: stop.signal }, browse))).toEqual({ status: 'cancelled' });
-        expect(library.snapshot().session).toMatchObject({ done: 0, last: null });
+        expect(library.snapshot().session).toMatchObject({ results: [] });
     });
 
     it('shows nothing in the window for attempts that ask nothing of the user', async () => {
@@ -652,6 +652,11 @@ describe('LibraryAccess', () => {
         expect(refused).toMatchObject({ status: 'failed', reason: 'library_limit' });
         expect(browse).not.toHaveBeenCalled();
         expect(library.outcome(ref('X'))).toBe('daily_limit');
+        // The window counts both: the refused paper with why it wasn't tried; each without a title goes by its DOI.
+        expect(library.snapshot().session.results).toEqual([
+            { title: DOI, outcome: 'added' },
+            { title: DOI, outcome: 'library_limit' },
+        ]);
     });
 
     it('stops listening to a paper whose wait the sign-in ended', async () => {
@@ -748,6 +753,7 @@ describe('LibraryAccess', () => {
             windows[0].visit(['https://www.nature.com/a', 'https://login.openathens.net/x', 'https://www.nature.com/a']);
             const { outcome, window } = await result;
             expect(outcome).toBe('signed_in');
+            expect(library.snapshot().session.signedIn).toBe(true);
             expect(window).toBe(windows[0].libraryWindow);
             expect(windows[0].libraryWindow.window.close).not.toHaveBeenCalled();
         });

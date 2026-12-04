@@ -93,16 +93,21 @@ export interface LibraryActivity {
     link?: { index: number; count: number };
 }
 
+/** How one paper of the window's session ended. */
+export interface LibraryResult {
+    title: string | null;
+    outcome: LibraryItemOutcome;
+    detail?: LibraryFailureDetail;
+}
+
 /** The papers of the window's current session: since it opened. */
 export interface LibrarySession {
-    /** Attempts finished. */
-    done: number;
-    /** Of those, PDFs got. */
-    added: number;
     /** Finished, running, and waiting or announced: every paper Beaver knows it will try. */
     total: number;
-    /** The latest finished paper, and how it ended. */
-    last: { title: string | null; outcome: LibraryItemOutcome | 'cancelled'; detail?: LibraryFailureDetail } | null;
+    /** The finished papers, in the order they ended. */
+    results: readonly LibraryResult[];
+    /** A sign-in went through in the window. */
+    signedIn: boolean;
 }
 
 export interface LibraryAccessSnapshot {

@@ -6,34 +6,66 @@
 <window
     id="beaver-library-window"
     orient="vertical"
-    width="440"
-    height="420"
+    width="760"
+    height="640"
     title="Beaver"
     windowtype="beaver:library"
-    data-mode="compact"
+    data-mode="working"
+    tooltip="beaver-library-tooltip"
     xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
-    xmlns:html="http://www.w3.org/1999/xhtml">
+    xmlns:html="http://www.w3.org/1999/xhtml"
+    xmlns:svg="http://www.w3.org/2000/svg">
+    <popupset>
+        <!-- Shows the banner's HTML `title` tooltips (each paper in the bar). -->
+        <tooltip id="beaver-library-tooltip" page="true" />
+    </popupset>
     <html:header id="beaver-library-banner">
-        <html:div class="beaver-library-top">
-            <html:img id="beaver-library-logo" src="chrome://beaver/content/icons/beaver.png" alt="" />
-            <html:div class="beaver-library-titles">
-                <html:div id="beaver-library-brand">Beaver</html:div>
-                <html:div id="beaver-library-headline" />
+        <html:div class="bl-header">
+            <html:img class="bl-logo" src="chrome://beaver/content/icons/beaver.png" alt="" />
+            <html:div class="bl-job">
+                <html:div class="bl-brand">Beaver</html:div>
+                <html:div id="beaver-library-headline" class="bl-headline" />
             </html:div>
-            <html:div id="beaver-library-progress-text" hidden="hidden" />
+            <html:div class="bl-counts">
+                <html:div id="beaver-library-count" class="bl-count" />
+                <html:div id="beaver-library-tally" class="bl-tally" />
+            </html:div>
         </html:div>
-        <html:div id="beaver-library-progress" hidden="hidden"><html:div id="beaver-library-progress-fill" /></html:div>
-        <html:div id="beaver-library-tally" hidden="hidden" />
-        <html:div id="beaver-library-now">
-            <html:div id="beaver-library-paper" hidden="hidden" />
-            <html:div id="beaver-library-step" hidden="hidden" />
+        <html:div id="beaver-library-bar" class="bl-bar" />
+        <html:div class="bl-subject">
+            <svg:svg class="bl-paper-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <svg:path d="M4 1.5h5.5L13 5v9a.5.5 0 0 1-.5.5h-8.5a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+                <svg:path d="M9.5 1.5V5H13" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+                <svg:path d="M6 8h4.5M6 10.5h4.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+            </svg:svg>
+            <html:div id="beaver-library-subject" class="bl-subject-text" />
         </html:div>
-        <html:div id="beaver-library-needs" role="alert" hidden="hidden">
-            <html:div id="beaver-library-needs-title" />
-            <html:div id="beaver-library-needs-text" />
+        <html:div class="bl-card" role="status">
+            <html:div class="bl-icon" aria-hidden="true">
+                <html:div class="bl-spinner" />
+                <svg:svg class="bl-icon-attention" viewBox="0 0 16 16">
+                    <svg:circle cx="8" cy="8" r="7" fill="currentColor" />
+                    <svg:path d="M8 4.2v4.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round" />
+                    <svg:circle cx="8" cy="11.3" r="0.95" fill="#fff" />
+                </svg:svg>
+                <svg:svg class="bl-icon-done" viewBox="0 0 16 16">
+                    <svg:circle cx="8" cy="8" r="7" fill="currentColor" />
+                    <svg:path d="M4.8 8.2l2.2 2.2 4.2-4.4" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg:svg>
+                <svg:svg class="bl-icon-none" viewBox="0 0 16 16">
+                    <svg:circle cx="8" cy="8" r="7" fill="currentColor" />
+                    <svg:path d="M5 8h6" stroke="#fff" stroke-width="1.6" stroke-linecap="round" />
+                </svg:svg>
+            </html:div>
+            <html:div class="bl-card-text">
+                <html:div id="beaver-library-status" class="bl-status" />
+                <html:div id="beaver-library-detail" class="bl-detail" />
+            </html:div>
         </html:div>
-        <html:div id="beaver-library-last" hidden="hidden" />
     </html:header>
     <vbox id="beaver-library-page" flex="1" />
-    <html:footer id="beaver-library-footer" />
+    <html:footer id="beaver-library-footer">
+        <html:span id="beaver-library-footer-text" />
+        <html:span id="beaver-library-timer" class="bl-timer" />
+    </html:footer>
 </window>

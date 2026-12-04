@@ -33,6 +33,7 @@ import {
     type LibraryFailure,
     type LibraryFailureDetail,
     type LibraryItemOutcome,
+    type LibraryResult,
     type LibrarySession,
     type LibraryState,
     type LibraryStep,
@@ -173,10 +174,9 @@ export class LibraryAccess {
     /** What the library's window does now, and the paper it does it for. */
     private activity: LibraryActivity | null = null;
     private activityKey: string | null = null;
-    /** The window's session: papers finished, PDFs got, the latest result. */
-    private sessionDone = 0;
-    private sessionAdded = 0;
-    private sessionLast: LibrarySession['last'] = null;
+    /** The window's session: how each finished paper ended. */
+    private sessionResults: readonly LibraryResult[] = [];
+    private sessionSignedIn = false;
     /** Which window session an attempt belongs to: `resetSession` starts the next. */
     private windowSession = 0;
     /** Papers a recovery job will try in turn, announced so the window can count them. */
@@ -235,7 +235,7 @@ export class LibraryAccess {
     private session_(): LibrarySession {
         const coming = new Set(this.expected);
         if (this.activityKey) coming.add(this.activityKey);
-        return { done: this.sessionDone, added: this.sessionAdded, total: this.sessionDone + coming.size, last: this.sessionLast };
+        return { total: this.sessionResults.length + coming.size, results: this.sessionResults, signedIn: this.sessionSignedIn };
     }
 
     /** Announce papers a recovery job will try in turn, so the window counts them; `unexpect` when the job ends. */
@@ -252,9 +252,8 @@ export class LibraryAccess {
     /** The library's window closed: its next session counts from zero, without papers still finishing in the old one. */
     resetSession(): void {
         this.windowSession += 1;
-        this.sessionDone = 0;
-        this.sessionAdded = 0;
-        this.sessionLast = null;
+        this.sessionResults = [];
+        this.sessionSignedIn = false;
         this.publish();
     }
 
@@ -377,7 +376,10 @@ export class LibraryAccess {
             this.publish();
             opened = this.openWindow(url);
             const outcome = await this.waitForSignIn(opened);
-            if (outcome === 'signed_in') this.setState('live');
+            if (outcome === 'signed_in') {
+                this.setState('live');
+                this.sessionSignedIn = true;
+            }
             // The article loaded without a sign-in: the next attempt finds out.
             else if (outcome === 'unconfirmed' && this.libraryState === 'needs_sign_in') this.setState('unknown');
             if (outcome !== 'signed_in') opened.window.close();
@@ -519,8 +521,18 @@ export class LibraryAccess {
         hidden: boolean,
     ): Promise<LibraryFetchResult> {
         if (options.signal.aborted) return { status: 'cancelled' };
+        // Zotero's rich-text title markup (`<i>`, `<b>`) isn't the window's to show; a paper without a title goes by its DOI.
+        const title = options.title?.replace(/<[^>]+>/g, '').trim() || options.doi;
         const refused = this.refusal(options, targetBase, hidden);
-        if (refused) return refused;
+        if (refused) {
+            // A paper the window counts on ends there too, saying why it wasn't tried.
+            if (!hidden) {
+                this.expected.delete(key);
+                this.recordResult(title, refused);
+                this.publish();
+            }
+            return refused;
+        }
         const config = this.deps.config();
         if (!config?.confirmed) return { status: 'cancelled' };
         const session = this.session;
@@ -532,8 +544,6 @@ export class LibraryAccess {
         if (options.runId) this.runCounts.set(options.runId, (this.runCounts.get(options.runId) ?? 0) + 1);
         this.deps.writeDaily({ date: this.deps.today(), count: this.dailyCount() + 1 });
         if (hidden) return this.attemptIn(options, targetBase, browse, hidden, config.prefix, session);
-        // Zotero's rich-text title markup (`<i>`, `<b>`) isn't the window's to show.
-        const title = options.title?.replace(/<[^>]+>/g, '').trim() || null;
         this.activityKey = key;
         this.expected.delete(key);
         this.activity = { title, step: 'opening', since: this.deps.now(), host: null };
@@ -544,20 +554,21 @@ export class LibraryAccess {
             this.activity = null;
             this.activityKey = null;
         }
-        // Its window closed meanwhile, or it was stopped: no window's session counts it as done.
-        if (windowSession !== this.windowSession || result.status === 'cancelled') {
-            this.publish();
-            return result;
-        }
-        this.sessionDone += 1;
-        if (result.status === 'pdf') this.sessionAdded += 1;
-        this.sessionLast = {
-            title,
-            outcome: result.status === 'pdf' ? 'added' : result.status === 'failed' ? result.reason : 'cancelled',
-            ...(result.status === 'failed' && result.detail ? { detail: result.detail } : {}),
-        };
+        // Its window closed meanwhile: no window's session counts it as done.
+        if (windowSession === this.windowSession) this.recordResult(title, result);
         this.publish();
         return result;
+    }
+
+    /** Count a paper's end in the window's session; a stopped paper didn't end there. */
+    private recordResult(title: string, result: LibraryFetchResult): void {
+        if (result.status === 'cancelled') return;
+        // A new list, so snapshots already published keep theirs.
+        this.sessionResults = [...this.sessionResults, {
+            title,
+            outcome: result.status === 'pdf' ? 'added' : result.reason,
+            ...(result.status === 'failed' && result.detail ? { detail: result.detail } : {}),
+        }];
     }
 
     /** The admitted attempt itself: its budget, its outcome for the library's state, and the publisher's pacing. */

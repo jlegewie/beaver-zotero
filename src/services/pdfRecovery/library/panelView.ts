@@ -1,13 +1,23 @@
 /**
- * What the library's window says: its banner, worked out from the library's
- * state and the window's own timers. Every line describes something Beaver
- * observed; where Beaver can't know (whether a check will ask for a click,
- * whether a sign-in page will ask for a password), the line says "if".
+ * What the library's window says, worked out from the library's state and the
+ * window's own timers. The banner has fixed slots that never move; only their
+ * text and tone change:
+ *
+ * - header: the window's job, and the papers counted;
+ * - bar: one segment per paper, coloured by how it ended;
+ * - subject: the paper being tried;
+ * - status card: what the window does now and, when it needs the user, what
+ *   to do (`attention`); how the work went once it is done;
+ * - footer: what closing the window does, and when it closes by itself.
+ *
+ * Every line describes something Beaver observed; where Beaver can't know
+ * (whether a check will ask for a click, whether a sign-in page will ask for
+ * a password), the line says "if".
  *
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
-import type { LibraryAccessSnapshot, LibraryActivity, LibraryFailureDetail, LibraryItemOutcome } from './types';
+import type { LibraryAccessSnapshot, LibraryActivity, LibraryFailureDetail, LibraryItemOutcome, LibraryResult } from './types';
 
 /** How long a check stays up before the window asks the user to look at it. */
 export const CHECK_ATTENTION_MS = 8_000;
@@ -20,26 +30,39 @@ export interface LibraryPanelTimers {
     givesUpIn: number | null;
 }
 
+/** One paper in the bar: how it ended, being tried, or still to come; `label`, its tooltip, says which paper, and how. */
+export interface LibraryPanelSegment {
+    state: 'added' | 'failed' | 'current' | 'pending';
+    label: string;
+}
+
 export interface LibraryPanelView {
-    /** `attention` when the user has something to do in the window. */
-    mode: 'working' | 'attention' | 'done';
+    /**
+     * `attention` when the user has something to do in the window; once nothing
+     * is left, `done` when it got a PDF or signed in, `done_empty` when not.
+     */
+    mode: 'working' | 'attention' | 'done' | 'done_empty';
+    /** The window's job. */
     headline: string;
-    /** "Paper 2 of 5", and the share finished; null when nothing is counted. */
-    progress: { text: string; done: number; total: number } | null;
+    /** "Paper 2 of 5", or "1 of 5 papers done"; null when nothing is counted. */
+    count: string | null;
     /** "1 PDF so far". */
     tally: string | null;
-    /** The paper the window works on now. */
-    paper: string | null;
-    /** What the window's page is doing now, or how the work ended. */
-    step: string | null;
-    /** What the user should do, when the window needs them. */
-    needsYou: { title: string; text: string } | null;
-    /** How the latest paper ended. */
-    last: string | null;
-    footer: string;
+    segments: LibraryPanelSegment[];
+    /** What the status is about: the paper being tried, or, without one, a line of context. */
+    subject: { text: string; paper: boolean } | null;
+    /** What the window does now, or how the work ended. */
+    status: string | null;
+    /** Where the page is, what the user can do, or why papers got no PDF. */
+    detail: string | null;
+    /** What closing the window does; null once done. */
+    footer: string | null;
+    /** When the window closes by itself. */
+    timer: string | null;
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+const quoted = (title: string | null) => (title ? `“${title}”` : 'A paper');
 
 /** "4:05", or "5 s" under a minute. */
 export function countdown(ms: number): string {
@@ -47,61 +70,40 @@ export function countdown(ms: number): string {
     return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function stepText(activity: LibraryActivity, library: string): string | null {
-    const at = activity.host ? ` (${activity.host})` : '';
+/** What the page is doing, and, when the user can help, what to do: the status card while working. */
+function now(activity: LibraryActivity, library: string, at: number): { status: string; ask: string | null } {
     switch (activity.step) {
         case 'opening':
-            return `Opening the paper through ${library}…`;
+            return { status: `Opening the paper through ${library}…`, ask: null };
         case 'library':
-            return `Going through ${library}'s sign-in service (OpenAthens)…`;
+            return { status: `Going through ${library}'s sign-in service (OpenAthens)…`, ask: null };
         case 'sign_in':
-            // A sign-in of its own says it in its box; a paper's attempt reached the sign-in.
-            return activity.title ? `${library} asks you to sign in.` : null;
+            // The sign-in page may let the user through without asking.
+            return { status: `Signing in to ${library}`, ask: 'Sign in in the page below if it asks. Beaver goes on by itself once you are signed in.' };
         case 'check':
-            return `The publisher is checking this browser${at}…`;
+            return {
+                status: 'The publisher is checking this browser…',
+                ask: at - activity.since >= CHECK_ATTENTION_MS ? 'If a box appears in the page below, tick it. Otherwise this usually clears by itself.' : null,
+            };
         case 'consent':
-            return `The publisher asks to confirm sharing your sign-in${at}.`;
+            return { status: `The publisher asks to confirm sharing your ${library} sign-in`, ask: 'Confirm in the page below. Beaver goes on by itself.' };
         case 'article':
-            return `Looking for the PDF on the article page${at}…`;
+            return { status: 'Looking for the PDF on the article page…', ask: null };
         case 'pdf':
-            return activity.link && activity.link.count > 1
-                ? `Opening PDF link ${activity.link.index} of ${activity.link.count}…`
-                : 'Opening the PDF link…';
+            return {
+                status: activity.link && activity.link.count > 1 ? `Opening PDF link ${activity.link.index} of ${activity.link.count}…` : 'Opening the PDF link…',
+                ask: null,
+            };
         case 'downloading':
-            return 'Downloading the PDF…';
+            return { status: 'Downloading the PDF…', ask: null };
         case 'saving':
-            return 'Saving the PDF in Zotero…';
-    }
-}
-
-function needsYou(activity: LibraryActivity | null, library: string, now: number): LibraryPanelView['needsYou'] {
-    switch (activity?.step) {
-        case 'sign_in':
-            return {
-                title: `Sign in to ${library}`,
-                text: 'Sign in in the page below if it asks. Beaver goes on by itself once you are signed in.',
-            };
-        case 'consent':
-            return {
-                title: 'Confirm in the page below',
-                text: `The publisher asks whether to share your ${library} sign-in with it. Confirm, and Beaver goes on by itself.`,
-            };
-        case 'check':
-            return now - activity.since >= CHECK_ATTENTION_MS
-                ? {
-                    title: 'The publisher is checking this browser',
-                    text: 'This usually clears by itself. If a box appears in the page below, tick it.',
-                }
-                : null;
-        default:
-            return null;
+            return { status: 'Saving the PDF in Zotero…', ask: null };
     }
 }
 
 /** How a finished paper ended, in the window's words. */
-export function lastText(outcome: LibraryItemOutcome | 'cancelled', detail: LibraryFailureDetail | undefined, library: string): string {
+export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDetail | undefined, library: string): string {
     if (outcome === 'added') return 'Got the PDF.';
-    if (outcome === 'cancelled') return 'Stopped.';
     if (outcome === 'needs_sign_in') return `${library} needs you to sign in.`;
     if (outcome === 'sign_in_failed') return `The sign-in to ${library} went round in a loop.`;
     if (outcome === 'library_limit' || outcome === 'daily_limit') return "Not tried: today's library limit is reached.";
@@ -114,14 +116,12 @@ export function lastText(outcome: LibraryItemOutcome | 'cancelled', detail: Libr
         case 'not_article':
             return "The link didn't lead to the article.";
         case 'no_pdf_link':
-            return 'The article page has no PDF link.';
+            return "Beaver couldn't find a PDF link on the article page.";
         case 'pdf_link_not_pdf':
         case 'pdf_link_refused':
             return "The publisher didn't send a PDF.";
         case 'pdf_link_no_answer':
-            return "The publisher didn't answer.";
-        case 'page_not_loaded':
-            return "The publisher's page didn't finish loading.";
+            return 'The PDF link stopped responding.';
         case 'timed_out':
             return 'It took too long.';
         case 'not_saved':
@@ -131,56 +131,91 @@ export function lastText(outcome: LibraryItemOutcome | 'cancelled', detail: Libr
     }
 }
 
-/** The window's banner for the library's state `snapshot`, at time `now`. */
-export function libraryPanelView(snapshot: LibraryAccessSnapshot, now: number, timers: LibraryPanelTimers): LibraryPanelView {
+/** How the work went, once nothing is left: the status card's two lines. */
+function summary(results: readonly LibraryResult[], added: number, library: string, signedIn: boolean): { status: string | null; detail: string | null } {
+    const done = results.length;
+    const failed = done - added;
+    if (done === 0) return { status: signedIn ? `Signed in to ${library}.` : null, detail: null };
+    if (failed === 0) {
+        return {
+            status: `Got ${done === 1 ? 'the PDF' : done === 2 ? 'both PDFs' : `all ${done} PDFs`}.`,
+            detail: done === 1 ? 'It is saved in Zotero.' : 'They are saved in Zotero.',
+        };
+    }
+    const status = added === 0
+        ? `No PDF for ${done === 1 ? 'the paper' : `these ${done} papers`}.`
+        : `Got PDFs for ${added} of ${plural(done, 'paper')}.`;
+    if (failed > 1) return { status, detail: 'Point at a paper in the bar above to see how it ended.' };
+    const only = results.find((result) => result.outcome !== 'added')!;
+    const why = lastText(only.outcome, only.detail, library);
+    // The reason first: a long title is what gets cut off.
+    return { status, detail: done === 1 ? why : `${why.replace(/\.$/, '')}: ${quoted(only.title)}` };
+}
+
+/** The window's banner for the library's state `snapshot`, at time `at`. */
+export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, timers: LibraryPanelTimers): LibraryPanelView {
     const library = snapshot.name ?? 'your library';
     const { activity, session } = snapshot;
-    const signInOnly = activity?.step === 'sign_in' && !activity.title;
-    const ask = needsYou(activity, library, now);
-    const last = session.last
-        ? `${session.last.title ? `“${session.last.title}”: ` : 'Last paper: '}${lastText(session.last.outcome, session.last.detail, library)}`
-        : null;
-    const progress = session.total > 0 && !signInOnly
-        ? {
-            text: activity ? `Paper ${Math.min(session.done + 1, session.total)} of ${session.total}` : `${session.done} of ${plural(session.total, 'paper')} done`,
-            done: session.done,
-            total: session.total,
-        }
-        : null;
-    const tally = session.done > 0 ? `${plural(session.added, 'PDF')} so far` : null;
+    const { results, total } = session;
+    const done = results.length;
+    const added = results.filter((result) => result.outcome === 'added').length;
+    // A paper being tried; a sign-in of its own has none.
+    const paper = activity?.title ? activity : null;
+    const signInOnly = activity?.step === 'sign_in' && !paper;
+
+    const segments: LibraryPanelSegment[] = results.map((result) => ({
+        state: result.outcome === 'added' ? 'added' : 'failed',
+        label: `${quoted(result.title)}: ${lastText(result.outcome, result.detail, library)}`,
+    }));
+    for (let index = done; index < total; index++) {
+        segments.push(index === done && paper
+            ? { state: 'current', label: `${quoted(paper.title)}: being tried now.` }
+            : { state: 'pending', label: `Paper ${index + 1}: not tried yet.` });
+    }
+    const count = total === 0 ? null
+        : signInOnly ? plural(total, 'paper')
+        : paper ? `Paper ${Math.min(done + 1, total)} of ${total}`
+        : `${done} of ${plural(total, 'paper')} done`;
+    // A sign-in with no papers to try is the window's whole job.
+    const headline = total > 0 ? `Getting PDFs through ${library}` : `Signing in to ${library}`;
 
     // Nothing left to do: the window says how it went, and closes.
     if (timers.closingIn !== null && !activity) {
-        const summary = session.done === 0 ? (snapshot.state === 'live' ? `Signed in to ${library}.` : null)
-            : session.added === session.done ? `Got ${session.done === 1 ? 'the PDF' : session.done === 2 ? 'both PDFs' : `all ${session.done} PDFs`}.`
-            : session.added === 0 ? `No PDF for ${session.done === 1 ? 'the paper' : `these ${session.done} papers`}.`
-            : `Got PDFs for ${session.added} of ${plural(session.done, 'paper')}.`;
+        const { signedIn } = session;
+        const { status, detail } = summary(results, added, library, signedIn);
         return {
-            mode: 'done',
-            headline: session.done > 0 ? `Done getting PDFs through ${library}` : library,
-            progress,
-            tally: null,
-            paper: null,
-            step: summary,
-            needsYou: null,
-            last,
-            footer: `This window closes in ${countdown(timers.closingIn)}.`,
+            mode: added > 0 || (done === 0 && signedIn) ? 'done' : 'done_empty',
+            // Nothing tried and no sign-in: the window has no job to name.
+            headline: total > 0 || signedIn ? headline : library,
+            count,
+            tally: done > 0 ? plural(added, 'PDF') : null,
+            segments,
+            subject: null,
+            status,
+            detail,
+            footer: null,
+            timer: `This window closes in ${countdown(timers.closingIn)}.`,
         };
     }
 
-    const givesUp = timers.givesUpIn !== null ? `If no new page loads, this window closes in ${countdown(timers.givesUpIn)}.` : null;
+    const current = activity ? now(activity, library, at) : null;
+    const subject = paper
+        ? { text: paper.title!, paper: true }
+        : signInOnly && total > 0 ? { text: `Beaver tries ${total === 1 ? 'it' : 'them'} once you are signed in.`, paper: false }
+        : null;
+    const status = current?.status ?? (total > done ? 'Waiting for the next paper…' : null);
+    // A page that stays put without Beaver knowing why: say when the window gives up, without claiming a cause.
+    const showTimer = timers.givesUpIn !== null && (current?.ask || timers.givesUpIn <= SHOW_GIVING_UP_MS);
     return {
-        mode: ask ? 'attention' : 'working',
-        headline: signInOnly ? `Signing in to ${library}` : `Getting PDFs through ${library}`,
-        progress,
-        tally,
-        paper: activity?.title ?? null,
-        step: activity ? stepText(activity, library) : (session.total > session.done ? 'Waiting for the next paper…' : null),
-        needsYou: ask,
-        last,
-        // A page that stays put without Beaver knowing why: say when the window gives up, without claiming a cause.
-        footer: givesUp && (ask || timers.givesUpIn! <= SHOW_GIVING_UP_MS)
-            ? (ask ? givesUp : `Closing this window stops getting PDFs. ${givesUp}`)
-            : 'Closing this window stops getting PDFs.',
+        mode: current?.ask ? 'attention' : 'working',
+        headline,
+        count,
+        tally: done > 0 ? `${plural(added, 'PDF')} so far` : null,
+        segments,
+        subject,
+        status,
+        detail: current?.ask ?? (activity?.host ? `Site: ${activity.host}` : null),
+        footer: 'Closing this window stops getting PDFs.',
+        timer: showTimer ? `Closes in ${countdown(timers.givesUpIn!)} if no new page loads.` : null,
     };
 }
