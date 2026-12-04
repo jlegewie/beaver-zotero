@@ -3849,9 +3849,10 @@
 }
 
 /* ── Home launcher: action buttons ──
- * Centered rows of up to three buttons (two below 25.5rem, see HomeLauncher).
- * Text and icons keep the size of the composer's own controls; a label that
- * does not fit is truncated. */
+ * Centered rows of up to three buttons (two when three do not fit, see
+ * HomeLauncher). Text and icons keep the size of the composer's own controls
+ * at every width; only padding and gaps grow on a wide launcher
+ * (`data-roomy`). A label that does not fit is truncated. */
 [id^="beaver-pane-"] .home-launcher {
     display: flex;
     flex-direction: column;
@@ -3877,6 +3878,16 @@
     padding: 0.3rem 0.55rem;
     border-radius: 6px;
     max-width: 100%;
+}
+
+[id^="beaver-pane-"] .home-launcher[data-roomy],
+[id^="beaver-pane-"] .home-launcher[data-roomy] .home-launcher-row {
+    gap: 0.5rem;
+}
+
+[id^="beaver-pane-"] .home-launcher[data-roomy] .home-launcher-button {
+    gap: 0.45rem;
+    padding: 0.4rem 0.75rem;
 }
 
 [id^="beaver-pane-"] .home-launcher .home-launcher-button[aria-disabled="true"] {

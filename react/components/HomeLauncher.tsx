@@ -15,21 +15,33 @@ import { actionIcon } from "./icons/categoryIcons";
 const ROW_LENGTH = 3;
 const NARROW_ROW_LENGTH = 2;
 
+/** Launcher width from which the buttons get more padding and gap, in rem: the
+ *  separate window and very wide panes, where sidebar spacing looks cramped
+ *  next to the composer. Text and icons keep the composer's size. */
+const ROOMY_WIDTH_REM = 44;
+
 /**
- * Buttons per row: three when every row of three fits at the buttons' full
- * label widths, otherwise two (whose labels may then truncate). Measured, not
- * a width threshold, because custom titles vary in length. A ResizeObserver
- * rather than a CSS container query: before Firefox 133, `container-type` made
- * the launcher the containing block of its `position: fixed` tooltips, which
- * then render offset.
+ * How the launcher lays out its buttons, tracked as it resizes:
+ * - `rowLength`: three per row when every row of three fits at the buttons'
+ *   full label widths, otherwise two (whose labels may then truncate).
+ *   Measured, not a width threshold, because custom titles vary in length.
+ * - `data-roomy` on the launcher, set here before measuring so the widths
+ *   include its spacing: the launcher is at least {@link ROOMY_WIDTH_REM} wide.
+ *
+ * A ResizeObserver rather than a CSS container query: before Firefox 133,
+ * `container-type` made the launcher the containing block of its
+ * `position: fixed` tooltips, which then render offset.
  */
-function useRowLength(ref: React.RefObject<HTMLElement | null>, labelsKey: string): number {
+function useLauncherLayout(ref: React.RefObject<HTMLElement | null>, labelsKey: string) {
     const [rowLength, setRowLength] = useState(ROW_LENGTH);
     useLayoutEffect(() => {
         const element = ref.current;
         const win = element?.ownerDocument.defaultView;
         if (!element || !win?.ResizeObserver) return;
+        const root = element.ownerDocument.documentElement;
         const update = () => {
+            const rootFontSize = (root && parseFloat(win.getComputedStyle(root)?.fontSize ?? '')) || 16;
+            element.toggleAttribute('data-roomy', element.clientWidth / rootFontSize >= ROOMY_WIDTH_REM);
             const row = element.querySelector('.home-launcher-row');
             const gap = row ? parseFloat(win.getComputedStyle(row)?.columnGap ?? '') || 0 : 0;
             // A button's width with its label untruncated.
@@ -65,7 +77,7 @@ const HomeLauncher: React.FC = () => {
     const { runAction } = useActionRunner({ replaceStaged: true });
     const reasonIdPrefix = useId();
     const rootRef = useRef<HTMLDivElement>(null);
-    const rowLength = useRowLength(rootRef, actions.map(action => action.shortTitle ?? action.title).join('\n'));
+    const rowLength = useLauncherLayout(rootRef, actions.map(action => action.shortTitle ?? action.title).join('\n'));
 
     const renderButton = (action: Action) => {
         const unavailable = homeActionUnavailableReason(action, { groups, plusToolsAccess });

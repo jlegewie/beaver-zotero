@@ -14,10 +14,9 @@ import { getActionCommand } from "@beaver/agent-ui/composer/slashCommands";
 import { isBuiltinAction, getActionCustomizations, getHiddenBuiltinActions, hasOldCustomPrompts } from "../../types/actionStorage";
 import ActionCard from "./ActionCard";
 import HomeActionsSetting from "./HomeActionsSetting";
-import PreferenceToggle from "./PreferenceToggle";
 import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
 import { MenuItem } from "@beaver/agent-ui/primitives/ContextMenu";
-import {DocLink, PageHeader, SectionLabel} from "./components/SettingsElements";
+import {DocLink, PageHeader, SectionLabel, SettingsGroup, SettingsRow} from "./components/SettingsElements";
 
 // Filter dimensions. "Applies to" decides where an action appears (Items
 // covers both papers and their files); `category` only sets its icon. Both are
@@ -222,32 +221,7 @@ const ActionsPreferenceSection: React.FC = () => {
 
     return (
         <>
-            <PageHeader
-                title="Actions"
-                actions={
-                <div className="display-flex flex-row items-center gap-3">
-                    <Button
-                        variant="outline"
-                        className="text-base"
-                        icon={ImportIcon}
-                        style={{ padding: '4px 6px' }}
-                        onClick={handleImportAction}
-                        title="Import an action from a .beaveraction file"
-                    >
-                        Import
-                    </Button>
-                    <Button
-                        variant="solid"
-                        className="text-base"
-                        icon={PlusSignIcon}
-                        style={{ padding: '4px 6px' }}
-                        onClick={handleAddAction}
-                    >
-                        Add Action
-                    </Button>
-                </div>
-                }
-            >
+            <PageHeader title="Actions">
                 Actions are reusable prompts for common research tasks.
                 Beaver offers an action when you select or open something it applies to: on the homepage, in the slash menu and in Zotero's right-click menu.
                 {' '}<DocLink path="actions">Learn more</DocLink>.
@@ -255,16 +229,50 @@ const ActionsPreferenceSection: React.FC = () => {
 
             <SectionLabel>Home screen</SectionLabel>
             <HomeActionsSetting />
-            <div className="mt-4">
-                <PreferenceToggle
-                    checked={showActionsTray}
-                    onChange={setShowActionsTray}
-                    title="Suggest Actions"
-                    description="Show actions for your selection below the message box on the home screen."
+            <SettingsGroup className="mt-4">
+                <SettingsRow
+                    title="Actions for your selection"
+                    description="When you select an item or collection, or open a file, a bar under the message box lists the actions you can run on it."
+                    onClick={() => setShowActionsTray(!showActionsTray)}
+                    control={
+                        <input
+                            type="checkbox"
+                            checked={showActionsTray}
+                            onChange={() => setShowActionsTray(!showActionsTray)}
+                            onClick={(e) => e.stopPropagation()}
+                            style={{ cursor: 'pointer', margin: 0 }}
+                        />
+                    }
                 />
-            </div>
+            </SettingsGroup>
 
-            <SectionLabel>All actions</SectionLabel>
+            <SectionLabel
+                actions={
+                    <div className="display-flex flex-row items-center gap-3">
+                        <Button
+                            variant="outline"
+                            className="text-base"
+                            icon={ImportIcon}
+                            style={{ padding: '4px 6px' }}
+                            onClick={handleImportAction}
+                            title="Import an action from a .beaveraction file"
+                        >
+                            Import
+                        </Button>
+                        <Button
+                            variant="solid"
+                            className="text-base"
+                            icon={PlusSignIcon}
+                            style={{ padding: '4px 6px' }}
+                            onClick={handleAddAction}
+                        >
+                            New Action
+                        </Button>
+                    </div>
+                }
+            >
+                All actions
+            </SectionLabel>
 
             {/* Filter toolbar — narrow the list by target and/or category */}
             <div className="display-flex flex-row flex-1 items-center gap-3 flex-wrap mb-15 mt-4" style={{ paddingLeft: '2px' }}>

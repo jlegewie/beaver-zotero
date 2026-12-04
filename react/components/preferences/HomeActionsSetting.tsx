@@ -60,10 +60,12 @@ const HomeActionsSetting: React.FC = () => {
                     >
                         <Icon icon={actionIcon(action)} className="font-color-secondary flex-shrink-0" />
                         <span className="text-base font-color-primary truncate">{action.shortTitle ?? action.title}</span>
-                        {action.shortTitle && (
-                            <span className="text-base font-color-tertiary truncate">{action.title}</span>
-                        )}
-                        <div className="flex-1" />
+                        {/* What the action does: its description, or for a
+                            custom one without, the full title the short one
+                            abbreviates. */}
+                        <span className="text-base font-color-tertiary truncate flex-1">
+                            {action.description || (action.shortTitle ? action.title : '')}
+                        </span>
                         <IconButton
                             icon={ArrowUpIcon}
                             variant="ghost-secondary"
@@ -88,21 +90,7 @@ const HomeActionsSetting: React.FC = () => {
                 ))}
             </SettingsGroup>
             <div className="display-flex flex-row items-center gap-3" style={{ paddingLeft: '2px' }}>
-                <MenuButton
-                    menuItems={addItems}
-                    variant="outline"
-                    icon={PlusSignIcon}
-                    buttonLabel="Add action"
-                    ariaLabel="Add an action to the home screen"
-                    disabled={isFull || addItems.length === 0}
-                    className="text-base"
-                    style={{ padding: '3px 8px' }}
-                    maxWidth="280px"
-                    maxHeight="320px"
-                />
-                <span className="text-base font-color-tertiary">
-                    {isFull ? `Up to ${MAX_HOME_ACTIONS} actions` : `${ids.length} of ${MAX_HOME_ACTIONS}`}
-                </span>
+                <span className="text-base font-color-tertiary">{ids.length} of {MAX_HOME_ACTIONS}</span>
                 <div className="flex-1" />
                 {!isDefault && (
                     <Button
@@ -113,6 +101,19 @@ const HomeActionsSetting: React.FC = () => {
                         Reset to default
                     </Button>
                 )}
+                <MenuButton
+                    menuItems={addItems}
+                    variant="outline"
+                    icon={PlusSignIcon}
+                    buttonLabel="Add to home screen"
+                    ariaLabel="Add an action to the home screen"
+                    disabled={isFull || addItems.length === 0}
+                    className="text-base"
+                    style={{ padding: '3px 8px' }}
+                    maxWidth="280px"
+                    maxHeight="320px"
+                    align="end"
+                />
             </div>
         </div>
     );
