@@ -1,24 +1,18 @@
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
-import { Action, ActionCategory, ActionTargetType, KNOWN_ACTION_CATEGORIES, KnownActionCategory, categoryLabel, TARGET_PRESETS, targetsLabel, targetsDescription } from "@beaver/agent-core/types/actions";
+import { Action, ActionCategory, ActionTargetType, AppliesTo, KNOWN_ACTION_CATEGORIES, KnownActionCategory, appliesToFromTargets, appliesToLabel, categoryLabel, targetsFromAppliesTo } from "@beaver/agent-core/types/actions";
 import { actionsAtom } from "../../atoms/actions";
 import { getActionCommand, toSlashToken } from "@beaver/agent-ui/composer/slashCommands";
 import { hasUserInputVariables } from "../../utils/userInputVariables";
 import { exportActionToFile } from "../../utils/actionShareFile";
 import { addPopupMessageAtom } from "../../utils/popupMessageUtils";
 import Button from "@beaver/agent-ui/primitives/Button";
-import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
 import Tooltip from "@beaver/agent-ui/primitives/Tooltip";
-import { MenuItem } from "@beaver/agent-ui/primitives/ContextMenu";
+import IconButton from "@beaver/agent-ui/primitives/IconButton";
+import { categoryIcon } from "../icons/categoryIcons";
 import {
     Icon,
-    ArrowDownIcon,
-    ZapIcon,
-    BookSearchIcon,
-    LayersIcon,
-    HighlighterIcon,
-    QuillWriteIcon,
     InformationCircleIcon,
     DeleteIcon,
     UndoIcon,
@@ -33,21 +27,13 @@ const MAX_DESCRIPTION_LENGTH = 200;
 const MAX_ARGUMENT_HINT_LENGTH = 100;
 const MAX_PROMPT_TEXT_LENGTH = 12000;
 
+// Icon choices: the default icon (no category) and one per known category.
 // Spread from KNOWN_ACTION_CATEGORIES so this picker can't drift from it.
 const CATEGORY_OPTIONS: (KnownActionCategory | undefined)[] = [undefined, ...KNOWN_ACTION_CATEGORIES];
 
-// Category icons match the homepage launcher. Zap for missing/unknown categories.
-const CATEGORY_ICON_ENTRIES = {
-    research: BookSearchIcon,
-    write: QuillWriteIcon,
-    organize: LayersIcon,
-    annotate: HighlighterIcon,
-} satisfies Record<KnownActionCategory, React.ComponentType<React.SVGProps<SVGSVGElement>>>;
+const isKnownCategory = (category: ActionCategory): boolean =>
+    (KNOWN_ACTION_CATEGORIES as readonly string[]).includes(category);
 
-/** Map so Object.prototype names (`constructor`, …) don't inherit a function. */
-const CATEGORY_ICONS = new Map<string, React.ComponentType<React.SVGProps<SVGSVGElement>>>(Object.entries(CATEGORY_ICON_ENTRIES));
-const categoryIcon = (cat: ActionCategory | undefined): React.ComponentType<React.SVGProps<SVGSVGElement>> =>
-    (cat && CATEGORY_ICONS.get(cat)) || ZapIcon;
 
 /** "Required" marker shown next to mandatory field labels. Muted once the
  *  field has a value, red while it's still empty, so the user can see at a
@@ -67,6 +53,65 @@ const FieldLabel: React.FC<{ label: string; tooltip: string; className?: string 
         </Tooltip>
     </div>
 );
+
+/** The "Applies to" choices, in display order. Items covers papers and their files. */
+const APPLIES_TO_OPTIONS: { key: Exclude<keyof AppliesTo, 'needsFile'>; label: string }[] = [
+    { key: 'items', label: 'Items' },
+    { key: 'notes', label: 'Notes' },
+    { key: 'collections', label: 'Collections' },
+    { key: 'general', label: 'General' },
+];
+
+/**
+ * "Applies to" editor: toggles for what the action works on, plus a "needs the
+ * file" switch for item actions that only work on an attachment. At least one
+ * choice stays on. Stored targets keep their shape until a choice changes.
+ */
+const AppliesToPicker: React.FC<{
+    targets: ActionTargetType[];
+    /** The saved targets, so an unchanged items choice keeps its stored shape. */
+    savedTargets: ActionTargetType[];
+    disabled: boolean;
+    onChange: (targets: ActionTargetType[]) => void;
+}> = ({ targets, savedTargets, disabled, onChange }) => {
+    const choice = appliesToFromTargets(targets);
+    const update = (next: AppliesTo) => {
+        if (!next.items && !next.notes && !next.collections && !next.general) return;
+        onChange(targetsFromAppliesTo(next, savedTargets));
+    };
+    return (
+        <div className="display-flex flex-col gap-2 min-w-0">
+            <div className="display-flex flex-row items-center gap-2 flex-wrap" role="group" aria-label="Applies to">
+                {APPLIES_TO_OPTIONS.map(({ key, label }) => (
+                    <Button
+                        key={key}
+                        type="button"
+                        variant={choice[key] ? "surface" : "outline"}
+                        aria-pressed={choice[key]}
+                        disabled={disabled}
+                        style={{ padding: '3px 8px' }}
+                        onClick={() => update({ ...choice, [key]: !choice[key], ...(key === 'items' && choice.items ? { needsFile: false } : {}) })}
+                    >
+                        {label}
+                    </Button>
+                ))}
+            </div>
+            {choice.items && (
+                <label className="display-flex flex-row items-center gap-2 text-base font-color-secondary">
+                    <input
+                        type="checkbox"
+                        className="scale-90"
+                        style={{ minWidth: 'auto' }}
+                        checked={choice.needsFile}
+                        disabled={disabled}
+                        onChange={() => update({ ...choice, needsFile: !choice.needsFile })}
+                    />
+                    Only items with a file (PDF, EPUB, …)
+                </label>
+            )}
+        </div>
+    );
+};
 
 interface ActionCardProps {
     action: Action;
@@ -335,33 +380,14 @@ const ActionCard: React.FC<ActionCardProps> = ({
         : editName;
     const manualNameConflict = !isAutoName && takenCommands.has(toSlashToken(editName));
 
+    // A saved category this build doesn't know (e.g. from an imported action)
+    // gets its own choice, so the picker shows it selected and saving keeps it.
+    const iconOptions: (ActionCategory | undefined)[] = action.category && !isKnownCategory(action.category)
+        ? [...CATEGORY_OPTIONS, action.category]
+        : CATEGORY_OPTIONS;
+
     // Title and prompt are both required to persist an action.
     const canSave = editTitle.trim().length > 0 && editText.trim().length > 0;
-
-    // Target picker offers curated presets; the underlying model is a target
-    // set, so hand-edited custom sets round-trip untouched until the user
-    // picks a preset here.
-    const targetMenuItems: MenuItem[] = TARGET_PRESETS.map(preset => ({
-        label: preset.label,
-        onClick: () => setEditTargets(preset.targets),
-        customContent: (
-            <div className="display-flex flex-col">
-                <span className="text-sm font-color-primary">{preset.label}</span>
-                <span className="text-sm font-color-secondary">{preset.description}</span>
-            </div>
-        )
-    }));
-
-    const categoryMenuItems: MenuItem[] = CATEGORY_OPTIONS.map(cat => ({
-        label: categoryLabel(cat),
-        onClick: () => setEditCategory(cat),
-        customContent: (
-            <div className="display-flex flex-row items-center gap-2 w-full min-w-0">
-                <Icon icon={categoryIcon(cat)} size={14} className="font-color-secondary flex-shrink-0" />
-                <span className="flex-1 truncate text-sm font-color-primary">{categoryLabel(cat)}</span>
-            </div>
-        )
-    }));
 
     // --- View mode ---
     if (!isEditing) {
@@ -393,7 +419,7 @@ const ActionCard: React.FC<ActionCardProps> = ({
                             </Tooltip>
                         )}
                         <span className="action-target-badge" data-type={action.targets[0]}>
-                            {targetsLabel(action.targets)}
+                            {appliesToLabel(action.targets)}
                         </span>
                     </div>
                     {action.text && (
@@ -596,54 +622,42 @@ const ActionCard: React.FC<ActionCardProps> = ({
                     </div>
                 )}
 
-                {/* Applies to + Category — two halves side by side; within each half the
-                    label sits inline to the left of a compact picker. */}
-                <div className="display-flex flex-row gap-4 mt-3">
-                    <div className="display-flex flex-col flex-1 min-w-0">
-                        <div className="display-flex flex-row items-center gap-2 min-w-0">
-                            <FieldLabel
-                                label="Category"
-                                tooltip="Groups this action on the Beaver homepage launcher."
-                                className="action-field-label-inline"
-                            />
-                            <MenuButton
-                                menuItems={categoryMenuItems}
-                                variant="outline"
-                                ariaLabel="Select category"
+                {/* Icon — the action's category, shown only as its icon */}
+                <div className="display-flex flex-row items-center gap-3 mt-3 min-w-0">
+                    <FieldLabel
+                        label="Icon"
+                        tooltip="The icon shown next to this action."
+                        className="action-field-label-inline"
+                    />
+                    <div className="display-flex flex-row items-center gap-2" role="group" aria-label="Icon">
+                        {iconOptions.map(cat => (
+                            <IconButton
+                                key={cat ?? 'default'}
+                                icon={categoryIcon(cat)}
+                                variant={editCategory === cat ? "surface" : "outline"}
+                                ariaPressed={editCategory === cat}
+                                ariaLabel={cat ? categoryLabel(cat) : 'Default'}
+                                title={cat && !isKnownCategory(cat) ? categoryLabel(cat) : undefined}
                                 disabled={isLocked}
-                                className="action-field-select flex-1"
-                                customContent={
-                                    <div className="display-flex flex-row items-center gap-2 w-full min-w-0">
-                                        <Icon icon={categoryIcon(editCategory)} size={14} className="font-color-secondary flex-shrink-0" />
-                                        <span className="flex-1 truncate text-base font-color-primary">{categoryLabel(editCategory)}</span>
-                                        <Icon icon={ArrowDownIcon} size={14} className="font-color-tertiary flex-shrink-0" />
-                                    </div>
-                                }
+                                onClick={() => setEditCategory(cat)}
                             />
-                        </div>
+                        ))}
                     </div>
-                    <div className="display-flex flex-col flex-1 min-w-0">
-                        <div className="display-flex flex-row items-center gap-2 min-w-0">
-                            <FieldLabel
-                                label="Applies to"
-                                tooltip="Controls when this action shows up, based on your current Zotero selection."
-                                className="action-field-label-inline"
-                            />
-                            <MenuButton
-                                menuItems={targetMenuItems}
-                                variant="outline"
-                                ariaLabel="Select what this action applies to"
-                                disabled={isLocked}
-                                className="action-field-select flex-1"
-                                customContent={
-                                    <div className="display-flex flex-row items-center gap-2 w-full min-w-0">
-                                        <span className="flex-1 truncate text-base font-color-primary">{targetsLabel(editTargets)}</span>
-                                        <Icon icon={ArrowDownIcon} size={14} className="font-color-tertiary flex-shrink-0" />
-                                    </div>
-                                }
-                            />
-                        </div>
-                    </div>
+                </div>
+
+                {/* Applies to — decides where the action appears */}
+                <div className="display-flex flex-row items-start gap-3 mt-3 min-w-0">
+                    <FieldLabel
+                        label="Applies to"
+                        tooltip="Offer this action when one of these is selected or open. General: needs no selection and is always in the slash menu."
+                        className="action-field-label-inline mt-1"
+                    />
+                    <AppliesToPicker
+                        targets={editTargets}
+                        savedTargets={action.targets}
+                        disabled={isLocked}
+                        onChange={setEditTargets}
+                    />
                 </div>
 
                 {/* Secondary actions — Delete always sits bottom-left. For a built-in,

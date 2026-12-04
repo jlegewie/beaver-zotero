@@ -28,27 +28,40 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
     const currentMessageItemsAtom = atom<any[]>([]);
     const currentMessageViewsAtom = atom<any[]>([]);
     const currentMessageCollectionsAtom = atom<any[]>([]);
+    const addCollectionsToCurrentMessageAtom = atom(null, (get, set, collections: any[]) => {
+        const current = get(currentMessageCollectionsAtom);
+        const added = collections.filter((c) => !current.some((a: any) => a.library_id === c.library_id && a.zotero_key === c.zotero_key));
+        if (added.length > 0) set(currentMessageCollectionsAtom, [...current, ...added]);
+    });
+    const addViewsToCurrentMessageAtom = atom(null, (get, set, views: any[]) => {
+        set(currentMessageViewsAtom, [...get(currentMessageViewsAtom), ...views]);
+    });
+    const addItemsToCurrentMessageItemsAtom = atom(null, (get, set, items: any[]) => {
+        const current = get(currentMessageItemsAtom);
+        const added = items.filter((i) => !current.some((c: any) => c.key === i.key));
+        if (added.length > 0) set(currentMessageItemsAtom, [...current, ...added]);
+    });
+    const attachCommandTargetsMock = vi.fn();
     return {
         currentMessageItemsAtom,
         currentMessageCollectionsAtom,
-        addCollectionsToCurrentMessageAtom: atom(null, (get, set, collections: any[]) => {
-            const current = get(currentMessageCollectionsAtom);
-            const added = collections.filter((c) => !current.some((a: any) => a.library_id === c.library_id && a.zotero_key === c.zotero_key));
-            if (added.length > 0) set(currentMessageCollectionsAtom, [...current, ...added]);
-        }),
         currentMessageViewsAtom,
+        addCollectionsToCurrentMessageAtom,
+        addViewsToCurrentMessageAtom,
         pendingPillInsertsAtom: atom<unknown[]>([]),
         currentMessageContentAtom: atom(''),
         currentMessagePillsAtom: atom<any[]>([]),
         composerResetTokenAtom: atom(0),
-        addViewsToCurrentMessageAtom: atom(null, (get, set, views: any[]) => {
-            set(currentMessageViewsAtom, [...get(currentMessageViewsAtom), ...views]);
+        addItemsToCurrentMessageItemsAtom,
+        // Attaches like the real one; its ownership bookkeeping is covered in
+        // clearComposer.test.ts. Records what it was asked to replace.
+        attachCommandTargetsAtom: atom(null, (_get, set, payload: any) => {
+            attachCommandTargetsMock(payload);
+            if (payload.items.length > 0) set(addItemsToCurrentMessageItemsAtom, payload.items);
+            if (payload.collections.length > 0) set(addCollectionsToCurrentMessageAtom, payload.collections);
+            if (payload.views.length > 0) set(addViewsToCurrentMessageAtom, payload.views);
         }),
-        addItemsToCurrentMessageItemsAtom: atom(null, (get, set, items: any[]) => {
-            const current = get(currentMessageItemsAtom);
-            const added = items.filter((i) => !current.some((c: any) => c.key === i.key));
-            if (added.length > 0) set(currentMessageItemsAtom, [...current, ...added]);
-        }),
+        __attachCommandTargetsMock: attachCommandTargetsMock,
     };
 });
 
@@ -95,9 +108,9 @@ vi.mock('../../../react/utils/promptVariables', () => ({
 }));
 
 // actionVisibility pulls in sourceUtils → supabaseClient; actions.ts only
-// needs `isActionVisible` from it.
+// needs `computeActionGroups` from it.
 vi.mock('../../../react/utils/actionVisibility', () => ({
-    isActionVisible: vi.fn(() => true),
+    computeActionGroups: vi.fn(() => []),
 }));
 
 // converters pulls in src serializers → supabase-backed services; actions.ts
@@ -159,6 +172,7 @@ import type { Action } from '@beaver/agent-core/types/actions';
 const sendWSMessageMock = (await import('../../../react/atoms/agentRunAtoms') as any).__sendWSMessageMock as ReturnType<typeof vi.fn>;
 const addPopupMessageMock = (await import('../../../react/utils/popupMessageUtils') as any).__addPopupMessageMock as ReturnType<typeof vi.fn>;
 const { isRejectedItemValidation } = await import('../../../react/atoms/itemValidation') as any;
+const attachCommandTargetsMock = (await import('../../../react/atoms/messageComposition') as any).__attachCommandTargetsMock as ReturnType<typeof vi.fn>;
 
 const summarizeAction: Action = {
     id: 'custom-1',
@@ -746,6 +760,34 @@ describe('stageActionPillAtom', () => {
         const pending = store.get(pendingPillInsertsAtom) as any[];
         expect(pending[0].argumentText).toBe('the methods');
         expect(pending[0].selectText).toBe('methods');
+    });
+
+    it('takes the place of the commands in the input and those waiting to be inserted', () => {
+        const store = makeStore([summarizeAction, critiqueAction]);
+        store.set(currentMessagePillsAtom, [{ commandName: 'summarize', actionId: 'custom-1' }]);
+        store.set(stageActionPillAtom, { actionId: 'custom-2', targetType: 'items', replaceStaged: true });
+        store.set(stageActionPillAtom, { actionId: 'custom-1', targetType: 'items', replaceStaged: true });
+
+        // The superseded pick never reaches the editor.
+        const pending = store.get(pendingPillInsertsAtom) as any[];
+        expect(pending.map(p => [p.descriptor.actionId, p.swapActionIds])).toEqual([['custom-1', ['custom-1', 'custom-2']]]);
+        expect(attachCommandTargetsMock.mock.calls.map(([payload]) => payload.replaces))
+            .toEqual([['custom-1'], ['custom-1', 'custom-2']]);
+    });
+
+    it('names the attached items an action runs on when it binds no target type', () => {
+        const store = makeStore();
+        const file = { libraryID: 1, key: 'PDF1' };
+        store.set(stageActionPillAtom, { actionId: 'custom-1', contextOverride: { items: [file] as any, collections: [] }, replaceStaged: true });
+        expect(attachCommandTargetsMock.mock.calls[0][0]).toMatchObject({ items: [], using: [file] });
+    });
+
+    it('adds to the commands in the input unless asked to take their place', () => {
+        const store = makeStore([summarizeAction, critiqueAction]);
+        store.set(currentMessagePillsAtom, [{ commandName: 'summarize', actionId: 'custom-1' }]);
+        store.set(stageActionPillAtom, { actionId: 'custom-2', targetType: 'items' });
+        expect((store.get(pendingPillInsertsAtom) as any[])[0].swapActionIds).toBeUndefined();
+        expect(attachCommandTargetsMock.mock.calls[0][0].replaces).toEqual([]);
     });
 
     it('binds and attaches nothing when staged without a target type', () => {

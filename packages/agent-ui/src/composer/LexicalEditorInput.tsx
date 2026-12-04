@@ -135,16 +135,17 @@ function $deleteTrailingQuery(length: number): void {
     }
 }
 
+/** Every pill whose action is in `actionIds`, in document order. Must be
+ *  called inside a read or update context. */
+function $findSlashCommands(actionIds: Set<string>): SlashCommandNode[] {
+    return $getRoot().getAllTextNodes()
+        .filter((node): node is SlashCommandNode => $isSlashCommandNode(node) && actionIds.has(node.getActionId()));
+}
+
 /** The first pill of `actionId` in document order, or null. Must be called
  *  inside a read or update context. */
 function $findSlashCommand(actionId: string): SlashCommandNode | null {
-    const pending: LexicalNode[] = [...$getRoot().getChildren()].reverse();
-    while (pending.length > 0) {
-        const node = pending.pop()!;
-        if ($isSlashCommandNode(node) && node.getActionId() === actionId) return node;
-        if ($isElementNode(node)) pending.push(...[...node.getChildren()].reverse());
-    }
-    return null;
+    return $findSlashCommands(new Set([actionId]))[0] ?? null;
 }
 
 /** Remove `node` unless it is or holds a pill; inside an element that holds
@@ -222,6 +223,63 @@ function $removeCommandsWithArguments(actionId: string): number {
     }
     if (removed > 0) $getRoot().selectEnd();
     return removed;
+}
+
+/** A pill node for `descriptor`. Two different actions whose titles collapse
+ *  to the same token get a numeric suffix, so the visible token (and the wire
+ *  `command` derived from it) stays unambiguous; repeated pills of the same
+ *  action keep the same token (deduped at send). Pills of `ignoreActionIds`
+ *  are about to be removed and do not count. Must be called inside an update
+ *  context. */
+function $createUniqueSlashCommandNode(descriptor: SlashCommandDescriptor, ignoreActionIds?: Set<string>): SlashCommandNode {
+    const existingPills = $collectSlashCommandDescriptors()
+        .filter(p => p.actionId !== descriptor.actionId && !ignoreActionIds?.has(p.actionId));
+    let commandName = descriptor.commandName;
+    let suffix = 2;
+    while (existingPills.some(p => p.commandName === commandName)) {
+        commandName = `${descriptor.commandName}-${suffix++}`;
+    }
+    return $createSlashCommandNode(
+        commandName,
+        descriptor.actionId,
+        descriptor.targetType,
+        descriptor.title,
+        descriptor.argumentHint,
+        descriptor.missing,
+        descriptor.persisted,
+    );
+}
+
+/** Remove a pill but not the text around it. The space that separated it from
+ *  the text after it goes too when nothing but whitespace (or the start of the
+ *  line) precedes it, so no double or leading space is left behind. Must be
+ *  called inside an update context. */
+function $removeSlashCommandKeepingText(pill: SlashCommandNode): void {
+    const previous = pill.getPreviousSibling();
+    const next = pill.getNextSibling();
+    pill.remove();
+    if (!$isTextNode(next) || $isSlashCommandNode(next)) return;
+    const separated = previous === null
+        || $isLineBreakNode(previous)
+        || ($isTextNode(previous) && !$isSlashCommandNode(previous) && /\s$/.test(previous.getTextContent()));
+    if (!separated) return;
+    const text = next.getTextContent();
+    if (!text.startsWith(' ')) return;
+    if (text.length > 1) next.setTextContent(text.slice(1));
+    else next.remove();
+}
+
+/** Put a pill of `descriptor` where the first pill of `actionIds` is, and
+ *  remove the other pills of those actions; the text around every one of them
+ *  stays. Returns false, changing nothing, when there is no such pill. Must
+ *  be called inside an update context. */
+function $replaceCommands(actionIds: Set<string>, descriptor: SlashCommandDescriptor): boolean {
+    const [first, ...rest] = $findSlashCommands(actionIds);
+    if (!first) return false;
+    first.replace($createUniqueSlashCommandNode(descriptor, actionIds));
+    for (const pill of rest) $removeSlashCommandKeepingText(pill);
+    $getRoot().selectEnd();
+    return true;
 }
 
 /** Build editor nodes for `text`, materializing known `/command` tokens as
@@ -407,6 +465,15 @@ export type LexicalEditorInputHandle = {
      * stay. Returns how many pills were removed; with none, nothing changes.
      */
     removeCommandsWithArguments: (actionId: string) => number;
+    /**
+     * Puts a pill of `descriptor` where the first pill of any of `actionIds`
+     * is, and removes the other pills of those actions. Unlike
+     * `removeCommandsWithArguments`, the text around them stays, so what the
+     * user typed for the old command now goes with the new one. Caret at the
+     * end. Returns false, changing nothing, when the editor holds no pill of
+     * those actions.
+     */
+    replaceCommands: (actionIds: string[], descriptor: SlashCommandDescriptor) => boolean;
     /** Returns the command pills currently in the editor, in document order. */
     getSlashCommands: () => SlashCommandDescriptor[];
     /**
@@ -628,21 +695,6 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
                             $deleteTrailingQuery(queryLength + 1); // +1 for the leading '/'
                         }
 
-                        // Resolve token collisions against pills already in the
-                        // editor: two different actions whose titles collapse to
-                        // the same token get a numeric suffix, so the visible
-                        // token (and the wire `command` derived from it) stays
-                        // unambiguous. Repeated pills of the SAME action keep
-                        // the same token (deduped at send).
-                        const existingPills = $collectSlashCommandDescriptors();
-                        let commandName = descriptor.commandName;
-                        let suffix = 2;
-                        while (existingPills.some(p =>
-                            p.commandName === commandName && p.actionId !== descriptor.actionId
-                        )) {
-                            commandName = `${descriptor.commandName}-${suffix++}`;
-                        }
-
                         // Separate the pill from preceding text when appending
                         // programmatically (the slash-menu flow already ends at
                         // the typed-`/` position, which follows whitespace).
@@ -652,15 +704,7 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
 
                         // Append the pill + a trailing space so the caret can
                         // continue typing after it.
-                        const slashNode = $createSlashCommandNode(
-                            commandName,
-                            descriptor.actionId,
-                            descriptor.targetType,
-                            descriptor.title,
-                            descriptor.argumentHint,
-                            descriptor.missing,
-                            descriptor.persisted,
-                        );
+                        const slashNode = $createUniqueSlashCommandNode(descriptor);
                         const spaceNode = $createTextNode(' ');
                         if (inPlace) {
                             const text = root.getTextContent();
@@ -743,6 +787,21 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
                         removed = $removeCommandsWithArguments(actionId);
                     }, { discrete: true });
                     return removed;
+                },
+                replaceCommands: (actionIds, descriptor) => {
+                    let replaced = false;
+                    // Discrete, so the swap is committed (and published to the
+                    // parent's value and pills) before this returns.
+                    editor.update(() => {
+                        replaced = $replaceCommands(new Set(actionIds), descriptor);
+                    }, { discrete: true });
+                    if (!replaced) return false;
+                    selectionRepairGenerationRef.current++;
+                    blurSelectionRef.current = null;
+                    editor.focus(() => { /* noop */ }, { defaultSelection: 'rootEnd' });
+                    // Pinned like a staged pill insert (see insertSlashCommand).
+                    pinnedCaretRef.current = 'end';
+                    return true;
                 },
                 getSlashCommands: () => {
                     let result: SlashCommandDescriptor[] = [];
@@ -847,15 +906,17 @@ const PlainTextSync: React.FC<{
             text = $getRoot().getTextContent();
             currentPills = $collectSlashCommandDescriptors();
         });
-        // Pills can only change together with the text (they ARE text), so a
-        // single text-echo guard covers both emissions.
-        if (text === lastEmitted.current) return;
-        lastEmitted.current = text;
-        onChange(text);
-        if (onPillsChange && (
-            lastEmittedPills.current === null ||
-            !slashDescriptorsEqual(currentPills, lastEmittedPills.current)
-        )) {
+        // Pills usually change together with the text (they ARE text), but
+        // `replaceCommands` can swap a pill for another action's with the same
+        // token, which changes the pills alone.
+        const pillsChanged = lastEmittedPills.current !== null
+            && !slashDescriptorsEqual(currentPills, lastEmittedPills.current);
+        if (text === lastEmitted.current && !pillsChanged) return;
+        if (text !== lastEmitted.current) {
+            lastEmitted.current = text;
+            onChange(text);
+        }
+        if (onPillsChange && (lastEmittedPills.current === null || pillsChanged)) {
             lastEmittedPills.current = currentPills;
             onPillsChange(currentPills);
         }

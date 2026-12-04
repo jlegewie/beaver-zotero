@@ -16,7 +16,9 @@ import {
     isLockedBuiltinAction,
 } from '../types/actionStorage';
 import { zoteroContextAtom } from './zoteroContext';
-import { isActionVisible, ActionContext } from '../utils/actionVisibility';
+import { preferencesRevisionAtom } from './preferences';
+import { getPref, setPref } from '../../src/utils/prefs';
+import { computeActionGroups, ActionContext, ActionGroup } from '../utils/actionVisibility';
 import {
     resolvePromptVariables,
     resolveTargetContext,
@@ -29,10 +31,9 @@ import {
     addCollectionsToCurrentMessageAtom,
     currentMessageCollectionsAtom,
     pendingPillInsertsAtom,
-    addItemsToCurrentMessageItemsAtom,
     messageItemDataRevisionAtom,
     currentMessageViewsAtom,
-    addViewsToCurrentMessageAtom,
+    attachCommandTargetsAtom,
     currentMessageContentAtom,
     currentMessagePillsAtom,
 } from './messageComposition';
@@ -333,21 +334,30 @@ export const actionContextAtom = atom<ActionContext>((get) => {
 });
 
 // ---------------------------------------------------------------------------
-// Derived: context-filtered actions
+// Derived: the actions that apply right now, grouped by what they act on
 // ---------------------------------------------------------------------------
 
-export const actionsForContextAtom = atom<Action[]>((get) => {
-    const actions = get(actionsAtom);
-    const ctx = get(actionContextAtom);
-    return actions.filter(a => isActionVisible(a, ctx));
-});
+export const actionGroupsAtom = atom<ActionGroup[]>((get) =>
+    computeActionGroups(get(actionsAtom), get(actionContextAtom)));
+
+/** Whether the homepage shows the actions for the current selection under the
+ *  message box. On unless turned off in Preferences › Actions. */
+export const showActionsTrayAtom = atom(
+    (get) => {
+        get(preferencesRevisionAtom);
+        return getPref('showActionsTray') !== false;
+    },
+    (_get, _set, show: boolean) => {
+        setPref('showActionsTray', show);
+    },
+);
 
 // ---------------------------------------------------------------------------
 // Bind an action to its targets the moment the user picks it.
 //
-// Shared by every surface that launches an action: the slash menu, the home
-// launcher, action suggestions, the library context menu, and the reader
-// toolbar. Picking an action attaches the items, collections, saved searches
+// Shared by every surface that launches an action: the slash menu, the
+// homepage actions tray and category lists, the library context menu, and the
+// reader toolbar. Picking an action attaches the items, collections, saved searches
 // or views its target type binds to, so what it will run on is visible in the
 // composer and can be edited — or removed — before sending. Nothing is
 // re-bound at send time.
@@ -374,6 +384,10 @@ export const resolveActionForStagingAtom = atom(
          *  overlay passes false: it carries its own attachment list, which the
          *  regenerate path extends on submit. */
         attachToComposer?: boolean;
+        /** Actions whose commands this one takes the place of: what they
+         *  attached and this one does not bind is removed (see
+         *  `attachCommandTargetsAtom`). */
+        replaces?: string[];
     }): SlashCommandDescriptor | null => {
         const { actionId, targetType, contextOverride, attachToComposer = true } = payload;
         const action = get(actionsAtom).find(a => a.id === actionId);
@@ -422,13 +436,16 @@ export const resolveActionForStagingAtom = atom(
         }
 
         if (attachToComposer) {
-            // Goes through the shared add path, so the targets are validated in
-            // the background like any other attachment the user adds.
-            if (items.length > 0) void set(addItemsToCurrentMessageItemsAtom, items);
-            // Merged rather than replaced: the composer may already carry
-            // collections the user attached.
-            if (collections.length > 0) set(addCollectionsToCurrentMessageAtom, collections);
-            if (views.length > 0) set(addViewsToCurrentMessageAtom, views);
+            set(attachCommandTargetsAtom, {
+                actionId: action.id,
+                items,
+                collections,
+                views,
+                // Bound without a target type, the action runs on items the
+                // input already carries: nothing is attached, but they stay.
+                using: targetType ? undefined : contextOverride?.items,
+                replaces: payload.replaces,
+            });
         }
 
         set(markActionUsedAtom, action.id);
@@ -445,8 +462,8 @@ export const resolveActionForStagingAtom = atom(
 // ---------------------------------------------------------------------------
 // Stage an action as a /command pill in the chat input.
 //
-// Used by the surfaces that do not own an editor handle (home launcher, action
-// suggestions, library context menu, reader toolbar): the pill is handed to
+// Used by the surfaces that do not own an editor handle (homepage actions tray
+// and category lists, library context menu, reader toolbar): the pill is handed to
 // InputArea via `pendingPillInsertsAtom`, which inserts it. The user submits
 // the message themselves. The slash menu owns its editor, so it calls
 // `resolveActionForStagingAtom` and inserts the pill itself.
@@ -469,25 +486,41 @@ export const stageActionPillAtom = atom(
         selectText?: string;
         /** Actions whose pills this one replaces (see `PendingPillInsert`). */
         replaceActionIds?: string[];
+        /** Take the place of every /command in the chat input, keeping the text
+         *  the user wrote around them, and of those still waiting to be
+         *  inserted, which are dropped. What they attached and this one does
+         *  not bind is removed. */
+        replaceStaged?: boolean;
     }): boolean => {
+        const queued = get(pendingPillInsertsAtom);
+        const swapActionIds = payload.replaceStaged
+            ? [...new Set([
+                ...get(currentMessagePillsAtom).map(pill => pill.actionId),
+                ...queued.map(insert => insert.descriptor.actionId),
+            ])]
+            : [];
         const descriptor = set(resolveActionForStagingAtom, {
             actionId: payload.actionId,
             targetType: payload.targetType,
             fallbackTitle: payload.fallbackTitle,
             contextOverride: payload.contextOverride,
+            replaces: swapActionIds,
         });
         if (!descriptor) return false;
         // Queue rather than replace: an editor claims a pill on a timer, so one
         // staged moments ago may still be waiting, and dropping it would lose an
         // action the user launched whose targets are already attached.
         set(pendingPillInsertsAtom, [
-            ...get(pendingPillInsertsAtom),
+            // Commands still queued that this pick takes the place of never
+            // reach the editor.
+            ...(payload.replaceStaged ? [] : queued),
             {
                 descriptor,
                 targetWindow: payload.targetWindow,
                 argumentText: payload.argumentText,
                 selectText: payload.selectText,
                 replaceActionIds: payload.replaceActionIds,
+                ...(swapActionIds.length > 0 ? { swapActionIds } : {}),
             },
         ]);
         return true;
