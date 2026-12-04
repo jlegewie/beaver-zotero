@@ -35,6 +35,8 @@ import {
     currentMessageViewsAtom,
     attachCommandTargetsAtom,
     currentMessagePillsAtom,
+    stagedCommandAttachmentsAtom,
+    automaticMessageItemKeysAtom,
 } from './messageComposition';
 import { CollectionReference, collectionReferenceKey } from '@beaver/agent-core/types/zotero';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
@@ -278,8 +280,27 @@ export const markActionUsedAtom = atom(
 // Derived: action context (Zotero state + manually attached items)
 // ---------------------------------------------------------------------------
 
+/**
+ * Attached items the user did not attach: the Zotero selection's, added when
+ * the chat opened, and those a /command still in the input (or waiting to be
+ * inserted) added. A command the user deleted leaves its record behind, so
+ * only the commands still staged count.
+ */
+const autoAttachedItemKeysAtom = atom<ReadonlySet<string>>((get) => {
+    const staged = get(stagedCommandAttachmentsAtom);
+    const actionIds = new Set([
+        ...get(currentMessagePillsAtom).map(pill => pill.actionId),
+        ...get(pendingPillInsertsAtom).map(insert => insert.descriptor.actionId),
+    ]);
+    return new Set([
+        ...get(automaticMessageItemKeysAtom),
+        ...[...actionIds].flatMap(id => staged[id]?.items ?? []),
+    ]);
+});
+
 export const actionContextAtom = atom<ActionContext>((get) => {
     const zotero = get(zoteroContextAtom);
+    const autoAttachedItemKeys = get(autoAttachedItemKeysAtom);
     const searchableLibraryIds = get(searchableLibraryIdsAtom);
     // Recompute once attached items load their data, so labels derived from
     // this context replace their placeholders.
@@ -312,7 +333,7 @@ export const actionContextAtom = atom<ActionContext>((get) => {
         || selectedLibraryIds.length !== libraryView.selectedLibraryIds.length;
 
     if (!itemsChanged && !libraryViewChanged) {
-        return { zotero, manualItems: get(currentMessageItemsAtom) };
+        return { zotero, manualItems: get(currentMessageItemsAtom), autoAttachedItemKeys };
     }
 
     return {
@@ -330,6 +351,7 @@ export const actionContextAtom = atom<ActionContext>((get) => {
                 : libraryView,
         },
         manualItems: get(currentMessageItemsAtom),
+        autoAttachedItemKeys,
     };
 });
 
@@ -403,6 +425,9 @@ export const resolveActionForStagingAtom = atom(
          *  attached and this one does not bind is removed (see
          *  `attachCommandTargetsAtom`). */
         replaces?: string[];
+        /** Attached items the user did not attach that this pick's targets
+         *  take the place of; removed unless the action binds them. */
+        releases?: Zotero.Item[];
     }): SlashCommandDescriptor | null => {
         const { actionId, targetType, contextOverride, attachToComposer = true } = payload;
         const action = get(actionsAtom).find(a => a.id === actionId);
@@ -460,6 +485,7 @@ export const resolveActionForStagingAtom = atom(
                 // input already carries: nothing is attached, but they stay.
                 using: targetType ? undefined : contextOverride?.items,
                 replaces: payload.replaces,
+                releases: payload.releases,
             });
         }
 
@@ -506,6 +532,9 @@ export const stageActionPillAtom = atom(
          *  inserted, which are dropped. What they attached and this one does
          *  not bind is removed. */
         replaceStaged?: boolean;
+        /** With `replaceStaged`: attached items the user did not attach that
+         *  the binding's selection takes the place of (see `ActionBinding`). */
+        releases?: Zotero.Item[];
     }): boolean => {
         const queued = get(pendingPillInsertsAtom);
         const swapActionIds = payload.replaceStaged
@@ -520,6 +549,7 @@ export const stageActionPillAtom = atom(
             fallbackTitle: payload.fallbackTitle,
             contextOverride: payload.contextOverride,
             replaces: swapActionIds,
+            releases: payload.replaceStaged ? payload.releases : undefined,
         });
         if (!descriptor) return false;
         // Queue rather than replace: an editor claims a pill on a timer, so one

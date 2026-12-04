@@ -18,7 +18,10 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
     return {
         currentMessageItemsAtom: atom<unknown[]>([]),
         currentMessageCollectionsAtom: atom<unknown[]>([]),
-        pendingPillInsertsAtom: atom<unknown[]>([]),
+        pendingPillInsertsAtom: atom<any[]>([]),
+        currentMessagePillsAtom: atom<any[]>([]),
+        stagedCommandAttachmentsAtom: atom<Record<string, any>>({}),
+        automaticMessageItemKeysAtom: atom<Set<string>>(new Set<string>()),
         messageItemDataRevisionAtom: atom(0),
     };
 });
@@ -73,6 +76,12 @@ vi.mock('../../../react/types/actionStorage', () => ({
 // =============================================================================
 
 import { actionContextAtom } from '../../../react/atoms/actions';
+import {
+    automaticMessageItemKeysAtom,
+    currentMessagePillsAtom,
+    pendingPillInsertsAtom,
+    stagedCommandAttachmentsAtom,
+} from '../../../react/atoms/messageComposition';
 import { zoteroContextAtom } from '../../../react/atoms/zoteroContext';
 import { searchableLibraryIdsAtom } from '../../../react/atoms/profile';
 
@@ -265,5 +274,36 @@ describe('actionContextAtom collection exclusion', () => {
         store.set(zoteroContextAtom, zotero);
 
         expect(store.get(actionContextAtom).zotero).toBe(zotero);
+    });
+});
+
+describe('actionContextAtom auto-attached items', () => {
+    let store: ReturnType<typeof createStore>;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        store = createStore();
+        store.set(zoteroContextAtom, zoteroContext([]));
+        store.set(stagedCommandAttachmentsAtom, {
+            'custom-1': { items: ['1-AAAAAAAA'], collections: [], views: [] },
+            'custom-2': { items: ['1-BBBBBBBB'], collections: [], views: [] },
+            'custom-3': { items: ['1-CCCCCCCC'], collections: [], views: [] },
+        });
+    });
+
+    it('names the selection\'s items and those of commands in the input or waiting to be inserted', () => {
+        store.set(automaticMessageItemKeysAtom, new Set(['1-SSSSSSSS']));
+        store.set(currentMessagePillsAtom, [{ actionId: 'custom-1' }]);
+        store.set(pendingPillInsertsAtom, [{ descriptor: { actionId: 'custom-2' } }]);
+
+        expect([...store.get(actionContextAtom).autoAttachedItemKeys ?? []])
+            .toEqual(['1-SSSSSSSS', '1-AAAAAAAA', '1-BBBBBBBB']);
+    });
+
+    it('does not count items of a command the user deleted from the input', () => {
+        // custom-3's record outlives its deleted pill; its items are the user's now.
+        store.set(currentMessagePillsAtom, [{ actionId: 'custom-1' }]);
+
+        expect(store.get(actionContextAtom).autoAttachedItemKeys?.has('1-CCCCCCCC')).toBe(false);
     });
 });

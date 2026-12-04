@@ -780,6 +780,14 @@ describe('stageActionPillAtom', () => {
         expect(attachCommandTargetsMock.mock.calls[0][0]).toMatchObject({ items: [], using: [file] });
     });
 
+    it('releases the items the selection takes the place of only when replacing the staged commands', () => {
+        const store = makeStore();
+        const previous = { libraryID: 1, key: 'OLD1' };
+        store.set(stageActionPillAtom, { actionId: 'custom-1', targetType: 'items', releases: [previous] as any, replaceStaged: true });
+        store.set(stageActionPillAtom, { actionId: 'custom-1', targetType: 'items', releases: [previous] as any });
+        expect(attachCommandTargetsMock.mock.calls.map(([payload]) => payload.releases)).toEqual([[previous], undefined]);
+    });
+
     it('adds to the commands in the input unless asked to take their place', () => {
         const store = makeStore([summarizeAction, critiqueAction]);
         store.set(currentMessagePillsAtom, [{ commandName: 'summarize', actionId: 'custom-1' }]);

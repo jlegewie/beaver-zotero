@@ -27,6 +27,7 @@ import {
 import { getDisplayNameFromItem } from './sourceUtils';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { readOrFallback } from '../../src/utils/zoteroDataLoading';
+import { getItemKey } from '../../src/utils/zoteroItemUtils';
 
 // ---------------------------------------------------------------------------
 // ActionContext — combines Zotero state with manually-attached message items
@@ -35,6 +36,10 @@ import { readOrFallback } from '../../src/utils/zoteroDataLoading';
 export interface ActionContext {
     zotero: ZoteroContext;
     manualItems: Zotero.Item[];  // from currentMessageItemsAtom
+    /** Keys (`libraryID-key`) of the attached items the user did not attach:
+     *  the Zotero selection's, added when the chat opened, and those a
+     *  /command still in the input added. */
+    autoAttachedItemKeys?: ReadonlySet<string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -108,6 +113,10 @@ export interface ActionBinding {
      *  a target type, the attached items the action runs on: nothing is added,
      *  but a pick that takes the place of another keeps them. */
     items?: Zotero.Item[];
+    /** Attached items the user did not attach that this binding's selection
+     *  takes the place of. A pick that replaces the staged commands removes
+     *  them from the input. */
+    releases?: Zotero.Item[];
 }
 
 export interface ActionGroup {
@@ -141,8 +150,8 @@ export function getIconInfoForItem(item: Zotero.Item): GroupIconInfo | undefined
 /** Check if two item sets are identical by libraryID-key */
 function sameItemSet(a: Zotero.Item[], b: Zotero.Item[]): boolean {
     if (a.length !== b.length) return false;
-    const keys = new Set(a.map(i => `${i.libraryID}-${i.key}`));
-    return b.every(i => keys.has(`${i.libraryID}-${i.key}`));
+    const keys = new Set(a.map(getItemKey));
+    return b.every(i => keys.has(getItemKey(i)));
 }
 
 /** Items an action can use at all (supported, not in the trash). */
@@ -175,6 +184,12 @@ function itemGroup(
  * global entry would bind to nothing and silently drop the selection it was
  * meant to run on. The selected-items group is skipped when it is the same
  * set as the attached items.
+ *
+ * When the user attached none of the attached items (the selection added
+ * them when the chat opened, or a staged /command did), a different selection
+ * comes before them: selecting other items and picking an action again runs it
+ * on the new selection, and its binding releases those items. Items the user
+ * attached themselves keep the attached group ahead of the selection.
  */
 export function computeActionGroups(allActions: Action[], ctx: ActionContext): ActionGroup[] {
     const groups: ActionGroup[] = [];
@@ -208,27 +223,39 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     // --- Items attached to the message. An action taking them as they are
     // adds nothing; one that needs their paper or file attaches it.
     const manual = usableItems(ctx.manualItems);
-    if (manual.length > 0) {
-        push(itemGroup('manual', manual, allActions, getManualLabels(manual), action => {
+    const manualGroup = manual.length > 0
+        ? itemGroup('manual', manual, allActions, getManualLabels(manual), action => {
             const resolved = resolveItemTargets(action.targets, manual);
             const manualIds = new Set(manual.map(i => i.id));
             if (resolved.items.every(i => manualIds.has(i.id))) return { items: resolved.items };
             return { targetType: resolved.targetType ?? undefined, items: resolved.items };
-        }));
-    }
+        })
+        : null;
 
     // --- Selected items
-    if (ctx.zotero.type === 'items_selected') {
-        const selected = usableItems(ctx.zotero.selectedItems);
-        if (selected.length > 0 && !sameItemSet(manual, selected)) {
-            push(itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected) }, action => {
-                const resolved = resolveItemTargets(action.targets, selected);
-                return {
-                    targetType: resolved.targetType ?? undefined,
-                    items: resolved.items.slice(0, MAX_BOUND_SELECTED_ITEMS),
-                };
-            }));
-        }
+    const selected = ctx.zotero.type === 'items_selected' ? usableItems(ctx.zotero.selectedItems) : [];
+    const autoAttachedKeys = ctx.autoAttachedItemKeys;
+    // Attached items the user did not attach give way to a different selection.
+    const selectionFirst = !!autoAttachedKeys && manual.every(i => autoAttachedKeys.has(getItemKey(i)));
+    const selectedGroup = selected.length > 0 && !sameItemSet(manual, selected)
+        ? itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected) }, action => {
+            const resolved = resolveItemTargets(action.targets, selected);
+            const selectedKeys = new Set(selected.map(getItemKey));
+            const releases = selectionFirst ? manual.filter(i => !selectedKeys.has(getItemKey(i))) : [];
+            return {
+                targetType: resolved.targetType ?? undefined,
+                items: resolved.items.slice(0, MAX_BOUND_SELECTED_ITEMS),
+                ...(releases.length > 0 ? { releases } : {}),
+            };
+        })
+        : null;
+
+    if (selectionFirst) {
+        push(selectedGroup);
+        push(manualGroup);
+    } else {
+        push(manualGroup);
+        push(selectedGroup);
     }
 
     // --- Selected collections, saved searches or views

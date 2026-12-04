@@ -141,6 +141,49 @@ describe('attached items', () => {
         const groups = computeActionGroups(ALL, context({ type: 'items_selected', selectedItems: [item] }, [item]));
         expect(groups.map(g => g.id)).toEqual(['manual', 'global']);
     });
+
+    it('gives way to a different selection when the user attached none of them', () => {
+        const previous = paper();
+        const next = paper();
+        const ctx = {
+            ...context({ type: 'items_selected', selectedItems: [next] }, [previous]),
+            autoAttachedItemKeys: new Set([`${previous.libraryID}-${previous.key}`]),
+        };
+        const groups = computeActionGroups(ALL, ctx);
+        expect(groups.map(g => g.id)).toEqual(['selected', 'manual', 'global']);
+        // The selection takes their place, so the binding releases them.
+        expect(bindingForAction(TAG, groups)).toEqual({ targetType: 'items', items: [next], releases: [previous] });
+    });
+
+    it('releases only what the new selection leaves out', () => {
+        const kept = paper();
+        const previous = paper();
+        const ctx = {
+            ...context({ type: 'items_selected', selectedItems: [kept, paper()] }, [kept, previous]),
+            autoAttachedItemKeys: new Set([kept, previous].map(i => `${i.libraryID}-${i.key}`)),
+        };
+        expect(bindingForAction(TAG, computeActionGroups(ALL, ctx)).releases).toEqual([previous]);
+    });
+
+    it('stays ahead of the selection when the user attached any of them', () => {
+        const auto = paper();
+        const fromUser = paper();
+        const selected = paper();
+        const ctx = {
+            ...context({ type: 'items_selected', selectedItems: [selected] }, [auto, fromUser]),
+            autoAttachedItemKeys: new Set([`${auto.libraryID}-${auto.key}`]),
+        };
+        const groups = computeActionGroups(ALL, ctx);
+        expect(groups.map(g => g.id)).toEqual(['manual', 'selected', 'global']);
+        expect(bindingForAction(TAG, groups)).toEqual({ items: [auto, fromUser] });
+        expect(groups[1].bind(TAG).releases).toBeUndefined();
+    });
+
+    it('still binds them when nothing else is selected', () => {
+        const previous = paper();
+        const ctx = { ...context({}, [previous]), autoAttachedItemKeys: new Set([`${previous.libraryID}-${previous.key}`]) };
+        expect(bindingForAction(TAG, computeActionGroups(ALL, ctx))).toEqual({ items: [previous] });
+    });
 });
 
 describe('no context', () => {
