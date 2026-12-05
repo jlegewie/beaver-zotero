@@ -19,7 +19,7 @@ import AdvancedSection from "./AdvancedSection";
 import PermissionsSection from "./PermissionsSection";
 import LibraryAccessList from "./LibraryAccessList";
 import BackgroundProcessingSection from "./BackgroundProcessingSection";
-import LibraryLinkSection from "./LibraryLinkSection";
+import LibraryAccessSection from "./libraryAccess/LibraryAccessSection";
 import CloudFeaturesBanner from "./CloudFeaturesBanner";
 import { chatLineSpacingAtom, CHAT_LINE_SPACING, type ChatLineSpacing } from '../../atoms/preferences';
 
@@ -558,7 +558,7 @@ const PreferencePage: React.FC = () => {
 
                         <BackgroundProcessingSection />
 
-                        <LibraryLinkSection />
+                        <LibraryAccessSection />
                     </>
                 )}
 
