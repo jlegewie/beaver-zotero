@@ -35,9 +35,10 @@ import {
 import AgentActionItemButtons from '../AgentActionItemButtons';
 import { DestinationBar, destinationLabel, destinationOf, type Destination } from '../ImportItemsPreview';
 import { RunArtifactCard, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
-import { paperPdfStates, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
+import { importCardLine, paperPdfStates, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { PdfRecoveryCardData } from '../pdfRecovery/usePdfRecoveryCard';
 import { CITATIONS_TOOLCALL_ID, countImports, importCardHeading, importStatus, rowPdfView, type RowPdfView } from './importCardRows';
+import { ImportLibraryPrompt } from './ImportLibraryPrompt';
 import { ImportPdfTray } from './ImportPdfTray';
 import { ImportRowPdf } from './ImportRowPdf';
 import { useImportReference } from './useImportActions';
@@ -267,6 +268,8 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const recovery = pdfRecovery?.model ?? null;
     const heading = importCardHeading(counts, { importing, pdfs: importedPdfs?.summary });
     const pdfStates = useMemo(() => paperPdfStates(recovery), [recovery]);
+    const line = importCardLine(recovery, pdfRecovery?.connectLibrary ?? 0);
+    const libraryName = pdfRecovery?.libraryName;
     const busy = importing > 0;
 
     /**
@@ -415,6 +418,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                                         recovery: key ? pdfStates.get(key) : undefined,
                                         library: key ? importedPdfs?.byItem.get(key) ?? matchedPdfs?.byItem.get(key) : undefined,
                                         onlineUrl: referenceFor(action).open_access_url,
+                                        libraryName,
                                     })}
                                     destination={sharedDestination ? undefined : destinations.get(action.id)?.destination}
                                     cardKey={cardKey}
@@ -446,8 +450,12 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
             </div>
             {/* Rows show each PDF while the card is open; a running check keeps
                 the tray, whose Show window brings its window back. */}
-            {(!expanded || recovery?.state === 'checking') && recovery && pdfRecovery && (
+            {line === 'tray' && (!expanded || recovery?.state === 'checking') && recovery && pdfRecovery && (
                 <ImportPdfTray cardKey={pdfRecovery.cardKey} model={recovery} />
+            )}
+            {/* Without a library connected: one line offering to connect one, in the tray's place. */}
+            {line === 'connect' && !expanded && pdfRecovery && (
+                <ImportLibraryPrompt count={pdfRecovery.connectLibrary} />
             )}
         </div>
     );

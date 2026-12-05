@@ -33,6 +33,14 @@
  * down closes it again (`closeSite`). Every unattended download from a site
  * is spaced out (`reserveSiteRequest`), or it starts refusing them.
  *
+ * The user's library (`library/`), when one is connected, is a target of its
+ * own beside the sites, named `library` in a job's items: papers no free
+ * source gave. Its part of a job comes first, in its own cookie container
+ * and its own queue: a sign-in window when the library needs one, then the
+ * papers whose library attempt met a site check, downloaded in that window,
+ * then the rest in the background. The sites' checks follow in a window of
+ * their own.
+ *
  * Any host that answers an unattended download with a bot check, recovery
  * site or not, is skipped by the others for a while (`noteChallenge`):
  * asking again only meets the check again, and counts against the user.
@@ -47,7 +55,10 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
-import type { CheckWindow } from './checkWindow';
+import type { CheckWindow, PageWindow } from './checkWindow';
+import type { LibraryAccess } from './library/access';
+import { LIBRARY_TARGET_ID } from './library/link';
+import { LIBRARY_FALLBACK_NAME } from './library/types';
 import { hostOfUrl } from './pageResponses';
 import { leadsToSite, pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
 
@@ -103,6 +114,7 @@ export interface PdfRecoveryItemSnapshot extends PdfRecoveryJobItem {
 
 /** The site whose check a job waits on, and its place among the job's sites. */
 export interface PdfRecoveryCheckingSite {
+    /** The site's host, or `library`. */
     host: string;
     name: string;
     /** 1-based. */
@@ -110,6 +122,8 @@ export interface PdfRecoveryCheckingSite {
     count: number;
     /** The window downloads the site's PDFs itself (step 3), not only its check. */
     downloads?: boolean;
+    /** The library's window, where the user signs in. */
+    signIn?: boolean;
 }
 
 export interface PdfRecoveryJobSnapshot {
@@ -119,6 +133,8 @@ export interface PdfRecoveryJobSnapshot {
     items: PdfRecoveryItemSnapshot[];
     /** While `checking`: the site whose check the job waits on. */
     checking?: PdfRecoveryCheckingSite;
+    /** The library's sign-in window ran out of time; its papers wait. */
+    signInTimedOut?: boolean;
 }
 
 /** What one download did. */
@@ -142,6 +158,10 @@ export interface PdfRecoveryDeps {
      * window goes; a failure resolves as `failed`.
      */
     fetch(item: PdfRecoveryJobItem, site: PdfRecoverySite, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
+    /** The user's library, when the plugin has one to offer. */
+    library?: LibraryAccess;
+    /** Get one paper's PDF through the library, in the library's window `window`. */
+    fetchLibrary?(item: PdfRecoveryJobItem, signal: AbortSignal, options: { window: PageWindow }): Promise<PdfRecoveryFetchResult>;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -160,7 +180,7 @@ export class InstancePdfRecovery {
     /** Settles when the job started last ends: one job runs at a time. */
     private jobTurn: Promise<void> = Promise.resolve();
     /** Job key → its check window, while open. */
-    private windows = new Map<string, CheckWindow>();
+    private windows = new Map<string, PageWindow>();
     /** Sites only the check window gets PDFs from (step 3), this session. */
     private windowSites = new Set<string>();
     private nextRequestAt = new Map<string, number>();
@@ -196,8 +216,9 @@ export class InstancePdfRecovery {
      */
     start(key: string, items: PdfRecoveryJobItem[]): PdfRecoveryJobSnapshot | null {
         const refKey = (item: PdfRecoveryItemRef) => `${item.libraryId}-${item.itemKey}`;
+        const libraryConnected = !!this.deps.library?.connected();
         const wanted = new Map(items.flatMap((item) => {
-            const copies = siteCopies([item, ...(item.fallbacks ?? [])]);
+            const copies = targetCopies([item, ...(item.fallbacks ?? [])], libraryConnected);
             if (copies.length === 0) return [];
             const [first, ...rest] = copies;
             const wantedItem: PdfRecoveryItemSnapshot = {
@@ -228,17 +249,31 @@ export class InstancePdfRecovery {
     cancel(key: string): void {
         const job = this.jobs.get(key);
         if (!job || job.phase !== 'checking') return;
+        const signingIn = this.isSigningIn(key);
         job.phase = 'cancelled';
         job.checking = undefined;
         // A download in flight ends with the job: its paper waits for the next offer.
         for (const item of job.items) if (item.state === 'downloading') item.state = 'waiting';
         this.publish(job);
+        // The library's sign-in window is the library's until the sign-in ends.
+        if (!this.windows.has(key) && signingIn) this.deps.library?.closeWindow();
         this.windows.get(key)?.close();
     }
 
     /** Bring a job's check window to the front. */
     focus(key: string): void {
-        this.windows.get(key)?.focus();
+        const window = this.windows.get(key);
+        if (window) window.focus();
+        else if (this.isSigningIn(key)) this.deps.library?.focusWindow();
+    }
+
+    private isSigningIn(key: string): boolean {
+        return !!this.jobs.get(key)?.checking?.signIn;
+    }
+
+    /** The user's library, when one is offered. */
+    get library(): LibraryAccess | undefined {
+        return this.deps.library;
     }
 
     /**
@@ -344,6 +379,7 @@ export class InstancePdfRecovery {
     dispose(): void {
         this.disposed = true;
         this.abort.abort();
+        this.deps.library?.dispose();
         for (const window of this.windows.values()) window.close();
         this.windows.clear();
         for (const job of this.jobs.values()) {
@@ -374,8 +410,15 @@ export class InstancePdfRecovery {
         // A paper its site does not give moves on to its next site (`fail`),
         // which a later pass takes when this one did not.
         let sites = this.waitingSites(job);
-        while (sites.length > 0) {
+        while (sites.length > 0 || this.hasWaitingLibrary(job)) {
             const siteAtStart = new Map(job.items.filter((item) => item.state === 'waiting').map((item) => [item, item.siteHost]));
+            // The library's part first: its window is the sign-in, which the user expects first.
+            if (this.hasWaitingLibrary(job)) {
+                await this.runLibrary(job);
+                if (!this.current(job)) return;
+                if (job.checkLeft) break;
+                sites = this.waitingSites(job);
+            }
             // Step 1 (and 3) first, for every site not known to let downloads through.
             const windowed = sites.filter((site) => this.needsWindow(site));
             const passed = await this.useWindow(job, windowed);
@@ -400,6 +443,97 @@ export class InstancePdfRecovery {
     private waitingSites(job: Job): PdfRecoverySite[] {
         return [...new Set(job.items.filter((item) => item.state === 'waiting').map((item) => item.siteHost))]
             .flatMap((host) => pdfRecoverySite(host) ?? []);
+    }
+
+    private hasWaitingLibrary(job: Job): boolean {
+        return job.items.some((item) => item.state === 'waiting' && item.siteHost === LIBRARY_TARGET_ID);
+    }
+
+    /**
+     * The job's library papers, all in the library's window: the user asked
+     * for them, and only a window gets past most publishers' checks. A
+     * sign-in first when the library needs one. A window the user closes, or
+     * whose time runs out, leaves the papers waiting.
+     */
+    private async runLibrary(job: Job): Promise<void> {
+        const library = this.deps.library;
+        const waiting = () => job.items.filter((item) => item.state === 'waiting' && item.siteHost === LIBRARY_TARGET_ID);
+        if (!library?.connected() || !this.deps.fetchLibrary) {
+            for (const entry of waiting()) this.setItem(job, entry, 'failed');
+            return;
+        }
+        const fetchLibrary = this.deps.fetchLibrary;
+        const name = library.name() ?? LIBRARY_FALLBACK_NAME;
+        const papers = waiting();
+        job.signInTimedOut = undefined;
+        // Counted in the window's progress from the start, not as each one's turn comes.
+        library.expect(papers);
+        // Held from now, so no import queues behind a sign-in already due.
+        if (library.state() !== 'live') library.holdForSignIn();
+        try {
+            await library.exclusive(async () => {
+                let window: PageWindow | null = null;
+                try {
+                    if (!this.current(job)) return;
+                    // At its turn: an import ahead of it may have found the sign-in expired, or got through.
+                    if (library.state() === 'live') library.releaseSignIn();
+                    else {
+                        const url = library.signInLink();
+                        if (!url) return;
+                        this.setChecking(job, { host: LIBRARY_TARGET_ID, name, index: 1, count: 1, signIn: true });
+                        const { outcome, window: opened } = await library.signInHere(url);
+                        window = opened?.window ?? null;
+                        if (window) this.windows.set(job.key, window);
+                        if (outcome === 'closed' || outcome === 'timed_out') {
+                            job.checkLeft = true;
+                            if (outcome === 'timed_out') job.signInTimedOut = true;
+                            return;
+                        }
+                    }
+                    for (const entry of papers) {
+                        if (!this.current(job)) return;
+                        if (entry.state !== 'waiting') continue;
+                        const url = await this.deps.checkUrl(entry);
+                        if (!url) {
+                            this.fail(job, entry);
+                            continue;
+                        }
+                        if (!window) {
+                            // Blank: the attempt loads the paper itself, admitted and paced, once it watches the window's responses.
+                            window = library.openWindow('about:blank').window;
+                            this.windows.set(job.key, window);
+                        }
+                        this.setChecking(job, { host: LIBRARY_TARGET_ID, name, index: 1, count: 1, downloads: true });
+                        window.keepOpen();
+                        this.setItem(job, entry, 'downloading');
+                        const result = await fetchLibrary(entry, window.signal, { window });
+                        if (!this.current(job)) return;
+                        if (result.status === 'added') {
+                            entry.attachmentKey = result.attachmentKey;
+                            this.setItem(job, entry, 'added');
+                        } else if (window.signal.aborted) {
+                            // The user closed it, or its time ran out: the paper waits.
+                            this.setItem(job, entry, 'waiting');
+                            job.checkLeft = true;
+                            return;
+                        } else {
+                            this.fail(job, entry);
+                        }
+                    }
+                } finally {
+                    library.releaseSignIn();
+                    window?.close();
+                    if (window && this.windows.get(job.key) === window) this.windows.delete(job.key);
+                    if (this.current(job)) {
+                        job.phase = 'downloading';
+                        job.checking = undefined;
+                        this.publish(job);
+                    }
+                }
+            });
+        } finally {
+            library.unexpect(papers);
+        }
     }
 
     /** Whether the site's papers start in the check window: unless a download got through recently. */
@@ -473,7 +607,13 @@ export class InstancePdfRecovery {
         try {
             for (const [index, site] of sites.entries()) {
                 if (!this.current(job)) return passed;
-                this.setChecking(job, site, index + 1, sites.length);
+                this.setChecking(job, {
+                    host: site.host,
+                    name: site.name,
+                    index: index + 1,
+                    count: sites.length,
+                    ...(this.windowSites.has(site.host) ? { downloads: true } : {}),
+                });
                 const downloads = this.windowSites.has(site.host);
                 // The site's first waiting paper shows its check. A paper
                 // that went away, or whose page leads to another site,
@@ -590,15 +730,9 @@ export class InstancePdfRecovery {
         }
     }
 
-    private setChecking(job: Job, site: PdfRecoverySite, index: number, count: number): void {
+    private setChecking(job: Job, checking: PdfRecoveryCheckingSite): void {
         job.phase = 'checking';
-        job.checking = {
-            host: site.host,
-            name: site.name,
-            index,
-            count,
-            ...(this.windowSites.has(site.host) ? { downloads: true } : {}),
-        };
+        job.checking = checking;
         this.publish(job);
     }
 
@@ -647,6 +781,7 @@ export class InstancePdfRecovery {
             phase: job.phase,
             items: job.items.map((item) => ({ ...item })),
             ...(job.checking && job.phase === 'checking' ? { checking: { ...job.checking } } : {}),
+            ...(job.signInTimedOut && job.phase !== 'checking' ? { signInTimedOut: true } : {}),
         };
     }
 
@@ -662,11 +797,16 @@ export class InstancePdfRecovery {
 
 /**
  * The copies a card asked for, as the job keeps them: on a recovery site, a
- * page only if it leads there, once per site.
+ * page only if it leads there, once per site; the library, while one is
+ * connected, as itself.
  */
-function siteCopies(copies: PdfRecoverySiteCopy[]): PdfRecoverySiteCopy[] {
+function targetCopies(copies: PdfRecoverySiteCopy[], libraryConnected: boolean): PdfRecoverySiteCopy[] {
     const kept = new Map<string, PdfRecoverySiteCopy>();
     for (const copy of copies) {
+        if (copy.siteHost === LIBRARY_TARGET_ID) {
+            if (libraryConnected) kept.set(LIBRARY_TARGET_ID, { siteHost: LIBRARY_TARGET_ID });
+            continue;
+        }
         const site = pdfRecoverySite(copy.siteHost);
         if (!site || kept.has(site.host)) continue;
         kept.set(site.host, {

@@ -134,6 +134,8 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // parked cards of a resume stopped before it ran, and would answer a closed run.
 // pdf_recovery is declaration-only because only a client that renders the
 // recovery card can be named in the create_items result.
+// library_access is declaration-only because only a client that offers the
+// library's sign-in on that card can be named in the create_items result.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -175,6 +177,7 @@ const DECLARATION_ONLY_FEATURES = [
     'table_fill_trial',
     'stop_closes_parked_run',
     'pdf_recovery',
+    'library_access',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every
@@ -271,13 +274,14 @@ describe('client feature declaration (Lane C)', () => {
         expect(resolveClientIdentity().clientFeatures.slice().sort()).toEqual(EXPECTED_DECLARED_FEATURES);
     });
 
-    it('leaves out pdf_recovery on a Zotero that cannot show the check window', async () => {
+    it('leaves out pdf_recovery and library_access on a Zotero that cannot show the check window', async () => {
         const zotero = (globalThis as any).Zotero;
         expect(zotero.VersionHeader?.getPlainFirefoxUA).toBeUndefined();
         const { registerZoteroClientIdentity } = await import('../../../src/services/zoteroClientIdentity');
         registerZoteroClientIdentity();
         const declared = resolveClientIdentity().clientFeatures;
         expect(declared).not.toContain('pdf_recovery');
+        expect(declared).not.toContain('library_access');
         expect(declared).toContain('item_import_v2');
     });
 

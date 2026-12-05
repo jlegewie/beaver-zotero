@@ -3315,6 +3315,13 @@ export const CLIENT_FEATURES = {
      * model about that card instead of leaving the PDFs unexplained.
      */
     PDF_RECOVERY: 'pdf_recovery',
+    /**
+     * The client can get paywalled PDFs through the user's library once they
+     * sign in from the import card. A failed fetch reports `needs_sign_in`
+     * when the library asked for a sign-in, and the `create_items` result
+     * tells the model the PDF may come after the user signs in there.
+     */
+    LIBRARY_ACCESS: 'library_access',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

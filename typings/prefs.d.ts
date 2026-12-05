@@ -96,6 +96,11 @@ declare namespace _ZoteroTypes {
       "tables.openAfterCreate": boolean;
       "tables.fillWaitSeconds": number;
       "cloudPreparationConsent": string;
+      "libraryAccessLink": string;
+      "libraryAccessName": string;
+      "libraryAccessConfirmed": boolean;
+      "libraryAccessDaily": string;
+      "libraryAccessPromptDismissed": boolean;
     };
   }
 }

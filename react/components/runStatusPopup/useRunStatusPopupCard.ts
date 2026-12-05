@@ -85,6 +85,8 @@ import {
 import { useArtifactRows, useChangesRows } from '../../host/zotero/components/reviewChanges/useRunActionRows';
 import { useImportActions } from '../../host/zotero/components/importCard/useImportActions';
 import { countImports, importCardHeading } from '../../host/zotero/components/importCard/importCardRows';
+import { usePdfRecoveryCard, useRecoveryPapers } from '../../host/zotero/components/pdfRecovery/usePdfRecoveryCard';
+import { importCardLine } from '../../host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
 import {
     deriveRunActivity,
@@ -348,6 +350,12 @@ interface CompletedDetails {
     hiddenArtifactCount: number;
     changes: string | null;
     imports: string | null;
+    /**
+     * Review imports opens the card on its rows, unless nothing waits for a
+     * decision and the collapsed card has a line to keep in view (its PDF tray,
+     * or the library prompt).
+     */
+    expandImports: boolean;
     /** The answer's first run, which keys its import card. */
     firstRunId: string | null;
 }
@@ -366,10 +374,14 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
     const artifactRows = useArtifactRows(runIds);
     const changesRows = useChangesRows(runIds);
     const importActions = useImportActions(runIds);
+    // The line under the collapsed import card, as the card works it out.
+    const pdfCard = usePdfRecoveryCard(chain[0]?.id, useRecoveryPapers(importActions, { libraryProspects: true }));
+    const importLine = importCardLine(pdfCard?.model ?? null, pdfCard?.connectLibrary ?? 0);
 
     return useMemo(() => {
         const run = chain.length > 0 ? chain[chain.length - 1] : null;
         const shown = artifactRows.slice(0, MAX_COMPLETED_ARTIFACTS);
+        const counts = countImports(importActions);
         return {
             run,
             artifacts: shown.map((row) => ({
@@ -380,10 +392,11 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
             })),
             hiddenArtifactCount: artifactRows.length - shown.length,
             changes: changesRows.length > 0 ? (getChangesCardHeading(changesRows).trail ?? '') : null,
-            imports: importActions.length > 0 ? importCardHeading(countImports(importActions)).headline : null,
+            imports: importActions.length > 0 ? importCardHeading(counts).headline : null,
+            expandImports: counts.pending + counts.failed + counts.unconfirmed > 0 || importLine === null,
             firstRunId: chain[0]?.id ?? null,
         };
-    }, [chain, artifactRows, changesRows, importActions]);
+    }, [chain, artifactRows, changesRows, importActions, importLine]);
 }
 
 /**
@@ -490,10 +503,13 @@ function useLiveCard(): RunStatusPopupCard | null {
     // The import card keys its expansion by the answer's first run.
     const setToolExpanded = useSetAtom(setToolExpandedAtom);
     const importCardKey = completed.firstRunId;
+    // A collapsed card with a PDF tray or library prompt and nothing to decide
+    // stays as it is, so that line stays in view.
+    const expandImports = completed.expandImports;
     const onReviewImports = useCallback(() => {
-        if (importCardKey) setToolExpanded({ key: `imports:${importCardKey}`, expanded: true });
+        if (importCardKey && expandImports) setToolExpanded({ key: `imports:${importCardKey}`, expanded: true });
         openBeaver();
-    }, [importCardKey, setToolExpanded]);
+    }, [importCardKey, expandImports, setToolExpanded]);
 
     if (!enabled) return null;
 

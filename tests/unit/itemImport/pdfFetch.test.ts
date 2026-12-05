@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     isPdfDocument: vi.fn(() => true),
     downloadPdfLink: vi.fn(),
     siteBrowserSource: vi.fn(),
+    storeFile: vi.fn(async () => ({ path: '/tmp/library.pdf' })),
 }));
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
@@ -22,7 +23,7 @@ vi.mock('../../../src/services/pdfAttachmentFetch', () => ({
     zoteroResolverSource: mocks.zoteroResolverSource,
 }));
 vi.mock('../../../src/services/serverPdfSource', () => ({ downloadServerPdf: mocks.downloadServerPdf }));
-vi.mock('../../../src/services/pdfRecovery/siteBrowserSource', () => ({ siteBrowserSource: mocks.siteBrowserSource }));
+vi.mock('../../../src/services/pdfRecovery/siteBrowserSource', () => ({ siteBrowserSource: mocks.siteBrowserSource, storeFile: mocks.storeFile }));
 vi.mock('../../../src/utils/attachmentFiles', () => ({
     filterPdfAttachments: async (ids: number[]) => {
         const items = await Promise.all((ids ?? []).map((id) => Zotero.Items.getAsync(id)));
@@ -326,5 +327,70 @@ describe('schedulePdfFetchTask failure telemetry', () => {
             throw new Error('disk full');
         });
         expect(await runTask()).toMatchObject({ failureReason: 'error', attempts: [{ outcome: 'ok' }] });
+    });
+});
+
+describe("schedulePdfFetchTask: the user's library", () => {
+    const DOI = '10.1000/paywalled';
+
+    /** The library source of a task, its library fake, and a run of the source. */
+    async function librarySourceOf(result: unknown, options: Record<string, unknown> = {}) {
+        const fetch = vi.fn(async () => result);
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { library: { connected: () => true, fetch } };
+        (globalThis as any).Zotero.Utilities = { cleanDOI: (doi: string) => doi || null };
+        item.libraryID = 1;
+        item.getField = vi.fn((field: string) => (field === 'DOI' ? DOI : ''));
+        item.loadDataType = vi.fn();
+        let source: any;
+        const diagnostics = { recordSourceAttempt: vi.fn() };
+        mocks.fetchPdfAttachment.mockImplementation(async (_item: unknown, sources: any[]) => {
+            source = sources[sources.length - 1];
+            const file = await source({ item, signal: new AbortController().signal, diagnostics, assertAccess: () => {} });
+            return { attachment: null, file, diagnostics };
+        });
+        const payload = await runTask({ libraryAccess: true, runId: 'run-1', ...options });
+        return { fetch, payload, diagnostics, sources: mocks.fetchPdfAttachment.mock.calls[0][1] as unknown[] };
+    }
+
+    it('is the last source, and asks unattended for the run', async () => {
+        const { fetch, sources } = await librarySourceOf({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/a.pdf', host: 'www.publisher.com' });
+        expect(sources).toHaveLength(4);
+        expect(fetch).toHaveBeenCalledWith({ libraryId: 1, itemKey: 'ITEM0001' }, expect.objectContaining({ doi: DOI, runId: 'run-1' }));
+        // Saved under the DOI link: the file's own URL may name the library, and Zotero syncs it.
+        expect(mocks.storeFile).toHaveBeenCalledWith(expect.any(Uint8Array), `https://doi.org/${DOI}`, undefined, 'library');
+    });
+
+    it("reports the library's failure as the task's failure reason", async () => {
+        const { payload } = await librarySourceOf({ status: 'failed', reason: 'needs_sign_in', host: null });
+        expect(payload).toMatchObject({ attachmentStatus: 'failed', failureReason: 'needs_sign_in' });
+    });
+
+    it("records the library's own reason with its attempt", async () => {
+        const { diagnostics } = await librarySourceOf({ status: 'failed', reason: 'no_pdf', host: 'www.publisher.com', detail: 'pdf_link_refused' });
+        expect(diagnostics.recordSourceAttempt).toHaveBeenCalledWith('library', 'www.publisher.com', expect.anything(), 'pdf_link_refused');
+    });
+
+    it('is not a source without the option or for a PDF-link import', async () => {
+        mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
+        await runTask();
+        expect(mocks.fetchPdfAttachment.mock.calls[0][1]).toHaveLength(3);
+        vi.clearAllMocks();
+        mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
+        await runTask({ libraryAccess: true, guardedOnly: true, pdfCandidates: [{ url: 'https://a.example/x.pdf' }] });
+        // The guarded download and the server copy, nothing after.
+        expect(mocks.fetchPdfAttachment.mock.calls[0][1]).toHaveLength(2);
+        expect(mocks.fetchPdfAttachment.mock.calls[0][1][1]).toBe(mocks.downloadServerPdf);
+    });
+
+    it('skips an item without a DOI', async () => {
+        const fetch = vi.fn();
+        (globalThis as any).Zotero.Beaver.pdfRecovery = { library: { connected: () => true, fetch } };
+        (globalThis as any).Zotero.Utilities = { cleanDOI: () => null };
+        item.loadDataType = vi.fn();
+        mocks.fetchPdfAttachment.mockResolvedValue({ attachment: null });
+        await runTask({ libraryAccess: true });
+        const sources = mocks.fetchPdfAttachment.mock.calls[0][1];
+        expect(await sources[sources.length - 1]({ item, signal: new AbortController().signal })).toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
     });
 });
