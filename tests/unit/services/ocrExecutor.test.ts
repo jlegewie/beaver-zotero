@@ -194,6 +194,22 @@ describe('OcrExecutor', () => {
         expect(api.status).not.toHaveBeenCalled();
     });
 
+    it('runs a read ticket on the OCR entitlement alone, as interactive work', async () => {
+        Zotero.Beaver.hasOcrAccess = false;
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/get' });
+        const onRead = { ...record, payload: { ...record.payload, request_context: 'interactive', on_read: true } } as any;
+        expect(await executor.execute(onRead, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive');
+    });
+
+    it('does not run a read ticket without the OCR entitlement', async () => {
+        (Zotero.Beaver as any).hasOcrEntitlement = false;
+        const onRead = { ...record, payload: { ...record.payload, on_read: true } } as any;
+        expect(await executor.execute(onRead, makeCtx())).toEqual({ kind: 'release', reason: 'aborted' });
+        expect(api.requestOcr).not.toHaveBeenCalled();
+    });
+
     it('exposes the document_ocr job type', () => {
         expect(executor.jobType).toBe('document_ocr');
     });

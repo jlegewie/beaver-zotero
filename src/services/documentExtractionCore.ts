@@ -1331,7 +1331,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     return {
                         kind: 'cached_error',
                         code: 'no_text_layer',
-                        message: `The PDF file for ${resolvedKeyStr} is not prepared (no text layer). Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR`,
+                        message: `The PDF file for ${resolvedKeyStr} is a scan without a text layer`,
                         pageCount: preflight.pageCount,
                         resolvedAttachment,
                     };
@@ -1773,8 +1773,8 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     resolvedFilePath,
                 ) != null;
             const noTextLayerMessage = repreparing
-                ? `The PDF file for ${errorKey} is a prepared scan that must be prepared again after an extraction update. Its text is unavailable until background preparation finishes`
-                : `The PDF file for ${errorKey} is not prepared (no text layer). Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR`;
+                ? `The PDF file for ${errorKey} is a prepared scan that must be prepared again after an extraction update`
+                : `The PDF file for ${errorKey} is a scan without a text layer`;
             if (
                 resolvedCacheRef
                 && resolvedFilePath

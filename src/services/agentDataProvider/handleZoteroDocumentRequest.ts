@@ -19,8 +19,10 @@ import {
     extractAndCacheEpubDocument,
     extractAndCacheResolvedPdfDocument,
     extractAndCacheSnapshotDocument,
+    type ExtractAndCacheResult,
     type PdfDocumentTimings,
 } from '../documentExtractionCore';
+import { ocrReadWaitMs, prepareScanForRead } from '../ocr/ocrOnRead';
 import {
     extractTextDocument,
     fileAccessDeniedMessage,
@@ -73,6 +75,11 @@ import {
 
 export interface ZoteroDocumentRequestOptions {
     responseMode?: 'object' | 'websocket';
+    /**
+     * Signals that end a wait for OCR of a scan (the request's cancellation,
+     * a stopped run). They stop the wait, not the OCR job.
+     */
+    waitSignals?: (AbortSignal | undefined)[];
 }
 
 type DocumentErrorResponse = (
@@ -81,6 +88,13 @@ type DocumentErrorResponse = (
     total_pages?: number | null,
     content_kind?: ExtractContentKind,
 ) => WSZoteroDocumentResponse;
+
+/** A PDF read that found a scan without a text layer. */
+function isScanResult(result: ExtractAndCacheResult): result is Extract<ExtractAndCacheResult, { kind: 'cached_error' | 'response_error' }> {
+    return (result.kind === 'cached_error' || result.kind === 'response_error')
+        && result.code === 'no_text_layer'
+        && result.resolvedAttachment !== null;
+}
 
 const PDF_CONTENT_KIND_INSERT = '"content_kind":"pdf",';
 
@@ -725,7 +739,7 @@ export async function handleZoteroDocumentRequest(
             );
         }
 
-        const result = await extractAndCacheResolvedPdfDocument({
+        const extractPdf = () => extractAndCacheResolvedPdfDocument({
             source: { kind: 'zotero', item: resolvedItem },
             resolvedKey,
             contentType,
@@ -738,6 +752,29 @@ export async function handleZoteroDocumentRequest(
             serializedResult: options.responseMode === 'websocket',
             schemaVersion: request.schema_version,
         });
+        let result = await extractPdf();
+
+        // A scan: start OCR and wait for it within the request's deadline,
+        // holding no worker while waiting, then serve the prepared text.
+        let scanStatus: string | null = null;
+        if (isScanResult(result)) {
+            const preparation = await prepareScanForRead({
+                item: resolvedItem,
+                pageCount: result.pageCount,
+                // The OCR text is cached at the current schema version only.
+                waitMs: isCurrentExtractionSchemaVersion('pdf', request.schema_version)
+                    ? ocrReadWaitMs({ startedAt: requestStartedAt, timeoutSeconds: timeout.timeoutSeconds })
+                    : 0,
+                signals: [timeout.signal, ...(options.waitSignals ?? [])],
+            });
+            // Named by its id, so the backend's read tools pass the OCR status
+            // to the model instead of their generic scan guidance.
+            if (preparation.started) {
+                scanStatus = `The id '${modelObjectId(resolvedItem.libraryID, resolvedItem.key)}' `
+                    + `is a scanned PDF without a text layer. ${preparation.message}`;
+            }
+            if (preparation.reread) result = await extractPdf();
+        }
 
         if (result.kind === 'ok') {
             if (result.cached) {
@@ -841,7 +878,8 @@ export async function handleZoteroDocumentRequest(
                 contentKindOnError,
             );
         }
-        return errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
+        const message = scanStatus && isScanResult(result) ? scanStatus : result.message;
+        return errorResponse(message, result.code, result.pageCount, contentKindOnError);
     } catch (error) {
         // No worker snapshot here: this catch also covers non-PDF document
         // paths (EPUB, snapshot, text) and pre-dispatch phases, where worker
@@ -885,8 +923,9 @@ export type BackendDocumentRead =
  */
 export async function readBackendDocument(
     request: WSZoteroDocumentRequest,
+    waitSignals?: (AbortSignal | undefined)[],
 ): Promise<BackendDocumentRead> {
-    const response = await handleZoteroDocumentRequest(request, { responseMode: 'websocket' });
+    const response = await handleZoteroDocumentRequest(request, { responseMode: 'websocket', waitSignals });
     if (isPreparedJsonMessage(response)) {
         const envelope = preparedJsonEnvelope(response) as Omit<WSZoteroDocumentResponse, 'result'>;
         const json = response.rawFields.result;

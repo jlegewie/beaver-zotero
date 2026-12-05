@@ -1,0 +1,180 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ prepareScanForRead: vi.fn() }));
+
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
+vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
+    supabase: { auth: { getSession: vi.fn() } },
+}));
+vi.mock('../../../src/services/agentDataProvider/utils', () => ({
+    isLibrarySearchable: vi.fn(() => true),
+    notifyRemoteDownloadFailure: vi.fn(),
+    notifyRemoteFileNotSynced: vi.fn(),
+    preflightZoteroAttachmentRequest: vi.fn((attachment: any) => ({
+        ok: true,
+        responseAttachment: attachment,
+        requestKey: `${attachment.library_id}-${attachment.zotero_key}`,
+        resolvedLibraryId: attachment.library_id,
+    })),
+    validateZoteroItemReference: vi.fn(() => null),
+}));
+vi.mock('../../../src/services/documentExtraction', () => ({
+    extractTextDocument: vi.fn(),
+    loadAttachmentData: vi.fn(),
+    resolveAttachmentFileSource: vi.fn(),
+    resolveToReadableAttachment: vi.fn(),
+}));
+vi.mock('../../../src/services/documentExtractionCore', () => ({
+    extractAndCacheEpubDocument: vi.fn(),
+    extractAndCacheResolvedPdfDocument: vi.fn(),
+    extractAndCacheSnapshotDocument: vi.fn(),
+}));
+vi.mock('../../../src/services/ocr/ocrOnRead', async (importActual) => ({
+    ...(await importActual<typeof import('../../../src/services/ocr/ocrOnRead')>()),
+    prepareScanForRead: mocks.prepareScanForRead,
+}));
+vi.mock('../../../src/services/externalFiles', () => ({
+    EXTERNAL_LIBRARY_ID: -1,
+    resolveExternalFile: vi.fn(),
+}));
+vi.mock('../../../src/utils/zoteroSerializers', () => ({
+    serializeAttachmentStub: vi.fn(() => ({ zotero_key: 'SCAN1234' })),
+    serializeItemStub: vi.fn(),
+}));
+vi.mock('../../../src/utils/libraryIdentity', () => ({
+    libraryRefForLibraryID: vi.fn(() => 'u'),
+    modelObjectId: vi.fn((libraryID: number, key: string) => `${libraryID}-${key}`),
+    modelObjectIdFromReference: vi.fn((ref: any) => `${ref.library_id}-${ref.zotero_key}`),
+}));
+
+import { handleZoteroDocumentRequest } from '../../../src/services/agentDataProvider/handleZoteroDocumentRequest';
+import { resolveToReadableAttachment } from '../../../src/services/documentExtraction';
+import { extractAndCacheResolvedPdfDocument } from '../../../src/services/documentExtractionCore';
+import { OCR_READ_RESPONSE_RESERVE_MS } from '../../../src/services/ocr/constants';
+
+const resolvedItem = { id: 42, key: 'SCAN1234', libraryID: 1, isAttachment: vi.fn(() => true) };
+const scan = {
+    kind: 'cached_error' as const,
+    code: 'no_text_layer' as const,
+    message: 'The PDF file for 1-SCAN1234 is a scan without a text layer',
+    pageCount: 4,
+    resolvedAttachment: { libraryId: 1, zoteroKey: 'SCAN1234' },
+};
+const ocrText = {
+    kind: 'ok' as const,
+    cached: true,
+    result: {
+        schemaVersion: '5',
+        mode: 'structured' as const,
+        document: { pageCount: 4, bboxOrigin: 'top-left', bboxPrecision: 1, pages: [] },
+    },
+    totalPages: 4,
+    resolvedAttachment: { libraryId: 1, zoteroKey: 'SCAN1234' },
+    contentType: 'application/pdf',
+};
+
+const read = (overrides: Record<string, unknown> = {}, options: Parameters<typeof handleZoteroDocumentRequest>[1] = {}) =>
+    handleZoteroDocumentRequest({
+        event: 'zotero_document_request',
+        request_id: 'req',
+        attachment: { library_id: 1, zotero_key: 'SCAN1234' },
+        mode: 'structured',
+        timeout_seconds: 40,
+        ...overrides,
+    } as any, options as any);
+
+describe('handleZoteroDocumentRequest OCR on read', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        (globalThis as any).Zotero.Items = {
+            getByLibraryAndKeyAsync: vi.fn().mockResolvedValue({ loadAllData: vi.fn().mockResolvedValue(undefined) }),
+        };
+        (globalThis as any).Zotero.Beaver = {};
+        vi.mocked(resolveToReadableAttachment).mockResolvedValue({
+            resolved: true, item: resolvedItem, key: '1-SCAN1234', contentKind: 'pdf', contentType: 'application/pdf',
+        } as any);
+    });
+
+    it('starts OCR for a scan, waits within the request deadline, and serves the OCR text', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument)
+            .mockResolvedValueOnce(scan)
+            .mockResolvedValueOnce(ocrText as any);
+        mocks.prepareScanForRead.mockResolvedValue({ reread: true, message: 'unused' });
+
+        const response = await read();
+
+        expect(response).toMatchObject({ content_kind: 'pdf', result: expect.objectContaining({ content_kind: 'pdf' }) });
+        expect(response).not.toHaveProperty('error');
+        expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(2);
+        const [{ item, pageCount, waitMs }] = mocks.prepareScanForRead.mock.calls[0];
+        expect(item).toBe(resolvedItem);
+        expect(pageCount).toBe(4);
+        expect(waitMs).toBeGreaterThan(0);
+        expect(waitMs).toBeLessThanOrEqual(40_000 - OCR_READ_RESPONSE_RESERVE_MS);
+    });
+
+    it('answers "being prepared" with the scan status when OCR runs past the wait', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+        mocks.prepareScanForRead.mockResolvedValue({
+            reread: false, message: 'OCR has started and is preparing its text; read it again in a minute.', started: true,
+        });
+
+        const response = await read();
+
+        // Starts with "The id '…'" so the backend's read tools keep it.
+        expect(response).toMatchObject({
+            error_code: 'no_text_layer',
+            total_pages: 4,
+            error: "The id '1-SCAN1234' is a scanned PDF without a text layer. "
+                + 'OCR has started and is preparing its text; read it again in a minute.',
+        });
+        expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the generic scan message when OCR could not start', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'OCR is not available.', started: false });
+
+        const response = await read();
+
+        expect(response).toMatchObject({ error_code: 'no_text_layer', error: scan.message });
+    });
+
+    it('reports the OCR status when the scan is still unreadable after the job settled', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+        mocks.prepareScanForRead.mockResolvedValue({ reread: true, message: 'OCR did not prepare its text (file_too_large).', started: true });
+
+        const response = await read();
+
+        expect(response).toMatchObject({ error_code: 'no_text_layer', error: expect.stringContaining('file_too_large') });
+        expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(2);
+    });
+
+    it('ends the wait with the run or the request', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'stopped' });
+        const runStopped = new AbortController();
+        await read({}, { waitSignals: [undefined, runStopped.signal] });
+        const [{ signals }] = mocks.prepareScanForRead.mock.calls[0];
+        expect(signals).toHaveLength(3);
+        expect(signals[0]).toBeInstanceOf(AbortSignal);
+        expect(signals.slice(1)).toEqual([undefined, runStopped.signal]);
+    });
+
+    it('starts OCR without waiting for a non-current schema version', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'OCR has started.' });
+
+        await read({ schema_version: '4' });
+
+        expect(mocks.prepareScanForRead).toHaveBeenCalledWith(expect.objectContaining({ waitMs: 0 }));
+    });
+
+    it('does not start OCR for a readable PDF or another error', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValueOnce(ocrText as any);
+        await read();
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValueOnce({ ...scan, code: 'encrypted', message: 'locked' });
+        await read();
+        expect(mocks.prepareScanForRead).not.toHaveBeenCalled();
+    });
+});

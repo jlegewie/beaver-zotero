@@ -272,6 +272,16 @@ describe('ItemValidationManager unified attachment-info validation', () => {
 });
 
 describe('resultFromAttachmentInfo', () => {
+    it('admits a scan when the account can OCR it, since reading it starts OCR', () => {
+        const scan = attachmentInfo({ status: 'unreadable', status_code: 'pdf_needs_ocr', page_count: 4 });
+        expect(resultFromAttachmentInfo(scan, { canRunOcr: true })).toMatchObject({
+            state: 'readable', statusCode: 'pdf_needs_ocr', reason: expect.stringContaining('OCR'),
+        });
+        expect(resultFromAttachmentInfo(scan, {})).toMatchObject({ state: 'blocked' });
+        expect(formatValidationOcrLogSuffix({ state: 'readable', statusCode: 'pdf_needs_ocr' }, { canRunOcr: true }))
+            .toBe(', ocr=required, admitted via ocr');
+    });
+
     it('blocks over-page-limit PDFs', () => {
         const result = resultFromAttachmentInfo(attachmentInfo({
             status: 'readable',

@@ -17,6 +17,7 @@ import { ocrApiClient, type OcrError } from './ocrApiClient';
 import {
     OCR_POLL_BACKOFF,
     OCR_POLL_INITIAL_MS,
+    OCR_POLL_INTERACTIVE_MS,
     OCR_POLL_MAX_MS,
     OCR_STATUS_BATCH_MAX,
 } from './constants';
@@ -52,6 +53,8 @@ export class OcrStatusPoller {
      *  the same backend `(user, file_hash)` job and must both resolve. */
     private readonly registrants = new Map<string, Set<Registrant>>();
     private timer: ReturnType<typeof setTimeout> | undefined;
+    /** When the scheduled tick fires. */
+    private nextTickAt = 0;
     /**
      * True from the moment a tick's callback fires until that tick returns. The
      * callback nulls `timer` before awaiting `statusBatch`, so without this flag a
@@ -104,7 +107,27 @@ export class OcrStatusPoller {
         this.scheduleTick(this.waitMs);
     }
 
+    /**
+     * Poll within {@link OCR_POLL_INTERACTIVE_MS} while a read waits for an
+     * OCR job. Called when a read starts waiting; a tick scheduled further out
+     * by the backoff is brought forward.
+     */
+    expedite(): void {
+        if (this.timer === undefined || this.ticking) return;
+        if (this.nextTickAt - Date.now() <= OCR_POLL_INTERACTIVE_MS) return;
+        clearTimeout(this.timer);
+        this.scheduleTick(OCR_POLL_INTERACTIVE_MS);
+    }
+
+    /** Longest wait between polls: short while any read waits for OCR. */
+    private maxWaitMs(): number {
+        return Zotero.Beaver?.ocrCompletions?.hasWaiters() === true
+            ? OCR_POLL_INTERACTIVE_MS
+            : OCR_POLL_MAX_MS;
+    }
+
     private scheduleTick(delayMs: number): void {
+        this.nextTickAt = Date.now() + delayMs;
         const id = setTimeout(() => {
             this.timer = undefined;
             void this.tick();
@@ -161,7 +184,7 @@ export class OcrStatusPoller {
             // 3. Back off and reschedule while work remains.
             if (this.registrants.size > 0) {
                 this.waitMs = Math.min(this.waitMs * OCR_POLL_BACKOFF, OCR_POLL_MAX_MS);
-                this.scheduleTick(this.waitMs);
+                this.scheduleTick(Math.min(this.waitMs, this.maxWaitMs()));
             }
         } finally {
             this.ticking = false;

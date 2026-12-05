@@ -29,6 +29,8 @@ vi.mock('../../../../src/services/documentExtraction/attachmentSource', () => ({
 
 vi.mock('../../../../src/services/ocr/enqueueOcr', () => ({
     maybeEnqueueOcrJob: maybeEnqueueOcrJobMock,
+    hasOcrAccessFor: (onRead: boolean) => onRead && (globalThis as any).Zotero?.Beaver?.hasOcrEntitlement === true,
+    requestOcrTicket: vi.fn(),
 }));
 
 // Mock only the worker facade; extraction error classification stays real.
@@ -125,6 +127,21 @@ describe('getAttachmentInfo', () => {
         expect(info.status).toBe('unreadable');
         expect(info.status_code).toBe('pdf_needs_ocr');
         expect(info.page_count).toBe(7);
+        expect(info.status_reason).toContain('OCR is not available on this account');
+    });
+
+    it('tells an entitled account that reading a scan starts OCR', async () => {
+        (globalThis as any).Zotero.Beaver = {
+            hasOcrEntitlement: true,
+            documentCache: {
+                getMetadata: vi.fn(async () => ({ contentKind: 'pdf', errorCode: 'no_text_layer', pageCount: 7 })),
+            },
+        };
+
+        const info = await getAttachmentInfo(makeAttachment());
+
+        expect(info.status_code).toBe('pdf_needs_ocr');
+        expect(info.status_reason).toBe('This PDF is a scan without a text layer. Reading it starts OCR, which prepares its text.');
     });
 
     it('does not enqueue OCR for a cached scan without enqueueOcrIfNeeded', async () => {
