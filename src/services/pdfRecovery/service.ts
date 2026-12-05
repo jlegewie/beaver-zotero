@@ -58,6 +58,7 @@ import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUr
 import type { CheckWindow, PageWindow } from './checkWindow';
 import type { LibraryAccess } from './library/access';
 import { LIBRARY_TARGET_ID } from './library/link';
+import { LIBRARY_FALLBACK_NAME } from './library/types';
 import { hostOfUrl } from './pageResponses';
 import { leadsToSite, pdfRecoverySite, pdfRecoverySiteForUrl, type PdfRecoverySite } from './sites';
 
@@ -462,7 +463,7 @@ export class InstancePdfRecovery {
             return;
         }
         const fetchLibrary = this.deps.fetchLibrary;
-        const name = library.name() ?? 'your university library';
+        const name = library.name() ?? LIBRARY_FALLBACK_NAME;
         const papers = waiting();
         job.signInTimedOut = undefined;
         // Counted in the window's progress from the start, not as each one's turn comes.

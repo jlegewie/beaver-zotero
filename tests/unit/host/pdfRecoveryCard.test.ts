@@ -361,6 +361,15 @@ describe("the card's library papers", () => {
         expect(partway!.button).toBeUndefined();
     });
 
+    it('says why on the rows of an interrupted library job once the daily limit is reached', () => {
+        // The user closed the sign-in window; other imports then reached the limit.
+        const limited = (key: string) => libPaper(key, { outcome: 'daily_limit', waiting: false }, false);
+        const model = pdfRecoveryCardModel([limited('A'), limited('B')], job('interrupted', ['waiting', 'waiting'], {}, ['library', 'library']), signedOut)!;
+        expect(model).toMatchObject({ state: 'done', text: "Beaver's daily limit for Harvard Library is reached. Try again tomorrow." });
+        expect(paperPdfStates(model).get('1-A')).toMatchObject({ state: 'library_ended', actionable: true });
+        expect(paperPdfStates(model).get('1-B')).toMatchObject({ state: 'library_ended', actionable: true });
+    });
+
     it('keeps the row of a paper the limit stopped while a site still offers PDFs', () => {
         // The job had both: the library's window was refused A at the limit; B still waits on its site's check.
         const limited = libPaper('A', { outcome: 'daily_limit', waiting: false }, false);

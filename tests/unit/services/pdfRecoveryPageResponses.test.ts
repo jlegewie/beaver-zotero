@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-import { watchPageResponses } from '../../../src/services/pdfRecovery/pageResponses';
+import { blockRequests, watchPageResponses } from '../../../src/services/pdfRecovery/pageResponses';
 
 describe('watchPageResponses', () => {
     let observers: any[] = [];
-    const saved = { Services: (globalThis as any).Services, Ci: (globalThis as any).Ci };
+    const saved = { Services: (globalThis as any).Services, Ci: (globalThis as any).Ci, Cr: (globalThis as any).Cr };
 
     beforeEach(() => {
         observers = [];
@@ -22,6 +22,26 @@ describe('watchPageResponses', () => {
     afterEach(() => {
         (globalThis as any).Services = saved.Services;
         (globalThis as any).Ci = saved.Ci;
+        (globalThis as any).Cr = saved.Cr;
+    });
+
+    it('cancels requests to blocked hosts in the container before they go out, frames and scripts included', () => {
+        (globalThis as any).Cr = { NS_BINDING_ABORTED: 0x804b0002 };
+        const blocked = vi.fn();
+        const stop = blockRequests(4_000_001, (host) => host.endsWith('duosecurity.com'), blocked);
+        const request = (url: string, userContextId: number, isDocument: boolean) => {
+            const channel: any = { URI: { host: new URL(url).hostname }, isDocument, loadInfo: { originAttributes: { userContextId } }, cancel: vi.fn() };
+            channel.QueryInterface = () => channel;
+            for (const observer of [...observers]) observer.observe(channel, 'http-on-modify-request');
+            return channel.cancel;
+        };
+        expect(request('https://api-1.duosecurity.com/frame', 4_000_001, true)).toHaveBeenCalled();
+        expect(request('https://api-1.duosecurity.com/script.js', 4_000_001, false)).toHaveBeenCalled();
+        expect(request('https://www.nature.com/a', 4_000_001, true)).not.toHaveBeenCalled();
+        expect(request('https://api-1.duosecurity.com/frame', 0, true)).not.toHaveBeenCalled();
+        expect(blocked).toHaveBeenCalledTimes(1);
+        stop();
+        expect(observers).toHaveLength(0);
     });
 
     /** A top-level document response in `userContextId`'s container, loading into `browser`. */

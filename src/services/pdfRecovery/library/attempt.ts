@@ -4,8 +4,11 @@
  *
  * 1. Load the paper's library link, reading the redirect chain as it goes
  *    (`RedirectChain`). An unattended attempt cancels the first response from the
- *    university's sign-in before the page renders, so no identity-provider
- *    page runs in the background and no Duo or Microsoft push can fire.
+ *    university's sign-in before the page renders, and blocks every request
+ *    to a two-factor host outright (`blockRequests`), so no Duo or Microsoft
+ *    push can fire. The chain sees top-level network responses only: a
+ *    sign-in page in a frame, or behind a redirect served from the cache,
+ *    can still render, but nothing is typed into it.
  * 2. Wait until a page stays put; redirector, SAML and Cloudflare pages that
  *    clear by themselves don't count. A publisher's consent page (sharing the
  *    sign-in with it) needs the user: an unattended attempt hands the paper to the
@@ -21,12 +24,12 @@
 
 import { systemDelay } from '../../../utils/systemTimers';
 import { looksLikePdfBytes } from '../../itemImport/pdfLinkImport';
-import { isCheckPage, watchPageResponses, type PageResponse } from '../pageResponses';
+import { blockRequests, isCheckPage, watchPageResponses, type PageResponse } from '../pageResponses';
 import { catchFile, openPdfLink, type SiteBrowser } from '../siteBrowserSource';
 import type { LibraryAttemptResult } from './access';
 import type { LibraryFailureDetail, LibraryStep } from './types';
 import { isArticlePage, isConsentPage, libraryPdfLinks } from './article';
-import { hostOf, OPENATHENS_SIGN_IN_HOST, publisherHost, RedirectChain } from './chain';
+import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, publisherHost, RedirectChain } from './chain';
 
 /** How long a page must stay put to count as where the chain settled. */
 const SETTLE_MS = 3_000;
@@ -85,6 +88,14 @@ export interface LibraryStepDetails {
 /** Run one paper's attempt in `browser`. Resolves; never throws for what a page did. */
 export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAttemptOptions): Promise<LibraryAttemptResult> {
     const { signal } = options;
+    /** The document the browser shows: a new one each time a page commits, even at the same address. */
+    const currentDocument = (): unknown => {
+        try {
+            return browser.element.browsingContext?.currentWindowGlobal ?? null;
+        } catch {
+            return null;
+        }
+    };
     const attended = browser.attended;
     const chain = new RedirectChain();
     const target = { userContextId: options.userContextId };
@@ -106,6 +117,9 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         try { options.onStep?.(next, details); } catch { /* the window's display only */ }
     };
 
+    // Unattended, no two-factor page loads at all, wherever it shows up: in a
+    // frame, or behind a redirect read from the cache that the chain never sees.
+    const stopTwoFactor = attended ? () => {} : blockRequests(options.userContextId, isTwoFactorHost, () => { signInReached = true; });
     const stopChain = watchPageResponses(target, (response, channel) => {
         if (response.file) return;
         const phase = chain.push(response.url, response.challenged);
@@ -135,8 +149,15 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
     /**
      * The publisher's host an outcome reports: the article's, once it loaded,
      * whatever host a PDF link went on to (a redirect may leave the publisher).
+     * Before that, a page on the way may be the university's own, which never
+     * leaves the computer: only the DOI's registered target (from doi.org, not
+     * the page) is reported, when the page is on it.
      */
-    const reportedHost = (location: string) => publisherHost(hostOf(article || location));
+    const reportedHost = (location: string) => {
+        const host = publisherHost(hostOf(article || location));
+        if (article || !host) return host;
+        return options.targetBase && baseDomain(host) === options.targetBase ? options.targetBase : null;
+    };
     const failed = (
         reason: Extract<LibraryAttemptResult, { status: 'failed' }>['reason'],
         location = '',
@@ -144,10 +165,12 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
     ): LibraryAttemptResult => (
         { status: 'failed', reason, host: reportedHost(location), ...(detail ? { detail } : {}) }
     );
+    /** The document the browser showed before this attempt: a reused window's previous paper. */
+    const shownBefore = currentDocument();
     const read = (): { location: string; title: string } => {
         try {
-            // Until this attempt's first response, the window still shows the previous page.
-            return responseAt
+            // Until this attempt's first response, and its first page, the window still shows the previous page.
+            return responseAt && (!shownBefore || currentDocument() !== shownBefore)
                 ? { location: String(browser.element.currentURI?.spec ?? ''), title: String(browser.element.contentTitle ?? '') }
                 : { location: '', title: '' };
         } catch {
@@ -347,6 +370,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         }
         return failed('no_pdf', page.location, detail);
     } finally {
+        stopTwoFactor();
         stopChain();
         stopFile();
     }

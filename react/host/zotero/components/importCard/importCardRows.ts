@@ -8,6 +8,7 @@ import {
     type ItemCreatingAgentAction,
 } from '@beaver/agent-core/agents/agentActionTypes';
 import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
+import { LIBRARY_FALLBACK_NAME } from '../../../../../src/services/pdfRecovery/library/types';
 import type { PaperPdfState, PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { ItemPdf } from './useImportedPdfs';
 
@@ -247,7 +248,7 @@ export type RowPdfView =
  * library, the work links to its open-access copy, if it has one; an item in
  * the library with neither says "No PDF". Null: nothing to show.
  */
-export function rowPdfView({ recovery, library, onlineUrl, libraryName = 'your university library' }: {
+export function rowPdfView({ recovery, library, onlineUrl, libraryName = LIBRARY_FALLBACK_NAME }: {
     /** The paper's state in the PDF recovery, if a site's check stopped it or the library may have it. */
     recovery?: PaperPdfState;
     /** The item's PDF, when the item is in the library. */

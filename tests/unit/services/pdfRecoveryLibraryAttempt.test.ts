@@ -7,6 +7,7 @@ const chainListeners: Array<(response: any, channel: any) => void> = [];
 const responseListeners: Array<(response: any) => void> = [];
 const fileListeners: Array<(bytes: Uint8Array, url: string) => void> = [];
 const openPdfLink = vi.fn();
+const blockRequests = vi.fn((..._args: unknown[]) => () => {});
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/utils/systemTimers', () => ({
@@ -15,6 +16,7 @@ vi.mock('../../../src/utils/systemTimers', () => ({
 vi.mock('../../../src/services/itemImport/pdfLinkImport', () => ({ looksLikePdfBytes: () => true }));
 vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({
     isCheckPage: () => clock < checkUntil,
+    blockRequests: (...args: unknown[]) => blockRequests(...args),
     watchPageResponses: (_target: unknown, listener: (response: any, channel: any) => void) => {
         chainListeners.push(listener);
         return () => {};
@@ -67,6 +69,21 @@ describe('library attempt loading', () => {
 
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('blocks two-factor pages in an unattended attempt, and ends it as needing a sign-in when one would load', async () => {
+        const browser = browserDropping(Infinity);
+        blockRequests.mockImplementationOnce((_context: unknown, blocks: any, onBlocked: any) => {
+            expect(blocks('api-1.duosecurity.com')).toBe(true);
+            expect(blocks('www.nature.com')).toBe(false);
+            onBlocked();
+            return () => {};
+        });
+        expect(await runLibraryAttempt(browser as any, options())).toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+        // The library's window, where the user signs in, blocks nothing.
+        blockRequests.mockClear();
+        await runLibraryAttempt({ ...browserDropping(Infinity), attended: true } as any, options());
+        expect(blockRequests).not.toHaveBeenCalled();
     });
 
     it('loads the link once more when the browser dropped the first load', async () => {
@@ -186,6 +203,43 @@ describe('library attempt on the article', () => {
             .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'no_pdf_link' });
     });
 
+    it('reports no host for a page on the way that is not the paper\'s publisher', async () => {
+        const gateway = 'https://access.library.example.edu/denied';
+        const result = await runLibraryAttempt(browserOn(gateway, '<p>No access</p>') as any, { ...options(), targetBase: 'example.org' });
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });
+    });
+
+    it('waits in a reused window for the paper\'s own page, not the previous paper\'s still showing', async () => {
+        const previous = 'https://journals.example.org/doi/10.1/previous';
+        const previousHtml = '<meta name="citation_doi" content="10.1/previous"><meta name="citation_pdf_url" content="/previous.pdf">';
+        const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
+        const element: any = { currentURI: { spec: previous }, contentTitle: '', browsingContext: { currentWindowGlobal: { id: 1 } } };
+        let loads = 0;
+        const browser = {
+            element,
+            attended: true,
+            // The redirector answers at once; the paper's page commits only after a long wait.
+            load: vi.fn(() => { loads += 1; respond('https://go.openathens.net/redirector/example.edu?url=x'); }),
+            html: async () => (element.currentURI.spec === ARTICLE ? html : previousHtml),
+        };
+        const commitAt = clock + 8_000;
+        const { systemDelay } = await import('../../../src/utils/systemTimers');
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => {
+            clock += ms;
+            if (loads > 0 && clock >= commitAt && element.currentURI.spec !== ARTICLE) {
+                element.currentURI = { spec: ARTICLE };
+                element.browsingContext = { currentWindowGlobal: { id: 2 } };
+                respond(ARTICLE);
+            }
+        });
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' });
+        expect(result).toMatchObject({ status: 'pdf', url: 'https://journals.example.org/a.pdf' });
+        vi.mocked(systemDelay).mockImplementation(async (ms: number) => { clock += ms; });
+    });
+
     it('reports the article\'s publisher, not the host a PDF link went on to', async () => {
         const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
         openPdfLink.mockImplementation(() => {
@@ -204,8 +258,8 @@ describe('library attempt on the article', () => {
     it('recognises a consent form on a hand-off page that stays put', async () => {
         const handOff = 'https://dl.acm.org/action/saml2post';
         const html = '<form action="/action/saml2post" class="saml__consent__form" method="post"></form>';
-        expect(await runLibraryAttempt(browserOn(handOff, html) as any, options()))
-            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'dl.acm.org' });
+        expect(await runLibraryAttempt(browserOn(handOff, html) as any, { ...options(), targetBase: 'acm.org' }))
+            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'acm.org' });
     });
 
     /**
@@ -240,7 +294,7 @@ describe('library attempt on the article', () => {
     it('says the page never loaded, not that it has no PDF link, when it can\'t be read', async () => {
         const browser = browserReading(ARTICLE, ['']);
         const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.org' });
-        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'page_not_loaded', host: 'journals.example.org' });
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'page_not_loaded', host: 'example.org' });
         // Read again for about 30 s, then given up.
         expect(browser.html).toHaveBeenCalledTimes(3);
         expect(openPdfLink).not.toHaveBeenCalled();
@@ -264,15 +318,15 @@ describe('library attempt on the article', () => {
     it('reads a hand-off page again for its consent form when the first read timed out', async () => {
         const handOff = 'https://dl.acm.org/action/saml2post';
         const form = '<form action="/action/saml2post" class="saml__consent__form" method="post"></form>';
-        expect(await runLibraryAttempt(browserReading(handOff, ['', form]) as any, options()))
-            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'dl.acm.org' });
+        expect(await runLibraryAttempt(browserReading(handOff, ['', form]) as any, { ...options(), targetBase: 'acm.org' }))
+            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'acm.org' });
     });
 
     it('hands a paper on a consent page to the window', async () => {
         const consent = 'https://www.pnas.org/action/authenticateSharedSP';
         const html = '<form action="/action/authenticateSharedSP" class="saml__consent__form" method="post"></form>';
-        expect(await runLibraryAttempt(browserOn(consent, html) as any, options()))
-            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'www.pnas.org' });
+        expect(await runLibraryAttempt(browserOn(consent, html) as any, { ...options(), targetBase: 'pnas.org' }))
+            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'pnas.org' });
         expect(openPdfLink).not.toHaveBeenCalled();
     });
 });

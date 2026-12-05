@@ -131,6 +131,9 @@ export interface LibraryAccessSnapshot {
     session: LibrarySession;
 }
 
+/** What the card and the window call a library whose name isn't known. */
+export const LIBRARY_FALLBACK_NAME = 'your university library';
+
 /** Most unattended library attempts per run. */
 export const LIBRARY_RUN_LIMIT = 10;
 /** Most library attempts per day, attended or not. */

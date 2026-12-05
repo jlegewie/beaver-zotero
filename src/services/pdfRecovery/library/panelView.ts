@@ -20,7 +20,7 @@
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
-import type { LibraryAccessSnapshot, LibraryActivity, LibraryFailureDetail, LibraryItemOutcome, LibraryResult } from './types';
+import { LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot, type LibraryActivity, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryResult } from './types';
 
 /** How long a check stays up before the window asks the user to look at it. */
 export const CHECK_ATTENTION_MS = 8_000;
@@ -166,7 +166,7 @@ function summary(results: readonly LibraryResult[], added: number, library: stri
 
 /** The window's banner for the library's state `snapshot`, at time `at`. */
 export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, timers: LibraryPanelTimers): LibraryPanelView {
-    const library = snapshot.name ?? 'your university library';
+    const library = snapshot.name ?? LIBRARY_FALLBACK_NAME;
     const { activity, session } = snapshot;
     const { results, total } = session;
     const done = results.length;

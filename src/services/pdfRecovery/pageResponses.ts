@@ -87,6 +87,29 @@ export function watchPageResponses(target: PageTarget, onResponse: (response: Pa
     return () => Services.obs.removeObserver(observer, 'http-on-examine-response');
 }
 
+/**
+ * Cancel every request in `userContextId`'s container to a host `blocks`
+ * names, before it is sent or read from the cache: pages, frames and their
+ * scripts alike. `onBlocked` learns of each blocked document. Returns the
+ * function that stops blocking.
+ */
+export function blockRequests(userContextId: number, blocks: (host: string) => boolean, onBlocked: () => void): () => void {
+    const observer = {
+        observe(subject: any) {
+            try {
+                const channel = subject.QueryInterface(Ci.nsIHttpChannel);
+                if (channel.loadInfo?.originAttributes?.userContextId !== userContextId) return;
+                const host = String(channel.URI?.host ?? '').toLowerCase();
+                if (!host || !blocks(host)) return;
+                channel.cancel(Cr.NS_BINDING_ABORTED);
+                if (channel.isDocument) onBlocked();
+            } catch { /* not an HTTP request, or already done */ }
+        },
+    };
+    Services.obs.addObserver(observer, 'http-on-modify-request');
+    return () => Services.obs.removeObserver(observer, 'http-on-modify-request');
+}
+
 /** Lowercase host of `url`, or null. */
 export function hostOfUrl(url: string): string | null {
     try {

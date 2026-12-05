@@ -37,7 +37,6 @@ import { DestinationBar, destinationLabel, destinationOf, type Destination } fro
 import { RunArtifactCard, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
 import { importCardLine, paperPdfStates, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { PdfRecoveryCardData } from '../pdfRecovery/usePdfRecoveryCard';
-import { useLibraryAccess } from '../pdfRecovery/useLibraryAccess';
 import { CITATIONS_TOOLCALL_ID, countImports, importCardHeading, importStatus, rowPdfView, type RowPdfView } from './importCardRows';
 import { ImportLibraryPrompt } from './ImportLibraryPrompt';
 import { ImportPdfTray } from './ImportPdfTray';
@@ -270,7 +269,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const heading = importCardHeading(counts, { importing, pdfs: importedPdfs?.summary });
     const pdfStates = useMemo(() => paperPdfStates(recovery), [recovery]);
     const line = importCardLine(recovery, pdfRecovery?.connectLibrary ?? 0);
-    const libraryName = useLibraryAccess().name ?? undefined;
+    const libraryName = pdfRecovery?.libraryName;
     const busy = importing > 0;
 
     /**

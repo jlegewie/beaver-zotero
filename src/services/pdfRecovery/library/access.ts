@@ -215,20 +215,23 @@ export class LibraryAccess {
         return this.current(this.outcomes.get(refKey(ref)));
     }
 
-    private current(outcome: LibraryItemOutcome | undefined): LibraryItemOutcome | undefined {
-        return outcome === 'daily_limit' && !this.dailyLimitReached() ? undefined : outcome;
+    private current(outcome: LibraryItemOutcome | undefined, limitReached = this.dailyLimitReached()): LibraryItemOutcome | undefined {
+        return outcome === 'daily_limit' && !limitReached ? undefined : outcome;
     }
 
     snapshot(): LibraryAccessSnapshot {
+        // Each read parses the saved preferences: once per snapshot.
+        const config = this.deps.config();
+        const limitReached = this.dailyLimitReached();
         return {
-            connected: this.connected(),
-            name: this.name(),
+            connected: !this.disposed && !!config?.confirmed,
+            name: config?.name ?? null,
             state: this.libraryState,
             waiting: this.waiting.map((entry) => entry.key),
             running: this.running,
-            outcomes: Object.fromEntries([...this.outcomes].filter(([, outcome]) => this.current(outcome))),
-            details: Object.fromEntries([...this.details].filter(([key]) => this.current(this.outcomes.get(key)))),
-            dailyLimitReached: this.dailyLimitReached(),
+            outcomes: Object.fromEntries([...this.outcomes].filter(([, outcome]) => this.current(outcome, limitReached))),
+            details: Object.fromEntries([...this.details].filter(([key]) => this.current(this.outcomes.get(key), limitReached))),
+            dailyLimitReached: limitReached,
             activity: this.activity,
             session: this.session_(),
         };
@@ -278,10 +281,7 @@ export class LibraryAccess {
         // A limit waits for the publisher: one whose check stopped an attempt goes to the window instead.
         if (refused && !(refused.status === 'failed' && refused.reason === 'library_limit')) return this.refuse(key, refused);
         if (!this.allowed(options)) return { status: 'cancelled' };
-        let targetBase: string | null = null;
-        try {
-            targetBase = await this.deps.targetBase(options.doi);
-        } catch { /* recognised by its DOI alone */ }
+        const targetBase = await this.targetBase(options.doi);
         if (options.signal.aborted) return { status: 'cancelled' };
         const refusedLater = this.refusal(options, targetBase, true);
         if (refusedLater) return this.refuse(key, refusedLater);
@@ -327,12 +327,8 @@ export class LibraryAccess {
     ): Promise<LibraryFetchResult> {
         const key = refKey(ref);
         if (!this.allowed(options)) return { status: 'cancelled' };
-        let targetBase: string | null = null;
-        try {
-            targetBase = await this.deps.targetBase(options.doi);
-        } catch { /* recognised by its DOI alone */ }
+        const targetBase = await this.targetBase(options.doi);
         const result = await this.attemptAtTurn(key, options, targetBase, browse, false);
-        if (result.status === 'pdf') this.outcomes.set(key, 'added');
         this.record(key, result);
         this.publish();
         return result;
@@ -454,7 +450,8 @@ export class LibraryAccess {
     /** Disconnect: remove the link, close the library's window, forget the session and clear the container. */
     disconnect(): void {
         this.endSession();
-        this.window?.window.close();
+        // At once, not after the window's closing delay: its page could keep the sign-in alive.
+        this.deps.closeAllWindows();
         this.window = null;
         this.endWaiting(null);
         this.deps.saveConfig(null);
@@ -652,10 +649,20 @@ export class LibraryAccess {
         }
     }
 
-    /** Note a failed paper's outcome; the caller publishes. */
+    /** The base domain of the DOI's registered target; null when it isn't known. */
+    private async targetBase(doi: string): Promise<string | null> {
+        try {
+            return await this.deps.targetBase(doi);
+        } catch {
+            return null; // recognised by its DOI alone
+        }
+    }
+
+    /** Note a paper's outcome; the caller publishes. */
     private record(key: string, result: LibraryFetchResult): LibraryFetchResult {
+        if (result.status === 'pdf') this.outcomes.set(key, 'added');
         // The library gave the PDF; Zotero couldn't save it: the paper may be tried again.
-        if (result.status === 'failed' && result.detail === 'not_saved') this.outcomes.delete(key);
+        else if (result.status === 'failed' && result.detail === 'not_saved') this.outcomes.delete(key);
         else if (result.status === 'failed') {
             this.outcomes.set(key, result.reason === 'library_limit' && this.dailyLimitReached() ? 'daily_limit' : result.reason);
         }
@@ -674,7 +681,6 @@ export class LibraryAccess {
         if (entry.done) return;
         entry.done = true;
         this.waiting = this.waiting.filter((other) => other !== entry);
-        if (result.status === 'pdf') this.outcomes.set(entry.key, 'added');
         this.record(entry.key, result);
         this.publish();
         entry.resolve(result);

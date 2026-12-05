@@ -14,7 +14,7 @@ import {
 import { mayRecoverOaStatus, recoverableImportCopies } from '../../../../../src/services/pdfRecovery/sites';
 import { itemDoi } from '../../../../../src/services/pdfRecovery/itemPage';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
-import { LIBRARY_ENDED_OUTCOMES, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
+import { LIBRARY_ENDED_OUTCOMES, LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
 import { useLibraryAccess } from './useLibraryAccess';
 import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
 import { useItemsRevision } from '../importCard/useItemsRevision';
@@ -46,6 +46,8 @@ export interface PdfRecoveryCardData {
      * site), for the card's "Connect your library" line. 0 once it was dismissed.
      */
     connectLibrary: number;
+    /** The connected library's name, as the card's rows say it. */
+    libraryName: string;
 }
 
 const isLibraryPaper = (paper: { siteHost: string }) => paper.siteHost === LIBRARY_TARGET_ID;
@@ -279,12 +281,13 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
     // Null while there is nothing to show, so the answer's review block can tell.
     return useMemo(() => {
         if (!key || !papers) return null;
-        const library = { name: libraryName ?? 'your university library', state: libraryState };
+        const name = libraryName ?? LIBRARY_FALLBACK_NAME;
+        const library = { name, state: libraryState };
         // Without a connected library, its papers are only prospects (`useRecoveryPapers`
         // lists them until the line is dismissed): the card offers none of them.
         const offered = connected ? papers : papers.filter((paper) => !isLibraryPaper(paper));
         const connectLibrary = connected ? 0 : papers.filter((paper) => isLibraryPaper(paper) && paper.needsPdf).length;
         const model = pdfRecoveryCardModel(offered, job, library);
-        return model || connectLibrary > 0 ? { cardKey: key, model, connectLibrary } : null;
+        return model || connectLibrary > 0 ? { cardKey: key, model, connectLibrary, libraryName: name } : null;
     }, [key, papers, job, libraryName, libraryState, connected]);
 }

@@ -5,7 +5,7 @@ import type {
 } from '../../../../../src/services/pdfRecovery/service';
 import { pdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
-import { LIBRARY_ENDED_OUTCOMES, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
+import { LIBRARY_ENDED_OUTCOMES, LIBRARY_FALLBACK_NAME, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
 
 /** One paper the card lists, with the recovery site its PDF comes from (`siteHost`), or `library`. */
 export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
@@ -104,7 +104,7 @@ function sitesSubject(names: string[]): string {
 export function pdfRecoveryCardModel(
     papers: PdfRecoveryPaper[],
     job: PdfRecoveryJobSnapshot | null,
-    library: PdfRecoveryLibraryView = { name: 'your university library', state: 'unknown' },
+    library: PdfRecoveryLibraryView = { name: LIBRARY_FALLBACK_NAME, state: 'unknown' },
 ): PdfRecoveryCardModel | null {
     const refKey = (ref: { libraryId: number; itemKey: string }) => `${ref.libraryId}-${ref.itemKey}`;
     const byKey = new Map(papers.map((paper) => [refKey(paper), paper]));
@@ -243,10 +243,12 @@ export interface PaperPdfState {
 /** Each paper's PDF state, for its row in the import card, by `${libraryId}-${itemKey}`. */
 export function paperPdfStates(model: PdfRecoveryCardModel | null): Map<string, PaperPdfState> {
     const states = new Map<string, PaperPdfState>();
+    // A job that no longer runs (it ended, or the user closed its window) waits for nothing.
+    const running = model?.state === 'checking' || model?.state === 'downloading';
     for (const row of model?.rows ?? []) {
         const { paper, state } = row;
         const key = `${paper.libraryId}-${paper.itemKey}`;
-        if (libraryEnded(paper) && (!state || state === 'failed')) {
+        if (libraryEnded(paper) && (!state || state === 'failed' || (state === 'waiting' && !running))) {
             states.set(key, { paper, state: 'library_ended', actionable: true });
             continue;
         }

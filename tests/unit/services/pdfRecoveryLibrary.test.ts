@@ -184,6 +184,18 @@ describe('article page', () => {
         expect(isArticlePage(page('https://www.elsewhere.com/a', '<p>Abstract</p>'), 'publisher.com')).toBe(false);
     });
 
+    it("rejects another paper's page on the DOI target domain, by either DOI field", () => {
+        const other = (name: string) => `<meta name="${name}" content="10.1000/other"><p>Abstract</p>`;
+        expect(isArticlePage(page('https://www.publisher.com/b', other('citation_doi')), 'publisher.com')).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/b', other('dc.identifier')), 'publisher.com')).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="dc.identifier" content="info:doi/10.1000/other">'), 'publisher.com')).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="citation_doi" content="10.1000.10/other">'), 'publisher.com')).toBe(false);
+        // The paper's own DOI as a percent-encoded resolver link is still the paper's.
+        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/a%28b%29">', '10.1000/a(b)'), 'publisher.com')).toBe(true);
+        // An identifier that isn't a DOI says nothing about which paper it is.
+        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="ISSN 1234-5678">'), 'publisher.com')).toBe(true);
+    });
+
     it("recognises the article on a managed proxy by its publisher's host", () => {
         expect(isArticlePage(page('https://www-publisher-com.proxy.openathens.net/a', '<p>Abstract</p>'), 'publisher.com')).toBe(true);
         expect(isArticlePage(page('https://login.openathens.net/a', '<p>Choose</p>'), 'openathens.net')).toBe(false);
@@ -767,6 +779,15 @@ describe('LibraryAccess', () => {
         expect(deps.clearContainer).toHaveBeenCalled();
         expect(library.outcome(ref('A'))).toBeUndefined();
         expect(library.connected()).toBe(false);
+    });
+
+    it('closes the library window at once on disconnect, before clearing the container', async () => {
+        const { library, deps } = setup();
+        library.openWindow('about:blank');
+        library.disconnect();
+        expect(deps.closeAllWindows).toHaveBeenCalledTimes(1);
+        expect((deps.closeAllWindows as any).mock.invocationCallOrder[0])
+            .toBeLessThan((deps.clearContainer as any).mock.invocationCallOrder[0]);
     });
 
     it('publishes why a paper got no PDF, until its next attempt says otherwise', async () => {

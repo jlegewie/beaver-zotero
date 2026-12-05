@@ -8,9 +8,14 @@
 import { citationPdfUrl, pdfRecoverySite, type SitePage } from '../sites';
 import { baseDomain, hostOf, publisherHost } from './chain';
 
-/** A DOI as pages write it, compared without case or prefix. */
+/** A DOI as pages write it (a resolver link, percent-encoded or not, `doi:`, `info:doi/`), compared without case or prefix. */
 export function normalizeDoi(value: string): string {
-    return value.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i, '').toLowerCase();
+    const doi = value.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*|info:doi\/)/i, '');
+    try {
+        return decodeURIComponent(doi).toLowerCase();
+    } catch {
+        return doi.toLowerCase();
+    }
 }
 
 /** The values of a page's `<meta name="…">` tags among `names`. */
@@ -38,7 +43,10 @@ export function hasPasswordField(html: string): boolean {
  */
 export function isArticlePage(page: SitePage, targetBase: string | null): boolean {
     const doi = page.doi ? normalizeDoi(page.doi) : null;
-    if (doi && metaValues(page.html, /^(citation_doi|dc\.identifier)$/i).some((value) => normalizeDoi(value) === doi)) return true;
+    const named = metaValues(page.html, /^(citation_doi|dc\.identifier)$/i).map(normalizeDoi);
+    if (doi && named.includes(doi)) return true;
+    // Another paper's page, such as the previous paper's still shown in a reused window.
+    if (doi && named.some((value) => /^10\.\d{4,9}(?:\.\d+)*\//.test(value))) return false;
     // A managed-proxy page stands for its publisher's host.
     const host = publisherHost(hostOf(page.url));
     return !!host && !!targetBase && baseDomain(host) === targetBase && !hasPasswordField(page.html);
