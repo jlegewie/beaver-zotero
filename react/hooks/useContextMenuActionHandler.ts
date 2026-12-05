@@ -16,7 +16,8 @@ import { addPopupMessageAtom } from '../utils/popupMessageUtils';
 import { newThreadAtom, threadNavigationSeqAtom } from '../atoms/threads';
 import type { ViewAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import { collectionToReference, viewToAttachment } from '../utils/zoteroReferences';
-import { stageActionPillAtom } from '../atoms/actions';
+import { actionsAtom, stageActionPillAtom } from '../atoms/actions';
+import { allowActionStartAtom } from '../atoms/plusToolsGate';
 import type { TargetTypeContext } from '../utils/promptVariables';
 import { store } from '../store';
 import { eventManager } from '../events/eventManager';
@@ -30,6 +31,7 @@ export function useContextMenuActionHandler() {
     const stageActionPill = useSetAtom(stageActionPillAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const addPopupMessage = useSetAtom(addPopupMessageAtom);
+    const allowActionStart = useSetAtom(allowActionStartAtom);
 
     useEventSubscription('contextMenuAction', async (detail) => {
         const { actionId, actionTitle, targetType, itemIds, collections } = detail;
@@ -61,6 +63,15 @@ export function useContextMenuActionHandler() {
         const request = ++latestRequest.current;
         const navigation = store.get(threadNavigationSeqAtom);
         const isLatest = () => request === latestRequest.current && navigation === store.get(threadNavigationSeqAtom);
+
+        // An action built on Plus Tools the next message would not get starts
+        // nothing. Open the sidebar for the popup that says why, leaving the
+        // draft in the message box as it is.
+        const action = store.get(actionsAtom).find(a => a.id === actionId);
+        if (action && !allowActionStart(action)) {
+            eventManager.dispatch('toggleChat', { forceOpen: true, keepDraft: true });
+            return;
+        }
 
         // 1. Open sidebar (skip auto-populate — we manage items ourselves)
         eventManager.dispatch('toggleChat', { forceOpen: true, skipAutoPopulate: true });
@@ -126,5 +137,5 @@ export function useContextMenuActionHandler() {
         } catch (error) {
             logger(`useContextMenuActionHandler: Error executing action: ${error}`, 1);
         }
-    }, [user, newThread, stageActionPill, searchableLibraryIds, addPopupMessage]);
+    }, [user, newThread, stageActionPill, searchableLibraryIds, addPopupMessage, allowActionStart]);
 }

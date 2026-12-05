@@ -55,7 +55,7 @@ export const getActionCustomizations = (): ActionCustomizations => {
 export const saveActionCustomizations = (c: ActionCustomizations): void => {
     // Enforce the storage boundary even for callers that bypass the preferences
     // UI: locked built-ins cannot acquire overrides, and custom actions cannot
-    // acquire the code-defined built-in-only fields (`locked`, `argumentRequired`).
+    // acquire the code-defined built-in-only fields (`locked` and the like).
     const overrides = Object.fromEntries(
         Object.entries(c.overrides).filter(([id]) => !isLockedBuiltinAction(id)),
     );
@@ -141,7 +141,11 @@ export const getMergedActions = (): Action[] => {
         const merged: Action = { ...builtin };
         if (override) {
             const o = normalizeStoredOverride(override);
-            if (o.title !== undefined) merged.title = o.title;
+            if (o.title !== undefined) {
+                merged.title = o.title;
+                // The short title abbreviates the shipped one, not the user's.
+                delete merged.shortTitle;
+            }
             if (o.text !== undefined) merged.text = o.text;
             if (o.description !== undefined) merged.description = o.description;
             if (o.name !== undefined) merged.name = o.name;

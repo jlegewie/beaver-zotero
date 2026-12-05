@@ -66,9 +66,11 @@ vi.mock('../../../react/atoms/profile', () => ({
 }));
 
 const {
+    addItemToCurrentMessageItemsAtom,
     addItemsToCurrentMessageItemsAtom,
     attachCommandTargetsAtom,
     automaticMessageCollectionsAtom,
+    automaticMessageItemKeysAtom,
     clearComposerAtom,
     currentMessageCollectionsAtom,
     currentMessageViewsAtom,
@@ -294,12 +296,13 @@ async function selectionStore() {
 function pick(
     store: ReturnType<typeof createStore>,
     actionId: string,
-    targets: { items?: Zotero.Item[]; collections?: any[]; views?: any[]; using?: Zotero.Item[] },
+    targets: { items?: Zotero.Item[]; collections?: any[]; views?: any[]; using?: Zotero.Item[]; releases?: Zotero.Item[] },
     replaces?: string[],
 ) {
     store.set(attachCommandTargetsAtom, {
         actionId,
         using: targets.using,
+        releases: targets.releases,
         items: targets.items ?? [],
         collections: targets.collections ?? [],
         views: targets.views ?? [],
@@ -369,6 +372,34 @@ describe('attachCommandTargetsAtom', () => {
         expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF2']);
     });
 
+    it('removes the selection\'s earlier items that a new selection releases', async () => {
+        // The chat opened with the paper selected; the user then selected the
+        // other paper's file and picked an action on it.
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [otherPdf], releases: [paper] }, []);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PDF2']);
+    });
+
+    it('leaves an item the selection attached as the selection\'s when a command binds it too', async () => {
+        const store = await selectionStore();
+        pick(store, 'summarize', { items: [paper, otherPdf] });
+        expect([...store.get(automaticMessageItemKeysAtom)]).toEqual(['1-PAPER1']);
+        expect(store.get(stagedCommandAttachmentsAtom).summarize.items).toEqual(['1-PDF2']);
+    });
+
+    it('makes an item the user attaches theirs, even one a command attached first', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        await store.set(addItemsToCurrentMessageItemsAtom, [pdf]);
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual([]);
+    });
+
+    it('keeps a released item the new action binds', async () => {
+        const store = await selectionStore();
+        pick(store, 'autotag', { items: [paper], releases: [paper] }, []);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
+    });
+
     it('removes nothing when it does not replace a command', async () => {
         const store = await selectionStore();
         pick(store, 'skim', { items: [pdf] });
@@ -403,9 +434,25 @@ describe('attachCommandTargetsAtom', () => {
     it('keeps what a command added when the same command is added again', async () => {
         const store = await selectionStore();
         pick(store, 'skim', { items: [pdf] });
+        store.set(currentMessagePillsAtom, [{ commandName: 'skim', actionId: 'skim' } as any]);
         pick(store, 'skim', { items: [pdf] });
         pick(store, 'autotag', { items: [paper] }, ['skim']);
         expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
+    });
+
+    it('does not reclaim what a deleted command added when its action is picked again', async () => {
+        // The /skim pill was deleted (no pill in the input); its file stayed.
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        pick(store, 'skim', { using: [pdf] });
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual([]);
+    });
+
+    it('makes an item the user adds on its own theirs, even one a command attached first', async () => {
+        const store = await selectionStore();
+        pick(store, 'skim', { items: [pdf] });
+        await store.set(addItemToCurrentMessageItemsAtom, pdf);
+        expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual([]);
     });
 
     it('keeps an item the user removed and attached again', async () => {

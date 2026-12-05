@@ -47,7 +47,7 @@ import { useComposerPasteHandlers } from '../../hooks/useComposerPasteHandlers';
 import { useActionPopupResolver } from '../../hooks/useActionPopupResolver';
 import { useStopRun } from '../../hooks/useStopRun';
 import { sendComposedMessageAtom } from '../../atoms/actions';
-import { composerSendBlockAtom } from '../../atoms/featureCredits';
+import { featureTaskSendBlockAtom } from '../../atoms/featureCredits';
 import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
 
 const HIGH_INPUT_TOKEN_WARNING_THRESHOLD = 100_000;
@@ -104,12 +104,11 @@ const InputArea: React.FC<InputAreaProps> = ({
     const pendingPillInsert = useAtomValue(pendingPillInsertsAtom)[0] ?? null;
     const composerResetToken = useAtomValue(composerResetTokenAtom);
     // Send is held, and its tooltip says what is missing, while a feature
-    // task's setup card has a required step open or a /command pill's action
-    // needs text after it that the message lacks.
-    const sendBlock = useAtomValue(composerSendBlockAtom);
+    // task's setup card has a required step open.
+    const sendBlock = useAtomValue(featureTaskSendBlockAtom);
     const store = useStore();
     const webSearchDescriptionId = useId();
-    const requirementHintId = useId();
+    const sendBlockHintId = useId();
 
     // Turns a paste carrying files or image bytes into message attachments.
     const pasteHandlers = useComposerPasteHandlers();
@@ -570,7 +569,7 @@ const InputArea: React.FC<InputAreaProps> = ({
         if (isPending || message.length === 0) return;
         // Read from the store, not the render: the flush above may have just
         // published the text that satisfies the requirement.
-        if (store.get(composerSendBlockAtom)) return;
+        if (store.get(featureTaskSendBlockAtom)) return;
         // If the message contains /command pills, resolve each back to its
         // action's prompt (and attach its items/collection) before sending.
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
@@ -880,7 +879,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                         {webSearchDescription}
                     </span>
                     {sendBlock && (
-                        <span id={requirementHintId} className="sr-only">
+                        <span id={sendBlockHintId} className="sr-only">
                             {sendBlock.hint}
                         </span>
                     )}
@@ -978,7 +977,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 variant="solid"
                                 className="composer-send"
                                 ariaLabel="Send message"
-                                ariaDescribedBy={sendBlock ? requirementHintId : undefined}
+                                ariaDescribedBy={sendBlock ? sendBlockHintId : undefined}
                                 onClick={handleSubmit}
                                 disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null}
                             />

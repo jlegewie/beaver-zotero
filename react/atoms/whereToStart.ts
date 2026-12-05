@@ -24,15 +24,15 @@ import { logger } from '@beaver/agent-core/platform/logger';
 const START_PROJECT = 'builtin-start-project';
 const COLOR_CODE = 'builtin-color-code';
 const TIDY_UP = 'builtin-tidy-up';
-const DISCOVER = 'builtin-whats-new';
+const FIND_PAPERS = 'builtin-find-papers';
 
 // Topic-input options reveal an inline topic textarea and wait for the user to
 // type before the run can start.
-const TOPIC_ACTIONS = new Set([START_PROJECT, DISCOVER]);
+const TOPIC_ACTIONS = new Set([START_PROJECT, FIND_PAPERS]);
 
 // Options whose prompts can use external topic search. Launching one enables
 // web search, switching to an included Beaver model when needed.
-const WEB_SEARCH_ACTIONS = new Set([START_PROJECT, DISCOVER]);
+const WEB_SEARCH_ACTIONS = new Set([START_PROJECT, FIND_PAPERS]);
 
 // Launcher actions should start without cost-confirmation UI.
 const WHERE_TO_START_PERMISSIONS_OVERRIDE: Partial<ChargingPermissions> = {
@@ -46,7 +46,7 @@ const COMPLETION_KIND: Record<string, string> = {
     [START_PROJECT]: 'where_to_start_start_project',
     [COLOR_CODE]: 'where_to_start_color_code',
     [TIDY_UP]: 'where_to_start_tidy_up',
-    [DISCOVER]: 'where_to_start_discover',
+    [FIND_PAPERS]: 'where_to_start_discover',
 };
 const SKIP_COMPLETION_KIND = 'where_to_start_skip';
 
@@ -177,7 +177,7 @@ export const loadWhereToStartOptionsAtom = atom(null, async (get, set) => {
 
         if (isEmpty) {
             // Empty / almost-empty: only topic-input actions make sense.
-            options.push(makeGlobalOption(byId, DISCOVER));
+            options.push(makeGlobalOption(byId, FIND_PAPERS));
         } else {
             // 2. Color-code the best available paper — or Discover if none fits.
             const readerAttachment = get(currentReaderAttachmentAtom);
@@ -194,7 +194,7 @@ export const loadWhereToStartOptionsAtom = atom(null, async (get, set) => {
                     attachmentItem: target.item,
                 });
             } else {
-                options.push(makeGlobalOption(byId, DISCOVER));
+                options.push(makeGlobalOption(byId, FIND_PAPERS));
             }
 
             // 3. Tidy up my library.

@@ -1,16 +1,25 @@
 import React, { useState, useRef, useCallback, useMemo } from 'react';
 import { useAtom, useSetAtom, useAtomValue } from 'jotai';
 import { PlusSignIcon } from '../components/icons/icons';
-import { categoryIcon } from '../components/icons/categoryIcons';
+import { actionIcon } from '../components/icons/categoryIcons';
 import GroupIcon from '../components/icons/GroupIcon';
 import { currentMessageContentAtom } from '../atoms/messageComposition';
 import { actionGroupsAtom, resolveActionForStagingAtom } from '../atoms/actions';
+import { allowActionStartAtom } from '../atoms/plusToolsGate';
 import type { ActionBinding } from '../utils/actionVisibility';
 import { openPreferencesWindow } from '../ui/openPreferencesWindow';
 import { Action } from '@beaver/agent-core/types/actions';
 import { SlashCommandDescriptor, getActionCommand } from '@beaver/agent-ui/composer/slashCommands';
 import { matchMenuTrigger, queryForMenuTrigger, OpenTrigger } from '@beaver/agent-ui/composer/useAddSourcesMenu';
 import { MenuPosition, SearchMenuItem } from '@beaver/agent-ui/primitives/SearchMenu';
+
+/** The names a slash query matches an action by: its title, the short title
+ *  its home button shows, and its /command. */
+export function searchNames(action: Action): string[] {
+    return [action.title, action.shortTitle, getActionCommand(action)]
+        .filter((name): name is string => !!name)
+        .map(name => name.toLowerCase());
+}
 
 export function useSlashMenu(
     inputRef: React.RefObject<HTMLElement | null>,
@@ -38,6 +47,7 @@ export function useSlashMenu(
     const getCaretOffset = options?.getCaretOffset;
     const actionGroups = useAtomValue(actionGroupsAtom);
     const resolveActionForStaging = useSetAtom(resolveActionForStagingAtom);
+    const allowActionStart = useSetAtom(allowActionStartAtom);
 
     const [isSlashMenuOpen, setIsSlashMenuOpen] = useState(false);
     const [slashMenuPosition, setSlashMenuPosition] = useState<MenuPosition>({ x: 0, y: 0 });
@@ -52,8 +62,9 @@ export function useSlashMenu(
     // Selecting an action attaches the targets it binds to and completes the
     // typed "/query" into a styled command pill. Both happen in this click, so
     // the text after the query is still what it was when the `/` was typed.
-    // When the action cannot run nothing is staged, the typed text is left
-    // alone, and a popup explains why.
+    // When the action cannot run (it needs Plus Tools the next message would
+    // not get, or its target is gone) nothing is staged, the typed text is
+    // left alone, and a popup explains why.
     const handleSlashSelect = useCallback((action: Action, binding: ActionBinding) => {
         const queryLength = slashQueryRef.current.length;
         const keepAfter = slashTriggerRef.current?.suffix.length ?? 0;
@@ -62,18 +73,20 @@ export function useSlashMenu(
         slashQueryRef.current = '';
         slashTriggerRef.current = null;
 
+        if (!allowActionStart(action)) return;
         const descriptor = resolveActionForStaging({
             actionId: action.id,
             targetType: binding.targetType,
             contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
             fallbackTitle: action.title,
             attachToComposer: attachTargets,
+            selectionCap: binding.selectionCap,
         });
         if (!descriptor) return;
 
         insertSlashCommand?.(descriptor, queryLength, keepAfter);
         setTimeout(() => focusInput ? focusInput() : inputRef.current?.focus(), 0);
-    }, [attachTargets, focusInput, inputRef, insertSlashCommand, resolveActionForStaging]);
+    }, [allowActionStart, attachTargets, focusInput, inputRef, insertSlashCommand, resolveActionForStaging]);
 
     const handleSlashDismiss = useCallback(() => {
         slashTriggerRef.current = null;
@@ -99,14 +112,11 @@ export function useSlashMenu(
             },
         };
 
-        // The typed query matches against both the action title and its
-        // /command name (what the pill will actually insert).
+        // Where the typed query first matches one of the action's names
+        // (see searchNames), or -1.
         const queryPosition = (a: Action): number => {
-            const inTitle = a.title.toLowerCase().indexOf(query);
-            const inCommand = getActionCommand(a).toLowerCase().indexOf(query);
-            if (inTitle === -1) return inCommand;
-            if (inCommand === -1) return inTitle;
-            return Math.min(inTitle, inCommand);
+            const positions = searchNames(a).map(name => name.indexOf(query)).filter(position => position !== -1);
+            return positions.length > 0 ? Math.min(...positions) : -1;
         };
 
         const sortByRelevance = (actions: Action[]): Action[] => {
@@ -183,7 +193,7 @@ export function useSlashMenu(
                 for (const action of group.filtered) {
                     items.push({
                         label: action.title,
-                        icon: categoryIcon(action.category),
+                        icon: actionIcon(action),
                         onClick: () => handleSlashSelect(action, group.bind(action)),
                     });
                 }
@@ -206,7 +216,7 @@ export function useSlashMenu(
                 for (const action of group.filtered) {
                     items.push({
                         label: action.title,
-                        icon: categoryIcon(action.category),
+                        icon: actionIcon(action),
                         onClick: () => handleSlashSelect(action, group.bind(action)),
                     });
                 }

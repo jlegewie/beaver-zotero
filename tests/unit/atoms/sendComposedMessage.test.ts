@@ -26,6 +26,7 @@ vi.mock('../../../react/atoms/agentRunAtoms', async () => {
 vi.mock('../../../react/atoms/messageComposition', async () => {
     const { atom } = await import('jotai');
     const currentMessageItemsAtom = atom<any[]>([]);
+    const currentMessageExternalFilesAtom = atom<any[]>([]);
     const currentMessageViewsAtom = atom<any[]>([]);
     const currentMessageCollectionsAtom = atom<any[]>([]);
     const addCollectionsToCurrentMessageAtom = atom(null, (get, set, collections: any[]) => {
@@ -44,6 +45,7 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
     const attachCommandTargetsMock = vi.fn();
     return {
         currentMessageItemsAtom,
+        currentMessageExternalFilesAtom,
         currentMessageCollectionsAtom,
         currentMessageViewsAtom,
         addCollectionsToCurrentMessageAtom,
@@ -147,7 +149,6 @@ vi.mock('../../../src/utils/libraryIdentity', () => ({
 // =============================================================================
 
 import {
-    actionRequirementBlockAtom,
     actionsAtom,
     buildEditedPromptActionsAtom,
     resolveActionForStagingAtom,
@@ -157,7 +158,7 @@ import {
 } from '../../../react/atoms/actions';
 import {
     currentMessageCollectionsAtom,
-    currentMessageContentAtom,
+    currentMessageExternalFilesAtom,
     currentMessageItemsAtom,
     currentMessagePillsAtom,
     currentMessageViewsAtom,
@@ -194,6 +195,11 @@ function makeStore(actions: Action[] = [summarizeAction]) {
     const store = createStore();
     store.set(actionsAtom, actions);
     return store;
+}
+
+/** Attach an item to the message, as an item action's staging does. */
+function attachItem(store: ReturnType<typeof createStore>) {
+    store.set(currentMessageItemsAtom, [{ libraryID: 1, key: 'ITEM0001' } as any]);
 }
 
 /** Stage an action the way a launcher surface does, returning its pill. */
@@ -307,6 +313,47 @@ describe('resolveActionForStagingAtom', () => {
         expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
     });
 
+    it('tells the user how many selected items the action left out', () => {
+        const items = [{ libraryID: 1, key: 'A' }, { libraryID: 1, key: 'B' }];
+        nextTargets({ items });
+        const store = makeStore();
+        expect(stage(store, { actionId: 'custom-1', targetType: 'items', contextOverride: { items, collections: [] } as any, selectionCap: { kept: 2, total: 57 } }))
+            .not.toBeNull();
+        expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'info',
+            title: 'Only 2 of 57 selected items attached',
+            text: 'Summarize runs on at most 2 of the 57 selected items.',
+        }));
+    });
+
+    it('suggests a collection when the action runs on one', () => {
+        nextTargets({ items: [{ libraryID: 1, key: 'A' }] });
+        const store = makeStore([{ ...summarizeAction, targets: ['items', 'collection'] }]);
+        stage(store, { actionId: 'custom-1', targetType: 'items', selectionCap: { kept: 50, total: 57 } });
+        expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({
+            text: expect.stringContaining('put them in a collection'),
+        }));
+    });
+
+    it('stays quiet when the selection fit', () => {
+        nextTargets({ items: [{ libraryID: 1, key: 'A' }] });
+        const store = makeStore();
+        stage(store, { actionId: 'custom-1', targetType: 'items' });
+        expect(addPopupMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('leaves out the items Beaver cannot use and stages the rest', () => {
+        const good = { libraryID: 1, key: 'GOOD0001' };
+        const big = { libraryID: 1, key: 'BIG00001' };
+        nextTargets({ items: [good, big] });
+        vi.mocked(isRejectedItemValidation).mockImplementation((item: any) => item.key === 'BIG00001');
+        const store = makeStore();
+        expect(stage(store, { actionId: 'custom-1', targetType: 'items' })).not.toBeNull();
+        vi.mocked(isRejectedItemValidation).mockImplementation(() => false);
+        expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning', title: '1 item left out' }));
+        expect(addPopupMessageMock).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Action skipped' }));
+    });
+
     it('uses the fallback title when the action definition is unavailable', () => {
         const store = makeStore([]);
         expect(stage(store, { actionId: 'missing', fallbackTitle: 'My Skill' }))
@@ -317,6 +364,7 @@ describe('resolveActionForStagingAtom', () => {
 describe('sendComposedMessageAtom', () => {
     it('keeps pill tokens verbatim in content and sends structured actions', async () => {
         const store = makeStore();
+        attachItem(store);
         const pill = stage(store, { actionId: 'custom-1', targetType: 'items' })!;
         const ok = await store.set(sendComposedMessageAtom, {
             baseText: '/summarize and focus on methods ',
@@ -394,8 +442,24 @@ describe('sendComposedMessageAtom', () => {
         expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
     });
 
+    it('sends a {{variable}} action without the items Beaver cannot use', async () => {
+        vi.mocked(resolvePromptVariables).mockResolvedValueOnce({
+            text: 'x', items: [{ libraryID: 1, key: 'GOOD0001' }, { libraryID: 1, key: 'BIG00001' }],
+            collections: [], views: [], emptyItemVariables: [],
+        } as any);
+        vi.mocked(isRejectedItemValidation).mockImplementation((item: any) => item.key === 'BIG00001');
+        const store = makeStore();
+        const pill = { commandName: 'summarize', actionId: 'custom-1', targetType: 'items' as const };
+        const ok = await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [pill] });
+        vi.mocked(isRejectedItemValidation).mockImplementation(() => false);
+        expect(ok).toBe(true);
+        expect(store.get(currentMessageItemsAtom).map((i: any) => i.key)).toEqual(['GOOD0001']);
+        expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ title: '1 item left out' }));
+    });
+
     it('prefers the pill title snapshot over the current action title', async () => {
         const store = makeStore([{ ...summarizeAction, title: 'Renamed Later' }]);
+        attachItem(store);
         await store.set(sendComposedMessageAtom, {
             baseText: '/summarize',
             pills: [{ commandName: 'summarize', actionId: 'custom-1', title: 'Summarize' }],
@@ -423,6 +487,7 @@ describe('sendComposedMessageAtom', () => {
 
     it('dedupes repeated pills of the same command', async () => {
         const store = makeStore();
+        attachItem(store);
         const pill = stage(store, { actionId: 'custom-1', targetType: 'items' })!;
         await store.set(sendComposedMessageAtom, {
             baseText: '/summarize then /summarize',
@@ -439,6 +504,7 @@ describe('sending from a feature-credit setup card', () => {
 
     it('names the task when the message runs the task action', async () => {
         const store = makeStore([colorCode, summarizeAction]);
+        attachItem(store);
         store.set(activeFeatureTaskAtom, 'annotate');
         await store.set(sendComposedMessageAtom, { baseText: '/color-code', pills: [pill(colorCode)] });
         expect(sendWSMessageMock.mock.calls[0][1].featureTask).toBe('annotate');
@@ -446,6 +512,7 @@ describe('sending from a feature-credit setup card', () => {
 
     it('names no task for another action, or without a setup card', async () => {
         const store = makeStore([colorCode, summarizeAction]);
+        attachItem(store);
         store.set(activeFeatureTaskAtom, 'annotate');
         await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [pill({ ...summarizeAction, name: 'summarize' })] });
         expect(sendWSMessageMock.mock.calls[0][1]).not.toHaveProperty('featureTask');
@@ -457,6 +524,7 @@ describe('sending from a feature-credit setup card', () => {
 
     it('names no task on a later message, once the chat input was reset', async () => {
         const store = makeStore([colorCode]);
+        attachItem(store);
         store.set(activeFeatureTaskAtom, 'annotate');
         await store.set(sendComposedMessageAtom, { baseText: '/color-code', pills: [pill(colorCode)] });
         // Sending clears the chat input.
@@ -535,6 +603,69 @@ describe('collection actions over saved searches and views', () => {
     it('aborts when the user removed the collection target before sending', async () => {
         const store = makeStore([findGaps]);
         expect(await store.set(sendComposedMessageAtom, { baseText: '/find-gaps', pills: [pill] })).toBe(false);
+        expect(sendWSMessageMock).not.toHaveBeenCalled();
+        expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ title: 'Action skipped' }));
+    });
+
+    it('runs an action that also takes a topic on the topic when its collection was removed', async () => {
+        const review: Action = { ...findGaps, id: 'custom-review', targets: ['items', 'collection', 'global'] };
+        const store = makeStore([review]);
+        const reviewPill = { commandName: 'review', actionId: 'custom-review', targetType: 'collection' as const };
+        const ok = await store.set(sendComposedMessageAtom, { baseText: '/review urban heat islands', pills: [reviewPill] });
+        expect(ok).toBe(true);
+        expect(addPopupMessageMock).not.toHaveBeenCalled();
+        expect(sendWSMessageMock.mock.calls[0][1].actions[0].target_type).toBe('global');
+    });
+
+    it('keeps the collection target when the collection is still attached', async () => {
+        const review: Action = { ...findGaps, id: 'custom-review', targets: ['items', 'collection', 'global'] };
+        const store = makeStore([review]);
+        store.set(currentMessageCollectionsAtom, [{ library_id: 1, zotero_key: 'COLLA', name: 'A', parent_key: null }]);
+        const reviewPill = { commandName: 'review', actionId: 'custom-review', targetType: 'collection' as const };
+        await store.set(sendComposedMessageAtom, { baseText: '/review', pills: [reviewPill] });
+        expect(sendWSMessageMock.mock.calls[0][1].actions[0].target_type).toBe('collection');
+    });
+
+    it('runs on the items attached in place of a removed collection', async () => {
+        const tag: Action = { ...findGaps, id: 'custom-tag', targets: ['items', 'collection'] };
+        const store = makeStore([tag]);
+        attachItem(store);
+        const tagPill = { commandName: 'tag', actionId: 'custom-tag', targetType: 'collection' as const };
+        expect(await store.set(sendComposedMessageAtom, { baseText: '/tag', pills: [tagPill] })).toBe(true);
+        expect(sendWSMessageMock.mock.calls[0][1].actions[0].target_type).toBe('items');
+    });
+
+    it('refuses an item action whose only item the send gate would drop', async () => {
+        const store = makeStore();
+        attachItem(store);
+        vi.mocked(isRejectedItemValidation).mockReturnValue(true);
+        const itemsPill = { commandName: 'summarize', actionId: 'custom-1', targetType: 'items' as const };
+        expect(await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [itemsPill] })).toBe(false);
+        vi.mocked(isRejectedItemValidation).mockReturnValue(false);
+        expect(sendWSMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('runs a file action on a file attached from disk', async () => {
+        const store = makeStore([{ ...summarizeAction, targets: ['attachment'] }]);
+        store.set(currentMessageExternalFilesAtom, [{ id: 'f1', name: 'paper.pdf' }]);
+        const filePill = { commandName: 'summarize', actionId: 'custom-1', targetType: 'attachment' as const };
+        expect(await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [filePill] })).toBe(true);
+    });
+
+    it('names the unresolved prompt variable before the missing target', async () => {
+        vi.mocked(resolvePromptVariables).mockResolvedValueOnce({
+            text: 'x', items: [], collections: [], views: [], emptyItemVariables: ['open_attachment'],
+        } as any);
+        const store = makeStore();
+        const itemsPill = { commandName: 'summarize', actionId: 'custom-1', targetType: 'items' as const };
+        expect(await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [itemsPill] })).toBe(false);
+        expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ text: 'No items found for this prompt.' }));
+    });
+
+    it('refuses an item action whose items were all removed', async () => {
+        const store = makeStore();
+        const itemsPill = { commandName: 'summarize', actionId: 'custom-1', targetType: 'items' as const };
+        expect(await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [itemsPill] })).toBe(false);
         expect(sendWSMessageMock).not.toHaveBeenCalled();
         expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ title: 'Action skipped' }));
     });
@@ -708,6 +839,7 @@ describe('resolvePillsToPromptActionsAtom (edited-message reuse)', () => {
         const resolved = await store.set(resolvePillsToPromptActionsAtom, {
             pills: [{ commandName: 'summarize', actionId: 'custom-1', title: 'Summarize' }],
             persistedActions: [persistedAction],
+            hasItemTarget: true,
         });
         expect(resolvePromptVariables).toHaveBeenCalledTimes(1);
         expect(resolved?.actions[0].prompt).toBe('resolved:Summarize the selected papers.');
@@ -782,6 +914,14 @@ describe('stageActionPillAtom', () => {
         expect(attachCommandTargetsMock.mock.calls[0][0]).toMatchObject({ items: [], using: [file] });
     });
 
+    it('releases the items the selection takes the place of only when replacing the staged commands', () => {
+        const store = makeStore();
+        const previous = { libraryID: 1, key: 'OLD1' };
+        store.set(stageActionPillAtom, { actionId: 'custom-1', targetType: 'items', releases: [previous] as any, replaceStaged: true });
+        store.set(stageActionPillAtom, { actionId: 'custom-1', targetType: 'items', releases: [previous] as any });
+        expect(attachCommandTargetsMock.mock.calls.map(([payload]) => payload.releases)).toEqual([[previous], undefined]);
+    });
+
     it('adds to the commands in the input unless asked to take their place', () => {
         const store = makeStore([summarizeAction, critiqueAction]);
         store.set(currentMessagePillsAtom, [{ commandName: 'summarize', actionId: 'custom-1' }]);
@@ -798,44 +938,5 @@ describe('stageActionPillAtom', () => {
         expect(store.get(currentMessageItemsAtom)).toEqual([]);
         expect(store.get(currentMessageCollectionsAtom)).toEqual([]);
         expect(store.get(currentMessageViewsAtom)).toEqual([]);
-    });
-});
-
-describe('actionRequirementBlockAtom', () => {
-    const annotate: Action = {
-        id: 'builtin-annotate',
-        name: 'annotate',
-        title: 'Annotate',
-        text: 'Annotate.',
-        targets: ['global'],
-        argumentRequired: true,
-        argumentRequiredHint: 'Describe what to highlight',
-    };
-    const pill = (action: Action, targetType?: Action['targets'][number]) =>
-        ({ commandName: action.name!, actionId: action.id, targetType, title: action.title });
-
-    function compose(actions: Action[], content: string, pills: any[]) {
-        const store = makeStore(actions);
-        store.set(currentMessageContentAtom, content);
-        store.set(currentMessagePillsAtom, pills);
-        return store;
-    }
-
-    it('blocks a command that needs text until text follows it', () => {
-        const store = compose([annotate], '/annotate ', [pill(annotate)]);
-        expect(store.get(actionRequirementBlockAtom)).toEqual({ hint: 'Describe what to highlight after /annotate' });
-        store.set(currentMessageContentAtom, '/annotate the methods');
-        expect(store.get(actionRequirementBlockAtom)).toBeNull();
-    });
-
-    it('does not block an action with nothing attached', () => {
-        const sortAction: Action = { id: 'custom-sort', name: 'sort', title: 'Sort', text: 'Sort.', targets: ['items', 'collection'] };
-        const store = compose([sortAction], '/sort ', [pill(sortAction, 'items')]);
-        expect(store.get(actionRequirementBlockAtom)).toBeNull();
-    });
-
-    it('does not block without pills', () => {
-        const store = compose([annotate], '', []);
-        expect(store.get(actionRequirementBlockAtom)).toBeNull();
     });
 });
