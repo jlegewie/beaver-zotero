@@ -23,8 +23,8 @@ import {
 import { getCollectionTreeRows, isCollectionTargetViewType } from '../../src/utils/zoteroSelection';
 import { updateNoteItemAtom } from '../atoms/messageComposition';
 import { isLibraryAccessReadyAtom, searchableLibraryIdsAtom } from '../atoms/profile';
+import { MAX_SELECTED_ROWS } from '../constants/selectionLimits';
 
-const MAX_SELECTED_ITEMS = 10;
 
 /**
  * Module-level variables to track Zotero notifier observer IDs.
@@ -235,7 +235,7 @@ export function useZoteroContext() {
             if (!isLibraryTab) return;
             const items: Zotero.Item[] = zp.getSelectedItems?.() || [];
             setSelectedItemCount(items.length);
-            setSelectedItems(items.slice(0, MAX_SELECTED_ITEMS));
+            setSelectedItems(items.slice(0, MAX_SELECTED_ROWS));
         };
 
         // --- itemsView.onRefresh listener (catches tag filter changes) ---
@@ -333,7 +333,7 @@ export function useZoteroContext() {
         if (isLibraryTab) {
             const items: Zotero.Item[] = zp.getSelectedItems?.() || [];
             setSelectedItemCount(items.length);
-            setSelectedItems(items.slice(0, MAX_SELECTED_ITEMS));
+            setSelectedItems(items.slice(0, MAX_SELECTED_ROWS));
             setSelectedTags(readTagSelection(zp));
             setNoteItem(null);
         } else {

@@ -80,6 +80,7 @@ export function useSlashMenu(
             contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
             fallbackTitle: action.title,
             attachToComposer: attachTargets,
+            selectionCap: binding.selectionCap,
         });
         if (!descriptor) return;
 

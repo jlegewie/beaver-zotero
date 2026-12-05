@@ -155,6 +155,14 @@ describe('actionContextAtom library exclusion', () => {
         expect(ctx.zotero.selectedItems).toEqual([searchable]);
     });
 
+    it('drops the excluded items from the selection count too', () => {
+        // Context keeps the first items of a large selection; the count says
+        // how many more were selected. Excluded items are not among them.
+        store.set(zoteroContextAtom, { ...zoteroContext([item(1, 'AAAAAAAA'), item(3, 'BBBBBBBB')]), selectedItemCount: 60 });
+
+        expect(store.get(actionContextAtom).zotero.selectedItemCount).toBe(59);
+    });
+
     it('empties the selection when every selected item is excluded', () => {
         // A selection spanning libraries can leave every selected item in the
         // excluded one while another selected library is still searchable.

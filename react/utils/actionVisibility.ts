@@ -28,6 +28,7 @@ import { getDisplayNameFromItem } from './sourceUtils';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { readOrFallback } from '../../src/utils/zoteroDataLoading';
 import { getItemKey } from '../../src/utils/zoteroItemUtils';
+import { MAX_ACTION_ITEMS } from '../constants/selectionLimits';
 
 // ---------------------------------------------------------------------------
 // ActionContext — combines Zotero state with manually-attached message items
@@ -48,8 +49,6 @@ export interface ActionContext {
 
 const MAX_LABEL_ITEM_LENGTH = 50;
 const MAX_LABEL_ITEMS = 1;
-/** Most selected items an action launched from a menu attaches. */
-const MAX_BOUND_SELECTED_ITEMS = 10;
 
 // ---------------------------------------------------------------------------
 // Collection selection rule
@@ -117,6 +116,10 @@ export interface ActionBinding {
      *  takes the place of. A pick that replaces the staged commands removes
      *  them from the input. */
     releases?: Zotero.Item[];
+    /** Set when the action runs on only part of the selection
+     *  (`MAX_ACTION_ITEMS`, `MAX_SELECTED_ROWS`): how many items it runs on,
+     *  of how many selected rows. */
+    selectionCap?: { kept: number; total: number };
 }
 
 export interface ActionGroup {
@@ -237,18 +240,25 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
 
     // --- Selected items
     const selected = ctx.zotero.type === 'items_selected' ? usableItems(ctx.zotero.selectedItems) : [];
+    // Context keeps only the first rows of a large selection (`MAX_SELECTED_ROWS`).
+    const rowsLeftOut = Math.max(0, (ctx.zotero.selectedItemCount ?? 0) - ctx.zotero.selectedItems.length);
+    // What the selection bar and the cap notice call the selection's size.
+    const selectedCount = selected.length + rowsLeftOut;
     const autoAttachedKeys = ctx.autoAttachedItemKeys;
     // Attached items the user did not attach give way to a different selection.
     const selectionFirst = !!autoAttachedKeys && manual.every(i => autoAttachedKeys.has(getItemKey(i)));
     const selectedGroup = selected.length > 0 && !sameItemSet(manual, selected)
-        ? itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected) }, action => {
+        ? itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected, selectedCount) }, action => {
             const resolved = resolveItemTargets(action.targets, selected);
             const selectedKeys = new Set(selected.map(getItemKey));
             const releases = selectionFirst ? manual.filter(i => !selectedKeys.has(getItemKey(i))) : [];
+            const items = capActionItems(resolved.items);
+            const capped = resolved.items.length > items.length || rowsLeftOut > 0;
             return {
                 targetType: resolved.targetType ?? undefined,
-                items: resolved.items.slice(0, MAX_BOUND_SELECTED_ITEMS),
+                items,
                 ...(releases.length > 0 ? { releases } : {}),
+                ...(capped ? { selectionCap: { kept: items.length, total: selectedCount } } : {}),
             };
         })
         : null;
@@ -322,13 +332,33 @@ function getManualLabels(items: Zotero.Item[]): Pick<ActionGroup, 'label' | 'sho
     return { label: `${items.length} attached ${kind}`, shortLabel: `${items.length} ${kind}` };
 }
 
-function getSelectedLabel(items: Zotero.Item[]): string {
-    if (items.length <= MAX_LABEL_ITEMS) {
+/**
+ * The first `MAX_ACTION_ITEMS` papers, files or notes an action runs on. A file
+ * kept together with its own paper (an action that takes papers and files)
+ * counts with the paper; files without their paper each count.
+ */
+function capActionItems(items: Zotero.Item[]): Zotero.Item[] {
+    const keptIds = new Set<number>();
+    let counted = 0;
+    return items.filter(item => {
+        const withItsPaper = item.isAttachment() && !!item.parentItemID && keptIds.has(item.parentItemID);
+        if (!withItsPaper) {
+            if (counted >= MAX_ACTION_ITEMS) return false;
+            counted++;
+        }
+        keptIds.add(item.id);
+        return true;
+    });
+}
+
+/** `count` is the whole selection, which can exceed the items kept in context. */
+function getSelectedLabel(items: Zotero.Item[], count: number): string {
+    if (count <= MAX_LABEL_ITEMS) {
         return items[0].isNote() ? getNoteLabel(items[0]) : getItemLabel(items[0]);
     }
-    if (items.every(i => i.isAttachment())) return `${items.length} selected attachments`;
-    if (items.every(i => i.isNote())) return `${items.length} selected notes`;
-    return `${items.length} selected items`;
+    if (items.every(i => i.isAttachment())) return `${count} selected attachments`;
+    if (items.every(i => i.isNote())) return `${count} selected notes`;
+    return `${count} selected items`;
 }
 
 
