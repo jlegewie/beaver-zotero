@@ -132,7 +132,7 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
                 template: {
                     title: 'My annotations',
                     description: 'Highlight a paper the way I like it.',
-                    text: 'Highlight this document with my color scheme:\n- Yellow: the research question or central argument\n- Green: data and methods\n- Blue: main results\n- Purple: limitations and open questions\n\nHighlight only short, high-signal passages (1-3 sentences each) and add a brief comment to each highlight.\n\nWhen finished, write a short summary organized by color (🟨, 🟩, 🟦, 🟪): state the legend, then 1-2 sentences per color citing its annotations.',
+                    text: 'Highlight this document with my color scheme:\n- Yellow: the research question or central argument\n- Green: data and methods\n- Blue: main results\n- Purple: limitations and open questions\n\nHighlight only high-signal passages, and start each highlight\'s comment with its category.\n\nWhen finished, state the legend, then 1-2 sentences per color (🟨, 🟩, 🟦, 🟪) linking its most important highlights.',
                     argumentHint: 'Optional: what to focus on',
                     targets: ['attachment'],
                     category: 'annotate',
