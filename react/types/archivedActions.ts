@@ -20,7 +20,8 @@ export const ARCHIVED_ACTIONS: Action[] = [
         deprecated: true,
     },
 
-    // Superseded by builtin-fit-research, which now accepts attachments too.
+    // Superseded by builtin-fit-research (itself archived later), which
+    // accepted attachments too.
     {
         id: 'builtin-attachment-fit-research',
         name: 'fit-into-library-pdf',
@@ -165,6 +166,85 @@ export const ARCHIVED_ACTIONS: Action[] = [
         argumentHint: 'What to highlight',
         targets: ['global'],
         sortOrder: 515,
+        deprecated: true,
+    },
+
+    // Little used. Finding related work is builtin-find-papers; comparing a
+    // paper with the library still works as a plain request.
+    {
+        id: 'builtin-fit-research',
+        name: 'fit-into-library',
+        title: 'How does this fit into my library?',
+        description: 'Position this paper against the rest of your library. What it supports, challenges, and extends.',
+        text: 'Show me how this paper relates to the rest of my library.\n\nSteps:\n1. Identify the paper\'s core question, method, and main claims. The abstract is often enough; read the full text only for a short article. For a long document or book, use the extract tool if available (ask for the research question, methods, and main findings) instead of reading it end to end. Otherwise read the introduction and conclusion.\n2. Search my library from several angles — same topic, same method, same phenomenon. To compare against the most relevant matches, use the extract tool if available to pull each one\'s question, method, and findings; otherwise read their most relevant passages.\n3. Write the result as a Zotero note attached to the item.\n\nThe note should contain: a short paragraph positioning the paper within my library; what it builds on or supports, what it challenges or complicates, and what it extends; a comparison table (paper, relationship, key difference); and a closing sentence on what this paper adds that my library did not already have. Cite every library paper you mention.\n\nIf little in my library relates to it, say so directly instead of forcing weak connections, and note that this paper opens a new area for me. If multiple items are attached, handle each in turn.',
+        argumentHint: 'What to compare, e.g. methods',
+        targets: ['items', 'attachment'],
+        sortOrder: 110,
+        deprecated: true,
+    },
+
+    // Little used. Asking about a paper's key references still works as a
+    // plain request.
+    {
+        id: 'builtin-extract-references',
+        name: 'key-references',
+        title: 'Find key references from this paper',
+        description: 'Identify key references in this paper, and whether you already have them.',
+        text: 'Identify the references this paper most depends on, so I can decide what to read next.\n\nSteps:\n1. Pick the 3-5 cited works that are genuinely load-bearing: foundational to its argument, the source of its method or data, or the main position it argues against. Judge by the role each reference plays in the text, not by how often it is cited. Read a short article in full; for a long document, focus on the framing sections and the bibliography, and use the extract tool (if available) or in-attachment search to see how the key works are actually used.\n2. For each key reference, explain in 1-2 sentences what role it plays in this paper.\n3. Search my library to check whether I already have each one. For the ones I am missing, look them up with `lookup_work` — it resolves known references by title, DOI, or ISBN and does not need external search — and cite them as external references so I can add them.\n\nFormat: a numbered list with the reference, its role in the paper, and whether it is already in my library. If the bibliography is not readable (e.g. a scanned PDF), say so and work from the citations you can read in the text.\n\nExample output:\n 1. **Davis (ed.)**, *Policing the Black Man: Arrest, Prosecution, and Imprisonment* (2018) <citation id="1-XKL32LOP"/> — In your library.\n Supplies the paper\'s central framing of disparate policing outcomes; the argument builds directly on its account of how discretion compounds at each stage of the process.\n Key passages: <citation id="1-ABC123D4" loc="s86-88"/> <citation id="1-ABC123D4" loc="s176-177"/>\n 2. **Smith**, *A Theory of Discretionary Enforcement* (2023) <citation external_id="W2141613219"/> — Not in your library (added as an external reference so you can import it).\n The main position the paper argues against; its model of enforcement as neutral is the foil the authors spend the second half rebutting.\n Key passages: <citation id="1-ABC123D4" loc="s23-24"/> <citation id="1-ABC123D4" loc="s298"/>\n [additional references]\n [short recap]\n',
+        targets: ['attachment'],
+        sortOrder: 230,
+        deprecated: true,
+    },
+
+    // Little used. builtin-tidy-up covers filing, and filing a selection or
+    // a collection still works as a plain request.
+    {
+        id: 'builtin-sort-into-collections',
+        name: 'sort-into-collections',
+        title: 'Sort into collections',
+        description: 'File the selected items into the collections where they best belong.',
+        text: 'File the attached items into my existing collections.\n\nSteps:\n1. Review my collections (including sub-collections) to understand how my library is organized.\n2. Add each item to the collection or collections where it clearly belongs — the best one or two, not every plausible match. Never remove an item from a collection it is already in.\n3. If an item fits no existing collection, do not force it: list it separately and suggest a sensible new collection name for it.\n\nFor more than about 50 items, run this as one batch job over all of them; below that, file them directly.\n\nWhen done, show a table of items and where each was filed, with the no-fit items and suggested new collections at the end; for a large set, give the counts per destination and a representative sample instead of every item.',
+        targets: ['items', 'collection'],
+        sortOrder: 150,
+        deprecated: true,
+    },
+
+    {
+        id: 'builtin-collection-organize-sub-collections',
+        name: 'organize-sub-collections',
+        title: 'Organize into thematic sub-collections',
+        description: 'Propose and create thematic sub-collections for the items in this collection.',
+        text: 'Organize the items in this collection into thematic sub-collections.\n\nSteps:\n1. Review existing sub-collections and whether they contain any items. Reuse existing sub-collections whenever they fit.\n2. Design a scheme of roughly 3-7 sub-collections with clear, mutually distinct themes and reasonably balanced sizes. Prefer themes that reflect how the material would actually be used, not surface keywords. If my message specifies an organizing principle (by method, by period, by debate), use it.\n3. Lay out the proposed scheme in your message first — each sub-collection with an item count and 2-3 example items. State it as your recommendation and keep going; do not stop to ask me to confirm it, since I approve the changes themselves as you call the tools. Ask me a question only if the scheme turns on a choice you genuinely cannot make for me (e.g. which organizing principle to use), and then ask that one question with the concrete alternatives as options.\n4. Create the new sub-collections first, then add each item to the one where it belongs — for more than about 40 items directly in this collection, as one batch job over them (not those already in a sub-collection). Items that fit nowhere stay where they are — list them at the end rather than forcing them in.\n\nFinish with a summary of the final structure.',
+        argumentHint: 'By theme, method or period',
+        targets: ['collection'],
+        sortOrder: 430,
+        deprecated: true,
+    },
+
+    // Covered by builtin-collection-literature-review, which writes a cited
+    // note on a topic at the length asked for.
+    {
+        id: 'builtin-create-note',
+        name: 'create-note',
+        title: 'Create a Zotero note',
+        description: 'Write a Zotero note on a topic, synthesized and cited from your library.',
+        text: 'Write a Zotero note on the topic I describe, grounded in my library.\n\nSteps:\n1. If the topic is clear from my message, proceed. If it is unclear, restate your best interpretation in one line and continue unless it is genuinely ambiguous or missing — in which case ask one brief clarifying question first.\n2. Search my library from several angles. Use the extract tool (if available) to pull what each relevant paper says about the topic; otherwise read the most relevant passages. Do not write from titles and metadata alone.\n3. Write a clear, well-structured note that synthesizes what my library says about the topic: a short title, a brief opening that states the takeaway, then sections in prose. Cite specific papers and specific passages where possible for every substantive claim.\n4. Where my library\'s evidence is thin, conflicting, or missing, say so explicitly in the note instead of papering over it. Do not assert anything you cannot support from my library.\n5. Save the result as a new Zotero note.',
+        argumentHint: 'What the note is about',
+        targets: ['global'],
+        sortOrder: 520,
+        deprecated: true,
+    },
+
+    // Not a research task: a question typed without an action does the same.
+    {
+        id: 'builtin-quick',
+        name: 'quick',
+        title: 'Quick answer',
+        description: 'Answer a quick question directly, with no tools or library search.',
+        text: 'Answer my question directly from your own knowledge. Do not call any tools (no library search, no web search, no document reading, no metadata or file lookups). Keep the response concise and conversational rather than a full research answer.',
+        argumentHint: 'Your quick question',
+        targets: ['global'],
+        sortOrder: 560,
         deprecated: true,
     },
 
