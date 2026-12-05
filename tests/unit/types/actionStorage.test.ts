@@ -451,9 +451,10 @@ describe('built-in action catalog', () => {
         }
     });
 
-    it('marks only the external-search and table actions as needing Plus Tools', () => {
-        expect(BUILTIN_ACTIONS.filter(a => a.requiresPlusTools).map(a => a.id).sort())
-            .toEqual(['builtin-find-papers', 'builtin-research-table']);
+    it('marks only the external-search action as needing Plus Tools', () => {
+        // Compare papers runs without them: its prompt compares in the reply.
+        expect(BUILTIN_ACTIONS.filter(a => a.requiresPlusTools).map(a => a.id))
+            .toEqual(['builtin-find-papers']);
     });
 
     it('keeps every built-in hint short enough to show after its /command in the sidebar', () => {
