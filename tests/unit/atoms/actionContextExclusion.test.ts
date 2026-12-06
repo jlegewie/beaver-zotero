@@ -285,7 +285,7 @@ describe('actionContextAtom collection exclusion', () => {
     });
 });
 
-describe('actionContextAtom auto-attached items', () => {
+describe('actionContextAtom command-attached items', () => {
     let store: ReturnType<typeof createStore>;
 
     beforeEach(() => {
@@ -299,19 +299,20 @@ describe('actionContextAtom auto-attached items', () => {
         });
     });
 
-    it('names the selection\'s items and those of commands in the input or waiting to be inserted', () => {
+    it('names the items of commands in the input or waiting to be inserted, not those taken from the selection', () => {
+        // Items the chat input took from the Zotero selection count as the user's.
         store.set(automaticMessageItemKeysAtom, new Set(['1-SSSSSSSS']));
         store.set(currentMessagePillsAtom, [{ actionId: 'custom-1' }]);
         store.set(pendingPillInsertsAtom, [{ descriptor: { actionId: 'custom-2' } }]);
 
-        expect([...store.get(actionContextAtom).autoAttachedItemKeys ?? []])
-            .toEqual(['1-SSSSSSSS', '1-AAAAAAAA', '1-BBBBBBBB']);
+        expect([...store.get(actionContextAtom).commandItemKeys ?? []])
+            .toEqual(['1-AAAAAAAA', '1-BBBBBBBB']);
     });
 
     it('does not count items of a command the user deleted from the input', () => {
         // custom-3's record outlives its deleted pill; its items are the user's now.
         store.set(currentMessagePillsAtom, [{ actionId: 'custom-1' }]);
 
-        expect(store.get(actionContextAtom).autoAttachedItemKeys?.has('1-CCCCCCCC')).toBe(false);
+        expect(store.get(actionContextAtom).commandItemKeys?.has('1-CCCCCCCC')).toBe(false);
     });
 });

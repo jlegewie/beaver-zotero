@@ -18,6 +18,12 @@ describe('slash menu search names', () => {
     });
 
     it('still finds it by its title and /command', () => {
-        expect(searchNames(builtin('builtin-color-code'))).toEqual(expect.arrayContaining(['color-code this paper', 'color-code']));
+        expect(searchNames(builtin('builtin-color-code'))).toEqual(expect.arrayContaining(['annotate with colors', 'color-code']));
+    });
+
+    it('finds the action that took over a retired command', () => {
+        expect(searchNames(builtin('builtin-find-papers'))).toEqual(expect.arrayContaining(['discover', 'find-gaps']));
+        expect(searchNames(builtin('builtin-find-similar'))).toEqual(expect.arrayContaining(['find related papers', 'find-similar', 'key-references']));
+        expect(searchNames(builtin('builtin-summarize'))).not.toContain('discover');
     });
 });

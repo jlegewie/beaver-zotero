@@ -677,6 +677,25 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         learnMoreUrl: "https://www.beaverapp.ai/docs/find-sources",
         learnMoreLabel: "Learn more",
     },
+    {
+        version: "0.29.0",
+        title: "Version 0.29: A new home screen and simpler actions",
+        featureList: [
+            {
+                title: "Start tasks from the home screen",
+                description: "One-click buttons for common tasks. Select papers in Zotero to see what Beaver can do with them.",
+            },
+            {
+                title: "Selected items are no longer attached automatically",
+                description: "Beaver still sees your selection when you ask about \"this paper\". To attach selected items again, <a href='beaver://settings/general'>turn it on in settings</a>.",
+            },
+            {
+                title: "Fewer built-in actions",
+                description: "We combined or removed rarely used actions. If you edited one, your version is kept. <a href='beaver://settings/actions'>Create your own action</a>",
+            },
+        ],
+        inPanel: true,
+    },
 ];
 
 versionUpdateMessageList.sort((a, b) => compareVersions(a.version, b.version));

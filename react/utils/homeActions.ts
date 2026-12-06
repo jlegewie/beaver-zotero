@@ -6,7 +6,7 @@
  * the components pass in the current action groups and Plus Tools access.
  */
 import { Action, appliesToFromTargets, type ActionTargetType } from '@beaver/agent-core/types/actions';
-import { contextGroupForAction, type ActionGroup } from './actionVisibility';
+import { homeGroupForAction, primaryActionGroup, type ActionGroup } from './actionVisibility';
 import { actionPlusToolsReason, type PlusToolsAccess } from './plusToolsAccess';
 
 /** The buttons a new user sees, in order. Annotate (`/color-code`) works on a
@@ -67,8 +67,10 @@ const ITEM_GROUP_IDS: ReadonlySet<string> = new Set(['reader', 'note', 'manual',
 /**
  * Why a homepage button cannot be used now, or null when it can: its action
  * is built on Plus Tools and the next message would not get them, or it needs
- * something selected (an item, a file, a note, a collection) and nothing it
- * accepts is.
+ * something selected (an item, a file, a note, a collection) and what the
+ * actions tray names is not something it accepts. When something it accepts
+ * is in context behind that, the reason points to the slash menu, which
+ * lists every context.
  */
 export function homeActionUnavailableReason(
     action: Action,
@@ -76,12 +78,20 @@ export function homeActionUnavailableReason(
 ): string | null {
     const plusTools = actionPlusToolsReason(action, plusToolsAccess);
     if (plusTools) return plusTools;
-    if (action.targets.includes('global') || contextGroupForAction(action, groups)) return null;
-    // A file action with items in context: say the problem is the items.
-    if (fileOnly(action.targets) && groups.some(group => ITEM_GROUP_IDS.has(group.id))) {
-        return 'What is selected has no file this action can use. Open a file, or select a paper that has one.';
+    if (action.targets.includes('global') || homeGroupForAction(action, groups)) return null;
+    // A file action while the tray names items: say the problem is the items.
+    const primary = primaryActionGroup(groups);
+    if (fileOnly(action.targets) && !action.multipleItems && primary && ITEM_GROUP_IDS.has(primary.id)) {
+        return primary.id === 'manual'
+            ? 'The attached items have no file this action can use. Attach a paper that has one.'
+            : 'What is selected has no file this action can use. Open a file, or select a paper that has one.';
     }
-    return missingSelectionReason(action.targets);
+    // Something it accepts is in context, behind what the tray names.
+    const behind = groups.find(g => g !== primary && g.id !== 'global' && g.actions.some(a => a.id === action.id));
+    if (primary?.subject && behind?.subject) {
+        return `Doesn't work on ${primary.subject}. To run it on ${behind.subject}, pick it from the / menu.`;
+    }
+    return missingSelectionReason(action.targets, action.multipleItems);
 }
 
 /** True when an action runs only on files (a PDF or similar, or the paper's). */
@@ -91,12 +101,20 @@ function fileOnly(targets: readonly ActionTargetType[]): boolean {
 }
 
 /** What to select for an action that does not run without a selection, e.g.
- *  "Select an item or a collection". */
-export function missingSelectionReason(targets: readonly ActionTargetType[]): string {
-    if (fileOnly(targets)) return 'Open a file, or select a paper that has one, to use this action.';
+ *  "Select an item or a collection". `multipleItems`: the action is offered
+ *  for two or more items only. */
+export function missingSelectionReason(targets: readonly ActionTargetType[], multipleItems = false): string {
+    if (fileOnly(targets)) {
+        return multipleItems
+            ? 'Select two or more papers that have a file to use this action.'
+            : 'Open a file, or select a paper that has one, to use this action.';
+    }
     const choice = appliesToFromTargets(targets);
     const options: string[] = [];
-    if (choice.items) options.push(choice.needsFile ? 'a file' : 'an item');
+    if (choice.items) {
+        const item = choice.needsFile ? 'file' : 'item';
+        options.push(multipleItems ? `two or more ${item}s` : choice.needsFile ? 'a file' : 'an item');
+    }
     if (choice.notes) options.push('a note');
     if (choice.collections) options.push('a collection');
     const verb = choice.needsFile ? 'Open or select' : 'Select';

@@ -222,7 +222,7 @@ const ActionsPreferenceSection: React.FC = () => {
     return (
         <>
             <PageHeader title="Actions">
-                <strong>Actions</strong> are ready-made prompts for research tasks you repeat: finding papers, writing a literature review, color-coding a PDF.
+                <strong>Actions</strong> are ready-made prompts for research tasks you repeat: finding papers, writing a literature review, annotating a PDF with colors.
                 Start one from the buttons on the home screen, from the bar under the message box when something is selected or open, by typing <strong>/</strong> in the message box, or from Zotero's right-click menu.
                 Edit the ones below or create your own.
                 {' '}<DocLink path="actions">Learn more</DocLink>.
@@ -327,6 +327,7 @@ const ActionsPreferenceSection: React.FC = () => {
                     {filteredActions.map((action: Action) => {
                         const builtin = isBuiltinAction(action.id);
                         const overridden = overriddenBuiltinIds.has(action.id);
+                        // A retired built-in has no default to reset to.
                         return (
                             <ActionCard
                                 key={action.id}
@@ -334,7 +335,7 @@ const ActionsPreferenceSection: React.FC = () => {
                                 onChange={handleActionChange}
                                 onRemove={() => handleRemoveAction(action.id)}
                                 onHide={builtin ? () => hideAction(action.id) : undefined}
-                                onResetToDefault={builtin && overridden ? () => resetActionToDefault(action.id) : undefined}
+                                onResetToDefault={builtin && overridden && !action.deprecated ? () => resetActionToDefault(action.id) : undefined}
                                 onDuplicate={() => handleDuplicateAction(action)}
                                 isBuiltin={builtin}
                                 isOverridden={overridden}

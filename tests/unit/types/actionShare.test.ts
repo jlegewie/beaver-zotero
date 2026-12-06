@@ -42,6 +42,19 @@ describe('actionShare — schema', () => {
         expect(result.action.argumentHint).toBe('what to focus on');
     });
 
+    it('carries "two or more items" through a file, and omits it when off', () => {
+        const several: Action = { id: 'x', title: 'Compare', text: 'P', targets: ['items'], multipleItems: true };
+        const parsed = parseShareableAction(serializeAction(several));
+        expect(parsed.ok && parsed.action.multipleItems).toBe(true);
+        expect('multipleItems' in toShareableActionFile({ ...several, multipleItems: undefined }).action).toBe(false);
+    });
+
+    it('rejects a malformed "two or more items" flag', () => {
+        const file = toShareableActionFile({ id: 'x', title: 'T', text: 'P', targets: ['items'] });
+        const result = parseShareableAction(JSON.stringify({ ...file, action: { ...file.action, multipleItems: 'yes' } }));
+        expect(result.ok).toBe(false);
+    });
+
     it('drops runtime/local fields (lastUsed, sortOrder, deprecated) from the file', () => {
         const file = toShareableActionFile(fullAction);
         expect(file.kind).toBe(SHAREABLE_ACTION_KIND);

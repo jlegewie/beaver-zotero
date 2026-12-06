@@ -39,7 +39,6 @@ export function useActionRunner({ replaceStaged = false }: { replaceStaged?: boo
             contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
             targetWindow: sourceWindow ?? undefined,
             replaceStaged,
-            releases: binding.releases,
             selectionCap: binding.selectionCap,
         });
     }, [allowActionStart, isBusy, replaceStaged, stageActionPill]);

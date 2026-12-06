@@ -187,7 +187,7 @@ export const loadWhereToStartOptionsAtom = atom(null, async (get, set) => {
                 options.push({
                     actionId: COLOR_CODE,
                     targetType: 'attachment',
-                    title: `Color-code ${target.label}`,
+                    title: `Annotate ${target.label} with colors`,
                     description: action?.description ?? '',
                     requiresTopic: false,
                     requiresWebSearch: false,
@@ -197,7 +197,7 @@ export const loadWhereToStartOptionsAtom = atom(null, async (get, set) => {
                 options.push(makeGlobalOption(byId, FIND_PAPERS));
             }
 
-            // 3. Tidy up my library.
+            // 3. Organize my library.
             options.push(makeGlobalOption(byId, TIDY_UP));
         }
 

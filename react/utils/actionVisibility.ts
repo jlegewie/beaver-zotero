@@ -9,8 +9,9 @@
  * Category never affects visibility — it only sets the icon.
  *
  * `computeActionGroups` builds one group per source in priority order. The
- * first context group is what the homepage actions tray acts on; the slash menu
- * lists them all. Each group binds a picked action to its source.
+ * first context group is what the homepage actions tray and buttons act on;
+ * the slash menu lists them all. Each group binds a picked action to its
+ * source.
  */
 
 import { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
@@ -18,7 +19,7 @@ import { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
 // client behind it) into consumers that only need the visibility rules.
 import type { ZoteroContext, LibraryViewInfo, SelectedCollectionInfo, SelectedViewInfo } from '../atoms/zoteroContext';
 import {
-    actsOnSelection,
+    offersActionForItems,
     hasItemTargets,
     itemTargetKind,
     resolveItemTargets,
@@ -37,10 +38,9 @@ import { MAX_ACTION_ITEMS } from '../constants/selectionLimits';
 export interface ActionContext {
     zotero: ZoteroContext;
     manualItems: Zotero.Item[];  // from currentMessageItemsAtom
-    /** Keys (`libraryID-key`) of the attached items the user did not attach:
-     *  the Zotero selection's, added when the chat opened, and those a
-     *  /command still in the input added. */
-    autoAttachedItemKeys?: ReadonlySet<string>;
+    /** Keys (`libraryID-key`) of the attached items a /command still in the
+     *  input added, rather than the user. */
+    commandItemKeys?: ReadonlySet<string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,10 +112,6 @@ export interface ActionBinding {
      *  a target type, the attached items the action runs on: nothing is added,
      *  but a pick that takes the place of another keeps them. */
     items?: Zotero.Item[];
-    /** Attached items the user did not attach that this binding's selection
-     *  takes the place of. A pick that replaces the staged commands removes
-     *  them from the input. */
-    releases?: Zotero.Item[];
     /** Set when the action runs on only part of the selection
      *  (`MAX_ACTION_ITEMS`, `MAX_SELECTED_ROWS`): how many items it runs on,
      *  of how many selected rows. */
@@ -170,7 +166,7 @@ function itemGroup(
 ): ActionGroup | null {
     const kinds = summarizeItemSelection(items);
     if (!hasItemTargets(kinds)) return null;
-    const actions = allActions.filter(a => actsOnSelection(a.targets, kinds));
+    const actions = allActions.filter(a => offersActionForItems(a, kinds, items));
     if (actions.length === 0) return null;
     const subject = id === 'reader' ? 'this file' : items.length === 1 ? 'this item' : 'these items';
     const notesOnly = kinds.note && !kinds.items && !kinds.attachment;
@@ -185,14 +181,14 @@ function itemGroup(
  * A multi-target action appears in every context group that has something it
  * acts on, but never in the global group once a context group lists it: the
  * global entry would bind to nothing and silently drop the selection it was
- * meant to run on. The selected-items group is skipped when it is the same
- * set as the attached items.
+ * meant to run on. The selected-items group is skipped when it is the same set
+ * as the attached items.
  *
- * When the user attached none of the attached items (the selection added
- * them when the chat opened, or a staged /command did), a different selection
- * comes before them: selecting other items and picking an action again runs it
- * on the new selection, and its binding releases those items. Items the user
- * attached themselves keep the attached group ahead of the selection.
+ * When a staged /command attached all of the attached items, a different
+ * selection comes before them: selecting other items and picking an action
+ * again runs it on the new selection (a pick that replaces the command
+ * removes what it attached). Items the user attached themselves keep the
+ * attached group ahead of the selection.
  */
 export function computeActionGroups(allActions: Action[], ctx: ActionContext): ActionGroup[] {
     const groups: ActionGroup[] = [];
@@ -244,20 +240,17 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     const rowsLeftOut = Math.max(0, (ctx.zotero.selectedItemCount ?? 0) - ctx.zotero.selectedItems.length);
     // What the selection bar and the cap notice call the selection's size.
     const selectedCount = selected.length + rowsLeftOut;
-    const autoAttachedKeys = ctx.autoAttachedItemKeys;
-    // Attached items the user did not attach give way to a different selection.
-    const selectionFirst = !!autoAttachedKeys && manual.every(i => autoAttachedKeys.has(getItemKey(i)));
+    const commandKeys = ctx.commandItemKeys;
+    // Items only a staged command attached give way to a different selection.
+    const selectionFirst = !!commandKeys && manual.every(i => commandKeys.has(getItemKey(i)));
     const selectedGroup = selected.length > 0 && !sameItemSet(manual, selected)
         ? itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected, selectedCount) }, action => {
             const resolved = resolveItemTargets(action.targets, selected);
-            const selectedKeys = new Set(selected.map(getItemKey));
-            const releases = selectionFirst ? manual.filter(i => !selectedKeys.has(getItemKey(i))) : [];
             const items = capActionItems(resolved.items);
             const capped = resolved.items.length > items.length || rowsLeftOut > 0;
             return {
                 targetType: resolved.targetType ?? undefined,
                 items,
-                ...(releases.length > 0 ? { releases } : {}),
                 ...(capped ? { selectionCap: { kept: items.length, total: selectedCount } } : {}),
             };
         })
@@ -297,24 +290,29 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     return groups;
 }
 
-/** The context the homepage actions tray acts on: the first context group. */
-export function primaryActionGroup(groups: ActionGroup[]): ActionGroup | null {
+/** The context the homepage actions tray names and acts on: the first context
+ *  group. */
+export function primaryActionGroup(groups: readonly ActionGroup[]): ActionGroup | null {
     return groups.find(g => g.id !== 'global') ?? null;
 }
 
-/** The first context group (not the general one) that lists an action: what
- *  it runs on when launched outside a group. */
-export function contextGroupForAction(action: Action, groups: readonly ActionGroup[]): ActionGroup | undefined {
-    return groups.find(g => g.id !== 'global' && g.actions.some(a => a.id === action.id));
+/**
+ * The group a homepage button runs its action on: the one the actions tray
+ * names, when it lists the action. Other context groups never count, so a
+ * button does not act on something the tray does not show, such as a
+ * collection browsed behind selected items.
+ */
+export function homeGroupForAction(action: Action, groups: readonly ActionGroup[]): ActionGroup | null {
+    const primary = primaryActionGroup(groups);
+    return primary?.actions.some(a => a.id === action.id) ? primary : null;
 }
 
 /**
- * Binding for an action launched outside a group (a homepage button):
- * the first context group that lists it, else no context.
+ * Binding for an action launched from a homepage button: the same as picking
+ * it from the actions tray when the tray lists it, else no context.
  */
 export function bindingForAction(action: Action, groups: readonly ActionGroup[]): ActionBinding {
-    const group = contextGroupForAction(action, groups);
-    return group ? group.bind(action) : { targetType: 'global' };
+    return homeGroupForAction(action, groups)?.bind(action) ?? { targetType: 'global' };
 }
 
 // ---------------------------------------------------------------------------

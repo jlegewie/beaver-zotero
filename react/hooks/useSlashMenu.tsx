@@ -8,15 +8,18 @@ import { actionGroupsAtom, resolveActionForStagingAtom } from '../atoms/actions'
 import { allowActionStartAtom } from '../atoms/plusToolsGate';
 import type { ActionBinding } from '../utils/actionVisibility';
 import { openPreferencesWindow } from '../ui/openPreferencesWindow';
+import { RETIRED_COMMANDS } from '../types/archivedActions';
 import { Action } from '@beaver/agent-core/types/actions';
 import { SlashCommandDescriptor, getActionCommand } from '@beaver/agent-ui/composer/slashCommands';
 import { matchMenuTrigger, queryForMenuTrigger, OpenTrigger } from '@beaver/agent-ui/composer/useAddSourcesMenu';
 import { MenuPosition, SearchMenuItem } from '@beaver/agent-ui/primitives/SearchMenu';
 
 /** The names a slash query matches an action by: its title, the short title
- *  its home button shows, and its /command. */
+ *  its home button shows, its /command, and the commands of retired built-ins
+ *  it took over. */
 export function searchNames(action: Action): string[] {
-    return [action.title, action.shortTitle, getActionCommand(action)]
+    const retired = Object.keys(RETIRED_COMMANDS).filter(command => RETIRED_COMMANDS[command] === action.id);
+    return [action.title, action.shortTitle, getActionCommand(action), ...retired]
         .filter((name): name is string => !!name)
         .map(name => name.toLowerCase());
 }
