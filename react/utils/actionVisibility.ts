@@ -18,7 +18,7 @@ import { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
 // client behind it) into consumers that only need the visibility rules.
 import type { ZoteroContext, LibraryViewInfo, SelectedCollectionInfo, SelectedViewInfo } from '../atoms/zoteroContext';
 import {
-    actsOnSelection,
+    offersActionForItems,
     hasItemTargets,
     itemTargetKind,
     resolveItemTargets,
@@ -112,9 +112,9 @@ export interface ActionBinding {
      *  a target type, the attached items the action runs on: nothing is added,
      *  but a pick that takes the place of another keeps them. */
     items?: Zotero.Item[];
-    /** Attached items the user did not attach that this binding's selection
-     *  takes the place of. A pick that replaces the staged commands removes
-     *  them from the input. */
+    /** Attached items the user did not attach that this binding takes the
+     *  place of: a different selection, a collection, or no context. A pick
+     *  that replaces the staged commands removes them from the input. */
     releases?: Zotero.Item[];
     /** Set when the action runs on only part of the selection
      *  (`MAX_ACTION_ITEMS`, `MAX_SELECTED_ROWS`): how many items it runs on,
@@ -170,7 +170,7 @@ function itemGroup(
 ): ActionGroup | null {
     const kinds = summarizeItemSelection(items);
     if (!hasItemTargets(kinds)) return null;
-    const actions = allActions.filter(a => actsOnSelection(a.targets, kinds));
+    const actions = allActions.filter(a => offersActionForItems(a, kinds, items));
     if (actions.length === 0) return null;
     const subject = id === 'reader' ? 'this file' : items.length === 1 ? 'this item' : 'these items';
     const notesOnly = kinds.note && !kinds.items && !kinds.attachment;
@@ -185,14 +185,15 @@ function itemGroup(
  * A multi-target action appears in every context group that has something it
  * acts on, but never in the global group once a context group lists it: the
  * global entry would bind to nothing and silently drop the selection it was
- * meant to run on. The selected-items group is skipped when it is the same
- * set as the attached items.
+ * meant to run on. The selected-items group is skipped when it is the same set
+ * as the attached items.
  *
  * When the user attached none of the attached items (the selection added
  * them when the chat opened, or a staged /command did), a different selection
  * comes before them: selecting other items and picking an action again runs it
- * on the new selection, and its binding releases those items. Items the user
- * attached themselves keep the attached group ahead of the selection.
+ * on the new selection, and its binding releases those items, as does a
+ * binding to a collection or to no context. Items the user attached themselves
+ * keep the attached group ahead of the selection.
  */
 export function computeActionGroups(allActions: Action[], ctx: ActionContext): ActionGroup[] {
     const groups: ActionGroup[] = [];
@@ -263,6 +264,14 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
         })
         : null;
 
+    // A binding that does not run on attached items releases those the user
+    // did not attach (see `ActionBinding.releases`).
+    // Taken from every attached item, so a chip whose item can no longer be
+    // used (e.g. it was trashed) is released too.
+    const automatic = autoAttachedKeys ? ctx.manualItems.filter(i => autoAttachedKeys.has(getItemKey(i))) : [];
+    const withoutAutomatic = (binding: ActionBinding): ActionBinding =>
+        automatic.length > 0 ? { ...binding, releases: automatic } : binding;
+
     if (selectionFirst) {
         push(selectedGroup);
         push(manualGroup);
@@ -282,7 +291,7 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
                 subject: getCollectionSubject(collectionTarget),
                 actions: collectionActions,
                 iconInfo: getCollectionIconInfo(collectionTarget),
-                bind: () => ({ targetType: 'collection' }),
+                bind: () => withoutAutomatic({ targetType: 'collection' }),
             });
         }
     }
@@ -291,7 +300,7 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     const inContextGroup = new Set(groups.flatMap(g => g.actions));
     const globalActions = allActions.filter(a => a.targets.includes('global') && !inContextGroup.has(a));
     if (globalActions.length > 0) {
-        groups.push({ id: 'global', label: 'General', actions: globalActions, bind: () => ({ targetType: 'global' }) });
+        groups.push({ id: 'global', label: 'General', actions: globalActions, bind: () => withoutAutomatic({ targetType: 'global' }) });
     }
 
     return groups;
@@ -313,7 +322,7 @@ export function contextGroupForAction(action: Action, groups: readonly ActionGro
  * the first context group that lists it, else no context.
  */
 export function bindingForAction(action: Action, groups: readonly ActionGroup[]): ActionBinding {
-    const group = contextGroupForAction(action, groups);
+    const group = contextGroupForAction(action, groups) ?? groups.find(g => g.id === 'global');
     return group ? group.bind(action) : { targetType: 'global' };
 }
 

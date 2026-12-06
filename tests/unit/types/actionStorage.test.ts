@@ -8,7 +8,7 @@ vi.mock('../../../react/types/settings', () => ({
 
 import { getActionCustomizations, getHiddenBuiltinActions, getMergedActions, saveActionCustomizations } from '../../../react/types/actionStorage';
 import { BUILTIN_ACTIONS, ALL_BUILTIN_ACTIONS } from '../../../react/types/builtinActions';
-import { ARCHIVED_ACTIONS } from '../../../react/types/archivedActions';
+import { ARCHIVED_ACTIONS, RETIRED_COMMANDS } from '../../../react/types/archivedActions';
 import { getActionCommand, toSlashToken } from '@beaver/agent-ui/composer/slashCommands';
 import { categoryLabel, type ActionCustomizations } from '@beaver/agent-core/types/actions';
 
@@ -128,6 +128,13 @@ describe('actionStorage', () => {
         });
         expect(getActionCustomizations().overrides[lockedBuiltin.id]).toBeUndefined();
         expect(getHiddenBuiltinActions().some(a => a.id === lockedBuiltin.id)).toBe(false);
+    });
+
+    it('offers to restore a deleted built-in, but not a retired one', () => {
+        const retired = ARCHIVED_ACTIONS.find(a => !a.locked)!;
+        const active = BUILTIN_ACTIONS.find(a => !a.locked)!;
+        saveActionCustomizations({ version: 1, overrides: { [retired.id]: { hidden: true }, [active.id]: { hidden: true } }, custom: [] });
+        expect(getHiddenBuiltinActions().map(a => a.id)).toEqual([active.id]);
     });
 
     it('strips locked from custom actions read from persisted user data', () => {
@@ -379,41 +386,111 @@ describe('actionStorage', () => {
         expect(getMergedActions().some(a => a.id === archived.id)).toBe(false);
     });
 
-    it('/literature-review keeps its id and is offered for a collection, items, or no selection', () => {
+    it('/literature-review keeps its id and is offered for two or more papers, a collection, or no selection', () => {
         saveActionCustomizations({ version: 1, overrides: {}, custom: [] });
         const review = getMergedActions().find(a => getActionCommand(a) === 'literature-review')!;
         expect(review.id).toBe('builtin-collection-literature-review');
-        expect(review.targets).toEqual(expect.arrayContaining(['collection', 'items', 'global']));
+        expect(review.targets).toEqual(['items', 'collection', 'global']);
+        expect(review.multipleItems).toBe(true);
         expect(review.category).toBe('write');
+        expect(review.locked).toBe(true);
     });
 
-    it('applies an existing /literature-review text override to the review action', () => {
-        const c: ActionCustomizations = {
+    it('keeps an old /literature-review prompt as the user\'s own action now that the built-in is locked', () => {
+        const id = 'builtin-collection-literature-review';
+        // Seed the raw preference, as written while the action was editable.
+        Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({
             version: 1,
-            overrides: { 'builtin-collection-literature-review': { text: 'My own review prompt' } },
+            overrides: { [id]: { text: 'My own review prompt', argumentHint: 'Grant section' } },
             custom: [],
-        };
-        saveActionCustomizations(c);
-        const review = getMergedActions().find(a => a.id === 'builtin-collection-literature-review')!;
-        expect(review.text).toBe('My own review prompt');
+        }));
+        const merged = getMergedActions();
+        const review = merged.find(a => a.id === id)!;
+        expect(review.text).toBe(BUILTIN_ACTIONS.find(a => a.id === id)!.text);
         expect(getActionCommand(review)).toBe('literature-review');
+
+        const kept = merged.find(a => a.id === `custom-${id}`)!;
+        expect(kept).toMatchObject({
+            title: 'Write a literature review (your version)',
+            text: 'My own review prompt',
+            argumentHint: 'Grant section',
+            targets: review.targets,
+            category: 'write',
+        });
+        expect(kept.locked).toBeUndefined();
+        expect(getActionCommand(kept)).toBe('literature-review-custom');
+
+        // The next save stores the copy once and drops the override.
+        saveActionCustomizations(getActionCustomizations());
+        const stored = JSON.parse(Prefs.get('extensions.zotero.beaver.actions') as string);
+        expect(stored.overrides[id]).toBeUndefined();
+        expect(stored.custom.map((a: { id: string }) => a.id)).toEqual([`custom-${id}`]);
+        expect(getMergedActions().filter(a => a.id === `custom-${id}`)).toHaveLength(1);
+    });
+
+    it('keeps an edited Find similar papers prompt as the user\'s own action now that it is locked', () => {
+        const id = 'builtin-find-similar';
+        Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({ version: 1, overrides: { [id]: { text: 'My similar-papers prompt' } }, custom: [] }));
+        const merged = getMergedActions();
+        expect(merged.find(a => a.id === id)?.text).toBe(BUILTIN_ACTIONS.find(a => a.id === id)!.text);
+        const kept = merged.find(a => a.id === `custom-${id}`)!;
+        expect(kept).toMatchObject({ title: 'Find related papers (your version)', text: 'My similar-papers prompt', targets: ['items', 'attachment'] });
+        expect(getActionCommand(kept)).toBe('find-similar-custom');
+    });
+
+    it('keeps the other customizations when a stored override is malformed', () => {
+        Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({
+            version: 1,
+            overrides: { 'builtin-collection-literature-review': null },
+            custom: [{ id: 'custom-mine', title: 'Mine', text: 'Do it', targets: ['global'] }],
+        }));
+        expect(getActionCustomizations().custom.map(a => a.id)).toEqual(['custom-mine']);
+    });
+
+    it('keeps no copy for a locked built-in the user only hid or left with its shipped prompt', () => {
+        const id = 'builtin-collection-literature-review';
+        const shipped = BUILTIN_ACTIONS.find(a => a.id === id)!.text;
+        for (const override of [{ hidden: true, text: 'Mine' }, { text: shipped }, { title: 'Grant background' }]) {
+            Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({ version: 1, overrides: { [id]: override }, custom: [] }));
+            expect(getActionCustomizations().custom, JSON.stringify(override)).toEqual([]);
+        }
     });
 
     it('drops the short title when the user retitles a built-in', () => {
-        const review = BUILTIN_ACTIONS.find(a => a.id === 'builtin-collection-literature-review')!;
-        expect(getMergedActions().find(a => a.id === review.id)?.shortTitle).toBe('Literature review');
-        saveActionCustomizations({ version: 1, overrides: { [review.id]: { title: 'Grant background' } }, custom: [] });
-        const merged = getMergedActions().find(a => a.id === review.id)!;
-        expect(merged.title).toBe('Grant background');
-        expect(merged.shortTitle).toBeUndefined();
+        // Every shipped built-in with a short title is locked, so give an
+        // editable one a short title for this test.
+        const summarize = BUILTIN_ACTIONS.find(a => a.id === 'builtin-summarize')!;
+        expect(summarize.locked).toBeFalsy();
+        summarize.shortTitle = 'Summary';
+        try {
+            expect(getMergedActions().find(a => a.id === summarize.id)?.shortTitle).toBe('Summary');
+            saveActionCustomizations({ version: 1, overrides: { [summarize.id]: { title: 'Grant background' } }, custom: [] });
+            const merged = getMergedActions().find(a => a.id === summarize.id)!;
+            expect(merged.title).toBe('Grant background');
+            expect(merged.shortTitle).toBeUndefined();
+        } finally {
+            delete summarize.shortTitle;
+        }
     });
 
-    it('strips shortTitle and requiresPlusTools from custom actions', () => {
-        const custom = { id: 'custom-plus', title: 'Mine', text: 'Do it', targets: ['global'], shortTitle: 'M', requiresPlusTools: true };
+    it('strips shortTitle and requiresPlusTools from custom actions, but keeps multipleItems', () => {
+        const custom = {
+            id: 'custom-plus', title: 'Mine', text: 'Do it', targets: ['items'],
+            shortTitle: 'M', requiresPlusTools: true, multipleItems: true,
+        };
         Prefs.set('extensions.zotero.beaver.actions', JSON.stringify({ version: 1, overrides: {}, custom: [custom] }));
         const read = getMergedActions().find(a => a.id === 'custom-plus')!;
         expect(read.shortTitle).toBeUndefined();
         expect(read.requiresPlusTools).toBeUndefined();
+        expect(read.multipleItems).toBe(true);
+    });
+
+    it('lets an editable built-in turn multipleItems on and off through an override', () => {
+        const summarize = BUILTIN_ACTIONS.find(a => a.id === 'builtin-summarize')!;
+        saveActionCustomizations({ version: 1, overrides: { [summarize.id]: { multipleItems: true } }, custom: [] });
+        expect(getMergedActions().find(a => a.id === summarize.id)?.multipleItems).toBe(true);
+        saveActionCustomizations({ version: 1, overrides: { [summarize.id]: { multipleItems: false } }, custom: [] });
+        expect(getMergedActions().find(a => a.id === summarize.id)?.multipleItems).toBe(false);
     });
 });
 
@@ -425,17 +502,45 @@ describe('built-in action catalog', () => {
         expect(new Set(ids).size).toBe(ids.length);
     });
 
-    it('keeps /table able to run on an attached collection, items or a topic', () => {
+    it('keeps /table, offered for two or more papers, a collection or a topic', () => {
         const table = byId('builtin-research-table')!;
         expect(getActionCommand(table)).toBe('table');
-        expect(table.targets).toEqual(expect.arrayContaining(['collection', 'items', 'global']));
+        expect(table.targets).toEqual(['items', 'collection', 'global']);
+        expect(table.multipleItems).toBe(true);
     });
 
-    it('offers /find-papers on a topic, on selected papers and on a collection, with Plus Tools', () => {
+    it('splits finding papers: /find-papers on a topic or a collection, /find-similar for selected papers', () => {
         const findPapers = byId('builtin-find-papers')!;
         expect(getActionCommand(findPapers)).toBe('find-papers');
-        expect(findPapers.targets).toEqual(expect.arrayContaining(['items', 'attachment', 'collection', 'global']));
-        expect(findPapers.requiresPlusTools).toBe(true);
+        expect(findPapers.targets).toEqual(['collection', 'global']);
+        const related = byId('builtin-find-similar')!;
+        expect(getActionCommand(related)).toBe('find-similar');
+        expect(related.title).toBe('Find related papers');
+        expect(related.targets).toEqual(['items', 'attachment']);
+        expect(related.text).toContain('citation_graph');
+        expect([findPapers, related].every(a => a.locked && a.requiresPlusTools)).toBe(true);
+    });
+
+    it('offers a single paper the paper actions and Find related papers, and a review or comparison only for several', () => {
+        const forPapers = BUILTIN_ACTIONS.filter(a => a.targets.includes('items') || a.targets.includes('attachment'));
+        expect(forPapers.filter(a => !a.multipleItems).map(a => a.id).sort()).toEqual([
+            'builtin-color-code',
+            'builtin-find-similar',
+            'builtin-fix-metadata-recent',
+            'builtin-skim-paper',
+            'builtin-summarize',
+            'builtin-tag-items',
+        ]);
+        expect(forPapers.filter(a => a.multipleItems).map(a => a.id).sort()).toEqual([
+            'builtin-collection-literature-review',
+            'builtin-research-table',
+        ]);
+    });
+
+    it('names each home button with words from its full title', () => {
+        for (const action of BUILTIN_ACTIONS.filter(a => a.shortTitle)) {
+            expect(action.title.toLowerCase(), action.id).toContain(action.shortTitle!.toLowerCase());
+        }
     });
 
     it('folds /annotate into /color-code, shown as Annotate on the home screen', () => {
@@ -444,17 +549,24 @@ describe('built-in action catalog', () => {
         expect(byId('builtin-color-code')?.shortTitle).toBe('Annotate');
     });
 
-    it('folds /discover, /find-similar and /find-gaps into /find-papers', () => {
-        for (const id of ['builtin-whats-new', 'builtin-find-similar', 'builtin-collection-gaps']) {
+    it('folds /discover and /find-gaps into /find-papers', () => {
+        for (const id of ['builtin-whats-new', 'builtin-collection-gaps']) {
             expect(byId(id), id).toBeUndefined();
             expect(ARCHIVED_ACTIONS.some(a => a.id === id), id).toBe(true);
         }
     });
 
-    it('marks only the external-search action as needing Plus Tools', () => {
+    it('maps each retired command to an archived action and the built-in that took it over', () => {
+        for (const [command, id] of Object.entries(RETIRED_COMMANDS)) {
+            expect(ARCHIVED_ACTIONS.some(a => a.name === command), command).toBe(true);
+            expect(byId(id), command).toBeDefined();
+        }
+    });
+
+    it('marks only the external-search actions as needing Plus Tools', () => {
         // Compare papers runs without them: its prompt compares in the reply.
         expect(BUILTIN_ACTIONS.filter(a => a.requiresPlusTools).map(a => a.id))
-            .toEqual(['builtin-find-papers']);
+            .toEqual(['builtin-find-similar', 'builtin-find-papers']);
     });
 
     it('keeps every built-in hint short enough to show after its /command in the sidebar', () => {

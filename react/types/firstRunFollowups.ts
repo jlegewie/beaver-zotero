@@ -19,7 +19,7 @@ export interface FirstRunFollowup {
 // ---------------------------------------------------------------------------
 const RELATED_IN_LIBRARY: FirstRunFollowup = {
     id: 'related_in_library',
-    title: 'Find related papers in my library',
+    title: 'Compare with papers in my library',
     prompt: 'Find papers in my library related to this one. Briefly compare their findings and methodology.',
 };
 

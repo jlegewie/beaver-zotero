@@ -108,6 +108,9 @@ describe('missingSelectionReason', () => {
         expect(missingSelectionReason(['items', 'collection'])).toBe('Select an item or a collection to use this action.');
         expect(missingSelectionReason(['items', 'note', 'collection']))
             .toBe('Select an item, a note or a collection to use this action.');
+        expect(missingSelectionReason(['items', 'attachment'], true)).toBe('Select two or more items to use this action.');
+        expect(missingSelectionReason(['items', 'collection'], true)).toBe('Select two or more items or a collection to use this action.');
+        expect(missingSelectionReason(['attachment'], true)).toBe('Select two or more papers that have a file to use this action.');
     });
 });
 

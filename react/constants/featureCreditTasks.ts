@@ -126,7 +126,7 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
         needsPapers: true,
         examples: [],
         completion: {
-            tip: 'To color-code another PDF, open it and click Annotate on the home screen or type /color-code. For your own colors and categories,',
+            tip: 'To annotate another PDF, open it and click Annotate on the home screen or type /color-code. For your own colors and categories,',
             customAction: {
                 label: 'create a custom action',
                 template: {
@@ -213,7 +213,7 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
         attach: 'none',
         needsPapers: true,
         prompt: {
-            heading: 'What should Beaver tidy up?',
+            heading: 'What should Beaver organize?',
             hint: 'Beaver looks over your whole library. Name a focus, or send as is. For example:',
         },
         examples: [

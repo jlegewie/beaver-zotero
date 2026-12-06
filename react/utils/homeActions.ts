@@ -78,10 +78,10 @@ export function homeActionUnavailableReason(
     if (plusTools) return plusTools;
     if (action.targets.includes('global') || contextGroupForAction(action, groups)) return null;
     // A file action with items in context: say the problem is the items.
-    if (fileOnly(action.targets) && groups.some(group => ITEM_GROUP_IDS.has(group.id))) {
+    if (fileOnly(action.targets) && !action.multipleItems && groups.some(group => ITEM_GROUP_IDS.has(group.id))) {
         return 'What is selected has no file this action can use. Open a file, or select a paper that has one.';
     }
-    return missingSelectionReason(action.targets);
+    return missingSelectionReason(action.targets, action.multipleItems);
 }
 
 /** True when an action runs only on files (a PDF or similar, or the paper's). */
@@ -91,12 +91,20 @@ function fileOnly(targets: readonly ActionTargetType[]): boolean {
 }
 
 /** What to select for an action that does not run without a selection, e.g.
- *  "Select an item or a collection". */
-export function missingSelectionReason(targets: readonly ActionTargetType[]): string {
-    if (fileOnly(targets)) return 'Open a file, or select a paper that has one, to use this action.';
+ *  "Select an item or a collection". `multipleItems`: the action is offered
+ *  for two or more items only. */
+export function missingSelectionReason(targets: readonly ActionTargetType[], multipleItems = false): string {
+    if (fileOnly(targets)) {
+        return multipleItems
+            ? 'Select two or more papers that have a file to use this action.'
+            : 'Open a file, or select a paper that has one, to use this action.';
+    }
     const choice = appliesToFromTargets(targets);
     const options: string[] = [];
-    if (choice.items) options.push(choice.needsFile ? 'a file' : 'an item');
+    if (choice.items) {
+        const item = choice.needsFile ? 'file' : 'item';
+        options.push(multipleItems ? `two or more ${item}s` : choice.needsFile ? 'a file' : 'an item');
+    }
     if (choice.notes) options.push('a note');
     if (choice.collections) options.push('a collection');
     const verb = choice.needsFile ? 'Open or select' : 'Select';

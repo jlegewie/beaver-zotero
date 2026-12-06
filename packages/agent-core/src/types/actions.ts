@@ -108,6 +108,10 @@ export interface Action {
      *  kinds means the action binds to a matching selection when there is one
      *  and otherwise runs with no context. */
     targets: ActionTargetType[];
+    /** Item selections offer this action only when it would act on two or more
+     *  items (a paper and its own file count once). Menus and the selection
+     *  bar follow it; a typed /command still runs on what is attached. */
+    multipleItems?: boolean;
     /** Clients this action supports. Absent → runs in any client. */
     client?: ActionClient[];
     category?: ActionCategory;     // Icon; never affects where the action appears
@@ -167,6 +171,7 @@ export interface ActionOverride {
     name?: string;
     id_model?: string;
     targets?: ActionTargetType[];
+    multipleItems?: boolean;
     category?: ActionCategory | null;
     argumentHint?: string;
     sortOrder?: number;
@@ -271,10 +276,10 @@ export function targetsFromAppliesTo(choice: AppliesTo, previous: readonly Actio
 }
 
 /** Short label for an action's targets, e.g. "Items · Collections". */
-export function appliesToLabel(targets: readonly ActionTargetType[]): string {
+export function appliesToLabel(targets: readonly ActionTargetType[], multipleItems = false): string {
     const choice = appliesToFromTargets(targets);
     const parts: string[] = [];
-    if (choice.items) parts.push(choice.needsFile ? 'Item files' : 'Items');
+    if (choice.items) parts.push(`${choice.needsFile ? 'Item files' : 'Items'}${multipleItems ? ' (2+)' : ''}`);
     if (choice.notes) parts.push('Notes');
     if (choice.collections) parts.push('Collections');
     if (choice.general || parts.length === 0) parts.push('General');
@@ -344,6 +349,7 @@ export const isStoredAction = (obj: unknown): boolean => {
         typeof o.text === 'string' &&
         (o.description === undefined || typeof o.description === 'string') &&
         hasValidTargets &&
+        (o.multipleItems === undefined || typeof o.multipleItems === 'boolean') &&
         (o.category === undefined || isValidCategory(o.category)) &&
         (o.name === undefined || (typeof o.name === 'string' && !/\s/.test(o.name))) &&
         (o.argumentHint === undefined || typeof o.argumentHint === 'string') &&
@@ -392,8 +398,51 @@ export const normalizeStoredOverride = (raw: ActionOverride & { targetType?: str
     } else if (typeof targetType === 'string' && VALID_TARGET_TYPES.has(targetType)) {
         normalized.targets = [targetType as ActionTargetType];
     }
+    if (normalized.multipleItems !== undefined && typeof normalized.multipleItems !== 'boolean') {
+        delete normalized.multipleItems;
+    }
     return normalized;
 };
+
+/**
+ * Drops the stored overrides of locked built-ins, which are fully code-managed,
+ * and keeps a prompt the user wrote for one as their own action, so locking
+ * never erases it. The copy's id is fixed, so reading the same override again
+ * yields the same action until the next save stores it. Mutates `c`.
+ */
+export function settleLockedOverrides(c: ActionCustomizations, builtins: readonly Action[]): void {
+    for (const builtin of builtins) {
+        if (!builtin.locked || !(builtin.id in c.overrides)) continue;
+        const kept = customActionFromLockedOverride(builtin, c.overrides[builtin.id]);
+        delete c.overrides[builtin.id];
+        if (kept && !c.custom.some(a => a.id === kept.id)) c.custom.push(kept);
+    }
+}
+
+/** The user's own copy of a locked built-in's edited prompt; null when the
+ *  override changed no prompt, hid the action, or is malformed. */
+function customActionFromLockedOverride(builtin: Action, raw: unknown): Action | null {
+    if (typeof raw !== 'object' || raw === null) return null;
+    const o = normalizeStoredOverride(raw as ActionOverride);
+    if (o.hidden || typeof o.text !== 'string' || !o.text.trim() || o.text === builtin.text) return null;
+    const category = o.category === undefined ? builtin.category : o.category ?? undefined;
+    const argumentHint = o.argumentHint ?? builtin.argumentHint;
+    const multipleItems = o.multipleItems ?? builtin.multipleItems;
+    return {
+        id: `custom-${builtin.id}`,
+        // The built-in keeps its command, so the copy needs its own.
+        ...(builtin.name ? { name: `${builtin.name}-custom` } : {}),
+        title: o.title ?? `${builtin.title} (your version)`,
+        description: o.description ?? builtin.description,
+        text: o.text,
+        targets: o.targets ?? builtin.targets,
+        ...(multipleItems ? { multipleItems } : {}),
+        ...(category ? { category } : {}),
+        ...(argumentHint ? { argumentHint } : {}),
+        ...(o.id_model ? { id_model: o.id_model } : {}),
+        sortOrder: 999,
+    };
+}
 
 export const isActionCustomizations = (obj: unknown): obj is ActionCustomizations => {
     if (typeof obj !== 'object' || obj === null) return false;

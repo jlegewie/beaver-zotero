@@ -15,7 +15,7 @@
  * Must stay React-free: the library context menu (esbuild bundle) uses it.
  */
 
-import type { ActionTargetType } from '@beaver/agent-core/types/actions';
+import type { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
 import { agentItemFilter } from '../../utils/agentItemSupport';
 import { safeIsInTrash } from '../../utils/zoteroItemUtils';
 import { getReadableContentKind } from '../documentExtraction/attachmentResolution';
@@ -151,6 +151,30 @@ export function summarizeItemSelection(items: readonly Zotero.Item[]): ItemSelec
 /** Whether an action with these targets acts on a selection with these kinds. */
 export function actsOnSelection(targets: readonly ActionTargetType[], kinds: ItemSelectionKinds): boolean {
     return targets.some(target => isItemTargetKind(target) && kinds[target]);
+}
+
+/** How many distinct items these are, a paper and its own file counting once. */
+function countDistinctItems(items: readonly Zotero.Item[]): number {
+    const papers = new Set<number>();
+    for (const item of items) {
+        const parent = item.isAttachment() ? actionableParentItem(item) : null;
+        papers.add((parent ?? item).id);
+    }
+    return papers.size;
+}
+
+/**
+ * Whether an item selection offers this action: the action acts on something
+ * in it, and an action for several items (`multipleItems`) acts on two or more.
+ * `kinds` is `summarizeItemSelection(items)`, computed once per selection.
+ */
+export function offersActionForItems(
+    action: Pick<Action, 'targets' | 'multipleItems'>,
+    kinds: ItemSelectionKinds,
+    items: readonly Zotero.Item[],
+): boolean {
+    if (!actsOnSelection(action.targets, kinds)) return false;
+    return !action.multipleItems || countDistinctItems(resolveItemTargets(action.targets, items).items) >= 2;
 }
 
 /** Whether a selection offers anything an action could act on. */

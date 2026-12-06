@@ -97,7 +97,7 @@ describe('selected items — one rule for papers and their files', () => {
     });
 
     it('lists a general action that also takes a selection under the selection, not under General', () => {
-        const groups = computeActionGroups(ALL, context({ type: 'items_selected', selectedItems: [paper()] }));
+        const groups = computeActionGroups(ALL, context({ type: 'items_selected', selectedItems: [paper(), paper()] }));
         expect(groups.find(g => g.id === 'global')?.actions).toEqual([DISCOVER]);
         expect(bindingForAction(TABLE, groups)).toMatchObject({ targetType: 'items' });
         expect(bindingForAction(DISCOVER, groups)).toEqual({ targetType: 'global' });
@@ -240,6 +240,99 @@ describe('attached items', () => {
         const previous = paper();
         const ctx = { ...context({}, [previous]), autoAttachedItemKeys: new Set([`${previous.libraryID}-${previous.key}`]) };
         expect(bindingForAction(TAG, computeActionGroups(ALL, ctx))).toEqual({ items: [previous] });
+    });
+    describe('with a collection browsed', () => {
+        const REVIEW = action('review', ['collection', 'global']);
+        const browsing = { libraryView: { selectedCollections: [{ id: 1, name: 'Methods', libraryID: 1 }], selectedViews: [], selectedRowCount: 1 } };
+
+        it('takes the collection for an action that does not act on the attached papers', () => {
+            const groups = computeActionGroups([REVIEW], context(browsing as any, [paper(), paper()]));
+            expect(bindingForAction(REVIEW, groups)).toEqual({ targetType: 'collection' });
+        });
+
+        it('takes the collection when the attached papers are only the automatic selection', () => {
+            const auto = paper();
+            const ctx = { ...context(browsing as any, [auto]), autoAttachedItemKeys: new Set([`${auto.libraryID}-${auto.key}`]) };
+            expect(bindingForAction(REVIEW, computeActionGroups([REVIEW], ctx))).toEqual({ targetType: 'collection', releases: [auto] });
+        });
+    });
+});
+
+describe('home buttons and automatically attached papers', () => {
+    const FIND = action('find', ['collection', 'global']);
+    const browsing = { libraryView: { selectedCollections: [{ id: 1, name: 'Methods', libraryID: 1 }], selectedViews: [], selectedRowCount: 1 } };
+    const autoKeys = (...items: Zotero.Item[]) => new Set(items.map(i => `${i.libraryID}-${i.key}`));
+
+    it('runs an action that does not act on papers without context, removing their automatic chips', () => {
+        const item = paper([pdf()]);
+        const ctx = { ...context({ type: 'items_selected', selectedItems: [item] }, [item]), autoAttachedItemKeys: autoKeys(item) };
+        const groups = computeActionGroups([FIND, SUMMARIZE], ctx);
+        expect(bindingForAction(FIND, groups)).toEqual({ targetType: 'global', releases: [item] });
+        // An action for the paper still takes it.
+        expect(bindingForAction(SUMMARIZE, groups)).toEqual({ items: [item] });
+    });
+
+    it('takes a browsed collection, removing the automatic chips', () => {
+        const item = paper();
+        const ctx = { ...context({ type: 'items_selected', selectedItems: [item], ...browsing } as any, [item]), autoAttachedItemKeys: autoKeys(item) };
+        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'collection', releases: [item] });
+    });
+
+    it('keeps papers the user attached, releasing only the automatic ones', () => {
+        const attached = paper();
+        expect(bindingForAction(FIND, computeActionGroups([FIND], context({}, [attached])))).toEqual({ targetType: 'global' });
+        const auto = paper();
+        const ctx = { ...context({}, [auto, attached]), autoAttachedItemKeys: autoKeys(auto) };
+        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'global', releases: [auto] });
+    });
+
+    it('releases an automatic chip whose item was trashed since', () => {
+        const trashed = paper();
+        (trashed as any).isInTrash = () => true;
+        const ctx = { ...context({}, [trashed]), autoAttachedItemKeys: autoKeys(trashed) };
+        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'global', releases: [trashed] });
+    });
+
+    it('drops an older automatic chip when a different paper is selected', () => {
+        const previous = paper();
+        const next = paper();
+        const ctx = { ...context({ type: 'items_selected', selectedItems: [next] }, [previous]), autoAttachedItemKeys: autoKeys(previous) };
+        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'global', releases: [previous] });
+    });
+});
+
+describe('actions for two or more items', () => {
+    const COMPARE: Action = { ...action('compare', ['items', 'collection', 'global']), multipleItems: true };
+    const ACTIONS = [SUMMARIZE, COMPARE];
+    const selecting = (items: Zotero.Item[]) => computeActionGroups(ACTIONS, context({ type: 'items_selected', selectedItems: items }));
+
+    it('is not offered for one paper, and stays under General instead', () => {
+        const groups = selecting([paper([pdf()])]);
+        expect(primaryActionGroup(groups)?.actions).toEqual([SUMMARIZE]);
+        expect(groups.find(g => g.id === 'global')?.actions).toEqual([COMPARE]);
+        expect(bindingForAction(COMPARE, groups)).toEqual({ targetType: 'global' });
+    });
+
+    it('counts a paper and its own file once', () => {
+        const file = pdf();
+        const item = paper([file]);
+        expect(primaryActionGroup(selecting([item, file]))?.actions).not.toContain(COMPARE);
+    });
+
+    it('is offered for two papers and binds to them', () => {
+        const papers = [paper(), paper()];
+        const groups = selecting(papers);
+        expect(primaryActionGroup(groups)?.actions).toContain(COMPARE);
+        expect(bindingForAction(COMPARE, groups)).toMatchObject({ targetType: 'items', items: papers });
+    });
+
+    it('is offered for two attached papers, but never for the open file in the reader', () => {
+        expect(primaryActionGroup(computeActionGroups(ACTIONS, context({}, [paper(), paper()]))))
+            .toMatchObject({ id: 'manual', actions: expect.arrayContaining([COMPARE]) });
+        const file = pdf();
+        paper([file]);
+        const reader = primaryActionGroup(computeActionGroups(ACTIONS, context({ type: 'reader', readerAttachment: file })));
+        expect(reader?.actions).not.toContain(COMPARE);
     });
 });
 

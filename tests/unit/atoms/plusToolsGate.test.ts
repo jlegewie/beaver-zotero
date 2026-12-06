@@ -47,6 +47,8 @@ describe('allowActionStartAtom', () => {
         expect(store.set(allowActionStartAtom, table)).toBe(false);
         const [popup] = mocks.popups;
         expect(popup).toMatchObject({ type: 'warning', title: 'Compare papers needs Plus Tools' });
+        // The body says what to do, without repeating the title.
+        expect(popup.text).toBe('Switch to the Beaver model or turn on Plus Tools in Settings, API Keys.');
         expect(popup.button.text).toBe('Turn on Plus Tools');
         popup.button.onClick();
         expect(mocks.setPref).toHaveBeenCalledWith('requestPlusTools', true);
@@ -60,6 +62,12 @@ describe('allowActionStartAtom', () => {
         expect(popup.button.text).toBe('Get credits');
         popup.button.onClick();
         expect(mocks.openPreferences).toHaveBeenCalledWith('billing');
+    });
+
+    it('asks a signed-out user to sign in', () => {
+        expect(storeWith({ status: 'signed-out' }).set(allowActionStartAtom, table)).toBe(false);
+        expect(mocks.popups[0]).toMatchObject({ title: 'Compare papers needs Plus Tools', text: 'Sign in to Beaver to use them.' });
+        expect(mocks.popups[0].button).toBeUndefined();
     });
 });
 

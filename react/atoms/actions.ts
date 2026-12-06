@@ -106,6 +106,8 @@ export const saveActionsAtom = atom(
                 if ((action.name ?? undefined) !== (base.name ?? undefined)) { override.name = action.name; hasChange = true; }
                 if ((action.id_model ?? undefined) !== (base.id_model ?? undefined)) { override.id_model = action.id_model; hasChange = true; }
                 if (!sameTargets(action.targets, base.targets)) { override.targets = action.targets; hasChange = true; }
+                // Persist false (not undefined) when the user turns off a shipped true.
+                if (!!action.multipleItems !== !!base.multipleItems) { override.multipleItems = !!action.multipleItems; hasChange = true; }
                 // Persist null (not undefined): JSON drops undefined, which would restore the shipped category.
                 if ((action.category ?? undefined) !== (base.category ?? undefined)) { override.category = action.category ?? null; hasChange = true; }
                 if ((action.argumentHint ?? undefined) !== (base.argumentHint ?? undefined)) { override.argumentHint = action.argumentHint; hasChange = true; }
@@ -221,7 +223,10 @@ export const hideActionAtom = atom(
     (_get, set, id: string) => {
         if (isLockedBuiltinAction(id)) return;
         const c = getActionCustomizations();
-        c.overrides[id] = { ...c.overrides[id], hidden: true };
+        // A retired built-in shows only while the user's edit of it remains:
+        // deleting it removes that edit, and nothing is left to restore.
+        if (ALL_BUILTIN_ACTIONS.find(a => a.id === id)?.deprecated) delete c.overrides[id];
+        else c.overrides[id] = { ...c.overrides[id], hidden: true };
         saveActionCustomizations(c);
         set(actionsAtom, getMergedActions());
     },

@@ -114,8 +114,8 @@ export const ARCHIVED_ACTIONS: Action[] = [
 
     // ── Removed after v0.28.1 ───────────────────────────────────────────
 
-    // Folded into builtin-find-papers, which searches on a topic, for papers
-    // like the attached ones, or for what an attached collection is missing.
+    // Folded into builtin-find-papers, which searches on a topic or for what
+    // an attached collection is missing.
     {
         id: 'builtin-whats-new',
         name: 'discover',
@@ -126,18 +126,6 @@ export const ARCHIVED_ACTIONS: Action[] = [
         targets: ['global'],
         locked: true,
         sortOrder: 510,
-        deprecated: true,
-    },
-
-    {
-        id: 'builtin-find-similar',
-        name: 'find-similar',
-        title: 'Find similar papers',
-        description: 'Search for research outside of your library to find closely related work.',
-        text: 'Find papers closely related to this item.\n\nSteps:\n1. Identify what makes this paper distinctive: its topic, method, data or population, and central claim. The abstract and metadata are usually enough; for a long document without a useful abstract, use the extract tool if available instead of reading it.\n2. Run external searches from more than one of those angles so the results are not one-dimensional. If external search is not available, say so in one line and tell me I can switch to the Beaver model or enable Plus Tools in settings, then search my own library from those same angles instead. Never present library results as if they were new work found outside it.\n3. Check which results are already in my library.\n\nFormat: a ranked list of up to 8 papers. For each, give authors (year), title, and one sentence on why it is relevant. Clearly mark the papers I already have, and cite the rest as external references so I can add them. If you fell back to searching my library, say so at the top and mark every result as one I already have.\n\nIf the item has no abstract or full text, work from the title and metadata and say so. If my message names a specific kind of similarity (same method, same data, competing argument), prioritize it. If multiple items are attached, handle each separately.',
-        argumentHint: 'Optional: similar how, e.g. method, data, or theory',
-        targets: ['items', 'attachment'],
-        sortOrder: 120,
         deprecated: true,
     },
 
@@ -169,7 +157,7 @@ export const ARCHIVED_ACTIONS: Action[] = [
         deprecated: true,
     },
 
-    // Little used. Finding related work is builtin-find-papers; comparing a
+    // Little used. Finding related work is builtin-find-similar; comparing a
     // paper with the library still works as a plain request.
     {
         id: 'builtin-fit-research',
@@ -249,3 +237,11 @@ export const ARCHIVED_ACTIONS: Action[] = [
     },
 
 ];
+
+/** Commands of archived actions that a built-in now covers, and the id of
+ *  that built-in: typing the old command in the slash menu finds it. */
+export const RETIRED_COMMANDS: Readonly<Record<string, string>> = {
+    discover: 'builtin-find-papers',
+    'find-gaps': 'builtin-find-papers',
+    'key-references': 'builtin-find-similar',
+};

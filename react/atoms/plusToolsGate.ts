@@ -3,7 +3,7 @@ import type { Action } from '@beaver/agent-core/types/actions';
 import { plusToolsAccessAtom } from './chatAccess';
 import { requestPlusToolsAtom } from './ui';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
-import { actionPlusToolsReason } from '../utils/plusToolsAccess';
+import { actionPlusToolsReason, plusToolsFix } from '../utils/plusToolsAccess';
 import { setPref } from '../../src/utils/prefs';
 import { openPreferencesWindow } from '../ui/openPreferencesWindow';
 
@@ -36,7 +36,8 @@ export const allowActionStartAtom = atom(
         set(addPopupMessageAtom, {
             type: 'warning',
             title: `${action.shortTitle ?? action.title} needs Plus Tools`,
-            text: reason,
+            // The title already says Plus Tools are needed.
+            text: plusToolsFix(access) ?? 'Open Beaver and try again once it is ready.',
             button,
             expire: true,
             duration: 8000,
