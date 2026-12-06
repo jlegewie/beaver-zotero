@@ -11,6 +11,7 @@ import { isFirstRunVisibleAtom } from '../atoms/firstRun';
 import { whereToStartVisibleAtom } from '../atoms/whereToStart';
 import { useReportBeaverUIVisibility } from '../hooks/useProfileSync';
 import { NoteExportTipTrigger } from '../hooks/useNoteExportTip';
+import { PreferredLanguageTipTrigger } from '../hooks/usePreferredLanguageTip';
 import { useFeatureCreditCompletions } from '../hooks/useFeatureCreditCompletions';
 
 /**
@@ -49,6 +50,7 @@ const WindowSidebar = () => {
     return (
         <>
             <NoteExportTipTrigger />
+            <PreferredLanguageTipTrigger />
             <div className={`beaver-window-app ${navCollapsed ? 'beaver-window-app-nav-collapsed' : ''}`}>
                 <aside className="beaver-window-nav" aria-label="Chat history sidebar">
                     {hasHistory && <WindowNav collapsed={navCollapsed} />}

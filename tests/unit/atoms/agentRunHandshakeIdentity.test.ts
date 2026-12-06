@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // agentRunAtoms.ts transitively imports the WS transport layer. Mock it wholesale
 // (rather than pulling in agentDataProvider's handler graph) since this test only
@@ -55,8 +55,10 @@ vi.mock('../../../src/beaver-extract', () => ({
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import { store } from '../../../react/store';
-import { sendWSMessageAtom } from '../../../react/atoms/agentRunAtoms';
+import { isWSChatPendingAtom, sendWSMessageAtom } from '../../../react/atoms/agentRunAtoms';
 import { sessionAtom } from '../../../react/atoms/auth';
+import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
+import { chatStore } from '../../helpers/runSession';
 
 describe('sendWSMessageAtom connect() identity', () => {
     beforeEach(() => {
@@ -81,5 +83,62 @@ describe('sendWSMessageAtom connect() identity', () => {
         expect(zoteroInstance).toBe(FIXTURE_IDENTITY.zoteroInstance);
         // Trails the connect-recovery telemetry argument.
         expect(connectMock.mock.calls[0][7]).toBe(FIXTURE_IDENTITY.extractSchemaVersions);
+    });
+});
+
+const prefValues: Record<string, unknown> = {};
+const originalPrefsGet = (Zotero as any).Prefs.get;
+const originalLocale = (Zotero as any).locale;
+
+function sentPrompt(): any {
+    return connectMock.mock.calls[connectMock.mock.calls.length - 1][0].user_prompt;
+}
+
+describe('preferred language on the chat request', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        connectMock.mockResolvedValue(undefined);
+        resolveClientIdentityMock.mockReturnValue(FIXTURE_IDENTITY);
+        for (const key of Object.keys(prefValues)) delete prefValues[key];
+        (Zotero as any).Prefs.get = vi.fn((key: string) => prefValues[key.replace(/^extensions\.zotero\.beaver\./, '')]);
+        (Zotero as any).locale = undefined;
+        store.set(sessionAtom, { user: { id: 'user-1' } } as any);
+        chatStore().set(isWSChatPendingAtom, false);
+        chatStore().set(activeRunAtom, null);
+    });
+
+    afterEach(() => {
+        (Zotero as any).Prefs.get = originalPrefsGet;
+        (Zotero as any).locale = originalLocale;
+    });
+
+    it('sends the chosen language', async () => {
+        prefValues.preferredLanguage = 'fr';
+        (Zotero as any).locale = 'de';
+        await store.set(sendWSMessageAtom, '/summarize');
+        expect(sentPrompt().preferred_language).toBe('fr');
+    });
+
+    it('sends the Zotero locale when the setting is "Same as Zotero"', async () => {
+        prefValues.preferredLanguage = '';
+        (Zotero as any).locale = 'zh-CN';
+        await store.set(sendWSMessageAtom, '/summarize');
+        expect(sentPrompt().preferred_language).toBe('zh-CN');
+    });
+
+    it('omits the field when no language resolves', async () => {
+        await store.set(sendWSMessageAtom, '/summarize');
+        expect(sentPrompt()).not.toHaveProperty('preferred_language');
+    });
+
+    it('keeps it off the run shown in the chat', async () => {
+        (Zotero as any).locale = 'de';
+        await store.set(sendWSMessageAtom, 'hello');
+        expect(store.get(activeRunAtom)!.user_prompt).not.toHaveProperty('preferred_language');
+    });
+
+    it('passes the reader_explain origin through to the request', async () => {
+        await store.set(sendWSMessageAtom, 'Explain', { origin: { kind: 'reader_explain' } });
+        expect(sentPrompt().origin).toEqual({ kind: 'reader_explain' });
     });
 });

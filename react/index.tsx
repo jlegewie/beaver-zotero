@@ -68,6 +68,7 @@ import { useReaderTabSelection } from './hooks/useReaderTabSelection';
 import { useReaderVisualizerActionHandler } from './hooks/useReaderVisualizerActionHandler';
 import { useRunStatusTip } from './hooks/useRunStatusTip';
 import { useNoteExportTip } from './hooks/useNoteExportTip';
+import { usePreferredLanguageTip } from './hooks/usePreferredLanguageTip';
 import { useFeatureCreditCompletions } from './hooks/useFeatureCreditCompletions';
 import { useSyncSuppression } from './hooks/useSyncSuppression';
 import { useThreadProtocolHandler } from './hooks/useThreadProtocolHandler';
@@ -207,6 +208,9 @@ const GlobalContextInitializer = () => {
 
     // One-time tip about exporting, once Beaver has created a note
     useNoteExportTip();
+
+    // One-time tip on non-English interfaces: replies follow the preferred language
+    usePreferredLanguageTip();
 
     // Completion cards for earned feature credits
     useFeatureCreditCompletions();
