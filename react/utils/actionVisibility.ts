@@ -136,7 +136,8 @@ export interface ActionGroup {
     bind: (action: Action) => ActionBinding;
 }
 
-/** Get icon info for an item, following the same parent-resolution as getItemLabel */
+/** The item's own type icon. A file keeps its file icon while its label names
+ *  its paper, so the header still shows that the file is the source. */
 export function getIconInfoForItem(item: Zotero.Item): GroupIconInfo | undefined {
     try {
         const name = item.getItemTypeIconName();
@@ -198,10 +199,7 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     // the live reader context resolves both (see resolveTargetContext).
     const readerAtt = ctx.zotero.type === 'reader' ? ctx.zotero.readerAttachment : null;
     if (readerAtt && itemTargetKind(readerAtt) === 'attachment') {
-        // Named by its paper: a file's own title is often just "PDF".
-        const paper = readOrFallback(() => readerAtt.parentItem, undefined);
-        const label = getItemLabel(paper && paper.isRegularItem() ? paper : readerAtt);
-        push(itemGroup('reader', [readerAtt], allActions, { label }, action => ({
+        push(itemGroup('reader', [readerAtt], allActions, { label: getItemLabel(readerAtt) }, action => ({
             targetType: resolveItemTargets(action.targets, [readerAtt]).targetType ?? undefined,
         })));
     }
@@ -394,15 +392,19 @@ function getCollectionIconInfo({ collections, views }: CollectionTargetSelection
 
 /**
  * Display name for any item type — regular items use author/year, others their
- * display title. An item whose data is not loaded yet (a library not opened
- * this session) gets a generic label instead of throwing; the composer loads
- * the data and re-renders with the real one.
+ * display title. A file is named by its paper, since its own title is often
+ * just "PDF" or "Full Text" and it offers the same actions as the paper. An
+ * item whose data is not loaded yet (a library not opened this session) gets a
+ * generic label instead of throwing; the composer loads the data and
+ * re-renders with the real one.
  */
 function getItemLabel(item: Zotero.Item): string {
     const fallback = item.isNote() ? 'Note' : item.isAttachment() ? 'Attachment' : 'Item';
     return readOrFallback(() => {
-        if (item.isRegularItem()) {
-            return truncateText(getDisplayNameFromItem(item), MAX_LABEL_ITEM_LENGTH);
+        const paper = item.isAttachment() ? item.parentItem : undefined;
+        const named = paper && paper.isRegularItem() ? paper : item;
+        if (named.isRegularItem()) {
+            return truncateText(getDisplayNameFromItem(named), MAX_LABEL_ITEM_LENGTH);
         }
         return truncateText(item.getDisplayTitle(), MAX_LABEL_ITEM_LENGTH);
     }, fallback);
