@@ -37,10 +37,9 @@ import { MAX_ACTION_ITEMS } from '../constants/selectionLimits';
 export interface ActionContext {
     zotero: ZoteroContext;
     manualItems: Zotero.Item[];  // from currentMessageItemsAtom
-    /** Keys (`libraryID-key`) of the attached items the user did not attach:
-     *  the Zotero selection's, added when the chat opened, and those a
-     *  /command still in the input added. */
-    autoAttachedItemKeys?: ReadonlySet<string>;
+    /** Keys (`libraryID-key`) of the attached items a /command still in the
+     *  input added, rather than the user. */
+    commandItemKeys?: ReadonlySet<string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,10 +111,6 @@ export interface ActionBinding {
      *  a target type, the attached items the action runs on: nothing is added,
      *  but a pick that takes the place of another keeps them. */
     items?: Zotero.Item[];
-    /** Attached items the user did not attach that this binding takes the
-     *  place of: a different selection, a collection, or no context. A pick
-     *  that replaces the staged commands removes them from the input. */
-    releases?: Zotero.Item[];
     /** Set when the action runs on only part of the selection
      *  (`MAX_ACTION_ITEMS`, `MAX_SELECTED_ROWS`): how many items it runs on,
      *  of how many selected rows. */
@@ -188,12 +183,11 @@ function itemGroup(
  * meant to run on. The selected-items group is skipped when it is the same set
  * as the attached items.
  *
- * When the user attached none of the attached items (the selection added
- * them when the chat opened, or a staged /command did), a different selection
- * comes before them: selecting other items and picking an action again runs it
- * on the new selection, and its binding releases those items, as does a
- * binding to a collection or to no context. Items the user attached themselves
- * keep the attached group ahead of the selection.
+ * When a staged /command attached all of the attached items, a different
+ * selection comes before them: selecting other items and picking an action
+ * again runs it on the new selection (a pick that replaces the command
+ * removes what it attached). Items the user attached themselves keep the
+ * attached group ahead of the selection.
  */
 export function computeActionGroups(allActions: Action[], ctx: ActionContext): ActionGroup[] {
     const groups: ActionGroup[] = [];
@@ -245,32 +239,21 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     const rowsLeftOut = Math.max(0, (ctx.zotero.selectedItemCount ?? 0) - ctx.zotero.selectedItems.length);
     // What the selection bar and the cap notice call the selection's size.
     const selectedCount = selected.length + rowsLeftOut;
-    const autoAttachedKeys = ctx.autoAttachedItemKeys;
-    // Attached items the user did not attach give way to a different selection.
-    const selectionFirst = !!autoAttachedKeys && manual.every(i => autoAttachedKeys.has(getItemKey(i)));
+    const commandKeys = ctx.commandItemKeys;
+    // Items only a staged command attached give way to a different selection.
+    const selectionFirst = !!commandKeys && manual.every(i => commandKeys.has(getItemKey(i)));
     const selectedGroup = selected.length > 0 && !sameItemSet(manual, selected)
         ? itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected, selectedCount) }, action => {
             const resolved = resolveItemTargets(action.targets, selected);
-            const selectedKeys = new Set(selected.map(getItemKey));
-            const releases = selectionFirst ? manual.filter(i => !selectedKeys.has(getItemKey(i))) : [];
             const items = capActionItems(resolved.items);
             const capped = resolved.items.length > items.length || rowsLeftOut > 0;
             return {
                 targetType: resolved.targetType ?? undefined,
                 items,
-                ...(releases.length > 0 ? { releases } : {}),
                 ...(capped ? { selectionCap: { kept: items.length, total: selectedCount } } : {}),
             };
         })
         : null;
-
-    // A binding that does not run on attached items releases those the user
-    // did not attach (see `ActionBinding.releases`).
-    // Taken from every attached item, so a chip whose item can no longer be
-    // used (e.g. it was trashed) is released too.
-    const automatic = autoAttachedKeys ? ctx.manualItems.filter(i => autoAttachedKeys.has(getItemKey(i))) : [];
-    const withoutAutomatic = (binding: ActionBinding): ActionBinding =>
-        automatic.length > 0 ? { ...binding, releases: automatic } : binding;
 
     if (selectionFirst) {
         push(selectedGroup);
@@ -291,7 +274,7 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
                 subject: getCollectionSubject(collectionTarget),
                 actions: collectionActions,
                 iconInfo: getCollectionIconInfo(collectionTarget),
-                bind: () => withoutAutomatic({ targetType: 'collection' }),
+                bind: () => ({ targetType: 'collection' }),
             });
         }
     }
@@ -300,7 +283,7 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     const inContextGroup = new Set(groups.flatMap(g => g.actions));
     const globalActions = allActions.filter(a => a.targets.includes('global') && !inContextGroup.has(a));
     if (globalActions.length > 0) {
-        groups.push({ id: 'global', label: 'General', actions: globalActions, bind: () => withoutAutomatic({ targetType: 'global' }) });
+        groups.push({ id: 'global', label: 'General', actions: globalActions, bind: () => ({ targetType: 'global' }) });
     }
 
     return groups;

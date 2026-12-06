@@ -41,10 +41,8 @@ const HomeActionsTray: React.FC = () => {
     const shown = lastGroupRef.current;
     if (!present || !shown) return null;
 
-    // Actions for several items lead: they are why several were selected.
-    const ordered = [...shown.actions].sort((a, b) => Number(!!b.multipleItems) - Number(!!a.multipleItems));
     const menuItems: MenuItem[] = [
-        ...ordered.map((action): MenuItem => ({
+        ...shown.actions.map((action): MenuItem => ({
             label: action.title,
             icon: actionIcon(action),
             disabled: isBusy || !group,

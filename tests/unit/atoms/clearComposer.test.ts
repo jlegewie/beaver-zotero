@@ -296,13 +296,12 @@ async function selectionStore() {
 function pick(
     store: ReturnType<typeof createStore>,
     actionId: string,
-    targets: { items?: Zotero.Item[]; collections?: any[]; views?: any[]; using?: Zotero.Item[]; releases?: Zotero.Item[] },
+    targets: { items?: Zotero.Item[]; collections?: any[]; views?: any[]; using?: Zotero.Item[] },
     replaces?: string[],
 ) {
     store.set(attachCommandTargetsAtom, {
         actionId,
         using: targets.using,
-        releases: targets.releases,
         items: targets.items ?? [],
         collections: targets.collections ?? [],
         views: targets.views ?? [],
@@ -372,12 +371,13 @@ describe('attachCommandTargetsAtom', () => {
         expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1', 'PDF2']);
     });
 
-    it('removes the selection\'s earlier items that a new selection releases', async () => {
-        // The chat opened with the paper selected; the user then selected the
-        // other paper's file and picked an action on it.
+    it('keeps the selection\'s items when a pick replaces a command', async () => {
+        // The chat opened with the paper selected; the user then picked an
+        // action on another paper's file, and another in its place.
         const store = await selectionStore();
-        pick(store, 'skim', { items: [otherPdf], releases: [paper] }, []);
-        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PDF2']);
+        pick(store, 'skim', { items: [otherPdf] });
+        pick(store, 'autotag', { items: [] }, ['skim']);
+        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
     });
 
     it('leaves an item the selection attached as the selection\'s when a command binds it too', async () => {
@@ -392,12 +392,6 @@ describe('attachCommandTargetsAtom', () => {
         pick(store, 'skim', { items: [pdf] });
         await store.set(addItemsToCurrentMessageItemsAtom, [pdf]);
         expect(store.get(stagedCommandAttachmentsAtom).skim.items).toEqual([]);
-    });
-
-    it('keeps a released item the new action binds', async () => {
-        const store = await selectionStore();
-        pick(store, 'autotag', { items: [paper], releases: [paper] }, []);
-        expect(keys(store.get(currentMessageItemsAtom))).toEqual(['PAPER1']);
     });
 
     it('removes nothing when it does not replace a command', async () => {

@@ -199,27 +199,16 @@ describe('attached items', () => {
         expect(groups.map(g => g.id)).toEqual(['manual', 'global']);
     });
 
-    it('gives way to a different selection when the user attached none of them', () => {
+    it('gives way to a different selection when a command attached all of them', () => {
         const previous = paper();
         const next = paper();
         const ctx = {
             ...context({ type: 'items_selected', selectedItems: [next] }, [previous]),
-            autoAttachedItemKeys: new Set([`${previous.libraryID}-${previous.key}`]),
+            commandItemKeys: new Set([`${previous.libraryID}-${previous.key}`]),
         };
         const groups = computeActionGroups(ALL, ctx);
         expect(groups.map(g => g.id)).toEqual(['selected', 'manual', 'global']);
-        // The selection takes their place, so the binding releases them.
-        expect(bindingForAction(TAG, groups)).toEqual({ targetType: 'items', items: [next], releases: [previous] });
-    });
-
-    it('releases only what the new selection leaves out', () => {
-        const kept = paper();
-        const previous = paper();
-        const ctx = {
-            ...context({ type: 'items_selected', selectedItems: [kept, paper()] }, [kept, previous]),
-            autoAttachedItemKeys: new Set([kept, previous].map(i => `${i.libraryID}-${i.key}`)),
-        };
-        expect(bindingForAction(TAG, computeActionGroups(ALL, ctx)).releases).toEqual([previous]);
+        expect(bindingForAction(TAG, groups)).toEqual({ targetType: 'items', items: [next] });
     });
 
     it('stays ahead of the selection when the user attached any of them', () => {
@@ -228,17 +217,16 @@ describe('attached items', () => {
         const selected = paper();
         const ctx = {
             ...context({ type: 'items_selected', selectedItems: [selected] }, [auto, fromUser]),
-            autoAttachedItemKeys: new Set([`${auto.libraryID}-${auto.key}`]),
+            commandItemKeys: new Set([`${auto.libraryID}-${auto.key}`]),
         };
         const groups = computeActionGroups(ALL, ctx);
         expect(groups.map(g => g.id)).toEqual(['manual', 'selected', 'global']);
         expect(bindingForAction(TAG, groups)).toEqual({ items: [auto, fromUser] });
-        expect(groups[1].bind(TAG).releases).toBeUndefined();
     });
 
     it('still binds them when nothing else is selected', () => {
         const previous = paper();
-        const ctx = { ...context({}, [previous]), autoAttachedItemKeys: new Set([`${previous.libraryID}-${previous.key}`]) };
+        const ctx = { ...context({}, [previous]), commandItemKeys: new Set([`${previous.libraryID}-${previous.key}`]) };
         expect(bindingForAction(TAG, computeActionGroups(ALL, ctx))).toEqual({ items: [previous] });
     });
     describe('with a collection browsed', () => {
@@ -250,54 +238,29 @@ describe('attached items', () => {
             expect(bindingForAction(REVIEW, groups)).toEqual({ targetType: 'collection' });
         });
 
-        it('takes the collection when the attached papers are only the automatic selection', () => {
+        it('takes the collection when a command attached the papers', () => {
             const auto = paper();
-            const ctx = { ...context(browsing as any, [auto]), autoAttachedItemKeys: new Set([`${auto.libraryID}-${auto.key}`]) };
-            expect(bindingForAction(REVIEW, computeActionGroups([REVIEW], ctx))).toEqual({ targetType: 'collection', releases: [auto] });
+            const ctx = { ...context(browsing as any, [auto]), commandItemKeys: new Set([`${auto.libraryID}-${auto.key}`]) };
+            expect(bindingForAction(REVIEW, computeActionGroups([REVIEW], ctx))).toEqual({ targetType: 'collection' });
         });
     });
 });
 
-describe('home buttons and automatically attached papers', () => {
+describe('home buttons and attached papers', () => {
     const FIND = action('find', ['collection', 'global']);
     const browsing = { libraryView: { selectedCollections: [{ id: 1, name: 'Methods', libraryID: 1 }], selectedViews: [], selectedRowCount: 1 } };
-    const autoKeys = (...items: Zotero.Item[]) => new Set(items.map(i => `${i.libraryID}-${i.key}`));
 
-    it('runs an action that does not act on papers without context, removing their automatic chips', () => {
+    it('runs an action that does not act on papers without context, and one that does on the papers', () => {
         const item = paper([pdf()]);
-        const ctx = { ...context({ type: 'items_selected', selectedItems: [item] }, [item]), autoAttachedItemKeys: autoKeys(item) };
-        const groups = computeActionGroups([FIND, SUMMARIZE], ctx);
-        expect(bindingForAction(FIND, groups)).toEqual({ targetType: 'global', releases: [item] });
-        // An action for the paper still takes it.
+        const groups = computeActionGroups([FIND, SUMMARIZE], context({ type: 'items_selected', selectedItems: [item] }, [item]));
+        expect(bindingForAction(FIND, groups)).toEqual({ targetType: 'global' });
         expect(bindingForAction(SUMMARIZE, groups)).toEqual({ items: [item] });
     });
 
-    it('takes a browsed collection, removing the automatic chips', () => {
+    it('takes a browsed collection for an action that does not act on papers', () => {
         const item = paper();
-        const ctx = { ...context({ type: 'items_selected', selectedItems: [item], ...browsing } as any, [item]), autoAttachedItemKeys: autoKeys(item) };
-        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'collection', releases: [item] });
-    });
-
-    it('keeps papers the user attached, releasing only the automatic ones', () => {
-        const attached = paper();
-        expect(bindingForAction(FIND, computeActionGroups([FIND], context({}, [attached])))).toEqual({ targetType: 'global' });
-        const auto = paper();
-        const ctx = { ...context({}, [auto, attached]), autoAttachedItemKeys: autoKeys(auto) };
-        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'global', releases: [auto] });
-    });
-
-    it('releases an automatic chip whose item was trashed since', () => {
-        const trashed = paper();
-        (trashed as any).isInTrash = () => true;
-        const ctx = { ...context({}, [trashed]), autoAttachedItemKeys: autoKeys(trashed) };
-        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'global', releases: [trashed] });
-    });
-
-    it('drops an older automatic chip when a different paper is selected', () => {
-        const previous = paper();
-        const next = paper();
-        const ctx = { ...context({ type: 'items_selected', selectedItems: [next] }, [previous]), autoAttachedItemKeys: autoKeys(previous) };
-        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'global', releases: [previous] });
+        const ctx = context({ type: 'items_selected', selectedItems: [item], ...browsing } as any, [item]);
+        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'collection' });
     });
 });
 

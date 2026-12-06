@@ -38,7 +38,6 @@ import {
     attachCommandTargetsAtom,
     currentMessagePillsAtom,
     stagedCommandAttachmentsAtom,
-    automaticMessageItemKeysAtom,
 } from './messageComposition';
 import { CollectionReference, collectionReferenceKey } from '@beaver/agent-core/types/zotero';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
@@ -287,26 +286,22 @@ export const markActionUsedAtom = atom(
 // ---------------------------------------------------------------------------
 
 /**
- * Attached items the user did not attach: the Zotero selection's, added when
- * the chat opened, and those a /command still in the input (or waiting to be
- * inserted) added. A command the user deleted leaves its record behind, so
- * only the commands still staged count.
+ * Attached items a /command still in the input (or waiting to be inserted)
+ * added. A command the user deleted leaves its record behind, so only the
+ * commands still staged count.
  */
-const autoAttachedItemKeysAtom = atom<ReadonlySet<string>>((get) => {
+const commandItemKeysAtom = atom<ReadonlySet<string>>((get) => {
     const staged = get(stagedCommandAttachmentsAtom);
     const actionIds = new Set([
         ...get(currentMessagePillsAtom).map(pill => pill.actionId),
         ...get(pendingPillInsertsAtom).map(insert => insert.descriptor.actionId),
     ]);
-    return new Set([
-        ...get(automaticMessageItemKeysAtom),
-        ...[...actionIds].flatMap(id => staged[id]?.items ?? []),
-    ]);
+    return new Set([...actionIds].flatMap(id => staged[id]?.items ?? []));
 });
 
 export const actionContextAtom = atom<ActionContext>((get) => {
     const zotero = get(zoteroContextAtom);
-    const autoAttachedItemKeys = get(autoAttachedItemKeysAtom);
+    const commandItemKeys = get(commandItemKeysAtom);
     const searchableLibraryIds = get(searchableLibraryIdsAtom);
     // Recompute once attached items load their data, so labels derived from
     // this context replace their placeholders.
@@ -339,7 +334,7 @@ export const actionContextAtom = atom<ActionContext>((get) => {
         || selectedLibraryIds.length !== libraryView.selectedLibraryIds.length;
 
     if (!itemsChanged && !libraryViewChanged) {
-        return { zotero, manualItems: get(currentMessageItemsAtom), autoAttachedItemKeys };
+        return { zotero, manualItems: get(currentMessageItemsAtom), commandItemKeys };
     }
 
     return {
@@ -360,7 +355,7 @@ export const actionContextAtom = atom<ActionContext>((get) => {
                 : libraryView,
         },
         manualItems: get(currentMessageItemsAtom),
-        autoAttachedItemKeys,
+        commandItemKeys,
     };
 });
 
@@ -434,9 +429,6 @@ export const resolveActionForStagingAtom = atom(
          *  attached and this one does not bind is removed (see
          *  `attachCommandTargetsAtom`). */
         replaces?: string[];
-        /** Attached items the user did not attach that this pick's targets
-         *  take the place of; removed unless the action binds them. */
-        releases?: Zotero.Item[];
         /** The selection was larger than what the binding kept
          *  (`ActionBinding.selectionCap`); a popup tells the user once the
          *  action is staged. */
@@ -513,7 +505,6 @@ export const resolveActionForStagingAtom = atom(
                 // input already carries: nothing is attached, but they stay.
                 using: targetType ? undefined : contextOverride?.items,
                 replaces: payload.replaces,
-                releases: payload.releases,
             });
         }
 
@@ -576,9 +567,6 @@ export const stageActionPillAtom = atom(
          *  inserted, which are dropped. What they attached and this one does
          *  not bind is removed. */
         replaceStaged?: boolean;
-        /** With `replaceStaged`: attached items the user did not attach that
-         *  the binding's selection takes the place of (see `ActionBinding`). */
-        releases?: Zotero.Item[];
         /** The selection was larger than what the binding kept (see `ActionBinding`). */
         selectionCap?: { kept: number; total: number };
     }): boolean => {
@@ -595,7 +583,6 @@ export const stageActionPillAtom = atom(
             fallbackTitle: payload.fallbackTitle,
             contextOverride: payload.contextOverride,
             replaces: swapActionIds,
-            releases: payload.replaceStaged ? payload.releases : undefined,
             selectionCap: payload.selectionCap,
         });
         if (!descriptor) return false;
