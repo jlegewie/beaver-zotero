@@ -69,8 +69,9 @@ function useLauncherLayout(ref: React.RefObject<HTMLElement | null>, labelsKey: 
 /**
  * HomePage launcher under the input area: one button per homepage action
  * (Preferences › Actions › Home screen), in centered rows of up to three. A
- * click stages the action in the input, bound to the selection when the action
- * takes one. A button whose action cannot run now (it needs Plus Tools the next
+ * click stages the action in the input, bound to what the actions tray names
+ * when the action works on it, as if picked there, and otherwise to no
+ * context. A button whose action cannot run now (it needs Plus Tools the next
  * message would not get, or a selection there is none of) stays on screen,
  * greyed, and its tooltip (on hover or keyboard focus) says why; clicking one
  * that lacks Plus Tools offers the fix. Under the rows, a quiet "Customize" link
@@ -123,8 +124,8 @@ const HomeLauncher: React.FC = () => {
                     aria-describedby={unavailable !== null ? reasonId : undefined}
                     onClick={(e) => {
                         if (inert) return;
-                        // An action that also takes a selection runs on it
-                        // when one is in context, as from the slash menu.
+                        // Runs on what the actions tray names when the
+                        // action works on it, else without context.
                         runAction(action, bindingForAction(action, groups), e.currentTarget.ownerDocument.defaultView);
                     }}
                     className="home-launcher-button"

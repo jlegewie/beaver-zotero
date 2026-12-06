@@ -233,21 +233,24 @@ describe('attached items', () => {
         const REVIEW = action('review', ['collection', 'global']);
         const browsing = { libraryView: { selectedCollections: [{ id: 1, name: 'Methods', libraryID: 1 }], selectedViews: [], selectedRowCount: 1 } };
 
-        it('takes the collection for an action that does not act on the attached papers', () => {
-            const groups = computeActionGroups([REVIEW], context(browsing as any, [paper(), paper()]));
-            expect(bindingForAction(REVIEW, groups)).toEqual({ targetType: 'collection' });
+        it('runs an action that does not act on the attached papers without context, not on the collection', () => {
+            const groups = computeActionGroups([REVIEW, TAG], context(browsing as any, [paper(), paper()]));
+            expect(primaryActionGroup(groups)?.id).toBe('manual');
+            expect(bindingForAction(REVIEW, groups)).toEqual({ targetType: 'global' });
         });
 
-        it('takes the collection when a command attached the papers', () => {
+        it('does so too when a command attached the papers', () => {
             const auto = paper();
             const ctx = { ...context(browsing as any, [auto]), commandItemKeys: new Set([`${auto.libraryID}-${auto.key}`]) };
-            expect(bindingForAction(REVIEW, computeActionGroups([REVIEW], ctx))).toEqual({ targetType: 'collection' });
+            expect(bindingForAction(REVIEW, computeActionGroups([REVIEW, TAG], ctx))).toEqual({ targetType: 'global' });
         });
     });
 });
 
-describe('home buttons and attached papers', () => {
+describe('home buttons act on what the actions tray names', () => {
     const FIND = action('find', ['collection', 'global']);
+    const COMPARE: Action = { ...action('compare', ['items', 'collection', 'global']), multipleItems: true };
+    const ACTIONS = [FIND, COMPARE, SUMMARIZE];
     const browsing = { libraryView: { selectedCollections: [{ id: 1, name: 'Methods', libraryID: 1 }], selectedViews: [], selectedRowCount: 1 } };
 
     it('runs an action that does not act on papers without context, and one that does on the papers', () => {
@@ -257,10 +260,34 @@ describe('home buttons and attached papers', () => {
         expect(bindingForAction(SUMMARIZE, groups)).toEqual({ items: [item] });
     });
 
-    it('takes a browsed collection for an action that does not act on papers', () => {
-        const item = paper();
-        const ctx = context({ type: 'items_selected', selectedItems: [item], ...browsing } as any, [item]);
-        expect(bindingForAction(FIND, computeActionGroups([FIND], ctx))).toEqual({ targetType: 'collection' });
+    it('takes a browsed collection when nothing more specific is selected', () => {
+        const groups = computeActionGroups(ACTIONS, context({ type: 'collection', ...browsing } as any));
+        expect(primaryActionGroup(groups)?.id).toBe('collection');
+        expect(bindingForAction(FIND, groups)).toEqual({ targetType: 'collection' });
+        expect(bindingForAction(COMPARE, groups)).toEqual({ targetType: 'collection' });
+    });
+
+    it('never reaches past selected papers to the collection behind them', () => {
+        const one = computeActionGroups(ACTIONS, context({ type: 'items_selected', selectedItems: [paper()], ...browsing } as any));
+        expect(primaryActionGroup(one)?.id).toBe('selected');
+        expect(bindingForAction(FIND, one)).toEqual({ targetType: 'global' });
+        // Offered for two or more papers only, so one paper runs it without context.
+        expect(bindingForAction(COMPARE, one)).toEqual({ targetType: 'global' });
+
+        const papers = [paper(), paper()];
+        const two = computeActionGroups(ACTIONS, context({ type: 'items_selected', selectedItems: papers, ...browsing } as any));
+        expect(bindingForAction(FIND, two)).toEqual({ targetType: 'global' });
+        expect(bindingForAction(COMPARE, two)).toMatchObject({ targetType: 'items', items: papers });
+    });
+
+    it('never takes a collection browsed in the library while a file is open in the reader', () => {
+        const file = pdf();
+        paper([file]);
+        const groups = computeActionGroups(ACTIONS, context({ type: 'reader', readerAttachment: file, ...browsing } as any));
+        expect(groups.map(g => g.id)).toEqual(['reader', 'collection']);
+        expect(bindingForAction(FIND, groups)).toEqual({ targetType: 'global' });
+        expect(bindingForAction(COMPARE, groups)).toEqual({ targetType: 'global' });
+        expect(bindingForAction(SUMMARIZE, groups)).toEqual({ targetType: 'attachment' });
     });
 });
 

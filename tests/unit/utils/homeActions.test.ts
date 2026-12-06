@@ -94,6 +94,23 @@ describe('homeActionUnavailableReason', () => {
             .toBe('Open a file, or select a paper that has one, to use this action.');
     });
 
+    it('counts only the group the actions tray names', () => {
+        // A file further down the context does not make the button usable.
+        expect(reason(colorCode, [group('manual', [general]), group('selected', [colorCode])]))
+            .toBe('The attached items have no file this action can use. Attach a paper that has one.');
+        expect(reason(general, [group('manual', [general]), group('collection', [general])])).toBeNull();
+    });
+
+    it('points to the slash menu when what it accepts is behind what the tray names', () => {
+        const collectionOnly = action('collection-only', ['collection']);
+        const groups = [
+            { ...group('manual', [general]), subject: 'this item' },
+            { ...group('collection', [collectionOnly]), subject: 'this collection' },
+        ];
+        expect(reason(collectionOnly, groups))
+            .toBe("Doesn't work on this item. To run it on this collection, pick it from the / menu.");
+    });
+
     it('matches the group by action id, not object identity', () => {
         expect(reason(colorCode, [group('reader', [{ ...colorCode }])])).toBeNull();
     });

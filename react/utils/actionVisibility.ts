@@ -9,8 +9,9 @@
  * Category never affects visibility — it only sets the icon.
  *
  * `computeActionGroups` builds one group per source in priority order. The
- * first context group is what the homepage actions tray acts on; the slash menu
- * lists them all. Each group binds a picked action to its source.
+ * first context group is what the homepage actions tray and buttons act on;
+ * the slash menu lists them all. Each group binds a picked action to its
+ * source.
  */
 
 import { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
@@ -289,24 +290,29 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     return groups;
 }
 
-/** The context the homepage actions tray acts on: the first context group. */
-export function primaryActionGroup(groups: ActionGroup[]): ActionGroup | null {
+/** The context the homepage actions tray names and acts on: the first context
+ *  group. */
+export function primaryActionGroup(groups: readonly ActionGroup[]): ActionGroup | null {
     return groups.find(g => g.id !== 'global') ?? null;
 }
 
-/** The first context group (not the general one) that lists an action: what
- *  it runs on when launched outside a group. */
-export function contextGroupForAction(action: Action, groups: readonly ActionGroup[]): ActionGroup | undefined {
-    return groups.find(g => g.id !== 'global' && g.actions.some(a => a.id === action.id));
+/**
+ * The group a homepage button runs its action on: the one the actions tray
+ * names, when it lists the action. Other context groups never count, so a
+ * button does not act on something the tray does not show, such as a
+ * collection browsed behind selected items.
+ */
+export function homeGroupForAction(action: Action, groups: readonly ActionGroup[]): ActionGroup | null {
+    const primary = primaryActionGroup(groups);
+    return primary?.actions.some(a => a.id === action.id) ? primary : null;
 }
 
 /**
- * Binding for an action launched outside a group (a homepage button):
- * the first context group that lists it, else no context.
+ * Binding for an action launched from a homepage button: the same as picking
+ * it from the actions tray when the tray lists it, else no context.
  */
 export function bindingForAction(action: Action, groups: readonly ActionGroup[]): ActionBinding {
-    const group = contextGroupForAction(action, groups) ?? groups.find(g => g.id === 'global');
-    return group ? group.bind(action) : { targetType: 'global' };
+    return homeGroupForAction(action, groups)?.bind(action) ?? { targetType: 'global' };
 }
 
 // ---------------------------------------------------------------------------
