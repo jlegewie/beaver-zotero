@@ -35,14 +35,18 @@ vi.mock('../../../src/utils/attachmentFiles', () => ({
     filterPdfAttachments: async (ids: string[]) => ids.filter((id) => mocks.pdfKeys.has(id)),
 }));
 vi.mock('../../../src/utils/itemDisplayName', () => ({ getItemDisplayName: () => 'Kim 2025' }));
-vi.mock('../../../src/services/pdfRecovery/itemPage', () => ({ itemPageUrl: () => 'https://doi.org/10.1016/x' }));
+vi.mock('../../../src/services/pdfRecovery/itemPage', () => ({ itemPageUrl: () => 'https://doi.org/10.1016/x', itemDoi: () => '10.1016/x' }));
 
-import { useRecoveryPapers } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
+import { usePdfRecoveryCard, useRecoveryPapers, type PdfRecoveryCardData } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
 
 let root: Root | null = null;
 let latest: PdfRecoveryPaper[] | null = null;
 let blocked: Record<string, string> = {};
 let searchable = [1, 2];
+let promptDismissed = false;
+let libraryAccess: any = null;
+let filesEditable = true;
+let card: PdfRecoveryCardData | null = null;
 
 const item = (key: string) => ({
     key,
@@ -68,6 +72,17 @@ const Harness: React.FC<{ actions: AgentAction[] }> = ({ actions }) => {
     return null;
 };
 
+/** The import card's use: prospects for connecting a library included. */
+const CardHarness: React.FC<{ actions: AgentAction[] }> = ({ actions }) => {
+    card = usePdfRecoveryCard('run-1', useRecoveryPapers(actions, { libraryProspects: true }));
+    return null;
+};
+
+async function renderCard(actions: AgentAction[]) {
+    await act(async () => { root!.render(React.createElement(CardHarness, { actions })); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+}
+
 async function render(actions: AgentAction[]) {
     await act(async () => { root!.render(React.createElement(Harness, { actions })); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
@@ -86,6 +101,10 @@ const offered = () => (latest ?? []).filter((paper) => paper.needsPdf).map((pape
 beforeEach(() => {
     blocked = {};
     searchable = [1, 2];
+    promptDismissed = false;
+    card = null;
+    libraryAccess = null;
+    filesEditable = true;
     mocks.taskListeners = [];
     mocks.pdfKeys = new Set();
     latest = null;
@@ -95,15 +114,20 @@ beforeEach(() => {
         Beaver: {
             get libraryScopeInitialized() { return true; },
             get searchableLibraryIds() { return searchable; },
-            pdfRecovery: { blockedHost: (libraryId: number, key: string) => blocked[`${libraryId}-${key}`] },
+            pdfRecovery: {
+                blockedHost: (libraryId: number, key: string) => blocked[`${libraryId}-${key}`],
+                job: () => null,
+                get library() { return libraryAccess; },
+            },
         },
-        Libraries: { get: () => ({ editable: true, filesEditable: true }) },
+        Libraries: { get: () => ({ editable: true, filesEditable }) },
         Items: {
             getByLibraryAndKeyAsync: async (_libraryId: number, key: string) => item(key),
             loadDataTypes: async () => {},
             get: () => false,
         },
         Notifier: { registerObserver: () => 'observer', unregisterObserver: () => {} },
+        Prefs: { get: (key: string) => (key.endsWith('.libraryAccessPromptDismissed') ? promptDismissed : undefined) },
     };
     root = createRoot(document.createElement('div'));
 });
@@ -147,5 +171,47 @@ describe('useRecoveryPapers', () => {
             ['AAAA1111', 'www.sciencedirect.com'],
             ['BBBB2222', 'academic.oup.com'],
         ]);
+    });
+
+    it("lists closed papers without a PDF as prospects for connecting a library, offering none of them", async () => {
+        const closed = (key: string) => ({ ...importAction(key, 1), proposed_data: { source: { kind: 'identifier' }, oa_status: 'closed', publisher_host: null } }) as AgentAction;
+        mocks.pdfKeys.add('BBBB2222');
+        await renderCard([closed('AAAA1111'), closed('BBBB2222')]);
+        // BBBB2222 has its PDF: one paper is left for a library to give.
+        expect(card).toMatchObject({ cardKey: 'run-1', model: null, connectLibrary: 1 });
+
+        // The in-stream card never sees prospects.
+        await render([closed('AAAA1111')]);
+        expect(latest).toBeNull();
+    });
+
+    it('drops the line once it was dismissed', async () => {
+        promptDismissed = true;
+        const closed = { ...importAction('AAAA1111', 1), proposed_data: { source: { kind: 'identifier' }, oa_status: 'closed', publisher_host: null } } as AgentAction;
+        await renderCard([closed]);
+        expect(card).toBeNull();
+    });
+
+    const snapshot = (overrides: Record<string, unknown>) => ({
+        connected: true, name: 'Harvard Library', state: 'live', waiting: [], running: null, outcomes: {}, details: {},
+        dailyLimitReached: false, activity: null, session: { total: 0, results: [], signedIn: false }, ...overrides,
+    });
+    const closedImport = (key: string) => ({ ...importAction(key, 1), proposed_data: { source: { kind: 'identifier' }, oa_status: 'closed', publisher_host: null } }) as AgentAction;
+
+    it('keeps offering to connect a library after one was disconnected at its daily limit', async () => {
+        libraryAccess = { snapshot: () => snapshot({ connected: false, name: null, state: 'unknown', dailyLimitReached: true }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card).toMatchObject({ connectLibrary: 1 });
+    });
+
+    it('marks only a paper Beaver could otherwise get as stopped by the daily limit', async () => {
+        libraryAccess = { snapshot: () => snapshot({ dailyLimitReached: true }) };
+        await render([closedImport('AAAA1111')]);
+        expect(latest?.[0]).toMatchObject({ needsPdf: false, library: { outcome: 'daily_limit' } });
+
+        // A group whose files Beaver may not write: no PDF tomorrow either.
+        filesEditable = false;
+        await render([closedImport('BBBB2222')]);
+        expect(latest?.[0].library?.outcome).toBeUndefined();
     });
 });

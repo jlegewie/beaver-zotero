@@ -1,0 +1,377 @@
+/**
+ * One paper's attempt through the library, in a browser in the library's
+ * cookie container: a hidden one, or the library's window (`attended`).
+ *
+ * 1. Load the paper's library link, reading the redirect chain as it goes
+ *    (`RedirectChain`). An unattended attempt cancels the first response from the
+ *    university's sign-in before the page renders, and blocks every request
+ *    to a two-factor host outright (`blockRequests`), so no Duo or Microsoft
+ *    push can fire. The chain sees top-level network responses only: a
+ *    sign-in page in a frame, or behind a redirect served from the cache,
+ *    can still render, but nothing is typed into it.
+ * 2. Wait until a page stays put; redirector, SAML and Cloudflare pages that
+ *    clear by themselves don't count. A publisher's consent page (sharing the
+ *    sign-in with it) needs the user: an unattended attempt hands the paper to the
+ *    window, where the attempt waits for the user to confirm.
+ * 3. On the paper's article, open its PDF links in turn (`libraryPdfLinks`)
+ *    and take the file off the browser's own response (`catchFile`).
+ *
+ * A failed attempt says why in `detail`, for diagnostics.
+ *
+ * Never logs a URL: the library link and the sign-in hosts stay private.
+ * Esbuild-safe; Zotero's browser is created by the caller.
+ */
+
+import { systemDelay } from '../../../utils/systemTimers';
+import { looksLikePdfBytes } from '../../itemImport/pdfLinkImport';
+import { blockRequests, isCheckPage, watchPageResponses, type PageResponse } from '../pageResponses';
+import { catchFile, openPdfLink, type SiteBrowser } from '../siteBrowserSource';
+import type { LibraryAttemptResult } from './access';
+import type { LibraryFailureDetail, LibraryStep } from './types';
+import { isArticlePage, isConsentPage, libraryPdfLinks } from './article';
+import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, publisherHost, RedirectChain } from './chain';
+
+/** How long a page must stay put to count as where the chain settled. */
+const SETTLE_MS = 3_000;
+/** How long a check may stay up in an attempt that asks nothing of the user before it counts as one it can't pass. */
+const CHECK_TIMEOUT_MS = 10_000;
+/** Longest the PDF link may go without answering, or a file without new data. */
+const ANSWER_TIMEOUT_MS = 10_000;
+/** How long a page that loaded instead of the PDF may still lead to it. */
+const PAGE_INSTEAD_GRACE_MS = 3_000;
+const POLL_MS = 250;
+/**
+ * How long the paper's link may go without any sign of loading before it is
+ * loaded once more, and then before the attempt ends. A browser still setting
+ * itself up (a new window's, changing process) can drop a load.
+ */
+const LOAD_STALL_MS = 10_000;
+/**
+ * How long the settled page's HTML may take to read. The page answers only
+ * once the browser has parsed it, and a publisher's own scripts (ads,
+ * trackers) can hold that up well past one read's timeout.
+ */
+const PAGE_READ_MS = 30_000;
+
+/**
+ * Pages on the way that don't count as where the chain settled: the
+ * redirector, SAML and SSO hand-offs. One that stays put is read once, in
+ * case it is a publisher's consent page waiting for the user.
+ */
+function isTransitPage(url: string): boolean {
+    const host = hostOf(url);
+    return host === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf/i.test(url);
+}
+
+export interface LibraryAttemptOptions {
+    /** The paper's link through the library. */
+    url: string;
+    doi: string;
+    /** The base domain of the DOI's registered target. */
+    targetBase: string | null;
+    /** The library's container: every page of the attempt loads there. */
+    userContextId: number;
+    /** Ends the attempt: its budget, or the window going. */
+    signal: AbortSignal;
+    /** Checked right before each navigation: the link is still the library's, the paper still allowed to leave the computer. */
+    mayLoad(): boolean;
+    /** Told each step the attempt observes its page take, for the library's window to show. */
+    onStep?(step: LibraryStep, details: LibraryStepDetails): void;
+}
+
+/** What a step is about: the publisher's host, once known, and the PDF link being opened. */
+export interface LibraryStepDetails {
+    host: string | null;
+    link?: { index: number; count: number };
+}
+
+/** Run one paper's attempt in `browser`. Resolves; never throws for what a page did. */
+export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAttemptOptions): Promise<LibraryAttemptResult> {
+    const { signal } = options;
+    /** The document the browser shows: a new one each time a page commits, even at the same address. */
+    const currentDocument = (): unknown => {
+        try {
+            return browser.element.browsingContext?.currentWindowGlobal ?? null;
+        } catch {
+            return null;
+        }
+    };
+    const attended = browser.attended;
+    const chain = new RedirectChain();
+    const target = { userContextId: options.userContextId };
+    let signInReached = false;
+    let file: { bytes: Uint8Array; url: string } | 'not_pdf' | null = null;
+    /** `file` as the file watcher last set it. */
+    const fileNow = (): typeof file => file;
+    let lastResponse: PageResponse | null = null;
+    /** When the latest document response came, and when the site last answered (a response, or file data). */
+    let responseAt = 0;
+    let answeredAt = Date.now();
+
+    let shown: { step: LibraryStep; key: string } | null = null;
+    /** Report a step once, when it (or its host or link) changes. */
+    const step = (next: LibraryStep, details: LibraryStepDetails = { host: null }) => {
+        const key = `${details.host ?? ''}|${details.link?.index ?? ''}`;
+        if (shown?.step === next && shown.key === key) return;
+        shown = { step: next, key };
+        try { options.onStep?.(next, details); } catch { /* the window's display only */ }
+    };
+
+    // Unattended, no two-factor page loads at all, wherever it shows up: in a
+    // frame, or behind a redirect read from the cache that the chain never sees.
+    const stopTwoFactor = attended ? () => {} : blockRequests(options.userContextId, isTwoFactorHost, () => { signInReached = true; });
+    const stopChain = watchPageResponses(target, (response, channel) => {
+        if (response.file) return;
+        const phase = chain.push(response.url, response.challenged);
+        // Before the page renders: nothing of the university's sign-in runs in the background.
+        if (!attended && phase === 'idp') {
+            signInReached = true;
+            try { channel.cancel(Cr.NS_BINDING_ABORTED); } catch { /* already done */ }
+            return;
+        }
+        // Only on the way to the article: a PDF link that goes back through the sign-in isn't waited on.
+        if (article) return;
+        if (phase === 'openathens') step('library');
+        else if (phase === 'idp') step('sign_in');
+        // Back at the publisher after the sign-in service: its own hand-off pages lead to the article.
+        else if (phase === 'returned') step('opening', { host: publisherHost(hostOf(response.url)) });
+    });
+    const stopFile = catchFile(target, (bytes, url) => {
+        if (!file) file = looksLikePdfBytes(bytes) ? { bytes, url } : 'not_pdf';
+    }, (response) => {
+        lastResponse = response;
+        responseAt = Date.now();
+        answeredAt = responseAt;
+    }, () => { answeredAt = Date.now(); });
+
+    /** The paper's article page, once the chain settled there. */
+    let article = '';
+    /**
+     * The publisher's host an outcome reports: the article's, once it loaded,
+     * whatever host a PDF link went on to (a redirect may leave the publisher).
+     * Before that, a page on the way may be the university's own, which never
+     * leaves the computer: only the DOI's registered target (from doi.org, not
+     * the page) is reported, when the page is on it.
+     */
+    const reportedHost = (location: string) => {
+        const host = publisherHost(hostOf(article || location));
+        if (article || !host) return host;
+        return options.targetBase && baseDomain(host) === options.targetBase ? options.targetBase : null;
+    };
+    const failed = (
+        reason: Extract<LibraryAttemptResult, { status: 'failed' }>['reason'],
+        location = '',
+        detail?: LibraryFailureDetail,
+    ): LibraryAttemptResult => (
+        { status: 'failed', reason, host: reportedHost(location), ...(detail ? { detail } : {}) }
+    );
+    /** The document the browser showed before this attempt: a reused window's previous paper. */
+    const shownBefore = currentDocument();
+    const read = (): { location: string; title: string } => {
+        try {
+            // Until this attempt's first response, and its first page, the window still shows the previous page.
+            return responseAt && (!shownBefore || currentDocument() !== shownBefore)
+                ? { location: String(browser.element.currentURI?.spec ?? ''), title: String(browser.element.contentTitle ?? '') }
+                : { location: '', title: '' };
+        } catch {
+            return { location: '', title: '' };
+        }
+    };
+    /** The outcome that ends the attempt now, if one does. */
+    const decided = (location: string): LibraryAttemptResult | null => {
+        const got = file as typeof file;
+        if (got === 'not_pdf') return failed('no_pdf', location, 'pdf_link_not_pdf');
+        if (got) return { status: 'pdf', bytes: got.bytes, url: got.url, host: reportedHost(got.url) };
+        if (signInReached) return failed('needs_sign_in');
+        if (chain.looping) return failed('sign_in_failed');
+        if (signal.aborted) return failed('no_pdf', location, 'timed_out');
+        return null;
+    };
+
+    let loadAt = 0;
+    let reloaded = false;
+    /** Nothing came back for the link and the browser still shows no page. */
+    const stalled = (): boolean => {
+        if (responseAt) return false;
+        try {
+            const spec = String(browser.element.currentURI?.spec ?? '');
+            return !spec || spec === 'about:blank';
+        } catch {
+            return true;
+        }
+    };
+
+    /** Wait until a page stays put: where the chain settled, or the outcome that ended the attempt first. */
+    const settle = async (): Promise<{ location: string } | LibraryAttemptResult> => {
+        let location = '';
+        let since = Date.now();
+        let checkSince: number | null = null;
+        /** The hand-off page last read for a consent form, so each is read once. */
+        let probed = '';
+        for (;;) {
+            const now = Date.now();
+            const current = read();
+            const early = decided(current.location);
+            // Time ran out on a check: one the library's window can pass.
+            if (early && signal.aborted && checkSince !== null && early.status === 'failed' && early.reason === 'no_pdf') {
+                return failed('needs_check', current.location, 'check_not_cleared');
+            }
+            if (early) return early;
+            if (current.location !== location) {
+                location = current.location;
+                since = now;
+            }
+            const host = hostOf(location);
+            if (isCheckPage(lastResponse, location, current.title)) {
+                checkSince ??= now;
+                step('check', { host: publisherHost(host) });
+                if (!attended && now - checkSince > CHECK_TIMEOUT_MS) return failed('needs_check', location, 'check_not_cleared');
+            } else {
+                // The check cleared: the page goes on loading.
+                if (checkSince !== null) step('opening', { host: publisherHost(host) });
+                checkSince = null;
+                const quiet = Math.min(now - since, now - responseAt);
+                const transit = !host || isTransitPage(location) || !!(lastResponse as PageResponse | null)?.file;
+                // A hand-off that stays put may be the publisher's consent page (Atypon's `saml2post`).
+                if (transit && host && quiet >= SETTLE_MS && location !== probed) {
+                    const html = await browser.html();
+                    // A read that timed out ('') is tried again on a later turn.
+                    if (html) probed = location;
+                    if (isConsentPage(html)) return { location };
+                }
+                if (!transit && quiet >= SETTLE_MS) {
+                    // OpenAthens's own sign-in or organisation chooser.
+                    if (host === OPENATHENS_SIGN_IN_HOST) {
+                        if (!attended) return failed('needs_sign_in');
+                    // In the window, the user is signing in.
+                    } else if (!(attended && chain.phase === 'idp')) {
+                        return { location };
+                    }
+                }
+            }
+            if (stalled() && now - loadAt > LOAD_STALL_MS) {
+                if (reloaded || !options.mayLoad()) return failed('no_pdf', '', 'load_stalled');
+                reloaded = true;
+                loadAt = now;
+                browser.load(options.url);
+            }
+            await systemDelay(POLL_MS);
+        }
+    };
+
+    /**
+     * Open one of the article's PDF links and wait for its file: the attempt's
+     * outcome, or why the link gave no file, when the next one may be tried.
+     */
+    const tryLink = async (link: string, article: string, index: number, count: number): Promise<LibraryAttemptResult | { detail: LibraryFailureDetail }> => {
+        // A page the previous link answered with is not this link's.
+        if (file === 'not_pdf') file = null;
+        const host = reportedHost(article);
+        step('pdf', { host, link: { index, count } });
+        const linkAt = Date.now();
+        lastResponse = null;
+        answeredAt = linkAt;
+        openPdfLink(browser.element, link, article);
+        for (;;) {
+            await systemDelay(POLL_MS);
+            const now = Date.now();
+            const current = read();
+            const response = lastResponse as PageResponse | null;
+            if (fileNow() === 'not_pdf') return { detail: 'pdf_link_not_pdf' };
+            const done = decided(current.location || article);
+            // Time ran out on a check the PDF link led to: one the library's window can pass.
+            if (done && signal.aborted && done.status === 'failed' && done.reason === 'no_pdf'
+                && response && responseAt >= linkAt && !response.file
+                // The check's own response, before the page shows its address.
+                && (response.challenged || isCheckPage(response, current.location, current.title))) {
+                return failed('needs_check', current.location, 'check_on_pdf_link');
+            }
+            if (done) return done;
+            if (now - answeredAt > ANSWER_TIMEOUT_MS) return { detail: 'pdf_link_no_answer' };
+            // A file keeps coming as long as its data flows.
+            if (response?.file && responseAt >= linkAt) step('downloading', { host });
+            if (response?.file || !response || responseAt < linkAt) continue;
+            if (isCheckPage(response, current.location, current.title)) {
+                step('check', { host });
+                if (!attended) return failed('needs_check', current.location, 'check_on_pdf_link');
+                // The user passes it in the window, and the PDF follows.
+                answeredAt = now;
+                continue;
+            }
+            // Not (or no longer) a check: the link's own answer, unless it went back through the sign-in.
+            if (chain.phase !== 'openathens' && chain.phase !== 'idp') step('pdf', { host, link: { index, count } });
+            if (now - responseAt > PAGE_INSTEAD_GRACE_MS) {
+                return { detail: response.status >= 400 ? 'pdf_link_refused' : 'pdf_link_not_pdf' };
+            }
+        }
+    };
+
+    /**
+     * The settled page's HTML, read again while a read times out ('') and the
+     * page stays put, up to `PAGE_READ_MS`; '' when it couldn't be read.
+     */
+    const readPage = async (location: string): Promise<string> => {
+        const readBy = Date.now() + PAGE_READ_MS;
+        for (;;) {
+            const html = await browser.html();
+            if (html || Date.now() >= readBy || decided(location) || read().location !== location) return html;
+            await systemDelay(POLL_MS);
+        }
+    };
+
+    try {
+        if (!options.mayLoad()) return failed('no_pdf');
+        step('opening');
+        browser.load(options.url);
+        loadAt = Date.now();
+
+        // Settle on the article, past a publisher's consent page.
+        let page: { location: string };
+        let html: string;
+        for (;;) {
+            const settled = await settle();
+            if ('status' in settled) return settled;
+            page = settled;
+            html = await readPage(page.location);
+            const early = decided(page.location);
+            if (early) return early;
+            if (!html) {
+                // It moved on while being read: settle on where it went.
+                if (read().location !== page.location) continue;
+                // Never read: whether it has a PDF link is unknown.
+                return failed('no_pdf', page.location, 'page_not_loaded');
+            }
+            if (!isConsentPage(html)) break;
+            if (!attended) return failed('needs_check', page.location, 'consent_page');
+            step('consent', { host: publisherHost(hostOf(page.location)) });
+            // The user confirms it in the window, and the chain goes on to the article.
+            while (read().location === page.location) {
+                const done = decided(page.location);
+                if (done) return done.status === 'failed' && done.reason === 'no_pdf' ? failed('needs_check', page.location, 'consent_page') : done;
+                await systemDelay(POLL_MS);
+            }
+            // Confirmed: the page moves on to the article.
+            step('opening', { host: publisherHost(hostOf(read().location)) });
+        }
+
+        // The article, and its PDF links: each tried in turn while one gives no file.
+        const sitePage = { url: page.location, doi: options.doi, html };
+        if (!isArticlePage(sitePage, options.targetBase)) return failed('no_pdf', page.location, 'not_article');
+        article = page.location;
+        step('article', { host: reportedHost(article) });
+        const links = libraryPdfLinks(sitePage);
+        if (links.length === 0) return failed('no_pdf', page.location, 'no_pdf_link');
+        let detail: LibraryFailureDetail = 'pdf_link_not_pdf';
+        for (const [index, link] of links.entries()) {
+            if (!options.mayLoad()) return failed('no_pdf', page.location, signal.aborted ? 'timed_out' : detail);
+            const tried = await tryLink(link, page.location, index + 1, links.length);
+            if ('status' in tried) return tried;
+            detail = tried.detail;
+        }
+        return failed('no_pdf', page.location, detail);
+    } finally {
+        stopTwoFactor();
+        stopChain();
+        stopFile();
+    }
+}

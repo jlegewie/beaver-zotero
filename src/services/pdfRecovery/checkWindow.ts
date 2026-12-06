@@ -25,15 +25,10 @@ const READY_POLL_MS = 50;
 /** How long the site's page must stay put without a challenge to look clear. */
 const SETTLE_MS = 1_000;
 
-export interface CheckWindow {
+/** A window Beaver shows a site's pages in, for the user. */
+export interface PageWindow {
     /** Aborts when the window goes (the user closed it, its time ran out, or Beaver closed it): it ends the downloads in it. */
     signal: AbortSignal;
-    /** Whether the window shows the site's own page, not a challenge, and has for a moment. */
-    looksClear(): boolean;
-    /** Whether the page the window was sent to led to another site's page, and has stayed there for a while. */
-    landedElsewhere(): boolean;
-    /** Show another site's page, for its check. */
-    show(url: string, site: PdfRecoverySite): void;
     /** The window's `<browser>` to download in, once the window is set up; null once it is gone. */
     browser(): Promise<any>;
     /** Give the window its full time again: it is making progress. */
@@ -42,6 +37,15 @@ export interface CheckWindow {
     focus(): void;
     /** Close the window. */
     close(): void;
+}
+
+export interface CheckWindow extends PageWindow {
+    /** Whether the window shows the site's own page, not a challenge, and has for a moment. */
+    looksClear(): boolean;
+    /** Whether the page the window was sent to led to another site's page, and has stayed there for a while. */
+    landedElsewhere(): boolean;
+    /** Show another site's page, for its check. */
+    show(url: string, site: PdfRecoverySite): void;
 }
 
 /** Whether this Zotero can show a check under a plain browser identity (Zotero 9 and later). */

@@ -1,0 +1,345 @@
+/*
+ * The library's window (libraryWindow.xhtml): a banner over the library page.
+ * Every slot keeps its place and size in every state; `data-mode` on the root
+ * (working, attention, done, done_empty) only changes text and tone.
+ */
+
+:root {
+    --bl-bg: #ffffff;
+    --bl-banner: #f7f8fa;
+    --bl-fg: #1f2328;
+    --bl-muted: #636c76;
+    --bl-border: #d9dee3;
+    --bl-card: #ffffff;
+    --bl-track: #e3e7eb;
+    --bl-accent: #2f6fde;
+    --bl-success: #1f8a4c;
+    --bl-success-bg: #eef8f1;
+    --bl-success-border: #b7e0c5;
+    --bl-failed: #a3abb3;
+    --bl-needs-bg: #fff6dc;
+    --bl-needs-border: #e0b030;
+    --bl-needs-fg: #5c3d00;
+    --bl-needs-icon: #c98a00;
+    background: var(--bl-bg);
+    color: var(--bl-fg);
+    font: message-box;
+    font-size: 13px;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bl-bg: #1e1f22;
+        --bl-banner: #25272b;
+        --bl-fg: #e6e7e9;
+        --bl-muted: #a0a6ad;
+        --bl-border: #3a3d42;
+        --bl-card: #1e1f22;
+        --bl-track: #3a3e44;
+        --bl-accent: #6aa0ff;
+        --bl-success: #4cc27a;
+        --bl-success-bg: #1d2e23;
+        --bl-success-border: #2f5a3d;
+        --bl-failed: #6b7179;
+        --bl-needs-bg: #3a2f12;
+        --bl-needs-border: #a57d1c;
+        --bl-needs-fg: #f3d68a;
+        --bl-needs-icon: #e0a82e;
+    }
+}
+
+[hidden] {
+    display: none !important;
+}
+
+#beaver-library-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 16px 14px;
+    background: var(--bl-banner);
+    border-bottom: 1px solid var(--bl-border);
+}
+
+/* Header: who, the window's job, and the papers counted. */
+
+.bl-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.bl-logo {
+    width: 30px;
+    height: 30px;
+    flex: none;
+}
+
+.bl-job {
+    flex: 1;
+    min-width: 0;
+}
+
+.bl-brand {
+    font-weight: 600;
+    font-size: 14px;
+    line-height: 18px;
+}
+
+.bl-headline,
+.bl-tally {
+    color: var(--bl-muted);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bl-counts {
+    flex: none;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+
+.bl-count {
+    font-weight: 600;
+    line-height: 18px;
+    min-height: 18px;
+}
+
+.bl-tally {
+    min-height: 16px;
+}
+
+/* Bar: one segment per paper. */
+
+.bl-bar {
+    display: flex;
+    gap: 3px;
+    height: 6px;
+}
+
+.bl-bar:empty {
+    border-radius: 3px;
+    background: var(--bl-track);
+}
+
+.bl-segment {
+    flex: 1;
+    border-radius: 3px;
+    background: var(--bl-track);
+}
+
+.bl-segment[data-state="added"] {
+    background: var(--bl-success);
+}
+
+.bl-segment[data-state="failed"] {
+    background: var(--bl-failed);
+}
+
+.bl-segment[data-state="current"] {
+    background: var(--bl-accent);
+    animation: bl-pulse 1.6s ease-in-out infinite;
+}
+
+:root[data-mode="attention"] .bl-segment[data-state="current"] {
+    background: var(--bl-needs-icon);
+}
+
+@keyframes bl-pulse {
+    50% { opacity: 0.45; }
+}
+
+/* Subject: the paper being tried. */
+
+.bl-subject {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 18px;
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+.bl-paper-icon {
+    width: 14px;
+    height: 14px;
+    flex: none;
+}
+
+.bl-subject[data-paper="false"] .bl-paper-icon {
+    display: none;
+}
+
+.bl-subject-text {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Status card: what the window does now, what the user can do, how it went. */
+
+.bl-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    /* One line each for the status and its detail, in every state. */
+    height: 58px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--bl-border);
+    border-radius: 8px;
+    background: var(--bl-card);
+}
+
+.bl-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.bl-icon > * {
+    display: none;
+    width: 16px;
+    height: 16px;
+}
+
+.bl-spinner {
+    box-sizing: border-box;
+    border: 2px solid var(--bl-track);
+    border-top-color: var(--bl-accent);
+    border-radius: 50%;
+    animation: bl-spin 0.9s linear infinite;
+}
+
+@keyframes bl-spin {
+    to { transform: rotate(360deg); }
+}
+
+:root[data-mode="working"] .bl-spinner,
+:root[data-mode="attention"] .bl-icon-attention,
+:root[data-mode="done"] .bl-icon-done,
+:root[data-mode="done_empty"] .bl-icon-none {
+    display: block;
+}
+
+.bl-icon-attention {
+    color: var(--bl-needs-icon);
+}
+
+.bl-icon-done {
+    color: var(--bl-success);
+}
+
+.bl-icon-none {
+    color: var(--bl-failed);
+}
+
+.bl-card-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.bl-status,
+.bl-detail {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bl-status {
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.bl-detail {
+    margin-top: 2px;
+    color: var(--bl-muted);
+    font-size: 12.5px;
+    line-height: 17px;
+}
+
+:root[data-mode="attention"] .bl-card {
+    background: var(--bl-needs-bg);
+    border-color: var(--bl-needs-border);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bl-needs-border) 30%, transparent);
+}
+
+:root[data-mode="attention"] .bl-status,
+:root[data-mode="attention"] .bl-detail {
+    color: var(--bl-needs-fg);
+}
+
+:root[data-mode="done"] .bl-card {
+    background: var(--bl-success-bg);
+    border-color: var(--bl-success-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bl-spinner,
+    .bl-segment[data-state="current"] {
+        animation: none;
+    }
+}
+
+/* The page's address, over the page: always there, so nothing moves when it changes. */
+
+.bl-address {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    box-sizing: border-box;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--bl-border);
+    background: var(--bl-bg);
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+.bl-lock {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    visibility: hidden;
+}
+
+.bl-address[data-secure="true"] .bl-lock {
+    visibility: visible;
+}
+
+.bl-host {
+    min-width: 0;
+    color: var(--bl-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The library page, and the footer under it. */
+
+#beaver-library-page {
+    min-height: 120px;
+}
+
+#beaver-library-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 16px;
+    border-top: 1px solid var(--bl-border);
+    background: var(--bl-banner);
+    color: var(--bl-muted);
+    font-size: 12px;
+}
+
+.bl-timer {
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+}

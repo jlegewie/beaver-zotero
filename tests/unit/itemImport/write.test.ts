@@ -542,6 +542,9 @@ describe('writeImportItem attachments', () => {
         expect(mocks.schedulePdfFetchTask).toHaveBeenCalledWith(1, 'ITEM0001', {
             pdfCandidates: [{ url: 'https://x.org/p.pdf' }],
             guardedOnly: false,
+            oaStatus: undefined,
+            // A paper asked for in a chat: the user's library is its last source.
+            libraryAccess: true,
             actionId: 'a1',
             runId: 'r1',
             threadId: 't1',

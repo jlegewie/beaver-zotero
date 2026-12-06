@@ -24,7 +24,7 @@ import { withTimeout } from '../itemImport/zoteroApis';
 import { removeDirectory, type DownloadedFile, type PdfSource } from '../pdfAttachmentFetch';
 import { outcomeOfStatus, PDF_FETCH_CANCELLED_MESSAGE, PdfFetchFailure, type PdfFailureOutcome } from '../pdfFetchDiagnostics';
 import { itemDoi, itemPageUrl } from './itemPage';
-import { hostOfUrl, isCheckPage, watchPageResponses, type PageResponse } from './pageResponses';
+import { hostOfUrl, isCheckPage, watchPageResponses, type PageResponse, type PageTarget } from './pageResponses';
 import {
     doiOfLink,
     isOtherSitePage,
@@ -69,7 +69,7 @@ interface HiddenBrowserLike {
 }
 
 /** The browser a download runs in: a hidden one of its own, or the check window's. */
-interface SiteBrowser {
+export interface SiteBrowser {
     /** The `<browser>` element. */
     element: any;
     /** Start loading the paper's page. */
@@ -88,8 +88,8 @@ interface SiteBrowser {
  * top-level response also goes to `onResponse`, and each piece of a file to
  * `onData`. Returns the function that stops watching.
  */
-function catchFile(
-    target: unknown,
+export function catchFile(
+    target: PageTarget,
     onFile: (bytes: Uint8Array, url: string) => void,
     onResponse: (response: PageResponse) => void,
     onData: () => void,
@@ -252,15 +252,7 @@ async function downloadFromSite(
         // A document that loads after the link opens is a page, not the PDF.
         state.loadedAt = null;
         state.lastResponse = null;
-        const pageUri = Services.io.newURI(page);
-        const ReferrerInfo = Components.Constructor('@mozilla.org/referrer-info;1', 'nsIReferrerInfo', 'init') as any;
-        target.loadURI(Services.io.newURI(link), {
-            triggeringPrincipal: Services.scriptSecurityManager.createContentPrincipal(pageUri, {}),
-            referrerInfo: new ReferrerInfo(Ci.nsIReferrerInfo.UNSAFE_URL, true, pageUri),
-            // `catchFile` sees only responses from the network: a PDF served
-            // from the cache would never arrive.
-            loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE,
-        });
+        openPdfLink(target, link, page);
 
         state.answeredAt = Date.now();
         for (;;) {
@@ -294,11 +286,33 @@ async function downloadFromSite(
     }
 }
 
-/** A hidden browser of the download's own, under a plain Firefox identity. */
-async function hiddenSiteBrowser(): Promise<SiteBrowser & { destroy(): void }> {
+/**
+ * Open a page's PDF link in `target` with the page as referrer: some sites
+ * send a request without one back to the page.
+ */
+export function openPdfLink(target: any, link: string, page: string): void {
+    const pageUri = Services.io.newURI(page);
+    const ReferrerInfo = Components.Constructor('@mozilla.org/referrer-info;1', 'nsIReferrerInfo', 'init') as any;
+    // The page's own container, so a library link keeps its sign-in.
+    const userContextId = Number(target.getAttribute?.('usercontextid')) || 0;
+    target.loadURI(Services.io.newURI(link), {
+        triggeringPrincipal: Services.scriptSecurityManager.createContentPrincipal(pageUri, userContextId ? { userContextId } : {}),
+        referrerInfo: new ReferrerInfo(Ci.nsIReferrerInfo.UNSAFE_URL, true, pageUri),
+        // `catchFile` sees only responses from the network: a PDF served
+        // from the cache would never arrive.
+        loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE,
+    });
+}
+
+/**
+ * A hidden browser of the download's own, under a plain Firefox identity,
+ * in the default cookie store or `userContextId`'s container.
+ */
+export async function hiddenSiteBrowser(options: { userContextId?: number } = {}): Promise<SiteBrowser & { destroy(): void }> {
     const { HiddenBrowser } = ChromeUtils.importESModule('chrome://zotero/content/HiddenBrowser.mjs') as any;
     const browser: HiddenBrowserLike = new HiddenBrowser({
         customUserAgent: (Zotero as any).VersionHeader.getPlainFirefoxUA(),
+        ...(options.userContextId ? { userContextId: options.userContextId } : {}),
     });
     try {
         await browser._createdPromise;
@@ -309,7 +323,16 @@ async function hiddenSiteBrowser(): Promise<SiteBrowser & { destroy(): void }> {
     return {
         element: browser._browser,
         // Not awaited: it settles at the first document, often a challenge.
-        load: (url) => { void browser.load(url).catch(() => {}); },
+        // In a container (the user's library), straight into the element:
+        // `HiddenBrowser.load` writes the URL, which names the library, to
+        // Zotero's debug output.
+        load: options.userContextId
+            ? (url) => {
+                browser._browser.loadURI(Services.io.newURI(url), {
+                    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+                });
+            }
+            : (url) => { void browser.load(url).catch(() => {}); },
         html: () => withTimeout(browser.getPageData(['documentHTML']), PAGE_HTML_TIMEOUT_MS, 'Reading the page')
             .then((data) => String(data?.documentHTML ?? ''), () => ''),
         attended: false,
@@ -317,8 +340,8 @@ async function hiddenSiteBrowser(): Promise<SiteBrowser & { destroy(): void }> {
     };
 }
 
-/** The check window's browser, which keeps the plain Firefox identity the window opened with. */
-function windowSiteBrowser(element: any): SiteBrowser {
+/** A window's browser, which keeps the plain Firefox identity (and the container) it was set up with. */
+export function windowSiteBrowser(element: any): SiteBrowser {
     return {
         element,
         load: (url) => {
@@ -420,7 +443,12 @@ async function waitForSitePage(
  * downloads are kept. `version` names the attachment, as a resolver's
  * `articleVersion` does.
  */
-async function storeFile(bytes: Uint8Array, url: string, version?: string): Promise<DownloadedFile> {
+export async function storeFile(
+    bytes: Uint8Array,
+    url: string,
+    version?: string,
+    accessMethod = SITE_BROWSER_ACCESS_METHOD,
+): Promise<DownloadedFile> {
     const directory = (await (Zotero.Attachments as any).createTemporaryStorageDirectory()).path as string;
     const path = PathUtils.join(directory, 'file.pdf');
     try {
@@ -434,7 +462,7 @@ async function storeFile(bytes: Uint8Array, url: string, version?: string): Prom
         path,
         url,
         mimeType: 'application/pdf',
-        accessMethod: SITE_BROWSER_ACCESS_METHOD,
+        accessMethod,
         ...(version ? { props: { articleVersion: version } } : {}),
     };
 }

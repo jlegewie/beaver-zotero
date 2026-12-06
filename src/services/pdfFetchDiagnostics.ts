@@ -9,8 +9,17 @@
  * Esbuild-safe: no `react/*` imports, no bare `addon`.
  */
 
+import type { LibraryFailureDetail } from './pdfRecovery/library/types';
+
 /** Message of the error raised when the fetch budget elapses or the task is aborted. */
 export const PDF_FETCH_CANCELLED_MESSAGE = 'PDF fetch cancelled or timed out';
+
+/**
+ * Access method of a download through the user's library. Its checks are
+ * met in the library's own cookie container, so they say nothing about the
+ * site in Zotero's: they never count as challenged hosts.
+ */
+export const LIBRARY_ACCESS_METHOD = 'library';
 
 /** Most attempts reported for one fetch. */
 export const MAX_PDF_FETCH_ATTEMPTS = 12;
@@ -59,18 +68,24 @@ export interface PdfFetchAttempt {
      * or its redirect was skipped.
      */
     host?: string;
-    outcome: PdfFetchOutcome;
+    /** What happened; for the user's library (`LIBRARY_ACCESS_METHOD`), its own reason when it gave one. */
+    outcome: PdfFetchOutcome | LibraryFailureDetail;
     /** HTTP status of the error that decided the outcome, when it had one. */
     status?: number;
 }
 
-/** Why the task failed: an attempt outcome or one of the task-level reasons. */
+/** Why the task failed: an attempt outcome, one of the task-level reasons, or the library's (`LibraryFailure`). */
 export type PdfFetchFailureReason =
     | PdfFailureOutcome
     | 'no_sources'
     | 'timeout'
     | 'unsupported_type'
-    | 'no_attempts';
+    | 'no_attempts'
+    | 'needs_sign_in'
+    | 'sign_in_failed'
+    | 'needs_check'
+    | 'no_pdf'
+    | 'library_limit';
 
 /**
  * A failure a source outside Zotero's resolver cascade has classified
@@ -221,6 +236,8 @@ interface Entry {
     errors: Array<ClassifiedError & { host?: string }>;
     /** Set once the entry's outcome is known beyond what its errors say. */
     final?: PdfFetchOutcome;
+    /** The user's library's own account of its failure, reported as the outcome. */
+    libraryDetail?: LibraryFailureDetail;
 }
 
 export interface PdfFetchDiagnostics {
@@ -241,9 +258,10 @@ export interface PdfFetchDiagnostics {
      * Record one request to a source outside Zotero's resolver cascade as a
      * finished attempt: a success without `error`, otherwise a failure
      * classified like a cascade error. Recorded even after the cascade
-     * stopped, since such a source runs on its own budget.
+     * stopped, since such a source runs on its own budget. A failed library
+     * attempt's `libraryDetail` stands as its outcome on the wire.
      */
-    recordSourceAttempt(accessMethod: string, host: string, error?: unknown): void;
+    recordSourceAttempt(accessMethod: string, host: string, error?: unknown, libraryDetail?: LibraryFailureDetail): void;
     /**
      * Wire-ready attempts in order, capped at {@link MAX_PDF_FETCH_ATTEMPTS}.
      * Over the cap the last attempt is kept, so a fallback source that runs
@@ -306,7 +324,7 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             return {
                 ...(entry.accessMethod ? { accessMethod: entry.accessMethod } : {}),
                 ...(host ? { host } : {}),
-                outcome,
+                outcome: entry.libraryDetail ?? outcome,
                 ...(worst?.status !== undefined ? { status: worst.status } : {}),
             };
         });
@@ -352,19 +370,21 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             const entry = latest();
             if (entry) entry.final = 'not_pdf';
         },
-        recordSourceAttempt(accessMethod, host, error) {
+        recordSourceAttempt(accessMethod, host, error, libraryDetail) {
             const entry: Entry = { accessMethod, host, requests: 1, errors: [] };
             if (error === undefined) {
                 entry.final = 'ok';
                 succeeded = true;
             } else {
                 entry.errors.push({ ...classifyRequestError(error), host });
+                if (libraryDetail) entry.libraryDetail = libraryDetail;
             }
             entries.push(entry);
         },
         challengedHosts() {
             const hosts = new Set<string>();
             for (const entry of entries) {
+                if (entry.accessMethod === LIBRARY_ACCESS_METHOD) continue;
                 for (const error of entry.errors) {
                     if (error.host && (error.outcome === 'bot_challenge' || error.outcome === 'captcha_skipped')) hosts.add(error.host);
                 }

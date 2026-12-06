@@ -1,0 +1,258 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+    snapshot: { connected: false, name: null as string | null, activity: null as { step: string } | null },
+    prefs: {} as Record<string, unknown>,
+    lookupLibrary: vi.fn(),
+    getInstitutions: vi.fn(),
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    takeFocus: vi.fn(() => false),
+}));
+
+vi.mock('../../../react/host/zotero/components/pdfRecovery/useLibraryAccess', () => ({
+    useLibraryAccess: () => mocks.snapshot,
+}));
+vi.mock('../../../react/host/zotero/components/pdfRecovery/libraryPrompt', () => ({
+    takeLibrarySettingsFocus: mocks.takeFocus,
+}));
+vi.mock('../../../src/services/pdfRecovery/checkWindow', () => ({ canOpenCheckWindow: () => true }));
+vi.mock('../../../src/utils/prefs', () => ({ getPref: (key: string) => mocks.prefs[key] }));
+vi.mock('../../../src/services/pdfRecovery/library/lookup', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../src/services/pdfRecovery/library/lookup')>()),
+    lookupLibrary: mocks.lookupLibrary,
+    getInstitutions: mocks.getInstitutions,
+}));
+
+import { ApiError } from '@beaver/agent-core/types/apiErrors';
+import LibraryAccessSection from '../../../react/components/preferences/libraryAccess/LibraryAccessSection';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const LIST = {
+    version: 'v1',
+    sources: [
+        { name: 'Hipo university-domains-list', url: 'https://example.org/hipo', license: 'MIT', license_url: 'https://example.org/mit' },
+        { name: 'libproxy-db', url: 'https://example.org/libproxy', license: 'CC BY-SA 4.0', license_url: 'https://example.org/by-sa' },
+    ],
+    institutions: [
+        { name: 'Harvard University', country: 'United States' },
+        { name: 'Harvard Medical School', country: 'United States' },
+        { name: 'Trinity College', country: 'United States' },
+    ],
+};
+const FOUND = {
+    status: 'found',
+    institution_name: 'Harvard University',
+    country: 'United States',
+    candidates: [{ kind: 'openathens', prefix: 'https://go.openathens.net/redirector/harvard.edu?url=', verified: true }],
+    options: [],
+};
+
+let container: HTMLElement;
+let root: ReturnType<typeof createRoot>;
+
+beforeEach(async () => {
+    vi.clearAllMocks();
+    mocks.snapshot = { connected: false, name: null, activity: null };
+    mocks.prefs = {};
+    mocks.getInstitutions.mockResolvedValue(LIST);
+    mocks.connect.mockResolvedValue('signed_in');
+    (Zotero as any).Beaver = { pdfRecovery: { library: { connect: mocks.connect, disconnect: mocks.disconnect } } };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root.render(React.createElement(LibraryAccessSection)));
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+});
+
+const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+const options = () => Array.from(container.querySelectorAll('[role="option"]'));
+const button = (label: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === label)!;
+
+async function type(text: string) {
+    await act(async () => {
+        input().focus();
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input(), text);
+        input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+}
+
+async function key(name: string, init: KeyboardEventInit = {}) {
+    await act(async () => {
+        input().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init }));
+    });
+}
+
+describe('LibraryAccessSection', () => {
+    it('suggests institutions with their country as the user types, and credits the list', async () => {
+        await type('harv');
+        expect(options().map((o) => o.textContent)).toEqual([
+            'Harvard UniversityUnited States',
+            'Harvard Medical SchoolUnited States',
+        ]);
+        expect(input().getAttribute('aria-expanded')).toBe('true');
+        expect(container.textContent).toContain('Institution suggestions use data from Hipo university-domains-list (MIT) and libproxy-db (CC BY-SA 4.0).');
+        expect(mocks.lookupLibrary).not.toHaveBeenCalled();
+    });
+
+    it('looks up a picked suggestion with its country and offers to connect', async () => {
+        mocks.lookupLibrary.mockResolvedValue(FOUND);
+        await type('harv');
+        await act(async () => options()[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 })));
+        expect(mocks.lookupLibrary).not.toHaveBeenCalled();
+        await act(async () => (options()[0] as HTMLElement).click());
+        expect(mocks.lookupLibrary).toHaveBeenCalledWith('Harvard University', 'United States');
+        expect(input().value).toBe('Harvard University');
+        expect(container.textContent).toContain('OpenAthens · harvard.edu · United States');
+        expect(container.textContent).toContain('Library link found and checked.');
+
+        await act(async () => button('Connect').click());
+        expect(mocks.connect).toHaveBeenCalledWith('https://go.openathens.net/redirector/harvard.edu?url=', 'Harvard University');
+    });
+
+    it('moves through suggestions with the arrow keys and picks one with Enter', async () => {
+        mocks.lookupLibrary.mockResolvedValue(FOUND);
+        await type('harv');
+        await key('ArrowDown');
+        await key('ArrowDown');
+        expect(options()[1].getAttribute('aria-selected')).toBe('true');
+        expect(input().getAttribute('aria-activedescendant')).toBe(options()[1].id);
+        await key('Enter');
+        expect(mocks.lookupLibrary).toHaveBeenCalledWith('Harvard Medical School', 'United States');
+    });
+
+    it('looks up typed text without a country when no suggestion is chosen', async () => {
+        mocks.lookupLibrary.mockResolvedValue({ status: 'not_found', candidates: [], options: [] });
+        await type('Deep Springs College');
+        await key('Enter');
+        expect(mocks.lookupLibrary).toHaveBeenCalledWith('Deep Springs College', null);
+        expect(container.textContent).toContain('No library link found for “Deep Springs College”.');
+    });
+
+    it('leaves keys to an input method while it composes', async () => {
+        await type('harv');
+        await key('ArrowDown', { isComposing: true });
+        await key('Enter', { isComposing: true });
+        expect(options().some((o) => o.getAttribute('aria-selected') === 'true')).toBe(false);
+        expect(mocks.lookupLibrary).not.toHaveBeenCalled();
+    });
+
+    it('closes the suggestions with Escape', async () => {
+        await type('harv');
+        await key('Escape');
+        expect(options()).toHaveLength(0);
+        expect(input().getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('lets the user pick among the institutions an ambiguous name could mean', async () => {
+        mocks.lookupLibrary.mockResolvedValue({
+            status: 'ambiguous',
+            candidates: [],
+            options: [
+                { institution_name: 'Trinity College', country: 'United States', candidates: [{ kind: 'openathens', prefix: 'https://go.openathens.net/redirector/trincoll.edu?url=', verified: true }] },
+                { institution_name: 'Trinity College Dublin', country: 'Ireland', candidates: [] },
+            ],
+        });
+        await type('Trinity');
+        await act(async () => button('Look up').click());
+        expect(container.textContent).toContain('could mean more than one institution');
+        const choice = (country: string) => Array.from(container.querySelectorAll('.library-access-choice')).find((b) => b.textContent?.includes(country)) as HTMLButtonElement;
+        await act(async () => choice('United States').click());
+        expect(container.textContent).toContain('OpenAthens · trincoll.edu');
+        expect(mocks.lookupLibrary).toHaveBeenCalledTimes(1);
+
+        // An option the lookup found no link for yet is looked up on its own.
+        await act(async () => button('Look up').click());
+        mocks.lookupLibrary.mockResolvedValue({ status: 'not_found', institution_name: 'Trinity College Dublin', country: 'Ireland', candidates: [], options: [] });
+        await act(async () => choice('Ireland').click());
+        expect(mocks.lookupLibrary).toHaveBeenLastCalledWith('Trinity College Dublin', 'Ireland');
+        expect(container.textContent).toContain("Beaver couldn't find an OpenAthens or EZproxy link for Trinity College Dublin, Ireland.");
+        expect(container.textContent).toContain('Many universities use a VPN');
+        expect(container.textContent).not.toContain('Check the spelling');
+    });
+
+    it('says why a lookup failed', async () => {
+        mocks.lookupLibrary.mockRejectedValue(new ApiError(429, 'Too Many Requests'));
+        await type('Harvard University');
+        await act(async () => button('Look up').click());
+        expect(container.textContent).toContain('Too many lookups for now.');
+    });
+
+    it('drops an answer once the user edits the name', async () => {
+        mocks.lookupLibrary.mockResolvedValue(FOUND);
+        await type('Harvard University');
+        await act(async () => button('Look up').click());
+        expect(container.textContent).toContain('OpenAthens · harvard.edu');
+        await type('Harvard Univ');
+        expect(container.textContent).not.toContain('OpenAthens · harvard.edu');
+    });
+
+    it('says an EZproxy-only library is not supported yet', async () => {
+        mocks.lookupLibrary.mockResolvedValue({
+            status: 'found',
+            institution_name: 'University of Michigan',
+            candidates: [{ kind: 'ezproxy', prefix: 'https://proxy.lib.umich.edu/login?url=', verified: true }],
+            options: [],
+        });
+        await type('Michigan');
+        await act(async () => button('Look up').click());
+        expect(container.textContent).toContain('University of Michigan uses an EZproxy link (proxy.lib.umich.edu).');
+        expect(button('Connect')).toBeUndefined();
+    });
+
+    it('connects with a pasted link from manual setup', async () => {
+        await act(async () => button('Set up manually with a library link').click());
+        const link = container.querySelector<HTMLInputElement>('input[aria-label="Library link"]')!;
+        await act(async () => {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+            setter.call(link, 'https://go.openathens.net/redirector/ucl.ac.uk?url=https%3A%2F%2Fdoi.org%2F10.1');
+            link.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => button('Connect').click());
+        expect(mocks.connect).toHaveBeenCalledWith('https://go.openathens.net/redirector/ucl.ac.uk?url=', 'UCL Library');
+    });
+});
+
+describe('LibraryAccessSection with a library set up', () => {
+    it('shows the connected library and disconnects it', async () => {
+        mocks.snapshot = { connected: true, name: 'Harvard University', activity: null };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Harvard University');
+        expect(container.textContent).toContain('Connected · harvard.edu');
+        expect(input()).toBeNull();
+        await act(async () => button('Disconnect').click());
+        expect(mocks.disconnect).toHaveBeenCalled();
+    });
+
+    it('offers to sign in again with a saved library that is not connected', async () => {
+        mocks.snapshot = { connected: false, name: 'Harvard University', activity: null };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        mocks.connect.mockResolvedValue('closed');
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Not connected · harvard.edu');
+        await act(async () => button('Connect').click());
+        expect(mocks.connect).toHaveBeenCalledWith('https://go.openathens.net/redirector/harvard.edu?url=', 'Harvard University');
+        expect(container.textContent).toContain('the window closed before sign-in finished');
+    });
+
+    it('shows a sign-in already running, and waits for it instead of starting another', async () => {
+        mocks.snapshot = { connected: false, name: 'Harvard University', activity: { step: 'sign_in' } };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Signing in…');
+        expect(container.textContent).toContain('Signing in to your library in its window.');
+        expect(container.textContent).not.toContain('It closes when you');
+        expect(button('Connect').disabled).toBe(true);
+        expect(button('Remove').disabled).toBe(true);
+    });
+});
