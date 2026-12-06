@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    snapshot: { connected: false, name: null as string | null },
+    snapshot: { connected: false, name: null as string | null, activity: null as { step: string } | null },
     prefs: {} as Record<string, unknown>,
     lookupLibrary: vi.fn(),
     getInstitutions: vi.fn(),
@@ -57,7 +57,7 @@ let root: ReturnType<typeof createRoot>;
 
 beforeEach(async () => {
     vi.clearAllMocks();
-    mocks.snapshot = { connected: false, name: null };
+    mocks.snapshot = { connected: false, name: null, activity: null };
     mocks.prefs = {};
     mocks.getInstitutions.mockResolvedValue(LIST);
     mocks.connect.mockResolvedValue('signed_in');
@@ -175,7 +175,9 @@ describe('LibraryAccessSection', () => {
         mocks.lookupLibrary.mockResolvedValue({ status: 'not_found', institution_name: 'Trinity College Dublin', country: 'Ireland', candidates: [], options: [] });
         await act(async () => choice('Ireland').click());
         expect(mocks.lookupLibrary).toHaveBeenLastCalledWith('Trinity College Dublin', 'Ireland');
-        expect(container.textContent).toContain('No library link found for Trinity College Dublin, Ireland.');
+        expect(container.textContent).toContain("Beaver couldn't find an OpenAthens or EZproxy link for Trinity College Dublin, Ireland.");
+        expect(container.textContent).toContain('Many universities use a VPN');
+        expect(container.textContent).not.toContain('Check the spelling');
     });
 
     it('says why a lookup failed', async () => {
@@ -222,7 +224,7 @@ describe('LibraryAccessSection', () => {
 
 describe('LibraryAccessSection with a library set up', () => {
     it('shows the connected library and disconnects it', async () => {
-        mocks.snapshot = { connected: true, name: 'Harvard University' };
+        mocks.snapshot = { connected: true, name: 'Harvard University', activity: null };
         mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Harvard University');
@@ -233,7 +235,7 @@ describe('LibraryAccessSection with a library set up', () => {
     });
 
     it('offers to sign in again with a saved library that is not connected', async () => {
-        mocks.snapshot = { connected: false, name: 'Harvard University' };
+        mocks.snapshot = { connected: false, name: 'Harvard University', activity: null };
         mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
         mocks.connect.mockResolvedValue('closed');
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
@@ -241,5 +243,16 @@ describe('LibraryAccessSection with a library set up', () => {
         await act(async () => button('Connect').click());
         expect(mocks.connect).toHaveBeenCalledWith('https://go.openathens.net/redirector/harvard.edu?url=', 'Harvard University');
         expect(container.textContent).toContain('the window closed before sign-in finished');
+    });
+
+    it('shows a sign-in already running, and waits for it instead of starting another', async () => {
+        mocks.snapshot = { connected: false, name: 'Harvard University', activity: { step: 'sign_in' } };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Signing in…');
+        expect(container.textContent).toContain('Signing in to your library in its window.');
+        expect(container.textContent).not.toContain('It closes when you');
+        expect(button('Connect').disabled).toBe(true);
+        expect(button('Remove').disabled).toBe(true);
     });
 });

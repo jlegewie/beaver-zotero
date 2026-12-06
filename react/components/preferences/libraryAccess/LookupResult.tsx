@@ -143,15 +143,25 @@ const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect
                 </Notice>
             );
         case 'not_found':
+            // A recognised institution was searched for and has no link Beaver can use.
+            if (view.name) {
+                return (
+                    <Notice icon={InformationCircleIcon}>
+                        <span className="font-color-primary text-sm">
+                            Beaver couldn't find an OpenAthens or EZproxy link for {place(view.name, view.country)}.
+                        </span>
+                        <span className="font-color-secondary text-sm">
+                            Many universities use a VPN or a publisher's own institutional login instead, which Beaver
+                            can't use yet. If you have an OpenAthens link, you can set it up manually below.
+                        </span>
+                    </Notice>
+                );
+            }
             return (
                 <Notice icon={InformationCircleIcon}>
-                    <span className="font-color-primary text-sm">
-                        No library link found for {view.name ? place(view.name, view.country) : `“${lookup.label}”`}.
-                    </span>
+                    <span className="font-color-primary text-sm">No library link found for “{lookup.label}”.</span>
                     <span className="font-color-secondary text-sm">
-                        {view.name
-                            ? 'If your library uses OpenAthens, you can set it up manually with its link.'
-                            : 'Check the spelling or try the full name. If your library uses OpenAthens, you can also set it up manually.'}
+                        Check the spelling or try the full name. If your library uses OpenAthens, you can also set it up manually.
                     </span>
                 </Notice>
             );

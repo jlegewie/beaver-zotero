@@ -7725,3 +7725,10 @@
     text-decoration: underline;
     text-decoration-color: var(--fill-quarternary);
 }
+
+/* Room below the card and the suggestions when they are scrolled into view at
+ * the window's bottom edge. */
+.beaver-root .library-access-body,
+.beaver-root .library-access-suggestions {
+    scroll-margin-bottom: 16px;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lookupView, optionView } from '../../../react/components/preferences/libraryAccess/lookupView';
+import { lookupView, optionView, suggestionDetail } from '../../../react/components/preferences/libraryAccess/lookupView';
 import type { LibraryLookupResponse } from '../../../src/services/pdfRecovery/library/lookup';
 
 const OA = (domain: string, verified = true) => ({
@@ -67,5 +67,12 @@ describe('lookupView', () => {
             ['Washington University in St. Louis', 'unsupported'],
             ['University of Washington', 'found'],
         ]);
+    });
+
+    it('names a known OpenAthens link in a suggestion\'s second line, not a link Beaver can\'t use', () => {
+        expect(suggestionDetail({ name: 'Harvard University', country: 'United States', access: 'openathens' })).toBe('United States · OpenAthens');
+        expect(suggestionDetail({ name: 'University of Michigan', country: 'United States', access: 'ezproxy' })).toBe('United States');
+        expect(suggestionDetail({ name: 'Humboldt-Universität zu Berlin', country: 'Germany' })).toBe('Germany');
+        expect(suggestionDetail({ name: 'Somewhere', country: null })).toBeNull();
     });
 });

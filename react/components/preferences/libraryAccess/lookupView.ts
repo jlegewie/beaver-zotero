@@ -8,6 +8,8 @@
 
 import { parseLibraryLink } from '../../../../src/services/pdfRecovery/library/link';
 import type {
+    InstitutionEntry,
+    LibraryAccessKind,
     LibraryInstitutionMatch,
     LibraryLinkCandidate,
     LibraryLookupResponse,
@@ -35,6 +37,16 @@ export type LookupView =
     /** The name fits several institutions: the user picks one. */
     | { kind: 'choose'; options: LibraryInstitutionMatch[] };
 
+/** The kinds of library link Beaver can sign in with. */
+const SUPPORTED_KINDS: readonly LibraryAccessKind[] = ['openathens'];
+const KIND_LABELS: Record<LibraryAccessKind, string> = { openathens: 'OpenAthens', ezproxy: 'EZproxy' };
+
+/** A suggestion's second line: its country, and the link a lookup is known to find when Beaver can use it. */
+export function suggestionDetail(institution: InstitutionEntry): string | null {
+    const access = institution.access && SUPPORTED_KINDS.includes(institution.access) ? KIND_LABELS[institution.access] : null;
+    return [institution.country, access].filter(Boolean).join(' · ') || null;
+}
+
 /** The organisation domain of an OpenAthens redirector prefix. */
 export function redirectorDomain(prefix: string): string {
     return prefix.split('/redirector/')[1]?.split(/[?#/]/)[0] ?? prefix;
@@ -51,7 +63,7 @@ function hostOf(prefix: string): string {
 function institutionView(name: string | null, country: string | null, candidates: LibraryLinkCandidate[]): InstitutionView {
     // Verified links come first, so the first usable link is the best one.
     for (const candidate of candidates) {
-        if (candidate.kind !== 'openathens') continue;
+        if (!SUPPORTED_KINDS.includes(candidate.kind)) continue;
         const parsed = parseLibraryLink(candidate.prefix);
         if (!parsed.ok) continue;
         return {
