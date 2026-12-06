@@ -84,3 +84,31 @@ describe('action group labels for items whose data is not loaded', () => {
         expect(groups.find(g => g.id === 'reader')?.label).toBe('Mock Item');
     });
 });
+
+describe('action group labels for a selected or attached file', () => {
+    const paper = { isRegularItem: () => true, isAttachment: () => false, isNote: () => false } as unknown as Zotero.Item;
+    /** A loaded PDF whose own title says nothing about the paper. */
+    const fullText = (parentItem?: Zotero.Item) => ({
+        ...unloadedAttachment(),
+        getDisplayTitle: () => 'Full Text',
+        parentItem,
+    }) as unknown as Zotero.Item;
+
+    it('names a selected file by its paper and keeps the file icon', () => {
+        const groups = computeActionGroups(ACTIONS, context({ type: 'items_selected', selectedItems: [fullText(paper)] } as any, []));
+        const group = groups.find(g => g.id === 'selected');
+        expect(group?.label).toBe('Mock Item');
+        expect(group?.iconInfo).toEqual({ type: 'item-type', name: 'attachmentPDF' });
+    });
+
+    it('names an attached file by its paper', () => {
+        const group = computeActionGroups(ACTIONS, context({}, [fullText(paper)])).find(g => g.id === 'manual');
+        expect(group?.label).toBe('Mock Item (attached)');
+        expect(group?.shortLabel).toBe('Mock Item');
+    });
+
+    it('names a standalone file by its own title', () => {
+        const groups = computeActionGroups(ACTIONS, context({ type: 'items_selected', selectedItems: [fullText()] } as any, []));
+        expect(groups.find(g => g.id === 'selected')?.label).toBe('Full Text');
+    });
+});
