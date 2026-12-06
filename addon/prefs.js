@@ -11,8 +11,8 @@ pref("authMethod", "otp");
 // App settings
 pref("keyboardShortcut", "j");
 pref("statefulChat", true);
-pref("addSelectedItemsOnOpen", true);
-pref("addSelectedItemsOnNewThread", true);
+pref("addSelectedItemsOnOpen", false);
+pref("addSelectedItemsOnNewThread", false);
 pref("addBeaverProvenanceNote", false);
 pref("focusResponseForScreenReaders", false);
 pref("chatLineSpacing", "standard");

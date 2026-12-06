@@ -635,9 +635,7 @@ export const addItemsToCurrentMessageItemsAtom = atom(
  * With `replaces`, the action takes the place of those actions' commands: it
  * takes over what they added and it binds as well, and what they added that it
  * does not bind is removed, unless it now comes from the Zotero selection.
- * `releases` names further items to remove unless bound: ones the user did
- * not attach, which a new selection takes the place of. Anything else the user
- * attached themselves stays.
+ * Anything else the user attached themselves stays.
  */
 export const attachCommandTargetsAtom = atom(
     null,
@@ -649,9 +647,8 @@ export const attachCommandTargetsAtom = atom(
         /** Attached items the action runs on without attaching them again. */
         using?: Zotero.Item[];
         replaces?: string[];
-        releases?: Zotero.Item[];
     }) => {
-        const { actionId, items, collections, views, using = [], replaces = [], releases = [] } = payload;
+        const { actionId, items, collections, views, using = [], replaces = [] } = payload;
         const had = {
             items: new Set(get(currentMessageItemsAtom).map(messageItemKey)),
             collections: new Set(get(currentMessageCollectionsAtom).map(collectionReferenceKey)),
@@ -694,10 +691,7 @@ export const attachCommandTargetsAtom = atom(
         const dropped = (kind: keyof StagedCommandAttachments) =>
             new Set([...replaced(kind)].filter(key => !bound[kind].has(key)));
         const automatic = get(automaticMessageItemKeysAtom);
-        const removedItems = new Set([
-            ...[...dropped('items')].filter(key => !automatic.has(key)),
-            ...releases.map(messageItemKey).filter(key => !bound.items.has(key)),
-        ]);
+        const removedItems = new Set([...dropped('items')].filter(key => !automatic.has(key)));
         if (removedItems.size > 0) {
             for (const item of get(currentMessageItemsAtom)) {
                 if (removedItems.has(messageItemKey(item))) set(removeItemFromMessageAtom, item);

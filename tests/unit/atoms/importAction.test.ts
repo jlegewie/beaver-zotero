@@ -81,6 +81,7 @@ import { actionsAtom, hideActionAtom, importActionAtom, reloadActionsAtom, reset
 import { getMergedActions } from '../../../react/types/actionStorage';
 import { getActionCommand } from '@beaver/agent-ui/composer/slashCommands';
 import { BUILTIN_ACTIONS } from '../../../react/types/builtinActions';
+import { ARCHIVED_ACTIONS } from '../../../react/types/archivedActions';
 import type { Action } from '@beaver/agent-core/types/actions';
 
 const existing: Action = {
@@ -127,6 +128,26 @@ describe('locked action mutation guards', () => {
         store.set(resetActionToDefaultAtom, lockedBuiltin.id);
 
         expect(saveActionCustomizationsMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('deleting a built-in', () => {
+    it('hides an active built-in, and removes the edit that keeps a retired one', () => {
+        const active = BUILTIN_ACTIONS.find(a => !a.locked)!;
+        const retired = ARCHIVED_ACTIONS.find(a => !a.locked)!;
+        getActionCustomizationsMock.mockReturnValue({
+            version: 1,
+            overrides: { [active.id]: { title: 'Mine' }, [retired.id]: { text: 'My prompt' } },
+            custom: [],
+        });
+        const store = makeStore([active]);
+
+        store.set(hideActionAtom, active.id);
+        store.set(hideActionAtom, retired.id);
+
+        const saved = saveActionCustomizationsMock.mock.calls.at(-1)![0];
+        expect(saved.overrides[active.id]).toEqual({ title: 'Mine', hidden: true });
+        expect(saved.overrides[retired.id]).toBeUndefined();
     });
 });
 

@@ -79,9 +79,15 @@ export function getTablePlusToolsNotice(access: PlusToolsAccess, tableCount: num
  *  (or does not need them). */
 export function actionPlusToolsReason(action: Pick<Action, 'requiresPlusTools'>, access: PlusToolsAccess): string | null {
     if (!action.requiresPlusTools || access.status === 'ready') return null;
-    if (access.status === 'plus-tools-off') {
-        return 'Needs Plus Tools. Switch to the Beaver model or turn on Plus Tools in Settings, API Keys.';
-    }
-    if (access.status === 'no-credits') return 'Needs Plus Tools, which use Beaver credits. You have none left.';
-    return 'Needs Plus Tools.';
+    const fix = plusToolsFix(access);
+    return fix ? `Needs Plus Tools. ${fix}` : 'Needs Plus Tools.';
+}
+
+/** What gets a user who lacks Plus Tools to them, or null when there is
+ *  nothing they can do right now. */
+export function plusToolsFix(access: PlusToolsAccess): string | null {
+    if (access.status === 'plus-tools-off') return 'Switch to the Beaver model or turn on Plus Tools in Settings, API Keys.';
+    if (access.status === 'no-credits') return 'Plus Tools use Beaver credits, and you have none left.';
+    if (access.status === 'signed-out') return 'Sign in to Beaver to use them.';
+    return null;
 }

@@ -18,8 +18,9 @@ import {
     normalizeStoredOverride,
     generateActionId,
     stripBuiltinOnlyFields,
+    settleLockedOverrides,
 } from '@beaver/agent-core/types/actions';
-import { ALL_BUILTIN_ACTIONS } from './builtinActions';
+import { ALL_BUILTIN_ACTIONS, BUILTIN_ACTIONS } from './builtinActions';
 import { CustomPrompt, getCustomPromptsFromPreferences } from './settings';
 
 // ---------------------------------------------------------------------------
@@ -38,11 +39,9 @@ export const getActionCustomizations = (): ActionCustomizations => {
                 // (single `targetType` → `targets` array). Normalization also
                 // strips the built-in-only `locked` flag from custom actions.
                 parsed.custom = parsed.custom.filter(isStoredAction).map(a => normalizeStoredAction(a as unknown as Record<string, unknown>));
-                // Locked built-ins are fully code-managed. Ignore customization
-                // data from versions where the action was still editable.
-                for (const id of Object.keys(parsed.overrides)) {
-                    if (isLockedBuiltinAction(id)) delete parsed.overrides[id];
-                }
+                // Ignore customization data of built-ins that are now locked,
+                // from versions where they were still editable.
+                settleLockedOverrides(parsed, ALL_BUILTIN_ACTIONS);
                 return parsed;
             }
         }
@@ -110,9 +109,12 @@ export const isBuiltinOverridden = (id: string): boolean => {
     return Object.keys(override).some(k => k !== 'hidden' && override[k as keyof ActionOverride] !== undefined);
 };
 
+/** Built-ins the user deleted that can be restored. A retired built-in is not
+ *  among them: it shows only while the user's edit of it remains, so restoring
+ *  it would bring nothing back. */
 export const getHiddenBuiltinActions = (): Action[] => {
     const c = getActionCustomizations();
-    return ALL_BUILTIN_ACTIONS.filter(a => !a.locked && c.overrides[a.id]?.hidden === true);
+    return BUILTIN_ACTIONS.filter(a => !a.locked && c.overrides[a.id]?.hidden === true);
 };
 
 // ---------------------------------------------------------------------------
@@ -151,6 +153,7 @@ export const getMergedActions = (): Action[] => {
             if (o.name !== undefined) merged.name = o.name;
             if (o.id_model !== undefined) merged.id_model = o.id_model;
             if (o.targets !== undefined) merged.targets = o.targets;
+            if (o.multipleItems !== undefined) merged.multipleItems = o.multipleItems;
             // null = cleared; coerce to undefined so it doesn't leak onto Action.
             if (o.category !== undefined) merged.category = o.category ?? undefined;
             if (o.argumentHint !== undefined) merged.argumentHint = o.argumentHint;
