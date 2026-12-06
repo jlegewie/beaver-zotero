@@ -3,6 +3,7 @@ import { useAtomValue } from "jotai";
 import { sessionRestoreAtom } from "../../atoms/auth";
 import { Spinner } from "../icons/icons";
 import Button from "@beaver/agent-ui/primitives/Button";
+import ConnectionFailureNotice, { CONNECTION_NOTICE_MIN_ATTEMPT } from "./ConnectionFailureNotice";
 
 /**
  * Rendered by Sidebar while Beaver is still restoring the saved sign-in, in
@@ -14,7 +15,8 @@ import Button from "@beaver/agent-ui/primitives/Button";
  *  - no restore state yet: spinner + "Connecting…" (the usual, brief case).
  *  - attempt 0: the first restore is taking long; offers to sign in instead.
  *  - offline: waits for the connection; retry and sign-in offered.
- *  - failed attempts: retrying automatically; retry and sign-in offered.
+ *  - failed attempts: retrying automatically; retry and sign-in offered. After
+ *    repeated failures while online, ConnectionFailureNotice replaces it.
  *
  * "Sign in again" only switches to the sign-in form. The saved session is kept
  * until a new sign-in replaces it, so a restore that succeeds meanwhile still
@@ -26,6 +28,7 @@ const SessionRestorePage: React.FC = () => {
 
     const failed = !!restore && restore.attempt > 0;
     const offline = !!restore?.offline;
+    const showConnectionNotice = failed && !offline && restore.attempt >= CONNECTION_NOTICE_MIN_ATTEMPT;
 
     const heading = !restore
         ? "Connecting…"
@@ -55,6 +58,35 @@ const SessionRestorePage: React.FC = () => {
             setRetrying(false);
         }
     };
+
+    if (showConnectionNotice) {
+        return (
+            <div id="session-restore-page" className="display-flex flex-col flex-1 min-h-0 min-w-0">
+                <ConnectionFailureNotice
+                    message={restore.message}
+                    signedIn
+                    actions={
+                        <>
+                            <Button
+                                variant="solid"
+                                loading={retrying}
+                                disabled={retrying}
+                                onClick={() => void handleRetry()}
+                            >
+                                Try again
+                            </Button>
+                            <Button
+                                variant="outline"
+                                onClick={() => Zotero.Beaver?.account?.abandonSessionRestore()}
+                            >
+                                Sign in again
+                            </Button>
+                        </>
+                    }
+                />
+            </div>
+        );
+    }
 
     return (
         <div
