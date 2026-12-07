@@ -33,6 +33,11 @@ export interface FeatureTipDefinition {
      * otherwise the floating card in the main window's corner.
      */
     inPanel: boolean;
+    /**
+     * Not held back by the welcome card's gap: the tip answers something the
+     * user just did, which is most useful in their first session.
+     */
+    skipsWelcomeGap?: boolean;
     /** A visual between the text and the buttons — a taste of the feature. */
     Showcase?: React.ComponentType;
     /** The button row. Defaults to a single "Got it". */
@@ -63,6 +68,7 @@ export const FEATURE_TIPS: Record<FeatureTipId, FeatureTipDefinition> = {
         text: 'Which language should Beaver use when you run an action without typing? You can change this later in Settings → Actions.',
         icon: GlobeIcon,
         inPanel: true,
+        skipsWelcomeGap: true,
         Actions: PreferredLanguageTipActions,
     },
 };

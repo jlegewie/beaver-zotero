@@ -4,6 +4,7 @@
  * comments. Stored as a BCP 47 tag in the `preferredLanguage` pref; an empty
  * value follows Zotero's interface language.
  */
+import { CLIENT_AUTHORED_ORIGIN_KINDS, isContinuationPrompt, type BeaverAgentPrompt } from '@beaver/agent-core/agents/types';
 import { getPref } from './prefs';
 
 /** Languages offered in preferences: Zotero's interface locales. */
@@ -30,6 +31,21 @@ export function getZoteroLocale(): string | undefined {
  */
 export function getPreferredLanguage(): string | undefined {
     return nonEmptyString(getPref('preferredLanguage')) ?? getZoteroLocale();
+}
+
+/**
+ * Whether the user typed none of a message: it holds only built-in /command
+ * tokens, or a prompt the client wrote. Matches the messages whose replies the
+ * backend asks for in the action language.
+ */
+export function isUntypedActionPrompt(prompt: BeaverAgentPrompt): boolean {
+    if (isContinuationPrompt(prompt) || prompt.continuation) return false;
+    const actions = prompt.actions ?? [];
+    // A custom action is the user's own writing.
+    if (actions.some((action) => action.prompt && !action.action_id.startsWith('builtin-'))) return false;
+    if (prompt.origin && CLIENT_AUTHORED_ORIGIN_KINDS.has(prompt.origin.kind)) return true;
+    const commands = new Set(actions.map((action) => `/${action.command}`));
+    return prompt.content.split(/\s+/).every((word) => !word || commands.has(word));
 }
 
 /** True when Zotero's interface is in a language other than English. */

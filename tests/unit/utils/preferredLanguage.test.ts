@@ -8,6 +8,7 @@ vi.mock('../../../src/utils/prefs', () => ({
 import {
     getPreferredLanguage,
     isNonEnglishZoteroLocale,
+    isUntypedActionPrompt,
     languageDisplayName,
     nativeLanguageName,
 } from '../../../src/utils/preferredLanguage';
@@ -81,5 +82,32 @@ describe('nativeLanguageName', () => {
     it('names Chinese by its script', () => {
         expect(nativeLanguageName('zh-CN')).toBe('简体中文');
         expect(nativeLanguageName('zh-TW')).toBe('繁體中文');
+    });
+});
+
+describe('isUntypedActionPrompt', () => {
+    const builtin = { command: 'summarize', action_id: 'builtin-summarize', prompt: 'Summarize the paper.' };
+    const prompt = (content: string, extra: Record<string, unknown> = {}) =>
+        ({ content, actions: [builtin], ...extra }) as any;
+
+    it('counts a message of only built-in /command tokens', () => {
+        expect(isUntypedActionPrompt(prompt('/summarize'))).toBe(true);
+        expect(isUntypedActionPrompt(prompt(' /summarize \n'))).toBe(true);
+    });
+
+    it('does not count a message with words of the user\'s own', () => {
+        expect(isUntypedActionPrompt(prompt('/summarize in English'))).toBe(false);
+        expect(isUntypedActionPrompt({ content: 'Summarize this' } as any)).toBe(false);
+    });
+
+    it('counts a prompt the client wrote', () => {
+        expect(isUntypedActionPrompt({ content: 'Explain this passage.', origin: { kind: 'reader_explain' } } as any)).toBe(true);
+    });
+
+    it('does not count a custom action, a resume or a continuation', () => {
+        const custom = { command: 'mine', action_id: '3f2c9a1e-7b1d-4c55-9d2a-1f0e8b7c6d5a', prompt: 'Do my thing.' };
+        expect(isUntypedActionPrompt({ content: '/mine', actions: [custom] } as any)).toBe(false);
+        expect(isUntypedActionPrompt(prompt('/summarize', { is_resume: true }))).toBe(false);
+        expect(isUntypedActionPrompt(prompt('/summarize', { continuation: { kind: 'batch' } }))).toBe(false);
     });
 });
