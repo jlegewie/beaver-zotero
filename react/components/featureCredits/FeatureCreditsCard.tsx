@@ -136,9 +136,11 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
                 ))}
             </ol>
             <p className="feature-credits-reward">
+                {/* The badge is the number: assistive tech reads it from the sr-only text. */}
                 <FeatureCreditBadge credits={credits} hidden />
                 <span>
-                    Send to earn {credits} free credits.
+                    <span className="sr-only">{credits} </span>
+                    free credits when you send.
                     {switchedModel && ' Switched to the Beaver model.'}
                     {definition.footnote && <> {definition.footnote}</>}
                 </span>

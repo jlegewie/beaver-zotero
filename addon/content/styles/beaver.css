@@ -7223,8 +7223,9 @@
     transform: scale(0.8);
 }
 /* Send's reward under a setup card's steps, led by the same badge. */
+/* The badge is the number of the sentence after it: a word's space apart. */
 .beaver-root .feature-credits-reward .feature-credits-badge {
-    margin-right: 6px;
+    margin-right: 4px;
 }
 /* A launcher button's tooltip: the reward under the description. */
 .beaver-root .feature-credits-tooltip-reward {
