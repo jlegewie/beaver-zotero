@@ -50,7 +50,7 @@ const FeatureCreditsCaption: React.FC = () => {
                 variant="ghost-tertiary"
                 className="feature-credits-caption-dismiss"
                 ariaLabel="Hide free credits"
-                title="Hide free credits. Preferences › Plan & Usage brings them back."
+                title="Hide free credits. Show them again in Preferences › Plan & Usage."
                 onClick={dismiss}
             />
         </div>

@@ -139,7 +139,7 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
                 <FeatureCreditBadge credits={credits} hidden />
                 <span>
                     Send to earn {credits} free credits.
-                    {switchedModel && ' This try runs on the Beaver model.'}
+                    {switchedModel && ' Switched to the Beaver model.'}
                     {definition.footnote && <> {definition.footnote}</>}
                 </span>
             </p>

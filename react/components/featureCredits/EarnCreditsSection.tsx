@@ -42,7 +42,7 @@ const EarnCreditsSection: React.FC = () => {
                     description={
                         <span className="font-color-secondary">
                             {allLibrariesExcluded
-                                ? 'The actions need a library Beaver can access.'
+                                ? 'Free credits need a library Beaver can access.'
                                 : progress}
                         </span>
                     }

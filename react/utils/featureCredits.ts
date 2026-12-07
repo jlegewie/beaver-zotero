@@ -36,7 +36,7 @@ export function combineDocumentStatuses(statuses: DocumentStatus[]): DocumentSta
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
-const FIND_ANOTHER = 'Open a PDF in Zotero, or type @ to find another paper.';
+const FIND_ANOTHER = 'Open another PDF, or type @ to add one.';
 
 /** The "Choose a PDF" step of a task that works on attached PDFs. */
 interface PdfSource {
@@ -49,7 +49,7 @@ interface PdfSource {
 /** Papers count only once Beaver can read one of their files. */
 export function pdfSource(papers: AttachedPaper[]): PdfSource {
     if (papers.length === 0) {
-        return { state: 'missing', text: 'Open a PDF in Zotero, type @ to find one, or drag one here from your library.' };
+        return { state: 'missing', text: 'Open a PDF in Zotero, or type @ to add one.' };
     }
     const label = papers.length === 1 ? papers[0].name : plural(papers.length, 'paper');
     const many = papers.length > 1;
@@ -67,7 +67,7 @@ export function pdfSource(papers: AttachedPaper[]): PdfSource {
     if (count('scan') > 0 && count('unreadable') === 0) {
         return {
             state: 'missing',
-            text: `${label} ${many ? 'are scans' : 'is a scan'} without a text layer, which can't be highlighted. ${FIND_ANOTHER}`,
+            text: `${label} ${many ? 'are scans' : 'is a scan'} with no text to highlight. ${FIND_ANOTHER}`,
         };
     }
     const noFile = count('none') === papers.length;
@@ -150,7 +150,7 @@ export function setupSteps({
         steps.push({
             key: 'model',
             title: 'Use the Beaver model',
-            text: 'This task runs on Beaver credits, not your own API key.',
+            text: 'This task uses Beaver credits, not your own API key.',
             status: 'pending',
             requiredHint: 'Switch to the Beaver model',
         });
@@ -176,7 +176,7 @@ export function setupSteps({
         // One paper is too few for a task that works on several: say why it
         // is not what the task works on.
         const onePaper = !settled && !!prompt.onePaperHint
-            ? paperCount === 1 ? 'The attached paper' : paperCount === 0 && selectedPaperCount === 1 ? 'The selected paper' : null
+            ? paperCount === 1 ? 'One attached paper' : paperCount === 0 && selectedPaperCount === 1 ? 'One selected paper' : null
             : null;
         steps.push({
             key: 'prompt',

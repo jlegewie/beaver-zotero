@@ -164,8 +164,8 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
                 {outcome ? (
                     <p className="feature-credits-text">
                         {outcome === 'stopped'
-                            ? 'You stopped this answer early, but the credits are yours to keep.'
-                            : 'This answer did not finish, but the credits are yours to keep.'}
+                            ? 'You stopped this answer, but you keep the credits.'
+                            : 'This answer didn’t finish, but you keep the credits.'}
                     </p>
                 ) : showNoteTip ? (
                     <p className="feature-credits-text">
@@ -227,7 +227,7 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
                     </p>
                 ) : allDone ? (
                     <p className="feature-credits-text font-color-secondary">
-                        All done: {done.reduce((sum, entry) => sum + entry.task.credits, 0)} free credits earned in total.
+                        All done: you earned {done.reduce((sum, entry) => sum + entry.task.credits, 0)} free credits.
                     </p>
                 ) : null}
             </div>

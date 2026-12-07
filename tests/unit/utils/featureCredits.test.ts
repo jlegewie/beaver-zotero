@@ -23,7 +23,7 @@ describe('setup card: the PDF to annotate', () => {
     it('asks for a PDF as the missing input', () => {
         expect(pdfSource([])).toEqual({
             state: 'missing',
-            text: 'Open a PDF in Zotero, type @ to find one, or drag one here from your library.',
+            text: 'Open a PDF in Zotero, or type @ to add one.',
         });
     });
 
@@ -36,10 +36,10 @@ describe('setup card: the PDF to annotate', () => {
         expect(pdfSource(withFiles('checking'))).toEqual({ state: 'checking', text: 'Checking Paper 1…' });
         expect(pdfSource(withFiles('none'))).toEqual({
             state: 'missing',
-            text: 'Paper 1 has no PDF, EPUB or snapshot. Open a PDF in Zotero, or type @ to find another paper.',
+            text: 'Paper 1 has no PDF, EPUB or snapshot. Open another PDF, or type @ to add one.',
         });
         expect(pdfSource(withFiles('unreadable')).text)
-            .toBe("Beaver can't read the text of Paper 1. Open a PDF in Zotero, or type @ to find another paper.");
+            .toBe("Beaver can't read the text of Paper 1. Open another PDF, or type @ to add one.");
     });
 
     it('is ready once one attached paper is readable, and says how many are skipped', () => {
@@ -60,9 +60,9 @@ describe('setup card: the PDF to annotate', () => {
     it('does not take a scan, which Beaver can read but not highlight', () => {
         expect(pdfSource(withFiles('scan'))).toEqual({
             state: 'missing',
-            text: "Paper 1 is a scan without a text layer, which can't be highlighted. Open a PDF in Zotero, or type @ to find another paper.",
+            text: "Paper 1 is a scan with no text to highlight. Open another PDF, or type @ to add one.",
         });
-        expect(pdfSource(withFiles('scan', 'scan')).text).toContain('2 papers are scans without a text layer');
+        expect(pdfSource(withFiles('scan', 'scan')).text).toContain('2 papers are scans with no text to highlight');
         expect(pdfSource(withFiles('readable', 'scan')).text)
             .toBe('2 papers are attached. 1 paper without a readable PDF, EPUB or snapshot is skipped.');
     });
@@ -113,14 +113,14 @@ describe('setup card steps and Send', () => {
             text: 'Beaver compares the papers in the “School choice” collection. Say what to ask of each, or send as is.',
         });
         const [review] = steps('literature_review', { collections: ['A', 'B'] });
-        expect(review.text).toBe('Beaver reviews the papers in the 2 attached collections. Add a purpose or length if you like, or send as is.');
+        expect(review.text).toBe('Beaver reviews the papers in the 2 attached collections. Add a purpose or length, or send as is.');
         // A view such as Unfiled Items stands where a collection would.
         expect(steps('literature_review', { views: ['Unfiled Items'] })[0].text)
-            .toBe('Beaver reviews the papers in “Unfiled Items”. Add a purpose or length if you like, or send as is.');
+            .toBe('Beaver reviews the papers in “Unfiled Items”. Add a purpose or length, or send as is.');
         // Finding papers searches for what the collection is missing.
         expect(steps('start_project', { collections: ['Thesis'] })[0]).toMatchObject({
             status: 'done',
-            text: 'Beaver searches for papers missing from the “Thesis” collection. Name a topic to search for something else instead.',
+            text: 'Beaver looks for papers missing from the “Thesis” collection. To search for something else, type a topic.',
         });
         // Organizing does not work on a collection: its step reads as before.
         expect(steps('organize', { collections: ['A'] })[0]).toEqual(steps('organize')[0]);
@@ -132,7 +132,7 @@ describe('setup card steps and Send', () => {
             text: 'Beaver compares the 4 attached papers. Say what to ask of each, or send as is.',
         });
         expect(steps('literature_review', { paperCount: 2, tables: ['A'] })[0].text)
-            .toBe('Beaver reviews the 2 attached papers. Add a purpose or length if you like, or send as is.');
+            .toBe('Beaver reviews the 2 attached papers. Add a purpose or length, or send as is.');
         // A collection comes first.
         expect(steps('research_table', { paperCount: 3, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
         // Finding papers and organizing do not work on attached papers.
@@ -144,10 +144,10 @@ describe('setup card steps and Send', () => {
     it('says one attached or selected paper is too few for a table or review, and still takes a topic', () => {
         expect(steps('research_table', { paperCount: 1 })[0]).toMatchObject({
             status: 'pending',
-            text: 'The attached paper alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each.',
+            text: 'One attached paper isn’t enough to compare. Type @ to add more papers or a collection, or type a topic.',
         });
         expect(steps('literature_review', { selectedPaperCount: 1 })[0].text)
-            .toBe('The selected paper alone is not enough for a review. Type @ to add more papers or a collection, or type a topic.');
+            .toBe('One selected paper isn’t enough for a review. Type @ to add more papers or a collection, or type a topic.');
         // What is attached wins over the selection, and a collection settles it.
         expect(steps('literature_review', { paperCount: 2, selectedPaperCount: 1 })[0].text).toContain('the 2 attached papers');
         expect(steps('literature_review', { selectedPaperCount: 1, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
@@ -163,7 +163,7 @@ describe('setup card steps and Send', () => {
         const [review] = steps('literature_review', { tables: ['Education & Inequality'] });
         expect(review).toMatchObject({
             status: 'done',
-            text: 'Beaver reviews the papers in the “Education & Inequality” table. Add a purpose or length if you like, or send as is.',
+            text: 'Beaver reviews the papers in the “Education & Inequality” table. Add a purpose or length, or send as is.',
         });
         expect(steps('literature_review', { tables: ['A', 'B'] })[0].text).toContain('the 2 attached tables');
         expect(steps('literature_review', { tables: ['A'], collections: ['Thesis'] })[0].text)
@@ -233,7 +233,7 @@ describe('task registry', () => {
 
     it('points to the table a table task made', () => {
         expect(getFeatureCreditTask('research_table')!.completion.tableTip).toEqual({
-            text: 'Click a cell in the table to see the quote behind it.',
+            text: 'Click a cell to see the quote behind it.',
             label: 'Open the table',
         });
     });

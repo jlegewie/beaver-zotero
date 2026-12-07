@@ -46,7 +46,7 @@ export interface FeatureTaskPrompt {
     /**
      * Set on a task with an `itemsHint`: shown instead of `hint` while a
      * single paper is attached, or none is and a single one is selected, which
-     * is not enough for the task to work on. `{paper}` stands for it ("The
+     * is not enough for the task to work on. `{paper}` stands for it ("One
      * selected paper").
      */
     onePaperHint?: string;
@@ -142,12 +142,12 @@ const TASKS: TaskWords[] = [
         attach: 'none',
         prompt: {
             heading: 'What should Beaver search for?',
-            hint: 'Type a topic or research question, and what you are after if you like (say, key papers or recent studies), or send as is and Beaver suggests topics from your library.',
-            collectionHint: 'Beaver searches for papers missing from {collection}. Name a topic to search for something else instead.',
+            hint: 'Type a topic or research question, or send as is and Beaver suggests topics from your library.',
+            collectionHint: 'Beaver looks for papers missing from {collection}. To search for something else, type a topic.',
         },
         completion: {
-            tip: 'Import the papers you want from the sources under the answer.',
-            reuse: 'Next time, {action}, or select a collection first to find what it is missing.',
+            tip: 'Import the papers you want from the answer above.',
+            reuse: 'Next time, {action}. Select a collection first to find what it’s missing.',
             docsUrl: `${DOCS_BASE_URL}/find-sources`,
         },
     },
@@ -157,16 +157,16 @@ const TASKS: TaskWords[] = [
         attach: 'none',
         prompt: {
             heading: 'What should the review cover?',
-            hint: 'Type a topic, and a purpose or length if you like (say, background for a grant proposal), or send as is and Beaver suggests topics from your library.',
-            collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length if you like, or send as is.',
-            itemsHint: 'Beaver reviews {papers}. Add a purpose or length if you like, or send as is.',
-            onePaperHint: '{paper} alone is not enough for a review. Type @ to add more papers or a collection, or type a topic.',
-            tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length if you like, or send as is.',
+            hint: 'Type a topic, or send as is and Beaver suggests topics from your library. You can add a purpose or length.',
+            collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length, or send as is.',
+            itemsHint: 'Beaver reviews {papers}. Add a purpose or length, or send as is.',
+            onePaperHint: '{paper} isn’t enough for a review. Type @ to add more papers or a collection, or type a topic.',
+            tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length, or send as is.',
         },
         completion: {
             tip: 'Click a citation to open the passage it cites.',
             reuse: 'Next time, select papers or a collection and {action}.',
-            noteTip: 'Your literature review is stored as a note in Zotero. Export it as Word, PDF or LaTeX using',
+            noteTip: 'Your review is saved as a Zotero note. Export it to Word, PDF or LaTeX with',
             docsUrl: `${DOCS_BASE_URL}/notes`,
         },
     },
@@ -178,15 +178,15 @@ const TASKS: TaskWords[] = [
         requiresBeaverModel: true,
         prompt: {
             heading: 'What should the table compare?',
-            hint: 'Type a topic and what to ask of each paper (say, method, sample and main finding), or send as is and Beaver suggests topics from your library.',
+            hint: 'Type a topic, or send as is and Beaver suggests topics from your library. You can say what to ask of each paper.',
             collectionHint: 'Beaver compares the papers in {collection}. Say what to ask of each, or send as is.',
             itemsHint: 'Beaver compares {papers}. Say what to ask of each, or send as is.',
-            onePaperHint: '{paper} alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each.',
+            onePaperHint: '{paper} isn’t enough to compare. Type @ to add more papers or a collection, or type a topic.',
         },
         completion: {
             tip: 'Click a citation to open the passage it cites.',
             reuse: 'Next time, select papers or a collection and {action}.',
-            tableTip: { text: 'Click a cell in the table to see the quote behind it.', label: 'Open the table' },
+            tableTip: { text: 'Click a cell to see the quote behind it.', label: 'Open the table' },
             docsUrl: `${DOCS_BASE_URL}/research-tables`,
         },
     },
@@ -219,17 +219,17 @@ const TASKS: TaskWords[] = [
         needsPapers: true,
         prompt: {
             heading: 'What should Beaver organize?',
-            hint: 'Beaver looks over your whole library. Name a focus, or send as is. Examples:',
+            hint: 'Beaver looks over your whole library. Pick a focus below, type your own, or send as is.',
         },
         examples: [
             { text: 'File my unfiled papers into my collections', when: (shape) => shape.collectionCount >= 2 },
             { text: 'Tag my untagged papers', when: (shape) => shape.usesTags },
             { text: 'Fill in missing abstracts and DOIs' },
         ],
-        footnote: 'You approve a large clean-up before it runs, and can undo every change.',
+        footnote: 'You approve big changes before they run, and can undo any change.',
         completion: {
             tip: 'Beaver can also merge duplicates, split a big collection into sub-collections, and fill in missing metadata.',
-            reuse: 'To tidy up again, {action}.',
+            reuse: 'Next time, {action}.',
             docsUrl: `${DOCS_BASE_URL}/library-management`,
         },
     },
