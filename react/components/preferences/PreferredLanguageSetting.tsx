@@ -18,16 +18,17 @@ function getListedOptions(): LanguageOption[] {
     return listedOptions;
 }
 
-/** Preferred language for replies to actions run without a typed message. Empty follows Zotero. */
+/** The language for replies to actions run without a typed message. Empty follows Zotero. */
 const PreferredLanguageSetting: React.FC = () => {
     const [language, setLanguage] = usePreference(() => getPref('preferredLanguage') || '');
 
     const zoteroLocale = getZoteroLocale();
-    // A saved tag outside the list (set elsewhere) stays selectable.
+    // A saved tag outside the list (set elsewhere) stays selectable, with its
+    // tag shown so it is not mistaken for the listed language of that name.
     const options = useMemo(() => {
         const listed = getListedOptions();
         if (!language || PREFERRED_LANGUAGE_TAGS.includes(language)) return listed;
-        return [...listed, { tag: language, name: languageDisplayName(language) }].sort(byName);
+        return [...listed, { tag: language, name: `${languageDisplayName(language)} (${language})` }].sort(byName);
     }, [language]);
 
     const handleChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
@@ -41,8 +42,8 @@ const PreferredLanguageSetting: React.FC = () => {
             <SectionLabel>Language</SectionLabel>
             <SettingsGroup>
                 <SettingsRow
-                    title="Preferred Language"
-                    description="Used when you run an action without typing a message, including for notes and highlight comments."
+                    title="Language for Actions"
+                    description="Used when you run an action or Explain without typing a message, including for the notes and comments it writes. Once you type in a chat, Beaver follows the language you write in."
                     control={
                         <select
                             id="beaver-preferred-language"

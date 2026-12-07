@@ -46,12 +46,17 @@ export function isNonEnglishZoteroLocale(): boolean {
 /** The tag the tip's "English" choice stores; the dropdown lists English by region. */
 export const ENGLISH_LANGUAGE_TAG = 'en-US';
 
-type DisplayNamesCtor = new (locales: string[], options: { type: 'language' }) => { of(code: string): string | undefined };
+type DisplayNamesCtor = new (
+    locales: string[],
+    options: { type: 'language'; languageDisplay?: 'dialect' | 'standard' },
+) => { of(code: string): string | undefined };
 
-/** Names Intl renders with a region where the script is what matters. */
+/** Shorter names, and the script rather than the region for Chinese. */
 const NAME_OVERRIDES: Record<string, string> = {
-    'zh-CN': 'Simplified Chinese',
-    'zh-TW': 'Traditional Chinese',
+    'en-GB': 'English (UK)',
+    'en-US': 'English (US)',
+    'zh-CN': 'Chinese (Simplified)',
+    'zh-TW': 'Chinese (Traditional)',
 };
 
 /** Script tags Intl names as "简体中文" / "繁體中文" in their own language. */
@@ -60,10 +65,17 @@ const NATIVE_NAME_CODES: Record<string, string> = {
     'zh-TW': 'zh-Hant',
 };
 
+/**
+ * Intl's name for a tag. English names put the language first
+ * ('Portuguese (Brazil)', not 'Brazilian Portuguese') so the sorted list
+ * keeps each language's variants together.
+ */
 function intlLanguageName(tag: string, displayLocale = 'en'): string | undefined {
     try {
         const DisplayNames = (Intl as unknown as { DisplayNames?: DisplayNamesCtor }).DisplayNames;
-        return DisplayNames ? new DisplayNames([displayLocale], { type: 'language' }).of(tag) || undefined : undefined;
+        if (!DisplayNames) return undefined;
+        const languageDisplay = displayLocale === 'en' ? 'standard' : 'dialect';
+        return new DisplayNames([displayLocale], { type: 'language', languageDisplay }).of(tag) || undefined;
     } catch {
         return undefined; // malformed tag
     }
@@ -81,9 +93,10 @@ function closestListedTag(tag: string): string | undefined {
 }
 
 /**
- * English name of a language tag (e.g. 'de' → 'German'). A tag outside the
- * offered list takes the name of its closest listed form, so 'ja-JP' reads
- * 'Japanese' rather than 'Japanese (Japan)'. Falls back to the tag itself.
+ * English name of a language tag ('de' → 'German', 'pt-BR' → 'Portuguese
+ * (Brazil)'). A tag outside the offered list takes the name of its closest
+ * listed form, so 'ja-JP' reads 'Japanese' rather than 'Japanese (Japan)'.
+ * Falls back to the tag itself.
  */
 export function languageDisplayName(tag: string): string {
     const listed = closestListedTag(tag);

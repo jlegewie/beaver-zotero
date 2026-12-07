@@ -7,9 +7,9 @@ import { setPref } from '../../../../../src/utils/prefs';
 import { ENGLISH_LANGUAGE_TAG, getZoteroLocale, nativeLanguageName } from '../../../../../src/utils/preferredLanguage';
 
 /**
- * The language choice: the interface language (named in itself) keeps the
- * "Same as Zotero" default, "English" stores English, and "Other language…"
- * opens the setting. Each retires the tip.
+ * The language choice: the interface language (named in itself, and the
+ * suggested answer) keeps the "Same as Zotero" default, "English" stores
+ * English, and "Other language…" opens the setting. Each retires the tip.
  */
 export const PreferredLanguageTipActions: React.FC<FeatureTipActionsProps> = ({ dismiss }) => {
     const surfaceWindow = useSurfaceWindow();
@@ -39,7 +39,7 @@ export const PreferredLanguageTipActions: React.FC<FeatureTipActionsProps> = ({ 
                 Other language…
             </button>
             {zoteroLocale && (
-                <Button variant="outline" onClick={handleInterfaceLanguage} style={{ padding: '3px 10px' }}>
+                <Button variant="solid" onClick={handleInterfaceLanguage} style={{ padding: '3px 10px' }}>
                     {nativeLanguageName(zoteroLocale)}
                 </Button>
             )}

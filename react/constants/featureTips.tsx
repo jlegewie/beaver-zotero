@@ -59,8 +59,8 @@ export const FEATURE_TIPS: Record<FeatureTipId, FeatureTipDefinition> = {
     },
     'preferred-language': {
         id: 'preferred-language',
-        title: 'Preferred language',
-        text: 'Which language should Beaver use when you run an action without typing?',
+        title: 'Language for actions',
+        text: 'Which language should Beaver reply and write notes in when you run an action without typing? You can change this later in Settings → Advanced.',
         icon: GlobeIcon,
         inPanel: true,
         Actions: PreferredLanguageTipActions,

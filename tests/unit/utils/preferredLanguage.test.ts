@@ -67,10 +67,13 @@ describe('isNonEnglishZoteroLocale', () => {
 });
 
 describe('languageDisplayName', () => {
-    it('names listed languages in English', () => {
+    it('names listed languages in English, language first', () => {
         expect(languageDisplayName('de')).toBe('German');
-        expect(languageDisplayName('pt-BR')).toBe('Brazilian Portuguese');
-        expect(languageDisplayName('zh-TW')).toBe('Traditional Chinese');
+        expect(languageDisplayName('pt-BR')).toBe('Portuguese (Brazil)');
+        expect(languageDisplayName('en-US')).toBe('English (US)');
+        expect(languageDisplayName('en-GB')).toBe('English (UK)');
+        expect(languageDisplayName('zh-CN')).toBe('Chinese (Simplified)');
+        expect(languageDisplayName('zh-TW')).toBe('Chinese (Traditional)');
     });
 
     it('names a regional locale by its closest listed form', () => {
@@ -79,7 +82,7 @@ describe('languageDisplayName', () => {
     });
 
     it('falls back to Intl for unlisted languages, and to the tag itself', () => {
-        expect(languageDisplayName('en-AU')).toBe('Australian English');
+        expect(languageDisplayName('en-AU')).toBe('English (Australia)');
         expect(languageDisplayName('not a tag')).toBe('not a tag');
     });
 });
