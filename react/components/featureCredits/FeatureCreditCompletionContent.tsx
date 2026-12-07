@@ -1,23 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { collectTableArtifacts } from '@beaver/agent-core/run-state/tableResults';
-import type { CollectionReference } from '@beaver/agent-core/types/zotero';
 import { getHost } from '@beaver/agent-ui/host';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import type { PendingFeatureCredit } from '../../atoms/featureCreditRuns';
 import { ArrowRightIcon, CancelIcon, CheckmarkCircleSolidIcon, DownloadIcon, Icon } from '../icons/icons';
-import { featureCreditEntriesAtom, featureCreditTotalsAtom, featureTaskUnavailableAtom, startFeatureTaskAtom } from '../../atoms/featureCredits';
+import { featureCreditEntriesAtom, featureCreditRewardsAtom, openFeatureCreditTasksAtom } from '../../atoms/featureCredits';
 import { currentReaderAttachmentAtom } from '../../atoms/messageComposition';
 import { selectedTableTabItemID } from '../../../src/ui/tableTabContextPane';
 import { getContextWindow } from '../../runtime/windowRuntime';
-import { searchableLibraryIdsAtom } from '../../atoms/profile';
 import { newThreadAtom } from '../../atoms/threads';
 import { getFeatureCreditTask } from '../../constants/featureCreditTasks';
-import { actionsAtom, importActionAtom } from '../../atoms/actions';
+import { actionsAtom, homeActionsAtom, importActionAtom } from '../../atoms/actions';
+import { SMALL_LIBRARY_THRESHOLD } from '../../atoms/zoteroContext';
 import { openPreferencesWindow } from '../../ui/openPreferencesWindow';
-import { collectionCandidates, createdHighlights } from '../../utils/featureCredits';
+import { createdHighlights, rewardRunOutcome } from '../../utils/featureCredits';
 import { getCurrentReader } from '../../utils/readerUtils';
-import { collectionToReference } from '../../utils/zoteroReferences';
 import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { parseItemReference } from '@beaver/agent-core/identity/libraryRef';
 import { agentActionsForRunsAtom } from '../../agents/agentActions';
@@ -33,26 +31,14 @@ function noteInLibrary(actions: readonly AgentAction[]): boolean {
     return false;
 }
 
-/**
- * The collection for the next task to work on (see `collectionCandidates`):
- * the first that still exists in a library Beaver may read, or null.
- */
-function collectionToCarry(
-    runs: readonly AgentRun[],
-    actions: readonly AgentAction[],
-    searchableLibraryIds: readonly number[],
-): CollectionReference | null {
-    for (const candidate of collectionCandidates(runs, actions)) {
-        const libraryId = resolveLibraryRef(candidate);
-        if (!libraryId || !searchableLibraryIds.includes(libraryId)) continue;
-        const collection = Zotero.Collections.getByLibraryAndKey(libraryId, candidate.zotero_key);
-        if (collection && !collection.deleted) return collectionToReference(collection);
-    }
-    return null;
-}
-
 /** Runs whose highlights were shown: once per run, whenever its card mounts. */
 const shownHighlightRuns = new Set<string>();
+
+/**
+ * The custom action each run's card created, so a later click edits it again
+ * instead of adding another copy, also after the card mounts again.
+ */
+const createdActionIds = new Map<string, string>();
 
 interface Props {
     data: PendingFeatureCredit;
@@ -63,32 +49,29 @@ interface Props {
 
 /**
  * The card under a run started from a feature-credit setup card, once the run
- * ends. Every task has the same three parts: the reward, one tip on what else
- * the skill can do (ending in one link: a starter action of the user's own, or
- * the docs; or, pointing at what the run made, the table to open or the
- * export of the note's card), and the next task (or the total once all are
- * done). What Beaver did is in the chat above. It stays until closed.
+ * ends. Every task has the same parts: the reward; one tip on what to do with
+ * the answer or what else the skill can do (ending in one link: a starter
+ * action of the user's own, or the docs; or, pointing at what the run made,
+ * the table to open or the export of the note's card); how to run the action
+ * again, by its home screen button; and a way back to the home screen to try
+ * another task (or what is left once none can be tried now). An answer that
+ * failed or was stopped gets a line saying the credits stay instead of the
+ * tip. What Beaver did is in the chat above. It stays until closed.
  *
- * Two things carry the result forward. Highlights the run added to the PDF the
- * user has open are scrolled into view, since they are often pages away. And
- * the next task starts on the collection this one made or worked on, when it
- * is a task that works on a collection.
+ * Highlights the run added to the PDF the user has open are scrolled into
+ * view, since they are often pages away.
  */
 const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss }) => {
     const definition = getFeatureCreditTask(data.key);
     const entries = useAtomValue(featureCreditEntriesAtom) ?? [];
-    const totals = useAtomValue(featureCreditTotalsAtom);
-    const startTask = useSetAtom(startFeatureTaskAtom);
-    const isUnavailable = useAtomValue(featureTaskUnavailableAtom);
+    const openTasks = useAtomValue(openFeatureCreditTasksAtom);
+    const rewards = useAtomValue(featureCreditRewardsAtom);
+    const homeActions = useAtomValue(homeActionsAtom);
     const newThread = useSetAtom(newThreadAtom);
     const actions = useAtomValue(actionsAtom);
     const importAction = useSetAtom(importActionAtom);
-    // The action this card created, so a second click edits it again
-    // instead of adding another copy.
-    const [createdActionId, setCreatedActionId] = useState<string | null>(null);
     const actionsByRun = useAtomValue(useMemo(() => agentActionsForRunsAtom(runs.map((run) => run.id)), [runs]));
     const runActions = useMemo(() => actionsByRun.flat(), [actionsByRun]);
-    const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const tableKey = useMemo(
         () => (definition?.completion.tableTip ? collectTableArtifacts(runs)[0]?.record.reference.key ?? null : null),
         [definition, runs],
@@ -123,15 +106,24 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
 
     if (!definition) return null;
 
-    // The next open task after this one that can start, in the list's order, where tasks that
-    // build on each other follow one another; from the last task it wraps
-    // around to the first open one.
-    const position = entries.findIndex((entry) => entry.definition.key === data.key);
-    const next = [...entries.slice(position + 1), ...entries.slice(0, Math.max(position, 0))]
-        .find((entry) => !entry.task.completed_at && entry.definition.key !== data.key && !isUnavailable(entry.definition));
-    const { docsUrl, tip, customAction, noteTip, tableTip } = definition.completion;
+    // The tasks left. This one counts as done even before the profile
+    // refresh says so. Trying another needs the home screen's badges.
+    const others = openTasks.filter((task) => task.definition.key !== data.key);
+    const openCount = rewards.size > 0 ? others.filter((task) => !task.locked).length : 0;
+    const lockedCount = others.filter((task) => task.locked).length;
+    const done = entries.filter((entry) => entry.task.completed_at || entry.definition.key === data.key);
+    const allDone = entries.length > 0 && done.length === entries.length;
+
+    const { docsUrl, tip, reuse, customAction, noteTip, tableTip } = definition.completion;
     // Updates when the user creates a proposed note.
     const showNoteTip = !!noteTip && noteInLibrary(runActions);
+    // The answer ended without finishing: its tips may point at nothing.
+    const outcome = rewardRunOutcome(runs[runs.length - 1]);
+    const onHomeScreen = homeActions.some((action) => action.id === definition.actionId);
+    const reuseText = reuse.replace(
+        '{action}',
+        onHomeScreen ? `click ${definition.label} on the home screen` : `pick “${definition.title}” from the / menu`,
+    );
 
     const openTable = (event: React.MouseEvent<HTMLAnchorElement>) => {
         event.preventDefault();
@@ -143,40 +135,39 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
 
     const createCustomAction = () => {
         if (!customAction) return;
-        let actionId = createdActionId && actions.some((action) => action.id === createdActionId) ? createdActionId : null;
+        const created = createdActionIds.get(data.runId);
+        let actionId = created && actions.some((action) => action.id === created) ? created : null;
         if (!actionId) {
             // The import path mints the id and a free /command.
             actionId = importAction({ id: '', ...customAction.template }).action.id;
-            setCreatedActionId(actionId);
+            createdActionIds.set(data.runId, actionId);
         }
         openPreferencesWindow('actions', undefined, actionId);
     };
 
-    const startNext = async (event: React.MouseEvent<HTMLButtonElement>) => {
-        if (!next) return;
-        const key = next.definition.key;
-        const win = event.currentTarget.ownerDocument?.defaultView ?? undefined;
-        // Undefined when the user kept the current chat, or another
-        // navigation superseded this one.
-        // Read before the new chat replaces this one.
-        const collection = next.definition.prompt?.collectionHint
-            ? collectionToCarry(runs, runActions, searchableLibraryIds)
-            : null;
-        if ((await newThread({ window: win })) === undefined) return;
-        onDismiss();
-        startTask({ key, targetWindow: win, ...(collection ? { collection } : {}) });
+    // A new chat opens on the home screen, where the buttons with a reward
+    // are the tasks left: the user picks the next one there. This card stays
+    // under its answer for when the user comes back.
+    const tryAnother = (event: React.MouseEvent<HTMLButtonElement>) => {
+        void newThread({ window: event.currentTarget.ownerDocument?.defaultView ?? undefined });
     };
 
     return (
         <div className="feature-credits-card feature-credits-completion">
             <div className="feature-credits-header">
                 <Icon icon={CheckmarkCircleSolidIcon} className="font-color-green" />
-                <h2 className="feature-credits-completion-title">You got {data.credits} free credits</h2>
+                <h2 className="feature-credits-completion-title">You earned {data.credits} free credits</h2>
                 <IconButton icon={CancelIcon} variant="ghost-secondary" ariaLabel="Close" onClick={onDismiss} />
             </div>
 
             <div className="feature-credits-completion-body">
-                {showNoteTip ? (
+                {outcome ? (
+                    <p className="feature-credits-text">
+                        {outcome === 'stopped'
+                            ? 'You stopped this answer early, but the credits are yours to keep.'
+                            : 'This answer did not finish, but the credits are yours to keep.'}
+                    </p>
+                ) : showNoteTip ? (
                     <p className="feature-credits-text">
                         {noteTip}{' '}
                         <Icon icon={DownloadIcon} className="feature-credits-inline-icon font-color-secondary" role="img" aria-label="Export" />.
@@ -222,13 +213,22 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
                     </p>
                 )}
 
-                {next ? (
-                    <button type="button" className="feature-credits-next" onClick={(event) => void startNext(event)}>
-                        <span>Next: {next.definition.label}</span>
+                <p className="feature-credits-text">{reuseText}</p>
+
+                {openCount > 0 ? (
+                    <button type="button" className="feature-credits-next" onClick={tryAnother}>
+                        <span>Try another action</span>
+                        <span className="font-color-secondary">{openCount} left</span>
                         <Icon icon={ArrowRightIcon} className="font-color-secondary" />
                     </button>
-                ) : totals.done >= totals.count ? (
-                    <p className="feature-credits-text font-color-secondary">All done: {totals.earned} free credits earned in total.</p>
+                ) : lockedCount > 0 ? (
+                    <p className="feature-credits-text font-color-secondary">
+                        {lockedCount} more {lockedCount === 1 ? 'action earns' : 'actions earn'} free credits once your library has {SMALL_LIBRARY_THRESHOLD} items.
+                    </p>
+                ) : allDone ? (
+                    <p className="feature-credits-text font-color-secondary">
+                        All done: {done.reduce((sum, entry) => sum + entry.task.credits, 0)} free credits earned in total.
+                    </p>
                 ) : null}
             </div>
         </div>

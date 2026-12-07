@@ -26,7 +26,14 @@ import {
     featureCreditsCardVisibleAtom,
     featureTaskUnavailableAtom,
 } from '../../../react/atoms/featureCredits';
-import { profileWithPlanAtom } from '../../../react/atoms/profile';
+import { accountGenerationAtom, profileWithPlanAtom } from '../../../react/atoms/profile';
+import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
+import {
+    dismissEarnedFeatureCreditAtom,
+    earnedFeatureCreditsAtom,
+    recordFeatureCreditGrantAtom,
+    watchFeatureCreditGrants,
+} from '../../../react/atoms/featureCreditRuns';
 import { preferencesRevisionAtom } from '../../../react/atoms/preferences';
 import { libraryItemCountAtom } from '../../../react/atoms/zoteroContext';
 import { getFeatureCreditTask } from '../../../react/constants/featureCreditTasks';
@@ -129,6 +136,26 @@ describe('featureCreditRewardsAtom', () => {
             'builtin-find-papers': 'start_project',
             'builtin-color-code': 'annotate (locked)',
         });
+    });
+
+    it('drops a task as soon as its grant is acknowledged, before the profile says it is done', () => {
+        (Zotero as any).Beaver = { account: { refresh: async () => {} } };
+        const store = createStore();
+        store.set(activeRunAtom, { id: 'r1', status: 'in_progress' } as never);
+        const stop = watchFeatureCreditGrants(store);
+        store.set(profileWithPlanAtom as never, profile([{ key: 'start_project' }, { key: 'annotate' }], true));
+        store.set(recordFeatureCreditGrantAtom, { runId: 'r1', key: 'start_project', credits: 5 });
+        expect(rewards(store)).toEqual({ 'builtin-color-code': 'annotate' });
+        // Still earned once the run ended and its reward card was closed.
+        store.set(activeRunAtom, { id: 'r1', status: 'completed' } as never);
+        expect(store.get(earnedFeatureCreditsAtom).has('r1')).toBe(true);
+        store.set(dismissEarnedFeatureCreditAtom, 'r1');
+        expect(rewards(store)).toEqual({ 'builtin-color-code': 'annotate' });
+        // Another account starts from its own profile.
+        store.set(accountGenerationAtom, 2);
+        expect(rewards(store)).toEqual({ 'builtin-find-papers': 'start_project', 'builtin-color-code': 'annotate' });
+        stop();
+        delete (Zotero as any).Beaver;
     });
 
     it('marks nothing once the tasks are dismissed, except in a first run', () => {

@@ -19,7 +19,8 @@ import { examplesForLibrary, getFeatureCreditTask, type FeatureTaskDefinition, t
 import type { SetupStep, StepStatus } from '../../utils/featureCredits';
 import { readLibraryShape } from '../../utils/libraryShape';
 
-const StepMarker: React.FC<{ status: StepStatus; number: number }> = ({ status, number }) => (
+/** A check, a spinner, or the step's number; a lone step has no number. */
+const StepMarker: React.FC<{ status: StepStatus; number: number | null }> = ({ status, number }) => (
     <span className={`feature-credits-step-marker is-${status}`} aria-hidden="true">
         {status === 'done' ? <Icon icon={TickIcon} className="scale-11" />
             : status === 'checking' ? <Spinner size={12} />
@@ -32,7 +33,8 @@ const StepMarker: React.FC<{ status: StepStatus; number: number }> = ({ status, 
  * task needs it, the PDF for a task that works on one, what Beaver should do)
  * that turn into checks as they are done, then one line on the reward. The
  * first open required step is accented; required steps hold Send (see
- * `featureTaskSendBlockAtom`).
+ * `featureTaskSendBlockAtom`), and the prompt step says so under its examples,
+ * since Send's tooltip does not show on a disabled button.
  */
 const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; onBack: () => void }> = ({ definition, credits, onBack }) => {
     const steps = useAtomValue(featureTaskSetupStepsAtom);
@@ -122,7 +124,7 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
             <ol className="feature-credits-steps">
                 {steps.map((step, index) => (
                     <li key={step.key} className={`feature-credits-step is-${step.status}`}>
-                        <StepMarker status={step.status} number={index + 1} />
+                        <StepMarker status={step.status} number={steps.length > 1 ? index + 1 : null} />
                         <div className="feature-credits-step-body">
                             <h3 className="feature-credits-step-title">
                                 {step.status === 'done' && <span className="sr-only">Done: </span>}
@@ -130,6 +132,9 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
                                 {!step.requiredHint && <span className="feature-credits-step-optional"> (optional)</span>}
                             </h3>
                             <div className="feature-credits-step-text">{stepBody(step)}</div>
+                            {step.key === 'prompt' && step.requiredHint && step.status !== 'done' && (
+                                <p className="feature-credits-step-hold">{step.requiredHint}, then send.</p>
+                            )}
                         </div>
                     </li>
                 ))}

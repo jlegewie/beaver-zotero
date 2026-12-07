@@ -1,10 +1,10 @@
 import { isStoredAction } from '@beaver/agent-core/types/actions';
 import { describe, expect, it } from 'vitest';
 import {
-    collectionCandidates,
     combineDocumentStatuses,
     createdHighlights,
     pdfSource,
+    rewardRunOutcome,
     sendHoldHint,
     setupSteps,
     type AttachedPaper,
@@ -13,6 +13,7 @@ import {
 } from '../../../react/utils/featureCredits';
 import { FEATURE_CREDIT_TASKS, examplesForLibrary, getFeatureCreditTask } from '../../../react/constants/featureCreditTasks';
 import { ALL_BUILTIN_ACTIONS } from '../../../react/types/builtinActions';
+import { DEFAULT_HOME_ACTION_IDS } from '../../../react/utils/homeActions';
 
 const papers = (...names: string[]): AttachedPaper[] => names.map((name) => ({ name, document: 'readable' }));
 const withFiles = (...documents: DocumentStatus[]): AttachedPaper[] =>
@@ -22,7 +23,7 @@ describe('setup card: the PDF to annotate', () => {
     it('asks for a PDF as the missing input', () => {
         expect(pdfSource([])).toEqual({
             state: 'missing',
-            text: 'Open a PDF, type @ to find one, or drag one into the prompt.',
+            text: 'Open a PDF in Zotero, type @ to find one, or drag one here from your library.',
         });
     });
 
@@ -145,12 +146,30 @@ describe('setup card steps and Send', () => {
         });
         expect(steps('literature_review', { paperCount: 2, tables: ['A'] })[0].text)
             .toBe('Beaver reviews the 2 attached papers. Add a purpose or length if you like, or send as is.');
-        // One paper does not settle it, and a collection comes first.
-        expect(steps('research_table', { paperCount: 1 })[0]).toEqual(steps('research_table')[0]);
+        // A collection comes first.
         expect(steps('research_table', { paperCount: 3, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
         // Finding papers and organizing do not work on attached papers.
         for (const key of ['start_project', 'organize']) {
             expect(steps(key, { paperCount: 3 })[0]).toEqual(steps(key)[0]);
+        }
+    });
+
+    it('says one attached or selected paper is too few for a table or review, and still takes a topic', () => {
+        expect(steps('research_table', { paperCount: 1 })[0]).toMatchObject({
+            status: 'pending',
+            text: 'The attached paper alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each. Examples:',
+        });
+        expect(steps('research_table', { paperCount: 1 })[0].hideExamples).toBeUndefined();
+        expect(steps('literature_review', { selectedPaperCount: 1 })[0].text)
+            .toBe('The selected paper alone is not enough for a review. Type @ to add more papers or a collection, or type a topic. Examples:');
+        // What is attached wins over the selection, and a collection settles it.
+        expect(steps('literature_review', { paperCount: 2, selectedPaperCount: 1 })[0].text).toContain('the 2 attached papers');
+        expect(steps('literature_review', { selectedPaperCount: 1, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
+        // A topic still settles it.
+        expect(steps('research_table', { paperCount: 1, hasInstruction: true })[0].status).toBe('done');
+        // Tasks that do not work on attached papers say nothing about one.
+        for (const key of ['start_project', 'organize']) {
+            expect(steps(key, { paperCount: 1, selectedPaperCount: 1 })[0]).toEqual(steps(key)[0]);
         }
     });
 
@@ -186,12 +205,14 @@ describe('setup card steps and Send', () => {
 });
 
 describe('task registry', () => {
-    it('has the five tasks in the order they build on each other, each with the action the server checks for', () => {
+    it('has the five tasks in the order of their home screen buttons, each with the action the server checks for', () => {
+        const taught = new Set(FEATURE_CREDIT_TASKS.map((task) => task.actionId));
+        expect(FEATURE_CREDIT_TASKS.map((task) => task.actionId)).toEqual(DEFAULT_HOME_ACTION_IDS.filter((id) => taught.has(id)));
         expect(FEATURE_CREDIT_TASKS.map((task) => [task.key, task.actionId])).toEqual([
             // The key predates Find papers, which took the task's place.
             ['start_project', 'builtin-find-papers'],
-            ['research_table', 'builtin-research-table'],
             ['literature_review', 'builtin-collection-literature-review'],
+            ['research_table', 'builtin-research-table'],
             ['annotate', 'builtin-color-code'],
             ['organize', 'builtin-tidy-up'],
         ]);
@@ -204,8 +225,8 @@ describe('task registry', () => {
         for (const task of FEATURE_CREDIT_TASKS) expect(builtinIds.has(task.actionId)).toBe(true);
         expect(FEATURE_CREDIT_TASKS.map((task) => [task.title, task.label])).toEqual([
             ['Find papers', 'Find papers'],
-            ['Compare papers in a table', 'Compare papers'],
             ['Write a literature review', 'Literature review'],
+            ['Compare papers in a table', 'Compare papers'],
             ['Annotate with colors', 'Annotate'],
             ['Organize my library', 'Organize'],
         ]);
@@ -215,6 +236,14 @@ describe('task registry', () => {
         const review = getFeatureCreditTask('literature_review')!;
         expect(review.completion.noteTip).toContain('Word, PDF or LaTeX');
         expect(review.completion.docsUrl).toBe('https://www.beaverapp.ai/docs/notes');
+    });
+
+    it('says how to run each action again, from its button or the / menu', () => {
+        for (const task of FEATURE_CREDIT_TASKS) {
+            expect(task.completion.reuse).toContain('{action}');
+            // The tip leaves the home screen to the reuse sentence.
+            expect(task.completion.tip).not.toMatch(/home screen/);
+        }
     });
 
     it('points to the table a table task made', () => {
@@ -263,37 +292,19 @@ describe('setup card examples', () => {
     });
 });
 
-describe('what a finished task hands on', () => {
+describe('what a finished task added', () => {
     const applied = (action_type: string, result_data: Record<string, unknown>) =>
         ({ action_type, status: 'applied', result_data }) as any;
-    const sentWith = (...attachments: unknown[]) => [{ user_prompt: { content: '', attachments } }] as any;
 
-    it('reads the collection a project made from its portable id', () => {
-        // As the action reaches the client: the portable id in both fields.
-        const made = applied('create_collection', { library_id: 1, collection_id: 'u-ABCD1234', collection_key: 'u-ABCD1234' });
-        expect(collectionCandidates(sentWith(), [made])).toEqual([{ library_ref: 'u', zotero_key: 'ABCD1234' }]);
-        // A bare key belongs to the result's library.
-        expect(collectionCandidates(sentWith(), [applied('create_collection', { library_id: 3, collection_key: 'ABCD1234' })]))
-            .toEqual([{ library_id: 3, zotero_key: 'ABCD1234' }]);
-    });
-
-    it('prefers a collection the answer made, then one it imported into, then one it was sent with', () => {
-        const attached = { type: 'collection', library_id: 1, library_ref: 'u', zotero_key: 'SENTWITH', name: 'S', parent_key: null };
-        const imported = applied('import_item', { library_id: 1, zotero_key: 'ITEM0001', collection_ids: ['u-IMPORTED'], collection_keys: ['IMPORTED'] });
-        const made = applied('create_collection', { library_id: 1, collection_id: 'u-MADE0001' });
-        expect(collectionCandidates(sentWith(attached), [imported, made]).map((c) => c.zotero_key))
-            .toEqual(['MADE0001', 'IMPORTED', 'SENTWITH']);
-    });
-
-    it('offers every collection an import filed a paper in', () => {
-        const imported = applied('import_item', { library_id: 1, collection_ids: ['u-FIRST001', 'u-SECOND01'] });
-        expect(collectionCandidates(sentWith(), [imported]).map((c) => c.zotero_key)).toEqual(['FIRST001', 'SECOND01']);
-    });
-
-    it('ignores changes that were not applied, and other attachments', () => {
-        const rejected = { action_type: 'create_collection', status: 'rejected', result_data: { collection_id: 'u-MADE0001' } } as any;
-        const pending = { action_type: 'create_collection', status: 'pending' } as any;
-        expect(collectionCandidates(sentWith({ type: 'item', library_id: 1, zotero_key: 'ITEM0001' }), [rejected, pending])).toEqual([]);
+    it('tells a run the user stopped from one that failed or was cut off', () => {
+        const run = (status: string, reason_code?: string) => ({ status, ...(reason_code ? { error: { reason_code } } : {}) }) as any;
+        expect(rewardRunOutcome(run('completed'))).toBeNull();
+        expect(rewardRunOutcome(run('parked'))).toBeNull();
+        expect(rewardRunOutcome(run('canceled', 'client_cancel'))).toBe('stopped');
+        expect(rewardRunOutcome(run('canceled'))).toBe('stopped');
+        expect(rewardRunOutcome(run('canceled', 'server_shutdown'))).toBe('unfinished');
+        expect(rewardRunOutcome(run('canceled', 'connection_lost'))).toBe('unfinished');
+        expect(rewardRunOutcome(run('error'))).toBe('unfinished');
     });
 
     it('lists the highlights an answer added in page order', () => {

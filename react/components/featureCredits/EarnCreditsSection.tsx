@@ -2,12 +2,14 @@ import React from 'react';
 import { useAtomValue } from 'jotai';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { SectionLabel, SettingsGroup, SettingsRow } from '../preferences/components/SettingsElements';
-import { featureCreditEntriesAtom, featureCreditTotalsAtom } from '../../atoms/featureCredits';
+import { featureCreditEntriesAtom, featureCreditTotalsAtom, openFeatureCreditTasksAtom } from '../../atoms/featureCredits';
+import { SMALL_LIBRARY_THRESHOLD } from '../../atoms/zoteroContext';
 import { allLibrariesExcludedAtom } from '../../atoms/profile';
 import { useShowFeatureCreditsCard } from '../../hooks/useShowFeatureCreditsCard';
 
 /**
- * "Earn credits" in Plan & Usage: progress on the feature-credit tasks and a
+ * "Get to know Beaver" in Plan & Usage: progress on the feature-credit tasks
+ * (the actions left to try, and those that wait for a bigger library) and a
  * button that shows their rewards on the chat's home screen again. Gone once
  * every task is done.
  */
@@ -15,26 +17,32 @@ const EarnCreditsSection: React.FC = () => {
     const entries = useAtomValue(featureCreditEntriesAtom);
     const totals = useAtomValue(featureCreditTotalsAtom);
     const allLibrariesExcluded = useAtomValue(allLibrariesExcludedAtom);
+    const open = useAtomValue(openFeatureCreditTasksAtom);
     // Preferences shares the chat window's store: the tasks show in its chat.
     const showCard = useShowFeatureCreditsCard();
 
     if (!entries || totals.done >= totals.count) return null;
 
-    const left = totals.count - totals.done;
-    const progress = totals.earned > 0
-        ? `You've earned ${totals.earned} of ${totals.total} free credits. ${left} ${left === 1 ? 'action' : 'actions'} left to try.`
-        : `Try Beaver's actions on the home screen and earn up to ${totals.total} free credits.`;
+    const locked = open.filter((task) => task.locked).length;
+    const left = open.length - locked;
+    const progress = [
+        totals.earned > 0
+            ? `You've earned ${totals.earned} of ${totals.total} free credits.`
+            : `Try Beaver's actions on the home screen and earn up to ${totals.total} free credits.`,
+        totals.earned > 0 && left > 0 ? `${left} ${left === 1 ? 'action' : 'actions'} left to try.` : '',
+        locked > 0 ? `${locked} more ${locked === 1 ? 'unlocks' : 'unlock'} once your library has ${SMALL_LIBRARY_THRESHOLD} items.` : '',
+    ].filter(Boolean).join(' ');
 
     return (
         <>
-            <SectionLabel>Earn credits</SectionLabel>
+            <SectionLabel>Get to know Beaver</SectionLabel>
             <SettingsGroup>
                 <SettingsRow
                     title="Earn free credits"
                     description={
                         <span className="font-color-secondary">
                             {allLibrariesExcluded
-                                ? 'The tasks need a library Beaver can access.'
+                                ? 'The actions need a library Beaver can access.'
                                 : progress}
                         </span>
                     }

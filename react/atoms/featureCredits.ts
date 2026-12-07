@@ -9,15 +9,13 @@
  */
 import { atom } from 'jotai';
 import type { FeatureCreditTask } from '@beaver/agent-core/types/profile';
-import type { CollectionReference } from '@beaver/agent-core/types/zotero';
-import { allLibrariesExcludedAtom, profileWithPlanAtom } from './profile';
-import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD } from './zoteroContext';
+import { allLibrariesExcludedAtom, profileWithPlanAtom, searchableLibraryIdsAtom } from './profile';
+import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD, zoteroContextAtom } from './zoteroContext';
 import { isUsingBeaverCreditsAtom, selectBeaverModelAtom, selectedModelAtom } from './models';
 import { preferencesRevisionAtom } from './preferences';
 import { getPref, setPref } from '../../src/utils/prefs';
 import { stageActionPillAtom } from './actions';
 import {
-    addCollectionsToCurrentMessageAtom,
     composerResetTokenAtom,
     composerSourceSearchTextAtom,
     currentMessageCollectionsAtom,
@@ -46,7 +44,12 @@ import {
 import { textBesidesPills } from '../utils/commandPillText';
 import { itemValidationResultsAtom, type ItemValidationState } from './itemValidation';
 import { getReadableContentKind } from '../../src/services/documentExtraction/attachmentResolution';
-import { activeFeatureTaskAtom, featureTaskSwitchedFromAtom, restoreFeatureTaskModelAtom } from './featureCreditRuns';
+import {
+    activeFeatureTaskAtom,
+    featureTaskSwitchedFromAtom,
+    grantedFeatureTasksAtom,
+    restoreFeatureTaskModelAtom,
+} from './featureCreditRuns';
 import { isCreditsFirstRunAtom } from './firstRun';
 import { getDisplayNameFromItem } from '../utils/sourceUtils';
 import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentity';
@@ -109,7 +112,7 @@ export const featureCreditsCardDismissedAtom = atom(
 
 /**
  * Whether the home screen offers the tasks (the rewards on its action buttons
- * and the caption above them): while a task is open, unless
+ * and the caption under them): while a task is open, unless
  * dismissed. In a feature-credits first run they are the account's first
  * screen and always show: a dismissal is kept per device and may come from
  * another account.
@@ -126,8 +129,8 @@ export const featureCreditsCardVisibleAtom = atom((get) => {
 /**
  * Whether a task cannot start yet. The one rule: a task that works on papers in
  * the library (`needsPapers`) waits until the library has
- * `SMALL_LIBRARY_THRESHOLD` items. Unavailable tasks are left out of the task
- * list, which says how many unlock.
+ * `SMALL_LIBRARY_THRESHOLD` items. Its home screen button shows the reward as
+ * an outline and runs the action as usual.
  */
 export const featureTaskUnavailableAtom = atom((get) => {
     const count = get(libraryItemCountAtom);
@@ -135,11 +138,24 @@ export const featureTaskUnavailableAtom = atom((get) => {
     return (definition: Pick<FeatureTaskDefinition, 'needsPapers'>): boolean => small && !!definition.needsPapers;
 });
 
-/** An open task on the home screen button of the action it teaches. */
+/** A task not earned yet. */
 export interface FeatureCreditReward extends FeatureCreditEntry {
     /** The task waits for a bigger library: the button shows the reward but runs as usual. */
     locked: boolean;
 }
+
+/**
+ * The tasks not earned yet, whether or not the home screen offers them. A
+ * grant this window's request was told about counts as earned before the
+ * profile refresh says so.
+ */
+export const openFeatureCreditTasksAtom = atom<FeatureCreditReward[]>((get) => {
+    const isUnavailable = get(featureTaskUnavailableAtom);
+    const granted = get(grantedFeatureTasksAtom);
+    return (get(featureCreditEntriesAtom) ?? [])
+        .filter((entry) => !entry.task.completed_at && !granted.has(entry.definition.key))
+        .map((entry) => ({ ...entry, locked: isUnavailable(entry.definition) }));
+});
 
 /**
  * The open tasks by the action each one teaches: the home screen buttons that
@@ -147,9 +163,7 @@ export interface FeatureCreditReward extends FeatureCreditEntry {
  */
 export const featureCreditRewardsAtom = atom<ReadonlyMap<string, FeatureCreditReward>>((get) => {
     if (!get(featureCreditsCardVisibleAtom) || get(allLibrariesExcludedAtom)) return new Map();
-    const isUnavailable = get(featureTaskUnavailableAtom);
-    const open = (get(featureCreditEntriesAtom) ?? []).filter((entry) => !entry.task.completed_at);
-    return new Map(open.map((entry) => [entry.definition.actionId, { ...entry, locked: isUnavailable(entry.definition) }]));
+    return new Map(get(openFeatureCreditTasksAtom).map((reward) => [reward.definition.actionId, reward]));
 });
 
 /**
@@ -165,10 +179,9 @@ export const endFeatureTaskSetupAtom = atom(null, (_get, set) => {
  * Start a task: show its setup card and stage its action in the chat input.
  * Starting it (not picking one of its examples) switches to the Beaver model
  * and, for a task that finds its papers in the library, removes what the chat
- * input took from the Zotero selection; attachments the user added stay, and
- * `collection` is attached for the task to work on. Any other /command in the
- * chat input is replaced by this one. A picked example's topic placeholder is
- * selected, so typing replaces it.
+ * input took from the Zotero selection; attachments the user added stay. Any
+ * other /command in the chat input is replaced by this one. A picked
+ * example's topic placeholder is selected, so typing replaces it.
  *
  * A home screen button passes its `binding`: the action is staged as the
  * button stages it, on what the actions tray names, and takes the place of
@@ -180,7 +193,6 @@ export const startFeatureTaskAtom = atom(
         key: string;
         targetWindow?: Window;
         argumentText?: string;
-        collection?: CollectionReference;
         binding?: ActionBinding;
     }): boolean => {
         const definition = getFeatureCreditTask(payload.key);
@@ -198,7 +210,6 @@ export const startFeatureTaskAtom = atom(
             // run on exactly those automatic attachments.
             if (definition.attach === 'none' && !payload.binding) set(removeAutomaticAttachmentsAtom);
         }
-        if (payload.collection) set(addCollectionsToCurrentMessageAtom, [payload.collection]);
         set(activeFeatureTaskAtom, definition.key);
         const pills = get(currentMessagePillsAtom);
         // The chat input already has this /command: keep it, and only replace
@@ -398,6 +409,19 @@ const attachedPaperCountAtom = atom((get) => {
     return papers.size;
 });
 
+/**
+ * How many papers are selected in the library tab, counted only up to one: a
+ * file stands for its paper, and items in libraries Beaver cannot read do not
+ * count. 0 for a larger selection, which the setup card does not name.
+ */
+const selectedPaperCountAtom = atom((get) => {
+    const { isLibraryTab, selectedItemCount, selectedItems } = get(zoteroContextAtom);
+    if (!isLibraryTab || selectedItemCount !== 1 || selectedItems.length !== 1) return 0;
+    const [item] = selectedItems;
+    if (!get(searchableLibraryIdsAtom).includes(item.libraryID)) return 0;
+    return item.isRegularItem() || (ownFile(item) && !isTableAttachment(item)) ? 1 : 0;
+});
+
 /** The message text without the `@query` an open Add Sources menu is searching from. */
 function withoutSourceSearch(content: string, search: string | null): string {
     const index = search ? content.lastIndexOf(search) : -1;
@@ -424,6 +448,7 @@ export const featureTaskSetupStepsAtom = atom<SetupStep[] | null>((get) => {
         views: get(currentMessageViewsAtom).map((view) => view.name),
         tables: definition.prompt?.tableHint ? get(messageTableNamesAtom) : [],
         paperCount: definition.prompt?.itemsHint ? get(attachedPaperCountAtom) : 0,
+        selectedPaperCount: definition.prompt?.onePaperHint ? get(selectedPaperCountAtom) : 0,
     });
 });
 

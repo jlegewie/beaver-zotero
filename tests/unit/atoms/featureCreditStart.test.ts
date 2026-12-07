@@ -93,14 +93,6 @@ describe('startFeatureTaskAtom', () => {
         })]);
     });
 
-    it('attaches the collection the task should work on, once', () => {
-        const store = createStore();
-        const collection = { library_id: 1, zotero_key: 'COLL0001', name: 'School choice', parent_key: null };
-        store.set(startFeatureTaskAtom, { key: 'research_table', collection });
-        store.set(startFeatureTaskAtom, { key: 'research_table', collection });
-        expect(store.get(currentMessageCollectionsAtom)).toEqual([collection]);
-    });
-
     it('keeps its own /command, and only sets its text when an example is picked', () => {
         const store = createStore();
         store.set(currentMessagePillsAtom, [pill('builtin-tidy-up')]);

@@ -9,9 +9,10 @@ import FeatureCreditBadge from './FeatureCreditBadge';
 
 /**
  * A small card under the home screen's action buttons: a slogan, a line that
- * explains their reward badges, and a × in its corner that hides them. Hiding it hides the badges too (Plan & Usage brings them back) and
- * ends a feature-credits first run. Renders nothing while no button has a
- * reward.
+ * explains their reward badges, and a × in its corner that hides them. Hiding
+ * it hides the badges too (Plan & Usage brings them back, as the ×'s tooltip
+ * says) and ends a feature-credits first run. Renders nothing while no button
+ * has a reward.
  */
 const FeatureCreditsCaption: React.FC = () => {
     const rewards = useAtomValue(featureCreditRewardsAtom);
@@ -35,7 +36,7 @@ const FeatureCreditsCaption: React.FC = () => {
             <p className="feature-credits-caption-title">Get to know Beaver: earn free credits</p>
             <p className="feature-credits-caption-text">
                 {available.length === 0 ? (
-                    `They unlock once your library has ${SMALL_LIBRARY_THRESHOLD} items`
+                    `Marked actions earn credits once your library has ${SMALL_LIBRARY_THRESHOLD} items`
                 ) : (
                     <>
                         {perTask !== null ? <FeatureCreditBadge credits={perTask} /> : 'Credits'}
@@ -49,6 +50,7 @@ const FeatureCreditsCaption: React.FC = () => {
                 variant="ghost-tertiary"
                 className="feature-credits-caption-dismiss"
                 ariaLabel="Hide free credits"
+                title="Hide free credits. Preferences › Plan & Usage brings them back."
                 onClick={dismiss}
             />
         </div>

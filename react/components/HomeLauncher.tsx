@@ -177,7 +177,11 @@ const HomeLauncher: React.FC = () => {
                     {badge && (
                         <>
                             <FeatureCreditBadge credits={badge.task.credits} locked={badge.locked} hidden />
-                            {!badge.locked && <span className="sr-only">, earns {badge.task.credits} free credits</span>}
+                            <span className="sr-only">
+                                {badge.locked
+                                    ? `, earns ${badge.task.credits} free credits once your library has ${SMALL_LIBRARY_THRESHOLD} items`
+                                    : `, earns ${badge.task.credits} free credits`}
+                            </span>
                         </>
                     )}
                     {unavailable !== null && <span id={reasonId} hidden>{unavailable}</span>}

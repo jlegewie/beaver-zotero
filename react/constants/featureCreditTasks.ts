@@ -56,6 +56,13 @@ export interface FeatureTaskPrompt {
      */
     itemsHint?: string;
     /**
+     * Set on a task with an `itemsHint`: shown instead of `hint` while a
+     * single paper is attached, or none is and a single one is selected, which
+     * is not enough for the task to work on. `{paper}` stands for it ("The
+     * selected paper").
+     */
+    onePaperHint?: string;
+    /**
      * Set on a task that works on a research table's papers: shown instead of
      * `hint` and the examples while a table is attached or open in its tab,
      * and no collection is attached. `{table}` stands for the table.
@@ -94,8 +101,14 @@ export interface FeatureTaskDefinition {
     footnote?: string;
     /** The card shown once the task is earned. */
     completion: {
-        /** One sentence on what else the skill can do. */
+        /** One sentence on what to do with the answer, or what else the skill can do. */
         tip: string;
+        /**
+         * One sentence on how to run the action again. `{action}` stands for
+         * how to start it: its home screen button, or the / menu when the
+         * button is not on the user's home screen.
+         */
+        reuse: string;
         docsUrl: string;
         /**
          * Shown instead of the tip and the docs link once the note the run
@@ -125,9 +138,8 @@ const DOCS_BASE_URL = 'https://www.beaverapp.ai/docs';
 type TaskWords = Omit<FeatureTaskDefinition, 'title' | 'label'>;
 
 /**
- * The tasks, in the order the reward card's "Next" follows them: tasks that
- * build on each other follow one another (papers found, then compared, then
- * reviewed). Each task is named by its action (see `withActionNames`).
+ * The tasks, in the order of their home screen buttons. Each task is named by
+ * its action (see `withActionNames`).
  */
 const TASKS: TaskWords[] = [
     {
@@ -146,8 +158,32 @@ const TASKS: TaskWords[] = [
             { text: `Recent studies and reports on ${TOPIC_PLACEHOLDER}` },
         ],
         completion: {
-            tip: 'Import the papers you want from the sources under the answer. Next time, click Find papers on the home screen, or select a collection to find what it is missing.',
+            tip: 'Import the papers you want from the sources under the answer.',
+            reuse: 'Next time, {action}, or select a collection first to find what it is missing.',
             docsUrl: `${DOCS_BASE_URL}/find-sources`,
+        },
+    },
+    {
+        key: 'literature_review',
+        actionId: 'builtin-collection-literature-review',
+        attach: 'none',
+        prompt: {
+            heading: 'What should the review cover?',
+            hint: 'Type a topic, and a purpose or length if you like, or send as is and Beaver suggests topics from your library. Examples:',
+            collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length if you like, or send as is.',
+            itemsHint: 'Beaver reviews {papers}. Add a purpose or length if you like, or send as is.',
+            onePaperHint: '{paper} alone is not enough for a review. Type @ to add more papers or a collection, or type a topic. Examples:',
+            tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length if you like, or send as is.',
+        },
+        examples: [
+            { text: `Background on ${TOPIC_PLACEHOLDER} for a grant proposal` },
+            { text: `An outline of the research on ${TOPIC_PLACEHOLDER}` },
+        ],
+        completion: {
+            tip: 'Click a citation to open the passage it cites.',
+            reuse: 'Next time, select papers or a collection and {action}.',
+            noteTip: 'Your literature review is stored as a note in Zotero. Export it as Word, PDF or LaTeX using',
+            docsUrl: `${DOCS_BASE_URL}/notes`,
         },
     },
     {
@@ -161,36 +197,17 @@ const TASKS: TaskWords[] = [
             hint: 'Type a topic and what to ask of each paper, or send as is and Beaver suggests topics from your library. Examples:',
             collectionHint: 'Beaver compares the papers in {collection}. Say what to ask of each, or send as is.',
             itemsHint: 'Beaver compares {papers}. Say what to ask of each, or send as is.',
+            onePaperHint: '{paper} alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each. Examples:',
         },
         examples: [
             { text: `Papers on ${TOPIC_PLACEHOLDER}: method, sample, and main finding` },
             { text: `Papers on ${TOPIC_PLACEHOLDER}: how each defines and measures its key concept` },
         ],
         completion: {
-            tip: 'Click a cell to see the quote behind it. Next time, select papers or a collection and click Compare papers on the home screen.',
+            tip: 'Click a citation to open the passage it cites.',
+            reuse: 'Next time, select papers or a collection and {action}.',
             tableTip: { text: 'Click a cell in the table to see the quote behind it.', label: 'Open the table' },
             docsUrl: `${DOCS_BASE_URL}/research-tables`,
-        },
-    },
-    {
-        key: 'literature_review',
-        actionId: 'builtin-collection-literature-review',
-        attach: 'none',
-        prompt: {
-            heading: 'What should the review cover?',
-            hint: 'Type a topic, and a purpose or length if you like, or send as is and Beaver suggests topics from your library. Examples:',
-            collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length if you like, or send as is.',
-            itemsHint: 'Beaver reviews {papers}. Add a purpose or length if you like, or send as is.',
-            tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length if you like, or send as is.',
-        },
-        examples: [
-            { text: `Background on ${TOPIC_PLACEHOLDER} for a grant proposal` },
-            { text: `An outline of the research on ${TOPIC_PLACEHOLDER}` },
-        ],
-        completion: {
-            tip: 'Click a citation to open the passage it cites. Next time, select papers or a collection and click Literature review on the home screen.',
-            noteTip: 'Your literature review is stored as a note in Zotero. Export it as Word, PDF or LaTeX using',
-            docsUrl: `${DOCS_BASE_URL}/notes`,
         },
     },
     {
@@ -200,7 +217,8 @@ const TASKS: TaskWords[] = [
         needsPapers: true,
         examples: [],
         completion: {
-            tip: 'To annotate another PDF, open it and click Annotate on the home screen. For your own colors and categories,',
+            tip: 'For your own colors and categories,',
+            reuse: 'To annotate another PDF, open it and {action}.',
             customAction: {
                 label: 'create a custom action',
                 template: {
@@ -222,7 +240,7 @@ const TASKS: TaskWords[] = [
         needsPapers: true,
         prompt: {
             heading: 'What should Beaver organize?',
-            hint: 'Beaver looks over your whole library. Name a focus, or send as is. For example:',
+            hint: 'Beaver looks over your whole library. Name a focus, or send as is. Examples:',
         },
         examples: [
             { text: 'File my unfiled papers into my collections', when: (shape) => shape.collectionCount >= 2 },
@@ -231,7 +249,8 @@ const TASKS: TaskWords[] = [
         ],
         footnote: 'You approve a large clean-up before it runs, and can undo every change.',
         completion: {
-            tip: 'Beaver can also merge duplicates, split a big collection into sub-collections, and fill in missing metadata. Click Organize on the home screen any time.',
+            tip: 'Beaver can also merge duplicates, split a big collection into sub-collections, and fill in missing metadata.',
+            reuse: 'To tidy up again, {action}.',
             docsUrl: `${DOCS_BASE_URL}/library-management`,
         },
     },
