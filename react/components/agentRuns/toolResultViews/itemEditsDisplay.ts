@@ -1,8 +1,8 @@
 /**
  * Pure derivations for the item-edit cards (`edit_item_tags`,
- * `edit_item_collections`): which rows are quiet, how a destination reads as
- * a move, which items a collection row expands to. Everything here reads the
- * view model alone.
+ * `edit_item_collections`): which rows change, how collections group under
+ * their parent, how a collection reads as a move, which tags are new.
+ * Everything here reads the view model alone.
  */
 
 import type {
@@ -12,6 +12,7 @@ import type {
     ItemEditsView,
     ItemEditsViewStatus,
     ItemRowView,
+    ItemTagEditsView,
     TagEditRowView,
 } from '@beaver/agent-core/run-state/toolResultViews';
 
@@ -34,37 +35,42 @@ export function isInactiveStatus(status: ItemEditsDisplayStatus): boolean {
     return status === 'rejected' || status === 'undone';
 }
 
-/** Items shown in full before the table folds. */
-export const ITEM_TABLE_FOLD = 8;
+/** Papers a tag card shows before the list folds. */
+export const ITEM_LIST_FOLD = 8;
 
-/** Rows that change (or would), and the quiet ones: unchanged, failed, skipped. */
+/** Tag chips one group of a tag card's summary shows before "+N more". */
+export const TAG_SUMMARY_FOLD = 20;
+
+/** A collection card with at most this many changing items opens every collection. */
+export const OPEN_ALL_LIMIT = 6;
+
+/**
+ * Rows that change (or would), and the problem rows: items not found or that
+ * failed. Items already in place are left out; the card counts only changes.
+ */
 export function partitionItemEditRows(items: readonly ItemEditRowView[]): {
     changing: ItemEditRowView[];
-    quiet: ItemEditRowView[];
+    problems: ItemEditRowView[];
 } {
     const changing: ItemEditRowView[] = [];
-    const quiet: ItemEditRowView[] = [];
-    for (const row of items) (row.outcome ? quiet : changing).push(row);
-    return { changing, quiet };
+    const problems: ItemEditRowView[] = [];
+    for (const row of items) {
+        if (!row.outcome) changing.push(row);
+        else if (row.outcome === 'skipped' || row.outcome === 'failed') problems.push(row);
+    }
+    return { changing, problems };
 }
 
-/** "2 already in place · 1 not found · 1 failed", for the quiet rows' disclosure. */
-export function quietOutcomeSummary(rows: readonly ItemEditRowView[]): string {
-    const count = (outcome: ItemEditRowView['outcome']) => rows.filter((row) => row.outcome === outcome).length;
-    const parts: string[] = [];
-    const unchanged = count('unchanged');
-    const skipped = count('skipped');
-    const failed = count('failed');
-    if (unchanged) parts.push(`${unchanged} already in place`);
-    if (skipped) parts.push(`${skipped} not found`);
-    if (failed) parts.push(`${failed} failed`);
-    return parts.join(' · ');
+/** "1 not found · 2 failed", for the problem rows' disclosure. */
+export function problemSummary(rows: readonly ItemEditRowView[]): string {
+    const skipped = rows.filter((row) => row.outcome === 'skipped').length;
+    const failed = rows.filter((row) => row.outcome === 'failed').length;
+    return [skipped ? `${skipped} not found` : null, failed ? `${failed} failed` : null].filter(Boolean).join(' · ');
 }
 
-/** The short label for a quiet row's outcome. */
+/** The short label for a problem row's outcome. */
 export function outcomeLabel(row: ItemEditRowView): string | null {
     switch (row.outcome) {
-        case 'unchanged': return 'Already in place';
         case 'skipped': return 'Not found';
         case 'failed': return 'Failed';
         default: return null;
@@ -72,14 +78,14 @@ export function outcomeLabel(row: ItemEditRowView): string | null {
 }
 
 /**
- * An item row's headline and its secondary text. A regular item leads with
- * its title (the row model's subtitle) and keeps "Smith 2021" beside it; a
- * note or attachment leads with its own title.
+ * An item row ready to render. An item the library no longer has carries its
+ * id as its name; it reads as "Item ABCD1234" instead.
  */
-export function itemEditRowText(item: ItemRowView): { title: string; meta: string | null } {
-    const isChild = item.item_type === 'note' || item.item_type === 'attachment';
-    if (!isChild && item.subtitle) return { title: item.subtitle, meta: item.display_name };
-    return { title: item.display_name, meta: null };
+export function itemRowForDisplay(item: ItemRowView): ItemRowView {
+    const id = `${item.library_ref ?? item.library_id}-${item.zotero_key}`;
+    const name = item.display_name?.trim();
+    if (name && name !== id && name !== item.zotero_key) return item;
+    return { ...item, display_name: `Item ${item.zotero_key}` };
 }
 
 /** A collection row's portable id, which item rows' add/remove lists use. */
@@ -95,14 +101,47 @@ export function collectionNames(view: ItemCollectionEditsView): Map<string, stri
     return new Map(view.collections.map((row) => [collectionRowId(row), row.collection.name]));
 }
 
-/** A collection's parent path ("Dissertation /") and its own name, for a two-tone label. */
+/** A collection's parent path ("Dissertation / Chapters") and its own name. */
 export function splitCollectionPath(row: CollectionEditRowView): { parent: string | null; name: string } {
     const name = row.collection.name;
     const path = row.path?.trim();
     if (!path || path === name) return { parent: null, name };
     const suffix = ` / ${name}`;
-    if (path.endsWith(suffix)) return { parent: `${path.slice(0, -suffix.length)} /`, name };
+    if (path.endsWith(suffix)) return { parent: path.slice(0, -suffix.length), name };
     return { parent: null, name: path };
+}
+
+/**
+ * Collections under one parent, which the card states once. A top-level
+ * collection is a group of its own with no parent. Groups keep the order of
+ * their first collection.
+ */
+export interface CollectionGroup {
+    key: string;
+    parent: string | null;
+    rows: CollectionEditRowView[];
+}
+
+export function groupCollectionRows(rows: readonly CollectionEditRowView[]): CollectionGroup[] {
+    const groups: CollectionGroup[] = [];
+    const byParent = new Map<string, CollectionGroup>();
+    for (const row of rows) {
+        const { parent } = splitCollectionPath(row);
+        if (!parent) {
+            groups.push({ key: `top:${collectionRowId(row)}`, parent: null, rows: [row] });
+            continue;
+        }
+        const key = `${row.collection.library_ref ?? row.collection.library_id ?? ''}:${parent}`;
+        const group = byParent.get(key);
+        if (group) {
+            group.rows.push(row);
+        } else {
+            const created = { key, parent, rows: [row] };
+            byParent.set(key, created);
+            groups.push(created);
+        }
+    }
+    return groups;
 }
 
 /** The items a collection row stands for: those added to it, then those removed from it. */
@@ -120,7 +159,7 @@ export function itemsForCollection(view: ItemCollectionEditsView, collectionId: 
     return { added, removed };
 }
 
-/** Counted collection names, most first: "Inbox (5), Reading (2)" or just "Inbox". */
+/** Counted collection names, most first. */
 export interface CollectionTally {
     name: string;
     count: number;
@@ -167,7 +206,7 @@ export function collectionMoves(view: ItemCollectionEditsView): Map<string, { fr
 }
 
 /**
- * "from Inbox", "from Inbox and Reading", "from Inbox and 2 more". `total`
+ * "from Inbox", "to Methods and Reading", "from Inbox and 2 more". `total`
  * is the count of the row's own direction: a partial move names its count
  * ("5 from Inbox").
  */
@@ -180,13 +219,36 @@ export function moveLabel(direction: 'from' | 'to', tallies: readonly Collection
             ? `${tallies[0].name} and ${tallies[1].name}`
             : `${tallies[0].name} and ${tallies.length - 1} more`;
     const prefix = tallies.length === 1 && moved < total ? `${moved} ` : '';
-    return `${prefix}${direction === 'from' ? 'moved from' : 'moved to'} ${names}`;
+    return `${prefix}${direction} ${names}`;
 }
 
-/** Share of the card's items a tag change covers, 0–1, for the chip's fill. */
-export function tagShare(count: number | undefined, itemCount: number): number {
-    if (!count || itemCount <= 0) return 0;
-    return Math.min(1, count / itemCount);
+/** A tag card's summary: the tags it creates, the existing tags it adds, and the tags it removes. */
+export interface TagSummaryGroups {
+    created: TagEditRowView[];
+    existing: TagEditRowView[];
+    removed: TagEditRowView[];
+}
+
+/**
+ * The card's tags in summary lines, each most-used first. Near-duplicates of
+ * an existing tag lead the created line, so a fold never hides one.
+ */
+export function tagSummaryGroups(view: ItemTagEditsView): TagSummaryGroups {
+    const similar = (tag: TagEditRowView) => Number((tag.similar_to?.length ?? 0) > 0);
+    const byCount = (key: 'added' | 'removed') => (a: TagEditRowView, b: TagEditRowView) =>
+        similar(b) - similar(a) || (b[key] ?? 0) - (a[key] ?? 0) || a.name.localeCompare(b.name);
+    const added = view.tags.filter((tag) => (tag.added ?? 0) > 0);
+    return {
+        created: added.filter((tag) => tag.new).sort(byCount('added')),
+        existing: added.filter((tag) => !tag.new).sort(byCount('added')),
+        removed: view.tags.filter((tag) => (tag.removed ?? 0) > 0).sort(byCount('removed')),
+    };
+}
+
+/** Whether a tag card removes any tag: then its counts and items carry +/− signs. */
+export function tagCardRemoves(view: ItemTagEditsView): boolean {
+    return view.tags.some((tag) => (tag.removed ?? 0) > 0)
+        || view.items.some((row) => !row.outcome && (row.remove?.length ?? 0) > 0);
 }
 
 /** The `result_data` fields an applied item-edit card reads. */

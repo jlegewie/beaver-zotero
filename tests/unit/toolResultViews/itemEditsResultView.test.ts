@@ -20,10 +20,14 @@ import {
 import {
     appliedItemEditsView,
     collectionMoves,
+    groupCollectionRows,
     itemEditsDisplayStatus,
+    itemRowForDisplay,
     moveLabel,
     partitionItemEditRows,
-    quietOutcomeSummary,
+    problemSummary,
+    tagCardRemoves,
+    tagSummaryGroups,
     splitCollectionPath,
 } from '../../../react/components/agentRuns/toolResultViews/itemEditsDisplay';
 import { hasRenderableResult } from '../../../react/components/agentRuns/ToolResultView';
@@ -106,17 +110,18 @@ describe('item-edit display helpers', () => {
         expect(itemEditsDisplayStatus('applied', undefined)).toBe('applied');
     });
 
-    it('separates quiet rows and summarizes them', () => {
-        const rows = [row('A', 'a', { add: ['x'] }), row('B', 'b', { outcome: 'unchanged' }), row('C', 'c', { outcome: 'skipped' }), row('D', 'd', { outcome: 'unchanged' })];
-        const { changing, quiet } = partitionItemEditRows(rows);
-        expect(changing).toHaveLength(1);
-        expect(quietOutcomeSummary(quiet)).toBe('2 already in place · 1 not found');
+    it('leaves out items already in place and summarizes the problems', () => {
+        const rows = [row('A', 'a', { add: ['x'] }), row('B', 'b', { outcome: 'unchanged' }), row('C', 'c', { outcome: 'skipped' }), row('D', 'd', { outcome: 'failed', error: 'read-only' })];
+        const { changing, problems } = partitionItemEditRows(rows);
+        expect(changing.map((entry) => entry.item.zotero_key)).toEqual(['A']);
+        expect(problems.map((entry) => entry.item.zotero_key)).toEqual(['C', 'D']);
+        expect(problemSummary(problems)).toBe('1 not found · 1 failed');
     });
 
     it('reads moves in both directions', () => {
         const moves = collectionMoves(collectionView);
-        expect(moveLabel('from', moves.get('u-METH0001')!.from, 3)).toBe('2 moved from Inbox');
-        expect(moveLabel('to', moves.get('u-INBX0001')!.to, 2)).toBe('moved to Methods');
+        expect(moveLabel('from', moves.get('u-METH0001')!.from, 3)).toBe('2 from Inbox');
+        expect(moveLabel('to', moves.get('u-INBX0001')!.to, 2)).toBe('to Methods');
     });
 
     it('rebuilds a pending view from what a later apply recorded', () => {
@@ -148,9 +153,52 @@ describe('item-edit display helpers', () => {
         ]);
     });
 
-    it('splits a path into its muted parent and the name', () => {
-        expect(splitCollectionPath(collectionView.collections[0])).toEqual({ parent: 'Dissertation /', name: 'Methods' });
+    it('splits a path into its parent and the name', () => {
+        expect(splitCollectionPath(collectionView.collections[0])).toEqual({ parent: 'Dissertation', name: 'Methods' });
         expect(splitCollectionPath(collectionView.collections[1])).toEqual({ parent: null, name: 'Inbox' });
+    });
+
+    it('groups collections under their parent, in order of first appearance', () => {
+        const child = (key: string, name: string, path?: string) => ({
+            collection: { collection_id: `u-${key}`, library_id: 1, library_ref: 'u', collection_key: key, name },
+            ...(path ? { path } : {}),
+            added: 1,
+        });
+        const groups = groupCollectionRows([
+            child('A', 'Methods', 'Thesis / Methods'),
+            child('B', 'Inbox'),
+            child('C', 'Data', 'Thesis / Data'),
+        ]);
+        expect(groups.map((group) => [group.parent, group.rows.map((entry) => entry.collection.name)])).toEqual([
+            ['Thesis', ['Methods', 'Data']],
+            [null, ['Inbox']],
+        ]);
+    });
+
+    it('groups the summary into new, existing and removed tags, most-used first', () => {
+        const view = tagView([], {
+            tags: [
+                { name: 'cell atlas', added: 5, new: true },
+                { name: 'methods', added: 9 },
+                { name: 'cryo-EM', added: 3, new: true, similar_to: ['cryoEM'] },
+                { name: 'genetics', added: 12 },
+                { name: 'to-read', removed: 6 },
+                { name: 'idle' },
+            ],
+        });
+        const groups = tagSummaryGroups(view);
+        expect(groups.created.map((tag) => tag.name)).toEqual(['cryo-EM', 'cell atlas']);
+        expect(groups.existing.map((tag) => tag.name)).toEqual(['genetics', 'methods']);
+        expect(groups.removed.map((tag) => tag.name)).toEqual(['to-read']);
+        expect(tagCardRemoves(view)).toBe(true);
+        expect(tagCardRemoves(tagView([], { tags: [{ name: 'methods', added: 9 }] }))).toBe(false);
+    });
+
+    it('names an item the library no longer has by its key', () => {
+        const missing = { kind: 'item' as const, library_id: 1, library_ref: 'u', zotero_key: 'ZZZZ9999', display_name: 'u-ZZZZ9999' };
+        expect(itemRowForDisplay(missing).display_name).toBe('Item ZZZZ9999');
+        const present = row('A', 'a').item;
+        expect(itemRowForDisplay(present)).toBe(present);
     });
 });
 
@@ -158,37 +206,59 @@ describe('ItemTagEditsResultView', () => {
     const render = (view: ItemTagEditsView, status?: any) =>
         renderToStaticMarkup(React.createElement(ItemTagEditsResultView, { view, status }));
 
-    it('shows tag chips with counts, the new badge, a similar hint and removals', () => {
-        const items = Array.from({ length: 24 }, (_, index) => row(`K${String(index).padStart(7, '0')}`, `Paper ${index}`, { add: ['built environment'] }));
-        const html = render(tagView(items));
-        expect(html).toContain('built environment');
-        expect(html).toContain('×17');
-        expect(html).toContain('--item-edit-share:71%');
-        expect(html).toContain('item-edit-badge">new<');
-        expect(html).toContain('is new · similar: ');
-        expect(html).toContain('item-edit-tag--remove');
-        expect(html).toContain('Adds to 17 of 24 items');
-        // Folded after eight rows, with the rest behind a button.
-        expect(html.match(/class="item-edit-row"/g)).toHaveLength(8);
+    it('sums up the tags as chips in labelled groups, lists papers with their tags as text, and folds after eight', () => {
+        const items = Array.from({ length: 24 }, (_, index) => row(`K${String(index).padStart(7, '0')}`, `Paper ${index}`, { add: ['built environment', 'Air Pollution'] }));
+        const html = render(tagView(items, {
+            tags: [{ name: 'built environment', added: 24 }, { name: 'Air Pollution', added: 24, new: true, similar_to: ['air pollution'] }],
+        }));
+        expect(html.match(/class="item-edit-item"/g)).toHaveLength(8);
+        expect(html).toContain('Paper 0');
+        expect(html).toContain('Smith 2021');
+        expect(html).toContain('<dt class="item-edit-summary__label">New</dt>');
+        expect(html).toContain('<dt class="item-edit-summary__label">Existing</dt>');
+        expect(html).not.toContain('>Removed</dt>');
+        expect(html).toContain('<span class="item-edit-chip" title="Adds to 24 items"><span class="item-edit-chip__name" dir="auto">built environment</span></span>');
+        expect(html).toContain('<span dir="auto">built environment, Air Pollution</span>');
+        expect(html).toContain('item-edit-change__icon');
+        expect(html).not.toContain('item-edit-change__sign');
         expect(html).toContain('Show 16 more items');
+        // The near-duplicate carries a warning sign, spelled out on hover and for screen readers.
+        expect(html).toContain('item-edit-chip__warn');
+        expect(html).toContain('Similar to the existing tag “air pollution”');
     });
 
-    it('lists an item\'s own changes and keeps quiet rows collapsed', () => {
+    it('folds a large summary group behind "+N more"', () => {
+        const tags = Array.from({ length: 40 }, (_, index) => ({ name: `tag ${index}`, added: 1, new: true }));
+        const html = render(tagView([row('A', 'a', { add: tags.map((tag) => tag.name) }), row('B', 'b', { add: ['tag 0'] })], { tags }));
+        expect(html).toContain('+20 more');
+        expect(html).not.toContain('>Existing</dt>');
+    });
+
+    it('signs additions and removals on a card that removes tags, and shows only problems among the quiet rows', () => {
         const html = render(tagView([
             row('AAAA1111', 'Walkable cities', { add: ['to-read'], remove: ['inbox'] }),
             row('BBBB2222', 'Clean air', { add: ['to-read'] }),
             row('CCCC3333', 'Untouched', { outcome: 'unchanged' }),
-        ]));
-        expect(html).toContain('Walkable cities');
-        expect(html).toContain('Smith 2021');
-        expect(html).toContain('item-edit-mark--remove');
-        expect(html).toContain('1 already in place');
+            row('DDDD4444', 'Locked', { outcome: 'failed', error: 'The library is read-only.' }),
+        ], { tags: [{ name: 'to-read', added: 2 }, { name: 'inbox', removed: 1 }] }));
+        expect(html).toContain('item-edit-change__sign item-edit-add');
+        expect(html).toContain('item-edit-change__sign item-edit-remove');
+        expect(html).toContain('<span class="item-edit-change__removed" dir="auto">inbox</span>');
+        expect(html).not.toContain('item-edit-change__icon');
+        // The summary lists the removed tags on their own line.
+        expect(html).toContain('<dt class="item-edit-summary__label">Removed</dt>');
+        expect(html).toContain('item-edit-summary__tags item-edit-summary__tags--removed');
         expect(html).not.toContain('Untouched');
+        expect(html).not.toContain('already in place');
+        // A failure opens its row and says why.
+        expect(html).toContain('1 failed');
+        expect(html).toContain('Locked');
+        expect(html).toContain('The library is read-only.');
     });
 
     it('speaks in the past tense once applied and dims a rejected card', () => {
         const view = tagView([row('A', 'a', { add: ['x'] }), row('B', 'b', { add: ['x'] })], { tags: [{ name: 'x', added: 2 }] });
-        expect(render(view, 'applied')).toContain('Added to 2 of 2 items');
+        expect(render(view, 'applied')).toContain('added: ');
         expect(render(view, 'rejected')).toContain('item-edits-card--inactive');
     });
 });
@@ -197,17 +267,25 @@ describe('ItemCollectionEditsResultView', () => {
     const render = (view: ItemCollectionEditsView) =>
         renderToStaticMarkup(React.createElement(ItemCollectionEditsResultView, { view }));
 
-    it('shows one row per collection with its path, counts and move, collapsed', () => {
+    it('states a parent once and opens a small card to its items', () => {
         const html = render(collectionView);
-        expect(html).toContain('Dissertation /');
+        expect(html).toContain('item-edit-parent__name" dir="auto">Dissertation<');
         expect(html).toContain('Methods');
         expect(html).toContain('+3');
         expect(html).toContain('−2');
-        expect(html).toContain('2 moved from Inbox');
-        expect(html).toContain('moved to Methods');
+        expect(html).toContain('2 from Inbox');
+        expect(html).toContain('to Methods');
+        expect(html).not.toContain('aria-expanded="false"');
+        expect(html).toContain('Walkable cities');
+        expect(html).toContain('Show in library');
+        expect(html).not.toContain('already in place');
+    });
+
+    it('starts a large card closed', () => {
+        const items = Array.from({ length: 12 }, (_, index) => row(`K${String(index).padStart(7, '0')}`, `Paper ${index}`, { add: ['u-METH0001'] }));
+        const html = render({ ...collectionView, item_count: 12, collections: [{ ...collectionView.collections[0], added: 12 }, { ...collectionView.collections[1], added: 0, removed: 0 }], items });
         expect(html).toContain('aria-expanded="false"');
-        expect(html).not.toContain('Walkable cities');
-        expect(html).toContain('1 already in place');
+        expect(html).not.toContain('Paper 0');
     });
 
     it('labels the added and removed lists of a collection that both gains and loses items', () => {
@@ -222,9 +300,17 @@ describe('ItemCollectionEditsResultView', () => {
         expect(html).toMatch(/Adding<\/div>.*Gains.*Removing<\/div>.*Loses/s);
     });
 
-    it('opens a lone destination to its items', () => {
-        const html = render({ ...collectionView, collections: [collectionView.collections[0]] });
-        expect(html).toContain('aria-expanded="true"');
-        expect(html).toContain('Walkable cities');
+    it('gives a single item the same rows as any card', () => {
+        const html = render({
+            ...collectionView,
+            item_count: 1,
+            items: [row('AAAA1111', 'Walkable cities', { add: ['u-METH0001'], remove: ['u-INBX0001'] })],
+            collections: [{ ...collectionView.collections[0], added: 1 }, { ...collectionView.collections[1], removed: 1 }],
+        });
+        // Both rows open, so the item shows under each collection.
+        expect(html.match(/Walkable cities/g)).toHaveLength(2);
+        expect(html.match(/aria-expanded="true"/g)).toHaveLength(2);
+        expect(html).toContain('+1');
+        expect(html).toContain('−1');
     });
 });

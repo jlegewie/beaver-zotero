@@ -1878,167 +1878,63 @@
 }
 
 /* Item-edit cards (edit_item_tags, edit_item_collections): one card per job.
-   A summary first (tag chips, or one row per collection), then the items.
-   Rows are full-bleed buttons divided by hairlines, as in item lists. */
+   A list of rows divided by hairlines. A target row (a collection, the items
+   that failed) has a chevron, an icon, a name and signed counts, and opens to
+   its items, which sit under its name. A tag card lists its papers at the
+   card's edge, each with its tag changes as chips. Items are the standard
+   item row. Only the +/− signs and counts carry colour. */
 [id^="beaver-pane-"] .item-edits-card {
+    --item-edit-pad: 0.75rem;
+    --item-edit-chevron: 0.75rem;
+    --item-edit-chevron-gap: 0.375rem;
+    --item-edit-icon: 16px;
+    --item-edit-icon-gap: 0.625rem;
+    --item-edit-line: 1.25rem;
+    --item-edit-add: #117a49;
+    --item-edit-remove: #b82a29;
+    --item-edit-warn: #b25e00;
     display: flex;
     flex-direction: column;
     min-width: 0;
-    padding-top: 0.25rem;
+}
+
+@media (prefers-color-scheme: dark) {
+    [id^="beaver-pane-"] .item-edits-card {
+        --item-edit-add: #4cc38a;
+        --item-edit-remove: #f47c7c;
+        --item-edit-warn: #e8a13c;
+    }
 }
 
 [id^="beaver-pane-"] .item-edits-card--inactive {
     opacity: 0.6;
 }
 
-[id^="beaver-pane-"] .item-edits-section {
-    padding: 0.375rem 0.75rem 0.5rem;
+[id^="beaver-pane-"] .item-edit-rows,
+[id^="beaver-pane-"] .item-edit-items {
     min-width: 0;
-}
-
-[id^="beaver-pane-"] .item-edits-section--items,
-[id^="beaver-pane-"] .item-edits-section--collections {
-    padding: 0.375rem 0 0;
-}
-
-[id^="beaver-pane-"] .item-edits-section--items .item-edits-section-label,
-[id^="beaver-pane-"] .item-edits-section--collections .item-edits-section-label {
-    padding: 0 0.75rem;
-}
-
-[id^="beaver-pane-"] .item-edits-section-label {
-    margin-bottom: 0.375rem;
-    font-size: 0.75rem;
-    font-weight: 500;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--fill-tertiary);
-}
-
-/* Tag chips. The 2px meter along an added tag's foot is the share of the
-   card's items that gain it, so a tag on most items reads at a glance. */
-[id^="beaver-pane-"] .item-edit-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.3rem;
     margin: 0;
     padding: 0;
     list-style: none;
 }
 
-[id^="beaver-pane-"] .item-edit-tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    max-width: 100%;
-    min-width: 0;
-    padding: 0.125rem 0.5rem 0.2rem;
-    border: 1px solid transparent;
-    border-radius: var(--beaver-radius-md, 6px);
-    font-size: 0.85rem;
-    line-height: 1.35;
-    color: var(--fill-primary);
-    background-color: var(--fill-quinary);
+[id^="beaver-pane-"] .item-edit-rows > li + li,
+[id^="beaver-pane-"] .item-edit-rows--nested > li {
+    border-top: 1px solid var(--beaver-border-subtle);
 }
 
-[id^="beaver-pane-"] .item-edit-tag--add {
-    background-image: linear-gradient(var(--accent-blue), var(--accent-blue));
-    background-size: var(--item-edit-share, 0%) 2px;
-    background-position: left bottom;
-    background-repeat: no-repeat;
+/* Collections under a shared parent sit one step in. */
+[id^="beaver-pane-"] .item-edit-rows--nested {
+    --item-edit-indent: 1rem;
 }
 
-[id^="beaver-pane-"] .item-edit-tag--remove {
-    background-color: transparent;
-    border-style: dashed;
-    border-color: var(--tag-red-tertiary);
-    color: var(--fill-secondary);
-}
-
-[id^="beaver-pane-"] .item-edit-tag__sign {
-    flex: none;
-    font-weight: 600;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-tag--remove .item-edit-tag__sign {
-    color: var(--tag-red-primary);
-}
-
-[id^="beaver-pane-"] .item-edit-tag__name {
-    min-width: 0;
-    max-width: 16rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-[id^="beaver-pane-"] .item-edit-tag--remove .item-edit-tag__name {
-    text-decoration: line-through;
-}
-
-[id^="beaver-pane-"] .item-edit-tag__count {
-    flex: none;
-    font-size: 0.8rem;
-    font-variant-numeric: tabular-nums;
-    color: var(--fill-secondary);
-}
-
-[id^="beaver-pane-"] .item-edit-badge {
-    flex: none;
-    padding: 0 0.3rem;
-    border-radius: var(--beaver-radius-pill, 999px);
-    font-size: 0.7rem;
-    font-weight: 500;
-    line-height: 1.45;
-    color: var(--accent-blue);
-    background-color: var(--tag-blue-quarternary);
-}
-
-/* "Air Pollution is new · similar: air pollution" */
-[id^="beaver-pane-"] .item-edits-hints {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    margin: 0;
-    padding: 0 0.75rem 0.5rem;
-    list-style: none;
-}
-
-[id^="beaver-pane-"] .item-edits-hint {
-    display: flex;
-    align-items: baseline;
-    gap: 0.375rem;
-    min-width: 0;
-    font-size: 0.8rem;
-    color: var(--fill-secondary);
-}
-
-[id^="beaver-pane-"] .item-edits-hint__icon {
-    flex: none;
-    align-self: center;
-    color: var(--tag-orange-primary);
-}
-
-/* Item rows. */
-[id^="beaver-pane-"] .item-edit-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    border-top: 1px solid var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .item-edit-row + .item-edit-row {
-    border-top: 1px solid var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .item-edit-row__button,
-[id^="beaver-pane-"] .item-edits-more,
-[id^="beaver-pane-"] .item-edits-quiet__toggle,
-[id^="beaver-pane-"] .item-edit-collection__toggle,
-[id^="beaver-pane-"] .item-edit-collection__reveal {
+[id^="beaver-pane-"] .item-edit-target__toggle,
+[id^="beaver-pane-"] .item-edit-target__reveal,
+[id^="beaver-pane-"] .item-edit-link,
+[id^="beaver-pane-"] .item-edit-fold {
     appearance: none;
     margin: 0;
+    padding: 0;
     border: 0;
     background: transparent;
     color: inherit;
@@ -2047,297 +1943,395 @@
     cursor: pointer;
 }
 
-[id^="beaver-pane-"] .item-edit-row__button {
+/* Target rows. The toggle stretches over the whole header, so the row opens
+   from anywhere; the reveal button sits above it. */
+[id^="beaver-pane-"] .item-edit-target__header {
+    position: relative;
     display: flex;
     align-items: flex-start;
-    gap: 0.5rem;
-    width: 100%;
     min-width: 0;
-    padding: 0.4rem 0.75rem;
+    padding: 0.375rem var(--item-edit-pad) 0.375rem calc(var(--item-edit-pad) + var(--item-edit-indent, 0px));
 }
 
-[id^="beaver-pane-"] .item-edit-row__button:hover,
-[id^="beaver-pane-"] .item-edits-more:hover,
-[id^="beaver-pane-"] .item-edits-quiet__toggle:hover,
-[id^="beaver-pane-"] .item-edit-collection__toggle:hover {
-    background-color: var(--fill-quinary);
+[id^="beaver-pane-"] .item-edit-target__header--interactive:hover,
+[id^="beaver-pane-"] .item-edit-fold:hover {
+    background-color: var(--beaver-fill-hover);
 }
 
-[id^="beaver-pane-"] .item-edit-row__button:focus-visible,
-[id^="beaver-pane-"] .item-edits-more:focus-visible,
-[id^="beaver-pane-"] .item-edits-quiet__toggle:focus-visible,
-[id^="beaver-pane-"] .item-edit-collection__toggle:focus-visible,
-[id^="beaver-pane-"] .item-edit-collection__reveal:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 1px var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-row__icon {
-    flex: none;
-    display: flex;
-    margin-top: 0.1rem;
-}
-
-[id^="beaver-pane-"] .item-edit-row__body {
-    flex: 1 1 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    min-width: 0;
-}
-
-[id^="beaver-pane-"] .item-edit-row__headline {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    min-width: 0;
-}
-
-[id^="beaver-pane-"] .item-edit-row__title {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.925rem;
-    color: var(--fill-primary);
-}
-
-[id^="beaver-pane-"] .item-edit-row__meta {
-    flex: 0 1 auto;
-    max-width: 40%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.8rem;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-row__outcome {
-    flex: none;
-    font-size: 0.75rem;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-row__outcome--failed,
-[id^="beaver-pane-"] .item-edit-row__error {
-    color: var(--tag-red-primary);
-}
-
-[id^="beaver-pane-"] .item-edit-row__error {
-    font-size: 0.8rem;
-}
-
-[id^="beaver-pane-"] .item-edit-row--quiet .item-edit-row__title {
-    color: var(--fill-secondary);
-}
-
-[id^="beaver-pane-"] .item-edit-row__changes {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.15rem 0.6rem;
-    min-width: 0;
-    font-size: 0.8rem;
-}
-
-[id^="beaver-pane-"] .item-edit-mark {
-    display: inline-flex;
-    gap: 0.1rem;
-    min-width: 0;
-    max-width: 100%;
-    color: var(--fill-secondary);
-}
-
-[id^="beaver-pane-"] .item-edit-mark__sign {
-    flex: none;
-    font-weight: 600;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-mark--remove .item-edit-mark__sign {
-    color: var(--tag-red-primary);
-}
-
-[id^="beaver-pane-"] .item-edit-mark__label {
-    min-width: 0;
-    max-width: 14rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-[id^="beaver-pane-"] .item-edit-mark--remove .item-edit-mark__label {
-    text-decoration: line-through;
-}
-
-/* "Show 16 more items", and the quiet rows' disclosure. */
-[id^="beaver-pane-"] .item-edits-more,
-[id^="beaver-pane-"] .item-edits-quiet__toggle {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    width: 100%;
-    padding: 0.375rem 0.75rem;
-    border-top: 1px solid var(--fill-quinary);
-    font-size: 0.8rem;
-    color: var(--fill-secondary);
-}
-
-[id^="beaver-pane-"] .item-edits-more__icon {
-    flex: none;
-    font-size: 0.75rem;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edits-quiet .item-edit-list {
-    border-top-style: dashed;
-}
-
-[id^="beaver-pane-"] .item-edits-empty {
-    padding: 0.5rem 0.75rem;
-    font-size: 0.85rem;
-    color: var(--fill-secondary);
-}
-
-/* Collection rows: chevron, folder, the path with its parent muted (it
-   gives way first when the row is narrow), the move, and +n / −n. */
-[id^="beaver-pane-"] .item-edit-collections {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    border-top: 1px solid var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection + .item-edit-collection {
-    border-top: 1px solid var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection__header {
-    display: flex;
-    align-items: stretch;
-    min-width: 0;
-}
-
-[id^="beaver-pane-"] .item-edit-collection__toggle {
-    flex: 1 1 auto;
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    min-width: 0;
-    padding: 0.45rem 0.5rem 0.45rem 0.75rem;
-}
-
-[id^="beaver-pane-"] .item-edit-collection__chevron {
-    flex: none;
-    font-size: 0.75rem;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection__icon {
-    flex: none;
-    display: flex;
-}
-
-[id^="beaver-pane-"] .item-edit-collection__text {
-    flex: 1 1 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 0.1rem;
-    min-width: 0;
-}
-
-[id^="beaver-pane-"] .item-edit-collection__path {
-    display: flex;
-    min-width: 0;
-    white-space: nowrap;
-    font-size: 0.925rem;
-}
-
-[id^="beaver-pane-"] .item-edit-collection__parent {
-    flex: 0 1000 auto;
-    min-width: 1.5rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection__name {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    color: var(--fill-primary);
-}
-
-/* Trailing spaces collapse at the parent's clipped edge, so the gap is a margin. */
-[id^="beaver-pane-"] .item-edit-collection__parent + .item-edit-collection__name {
-    margin-left: 0.3em;
-}
-
-[id^="beaver-pane-"] .item-edit-collection__move {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.78rem;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection__counts {
-    flex: none;
-    display: flex;
-    gap: 0.4rem;
-    font-size: 0.85rem;
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-}
-
-[id^="beaver-pane-"] .item-edit-count--add {
-    color: var(--fill-primary);
-}
-
-[id^="beaver-pane-"] .item-edit-count--remove {
-    color: var(--fill-secondary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection__reveal {
+[id^="beaver-pane-"] .item-edit-target__chevron {
     flex: none;
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 1.75rem;
-    margin-right: 0.375rem;
+    width: var(--item-edit-chevron);
+    height: var(--item-edit-line);
+    margin-right: var(--item-edit-chevron-gap);
+    font-size: 0.75rem;
+    color: var(--fill-secondary);
+    transition: transform 0.12s ease;
+}
+
+[id^="beaver-pane-"] .item-edit-target--open > .item-edit-target__header .item-edit-target__chevron {
+    transform: rotate(90deg);
+}
+
+[id^="beaver-pane-"] .item-edit-target__icon {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--item-edit-icon);
+    height: var(--item-edit-line);
+    margin-right: var(--item-edit-icon-gap);
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-target--warn .item-edit-target__icon {
+    font-size: 0.95rem;
+    color: var(--item-edit-warn);
+}
+
+[id^="beaver-pane-"] .item-edit-target__main {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+[id^="beaver-pane-"] .item-edit-target__line {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    height: var(--item-edit-line);
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle,
+[id^="beaver-pane-"] .item-edit-target__label {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle:focus-visible,
+[id^="beaver-pane-"] .item-edit-target__reveal:focus-visible,
+[id^="beaver-pane-"] .item-edit-link:focus-visible,
+[id^="beaver-pane-"] .item-edit-fold:focus-visible {
+    outline: none;
+}
+
+[id^="beaver-pane-"] .item-edit-target__toggle:focus-visible::after,
+[id^="beaver-pane-"] .item-edit-fold:focus-visible,
+[id^="beaver-pane-"] .item-edit-target__reveal:focus-visible,
+[id^="beaver-pane-"] .item-edit-link:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-target__name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.925rem;
+    line-height: var(--item-edit-line);
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-target__sub {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-counts {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: var(--item-edit-line);
+    padding-left: 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+[id^="beaver-pane-"] .item-edit-add {
+    color: var(--item-edit-add);
+}
+
+[id^="beaver-pane-"] .item-edit-remove {
+    color: var(--item-edit-remove);
+}
+
+/* Reveal a collection: an arrow right after its name on hover or focus,
+   and a labelled link at the foot of the opened row. */
+[id^="beaver-pane-"] .item-edit-target__reveal {
+    position: relative;
+    z-index: 1;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.15rem;
+    height: 1.15rem;
     border-radius: var(--beaver-radius-sm, 4px);
-    color: var(--fill-tertiary);
+    font-size: 0.8rem;
+    color: var(--fill-secondary);
     opacity: 0;
 }
 
-[id^="beaver-pane-"] .item-edit-collection__header:hover .item-edit-collection__reveal,
-[id^="beaver-pane-"] .item-edit-collection__reveal:focus-visible {
+[id^="beaver-pane-"] .item-edit-target__header:hover .item-edit-target__reveal,
+[id^="beaver-pane-"] .item-edit-target__reveal:focus-visible {
     opacity: 1;
 }
 
-[id^="beaver-pane-"] .item-edit-collection__reveal:hover {
+[id^="beaver-pane-"] .item-edit-target__reveal:hover {
     color: var(--fill-primary);
-    background-color: var(--fill-quinary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection__direction {
-    padding: 0.375rem 0.75rem 0.125rem 2.25rem;
-    font-size: 0.72rem;
-    font-weight: 500;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--fill-tertiary);
-}
-
-[id^="beaver-pane-"] .item-edit-collection__items .item-edit-row__button {
-    padding-left: 2.25rem;
+    background-color: var(--beaver-fill-hover);
 }
 
 @media (hover: none) {
-    [id^="beaver-pane-"] .item-edit-collection__reveal {
+    [id^="beaver-pane-"] .item-edit-target__reveal {
         opacity: 1;
+    }
+}
+
+[id^="beaver-pane-"] .item-edit-target__panel {
+    padding-bottom: 0.25rem;
+}
+
+/* "Adding" / "Removing", when an opened collection both gains and loses items. */
+[id^="beaver-pane-"] .item-edit-direction {
+    padding: 0.25rem var(--item-edit-pad) 0
+        calc(var(--item-edit-pad) + var(--item-edit-indent, 0px) + var(--item-edit-chevron) + var(--item-edit-chevron-gap) + var(--item-edit-icon) + var(--item-edit-icon-gap));
+    font-size: 0.8rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-panel-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0.125rem var(--item-edit-pad);
+}
+
+[id^="beaver-pane-"] .item-edit-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.125rem 0.25rem;
+    border-radius: var(--beaver-radius-sm, 4px);
+    font-size: 0.8rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-link:hover {
+    color: var(--fill-primary);
+}
+
+/* Item rows: the standard row, its padding set so the icon lands in the
+   right column. The row keeps a 0.125rem margin before its icon. */
+[id^="beaver-pane-"] .item-edit-item > div {
+    padding-left: calc(var(--item-edit-pad) + var(--item-edit-indent, 0px) + var(--item-edit-chevron) + var(--item-edit-chevron-gap) - 0.125rem);
+    padding-right: var(--item-edit-pad);
+}
+
+[id^="beaver-pane-"] .item-edit-item--nested > div {
+    padding-top: 0.3rem;
+    padding-bottom: 0.3rem;
+    padding-left: calc(var(--item-edit-pad) + var(--item-edit-indent, 0px) + var(--item-edit-chevron) + var(--item-edit-chevron-gap) + var(--item-edit-icon) + var(--item-edit-icon-gap) - 0.125rem);
+}
+
+[id^="beaver-pane-"] .item-edit-reason {
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+    overflow-wrap: anywhere;
+}
+
+/* A tag card's papers start at the card's edge: it has no chevron column. */
+[id^="beaver-pane-"] .item-edits-card--papers .item-edit-item:not(.item-edit-item--nested) > div {
+    padding-top: 0.4rem;
+    padding-bottom: 0.4rem;
+    padding-left: calc(var(--item-edit-pad) - 0.125rem);
+}
+
+/* A paper's tags as one line of text: after a tag icon, or "+ added − removed". */
+[id^="beaver-pane-"] .item-edit-change {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.6rem;
+    min-width: 0;
+    margin-top: 0.1rem;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-change__icon {
+    flex: none;
+    align-self: center;
+    margin-right: -0.25rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-change__part {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+[id^="beaver-pane-"] .item-edit-change__sign {
+    margin-right: 0.3rem;
+    font-weight: 700;
+}
+
+[id^="beaver-pane-"] .item-edit-change__removed {
+    color: var(--item-edit-remove);
+}
+
+/* A tag card's summary: labelled groups of tag chips ("New", "Existing", "Removed"). */
+[id^="beaver-pane-"] .item-edit-summary {
+    min-width: 0;
+    padding: 0.5rem var(--item-edit-pad);
+}
+
+[id^="beaver-pane-"] .item-edit-summary__grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 0.45rem 0.75rem;
+    margin: 0;
+    font-size: 0.875rem;
+}
+
+[id^="beaver-pane-"] .item-edit-summary__label {
+    margin: 0;
+    line-height: 1.5rem;
+    color: var(--fill-secondary);
+    white-space: nowrap;
+}
+
+[id^="beaver-pane-"] .item-edit-summary__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin: 0;
+    min-width: 0;
+}
+
+[id^="beaver-pane-"] .item-edit-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0 0.45rem;
+    border-radius: var(--beaver-radius-md, 6px);
+    line-height: 1.5rem;
+    white-space: nowrap;
+    color: var(--fill-primary);
+    background-color: var(--beaver-fill-chip);
+}
+
+[id^="beaver-pane-"] .item-edit-chip__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+[id^="beaver-pane-"] .item-edit-summary__tags--removed .item-edit-chip {
+    color: var(--item-edit-remove);
+}
+
+/* A new spelling of a tag the library already has. */
+[id^="beaver-pane-"] .item-edit-chip__warn {
+    flex: none;
+    font-size: 0.85rem;
+    color: var(--item-edit-warn);
+}
+
+[id^="beaver-pane-"] .item-edit-chip--more {
+    appearance: none;
+    margin: 0;
+    border: 0;
+    font: inherit;
+    color: var(--fill-secondary);
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px var(--beaver-border-default);
+    cursor: pointer;
+}
+
+[id^="beaver-pane-"] .item-edit-chip--more:hover {
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-chip--more:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--fill-secondary);
+}
+
+/* A shared parent collection, stated once above its children. */
+[id^="beaver-pane-"] .item-edit-parent {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    padding: 0.375rem var(--item-edit-pad);
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-parent__icon {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: var(--item-edit-line);
+    margin-right: 0.375rem;
+}
+
+[id^="beaver-pane-"] .item-edit-parent__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.925rem;
+}
+
+/* "Show 41 more items": its chevron in the chevron column. */
+[id^="beaver-pane-"] .item-edit-fold {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 0.3rem var(--item-edit-pad);
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .item-edit-fold:hover {
+    color: var(--fill-primary);
+}
+
+[id^="beaver-pane-"] .item-edit-fold--open .item-edit-target__chevron {
+    transform: rotate(-90deg);
+}
+
+[id^="beaver-pane-"] .item-edits-empty {
+    padding: 0.5rem var(--item-edit-pad);
+    font-size: 0.875rem;
+    color: var(--fill-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .item-edit-target__chevron {
+        transition: none;
     }
 }
 
