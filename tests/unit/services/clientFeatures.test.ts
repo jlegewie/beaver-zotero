@@ -134,6 +134,9 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // parked cards of a resume stopped before it ran, and would answer a closed run.
 // pdf_recovery is declaration-only because only a client that renders the
 // recovery card can be named in the create_items result.
+// item_change_maps is declaration-only because only a client that validates,
+// executes, renders and undoes edit_item_tags / edit_item_collections may be
+// offered them in place of organize_items.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -175,6 +178,7 @@ const DECLARATION_ONLY_FEATURES = [
     'table_fill_trial',
     'stop_closes_parked_run',
     'pdf_recovery',
+    'item_change_maps',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every

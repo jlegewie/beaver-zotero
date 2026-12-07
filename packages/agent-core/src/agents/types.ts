@@ -277,6 +277,11 @@ export function isEmptyWriteReturn(
     if (part.tool_name === 'manage_tags') {
         return part.content.status === 'unchanged' || part.content.status === 'not_found';
     }
+    // Every item already held the requested tags or collections.
+    if (part.tool_name === 'edit_item_tags' || part.tool_name === 'edit_item_collections') {
+        return part.content.status === 'applied' && part.content.item_count === 0
+            && !part.content.failed_items && !part.content.skipped_items;
+    }
     if (part.tool_name !== 'create_items') return false;
     // v2 result: one outcome per input. Nothing to do only when every input was
     // already in the library (or repeated another input); a failure is news.

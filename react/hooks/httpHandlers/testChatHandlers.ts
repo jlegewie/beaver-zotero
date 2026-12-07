@@ -851,6 +851,8 @@ export async function handleTestUndoActionHttpRequest(request: any) {
                 await undoCreateCollectionAction(action);
                 break;
             case 'organize_items':
+            case 'edit_item_tags':
+            case 'edit_item_collections':
                 await undoOrganizeItemsAction(action);
                 break;
             case 'manage_tags':

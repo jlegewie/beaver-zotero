@@ -1,6 +1,7 @@
 import React from 'react';
 import { ToolCallPart, AgentRunStatus } from '@beaver/agent-core/agents/types';
 import { getToolBaseLabel, parseArgs } from '@beaver/agent-core/run-state/toolCallRequest';
+import { countItemEditTargets } from '@beaver/agent-core/run-state/toolResultViews';
 
 /**
  * Client-agnostic fallback for agent-action tool calls.
@@ -81,6 +82,11 @@ function summarizeArgs(toolName: string, args: Record<string, unknown>): string 
             }
             const op = typeof args.operation === 'string' ? args.operation : null;
             return op ? op.replace(/_/g, ' ') : null;
+        }
+        case 'edit_item_tags':
+        case 'edit_item_collections': {
+            const n = countItemEditTargets(args);
+            return n != null ? `${n} ${n === 1 ? 'item' : 'items'}` : null;
         }
         case 'manage_tags':
         case 'manage_collections':
