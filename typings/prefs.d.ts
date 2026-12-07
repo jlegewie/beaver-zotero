@@ -49,6 +49,7 @@ declare namespace _ZoteroTypes {
       "sidebarWidth": number;
       "deferredToolPreferences": string;
       "customInstructions": string;
+      "preferredLanguage": string;
       "googleGenerativeAiApiKey": string;
       "openAiApiKey": string;
       "anthropicApiKey": string;

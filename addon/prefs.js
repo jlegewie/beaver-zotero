@@ -91,6 +91,8 @@ pref("deferredToolPreferences", "");
 
 // AI settings
 pref("customInstructions", "");
+// BCP 47 tag for replies the user typed no message for; empty follows Zotero's interface language
+pref("preferredLanguage", "");
 pref("googleGenerativeAiApiKey", "");
 pref("openAiApiKey", "");
 pref("anthropicApiKey", "");

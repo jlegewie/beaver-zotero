@@ -104,7 +104,14 @@ export type PromptOrigin =
         action_id: string;
         requires_topic?: boolean;
         topic_label?: string | null;
+    }
+    | {
+        /** The reader's "Explain" command, sent with its built-in prompt. */
+        kind: 'reader_explain';
     };
+
+/** Origins whose `content` the client wrote, not the user. */
+export const CLIENT_AUTHORED_ORIGIN_KINDS: ReadonlySet<string> = new Set(['first_run_card', 'first_run_followup', 'reader_explain']);
 
 /** True for any run launched from a first-run onboarding surface */
 export function isFirstRunOrigin(origin: PromptOrigin | undefined | null): boolean {
@@ -174,6 +181,11 @@ export interface BeaverAgentPrompt {
     continuation?: ContinuationRef;
     /** Custom system instructions for this request */
     custom_instructions?: string;
+    /**
+     * Language for replies, notes and annotation comments when the user typed
+     * no message of their own, as a BCP 47 tag (e.g. 'de', 'zh-CN').
+     */
+    action_language?: string;
     /** Where this prompt came from */
     origin?: PromptOrigin;
     /** Saved actions invoked as /command tokens in `content` */

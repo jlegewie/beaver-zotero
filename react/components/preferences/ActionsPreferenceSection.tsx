@@ -14,6 +14,7 @@ import { getActionCommand } from "@beaver/agent-ui/composer/slashCommands";
 import { isBuiltinAction, getActionCustomizations, getHiddenBuiltinActions, hasOldCustomPrompts } from "../../types/actionStorage";
 import ActionCard from "./ActionCard";
 import HomeActionsSetting from "./HomeActionsSetting";
+import PreferredLanguageSetting from "./PreferredLanguageSetting";
 import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
 import { MenuItem } from "@beaver/agent-ui/primitives/ContextMenu";
 import {DocLink, PageHeader, SectionLabel, SettingsGroup, SettingsRow} from "./components/SettingsElements";
@@ -246,6 +247,8 @@ const ActionsPreferenceSection: React.FC = () => {
                     }
                 />
             </SettingsGroup>
+
+            <PreferredLanguageSetting />
 
             <SectionLabel
                 actions={
