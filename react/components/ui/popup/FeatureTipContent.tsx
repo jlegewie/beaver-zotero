@@ -29,7 +29,7 @@ const FeatureTipContent: React.FC<FeatureTipContentProps> = ({ tipId, onDismiss 
                 <IconButton icon={CancelIcon} variant="ghost-secondary" onClick={onDismiss} ariaLabel="Dismiss" />
             </div>
 
-            <div className="font-color-secondary text-base">{typeof tip.text === 'function' ? tip.text() : tip.text}</div>
+            <div className="font-color-secondary text-base">{tip.text}</div>
 
             {Showcase && <Showcase />}
 

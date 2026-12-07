@@ -43,6 +43,9 @@ export function isNonEnglishZoteroLocale(): boolean {
     return !!locale && !/^en(-|$)/i.test(locale);
 }
 
+/** The tag the tip's "English" choice stores; the dropdown lists English by region. */
+export const ENGLISH_LANGUAGE_TAG = 'en-US';
+
 type DisplayNamesCtor = new (locales: string[], options: { type: 'language' }) => { of(code: string): string | undefined };
 
 /** Names Intl renders with a region where the script is what matters. */
@@ -51,13 +54,30 @@ const NAME_OVERRIDES: Record<string, string> = {
     'zh-TW': 'Traditional Chinese',
 };
 
-function intlLanguageName(tag: string): string | undefined {
+/** Script tags Intl names as "简体中文" / "繁體中文" in their own language. */
+const NATIVE_NAME_CODES: Record<string, string> = {
+    'zh-CN': 'zh-Hans',
+    'zh-TW': 'zh-Hant',
+};
+
+function intlLanguageName(tag: string, displayLocale = 'en'): string | undefined {
     try {
         const DisplayNames = (Intl as unknown as { DisplayNames?: DisplayNamesCtor }).DisplayNames;
-        return DisplayNames ? new DisplayNames(['en'], { type: 'language' }).of(tag) || undefined : undefined;
+        return DisplayNames ? new DisplayNames([displayLocale], { type: 'language' }).of(tag) || undefined : undefined;
     } catch {
         return undefined; // malformed tag
     }
+}
+
+/** The offered tag closest to `tag` ('ja-JP' → 'ja', 'sr-Latn-RS' → 'sr-Latn'), if any. */
+function closestListedTag(tag: string): string | undefined {
+    const parts = tag.split('-');
+    for (let n = parts.length; n > 0; n--) {
+        const prefix = parts.slice(0, n).join('-').toLowerCase();
+        const listed = PREFERRED_LANGUAGE_TAGS.find((t) => t.toLowerCase() === prefix);
+        if (listed) return listed;
+    }
+    return undefined;
 }
 
 /**
@@ -66,11 +86,23 @@ function intlLanguageName(tag: string): string | undefined {
  * 'Japanese' rather than 'Japanese (Japan)'. Falls back to the tag itself.
  */
 export function languageDisplayName(tag: string): string {
-    const parts = tag.split('-');
-    for (let n = parts.length; n > 0; n--) {
-        const prefix = parts.slice(0, n).join('-');
-        const listed = PREFERRED_LANGUAGE_TAGS.find((t) => t.toLowerCase() === prefix.toLowerCase());
-        if (listed) return NAME_OVERRIDES[listed] ?? intlLanguageName(listed) ?? listed;
-    }
+    const listed = closestListedTag(tag);
+    if (listed) return NAME_OVERRIDES[listed] ?? intlLanguageName(listed) ?? listed;
     return intlLanguageName(tag) ?? tag;
+}
+
+/**
+ * A language's name in that language, capitalized for use as a label
+ * ('de' → 'Deutsch', 'es' → 'Español', 'zh-CN' → '简体中文'). Falls back to
+ * the English name.
+ */
+export function nativeLanguageName(tag: string): string {
+    const listed = closestListedTag(tag) ?? tag;
+    const name = intlLanguageName(NATIVE_NAME_CODES[listed] ?? listed, listed);
+    if (!name) return languageDisplayName(tag);
+    try {
+        return name.charAt(0).toLocaleUpperCase(listed) + name.slice(1);
+    } catch {
+        return name;
+    }
 }

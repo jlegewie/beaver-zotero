@@ -13,7 +13,6 @@ import { BubbleChatQuestionIcon, GlobeIcon, IdeaIcon } from '../components/icons
 import RunStatusTipShowcase, { RunStatusTipActions } from '../components/ui/popup/featureTips/RunStatusTipShowcase';
 import NoteExportTipShowcase from '../components/ui/popup/featureTips/NoteExportTipShowcase';
 import { PreferredLanguageTipActions } from '../components/ui/popup/featureTips/PreferredLanguageTipActions';
-import { getPreferredLanguage, languageDisplayName } from '../../src/utils/preferredLanguage';
 
 export type FeatureTipId = 'run-status-popup' | 'note-export' | 'preferred-language';
 
@@ -26,8 +25,8 @@ export interface FeatureTipDefinition {
     id: FeatureTipId;
     /** One line, the feature's promise. Truncates, so keep it short. */
     title: string;
-    /** One or two sentences under it; a function when it depends on settings. */
-    text: string | (() => string);
+    /** One or two sentences under it. */
+    text: string;
     icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
     /**
      * Inside the sidebar, above the composer, like in-panel release notes;
@@ -61,10 +60,7 @@ export const FEATURE_TIPS: Record<FeatureTipId, FeatureTipDefinition> = {
     'preferred-language': {
         id: 'preferred-language',
         title: 'Preferred language',
-        text: () => {
-            const language = getPreferredLanguage();
-            return `When you run an action without typing, Beaver replies in ${language ? languageDisplayName(language) : 'your preferred language'}.`;
-        },
+        text: 'Which language should Beaver use when you run an action without typing?',
         icon: GlobeIcon,
         inPanel: true,
         Actions: PreferredLanguageTipActions,

@@ -10,7 +10,8 @@
 import React, { useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { isStreamingAtom } from '@beaver/agent-core/run-state/atoms';
-import { isBeaverWindowOpenAtom, isSidebarVisibleAtom } from '../atoms/ui';
+import { isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from '../atoms/ui';
+import { floatingPopupMessagesAtom } from '../atoms/floatingPopup';
 import { showFeatureTipAtom } from '../atoms/featureTips';
 import { chatAccessGateAtom } from '../atoms/chatAccess';
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
@@ -31,12 +32,14 @@ export function usePreferredLanguageTip(): void {
     // Not over sign-in, onboarding or first-run pages, which have no chat to show it in.
     const isChatReady = chatAccessGate === null && !isFirstRunVisible && !isWhereToStartVisible;
     const isChatVisible = (isSidebarVisible || isBeaverWindowOpen) && isChatReady;
+    // Another popup holds the tip back; ask again once it is gone.
+    const hasOtherPopup = useAtomValue(popupMessagesAtom).length + useAtomValue(floatingPopupMessagesAtom).length > 0;
     const showFeatureTip = useSetAtom(showFeatureTipAtom);
     const doneRef = useRef(false);
 
     useEffect(() => {
         if (doneRef.current) return;
-        if (!isChatVisible || isStreaming) return;
+        if (!isChatVisible || isStreaming || hasOtherPopup) return;
         if (!isNonEnglishZoteroLocale() || getPref('preferredLanguage')) {
             doneRef.current = true;
             return;
@@ -45,7 +48,7 @@ export function usePreferredLanguageTip(): void {
             if (showFeatureTip('preferred-language')) doneRef.current = true;
         }, TIP_DELAY_MS);
         return () => clearTimeout(timer);
-    }, [isStreaming, isChatVisible, showFeatureTip]);
+    }, [isStreaming, isChatVisible, hasOtherPopup, showFeatureTip]);
 }
 
 export const PreferredLanguageTipTrigger: React.FC = () => {

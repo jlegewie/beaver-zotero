@@ -9,6 +9,7 @@ import {
     getPreferredLanguage,
     isNonEnglishZoteroLocale,
     languageDisplayName,
+    nativeLanguageName,
     resolvePreferredLanguage,
 } from '../../../src/utils/preferredLanguage';
 
@@ -80,5 +81,19 @@ describe('languageDisplayName', () => {
     it('falls back to Intl for unlisted languages, and to the tag itself', () => {
         expect(languageDisplayName('en-AU')).toBe('Australian English');
         expect(languageDisplayName('not a tag')).toBe('not a tag');
+    });
+});
+
+describe('nativeLanguageName', () => {
+    it('names a language in itself, capitalized for a label', () => {
+        expect(nativeLanguageName('de')).toBe('Deutsch');
+        expect(nativeLanguageName('es')).toBe('Español');
+        expect(nativeLanguageName('fr-FR')).toBe('Français');
+        expect(nativeLanguageName('ja-JP')).toBe('日本語');
+    });
+
+    it('names Chinese by its script', () => {
+        expect(nativeLanguageName('zh-CN')).toBe('简体中文');
+        expect(nativeLanguageName('zh-TW')).toBe('繁體中文');
     });
 });
