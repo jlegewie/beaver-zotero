@@ -4,30 +4,36 @@
  *
  * Whether a task is done comes only from the profile. The server grants a
  * task when a message is sent from its setup card (see `featureCreditRuns`).
+ * The home screen's action buttons start the open tasks: each button whose
+ * action a task teaches carries the task's reward and opens its setup card.
  */
 import { atom } from 'jotai';
 import type { FeatureCreditTask } from '@beaver/agent-core/types/profile';
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
-import { profileWithPlanAtom } from './profile';
+import { allLibrariesExcludedAtom, profileWithPlanAtom } from './profile';
 import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD } from './zoteroContext';
-import { isUsingBeaverCreditsAtom, selectBeaverModelAtom } from './models';
+import { isUsingBeaverCreditsAtom, selectBeaverModelAtom, selectedModelAtom } from './models';
 import { preferencesRevisionAtom } from './preferences';
 import { getPref, setPref } from '../../src/utils/prefs';
 import { stageActionPillAtom } from './actions';
 import {
     addCollectionsToCurrentMessageAtom,
+    composerResetTokenAtom,
     composerSourceSearchTextAtom,
     currentMessageCollectionsAtom,
     currentMessageContentAtom,
     currentMessageItemsAtom,
+    currentMessageViewsAtom,
     currentMessagePillsAtom,
     currentReaderAttachmentAtom,
+    detachCommandTargetsAtom,
     messageItemDataRevisionAtom,
     messageTableNamesAtom,
     pendingPillInsertsAtom,
     removeAutomaticAttachmentsAtom,
 } from './messageComposition';
-import { FeatureTaskDefinition, TOPIC_PLACEHOLDER, getFeatureCreditTask } from '../constants/featureCreditTasks';
+import { FEATURE_CREDIT_TASKS, FeatureTaskDefinition, TOPIC_PLACEHOLDER, getFeatureCreditTask } from '../constants/featureCreditTasks';
+import { bindingStaging, type ActionBinding } from '../utils/actionVisibility';
 import {
     combineDocumentStatuses,
     hasOpenFeatureTasks,
@@ -40,9 +46,10 @@ import {
 import { textBesidesPills } from '../utils/commandPillText';
 import { itemValidationResultsAtom, type ItemValidationState } from './itemValidation';
 import { getReadableContentKind } from '../../src/services/documentExtraction/attachmentResolution';
-import { activeFeatureTaskAtom } from './featureCreditRuns';
+import { activeFeatureTaskAtom, featureTaskSwitchedFromAtom, restoreFeatureTaskModelAtom } from './featureCreditRuns';
 import { isCreditsFirstRunAtom } from './firstRun';
 import { getDisplayNameFromItem } from '../utils/sourceUtils';
+import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentity';
 
 /** A server task this client can present, with its definition. */
 export interface FeatureCreditEntry {
@@ -50,15 +57,18 @@ export interface FeatureCreditEntry {
     definition: FeatureTaskDefinition;
 }
 
-/** The account's tasks this client knows, in server order; null when the feature is off. */
+/**
+ * The account's tasks this client knows, in the client's order (see
+ * `FEATURE_CREDIT_TASKS`); null when the feature is off.
+ */
 export const featureCreditEntriesAtom = atom<FeatureCreditEntry[] | null>((get) => {
     const tasks = get(profileWithPlanAtom)?.feature_credits?.tasks;
     if (!Array.isArray(tasks)) return null;
-    const entries: FeatureCreditEntry[] = [];
-    for (const task of tasks) {
-        const definition = getFeatureCreditTask(task.key);
-        if (definition) entries.push({ task, definition });
-    }
+    const byKey = new Map(tasks.map((task) => [task.key, task]));
+    const entries = FEATURE_CREDIT_TASKS.flatMap((definition) => {
+        const task = byKey.get(definition.key);
+        return task ? [{ task, definition }] : [];
+    });
     return entries.length > 0 ? entries : null;
 });
 
@@ -78,53 +88,40 @@ export const featureCreditTotalsAtom = atom((get) => {
     return { earned, total, done, count: entries.length };
 });
 
-/** Whether the user closed the home card on this device. */
+/**
+ * The account that dismissed the tasks in this window, so a dismissal in a
+ * first run takes effect at once instead of when the server has recorded the
+ * first run's end.
+ */
+const dismissedByAccountAtom = atom<string | null>(null);
+
+/** Whether the user hid the free-credit rewards on this device. */
 export const featureCreditsCardDismissedAtom = atom(
     (get) => {
         get(preferencesRevisionAtom);
         return getPref('featureCreditsCardDismissed') === true;
     },
-    (_get, set, dismissed: boolean) => {
+    (get, set, dismissed: boolean) => {
         setPref('featureCreditsCardDismissed', dismissed);
+        set(dismissedByAccountAtom, dismissed ? get(profileWithPlanAtom)?.user_id ?? null : null);
     },
 );
 
 /**
- * Whether the home card shows: while a task is open, unless dismissed. In a
- * feature-credits first run it is the account's first screen and always shows:
- * a dismissal is kept per device and may come from another account.
+ * Whether the home screen offers the tasks (the rewards on its action buttons
+ * and the caption above them): while a task is open, unless
+ * dismissed. In a feature-credits first run they are the account's first
+ * screen and always show: a dismissal is kept per device and may come from
+ * another account.
  */
 export const featureCreditsCardVisibleAtom = atom((get) => {
-    if (get(isCreditsFirstRunAtom)) return true;
+    if (get(isCreditsFirstRunAtom)) {
+        const profile = get(profileWithPlanAtom);
+        return !profile || get(dismissedByAccountAtom) !== profile.user_id;
+    }
     if (get(featureCreditsCardDismissedAtom)) return false;
     return hasOpenFeatureTasks(get(profileWithPlanAtom)?.feature_credits);
 });
-
-/**
- * Whether this device is past the one-line prompt ("Earn free credits with 5
- * tasks") that leads someone who already uses Beaver to the card: they opened
- * it, or ended a feature-credits first run, or came from Plan & Usage.
- */
-export const featureCreditsTeaserDoneAtom = atom(
-    (get) => {
-        get(preferencesRevisionAtom);
-        return getPref('featureCreditsTeaserDone') === true;
-    },
-    (_get, _set, done: boolean) => {
-        setPref('featureCreditsTeaserDone', done);
-    },
-);
-
-/**
- * Whether the home screen shows the one-line prompt in place of the card:
- * outside a first run, once per device, until it is opened or dismissed. The
- * launcher and recent chats stay on screen with it.
- */
-export const featureCreditsTeaserVisibleAtom = atom((get) =>
-    get(featureCreditsCardVisibleAtom)
-    && !get(isCreditsFirstRunAtom)
-    && !get(featureCreditsTeaserDoneAtom),
-);
 
 /**
  * Whether a task cannot start yet. The one rule: a task that works on papers in
@@ -138,6 +135,32 @@ export const featureTaskUnavailableAtom = atom((get) => {
     return (definition: Pick<FeatureTaskDefinition, 'needsPapers'>): boolean => small && !!definition.needsPapers;
 });
 
+/** An open task on the home screen button of the action it teaches. */
+export interface FeatureCreditReward extends FeatureCreditEntry {
+    /** The task waits for a bigger library: the button shows the reward but runs as usual. */
+    locked: boolean;
+}
+
+/**
+ * The open tasks by the action each one teaches: the home screen buttons that
+ * carry a reward. Empty while the home screen does not offer the tasks.
+ */
+export const featureCreditRewardsAtom = atom<ReadonlyMap<string, FeatureCreditReward>>((get) => {
+    if (!get(featureCreditsCardVisibleAtom) || get(allLibrariesExcludedAtom)) return new Map();
+    const isUnavailable = get(featureTaskUnavailableAtom);
+    const open = (get(featureCreditEntriesAtom) ?? []).filter((entry) => !entry.task.completed_at);
+    return new Map(open.map((entry) => [entry.definition.actionId, { ...entry, locked: isUnavailable(entry.definition) }]));
+});
+
+/**
+ * End a task's setup without sending it: back to the home screen's action
+ * buttons, with the model the setup switched away from.
+ */
+export const endFeatureTaskSetupAtom = atom(null, (_get, set) => {
+    set(activeFeatureTaskAtom, null);
+    set(restoreFeatureTaskModelAtom);
+});
+
 /**
  * Start a task: show its setup card and stage its action in the chat input.
  * Starting it (not picking one of its examples) switches to the Beaver model
@@ -146,6 +169,10 @@ export const featureTaskUnavailableAtom = atom((get) => {
  * `collection` is attached for the task to work on. Any other /command in the
  * chat input is replaced by this one. A picked example's topic placeholder is
  * selected, so typing replaces it.
+ *
+ * A home screen button passes its `binding`: the action is staged as the
+ * button stages it, on what the actions tray names, and takes the place of
+ * whatever the other /commands attached.
  */
 export const startFeatureTaskAtom = atom(
     null,
@@ -154,54 +181,76 @@ export const startFeatureTaskAtom = atom(
         targetWindow?: Window;
         argumentText?: string;
         collection?: CollectionReference;
+        binding?: ActionBinding;
     }): boolean => {
         const definition = getFeatureCreditTask(payload.key);
         if (!definition) return false;
         if (get(activeFeatureTaskAtom) !== definition.key) {
+            // Another task's setup in this chat input may have switched
+            // already: the model to go back to is the one from before that.
+            const token = get(composerResetTokenAtom);
+            if (get(featureTaskSwitchedFromAtom)?.composerResetToken !== token) {
+                const previous = get(selectedModelAtom);
+                set(featureTaskSwitchedFromAtom, previous && !get(isUsingBeaverCreditsAtom) ? { model: previous, composerResetToken: token } : null);
+            }
             set(selectBeaverModelAtom);
-            if (definition.attach === 'none') set(removeAutomaticAttachmentsAtom);
+            // A home button's binding decides what is attached itself, and may
+            // run on exactly those automatic attachments.
+            if (definition.attach === 'none' && !payload.binding) set(removeAutomaticAttachmentsAtom);
         }
         if (payload.collection) set(addCollectionsToCurrentMessageAtom, [payload.collection]);
         set(activeFeatureTaskAtom, definition.key);
         const pills = get(currentMessagePillsAtom);
         // The chat input already has this /command: keep it, and only replace
         // its text when an example was picked.
-        const staged = pills.some((pill) => pill.actionId === definition.actionId);
-        if (staged && payload.argumentText === undefined) return true;
+        const inInput = pills.some((pill) => pill.actionId === definition.actionId);
+        if (inInput && payload.argumentText === undefined && !payload.binding) return true;
         // Every other /command goes, with its text, so a command left from
         // something else does not run with the task.
         const replaceActionIds = [...new Set(pills.map((pill) => pill.actionId))]
             .filter((actionId) => actionId !== definition.actionId);
-        return set(stageActionPillAtom, {
-            actionId: definition.actionId,
-            targetWindow: payload.targetWindow,
-            argumentText: payload.argumentText,
-            ...(payload.argumentText?.includes(TOPIC_PLACEHOLDER) ? { selectText: TOPIC_PLACEHOLDER } : {}),
-            ...(replaceActionIds.length > 0 ? { replaceActionIds } : {}),
-        });
+        const staged = payload.binding
+            ? set(stageActionPillAtom, {
+                actionId: definition.actionId,
+                ...bindingStaging(payload.binding),
+                targetWindow: payload.targetWindow,
+                replaceStaged: true,
+            })
+            : set(stageActionPillAtom, {
+                actionId: definition.actionId,
+                targetWindow: payload.targetWindow,
+                argumentText: payload.argumentText,
+                ...(payload.argumentText?.includes(TOPIC_PLACEHOLDER) ? { selectText: TOPIC_PLACEHOLDER } : {}),
+                ...(replaceActionIds.length > 0 ? { replaceActionIds } : {}),
+            });
+        // Nothing to run it on (every bound item was turned away): no setup
+        // without its /command.
+        if (!staged) set(endFeatureTaskSetupAtom);
+        return staged;
     },
 );
 
 /**
- * Go back from a task's setup to the task list, which replaces the one-line
- * prompt for good. The task's /command goes too when the chat input holds
- * nothing else: no other /command and no text.
+ * Go back from a task's setup to the home screen's action buttons. The task's
+ * /command, and what it attached, go too when the chat input holds nothing
+ * else: no other /command and no text.
  */
 export const leaveFeatureTaskAtom = atom(null, (get, set) => {
     const key = get(activeFeatureTaskAtom);
     const definition = key ? getFeatureCreditTask(key) : undefined;
-    set(activeFeatureTaskAtom, null);
-    if (!get(featureCreditsTeaserDoneAtom)) set(featureCreditsTeaserDoneAtom, true);
+    set(endFeatureTaskSetupAtom);
     if (!definition) return;
     const pills = get(currentMessagePillsAtom);
     if (pills.some((pill) => pill.actionId !== definition.actionId)) return;
     if (textBesidesPills(get(currentMessageContentAtom), pills).trim()) return;
-    // Only the text and the /command: attachments, the reader context that
-    // comes with them, and files still being attached stay.
+    // The text, the /command and what the command attached (a home button's
+    // binding); attachments the user added, the reader context that comes
+    // with them, and files still being attached stay.
     if (pills.length > 0) {
         set(currentMessageContentAtom, '');
         set(currentMessagePillsAtom, []);
     }
+    set(detachCommandTargetsAtom, definition.actionId);
     // A /command not inserted yet (Back right after the task started) is dropped too.
     const pending = get(pendingPillInsertsAtom);
     const otherPending = pending.filter((insert) => insert.descriptor.actionId !== definition.actionId);
@@ -330,6 +379,25 @@ export const featureTaskAttachedPapersAtom = atom<AttachedPaper[]>((get) => {
     return [...papers.values()].map(({ name, files }) => ({ name, document: combineDocumentStatuses(files) }));
 });
 
+/**
+ * How many papers the chat input's attached items stand for: a file or
+ * annotation counts as its paper; notes and research tables do not count. The
+ * file open in the reader is not among them: it comes with every message, not
+ * by choice.
+ */
+const attachedPaperCountAtom = atom((get) => {
+    // Whether an item is a research table can change once its data loads.
+    get(messageItemDataRevisionAtom);
+    const papers = new Set<string>();
+    for (const item of get(currentMessageItemsAtom)) {
+        if (isTableAttachment(item)) continue;
+        const file = ownFile(item);
+        const paper = item.isRegularItem() ? item : file ? (file.parentItem ?? file) : null;
+        if (paper) papers.add(`${paper.libraryID}-${paper.key}`);
+    }
+    return papers.size;
+});
+
 /** The message text without the `@query` an open Add Sources menu is searching from. */
 function withoutSourceSearch(content: string, search: string | null): string {
     const index = search ? content.lastIndexOf(search) : -1;
@@ -353,7 +421,9 @@ export const featureTaskSetupStepsAtom = atom<SetupStep[] | null>((get) => {
         // A picked example still names no topic.
         placeholderLeft: usesPlaceholder && instruction.includes(TOPIC_PLACEHOLDER),
         collections: get(currentMessageCollectionsAtom).map((collection) => collection.name),
+        views: get(currentMessageViewsAtom).map((view) => view.name),
         tables: definition.prompt?.tableHint ? get(messageTableNamesAtom) : [],
+        paperCount: definition.prompt?.itemsHint ? get(attachedPaperCountAtom) : 0,
     });
 });
 

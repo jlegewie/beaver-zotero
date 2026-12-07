@@ -305,6 +305,15 @@ export function homeGroupForAction(action: Action, groups: readonly ActionGroup[
     return primary?.actions.some(a => a.id === action.id) ? primary : null;
 }
 
+/** What a binding stages with its action (see `stageActionPillAtom`). */
+export function bindingStaging(binding: ActionBinding) {
+    return {
+        targetType: binding.targetType,
+        contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
+        selectionCap: binding.selectionCap,
+    };
+}
+
 /**
  * Binding for an action launched from a homepage button: the same as picking
  * it from the actions tray when the tray lists it, else no context.

@@ -22,7 +22,7 @@ describe('setup card: the PDF to annotate', () => {
     it('asks for a PDF as the missing input', () => {
         expect(pdfSource([])).toEqual({
             state: 'missing',
-            text: 'Select or open a PDF, type @ to find one, or drag one into the prompt.',
+            text: 'Open a PDF, type @ to find one, or drag one into the prompt.',
         });
     });
 
@@ -100,11 +100,9 @@ describe('setup card steps and Send', () => {
             expect(holding(key)).toBeNull();
             expect(summary(key, { hasInstruction: true })).toEqual(['prompt:done:optional']);
         }
-        for (const key of ['research_table', 'literature_review']) {
+        for (const key of ['start_project', 'research_table', 'literature_review']) {
             expect(steps(key)[0].text).toMatch(/send as is .*topics from your library/);
         }
-        // Sending without a topic still works, but the hint asks for one.
-        expect(steps('start_project')[0].text).not.toMatch(/send as is/);
     });
 
     it('holds Send while a picked example still has its topic placeholder', () => {
@@ -126,9 +124,33 @@ describe('setup card steps and Send', () => {
         });
         const [review] = steps('literature_review', { collections: ['A', 'B'] });
         expect(review.text).toBe('Beaver reviews the papers in the 2 attached collections. Add a purpose or length if you like, or send as is.');
-        // Other tasks do not work on a collection: theirs reads as before.
+        // A view such as Unfiled Items stands where a collection would.
+        expect(steps('literature_review', { views: ['Unfiled Items'] })[0].text)
+            .toBe('Beaver reviews the papers in “Unfiled Items”. Add a purpose or length if you like, or send as is.');
+        // Finding papers searches for what the collection is missing.
+        expect(steps('start_project', { collections: ['Thesis'] })[0]).toMatchObject({
+            status: 'done',
+            hideExamples: true,
+            text: 'Beaver searches for papers missing from the “Thesis” collection. Name a topic to search for something else instead.',
+        });
+        // Organizing does not work on a collection: its step reads as before.
+        expect(steps('organize', { collections: ['A'] })[0]).toEqual(steps('organize')[0]);
+    });
+
+    it('works on two or more attached papers for a table or review, unless a collection is attached', () => {
+        expect(steps('research_table', { paperCount: 4 })[0]).toMatchObject({
+            status: 'done',
+            hideExamples: true,
+            text: 'Beaver compares the 4 attached papers. Say what to ask of each, or send as is.',
+        });
+        expect(steps('literature_review', { paperCount: 2, tables: ['A'] })[0].text)
+            .toBe('Beaver reviews the 2 attached papers. Add a purpose or length if you like, or send as is.');
+        // One paper does not settle it, and a collection comes first.
+        expect(steps('research_table', { paperCount: 1 })[0]).toEqual(steps('research_table')[0]);
+        expect(steps('research_table', { paperCount: 3, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
+        // Finding papers and organizing do not work on attached papers.
         for (const key of ['start_project', 'organize']) {
-            expect(steps(key, { collections: ['A'] })[0]).toEqual(steps(key)[0]);
+            expect(steps(key, { paperCount: 3 })[0]).toEqual(steps(key)[0]);
         }
     });
 
@@ -164,21 +186,29 @@ describe('setup card steps and Send', () => {
 });
 
 describe('task registry', () => {
-    it('has the five tasks, each with the action the server checks for', () => {
-        expect(Object.fromEntries(FEATURE_CREDIT_TASKS.map((task) => [task.key, task.actionId]))).toEqual({
-            annotate: 'builtin-color-code',
-            start_project: 'builtin-start-project',
-            organize: 'builtin-tidy-up',
-            research_table: 'builtin-research-table',
-            literature_review: 'builtin-collection-literature-review',
-        });
+    it('has the five tasks in the order they build on each other, each with the action the server checks for', () => {
+        expect(FEATURE_CREDIT_TASKS.map((task) => [task.key, task.actionId])).toEqual([
+            // The key predates Find papers, which took the task's place.
+            ['start_project', 'builtin-find-papers'],
+            ['research_table', 'builtin-research-table'],
+            ['literature_review', 'builtin-collection-literature-review'],
+            ['annotate', 'builtin-color-code'],
+            ['organize', 'builtin-tidy-up'],
+        ]);
         expect(getFeatureCreditTask('note')).toBeUndefined();
         expect(getFeatureCreditTask('unknown')).toBeUndefined();
     });
 
-    it('teaches each task with a built-in action that exists', () => {
+    it('teaches each task with a built-in action that exists, and names it as the action and its button', () => {
         const builtinIds = new Set(ALL_BUILTIN_ACTIONS.map((action) => action.id));
         for (const task of FEATURE_CREDIT_TASKS) expect(builtinIds.has(task.actionId)).toBe(true);
+        expect(FEATURE_CREDIT_TASKS.map((task) => [task.title, task.label])).toEqual([
+            ['Find papers', 'Find papers'],
+            ['Compare papers in a table', 'Compare papers'],
+            ['Write a literature review', 'Literature review'],
+            ['Annotate with colors', 'Annotate'],
+            ['Organize my library', 'Organize'],
+        ]);
     });
 
     it('points to the export of the literature review note, with the notes docs as fallback', () => {

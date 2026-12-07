@@ -8,8 +8,8 @@ import { useShowFeatureCreditsCard } from '../../hooks/useShowFeatureCreditsCard
 
 /**
  * "Earn credits" in Plan & Usage: progress on the feature-credit tasks and a
- * button that shows them on the chat's home screen. Gone once every task is
- * done.
+ * button that shows their rewards on the chat's home screen again. Gone once
+ * every task is done.
  */
 const EarnCreditsSection: React.FC = () => {
     const entries = useAtomValue(featureCreditEntriesAtom);
@@ -22,8 +22,8 @@ const EarnCreditsSection: React.FC = () => {
 
     const left = totals.count - totals.done;
     const progress = totals.earned > 0
-        ? `You've earned ${totals.earned} of ${totals.total} free credits. ${left} ${left === 1 ? 'task' : 'tasks'} left.`
-        : `Try Beaver's skills and earn up to ${totals.total} free credits.`;
+        ? `You've earned ${totals.earned} of ${totals.total} free credits. ${left} ${left === 1 ? 'action' : 'actions'} left to try.`
+        : `Try Beaver's actions on the home screen and earn up to ${totals.total} free credits.`;
 
     return (
         <>
@@ -45,7 +45,7 @@ const EarnCreditsSection: React.FC = () => {
                             disabled={allLibrariesExcluded}
                             style={{ padding: '4px 6px' }}
                         >
-                            Show tasks
+                            Show on home screen
                         </Button>
                     }
                 />

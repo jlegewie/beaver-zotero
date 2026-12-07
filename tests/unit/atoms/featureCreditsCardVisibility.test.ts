@@ -22,9 +22,8 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import {
     featureCreditsCardDismissedAtom,
+    featureCreditRewardsAtom,
     featureCreditsCardVisibleAtom,
-    featureCreditsTeaserDoneAtom,
-    featureCreditsTeaserVisibleAtom,
     featureTaskUnavailableAtom,
 } from '../../../react/atoms/featureCredits';
 import { profileWithPlanAtom } from '../../../react/atoms/profile';
@@ -67,6 +66,30 @@ describe('featureCreditsCardVisibleAtom', () => {
         expect(store.get(featureCreditsCardVisibleAtom)).toBe(false);
     });
 
+    it('hides at once when dismissed in a first run, before the server records its end', () => {
+        const store = createStore();
+        store.set(profileWithPlanAtom as never, { ...profile([{ key: 'organize' }]), user_id: 'user-1' });
+        expect(store.get(featureCreditsCardVisibleAtom)).toBe(true);
+        store.set(featureCreditsCardDismissedAtom, true);
+        expect(store.get(featureCreditsCardVisibleAtom)).toBe(false);
+        // Another account signing in on this device still gets its first run.
+        store.set(profileWithPlanAtom as never, { ...profile([{ key: 'organize' }]), user_id: 'user-2' });
+        expect(store.get(featureCreditsCardVisibleAtom)).toBe(true);
+    });
+
+    it('follows the shared preference once first run is over, whichever window dismissed it', () => {
+        const dismissing = createStore();
+        const other = createStore();
+        for (const store of [dismissing, other]) {
+            store.set(profileWithPlanAtom as never, { ...profile([{ key: 'organize' }], true), user_id: 'user-1' });
+        }
+        dismissing.set(featureCreditsCardDismissedAtom, true);
+        // Plan & Usage in the other window shows them again.
+        other.set(featureCreditsCardDismissedAtom, false);
+        dismissing.set(preferencesRevisionAtom, 1);
+        expect(dismissing.get(featureCreditsCardVisibleAtom)).toBe(true);
+    });
+
     it('hides once dismissed, except as the first screen of a first run', () => {
         const store = createStore();
         store.set(featureCreditsCardDismissedAtom, true);
@@ -77,30 +100,45 @@ describe('featureCreditsCardVisibleAtom', () => {
     });
 });
 
-describe('featureCreditsTeaserVisibleAtom', () => {
+describe('featureCreditRewardsAtom', () => {
     beforeEach(() => prefs.clear());
 
-    it('leads someone who already uses Beaver to the card with one line, once', () => {
+    const rewards = (store: ReturnType<typeof createStore>) =>
+        Object.fromEntries([...store.get(featureCreditRewardsAtom)].map(([actionId, reward]) =>
+            [actionId, `${reward.definition.key}${reward.locked ? ' (locked)' : ''}`]));
+
+    it('marks the action of each open task, keyed by the action the home button runs', () => {
         const store = createStore();
-        store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }], true));
-        expect(store.get(featureCreditsTeaserVisibleAtom)).toBe(true);
-        // Opening it; the preference observer bumps the revision.
-        store.set(featureCreditsTeaserDoneAtom, true);
-        store.set(preferencesRevisionAtom, 1);
-        expect(store.get(featureCreditsTeaserVisibleAtom)).toBe(false);
-        expect(store.get(featureCreditsCardVisibleAtom)).toBe(true);
+        store.set(profileWithPlanAtom as never, profile([
+            { key: 'start_project' },
+            { key: 'organize', done: true },
+            { key: 'annotate' },
+            { key: 'future_task' },
+        ], true));
+        expect(rewards(store)).toEqual({
+            'builtin-find-papers': 'start_project',
+            'builtin-color-code': 'annotate',
+        });
     });
 
-    it('never shows in a first run, once dismissed, or without open tasks', () => {
+    it('marks tasks that wait for a bigger library as locked', () => {
         const store = createStore();
-        store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }]));
-        expect(store.get(featureCreditsTeaserVisibleAtom)).toBe(false);
-        store.set(profileWithPlanAtom as never, profile([{ key: 'organize', done: true }], true));
-        expect(store.get(featureCreditsTeaserVisibleAtom)).toBe(false);
+        store.set(libraryItemCountAtom, 3);
+        store.set(profileWithPlanAtom as never, profile([{ key: 'start_project' }, { key: 'annotate' }], true));
+        expect(rewards(store)).toEqual({
+            'builtin-find-papers': 'start_project',
+            'builtin-color-code': 'annotate (locked)',
+        });
+    });
+
+    it('marks nothing once the tasks are dismissed, except in a first run', () => {
         prefs.set('featureCreditsCardDismissed', true);
-        const dismissed = createStore();
-        dismissed.set(profileWithPlanAtom as never, profile([{ key: 'organize' }], true));
-        expect(dismissed.get(featureCreditsTeaserVisibleAtom)).toBe(false);
+        const store = createStore();
+        store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }], true));
+        expect(rewards(store)).toEqual({});
+        store.set(profileWithPlanAtom as never, profile([{ key: 'organize' }]));
+        store.set(preferencesRevisionAtom, 1);
+        expect(rewards(store)).toEqual({ 'builtin-tidy-up': 'organize' });
     });
 });
 

@@ -49,7 +49,7 @@ interface PdfSource {
 /** Papers count only once Beaver can read one of their files. */
 export function pdfSource(papers: AttachedPaper[]): PdfSource {
     if (papers.length === 0) {
-        return { state: 'missing', text: 'Select or open a PDF, type @ to find one, or drag one into the prompt.' };
+        return { state: 'missing', text: 'Open a PDF, type @ to find one, or drag one into the prompt.' };
     }
     const label = papers.length === 1 ? papers[0].name : plural(papers.length, 'paper');
     const many = papers.length > 1;
@@ -108,14 +108,23 @@ export interface SetupInput {
     placeholderLeft?: boolean;
     /** The names of the collections the chat input carries. */
     collections?: string[];
+    /** The names of the saved searches and views (Unfiled Items, ...) it carries. */
+    views?: string[];
     /** The names of the research tables it carries, attached or open in their tab. */
     tables?: string[];
+    /** How many papers it carries, for a task that works on attached papers. */
+    paperCount?: number;
 }
 
-/** How a task's `collectionHint` names what is attached. */
-function attachedCollections(names: string[]): string {
-    return names.length === 1 ? `the “${names[0]}” collection` : `the ${names.length} attached collections`;
+/** How a task's `collectionHint` names the collections and views attached. */
+function attachedCollections(collections: string[], views: string[]): string {
+    const count = collections.length + views.length;
+    if (count > 1) return `the ${count} attached collections`;
+    return collections.length === 1 ? `the “${collections[0]}” collection` : `“${views[0]}”`;
 }
+
+/** Papers settle what a task with an `itemsHint` works on from this many. */
+const MIN_ATTACHED_PAPERS = 2;
 
 /** How a task's `tableHint` names the tables it works on. */
 function attachedTables(names: string[]): string {
@@ -129,12 +138,13 @@ function attachedTables(names: string[]): string {
  * do for a task that asks. The first required step not yet done is `active`.
  *
  * What Beaver should do is optional for a task that can find it out itself,
- * with two exceptions to how it reads: an attached collection (or, for a task
- * that takes one, a research table) settles it, and a picked example holds
- * Send until its topic placeholder is replaced.
+ * with two exceptions to how it reads: what is attached settles it (a
+ * collection, then for a task that takes them two or more papers, then a
+ * research table), and a picked example holds Send until its topic
+ * placeholder is replaced.
  */
 export function setupSteps({
-    definition, papers, onBeaverModel, hasInstruction, placeholderLeft = false, collections = [], tables = [],
+    definition, papers, onBeaverModel, hasInstruction, placeholderLeft = false, collections = [], views = [], tables = [], paperCount = 0,
 }: SetupInput): SetupStep[] {
     const steps: SetupStep[] = [];
     if (definition.requiresBeaverModel && !onBeaverModel) {
@@ -158,21 +168,25 @@ export function setupSteps({
     }
     const { prompt } = definition;
     if (prompt) {
-        // An attached collection settles what the task works on; a table does
-        // when no collection is attached.
-        const onCollection = !!prompt.collectionHint && collections.length > 0;
-        const onTable = !onCollection && !!prompt.tableHint && tables.length > 0;
+        // What is attached settles what the task works on: a collection, else
+        // papers, else a table.
+        const onCollection = !!prompt.collectionHint && collections.length + views.length > 0;
+        const onPapers = !onCollection && !!prompt.itemsHint && paperCount >= MIN_ATTACHED_PAPERS;
+        const onTable = !onCollection && !onPapers && !!prompt.tableHint && tables.length > 0;
+        const settled = onCollection || onPapers || onTable;
         steps.push({
             key: 'prompt',
             title: prompt.heading,
             text: onCollection
-                ? prompt.collectionHint!.replace('{collection}', attachedCollections(collections))
-                : onTable
-                    ? prompt.tableHint!.replace('{table}', attachedTables(tables))
-                    : prompt.hint,
-            status: !placeholderLeft && (hasInstruction || onCollection || onTable) ? 'done' : 'pending',
+                ? prompt.collectionHint!.replace('{collection}', attachedCollections(collections, views))
+                : onPapers
+                    ? prompt.itemsHint!.replace('{papers}', `the ${paperCount} attached papers`)
+                    : onTable
+                        ? prompt.tableHint!.replace('{table}', attachedTables(tables))
+                        : prompt.hint,
+            status: !placeholderLeft && (hasInstruction || settled) ? 'done' : 'pending',
             ...(placeholderLeft ? { requiredHint: `Replace ${TOPIC_PLACEHOLDER} with your topic` } : {}),
-            ...(onCollection || onTable ? { hideExamples: true } : {}),
+            ...(settled ? { hideExamples: true } : {}),
         });
     }
     const next = steps.find((step) => step.requiredHint && step.status === 'pending');

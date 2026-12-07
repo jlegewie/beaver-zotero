@@ -689,28 +689,50 @@ export const attachCommandTargetsAtom = atom(
         set(stagedCommandAttachmentsAtom, staged);
 
         const dropped = (kind: keyof StagedCommandAttachments) =>
-            new Set([...replaced(kind)].filter(key => !bound[kind].has(key)));
-        const automatic = get(automaticMessageItemKeysAtom);
-        const removedItems = new Set([...dropped('items')].filter(key => !automatic.has(key)));
-        if (removedItems.size > 0) {
-            for (const item of get(currentMessageItemsAtom)) {
-                if (removedItems.has(messageItemKey(item))) set(removeItemFromMessageAtom, item);
-            }
-        }
-        const droppedCollections = dropped('collections');
-        if (droppedCollections.size > 0) {
-            const automatic = new Set(get(automaticMessageCollectionsAtom).map(collectionReferenceKey));
-            set(currentMessageCollectionsAtom, current => current.filter(collection => {
-                const key = collectionReferenceKey(collection);
-                return !droppedCollections.has(key) || automatic.has(key);
-            }));
-        }
-        const droppedViews = dropped('views');
-        if (droppedViews.size > 0) {
-            set(currentMessageViewsAtom, current => current.filter(view => !droppedViews.has(messageAttachmentKey(view))));
-        }
+            [...replaced(kind)].filter(key => !bound[kind].has(key));
+        set(removeCommandAttachmentsAtom, { items: dropped('items'), collections: dropped('collections'), views: dropped('views') });
     },
 );
+
+/**
+ * Remove attachments a /command added (see `StagedCommandAttachments`), except
+ * those that now come from the Zotero selection.
+ */
+const removeCommandAttachmentsAtom = atom(null, (get, set, keys: StagedCommandAttachments) => {
+    const automatic = get(automaticMessageItemKeysAtom);
+    const removedItems = new Set(keys.items.filter(key => !automatic.has(key)));
+    if (removedItems.size > 0) {
+        for (const item of get(currentMessageItemsAtom)) {
+            if (removedItems.has(messageItemKey(item))) set(removeItemFromMessageAtom, item);
+        }
+    }
+    const droppedCollections = new Set(keys.collections);
+    if (droppedCollections.size > 0) {
+        const automaticCollections = new Set(get(automaticMessageCollectionsAtom).map(collectionReferenceKey));
+        set(currentMessageCollectionsAtom, current => current.filter(collection => {
+            const key = collectionReferenceKey(collection);
+            return !droppedCollections.has(key) || automaticCollections.has(key);
+        }));
+    }
+    const droppedViews = new Set(keys.views);
+    if (droppedViews.size > 0) {
+        set(currentMessageViewsAtom, current => current.filter(view => !droppedViews.has(messageAttachmentKey(view))));
+    }
+});
+
+/**
+ * Take back what an action's /command added to the chat input's attachments,
+ * for a command the user backs out of. Attachments the user added stay.
+ */
+export const detachCommandTargetsAtom = atom(null, (get, set, actionId: string) => {
+    const staged = get(stagedCommandAttachmentsAtom);
+    const entry = staged[actionId];
+    if (!entry) return;
+    const rest = { ...staged };
+    delete rest[actionId];
+    set(stagedCommandAttachmentsAtom, rest);
+    set(removeCommandAttachmentsAtom, entry);
+});
 
 /**
  * Whether to warn that a freshly added regular item has unreadable attachments.

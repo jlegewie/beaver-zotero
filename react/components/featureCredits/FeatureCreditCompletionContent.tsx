@@ -171,7 +171,7 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
         <div className="feature-credits-card feature-credits-completion">
             <div className="feature-credits-header">
                 <Icon icon={CheckmarkCircleSolidIcon} className="font-color-green" />
-                <h2 className="feature-credits-completion-title">You got {data.credits} credits</h2>
+                <h2 className="feature-credits-completion-title">You got {data.credits} free credits</h2>
                 <IconButton icon={CancelIcon} variant="ghost-secondary" ariaLabel="Close" onClick={onDismiss} />
             </div>
 
@@ -224,11 +224,11 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
 
                 {next ? (
                     <button type="button" className="feature-credits-next" onClick={(event) => void startNext(event)}>
-                        <span>Next: {next.definition.title}</span>
+                        <span>Next: {next.definition.label}</span>
                         <Icon icon={ArrowRightIcon} className="font-color-secondary" />
                     </button>
                 ) : totals.done >= totals.count ? (
-                    <p className="feature-credits-text font-color-secondary">All done. You got {totals.earned} credits.</p>
+                    <p className="feature-credits-text font-color-secondary">All done: {totals.earned} free credits earned in total.</p>
                 ) : null}
             </div>
         </div>

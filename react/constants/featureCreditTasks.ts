@@ -8,6 +8,7 @@
  */
 
 import type { Action } from '@beaver/agent-core/types/actions';
+import { ALL_BUILTIN_ACTIONS } from '../types/builtinActions';
 
 /** How the user organizes the library, used to pick fitting examples. */
 export interface LibraryShape {
@@ -49,6 +50,12 @@ export interface FeatureTaskPrompt {
      */
     collectionHint?: string;
     /**
+     * Set on a task that works on attached papers: shown instead of `hint` and
+     * the examples while two or more are attached and no collection is.
+     * `{papers}` stands for them.
+     */
+    itemsHint?: string;
+    /**
      * Set on a task that works on a research table's papers: shown instead of
      * `hint` and the examples while a table is attached or open in its tab,
      * and no collection is attached. `{table}` stands for the table.
@@ -58,8 +65,10 @@ export interface FeatureTaskPrompt {
 
 export interface FeatureTaskDefinition {
     key: string;
+    /** The action's title ("Compare papers in a table"), for the setup card. */
     title: string;
-    subtitle: string;
+    /** The action's home screen button label ("Compare papers"). */
+    label: string;
     /** The built-in action the setup card stages. */
     actionId: string;
     /**
@@ -113,20 +122,85 @@ export interface FeatureTaskDefinition {
 
 const DOCS_BASE_URL = 'https://www.beaverapp.ai/docs';
 
-/** What credits are and what they cost. */
-export const CREDITS_DOCS_URL = `${DOCS_BASE_URL}/credits`;
+type TaskWords = Omit<FeatureTaskDefinition, 'title' | 'label'>;
 
-export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
+/**
+ * The tasks, in the order the reward card's "Next" follows them: tasks that
+ * build on each other follow one another (papers found, then compared, then
+ * reviewed). Each task is named by its action (see `withActionNames`).
+ */
+const TASKS: TaskWords[] = [
+    {
+        // The key predates the action: the task once created a project
+        // collection. Grant keys are persisted, so the key stays.
+        key: 'start_project',
+        actionId: 'builtin-find-papers',
+        attach: 'none',
+        prompt: {
+            heading: 'What should Beaver search for?',
+            hint: 'Type a topic or research question, or send as is and Beaver suggests topics from your library. Examples:',
+            collectionHint: 'Beaver searches for papers missing from {collection}. Name a topic to search for something else instead.',
+        },
+        examples: [
+            { text: `Key papers on ${TOPIC_PLACEHOLDER}` },
+            { text: `Recent studies and reports on ${TOPIC_PLACEHOLDER}` },
+        ],
+        completion: {
+            tip: 'Import the papers you want from the sources under the answer. Next time, click Find papers on the home screen, or select a collection to find what it is missing.',
+            docsUrl: `${DOCS_BASE_URL}/find-sources`,
+        },
+    },
+    {
+        key: 'research_table',
+        actionId: 'builtin-research-table',
+        attach: 'none',
+        needsPapers: true,
+        requiresBeaverModel: true,
+        prompt: {
+            heading: 'What should the table compare?',
+            hint: 'Type a topic and what to ask of each paper, or send as is and Beaver suggests topics from your library. Examples:',
+            collectionHint: 'Beaver compares the papers in {collection}. Say what to ask of each, or send as is.',
+            itemsHint: 'Beaver compares {papers}. Say what to ask of each, or send as is.',
+        },
+        examples: [
+            { text: `Papers on ${TOPIC_PLACEHOLDER}: method, sample, and main finding` },
+            { text: `Papers on ${TOPIC_PLACEHOLDER}: how each defines and measures its key concept` },
+        ],
+        completion: {
+            tip: 'Click a cell to see the quote behind it. Next time, select papers or a collection and click Compare papers on the home screen.',
+            tableTip: { text: 'Click a cell in the table to see the quote behind it.', label: 'Open the table' },
+            docsUrl: `${DOCS_BASE_URL}/research-tables`,
+        },
+    },
+    {
+        key: 'literature_review',
+        actionId: 'builtin-collection-literature-review',
+        attach: 'none',
+        prompt: {
+            heading: 'What should the review cover?',
+            hint: 'Type a topic, and a purpose or length if you like, or send as is and Beaver suggests topics from your library. Examples:',
+            collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length if you like, or send as is.',
+            itemsHint: 'Beaver reviews {papers}. Add a purpose or length if you like, or send as is.',
+            tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length if you like, or send as is.',
+        },
+        examples: [
+            { text: `Background on ${TOPIC_PLACEHOLDER} for a grant proposal` },
+            { text: `An outline of the research on ${TOPIC_PLACEHOLDER}` },
+        ],
+        completion: {
+            tip: 'Click a citation to open the passage it cites. Next time, select papers or a collection and click Literature review on the home screen.',
+            noteTip: 'Your literature review is stored as a note in Zotero. Export it as Word, PDF or LaTeX using',
+            docsUrl: `${DOCS_BASE_URL}/notes`,
+        },
+    },
     {
         key: 'annotate',
-        title: 'Annotate a PDF',
-        subtitle: 'Color-coded highlights and comments in your PDF',
         actionId: 'builtin-color-code',
         attach: 'pdf',
         needsPapers: true,
         examples: [],
         completion: {
-            tip: 'To annotate another PDF, open it and click Annotate on the home screen or type /color-code. For your own colors and categories,',
+            tip: 'To annotate another PDF, open it and click Annotate on the home screen. For your own colors and categories,',
             customAction: {
                 label: 'create a custom action',
                 template: {
@@ -142,73 +216,7 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
         },
     },
     {
-        key: 'start_project',
-        title: 'Find sources for a new project',
-        subtitle: 'A new collection: your papers, plus new ones Beaver finds',
-        actionId: 'builtin-start-project',
-        attach: 'none',
-        prompt: {
-            heading: 'What should Beaver search for?',
-            hint: 'Type a topic or research question. Examples:',
-        },
-        examples: [
-            { text: `Key papers on ${TOPIC_PLACEHOLDER}` },
-            { text: `Recent studies and reports on ${TOPIC_PLACEHOLDER}` },
-        ],
-        completion: {
-            tip: 'The project has its own collection. Attach a collection with @ and Beaver works on its papers.',
-            docsUrl: `${DOCS_BASE_URL}/library-management`,
-        },
-    },
-    {
-        key: 'research_table',
-        title: 'Compare papers in a table',
-        subtitle: 'Systematic comparison of research papers',
-        actionId: 'builtin-research-table',
-        attach: 'none',
-        needsPapers: true,
-        requiresBeaverModel: true,
-        prompt: {
-            heading: 'What should the table compare?',
-            hint: 'Type a topic and what to ask of each paper, or send as is and Beaver suggests topics from your library. Examples:',
-            collectionHint: 'Beaver compares the papers in {collection}. Say what to ask of each, or send as is.',
-        },
-        examples: [
-            { text: `Papers on ${TOPIC_PLACEHOLDER}: method, sample, and main finding` },
-            { text: `Papers on ${TOPIC_PLACEHOLDER}: how each defines and measures its key concept` },
-        ],
-        completion: {
-            tip: 'Click a cell to see the quote behind it. Next time, attach a collection to compare its papers.',
-            tableTip: { text: 'Click a cell in the table to see the quote behind it.', label: 'Open the table' },
-            docsUrl: `${DOCS_BASE_URL}/research-tables`,
-        },
-    },
-    {
-        key: 'literature_review',
-        title: 'Write a literature review',
-        subtitle: 'A cited review as a Zotero note',
-        actionId: 'builtin-collection-literature-review',
-        attach: 'none',
-        prompt: {
-            heading: 'What should the review cover?',
-            hint: 'Type a topic, and a purpose or length if you like, or send as is and Beaver suggests topics from your library. Examples:',
-            collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length if you like, or send as is.',
-            tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length if you like, or send as is.',
-        },
-        examples: [
-            { text: `Background on ${TOPIC_PLACEHOLDER} for a grant proposal` },
-            { text: `An outline of the research on ${TOPIC_PLACEHOLDER}` },
-        ],
-        completion: {
-            tip: 'Beaver writes a review as a note in Zotero: click a citation to open the passage it cites. Next time, attach a collection to review its papers.',
-            noteTip: 'Your literature review is stored as a note in Zotero. Export it as Word, PDF or LaTeX using',
-            docsUrl: `${DOCS_BASE_URL}/notes`,
-        },
-    },
-    {
         key: 'organize',
-        title: 'Organize your library',
-        subtitle: 'Collections, tags, metadata and more',
         actionId: 'builtin-tidy-up',
         attach: 'none',
         needsPapers: true,
@@ -223,11 +231,20 @@ export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = [
         ],
         footnote: 'You approve a large clean-up before it runs, and can undo every change.',
         completion: {
-            tip: 'Beaver can also merge duplicates, split a big collection into sub-collections, and fill in missing metadata.',
+            tip: 'Beaver can also merge duplicates, split a big collection into sub-collections, and fill in missing metadata. Click Organize on the home screen any time.',
             docsUrl: `${DOCS_BASE_URL}/library-management`,
         },
     },
 ];
+
+/** A task named as its built-in action is: its title, and its home screen button's label. */
+function withActionNames(task: TaskWords): FeatureTaskDefinition {
+    const action = ALL_BUILTIN_ACTIONS.find((builtin) => builtin.id === task.actionId);
+    const title = action?.title ?? task.key;
+    return { ...task, title, label: action?.shortTitle ?? title };
+}
+
+export const FEATURE_CREDIT_TASKS: FeatureTaskDefinition[] = TASKS.map(withActionNames);
 
 const TASKS_BY_KEY = new Map(FEATURE_CREDIT_TASKS.map((task) => [task.key, task]));
 

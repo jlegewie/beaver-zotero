@@ -672,7 +672,7 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         title: "Find the sources your library is missing",
         text: "External search just got a major upgrade: better results across 240M+ papers, plus dedicated PubMed (38M+), clinical trials (500K+), and web search. Imported straight to Zotero with available PDFs.",
         showcase: 'find-sources',
-        primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-start-project', requiresPlusTools: true, featureTask: 'start_project' },
+        primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-find-papers', requiresPlusTools: true, featureTask: 'start_project' },
         inPanel: false,
         learnMoreUrl: "https://www.beaverapp.ai/docs/find-sources",
         learnMoreLabel: "Learn more",
