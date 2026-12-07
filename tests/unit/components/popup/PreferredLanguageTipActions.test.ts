@@ -78,7 +78,7 @@ describe('PreferredLanguageTipActions', () => {
         mount('de');
         click('Other language…');
         expect(mocks.setPref).not.toHaveBeenCalled();
-        expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('advanced', undefined, undefined, window);
+        expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('actions', undefined, undefined, window);
         expect(dismiss).toHaveBeenCalledTimes(1);
     });
 });

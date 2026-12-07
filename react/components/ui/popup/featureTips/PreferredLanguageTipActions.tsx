@@ -25,7 +25,7 @@ export const PreferredLanguageTipActions: React.FC<FeatureTipActionsProps> = ({ 
     };
     const handleOther = () => {
         dismiss();
-        openPreferencesWindow('advanced', undefined, undefined, surfaceWindow);
+        openPreferencesWindow('actions', undefined, undefined, surfaceWindow);
     };
 
     return (

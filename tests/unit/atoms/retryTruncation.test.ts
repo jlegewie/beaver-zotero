@@ -1856,6 +1856,24 @@ describe('retry via synchronous truncation', () => {
             expect(request.user_prompt.resume_trigger).toBe('user');
         });
 
+        it('sends no reply language on a resume', async () => {
+            const originalLocale = (Zotero as any).locale;
+            (Zotero as any).locale = 'de';
+            try {
+                chatStore().set(threadRunsAtom, [makeRun('a'), makeRun('interrupted', {
+                    status: 'canceled',
+                    error: { type: 'canceled', message: 'Interrupted', reason_code: 'client_closed' },
+                })]);
+
+                await store.set(resumeFromRunAtom, 'interrupted');
+
+                expect(sentRequest().user_prompt.is_resume).toBe(true);
+                expect(sentRequest().user_prompt).not.toHaveProperty('preferred_language');
+            } finally {
+                (Zotero as any).locale = originalLocale;
+            }
+        });
+
         it.each([
             ['the user stopped it', 'client_cancel'],
             ['nothing says why it ended', undefined],

@@ -10,26 +10,7 @@ import {
     isNonEnglishZoteroLocale,
     languageDisplayName,
     nativeLanguageName,
-    resolvePreferredLanguage,
 } from '../../../src/utils/preferredLanguage';
-
-describe('resolvePreferredLanguage', () => {
-    it('uses the chosen language when one is set', () => {
-        expect(resolvePreferredLanguage('fr', 'de-DE')).toBe('fr');
-    });
-
-    it('falls back to the Zotero locale when the setting is empty', () => {
-        expect(resolvePreferredLanguage('', 'de-DE')).toBe('de-DE');
-        expect(resolvePreferredLanguage('   ', 'ja-JP')).toBe('ja-JP');
-        expect(resolvePreferredLanguage(undefined, 'zh-CN')).toBe('zh-CN');
-    });
-
-    it('returns undefined when neither resolves', () => {
-        expect(resolvePreferredLanguage('', '')).toBeUndefined();
-        expect(resolvePreferredLanguage(undefined, undefined)).toBeUndefined();
-        expect(resolvePreferredLanguage(null, 42)).toBeUndefined();
-    });
-});
 
 describe('getPreferredLanguage', () => {
     const originalLocale = (Zotero as any).locale;
@@ -42,8 +23,10 @@ describe('getPreferredLanguage', () => {
         expect(getPreferredLanguage()).toBe('es');
     });
 
-    it('follows Zotero when the pref is empty', () => {
+    it('follows Zotero when the pref is empty or blank', () => {
         (Zotero as any).locale = 'de';
+        expect(getPreferredLanguage()).toBe('de');
+        prefs.preferredLanguage = '   ';
         expect(getPreferredLanguage()).toBe('de');
     });
 

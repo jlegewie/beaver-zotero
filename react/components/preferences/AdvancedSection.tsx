@@ -11,7 +11,6 @@ import { logger } from "@beaver/agent-core/platform/logger";
 import { setPref } from "../../../src/utils/prefs";
 import { TickIcon, CopyIcon } from "../icons/icons";
 import CustomInstructionsSection from "./CustomInstructionsSection";
-import PreferredLanguageSetting from "./PreferredLanguageSetting";
 import LocalDocumentCacheRow from "./LocalDocumentCacheRow";
 import RebuildSearchIndexRow from "./RebuildSearchIndexRow";
 import {
@@ -164,9 +163,6 @@ const AdvancedSection: React.FC = () => {
 
     return (
         <>
-            {/* ===== LANGUAGE ===== */}
-            <PreferredLanguageSetting />
-
             {/* ===== CUSTOM INSTRUCTIONS ===== */}
             <CustomInstructionsSection />
 

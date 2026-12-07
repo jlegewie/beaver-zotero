@@ -52,12 +52,17 @@ describe('PreferredLanguageSetting', () => {
     it('names the default after Zotero and keeps each language\'s variants together', () => {
         mount('de');
         const labels = optionLabels();
-        expect(labels[0]).toBe('Same as Zotero (German)');
+        expect(labels[0]).toBe('Same as Zotero: German');
         const english = labels.indexOf('English (UK)');
         expect(labels[english + 1]).toBe('English (US)');
         const chinese = labels.indexOf('Chinese (Simplified)');
         expect(labels[chinese + 1]).toBe('Chinese (Traditional)');
         expect(select().value).toBe('');
+    });
+
+    it('names a regional Zotero language without nested parentheses', () => {
+        mount('en-US');
+        expect(optionLabels()[0]).toBe('Same as Zotero: English (US)');
     });
 
     it('shows a saved tag outside the list with its tag', () => {

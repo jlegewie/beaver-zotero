@@ -19,22 +19,17 @@ function nonEmptyString(value: unknown): string | undefined {
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-/**
- * The language to send: the user's choice, else the Zotero interface locale,
- * else undefined (the request then omits it).
- */
-export function resolvePreferredLanguage(setting: unknown, zoteroLocale: unknown): string | undefined {
-    return nonEmptyString(setting) ?? nonEmptyString(zoteroLocale);
-}
-
 /** Zotero's interface locale, or undefined when it reports none. */
 export function getZoteroLocale(): string | undefined {
     return typeof Zotero !== 'undefined' ? nonEmptyString(Zotero.locale) : undefined;
 }
 
-/** The preferred language for the next request, read from the pref and Zotero. */
+/**
+ * The language to send: the user's choice, else the Zotero interface locale,
+ * else undefined (the request then omits it).
+ */
 export function getPreferredLanguage(): string | undefined {
-    return resolvePreferredLanguage(getPref('preferredLanguage'), getZoteroLocale());
+    return nonEmptyString(getPref('preferredLanguage')) ?? getZoteroLocale();
 }
 
 /** True when Zotero's interface is in a language other than English. */

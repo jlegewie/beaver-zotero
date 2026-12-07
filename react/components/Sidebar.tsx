@@ -49,6 +49,7 @@ import FindBar from './ui/FindBar';
 import { chatLineSpacingAtom, CHAT_LINE_SPACING } from '../atoms/preferences';
 import RenderErrorBoundary from '@beaver/agent-ui/chat/RenderErrorBoundary';
 import { currentThreadIdAtom } from '../atoms/threads';
+import { PreferredLanguageTipTrigger } from '../hooks/usePreferredLanguageTip';
 
 interface SidebarProps {
     location: 'library' | 'reader';
@@ -404,6 +405,7 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
         <FindInChatControlsProvider value={find.controls}>
             <SidebarShell isWindow={isWindow} onFind={isThreadView ? find.open : undefined}>
                 <ScreenReaderRunAnnouncer inputRef={inputRef} surface={isWindow ? 'window' : 'sidebar'} />
+                <PreferredLanguageTipTrigger />
 
                 {/* Header */}
                 {header}

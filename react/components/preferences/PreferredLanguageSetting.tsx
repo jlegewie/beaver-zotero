@@ -43,7 +43,7 @@ const PreferredLanguageSetting: React.FC = () => {
             <SettingsGroup>
                 <SettingsRow
                     title="Language for Actions"
-                    description="Used when you run an action or Explain without typing a message, including for the notes and comments it writes. Once you type in a chat, Beaver follows the language you write in."
+                    description="This language is only used when you run an action without typing a message, including for notes or comments created by Beaver. When you type a message, Beaver follows the language you write in."
                     control={
                         <select
                             id="beaver-preferred-language"
@@ -54,7 +54,7 @@ const PreferredLanguageSetting: React.FC = () => {
                             onClick={(e) => e.stopPropagation()}
                         >
                             <option value="">
-                                {zoteroLocale ? `Same as Zotero (${languageDisplayName(zoteroLocale)})` : 'Same as Zotero'}
+                                {zoteroLocale ? `Same as Zotero: ${languageDisplayName(zoteroLocale)}` : 'Same as Zotero'}
                             </option>
                             {options.map(({ tag, name }) => (
                                 <option key={tag} value={tag}>{name}</option>

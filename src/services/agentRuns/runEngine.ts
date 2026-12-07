@@ -566,8 +566,8 @@ function createAgentRunShell(
     const usesUserKey = !!modelSelectionOptions.api_key || !!customModel;
     const requestPlusTools = getPref('requestPlusTools') && usesUserKey;
 
-    // A parked resume only answers cards, so it carries no prompt-level settings.
-    const preferredLanguage = userPrompt.deferred_results ? undefined : getPreferredLanguage();
+    // A resume continues an earlier turn, so it carries no reply language.
+    const preferredLanguage = isContinuationPrompt(userPrompt) ? undefined : getPreferredLanguage();
 
     // Create the request that will be sent to the backend
     // thread_id is null for new threads - backend generates the ID
