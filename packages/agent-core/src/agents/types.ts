@@ -185,7 +185,7 @@ export interface BeaverAgentPrompt {
      * Language for replies, notes and annotation comments when the user typed
      * no message of their own, as a BCP 47 tag (e.g. 'de', 'zh-CN').
      */
-    preferred_language?: string;
+    action_language?: string;
     /** Where this prompt came from */
     origin?: PromptOrigin;
     /** Saved actions invoked as /command tokens in `content` */

@@ -567,7 +567,7 @@ function createAgentRunShell(
     const requestPlusTools = getPref('requestPlusTools') && usesUserKey;
 
     // A resume continues an earlier turn, so it carries no reply language.
-    const preferredLanguage = isContinuationPrompt(userPrompt) ? undefined : getPreferredLanguage();
+    const actionLanguage = isContinuationPrompt(userPrompt) ? undefined : getPreferredLanguage();
 
     // Create the request that will be sent to the backend
     // thread_id is null for new threads - backend generates the ID
@@ -579,7 +579,7 @@ function createAgentRunShell(
         user_prompt: {
             ...userPrompt,
             ...(customInstructions ? { custom_instructions: customInstructions } : {}),
-            ...(preferredLanguage ? { preferred_language: preferredLanguage } : {}),
+            ...(actionLanguage ? { action_language: actionLanguage } : {}),
         },
         permissions: permissions,
         ...(requestPlusTools ? { request_plus_tools: true } : {}),

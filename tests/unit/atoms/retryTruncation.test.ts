@@ -1868,7 +1868,7 @@ describe('retry via synchronous truncation', () => {
                 await store.set(resumeFromRunAtom, 'interrupted');
 
                 expect(sentRequest().user_prompt.is_resume).toBe(true);
-                expect(sentRequest().user_prompt).not.toHaveProperty('preferred_language');
+                expect(sentRequest().user_prompt).not.toHaveProperty('action_language');
             } finally {
                 (Zotero as any).locale = originalLocale;
             }

@@ -116,25 +116,25 @@ describe('preferred language on the chat request', () => {
         prefValues.preferredLanguage = 'fr';
         (Zotero as any).locale = 'de';
         await store.set(sendWSMessageAtom, '/summarize');
-        expect(sentPrompt().preferred_language).toBe('fr');
+        expect(sentPrompt().action_language).toBe('fr');
     });
 
     it('sends the Zotero locale when the setting is "Same as Zotero"', async () => {
         prefValues.preferredLanguage = '';
         (Zotero as any).locale = 'zh-CN';
         await store.set(sendWSMessageAtom, '/summarize');
-        expect(sentPrompt().preferred_language).toBe('zh-CN');
+        expect(sentPrompt().action_language).toBe('zh-CN');
     });
 
     it('omits the field when no language resolves', async () => {
         await store.set(sendWSMessageAtom, '/summarize');
-        expect(sentPrompt()).not.toHaveProperty('preferred_language');
+        expect(sentPrompt()).not.toHaveProperty('action_language');
     });
 
     it('keeps it off the run shown in the chat', async () => {
         (Zotero as any).locale = 'de';
         await store.set(sendWSMessageAtom, 'hello');
-        expect(store.get(activeRunAtom)!.user_prompt).not.toHaveProperty('preferred_language');
+        expect(store.get(activeRunAtom)!.user_prompt).not.toHaveProperty('action_language');
     });
 
     it('passes the reader_explain origin through to the request', async () => {
