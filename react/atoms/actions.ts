@@ -560,8 +560,6 @@ export const stageActionPillAtom = atom(
          *  When the editor already holds a pill for this action, no second pill
          *  is inserted: only the text after the existing one is replaced. */
         argumentText?: string;
-        /** A part of `argumentText` to select (see `PendingPillInsert`). */
-        selectText?: string;
         /** Actions whose pills this one replaces (see `PendingPillInsert`). */
         replaceActionIds?: string[];
         /** Take the place of every /command in the chat input, keeping the text
@@ -599,7 +597,6 @@ export const stageActionPillAtom = atom(
                 descriptor,
                 targetWindow: payload.targetWindow,
                 argumentText: payload.argumentText,
-                selectText: payload.selectText,
                 replaceActionIds: payload.replaceActionIds,
                 ...(swapActionIds.length > 0 ? { swapActionIds } : {}),
             },

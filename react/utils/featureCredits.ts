@@ -5,7 +5,7 @@ import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { isRunFinished, type AgentRun } from '@beaver/agent-core/agents/types';
 import { isInterruptedRun } from '@beaver/agent-core/run-state/runResumeHelpers';
 import type { FeatureCreditsStatus } from '@beaver/agent-core/types/profile';
-import { TOPIC_PLACEHOLDER, getFeatureCreditTask, type FeatureTaskDefinition } from '../constants/featureCreditTasks';
+import { getFeatureCreditTask, type FeatureTaskDefinition } from '../constants/featureCreditTasks';
 
 /**
  * Whether an attached paper has a file Beaver can annotate (a PDF, EPUB or
@@ -92,14 +92,8 @@ export interface SetupStep {
     /** Under the title; the card adds the model link and the prompt examples. */
     text: string;
     status: StepStatus;
-    /**
-     * Set on a required step, which holds Send until done: Send's tooltip
-     * meanwhile, and shown in the card under a step whose title does not
-     * already say it.
-     */
+    /** Set on a required step, which holds Send until done: Send's tooltip meanwhile. */
     requiredHint?: string;
-    /** The prompt step's examples are left out: they do not fit what is attached. */
-    hideExamples?: boolean;
 }
 
 export interface SetupInput {
@@ -109,8 +103,6 @@ export interface SetupInput {
     onBeaverModel: boolean;
     /** Whether the message has text besides its /command. */
     hasInstruction: boolean;
-    /** Whether that text still holds a picked example's `TOPIC_PLACEHOLDER`. */
-    placeholderLeft?: boolean;
     /** The names of the collections the chat input carries. */
     collections?: string[];
     /** The names of the saved searches and views (Unfiled Items, ...) it carries. */
@@ -144,14 +136,13 @@ function attachedTables(names: string[]): string {
  * switch away), the PDF for a task that works on one, and what Beaver should
  * do for a task that asks. The first required step not yet done is `active`.
  *
- * What Beaver should do is optional for a task that can find it out itself,
- * with three exceptions to how it reads: what is attached settles it (a
- * collection, then for a task that takes them two or more papers, then a
- * research table), a single paper is named as too few for such a task, and a
- * picked example holds Send until its topic placeholder is replaced.
+ * What Beaver should do is optional, since the task can find it out itself.
+ * What is attached settles it (a collection, then for a task that takes them
+ * two or more papers, then a research table), and a single paper is named as
+ * too few for such a task.
  */
 export function setupSteps({
-    definition, papers, onBeaverModel, hasInstruction, placeholderLeft = false, collections = [], views = [], tables = [], paperCount = 0,
+    definition, papers, onBeaverModel, hasInstruction, collections = [], views = [], tables = [], paperCount = 0,
     selectedPaperCount = 0,
 }: SetupInput): SetupStep[] {
     const steps: SetupStep[] = [];
@@ -199,9 +190,7 @@ export function setupSteps({
                         : onePaper
                             ? prompt.onePaperHint!.replace('{paper}', onePaper)
                             : prompt.hint,
-            status: !placeholderLeft && (hasInstruction || settled) ? 'done' : 'pending',
-            ...(placeholderLeft ? { requiredHint: `Replace ${TOPIC_PLACEHOLDER} with your topic` } : {}),
-            ...(settled ? { hideExamples: true } : {}),
+            status: hasInstruction || settled ? 'done' : 'pending',
         });
     }
     const next = steps.find((step) => step.requiredHint && step.status === 'pending');

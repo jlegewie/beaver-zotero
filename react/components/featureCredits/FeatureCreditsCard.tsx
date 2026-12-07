@@ -33,8 +33,7 @@ const StepMarker: React.FC<{ status: StepStatus; number: number | null }> = ({ s
  * task needs it, the PDF for a task that works on one, what Beaver should do)
  * that turn into checks as they are done, then one line on the reward. The
  * first open required step is accented; required steps hold Send (see
- * `featureTaskSendBlockAtom`), and the prompt step says so under its examples,
- * since Send's tooltip does not show on a disabled button.
+ * `featureTaskSendBlockAtom`).
  */
 const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; onBack: () => void }> = ({ definition, credits, onBack }) => {
     const steps = useAtomValue(featureTaskSetupStepsAtom);
@@ -43,7 +42,7 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
     const selectBeaverModel = useSetAtom(selectBeaverModelAtom);
     const switchedModel = useAtomValue(featureTaskSwitchedModelAtom);
     const [shape, setShape] = useState<LibraryShape | null>(null);
-    const needsShape = definition.examples.some((example) => example.when);
+    const needsShape = !!definition.examples?.some((example) => example.when);
 
     useEffect(() => {
         if (!needsShape) return;
@@ -88,7 +87,7 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
                 </>
             );
         }
-        if (step.key === 'source' || step.hideExamples || examples.length === 0) return step.text;
+        if (step.key === 'source' || examples.length === 0) return step.text;
         return (
             <>
                 {step.text}
@@ -132,9 +131,6 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
                                 {!step.requiredHint && <span className="feature-credits-step-optional"> (optional)</span>}
                             </h3>
                             <div className="feature-credits-step-text">{stepBody(step)}</div>
-                            {step.key === 'prompt' && step.requiredHint && step.status !== 'done' && (
-                                <p className="feature-credits-step-hold">{step.requiredHint}, then send.</p>
-                            )}
                         </div>
                     </li>
                 ))}

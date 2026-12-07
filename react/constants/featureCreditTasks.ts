@@ -18,30 +18,18 @@ export interface LibraryShape {
     usesTags: boolean;
 }
 
-/**
- * Stands for the topic in an example, so the example fits any library. It is
- * selected when the example is picked, so typing replaces it, and Send waits
- * until the user does.
- */
-export const TOPIC_PLACEHOLDER = '[your topic]';
-
+/** A complete request the setup card offers to put after the /command. */
 export interface FeatureTaskExample {
-    /**
-     * Put after the /command when picked; the user reviews it before sending.
-     * A topic is written as `TOPIC_PLACEHOLDER`.
-     */
+    /** Put after the /command when picked; the user reviews it before sending. */
     text: string;
     /** Shown only when this returns true for the user's library. */
     when?: (shape: LibraryShape) => boolean;
 }
 
-/**
- * The setup card's "what should Beaver do" step. It is optional: Send waits
- * only while a picked example still holds `TOPIC_PLACEHOLDER`.
- */
+/** The setup card's "what should Beaver do" step, which is optional. */
 export interface FeatureTaskPrompt {
     heading: string;
-    /** Under the heading, above the examples. */
+    /** Under the heading, above any examples. */
     hint: string;
     /**
      * Set on a task that works on an attached collection's papers: shown
@@ -96,7 +84,11 @@ export interface FeatureTaskDefinition {
      * runs as is, and the card asks only for what it works on.
      */
     prompt?: FeatureTaskPrompt;
-    examples: FeatureTaskExample[];
+    /**
+     * Complete requests the prompt step offers, for a task whose request is
+     * not just a topic: picking one puts it after the /command.
+     */
+    examples?: FeatureTaskExample[];
     /** Added after the reward line under the steps. */
     footnote?: string;
     /** The card shown once the task is earned. */
@@ -150,13 +142,9 @@ const TASKS: TaskWords[] = [
         attach: 'none',
         prompt: {
             heading: 'What should Beaver search for?',
-            hint: 'Type a topic or research question, or send as is and Beaver suggests topics from your library. Examples:',
+            hint: 'Type a topic or research question, and what you are after if you like (say, key papers or recent studies), or send as is and Beaver suggests topics from your library.',
             collectionHint: 'Beaver searches for papers missing from {collection}. Name a topic to search for something else instead.',
         },
-        examples: [
-            { text: `Key papers on ${TOPIC_PLACEHOLDER}` },
-            { text: `Recent studies and reports on ${TOPIC_PLACEHOLDER}` },
-        ],
         completion: {
             tip: 'Import the papers you want from the sources under the answer.',
             reuse: 'Next time, {action}, or select a collection first to find what it is missing.',
@@ -169,16 +157,12 @@ const TASKS: TaskWords[] = [
         attach: 'none',
         prompt: {
             heading: 'What should the review cover?',
-            hint: 'Type a topic, and a purpose or length if you like, or send as is and Beaver suggests topics from your library. Examples:',
+            hint: 'Type a topic, and a purpose or length if you like (say, background for a grant proposal), or send as is and Beaver suggests topics from your library.',
             collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length if you like, or send as is.',
             itemsHint: 'Beaver reviews {papers}. Add a purpose or length if you like, or send as is.',
-            onePaperHint: '{paper} alone is not enough for a review. Type @ to add more papers or a collection, or type a topic. Examples:',
+            onePaperHint: '{paper} alone is not enough for a review. Type @ to add more papers or a collection, or type a topic.',
             tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length if you like, or send as is.',
         },
-        examples: [
-            { text: `Background on ${TOPIC_PLACEHOLDER} for a grant proposal` },
-            { text: `An outline of the research on ${TOPIC_PLACEHOLDER}` },
-        ],
         completion: {
             tip: 'Click a citation to open the passage it cites.',
             reuse: 'Next time, select papers or a collection and {action}.',
@@ -194,15 +178,11 @@ const TASKS: TaskWords[] = [
         requiresBeaverModel: true,
         prompt: {
             heading: 'What should the table compare?',
-            hint: 'Type a topic and what to ask of each paper, or send as is and Beaver suggests topics from your library. Examples:',
+            hint: 'Type a topic and what to ask of each paper (say, method, sample and main finding), or send as is and Beaver suggests topics from your library.',
             collectionHint: 'Beaver compares the papers in {collection}. Say what to ask of each, or send as is.',
             itemsHint: 'Beaver compares {papers}. Say what to ask of each, or send as is.',
-            onePaperHint: '{paper} alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each. Examples:',
+            onePaperHint: '{paper} alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each.',
         },
-        examples: [
-            { text: `Papers on ${TOPIC_PLACEHOLDER}: method, sample, and main finding` },
-            { text: `Papers on ${TOPIC_PLACEHOLDER}: how each defines and measures its key concept` },
-        ],
         completion: {
             tip: 'Click a citation to open the passage it cites.',
             reuse: 'Next time, select papers or a collection and {action}.',
@@ -215,7 +195,6 @@ const TASKS: TaskWords[] = [
         actionId: 'builtin-color-code',
         attach: 'pdf',
         needsPapers: true,
-        examples: [],
         completion: {
             tip: 'For your own colors and categories,',
             reuse: 'To annotate another PDF, open it and {action}.',
@@ -277,5 +256,5 @@ export function getFeatureCreditTask(key: string): FeatureTaskDefinition | undef
  * condition while its shape is unknown.
  */
 export function examplesForLibrary(task: FeatureTaskDefinition, shape: LibraryShape | null): FeatureTaskExample[] {
-    return task.examples.filter((example) => !example.when || (!!shape && example.when(shape)));
+    return (task.examples ?? []).filter((example) => !example.when || (!!shape && example.when(shape)));
 }

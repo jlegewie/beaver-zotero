@@ -7275,10 +7275,6 @@
 .beaver-root .feature-credits-step-marker.is-checking {
     border-color: transparent;
 }
-.beaver-root .feature-credits-step-hold {
-    margin: 2px 0 0;
-    color: var(--accent-blue);
-}
 .beaver-root .feature-credits-step-body {
     flex: 1;
     min-width: 0;

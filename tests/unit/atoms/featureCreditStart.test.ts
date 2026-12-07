@@ -103,19 +103,6 @@ describe('startFeatureTaskAtom', () => {
         expect(staged).toEqual([{ actionId: 'builtin-tidy-up', targetWindow: undefined, argumentText: 'tag my untagged papers' }]);
     });
 
-    it("has a picked example's topic placeholder selected, so typing replaces it", () => {
-        const store = createStore();
-        store.set(startFeatureTaskAtom, {
-            key: 'literature_review',
-            argumentText: 'Background on [your topic] for a grant proposal',
-        });
-        expect(staged).toEqual([expect.objectContaining({
-            actionId: 'builtin-collection-literature-review',
-            argumentText: 'Background on [your topic] for a grant proposal',
-            selectText: '[your topic]',
-        })]);
-    });
-
     it('stages a home button\'s action on what the button binds, in place of every other /command', () => {
         const store = createStore();
         const paper = { key: 'PAPER001', libraryID: 1, id: 7 } as unknown as Zotero.Item;

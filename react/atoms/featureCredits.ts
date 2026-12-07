@@ -30,7 +30,7 @@ import {
     pendingPillInsertsAtom,
     removeAutomaticAttachmentsAtom,
 } from './messageComposition';
-import { FEATURE_CREDIT_TASKS, FeatureTaskDefinition, TOPIC_PLACEHOLDER, getFeatureCreditTask } from '../constants/featureCreditTasks';
+import { FEATURE_CREDIT_TASKS, FeatureTaskDefinition, getFeatureCreditTask } from '../constants/featureCreditTasks';
 import { bindingStaging, type ActionBinding } from '../utils/actionVisibility';
 import {
     combineDocumentStatuses,
@@ -180,8 +180,8 @@ export const endFeatureTaskSetupAtom = atom(null, (_get, set) => {
  * Starting it (not picking one of its examples) switches to the Beaver model
  * and, for a task that finds its papers in the library, removes what the chat
  * input took from the Zotero selection; attachments the user added stay. Any
- * other /command in the chat input is replaced by this one. A picked
- * example's topic placeholder is selected, so typing replaces it.
+ * other /command in the chat input is replaced by this one. A picked example
+ * replaces the text after the /command.
  *
  * A home screen button passes its `binding`: the action is staged as the
  * button stages it, on what the actions tray names, and takes the place of
@@ -231,7 +231,6 @@ export const startFeatureTaskAtom = atom(
                 actionId: definition.actionId,
                 targetWindow: payload.targetWindow,
                 argumentText: payload.argumentText,
-                ...(payload.argumentText?.includes(TOPIC_PLACEHOLDER) ? { selectText: TOPIC_PLACEHOLDER } : {}),
                 ...(replaceActionIds.length > 0 ? { replaceActionIds } : {}),
             });
         // Nothing to run it on (every bound item was turned away): no setup
@@ -435,15 +434,12 @@ export const featureTaskSetupStepsAtom = atom<SetupStep[] | null>((get) => {
     if (!definition) return null;
     const content = withoutSourceSearch(get(currentMessageContentAtom), get(composerSourceSearchTextAtom));
     const instruction = textBesidesPills(content, get(currentMessagePillsAtom));
-    const usesPlaceholder = definition.examples.some((example) => example.text.includes(TOPIC_PLACEHOLDER));
     return setupSteps({
         definition,
         papers: definition.attach === 'pdf' ? get(featureTaskAttachedPapersAtom) : [],
         onBeaverModel: get(isUsingBeaverCreditsAtom),
         // An instruction has a word in it: a stray "@" or "?" is not one.
         hasInstruction: /[\p{L}\p{N}]/u.test(instruction),
-        // A picked example still names no topic.
-        placeholderLeft: usesPlaceholder && instruction.includes(TOPIC_PLACEHOLDER),
         collections: get(currentMessageCollectionsAtom).map((collection) => collection.name),
         views: get(currentMessageViewsAtom).map((view) => view.name),
         tables: definition.prompt?.tableHint ? get(messageTableNamesAtom) : [],

@@ -906,10 +906,9 @@ describe('stageActionPillAtom', () => {
 
     it('carries the text to put after the pill', () => {
         const store = makeStore();
-        store.set(stageActionPillAtom, { actionId: 'custom-1', argumentText: 'the methods', selectText: 'methods' });
+        store.set(stageActionPillAtom, { actionId: 'custom-1', argumentText: 'the methods' });
         const pending = store.get(pendingPillInsertsAtom) as any[];
         expect(pending[0].argumentText).toBe('the methods');
-        expect(pending[0].selectText).toBe('methods');
     });
 
     it('takes the place of the commands in the input and those waiting to be inserted', () => {

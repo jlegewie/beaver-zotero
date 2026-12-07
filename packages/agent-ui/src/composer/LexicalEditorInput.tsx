@@ -184,11 +184,10 @@ function $removeArgumentAfter(pill: SlashCommandNode): SlashCommandNode | null {
 
 /** Replace the argument of the first pill of `actionId` (see
  *  `$removeArgumentAfter`) with a space and `text` (whitespace collapsed to
- *  single spaces), caret after it, or `select` selected when `text` holds it.
- *  Returns null when no such pill exists, else whether the new text ends the
- *  content and whether `select` was selected. Must be called inside an
+ *  single spaces), caret after it. Returns null when no such pill exists,
+ *  else whether the new text ends the content. Must be called inside an
  *  update context. */
-function $setCommandArgument(actionId: string, text: string, select?: string): { atEnd: boolean; selected: boolean } | null {
+function $setCommandArgument(actionId: string, text: string): boolean | null {
     const pill = $findSlashCommand(actionId);
     if (!pill) return null;
     const next = $removeArgumentAfter(pill);
@@ -197,10 +196,8 @@ function $setCommandArgument(actionId: string, text: string, select?: string): {
     pill.insertAfter(tail);
     // A command right after on the same line keeps a space before it.
     if (next && next.is(tail.getNextSibling())) next.insertBefore($createTextNode(' '));
-    const start = select ? tail.getTextContent().indexOf(select) : -1;
-    if (select && start > 0) tail.select(start, start + select.length);
-    else tail.selectEnd();
-    return { atEnd: next === null, selected: start > 0 };
+    tail.selectEnd();
+    return next === null;
 }
 
 /** Remove every pill of `actionId` together with its argument (see
@@ -454,11 +451,11 @@ export type LexicalEditorInputHandle = {
     /**
      * Sets the text after the first pill of `actionId`: its argument (what
      * follows it up to the next pill, or to the end) is replaced by a space
-     * and `text`, and the caret is left after it, or `select` (a part of
-     * `text`) is selected. Later commands and their text stay. Returns false,
-     * changing nothing, when the editor holds no pill for that action.
+     * and `text`, and the caret is left after it. Later commands and their
+     * text stay. Returns false, changing nothing, when the editor holds no
+     * pill for that action.
      */
-    setCommandArgument: (actionId: string, text: string, select?: string) => boolean;
+    setCommandArgument: (actionId: string, text: string) => boolean;
     /**
      * Removes every pill of `actionId`, each with its argument (what follows
      * it up to the next pill, or to the end). Other commands and their text
@@ -755,22 +752,22 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
                     // PinnedCaretPlugin.
                     pinnedCaretRef.current = 'end';
                 },
-                setCommandArgument: (actionId, text, select) => {
+                setCommandArgument: (actionId, text) => {
                     // Null when the editor holds no pill for the action.
                     let pin: PinnedCaret | undefined;
                     // Discrete, so the edit is committed (and published to the
                     // parent's value and pills) before this returns.
                     editor.update(() => {
-                        const placed = $setCommandArgument(actionId, text, select);
-                        if (!placed) return;
-                        pin = placed.selected ? $getFlatSelectionOffsets() : placed.atEnd ? 'end' : null;
+                        const atEnd = $setCommandArgument(actionId, text);
+                        if (atEnd === null) return;
+                        pin = atEnd ? 'end' : null;
                     }, { discrete: true });
                     if (pin === undefined) return false;
                     selectionRepairGenerationRef.current++;
                     blurSelectionRef.current = null;
                     editor.focus(() => { /* noop */ }, { defaultSelection: 'rootEnd' });
                     // Pinned like a staged pill insert: the caret belongs after
-                    // the new text (or on the part selected in it), and the UI
+                    // the new text, and the UI
                     // churn around a programmatic edit can drop it elsewhere
                     // (see PinnedCaretPlugin). When a later command follows the
                     // text, the end of the content is not after it: clear any
@@ -2201,14 +2198,13 @@ const BlurSelectionSnapshotPlugin: React.FC<{
     return null;
 };
 
-/** Where PinnedCaretPlugin holds the caret: the end of the content, a
- *  selection, or nowhere (not pinned). */
-type PinnedCaret = 'end' | LexicalSelectionOffsets | null;
+/** Where PinnedCaretPlugin holds the caret: the end of the content, or
+ *  nowhere (not pinned). */
+type PinnedCaret = 'end' | null;
 
 /**
- * Keeps the caret pinned after a programmatic /command pill insert, until the
- * user interacts with the editor: at the end of the content, or on the part of
- * the text `setCommandArgument` selected.
+ * Keeps the caret pinned at the end of the content after a programmatic
+ * /command pill insert, until the user interacts with the editor.
  *
  * A staged pill always ends as "pill + space" with the caret at the very end
  * (`/action |`). But the insert is followed by heavy UI churn — the sidebar
@@ -2261,7 +2257,7 @@ const PinnedCaretPlugin: React.FC<{
                 let target = { anchor: 0, focus: 0 };
                 editor.getEditorState().read(() => {
                     const textLength = $getRoot().getTextContent().length;
-                    target = pinned === 'end' ? { anchor: textLength, focus: textLength } : pinned;
+                    target = { anchor: textLength, focus: textLength };
                 });
                 const live = getDomFlatSelectionOffsets(root, sel);
                 if (live && live.anchor === target.anchor && live.focus === target.focus) return;
@@ -2434,9 +2430,8 @@ export const LexicalEditorInput = forwardRef<LexicalEditorInputHandle, LexicalEd
 
         // Set after a programmatic /command pill insert, until the first user
         // interaction: while set, PinnedCaretPlugin holds the caret at the
-        // end of the content ("/action |"), or on the text an example selected,
-        // against chrome-document selection resets. Written by EditorApi, read
-        // by PinnedCaretPlugin.
+        // end of the content ("/action |") against chrome-document selection
+        // resets. Written by EditorApi, read by PinnedCaretPlugin.
         const pinnedCaretRef = useRef<PinnedCaret>(null);
 
         // The editor state's selection offsets captured at the last element

@@ -106,21 +106,10 @@ describe('setup card steps and Send', () => {
         }
     });
 
-    it('holds Send while a picked example still has its topic placeholder', () => {
-        for (const key of ['start_project', 'research_table', 'literature_review']) {
-            expect(summary(key, { hasInstruction: true, placeholderLeft: true })).toEqual(['prompt:active']);
-            expect(holding(key, { hasInstruction: true, placeholderLeft: true })).toBe('Replace [your topic] with your topic');
-            // The placeholder is in the message whatever is attached.
-            expect(holding(key, { hasInstruction: true, placeholderLeft: true, collections: ['Thesis'] }))
-                .toBe('Replace [your topic] with your topic');
-        }
-    });
-
     it('works on an attached collection for a table or review, and says so instead of asking for a topic', () => {
         const [table] = steps('research_table', { collections: ['School choice'] });
         expect(table).toMatchObject({
             status: 'done',
-            hideExamples: true,
             text: 'Beaver compares the papers in the “School choice” collection. Say what to ask of each, or send as is.',
         });
         const [review] = steps('literature_review', { collections: ['A', 'B'] });
@@ -131,7 +120,6 @@ describe('setup card steps and Send', () => {
         // Finding papers searches for what the collection is missing.
         expect(steps('start_project', { collections: ['Thesis'] })[0]).toMatchObject({
             status: 'done',
-            hideExamples: true,
             text: 'Beaver searches for papers missing from the “Thesis” collection. Name a topic to search for something else instead.',
         });
         // Organizing does not work on a collection: its step reads as before.
@@ -141,7 +129,6 @@ describe('setup card steps and Send', () => {
     it('works on two or more attached papers for a table or review, unless a collection is attached', () => {
         expect(steps('research_table', { paperCount: 4 })[0]).toMatchObject({
             status: 'done',
-            hideExamples: true,
             text: 'Beaver compares the 4 attached papers. Say what to ask of each, or send as is.',
         });
         expect(steps('literature_review', { paperCount: 2, tables: ['A'] })[0].text)
@@ -157,11 +144,10 @@ describe('setup card steps and Send', () => {
     it('says one attached or selected paper is too few for a table or review, and still takes a topic', () => {
         expect(steps('research_table', { paperCount: 1 })[0]).toMatchObject({
             status: 'pending',
-            text: 'The attached paper alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each. Examples:',
+            text: 'The attached paper alone is not enough to compare. Type @ to add more papers or a collection, or type a topic and what to ask of each.',
         });
-        expect(steps('research_table', { paperCount: 1 })[0].hideExamples).toBeUndefined();
         expect(steps('literature_review', { selectedPaperCount: 1 })[0].text)
-            .toBe('The selected paper alone is not enough for a review. Type @ to add more papers or a collection, or type a topic. Examples:');
+            .toBe('The selected paper alone is not enough for a review. Type @ to add more papers or a collection, or type a topic.');
         // What is attached wins over the selection, and a collection settles it.
         expect(steps('literature_review', { paperCount: 2, selectedPaperCount: 1 })[0].text).toContain('the 2 attached papers');
         expect(steps('literature_review', { selectedPaperCount: 1, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
@@ -177,7 +163,6 @@ describe('setup card steps and Send', () => {
         const [review] = steps('literature_review', { tables: ['Education & Inequality'] });
         expect(review).toMatchObject({
             status: 'done',
-            hideExamples: true,
             text: 'Beaver reviews the papers in the “Education & Inequality” table. Add a purpose or length if you like, or send as is.',
         });
         expect(steps('literature_review', { tables: ['A', 'B'] })[0].text).toContain('the 2 attached tables');
@@ -271,23 +256,9 @@ describe('completion starter actions', () => {
 });
 
 describe('setup card examples', () => {
-    it('gives the review examples a topic to fill in', () => {
-        const texts = examplesForLibrary(getFeatureCreditTask('literature_review')!, null).map((example) => example.text);
-        expect(texts.length).toBeGreaterThan(0);
-        expect(texts.every((text) => text.includes('[your topic]'))).toBe(true);
-    });
-
-    it('gives the table examples a topic to fill in', () => {
-        const texts = examplesForLibrary(getFeatureCreditTask('research_table')!, null).map((example) => example.text);
-        expect(texts.length).toBeGreaterThan(0);
-        expect(texts.every((text) => text.includes('[your topic]'))).toBe(true);
-    });
-
-    it('names no real topic, so every example fits any library', () => {
-        for (const task of FEATURE_CREDIT_TASKS) {
-            for (const example of task.examples) {
-                expect(example.text).not.toMatch(/neighborhood|social capital|CRISPR/i);
-            }
+    it('offers no examples for tasks that ask for a topic: the topic goes in the chat input', () => {
+        for (const key of ['start_project', 'literature_review', 'research_table']) {
+            expect(examplesForLibrary(getFeatureCreditTask(key)!, { collectionCount: 5, usesTags: true })).toEqual([]);
         }
     });
 });
