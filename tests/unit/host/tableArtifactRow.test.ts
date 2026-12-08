@@ -106,7 +106,7 @@ afterEach(() => {
 });
 
 describe('the table receipt', () => {
-    it('offers Update when the table has updates, and opens the table to take them in', async () => {
+    it('names the table\'s updates and leaves taking them in to the table', async () => {
         state.current = {
             ...state.current,
             updates: {
@@ -117,10 +117,10 @@ describe('the table receipt', () => {
         };
         mount(h(TableArtifactRow, { row: artifact({ edits: null }, true) }));
         expect(container!.textContent).toContain('1 new item · 1 new PDF');
-        await act(async () => button('Update')!.click());
+        expect(buttons()).toEqual(['Export', 'Open table']);
+        await act(async () => (container!.querySelector('button[aria-label="Open table"]') as HTMLButtonElement).click());
         expect(openTable).toHaveBeenCalledTimes(1);
-        expect(openTable.mock.calls[0][0]).toBe('u-TABLEKEY');
-        expect(openTable.mock.calls[0][2]).toMatchObject({ request: { kind: 'apply_updates' } });
+        expect(openTable.mock.calls[0][2]).not.toHaveProperty('request');
     });
 
     it('offers Export and Open icons on a filled table, and opens from its lines too', async () => {

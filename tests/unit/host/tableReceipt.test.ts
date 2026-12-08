@@ -167,25 +167,23 @@ describe('editHeadline', () => {
         ...overrides,
     });
 
-    it('offers Update after the condition when the table has updates', () => {
+    it('names the table\'s updates after its condition', () => {
         expect(model({ updates: updates() })).toMatchObject({
             condition: '12 rows · 6 columns · 3 new items · 2 new PDFs',
-            update: true,
             export: true,
             open: true,
         });
         expect(model({ updates: updates({ new_items: [] }), live: live({ fillRows: 3, emptyCells: 9 }) })).toMatchObject({
             condition: '9 cells to fill · 2 new PDFs',
-            update: true,
         });
         expect(model({ updates: updates({ new_documents: [] }) }).condition).toBe('12 rows · 6 columns · 3 new items');
     });
 
-    it('offers no Update while a fill runs, where Beaver may not fill the table, or without updates', () => {
-        expect(model({ updates: updates(), job: job() })).toMatchObject({ stop: true, update: false });
-        expect(model({ updates: updates(), live: live({ blocked: 'read_only' }) }).update).toBe(false);
-        expect(model({ updates: updates(), live: live({ blocked: 'library_excluded' }) }).update).toBe(false);
-        expect(model({ updates: { new_items: [], refresh_sources: [], new_documents: [] } }).update).toBe(false);
-        expect(model().update).toBe(false);
+    it('names no updates while a fill runs, where Beaver may not fill the table, or without updates', () => {
+        const without = (input: Partial<TableReceiptInput>) => model({ ...input, updates: null }).condition;
+        expect(model({ updates: updates(), job: job() })).toMatchObject({ stop: true, condition: without({ job: job() }) });
+        for (const blocked of ['read_only', 'library_excluded'] as const)
+            expect(model({ updates: updates(), live: live({ blocked }) }).condition).toBe(without({ live: live({ blocked }) }));
+        expect(model({ updates: { new_items: [], refresh_sources: [], new_documents: [] } }).condition).toBe('12 rows · 6 columns');
     });
 });

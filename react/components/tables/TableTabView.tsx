@@ -358,9 +358,8 @@ export default function TableTabView({
     React.useEffect(() => {
         if (!request || !tableShown) return;
         setRequest(null);
-        if (request.kind === 'apply_updates') void applyUpdates();
-        else showFailedRows(request.job_id, request.row_ids);
-    }, [request, tableShown, showFailedRows, applyUpdates]);
+        showFailedRows(request.job_id, request.row_ids);
+    }, [request, tableShown, showFailedRows]);
     React.useEffect(
         () =>
             warnings.onFocus((target) => {

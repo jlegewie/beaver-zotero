@@ -116,15 +116,11 @@ export type TableFillScope =
     | { kind: "cells"; rows?: string[]; columns?: string[] };
 
 /**
- * What a table's view is asked to do once it shows the table, from elsewhere
- * (a fill's result, a table card): show only the rows a finished fill could
- * not read (`row_ids` are the job's failed rows, from its result), or take
- * in the table's updates.
+ * What a table's view is asked to do once it shows the table, from a fill's
+ * result elsewhere: show only the rows a finished fill could not read.
+ * `row_ids` are the job's failed rows, from its result.
  */
-export type TableFillViewRequest =
-    | { kind: "show_failed"; job_id: string; row_ids: string[] }
-    /** Take in the table's updates, as its Update does: add the new items, then show the fill's plan. */
-    | { kind: "apply_updates" };
+export type TableFillViewRequest = { kind: "show_failed"; job_id: string; row_ids: string[] };
 
 /** What a plan costs and what it reads, as the Fill popover shows it. */
 export interface TableFillPlanSummary {

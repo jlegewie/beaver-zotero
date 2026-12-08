@@ -84,7 +84,7 @@ export interface OpenTableOptions {
     onDownload?: () => void;
     /** A row (and a cell, with a column) to bring into view: a citation's target. */
     focus?: TableFocusTarget;
-    /** What the tab is asked to do: show a fill's failed rows, or take its updates in. */
+    /** A fill's failed rows for the tab to show. */
     request?: TableTabRequest;
     /**
      * `window`: the table's own window. `tab`: a Beaver tab even when a

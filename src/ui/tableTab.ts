@@ -140,7 +140,7 @@ export interface OpenTableTabOptions {
     index?: number;
     /** A row or cell to bring into view. */
     focus?: TableFocusTarget;
-    /** What the tab is asked to do: show a fill's failed rows, or take its updates in. */
+    /** A fill's failed rows for the tab to show. */
     request?: TableTabRequest;
 }
 

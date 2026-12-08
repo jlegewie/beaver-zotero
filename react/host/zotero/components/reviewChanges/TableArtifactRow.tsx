@@ -1,7 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import type { TableFillViewRequest } from '@beaver/agent-core/protocol/tableFillProtocol';
 import type { TableArtifact } from '@beaver/agent-core/run-state/tableResults';
-import { updatesTitle } from '@beaver/agent-core/run-state/tableFillCopy';
 import { getHost } from '@beaver/agent-ui/host';
 import { CsvIcon, XlsIcon } from '@beaver/agent-ui/icons';
 import Button from '@beaver/agent-ui/primitives/Button';
@@ -26,10 +24,9 @@ const UNDONE_MESSAGE = 'Undone. The table is back to the version before this edi
  * Two lines (see `tableReceiptModel`): the table, or what the answer changed
  * about it, then its condition as it is now, including what is left to fill.
  * Filling happens in the table itself, whose Fill shows the plan and its
- * cost. The card offers Undo on an edit, Stop while a fill runs, Update when
- * the table has updates (the table opens and takes them in, showing the
- * fill's plan), and, like a note's card, Export and Open as icons; a click anywhere
- * on it opens the table.
+ * cost, and so does taking in its updates, which line two names. The card
+ * offers Undo on an edit, Stop while a fill runs, and, like a note's card,
+ * Export and Open as icons; a click anywhere on it opens the table.
  */
 export const TableArtifactRow: React.FC<TableArtifactRowProps> = ({ row }) => {
     const { record } = row;
@@ -50,16 +47,15 @@ export const TableArtifactRow: React.FC<TableArtifactRowProps> = ({ row }) => {
         updates,
     });
 
-    // The table opens beside the surface that was clicked; with `request`,
-    // it acts on it once it is on screen (Update: takes the updates in).
-    const handleOpen = useCallback(async (event: React.SyntheticEvent, request?: TableFillViewRequest) => {
+    // The table opens beside the surface that was clicked.
+    const handleOpen = useCallback(async (event: React.SyntheticEvent) => {
         const origin = (event.currentTarget as Element).ownerDocument?.defaultView ?? null;
         const open = getHost().navigation?.openTable;
         if (!open) {
             setMessage('Table provider unavailable.');
             return;
         }
-        const outcome = await open(key, origin, { onDownload: () => setMessage('Downloading table…'), ...(request ? { request } : {}) })
+        const outcome = await open(key, origin, { onDownload: () => setMessage('Downloading table…') })
             .catch(() => ({ error: 'Table provider unavailable.' }));
         // The host reports a table that cannot be opened.
         setMessage('error' in outcome ? '' : (outcome.warning ?? ''));
@@ -129,20 +125,6 @@ export const TableArtifactRow: React.FC<TableArtifactRowProps> = ({ row }) => {
                             className="flex-none whitespace-nowrap"
                         >
                             Undo
-                        </Button>
-                    )}
-                    {model.update && (
-                        <Button
-                            variant="outline"
-                            onClick={(event) => void handleOpen(event as React.SyntheticEvent, { kind: 'apply_updates' })}
-                            title={
-                                updates
-                                    ? updatesTitle(updates, { fills: live?.status === 'available' && live.questions > 0 })
-                                    : undefined
-                            }
-                            className="flex-none whitespace-nowrap"
-                        >
-                            Update
                         </Button>
                     )}
                     {model.stop && (

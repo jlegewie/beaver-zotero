@@ -65,8 +65,6 @@ export interface TableReceiptModel {
     open: boolean;
     /** Undo leads the moves. */
     undo: boolean;
-    /** The table has updates to take in: Update opens it and takes them in. */
-    update: boolean;
     /** The table cannot be reached: the row reads muted and offers nothing. */
     muted: boolean;
 }
@@ -105,11 +103,12 @@ export interface TableReceiptInput {
 export function tableReceiptModel(input: TableReceiptInput): TableReceiptModel {
     const model = receiptModel(input);
     const { live, updates } = input;
-    // Updates are offered on a settled table Beaver may fill, after its
-    // condition: "12 rows · 6 columns · 3 new items · 2 new PDFs".
+    // A settled table Beaver may fill names its updates after its condition,
+    // "12 rows · 6 columns · 3 new items · 2 new PDFs"; the table's own Update
+    // takes them in.
     if (model.stop || live?.status !== 'available' || live.blocked || !hasUpdates(updates)) return model;
     const tail = updatesText(updates);
-    return { ...model, condition: model.condition ? `${model.condition} · ${tail}` : tail, update: true };
+    return { ...model, condition: model.condition ? `${model.condition} · ${tail}` : tail };
 }
 
 function receiptModel({ record, created, live, job, undoAvailable }: TableReceiptInput): TableReceiptModel {
@@ -119,7 +118,7 @@ function receiptModel({ record, created, live, job, undoAvailable }: TableReceip
     const headline = edit ?? title;
     // An edit's headline takes line one, so line two names the table first.
     const withTitle = (text: string) => (edit ? (text ? `${title} · ${text}` : title) : text);
-    const base = { title, headline, warning: null, stop: false, export: true, open: true, undo: false, update: false, muted: false };
+    const base = { title, headline, warning: null, stop: false, export: true, open: true, undo: false, muted: false };
 
     if (live?.status === 'unavailable')
         return live.openable
