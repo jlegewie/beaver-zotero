@@ -411,6 +411,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         <ThreadFilterMenu
             disabled={showChats && isLoading}
             noun={hasTables ? 'chats and tables' : 'chats'}
+            iconOnly={hasTables}
             activeFilter={filter}
             onSelect={handleSelectFilterItem}
             menuPortalContainer={menuPortalContainer}

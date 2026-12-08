@@ -5009,6 +5009,17 @@
     padding: 3px 8px;
 }
 
+/* The filter icon beside the tabs: the tab icons' size, and gray like a
+   selected tab while a filter is on. */
+[id^="beaver-pane-"] .variant-ghost.thread-filter-icon-button svg {
+    width: 13px;
+    height: 13px;
+}
+
+[id^="beaver-pane-"] .variant-ghost.thread-filter-icon-button-active {
+    background-color: var(--fill-quinary);
+}
+
 [id^="beaver-pane-"] .history-kind-option:focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: -2px;

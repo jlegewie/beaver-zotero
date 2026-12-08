@@ -399,6 +399,7 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
                         <ThreadFilterMenu
                             disabled={showChats && history.isLoading}
                             noun="chats and tables"
+                            iconOnly
                             activeFilter={filter}
                             onSelect={item => void handleSelectFilterItem(item)}
                             menuPortalContainer={navRef.current?.closest('#beaver-pane-window') as HTMLElement | null}

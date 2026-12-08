@@ -1,5 +1,6 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import SearchMenu, { MenuPosition, SearchMenuItem } from '@beaver/agent-ui/primitives/SearchMenu';
+import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -59,7 +60,15 @@ export interface ThreadFilterMenuProps {
     disabled?: boolean;
     /** What the list filters, for the button's label ("chats", "chats and tables"). */
     noun?: string;
+    /**
+     * A ghost icon button beside the Chats and Tables tabs, in place of the
+     * "Filter" chip, gray like a selected tab while a filter is on. Its
+     * menu opens aligned to its right edge.
+     */
+    iconOnly?: boolean;
 }
+
+const MENU_WIDTH = 250;
 
 /**
  * Trigger button + single-select item picker for filtering the thread list
@@ -67,7 +76,7 @@ export interface ThreadFilterMenuProps {
  * current reader/note/library selection as the first row, followed by
  * recently used items; typing searches by title, creator, and year.
  */
-const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSelect, menuPortalContainer, disabled, noun = 'chats' }) => {
+const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSelect, menuPortalContainer, disabled, noun = 'chats', iconOnly = false }) => {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [menuPosition, setMenuPosition] = useState<MenuPosition>({ x: 0, y: 0 });
     const [searchQuery, setSearchQuery] = useState('');
@@ -186,11 +195,13 @@ const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSel
 
     const menuItems = searchQuery.trim() ? searchResultMenuItems : defaultMenuItems;
 
-    const handleButtonClick = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    const handleButtonClick = useCallback((e: React.MouseEvent) => {
         const rect = e.currentTarget.getBoundingClientRect();
-        setMenuPosition({ x: rect.left, y: rect.bottom });
+        // The icon sits at the row's right end: the menu opens leftward from it.
+        const x = iconOnly ? Math.max(8, rect.right - MENU_WIDTH) : rect.left;
+        setMenuPosition({ x, y: rect.bottom });
         setIsMenuOpen(true);
-    }, []);
+    }, [iconOnly]);
 
     const handleMenuClose = useCallback(() => {
         setIsMenuOpen(false);
@@ -200,19 +211,36 @@ const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSel
 
     return (
         <>
-            <Tooltip content={`Filter ${noun} by Zotero item`} disabled={isMenuOpen}>
-                <ChipButton
-                    onClick={handleButtonClick}
-                    aria-label={`Filter ${noun} by Zotero item`}
-                    aria-haspopup="menu"
-                    aria-expanded={isMenuOpen}
-                    disabled={disabled}
-                >
-                    <Icon icon={FilterIcon} className="scale-12" />
-                    <span>Filter</span>
-                    <Icon icon={ArrowDownIcon} className="scale-11" />
-                </ChipButton>
-            </Tooltip>
+            {iconOnly ? (
+                <Tooltip content="Filter by Zotero item" showArrow singleLine disabled={isMenuOpen}>
+                    <IconButton
+                        icon={FilterIcon}
+                        variant="ghost"
+                        onClick={handleButtonClick}
+                        className={`thread-filter-icon-button${activeFilter || isMenuOpen ? ' thread-filter-icon-button-active' : ''}`}
+                        // The visible tooltip's words first, so voice control finds it;
+                        // the active filter after, since the button opens a menu, not a toggle.
+                        ariaLabel={activeFilter ? `Filter by Zotero item, filtered by ${activeFilter.label}` : 'Filter by Zotero item'}
+                        ariaHasPopup="menu"
+                        ariaExpanded={isMenuOpen}
+                        disabled={disabled}
+                    />
+                </Tooltip>
+            ) : (
+                <Tooltip content={`Filter ${noun} by Zotero item`} disabled={isMenuOpen}>
+                    <ChipButton
+                        onClick={handleButtonClick}
+                        aria-label={`Filter ${noun} by Zotero item`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        disabled={disabled}
+                    >
+                        <Icon icon={FilterIcon} className="scale-12" />
+                        <span>Filter</span>
+                        <Icon icon={ArrowDownIcon} className="scale-11" />
+                    </ChipButton>
+                </Tooltip>
+            )}
             <SearchMenu
                 menuItems={menuItems}
                 isOpen={isMenuOpen}
@@ -220,7 +248,7 @@ const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSel
                 position={menuPosition}
                 useFixedPosition
                 verticalPosition="below"
-                width="250px"
+                width={`${MENU_WIDTH}px`}
                 maxHeight="300px"
                 onSearch={handleSearch}
                 noResultsText="No results found"
