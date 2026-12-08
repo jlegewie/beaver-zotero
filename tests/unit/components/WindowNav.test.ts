@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     history: null as any,
     tables: null as any[] | null,
     kind: 'chats' as string,
+    setKind: null as any,
 }));
 
 vi.mock('jotai', () => ({
@@ -29,7 +30,7 @@ vi.mock('../../../react/hooks/useTableList', async () => ({
     useTablesForItem: () => null,
     useHistoryKind: () => {
         const hasTables = !!mocks.tables && mocks.tables.length > 0;
-        return { tables: mocks.tables, hasTables, kind: hasTables ? mocks.kind : 'chats', setKind: vi.fn() };
+        return { tables: mocks.tables, hasTables, kind: hasTables ? mocks.kind : 'chats', setKind: mocks.setKind };
     },
     filterTablesByTitle: (tables: any[], query: string) => tables.filter(t => t.title.toLowerCase().includes(query.trim().toLowerCase())),
 }));
@@ -69,7 +70,7 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => ({
     activeQuery: '',
     submitSearch: vi.fn(),
     isLoading: false,
-    view: { error: null, hasMore: false },
+    view: { error: null, hasMore: false, status: 'ready' },
     reload: vi.fn(),
     visibleRows: [thread],
     pinnedThreads: [],
@@ -109,7 +110,7 @@ const placeMenuButton = () => {
     });
 };
 
-beforeEach(() => { mocks.history = makeHistory(); mocks.tables = null; mocks.kind = 'chats'; });
+beforeEach(() => { mocks.history = makeHistory(); mocks.tables = null; mocks.kind = 'chats'; mocks.setKind = vi.fn(); });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
 
 describe('thread row menu', () => {
@@ -237,6 +238,55 @@ describe('history kind', () => {
         expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
         act(() => tablesTab().click());
         expect(row()).not.toBeNull();
+        // Narrowing one search is not a browsing choice.
+        expect(mocks.setKind).not.toHaveBeenCalled();
+    });
+
+    it('remembers a tab picked while browsing', () => {
+        mocks.tables = [table];
+        render();
+        act(() => (toggle()!.querySelectorAll('button')[1] as HTMLButtonElement).click());
+        expect(mocks.setKind).toHaveBeenCalledWith('tables');
+    });
+
+    it('says no chats matched, under their heading, when only tables did', () => {
+        mocks.tables = [table];
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: 'knee', visibleRows: [], groups: [] });
+        render();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
+        expect(labels).toEqual(['Tables', 'Chats']);
+        expect(container.querySelector('.beaver-window-nav-empty')?.textContent).toBe('No matching chats');
+    });
+
+    it('says nothing about chats until the typed search has settled', () => {
+        mocks.tables = [table];
+        // Typed, not yet searched: the tables match at once, the chats not yet.
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: '', visibleRows: [], groups: [] });
+        render();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
+    });
+
+    it('says nothing about chats while the settled search has not loaded yet', () => {
+        mocks.tables = [table];
+        mocks.history = makeHistory({
+            searchQuery: 'knee', activeQuery: 'knee', visibleRows: [], groups: [],
+            view: { error: null, hasMore: false, status: 'idle' },
+        });
+        render();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
+    });
+
+    it('names the list "History" once it holds tables', () => {
+        mocks.tables = [];
+        render();
+        expect(container.querySelector('nav')!.getAttribute('aria-label')).toBe('Chat history');
+        act(() => root.unmount());
+        container.remove();
+        mocks.tables = [table];
+        render();
+        expect(container.querySelector('nav')!.getAttribute('aria-label')).toBe('History');
     });
 
     it('offers the item filter beside the tabs only to a user with tables', () => {

@@ -6,9 +6,11 @@ import { userAtom } from '../../atoms/auth';
 import { loadThreadAtom } from '../../atoms/threads';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
+import { threadPresenceAtom } from '../../runtime/threadProjection';
 import { useTableDetails } from '../../hooks/useTableList';
 import { useTableFillJob } from '../tables/TableFillControl';
 import { openTableForUser } from '../../host/zotero/tables';
+import { notifyTableChatUnavailable } from '../../host/zotero/sourceActions';
 import { formatCompactTime } from '../../utils/formatCompactTime';
 import { formatTimeAgo } from '../../utils/formatTimeAgo';
 import { highlightMatch } from '../../utils/highlightMatch';
@@ -24,6 +26,12 @@ interface TableListRowProps {
     onOpened?: () => void;
     /** After the chat that made the table opened. */
     onChatOpened?: () => void;
+    /**
+     * After the row showed a notice (the table or its chat could not be
+     * opened). Notices show over the composer, so a list drawn over it (the
+     * chat list overlay) closes here for the notice to be seen.
+     */
+    onNotice?: () => void;
     /**
      * The layout, matching the chat rows beside it: the home footer's single
      * line with a compact age (`compact`), the chat list's two lines
@@ -68,7 +76,7 @@ function useSeen(ref: React.RefObject<HTMLElement | null>): boolean {
  * are not on this device shows only its title and age, and opening it
  * downloads them.
  */
-const TableListRow: React.FC<TableListRowProps> = ({ entry, query = '', onOpened, onChatOpened, variant = 'compact' }) => {
+const TableListRow: React.FC<TableListRowProps> = ({ entry, query = '', onOpened, onChatOpened, onNotice, variant = 'compact' }) => {
     const surfaceWindow = useSurfaceWindow();
     const user = useAtomValue(userAtom);
     const loadThread = useSetAtom(loadThreadAtom);
@@ -83,14 +91,18 @@ const TableListRow: React.FC<TableListRowProps> = ({ entry, query = '', onOpened
     const age = formatCompactTime(new Date(entry.modified).toISOString());
     const count = details?.available ? plural(details.rows, 'item') : null;
     const filling = !!job && job.state !== 'done';
-    const threadId = details?.available ? details.threadId : null;
+    // A deleted chat (here or found deleted on another device) has no button.
+    const presence = useAtomValue(threadPresenceAtom);
+    const createdBy = details?.available ? details.threadId : null;
+    const threadId = createdBy && !presence?.deleted.includes(createdBy) ? createdBy : null;
     const status = filling ? 'Filling' : null;
 
     const open = async (event: React.SyntheticEvent) => {
         const origin = (event.currentTarget as Element).ownerDocument?.defaultView ?? surfaceWindow;
         // The host reports a failure to the user.
         const outcome = await openTableForUser(ref, origin);
-        if (!('error' in outcome)) onOpened?.();
+        if ('error' in outcome) onNotice?.();
+        else onOpened?.();
     };
 
     const openChat = async (event: React.MouseEvent) => {
@@ -104,6 +116,13 @@ const TableListRow: React.FC<TableListRowProps> = ({ entry, query = '', onOpened
         try {
             const loaded = await loadThread({ window: surfaceWindow, user_id: user.id, threadId });
             if (loaded) onChatOpened?.();
+            // Not loaded because it is gone (deleted here or on another
+            // device); other refusals, such as declining to stop a response,
+            // say so themselves.
+            else if (Zotero.Beaver.presence.getSnapshot().deleted.includes(threadId)) {
+                notifyTableChatUnavailable();
+                onNotice?.();
+            }
         } catch (error) {
             console.error('TableListRow: error loading the chat:', error);
         }
@@ -164,7 +183,7 @@ const TableListRow: React.FC<TableListRowProps> = ({ entry, query = '', onOpened
 
     if (variant === 'nav') {
         return (
-            <div ref={rowRef} className="beaver-window-nav-row" data-table-key={entry.key}>
+            <div ref={rowRef} className={`beaver-window-nav-row${threadId ? '' : ' table-list-row-nav-plain'}`} data-table-key={entry.key}>
                 <button
                     type="button"
                     className="beaver-window-nav-button beaver-window-nav-row-button"
@@ -174,8 +193,8 @@ const TableListRow: React.FC<TableListRowProps> = ({ entry, query = '', onOpened
                 >
                     <span className="beaver-window-nav-row-name table-list-row-nav-name">
                         {title}
-                        {countLabel}
                         {statusMarker}
+                        {countLabel}
                     </span>
                 </button>
                 {threadId && <div className="beaver-window-nav-row-actions">{chatButton('beaver-window-nav-row-menu')}</div>}

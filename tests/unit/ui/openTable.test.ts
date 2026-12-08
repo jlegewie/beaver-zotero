@@ -49,8 +49,8 @@ const REF = { libraryID: 1, key: 'TABLEKEY' };
 const SPEC = { id: 't', key: REF.key, version: 4, title: 'Spec', columns: [], rows: [] };
 const ITEM = { id: 42, key: REF.key, libraryID: REF.libraryID, getField: () => 'Comparison' };
 
-const main = { closed: false, __beaverRuntime: { status: 'ready' } } as any;
-const other = { closed: false, __beaverRuntime: { status: 'ready' } } as any;
+const main = { closed: false, __beaverRuntime: { status: 'ready' }, focus: vi.fn() } as any;
+const other = { closed: false, __beaverRuntime: { status: 'ready' }, focus: vi.fn() } as any;
 const tableWin = { closed: false, __beaverRuntime: { status: 'ready', kind: 'table' } } as any;
 let run: ReturnType<typeof vi.fn>;
 
@@ -85,10 +85,19 @@ describe('openTable', () => {
         });
     });
 
-    it('opens in the main window a standalone window follows', async () => {
+    it('opens in the main window a standalone window follows, and brings that window forward', async () => {
         const standalone = { closed: false, context: main } as any;
         await openTable(REF, { window: standalone });
         expect(openTableTab).toHaveBeenCalledWith(main, ITEM, REF, expect.anything());
+        expect(main.focus).toHaveBeenCalled();
+    });
+
+    it('leaves window focus alone when the table opens in the window it was picked in, or in the background', async () => {
+        await openTable(REF, { window: main });
+        await openTable(REF, { window: { closed: false, context: main } as any, background: true });
+        await openTable(REF);
+        expect(main.focus).not.toHaveBeenCalled();
+        expect(other.focus).not.toHaveBeenCalled();
     });
 
     it('falls back to the most recent main window only without an origin, or with none to follow', async () => {

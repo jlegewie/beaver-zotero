@@ -4703,6 +4703,11 @@
     opacity: 0.8;
 }
 
+/* "No matching chats" under the chats heading, when tables were found. */
+[id^="beaver-pane-"] .thread-empty-beside-tables {
+    padding: 4px 16px 8px;
+}
+
 [id^="beaver-pane-"] .thread-list-item {
     display: flex;
     flex-direction: row;
@@ -4966,12 +4971,31 @@
     margin-left: -8px;
 }
 
-/* A loading spinner after the options. */
-[id^="beaver-pane-"] .history-kind-toggle > :not(button) {
-    margin-left: 4px;
+/* The home footer's note on what its rows are ("For this file", "Recent"),
+   after the tabs. It gives way first: it truncates, and a footer too narrow
+   for it drops it, so the tabs and "View All" always keep their place. */
+[id^="beaver-pane-"] .recent-chats-header {
+    container-type: inline-size;
 }
 
-/* Icons before the labels (the history lists' tabs). */
+[id^="beaver-pane-"] .recent-chats-context {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    margin: 0 8px 0 6px;
+    font-size: 0.9rem;
+    color: var(--fill-tertiary);
+}
+
+@container (max-width: 290px) {
+    [id^="beaver-pane-"] .recent-chats-context-label {
+        display: none;
+    }
+}
+
+/* Icons before the labels. */
 [id^="beaver-pane-"] .history-kind-option svg {
     width: 13px;
     height: 13px;
@@ -5118,16 +5142,32 @@
 
 /* A table in the window sidebar uses the chat nav row; its name holds the
    title, the item count that stays visible while the title truncates, and
-   the fill marker. */
+   the fill marker. The count keeps to the right edge, so the counts of a
+   list line up whether or not their titles truncate. */
 #beaver-pane-window .beaver-window-nav-row-name.table-list-row-nav-name {
     display: flex;
     align-items: center;
     gap: 4px;
+    flex: 1;
     min-width: 0;
 }
 
 #beaver-pane-window .table-list-row-nav-name > .truncate {
     min-width: 0;
+    margin-right: auto;
+}
+
+/* With no chat to open there is no action to fade the count under. */
+#beaver-pane-window .beaver-window-nav-row.table-list-row-nav-plain:hover .beaver-window-nav-row-name,
+#beaver-pane-window .beaver-window-nav-row.table-list-row-nav-plain:focus-within .beaver-window-nav-row-name {
+    mask-image: none;
+}
+
+/* "No matching chats" under the Chats heading, when tables were found. */
+#beaver-pane-window .beaver-window-nav-empty.beaver-window-nav-empty-quiet {
+    justify-content: flex-start;
+    text-align: start;
+    padding: 4px 12px 8px;
 }
 
 /* File status bar (homepage footer indicator) */

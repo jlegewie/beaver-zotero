@@ -4,7 +4,7 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { SearchIcon, EditIcon, DeleteIcon, TickIcon, CancelIcon, PinIcon, PinOffIcon } from './icons/icons';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
-import { isThreadListViewAtom, threadListFilterAtom, showAllThreadInstancesAtom } from '../atoms/ui';
+import { isThreadListViewAtom, threadListFilterAtom, threadListResultKindAtom, showAllThreadInstancesAtom } from '../atoms/ui';
 import { ThreadData } from '../atoms/threads';
 import { threadViewsAtom, threadViewKey } from '../atoms/threadList';
 import { userAtom } from '../atoms/auth';
@@ -45,6 +45,8 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const views = useAtomValue(threadViewsAtom);
     const historyKind = useHistoryKind();
+    // Read once: the list opens on these results and the user narrows from there.
+    const initialResultKind = useAtomValue(threadListResultKindAtom);
 
     // Instance scoping: hide threads stamped by other Zotero accounts/installs
     // by default; "Show all" reveals them. Global so the choice survives closing
@@ -60,7 +62,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         enabled: historyKind.kind === 'chats' ? true : 'narrowed',
     });
     const { hasTables, tables, combined, tabKind, selectTab, showChats, showTables } =
-        useHistoryListMode(!!history.searchQuery.trim() || !!filter, historyKind);
+        useHistoryListMode(!!history.searchQuery.trim() || !!filter, historyKind, initialResultKind);
     // Paging follows the chats list.
     const { scrollRef, sentinelRef } = useThreadHistoryScroll(history, showChats);
     // Tables: every listed one, or those with a row about the filtered item;
@@ -447,15 +449,30 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     // results, where matching tables come before the chats.
     const browsingTables = showTables && !combined;
     const tablesListed = combined && showTables && tableMatches.length > 0;
-    const filterCountParts = [
-        showChats && !isLoading ? `${displayedCount} chat${displayedCount === 1 ? '' : 's'}` : null,
-        showTables && tableSource ? `${tableMatches.length} table${tableMatches.length === 1 ? '' : 's'}` : null,
-    ].filter(Boolean);
-    // With nothing found, the empty state below says so on its own.
-    const filterFound = (showChats ? displayedCount : 0) + (showTables ? tableMatches.length : 0) > 0;
+    // A filter's tables are still being looked up: nothing is "not found" yet.
+    const tablesPending = combined && showTables && tableSource === null;
+    const chatsCount = showChats && !isLoading ? displayedCount : null;
+    const tablesCount = showTables && tableSource ? tableMatches.length : null;
+    // "Showing 3 chats and 2 tables related to …": a kind with nothing found
+    // is left out, unless nothing was found at all (then the empty state below
+    // says so). Without tables, the chats count as it always has.
+    const filterCountParts = (hasTables
+        ? [
+            chatsCount ? `${chatsCount} chat${chatsCount === 1 ? '' : 's'}` : null,
+            tablesCount ? `${tablesCount} table${tablesCount === 1 ? '' : 's'}` : null,
+        ]
+        : [chatsCount !== null ? `${chatsCount} chat${chatsCount === 1 ? '' : 's'}` : null]
+    ).filter(Boolean);
+    // Tables match as the user types; chats once the search settles. Until
+    // then no chat result is "not found".
+    const typedQuery = history.searchQuery.trim();
+    const chatsSettled = !combined || (history.searchQuery === activeQuery && view.status === 'ready');
     const noChatsLabel = combined && showTables
-        ? (activeQuery ? 'No matching chats or tables' : `No chats or tables about ${filter?.label}`)
+        ? (typedQuery ? 'No matching chats or tables' : `No chats or tables related to ${filter?.label}`)
         : (activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : null);
+    // With tables listed, the chats' own empty result is one quiet line.
+    const noChatsBesideTables = typedQuery ? 'No matching chats' : `No chats related to ${filter?.label}`;
+    const noTablesLabel = typedQuery ? 'No matching tables' : `No tables related to ${filter?.label}`;
 
     const closeList = () => setIsThreadListView(false);
 
@@ -497,7 +514,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
             </div>
 
             {filterRow}
-            {filter && filterFound && filterCountParts.length > 0 && (
+            {filter && filterCountParts.length > 0 && (
                 <div className="thread-filter-count">
                     Showing {filterCountParts.join(' and ')} related to {filter.label}
                 </div>
@@ -509,11 +526,11 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                     tableSource === null ? (
                         <div className="display-flex items-center justify-center py-6"><Spinner size={18} /></div>
                     ) : tableMatches.length ? (
-                        <TableGroups tables={tableMatches} labelClassName="thread-group-header" variant="list" onOpened={closeList} onChatOpened={closeList} />
+                        <TableGroups tables={tableMatches} labelClassName="thread-group-header" variant="list" onOpened={closeList} onChatOpened={closeList} onNotice={closeList} />
                     ) : (
                         <div className="display-flex items-center justify-center py-6">
                             <span className="font-color-tertiary text-sm">
-                                {filter ? `No tables with ${filter.label}` : 'No tables yet'}
+                                {filter ? `No tables related to ${filter.label}` : 'No tables yet'}
                             </span>
                         </div>
                     )
@@ -528,14 +545,20 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                                 labelClassName="thread-group-header"
                                 variant="list"
                                 onOpened={closeList}
-                                onChatOpened={closeList}
+                                onChatOpened={closeList} onNotice={closeList}
                             />
+                        )}
+                        {tablesPending && (
+                            <div>
+                                <HistoryKindHeading kind="tables" className="thread-group-header" />
+                                <div className="display-flex items-center justify-center py-2" role="status" aria-label="Finding tables">
+                                    <Spinner size={14} />
+                                </div>
+                            </div>
                         )}
                         {combined && showTables && !showChats && !tablesListed && tableSource && (
                             <div className="display-flex items-center justify-center py-6">
-                                <span className="font-color-tertiary text-sm">
-                                    {history.searchQuery.trim() ? 'No matching tables' : `No tables with ${filter?.label}`}
-                                </span>
+                                <span className="font-color-tertiary text-sm">{noTablesLabel}</span>
                             </div>
                         )}
                         {showChats && (
@@ -566,7 +589,31 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                                 {/* Empty state — prominent variant. With nothing else on screen
                                     the hidden chats are the whole story, so they get the full
                                     explanation plus the escape hatch instead of a footer note. */}
-                                {!isLoading && !hasVisibleRows && !fetchError && !tablesListed && canShowHidden && (
+                                {/* Tables listed, no chats: one quiet line, with the hidden chats' escape hatch. */}
+                                {!isLoading && !hasVisibleRows && !fetchError && tablesListed && chatsSettled && (
+                                    <div>
+                                        <HistoryKindHeading kind="chats" className="thread-group-header" />
+                                        <div className="thread-empty-beside-tables font-color-tertiary text-sm">
+                                            {noChatsBesideTables}
+                                            {canShowHidden && (
+                                                <>
+                                                    {' · '}
+                                                    <span
+                                                        role="button"
+                                                        tabIndex={0}
+                                                        className="font-color-accent-blue cursor-pointer"
+                                                        onClick={() => toggleShowAllInstances(true)}
+                                                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleShowAllInstances(true); } }}
+                                                    >
+                                                        Show all chats
+                                                    </span>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {!isLoading && !hasVisibleRows && !fetchError && !tablesListed && !tablesPending && chatsSettled && canShowHidden && (
                                     <div className="display-flex flex-col items-center justify-center gap-3 py-6 text-center px-3 mt-2">
                                         <span className="font-color-primary font-semibold text-base">
                                             {noChatsLabel ?? 'No chats on this Zotero profile'}
@@ -586,7 +633,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                                 )}
 
                                 {/* Empty state */}
-                                {!isLoading && !hasVisibleRows && !fetchError && !tablesListed && !canShowHidden && (
+                                {!isLoading && !hasVisibleRows && !fetchError && !tablesListed && !tablesPending && chatsSettled && !canShowHidden && (
                                     <div className="display-flex items-center justify-center py-6">
                                         <span className="font-color-tertiary text-sm">
                                             {noChatsLabel ?? 'No chats yet'}

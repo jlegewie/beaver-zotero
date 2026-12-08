@@ -10,6 +10,7 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import { isAuthenticatedAtom } from '../atoms/auth';
 import { isThreadListViewAtom } from '../atoms/ui';
+import { useTableList } from '../hooks/useTableList';
 import ThreadMenuButton from './ui/buttons/ThreadMenuButton';
 import HeaderTrailingActions, { useShowHeaderStatus } from './HeaderTrailingActions';
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
@@ -30,6 +31,8 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
     const showStatus = useShowHeaderStatus();
     const threadId = useAtomValue(currentThreadIdAtom);
     const [isThreadListView, setIsThreadListView] = useAtom(isThreadListViewAtom);
+    // The list is "History" once it holds tables too.
+    const hasTables = (useTableList()?.length ?? 0) > 0;
     const isFirstRunVisible = useAtomValue(isFirstRunVisibleAtom);
     const closeButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -81,12 +84,12 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
                 {/* Chat history and new chat */}
                 {isAuthenticated && showStatus && (
                     <>
-                    <Tooltip content="Chat history" showArrow singleLine>
+                    <Tooltip content={hasTables ? 'History' : 'Chat history'} showArrow singleLine>
                         <IconButton
                             icon={ChattingIcon}
                             onClick={() => setIsThreadListView(!isThreadListView)}
                             className={`scale-14 ${isThreadListView ? 'thread-list-toggle-active' : ''}`}
-                            ariaLabel="Show chat history"
+                            ariaLabel={hasTables ? 'Show history' : 'Show chat history'}
                         />
                     </Tooltip>
                     <Tooltip content="New chat" secondaryContent={newChatShortcut} showArrow singleLine>

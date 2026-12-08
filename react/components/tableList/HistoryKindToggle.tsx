@@ -6,14 +6,8 @@ interface HistoryKindToggleProps {
     /** The selected kind; null selects neither (a search or filter listing both). */
     kind: HistoryKind | null;
     onChange: (kind: HistoryKind) => void;
-    /** The chats option's label; a surface names its context here ("Related to this file"). */
-    chatsLabel?: string;
-    /** The tables option's label ("In 2 tables"). */
-    tablesLabel?: string;
-    /** Icons before the labels, for the history lists' tabs. */
+    /** Icons before the labels. */
     icons?: boolean;
-    /** Shown after the options, e.g. a loading spinner. */
-    trailing?: React.ReactNode;
     className?: string;
 }
 
@@ -25,10 +19,7 @@ interface HistoryKindToggleProps {
 const HistoryKindToggle: React.FC<HistoryKindToggleProps> = ({
     kind,
     onChange,
-    chatsLabel = 'Chats',
-    tablesLabel = 'Tables',
     icons = false,
-    trailing,
     className,
 }) => {
     const option = (value: HistoryKind, label: string) => (
@@ -44,9 +35,8 @@ const HistoryKindToggle: React.FC<HistoryKindToggleProps> = ({
     );
     return (
         <div className={`history-kind-toggle${className ? ` ${className}` : ''}`} role="group" aria-label="History">
-            {option('chats', chatsLabel)}
-            {option('tables', tablesLabel)}
-            {trailing}
+            {option('chats', 'Chats')}
+            {option('tables', 'Tables')}
         </div>
     );
 };

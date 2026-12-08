@@ -4,7 +4,7 @@ import { useSurfaceWindow } from '../runtime/SurfaceWindowContext';
 import React, { useEffect, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { userAtom } from '../atoms/auth';
-import { isThreadListViewAtom, isLibraryTabAtom, selectedZoteroTabIdAtom, hasPopupMessagesAtom, threadListFilterAtom, ThreadItemFilter } from '../atoms/ui';
+import { isThreadListViewAtom, isLibraryTabAtom, selectedZoteroTabIdAtom, hasPopupMessagesAtom, threadListFilterAtom, threadListResultKindAtom, ThreadItemFilter } from '../atoms/ui';
 import { ThreadData, loadThreadAtom } from '../atoms/threads';
 import { threadEntitiesAtom, threadViewsAtom, threadViewKey, EMPTY_THREAD_VIEW, resolveThreadView, loadThreadPageAtom, loadThreadsByItemAtom } from '../atoms/threadList';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
@@ -22,7 +22,8 @@ import Spinner from '@beaver/agent-ui/icons/Spinner';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { useHistoryKind } from '../hooks/useTableList';
 import HistoryKindToggle from './tableList/HistoryKindToggle';
-import RecentTables from './tableList/RecentTables';
+import RecentTables, { HistoryFooterContext, type ContextNoun } from './tableList/RecentTables';
+import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentity';
 import RecentRowsPlaceholder from './RecentRowsPlaceholder';
 
 const MAX_RECENT = 3;
@@ -36,6 +37,7 @@ const RecentChats: React.FC = () => {
     const setIsThreadListView = useSetAtom(isThreadListViewAtom);
     const loadThread = useSetAtom(loadThreadAtom);
     const setFilter = useSetAtom(threadListFilterAtom);
+    const setResultKind = useSetAtom(threadListResultKindAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const hasPopupMessages = useAtomValue(hasPopupMessagesAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
@@ -68,6 +70,10 @@ const RecentChats: React.FC = () => {
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
     const threads = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
     const contextType: ContextType = useItems ? ctx?.source === 'reader' ? 'file' : 'note' : 'recent';
+    /** What the open tab is, when its chats or tables could be listed: the rows say whether they are its own. */
+    const contextNoun: ContextNoun | null = !ctx ? null
+        : isTableAttachment(ctx.item) ? 'table'
+        : ctx.source === 'reader' ? 'file' : 'note';
     const fetchError = activeView.error;
     const isLoaded = activeView.status === 'ready' || activeView.status === 'error';
     const isFetching = activeView.status === 'loading';
@@ -105,8 +111,11 @@ const RecentChats: React.FC = () => {
         }
     };
 
-    /** Opens the full list, filtered to the open file or note when the rows were its own. */
-    const openFullList = async (related: boolean) => {
+    /**
+     * Opens the full list, filtered to the open file or note when the rows
+     * were its own; `resultKind` opens it on that kind's results.
+     */
+    const openFullList = async (related: boolean, resultKind: 'chats' | 'tables' | null = null) => {
         let filter: ThreadItemFilter | null = null;
         if (related) {
             const ctx = getReaderOrNoteContextItem(selectedTabId);
@@ -115,6 +124,7 @@ const RecentChats: React.FC = () => {
         }
         // Explicit null for the generic "Recent" case opens the view unfiltered
         setFilter(filter);
+        setResultKind(filter ? resultKind : null);
         setIsThreadListView(true);
     };
 
@@ -126,8 +136,9 @@ const RecentChats: React.FC = () => {
                 tables={tables}
                 limit={MAX_RECENT}
                 lookup={tableLookup}
+                contextNoun={contextNoun}
                 onKindChange={setKind}
-                onViewAll={(related) => void openFullList(related)}
+                onViewAll={(related) => void openFullList(related, 'tables')}
                 faded={hasPopupMessages}
             />
         );
@@ -151,14 +162,14 @@ const RecentChats: React.FC = () => {
         <div className={`pt-2 recent-chats${hasPopupMessages ? ' recent-chats-faded' : ''}`}>
             <div className="recent-chats-header">
                 {hasTables ? (
-                    <HistoryKindToggle
-                        kind="chats"
-                        onChange={setKind}
-                        chatsLabel={contextLabel ?? 'Chats'}
-                        icons
-                        trailing={spinner}
-                        className="recent-chats-label"
-                    />
+                    <>
+                        <HistoryKindToggle kind="chats" onChange={setKind} icons className="recent-chats-label" />
+                        <HistoryFooterContext
+                            noun={contextNoun}
+                            related={contextType !== 'recent'}
+                            trailing={spinner}
+                        />
+                    </>
                 ) : (
                     <span className="recent-chats-label">
                         {headerLabel}

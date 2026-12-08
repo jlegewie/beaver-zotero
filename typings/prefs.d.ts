@@ -42,6 +42,7 @@ declare namespace _ZoteroTypes {
       "enableRunStatusPopup": boolean;
       "windowSidebarCollapsed": boolean;
       "historyKind": string;
+      "historyKindWindow": string;
       "showActionsTray": boolean;
       "homeActions": string;
       "featureCreditsCardDismissed": boolean;

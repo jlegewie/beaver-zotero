@@ -168,26 +168,27 @@ export function filterTablesByTitle(tables: TableListEntry[], query: string): Ta
  *
  * Browsing, it shows the kind the user chose. A search or an item filter
  * narrows the list, and then it shows both kinds with neither tab selected;
- * a tab narrows the results to its kind, and clicking it again shows both. A
- * tab picked while narrowed is also remembered for browsing. Without tables
- * there is only the chats list.
+ * a tab narrows the results to its kind, and clicking it again shows both.
+ * Narrowing results is not remembered: only a tab picked while browsing is.
+ * Without tables there is only the chats list.
+ *
+ * `initialResultKind` narrows the first results to one kind, for a list
+ * opened on one kind's results (the home footer's "View All" for a paper's
+ * tables).
  */
 export function useHistoryListMode(
     narrowed: boolean,
     { tables, hasTables, kind, setKind }: ReturnType<typeof useHistoryKind>,
+    initialResultKind: HistoryKind | null = null,
 ) {
-    const [resultKind, setResultKind] = useState<HistoryKind | null>(null);
+    const [resultKind, setResultKind] = useState<HistoryKind | null>(initialResultKind);
     // Each new search or filter starts on both kinds.
     useEffect(() => { if (!narrowed) setResultKind(null); }, [narrowed]);
     const combined = hasTables && narrowed;
     const tabKind: HistoryKind | null = combined ? resultKind : kind;
     const selectTab = (next: HistoryKind) => {
-        if (combined) {
-            setResultKind(previous => (previous === next ? null : next));
-            if (resultKind !== next) setKind(next);
-        } else {
-            setKind(next);
-        }
+        if (combined) setResultKind(previous => (previous === next ? null : next));
+        else setKind(next);
     };
     return {
         tables,

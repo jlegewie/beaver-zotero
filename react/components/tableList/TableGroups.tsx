@@ -16,6 +16,8 @@ interface TableGroupsProps {
     variant: 'list' | 'nav';
     onOpened?: () => void;
     onChatOpened?: () => void;
+    /** After a row showed a notice; see {@link TableListRow}. */
+    onNotice?: () => void;
 }
 
 /**
@@ -33,6 +35,7 @@ const TableGroups: React.FC<TableGroupsProps> = ({
     variant,
     onOpened,
     onChatOpened,
+    onNotice,
 }) => {
     const rows = (list: TableListEntry[]) => list.map(table => (
         <TableListRow
@@ -41,6 +44,7 @@ const TableGroups: React.FC<TableGroupsProps> = ({
             query={query}
             onOpened={onOpened}
             onChatOpened={onChatOpened}
+            onNotice={onNotice}
             variant={variant}
         />
     ));

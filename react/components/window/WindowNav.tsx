@@ -279,6 +279,13 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     const tableMatches = useMemo(() => filterTablesByTitle(tableSource ?? [], searchQuery), [tableSource, searchQuery]);
     const browsingTables = showTables && !combined;
     const tablesListed = combined && showTables && tableMatches.length > 0;
+    // A filter's tables are still being looked up: nothing is "not found" yet.
+    const tablesPending = combined && showTables && tableSource === null;
+    // The filter is offered only with tables: once the last one is gone, it
+    // goes too, so no hidden filter keeps narrowing the chats.
+    useEffect(() => {
+        if (tables && !hasTables) setFilter(null);
+    }, [tables, hasTables]);
 
     const handleSelectFilterItem = async (item: Zotero.Item) => {
         const next = await buildThreadItemFilter(item, searchableLibraryIds);
@@ -322,16 +329,22 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     );
 
     const hasRows = history.visibleRows.length > 0 || history.pinnedThreads.length > 0;
-    const showEmpty = !history.isLoading && !hasRows && !history.view.error && !tablesListed;
-    const emptyLabel = combined && showTables
-        ? (history.activeQuery ? 'No matching chats or tables' : `No chats or tables about ${filter?.label}`)
+    // Tables match as the user types; chats once the search settles. Until
+    // then no chat result is "not found".
+    const typedQuery = searchQuery.trim();
+    const chatsSettled = !combined || (searchQuery === history.activeQuery && history.view.status === 'ready');
+    const showEmpty = !history.isLoading && !hasRows && !history.view.error && !tablesPending && chatsSettled;
+    const emptyLabel = tablesListed
+        ? (typedQuery ? 'No matching chats' : `No chats related to ${filter?.label}`)
+        : combined && showTables
+        ? (typedQuery ? 'No matching chats or tables' : `No chats or tables related to ${filter?.label}`)
         : history.activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats yet';
 
     return (
         <nav
             ref={navRef}
             className="beaver-window-nav-content"
-            aria-label="Chat history"
+            aria-label={hasTables ? 'History' : 'Chat history'}
             aria-hidden={collapsed}
             // @ts-expect-error `inert` is not in React's attribute typings for this React version.
             inert={collapsed ? '' : undefined}
@@ -431,9 +444,15 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
                                 variant="nav"
                             />
                         )}
+                        {tablesPending && (
+                            <section className="beaver-window-nav-group" aria-label="Finding tables">
+                                <HistoryKindHeading kind="tables" className="beaver-window-nav-group-label" />
+                                <div className="beaver-window-nav-empty" role="status"><Spinner size={14} /></div>
+                            </section>
+                        )}
                         {combined && showTables && !showChats && !tablesListed && tableSource && (
                             <div className="beaver-window-nav-empty">
-                                {searchQuery.trim() ? 'No matching tables' : `No tables with ${filter?.label}`}
+                                {searchQuery.trim() ? 'No matching tables' : `No tables related to ${filter?.label}`}
                             </div>
                         )}
                         {showChats && (
@@ -466,7 +485,12 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
                                     </div>
                                 )}
 
-                                {showEmpty && <div className="beaver-window-nav-empty">{emptyLabel}</div>}
+                                {showEmpty && (tablesListed ? (
+                                    <section className="beaver-window-nav-group" aria-label="Matching chats">
+                                        <HistoryKindHeading kind="chats" className="beaver-window-nav-group-label" />
+                                        <div className="beaver-window-nav-empty beaver-window-nav-empty-quiet">{emptyLabel}</div>
+                                    </section>
+                                ) : <div className="beaver-window-nav-empty">{emptyLabel}</div>)}
 
                                 {history.isLoading && !hasRows && (
                                     <div className="beaver-window-nav-empty"><Spinner size={16} /></div>

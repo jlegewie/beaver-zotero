@@ -71,6 +71,7 @@ pref("windowSidebarCollapsed", false);
 // Which history the home page, the chat list and the separate window's sidebar
 // show: "chats" or "tables". Tables are offered only to users who have one.
 pref("historyKind", "chats");
+pref("historyKindWindow", "chats");
 // Show the actions for the selected item, collection or open file under the
 // message box on the home page.
 pref("showActionsTray", true);

@@ -145,6 +145,20 @@ export function notifyTableOpenFailed(message: string): void {
     }
 }
 
+/** Say that the chat that made a table no longer exists. */
+export function notifyTableChatUnavailable(): void {
+    try {
+        store.set(addPopupMessageAtom, {
+            id: 'table-chat-unavailable',
+            type: 'warning',
+            title: 'Chat Not Available',
+            text: 'The chat that made this table no longer exists. It may have been deleted.',
+        });
+    } catch (e) {
+        logger(`notifyTableChatUnavailable: failed to surface popup: ${e}`, 2);
+    }
+}
+
 /**
  * Say why a tag could not be opened when the answer is "it is in more than one
  * library and this result does not say which".
