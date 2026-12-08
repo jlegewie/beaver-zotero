@@ -142,6 +142,7 @@ const TASKS: TaskWords[] = [
             heading: 'What should Beaver search for?',
             hint: 'Type a topic or research question, or send as is and Beaver suggests topics from your library.',
             collectionHint: 'Beaver looks for papers missing from {collection}. To search for something else, type a topic.',
+            tableHint: 'Beaver looks for papers that belong in {table}. To search for something else, type a topic.',
         },
         completion: {
             tip: 'Import the papers you want from the answer above.',

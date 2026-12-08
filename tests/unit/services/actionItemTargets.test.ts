@@ -15,6 +15,8 @@ import {
     summarizeItemSelection,
     actsOnSelection,
     bestReadableAttachment,
+    itemTargetKind,
+    offersActionForItems,
 } from '../../../src/services/actions/actionItemTargets';
 
 const registry = new Map<number, any>();
@@ -52,12 +54,25 @@ function note(): Zotero.Item {
     return item;
 }
 
+/** A stored research table: a top-level HTML snapshot with a `beaver://table/` URL. */
+function table(): any {
+    const item = file('snapshot');
+    Object.assign(item, {
+        attachmentContentType: 'text/html',
+        attachmentLinkMode: 1,
+        isTopLevelItem: () => true,
+        getField: (field: string) => (field === 'url' ? 'beaver://table/T1' : ''),
+    });
+    return item;
+}
+
 const ids = (items: Zotero.Item[]) => items.map(i => i.id);
 const actsOnItems = (targets: ActionTargetType[], items: Zotero.Item[]) => resolveItemTargets(targets, items).items.length > 0;
 
 beforeEach(() => {
     registry.clear();
     (globalThis as any).Zotero.Items = { get: (id: number) => registry.get(id) ?? false };
+    (globalThis as any).Zotero.Attachments = { LINK_MODE_IMPORTED_URL: 1 };
 });
 
 describe('resolveItemTargets — a paper and its file stand in for each other', () => {
@@ -148,5 +163,42 @@ describe('summarizeItemSelection + actsOnSelection', () => {
                 expect(actsOnSelection(targets, kinds)).toBe(actsOnItems(targets, selection));
             }
         }
+    });
+});
+
+describe('research tables are their own target kind', () => {
+    it('counts a stored table as a table, and an ordinary snapshot as a file', () => {
+        expect(itemTargetKind(table())).toBe('table');
+        expect(itemTargetKind(file('snapshot'))).toBe('attachment');
+    });
+
+    it('never runs a paper or file action on a table', () => {
+        const t = table();
+        expect(actsOnItems(['items', 'attachment'], [t])).toBe(false);
+        expect(actsOnSelection(['items', 'attachment', 'note'], summarizeItemSelection([t]))).toBe(false);
+    });
+
+    it('runs a table action on the table', () => {
+        const t = table();
+        const resolved = resolveItemTargets(['table', 'collection', 'global'], [t]);
+        expect(ids(resolved.items)).toEqual([t.id]);
+        expect(resolved.targetType).toBe('table');
+        expect(summarizeItemSelection([t])).toEqual({ items: false, attachment: false, note: false, table: true });
+    });
+
+    it('keeps papers and a table for an action on both, sending the papers\' target type', () => {
+        const paper = regular([file('pdf')]);
+        const t = table();
+        const resolved = resolveItemTargets(['items', 'table'], [t, paper]);
+        expect(ids(resolved.items)).toEqual([t.id, paper.id]);
+        expect(resolved.targetType).toBe('items');
+    });
+
+    it('offers an action for several items on one table, which holds several papers', () => {
+        const t = table();
+        const action = { targets: ['items', 'table'] as ActionTargetType[], multipleItems: true };
+        expect(offersActionForItems(action, summarizeItemSelection([t]), [t])).toBe(true);
+        const paper = regular();
+        expect(offersActionForItems(action, summarizeItemSelection([paper]), [paper])).toBe(false);
     });
 });

@@ -22,7 +22,7 @@ import {DocLink, PageHeader, SectionLabel, SettingsGroup, SettingsRow} from "./c
 // Filter dimensions. "Applies to" decides where an action appears (Items
 // covers both papers and their files); `category` only sets its icon. Both are
 // shown on each action card.
-const APPLIES_TO_FILTER_OPTIONS: AppliesToFilter[] = ["items", "note", "collection", "global"];
+const APPLIES_TO_FILTER_OPTIONS: AppliesToFilter[] = ["items", "note", "table", "collection", "global"];
 const CATEGORY_FILTER_OPTIONS: ActionCategory[] = ["research", "write", "organize", "annotate"];
 
 /** A radio-style filter menu row with a leading check column for the active option. */

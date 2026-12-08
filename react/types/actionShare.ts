@@ -121,7 +121,7 @@ export const serializeAction = (action: Action): string =>
 // ---------------------------------------------------------------------------
 
 const VALID_TARGET_TYPES: ReadonlySet<string> = new Set([
-    'items', 'attachment', 'note', 'collection', 'global',
+    'items', 'attachment', 'note', 'table', 'collection', 'global',
 ]);
 
 /**

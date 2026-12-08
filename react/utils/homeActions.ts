@@ -81,7 +81,7 @@ export function homeActionUnavailableReason(
     if (action.targets.includes('global') || homeGroupForAction(action, groups)) return null;
     // A file action while the tray names items: say the problem is the items.
     const primary = primaryActionGroup(groups);
-    if (fileOnly(action.targets) && !action.multipleItems && primary && ITEM_GROUP_IDS.has(primary.id)) {
+    if (fileOnly(action.targets) && !action.multipleItems && primary && ITEM_GROUP_IDS.has(primary.id) && !primary.tablesOnly) {
         return primary.id === 'manual'
             ? 'The attached items have no file this action can use. Attach a paper that has one.'
             : 'What is selected has no file this action can use. Open a file, or select a paper that has one.';
@@ -91,13 +91,14 @@ export function homeActionUnavailableReason(
     if (primary?.subject && behind?.subject) {
         return `Doesn't work on ${primary.subject}. To run it on ${behind.subject}, pick it from the / menu.`;
     }
-    return missingSelectionReason(action.targets, action.multipleItems);
+    const reason = missingSelectionReason(action.targets, action.multipleItems);
+    return primary?.tablesOnly ? `Doesn't work on ${primary.subject}. ${reason}` : reason;
 }
 
 /** True when an action runs only on files (a PDF or similar, or the paper's). */
 function fileOnly(targets: readonly ActionTargetType[]): boolean {
     const choice = appliesToFromTargets(targets);
-    return choice.items && choice.needsFile && !choice.notes && !choice.collections;
+    return choice.items && choice.needsFile && !choice.notes && !choice.tables && !choice.collections;
 }
 
 /** What to select for an action that does not run without a selection, e.g.
@@ -116,6 +117,7 @@ export function missingSelectionReason(targets: readonly ActionTargetType[], mul
         options.push(multipleItems ? `two or more ${item}s` : choice.needsFile ? 'a file' : 'an item');
     }
     if (choice.notes) options.push('a note');
+    if (choice.tables) options.push('a table');
     if (choice.collections) options.push('a collection');
     const verb = choice.needsFile ? 'Open or select' : 'Select';
     const what = options.length > 1

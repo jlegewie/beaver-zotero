@@ -5,9 +5,7 @@
  * attachments before sending, so the target is picked again at send.
  */
 
-import type { ActionTargetType } from '@beaver/agent-core/types/actions';
-
-const ITEM_TARGETS: readonly ActionTargetType[] = ['items', 'attachment', 'note'];
+import { ITEM_TARGET_TYPES, type ActionTargetType } from '@beaver/agent-core/types/actions';
 
 /**
  * The target an action runs on at send, picked again from what the message
@@ -18,15 +16,15 @@ const ITEM_TARGETS: readonly ActionTargetType[] = ['items', 'attachment', 'note'
  * when it accepts none of what is attached and needs something.
  *
  * An unset bound target means the action runs on the attached items. Any
- * attached item counts for an action on files or notes: whether it has a
- * usable file was checked when the action was picked.
+ * attached item counts for an action on files, notes or tables: whether it
+ * has one was checked when the action was picked.
  */
 export function sendTargetType(
     bound: ActionTargetType | undefined,
     accepts: readonly ActionTargetType[],
     attached: { collection: boolean; items: boolean },
 ): ActionTargetType | undefined | null {
-    const itemTarget = ITEM_TARGETS.find(target => accepts.includes(target));
+    const itemTarget = ITEM_TARGET_TYPES.find(target => accepts.includes(target));
     // Unset: the attached items, for an action that takes items at all.
     const stillAttached = bound === undefined
         ? attached.items && itemTarget !== undefined
@@ -45,6 +43,7 @@ export function neededTargetsText(accepts: readonly ActionTargetType[]): string 
         accepts.includes('collection') ? 'a collection' : null,
         accepts.includes('items') ? 'items' : accepts.includes('attachment') ? 'a file' : null,
         accepts.includes('note') ? 'a note' : null,
+        accepts.includes('table') ? 'a table' : null,
     ].filter((name): name is string => name !== null);
     return names.length > 0 ? names.join(' or ') : 'something';
 }
