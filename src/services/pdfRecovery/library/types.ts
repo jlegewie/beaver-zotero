@@ -5,6 +5,8 @@
  * Esbuild- and webpack-safe: types and constants only.
  */
 
+import type { LibraryLinkKind } from './link';
+
 /** Published through `addon.runtime` whenever the library's state, queue or outcomes change. */
 export const LIBRARY_ACCESS_CHANGED_EVENT = 'library-access:changed';
 
@@ -69,7 +71,7 @@ export const LIBRARY_ENDED_OUTCOMES: ReadonlySet<LibraryItemOutcome | undefined>
 /**
  * What the library's window shows its page doing, as the attempt observed it:
  * - `opening`: the paper's library link is loading;
- * - `library`: OpenAthens's own pages, on the way to the publisher;
+ * - `library`: the library's sign-in service (OpenAthens, EZproxy), on the way to the publisher;
  * - `sign_in`: the university's sign-in;
  * - `check`: a site check is up;
  * - `consent`: the publisher asks the user to confirm sharing the sign-in;
@@ -115,6 +117,8 @@ export interface LibraryAccessSnapshot {
     connected: boolean;
     /** The library's name, as the user set it. */
     name: string | null;
+    /** The library link's sign-in service, once a link is saved. */
+    service: LibraryLinkKind | null;
     state: LibraryState;
     /** `${libraryId}-${itemKey}` of the import attempts waiting for their turn, in order. */
     waiting: string[];

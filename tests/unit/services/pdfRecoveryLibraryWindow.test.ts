@@ -80,10 +80,12 @@ describe('LibraryPanel', () => {
         userContextId: 4_000_001,
         userAgent: () => 'UA',
         snapshot: () => ({
-            connected: true, name: 'Example Library', state: 'live', waiting: [], running: null, outcomes: {}, details: {},
+            connected: true, name: 'Example Library', service: 'ezproxy', state: 'live', waiting: [], running: null, outcomes: {}, details: {},
             dailyLimitReached: false, activity: null, session: { total: results.length || 1, results, signedIn: false },
         }),
         resetSession: vi.fn(),
+        // A proxied page shows as its publisher's.
+        displayHost: (host: string) => (host === 'www-wiley-com.ezproxy.example.edu' ? 'www.wiley.com' : host),
     });
 
     it('sets the window up once its own document loads, not ending the hold when the blank one unloads', async () => {
@@ -167,6 +169,11 @@ describe('LibraryPanel', () => {
             win.browser.currentURI = { scheme: 'https', host: 'frame.example.com' };
             win.progress.onLocationChange({ isTopLevel: false });
             expect(host.textContent).toBe('login.example.edu');
+
+            // A page the library's proxy serves shows its publisher's host, never the proxy's.
+            win.browser.currentURI = { scheme: 'https', host: 'www-wiley-com.ezproxy.example.edu' };
+            win.progress.onLocationChange({ isTopLevel: true });
+            expect(host.textContent).toBe('www.wiley.com');
         } finally {
             (globalThis as any).Ci = saved;
             delete (globalThis as any).ChromeUtils;

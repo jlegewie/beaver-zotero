@@ -17,7 +17,7 @@ async function openLibraryArticle(paper: PdfRecoveryPaper): Promise<void> {
         if (!item) return;
         await item.loadDataType('itemData');
         const doi = itemDoi(item);
-        const url = doi ? Zotero.Beaver.pdfRecovery?.library?.articleLink(doi) : null;
+        const url = doi ? await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi) : null;
         if (url) Zotero.launchURL(url);
     } catch (error) {
         logger(`ImportRowPdf: could not open the article: ${error}`, 2);

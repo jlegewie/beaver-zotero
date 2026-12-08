@@ -4,7 +4,8 @@
  *
  * 1. Load the paper's library link, reading the redirect chain as it goes
  *    (`RedirectChain`). An unattended attempt cancels the first response from the
- *    university's sign-in before the page renders, and blocks every request
+ *    university's sign-in (or from an EZproxy server's own sign-in page)
+ *    before the page renders, and blocks every request
  *    to a two-factor host outright (`blockRequests`), so no Duo or Microsoft
  *    push can fire. The chain sees top-level network responses only: a
  *    sign-in page in a frame, or behind a redirect served from the cache,
@@ -28,8 +29,8 @@ import { blockRequests, isCheckPage, watchPageResponses, type PageResponse } fro
 import { catchFile, openPdfLink, type SiteBrowser } from '../siteBrowserSource';
 import type { LibraryAttemptResult } from './access';
 import type { LibraryFailureDetail, LibraryStep } from './types';
-import { isArticlePage, isConsentPage, libraryPdfLinks } from './article';
-import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, publisherHost, RedirectChain } from './chain';
+import { hasPasswordField, isArticlePage, isConsentPage, libraryPdfLinks } from './article';
+import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, RedirectChain, type LibraryGateway } from './chain';
 
 /** How long a page must stay put to count as where the chain settled. */
 const SETTLE_MS = 3_000;
@@ -63,9 +64,20 @@ function isTransitPage(url: string): boolean {
     return host === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf/i.test(url);
 }
 
+/**
+ * Whether a page asks the user to sign in: a password field, or a form that
+ * posts a sign-in request on to the university (an EZproxy server whose
+ * session ended shows one of these on its own host).
+ */
+function isSignInForm(html: string): boolean {
+    return hasPasswordField(html) || /\bname\s*=\s*["']?SAMLRequest\b/i.test(html);
+}
+
 export interface LibraryAttemptOptions {
     /** The paper's link through the library. */
     url: string;
+    /** The library link's sign-in service, for reading the chain and proxied hosts. */
+    gateway: LibraryGateway;
     doi: string;
     /** The base domain of the DOI's registered target. */
     targetBase: string | null;
@@ -87,7 +99,7 @@ export interface LibraryStepDetails {
 
 /** Run one paper's attempt in `browser`. Resolves; never throws for what a page did. */
 export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAttemptOptions): Promise<LibraryAttemptResult> {
-    const { signal } = options;
+    const { signal, gateway } = options;
     /** The document the browser shows: a new one each time a page commits, even at the same address. */
     const currentDocument = (): unknown => {
         try {
@@ -97,7 +109,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         }
     };
     const attended = browser.attended;
-    const chain = new RedirectChain();
+    const chain = new RedirectChain(gateway, options.targetBase);
     const target = { userContextId: options.userContextId };
     let signInReached = false;
     let file: { bytes: Uint8Array; url: string } | 'not_pdf' | null = null;
@@ -119,10 +131,17 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
 
     // Unattended, no two-factor page loads at all, wherever it shows up: in a
     // frame, or behind a redirect read from the cache that the chain never sees.
-    const stopTwoFactor = attended ? () => {} : blockRequests(options.userContextId, isTwoFactorHost, () => { signInReached = true; });
+    // Nor, while an EZproxy server is still at its sign-in, does any request
+    // leave for the university's (`blocksRequest`), whether a redirect or a
+    // form the proxy's page submits.
+    const stopBlocking = attended ? () => {} : blockRequests(
+        options.userContextId,
+        (host) => isTwoFactorHost(host) || chain.blocksRequest(host),
+        (host, topLevel) => { if (topLevel || isTwoFactorHost(host)) signInReached = true; },
+    );
     const stopChain = watchPageResponses(target, (response, channel) => {
         if (response.file) return;
-        const phase = chain.push(response.url, response.challenged);
+        const phase = chain.push(response.url, response);
         // Before the page renders: nothing of the university's sign-in runs in the background.
         if (!attended && phase === 'idp') {
             signInReached = true;
@@ -131,11 +150,12 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         }
         // Only on the way to the article: a PDF link that goes back through the sign-in isn't waited on.
         if (article) return;
-        if (phase === 'openathens') step('library');
+        if (phase === 'service') step('library');
         else if (phase === 'idp') step('sign_in');
         // Back at the publisher after the sign-in service: its own hand-off pages lead to the article.
-        else if (phase === 'returned') step('opening', { host: publisherHost(hostOf(response.url)) });
-    });
+        else if (phase === 'returned') step('opening', { host: gateway.publisherHost(hostOf(response.url)) });
+    // Cached pages too: a sign-in page or redirect read from the cache is read, and stopped, like one from the network.
+    }, { cached: true });
     const stopFile = catchFile(target, (bytes, url) => {
         if (!file) file = looksLikePdfBytes(bytes) ? { bytes, url } : 'not_pdf';
     }, (response) => {
@@ -154,7 +174,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
      * the page) is reported, when the page is on it.
      */
     const reportedHost = (location: string) => {
-        const host = publisherHost(hostOf(article || location));
+        const host = gateway.publisherHost(hostOf(article || location));
         if (article || !host) return host;
         return options.targetBase && baseDomain(host) === options.targetBase ? options.targetBase : null;
     };
@@ -224,11 +244,11 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             const host = hostOf(location);
             if (isCheckPage(lastResponse, location, current.title)) {
                 checkSince ??= now;
-                step('check', { host: publisherHost(host) });
+                step('check', { host: gateway.publisherHost(host) });
                 if (!attended && now - checkSince > CHECK_TIMEOUT_MS) return failed('needs_check', location, 'check_not_cleared');
             } else {
                 // The check cleared: the page goes on loading.
-                if (checkSince !== null) step('opening', { host: publisherHost(host) });
+                if (checkSince !== null) step('opening', { host: gateway.publisherHost(host) });
                 checkSince = null;
                 const quiet = Math.min(now - since, now - responseAt);
                 const transit = !host || isTransitPage(location) || !!(lastResponse as PageResponse | null)?.file;
@@ -299,7 +319,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 continue;
             }
             // Not (or no longer) a check: the link's own answer, unless it went back through the sign-in.
-            if (chain.phase !== 'openathens' && chain.phase !== 'idp') step('pdf', { host, link: { index, count } });
+            if (chain.phase !== 'service' && chain.phase !== 'idp') step('pdf', { host, link: { index, count } });
             if (now - responseAt > PAGE_INSTEAD_GRACE_MS) {
                 return { detail: response.status >= 400 ? 'pdf_link_refused' : 'pdf_link_not_pdf' };
             }
@@ -341,25 +361,30 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 // Never read: whether it has a PDF link is unknown.
                 return failed('no_pdf', page.location, 'page_not_loaded');
             }
-            if (!isConsentPage(html)) break;
-            if (!attended) return failed('needs_check', page.location, 'consent_page');
-            step('consent', { host: publisherHost(hostOf(page.location)) });
-            // The user confirms it in the window, and the chain goes on to the article.
+            const pageHost = hostOf(page.location);
+            // An EZproxy server whose session ended asks for the sign-in on its own host.
+            const signIn = !!pageHost && gateway.isServiceHost(pageHost) && isSignInForm(html);
+            if (!signIn && !isConsentPage(html)) break;
+            if (!attended) return signIn ? failed('needs_sign_in') : failed('needs_check', page.location, 'consent_page');
+            if (signIn) step('sign_in');
+            else step('consent', { host: gateway.publisherHost(pageHost) });
+            // The user signs in or confirms in the window, and the page goes on to the article.
             while (read().location === page.location) {
                 const done = decided(page.location);
-                if (done) return done.status === 'failed' && done.reason === 'no_pdf' ? failed('needs_check', page.location, 'consent_page') : done;
+                if (done) {
+                    return !signIn && done.status === 'failed' && done.reason === 'no_pdf' ? failed('needs_check', page.location, 'consent_page') : done;
+                }
                 await systemDelay(POLL_MS);
             }
-            // Confirmed: the page moves on to the article.
-            step('opening', { host: publisherHost(hostOf(read().location)) });
+            step('opening', { host: gateway.publisherHost(hostOf(read().location)) });
         }
 
         // The article, and its PDF links: each tried in turn while one gives no file.
         const sitePage = { url: page.location, doi: options.doi, html };
-        if (!isArticlePage(sitePage, options.targetBase)) return failed('no_pdf', page.location, 'not_article');
+        if (!isArticlePage(sitePage, options.targetBase, gateway)) return failed('no_pdf', page.location, 'not_article');
         article = page.location;
         step('article', { host: reportedHost(article) });
-        const links = libraryPdfLinks(sitePage);
+        const links = libraryPdfLinks(sitePage, gateway);
         if (links.length === 0) return failed('no_pdf', page.location, 'no_pdf_link');
         let detail: LibraryFailureDetail = 'pdf_link_not_pdf';
         for (const [index, link] of links.entries()) {
@@ -370,7 +395,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         }
         return failed('no_pdf', page.location, detail);
     } finally {
-        stopTwoFactor();
+        stopBlocking();
         stopChain();
         stopFile();
     }

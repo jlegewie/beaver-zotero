@@ -194,7 +194,7 @@ describe('LibraryAccessSection', () => {
         expect(container.textContent).not.toContain('OpenAthens · harvard.edu');
     });
 
-    it('says an EZproxy-only library is not supported yet', async () => {
+    it("shows an EZproxy library's sign-in host before Connect, and connects with it", async () => {
         mocks.lookupLibrary.mockResolvedValue({
             status: 'found',
             institution_name: 'University of Michigan',
@@ -203,8 +203,24 @@ describe('LibraryAccessSection', () => {
         });
         await type('Michigan');
         await act(async () => button('Look up').click());
-        expect(container.textContent).toContain('University of Michigan uses an EZproxy link (proxy.lib.umich.edu).');
-        expect(button('Connect')).toBeUndefined();
+        expect(container.textContent).toContain('EZproxy · proxy.lib.umich.edu');
+        expect(container.textContent).toContain("Connect opens your library's sign-in at proxy.lib.umich.edu.");
+        await act(async () => button('Connect')!.click());
+        expect(mocks.connect).toHaveBeenCalledWith('https://proxy.lib.umich.edu/login?url=', 'University of Michigan');
+    });
+
+    it('connects with a pasted EZproxy link, saying where it signs in', async () => {
+        await act(async () => button('Set up manually with a library link').click());
+        const link = container.querySelector<HTMLInputElement>('input[aria-label="Library link"]')!;
+        await act(async () => {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+            setter.call(link, 'https://ezproxy.lib.example.edu:2443/login?qurl=https%3A%2F%2Fdoi.org%2F10.1');
+            link.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(container.textContent).toContain('EZproxy · signs in at ezproxy.lib.example.edu:2443');
+        const connect = [...container.querySelectorAll('button')].filter((node) => node.textContent === 'Connect').pop()!;
+        await act(async () => connect.click());
+        expect(mocks.connect).toHaveBeenCalledWith('https://ezproxy.lib.example.edu:2443/login?qurl=', 'Example Library');
     });
 
     it('connects with a pasted link from manual setup', async () => {

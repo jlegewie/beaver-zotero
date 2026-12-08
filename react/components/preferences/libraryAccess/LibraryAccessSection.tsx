@@ -18,7 +18,8 @@ import { ExternalLink, SectionDescription, SectionLabel } from '../components/Se
 import InstitutionSearch from './InstitutionSearch';
 import LookupResult, { type LookupState } from './LookupResult';
 import ManualLinkSetup from './ManualLinkSetup';
-import { lookupView, optionView, redirectorDomain, type InstitutionView } from './lookupView';
+import { lookupView, optionView, type InstitutionView } from './lookupView';
+import { libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
 import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 
 /** Sign-in after Connect: running, or how it ended. */
@@ -74,7 +75,7 @@ const SavedLibrary: React.FC<{
                         {connected && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
                         <span className="truncate">
                             {connected ? 'Connected' : connecting ? 'Signing in…' : 'Not connected'}
-                            {prefix ? ` · ${redirectorDomain(prefix)}` : ''}
+                            {prefix ? ` · ${libraryLinkPlace(prefix)}` : ''}
                         </span>
                     </div>
                 </div>

@@ -6,7 +6,7 @@
  */
 
 import { citationPdfUrl, pdfRecoverySite, type SitePage } from '../sites';
-import { baseDomain, hostOf, publisherHost } from './chain';
+import { baseDomain, hostOf, type LibraryGateway } from './chain';
 
 /** A DOI as pages write it (a resolver link, percent-encoded or not, `doi:`, `info:doi/`), compared without case or prefix. */
 export function normalizeDoi(value: string): string {
@@ -39,16 +39,16 @@ export function hasPasswordField(html: string): boolean {
  * Whether a settled page is the paper's article: it names the paper's DOI
  * (`citation_doi`, `dc.identifier`), even with a sign-in box in its header,
  * or it is on the base domain of the DOI's registered target
- * (`targetBase`) and has no password field.
+ * (`targetBase`) and has no password field. A proxied page stands for its
+ * publisher's host (`gateway`).
  */
-export function isArticlePage(page: SitePage, targetBase: string | null): boolean {
+export function isArticlePage(page: SitePage, targetBase: string | null, gateway: LibraryGateway): boolean {
     const doi = page.doi ? normalizeDoi(page.doi) : null;
     const named = metaValues(page.html, /^(citation_doi|dc\.identifier)$/i).map(normalizeDoi);
     if (doi && named.includes(doi)) return true;
     // Another paper's page, such as the previous paper's still shown in a reused window.
     if (doi && named.some((value) => /^10\.\d{4,9}(?:\.\d+)*\//.test(value))) return false;
-    // A managed-proxy page stands for its publisher's host.
-    const host = publisherHost(hostOf(page.url));
+    const host = gateway.publisherHost(hostOf(page.url));
     return !!host && !!targetBase && baseDomain(host) === targetBase && !hasPasswordField(page.html);
 }
 
@@ -78,18 +78,42 @@ function atyponLinks(page: SitePage, kinds: string): string[] {
 const MAX_PDF_LINKS = 3;
 
 /**
+ * `link` on the proxied page's own origin when it names the publisher's host
+ * (`publisher`) outright: a site rule or a meta tag that writes the
+ * publisher's address leaves the proxy, where the library's access doesn't
+ * reach. The page's scheme and port come along: a proxy may serve on its own.
+ */
+function throughProxy(link: string, pageUrl: string, publisher: string | null): string {
+    try {
+        const page = new URL(pageUrl);
+        const url = new URL(link);
+        if (!publisher || page.hostname.toLowerCase() === publisher || url.hostname.toLowerCase() !== publisher) return link;
+        url.protocol = page.protocol;
+        url.hostname = page.hostname;
+        // Explicitly: setting a host without a port keeps the link's own.
+        url.port = page.port;
+        return url.href;
+    } catch {
+        return link;
+    }
+}
+
+/**
  * The article page's PDF links, most likely first: a recovery site's own
  * rule when the page is on one (Wiley's `citation_pdf_url` opens its reader,
  * not the file), `citation_pdf_url`, the Atypon file links to the paper's
- * DOI, then its Atypon reader (SAGE's only link).
+ * DOI, then its Atypon reader (SAGE's only link). A proxied page uses the
+ * rules of the publisher it stands for (`gateway`), and its links stay on
+ * the proxy.
  */
-export function libraryPdfLinks(page: SitePage): string[] {
+export function libraryPdfLinks(page: SitePage, gateway: LibraryGateway): string[] {
+    const publisher = gateway.publisherHost(hostOf(page.url));
     const links = [
-        pdfRecoverySite(hostOf(page.url))?.pdfLink?.(page),
+        pdfRecoverySite(publisher)?.pdfLink?.(page),
         citationPdfUrl(page),
         ...atyponLinks(page, 'pdf|pdfdirect|epdf'),
         ...atyponLinks(page, 'reader'),
-    ].filter((link): link is string => !!link);
+    ].filter((link): link is string => !!link).map((link) => throughProxy(link, page.url, publisher));
     return [...new Set(links)].slice(0, MAX_PDF_LINKS);
 }
 

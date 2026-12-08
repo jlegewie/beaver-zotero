@@ -32,6 +32,7 @@ vi.mock('../../../src/services/pdfRecovery/siteBrowserSource', () => ({
 }));
 
 import { runLibraryAttempt } from '../../../src/services/pdfRecovery/library/attempt';
+import { ezproxyGateway, OPENATHENS_GATEWAY } from '../../../src/services/pdfRecovery/library/chain';
 
 const SIGN_IN = 'https://login.openathens.net/auth/example.edu';
 
@@ -50,6 +51,7 @@ function browserDropping(dropped: number) {
 
 const options = () => ({
     url: 'https://go.openathens.net/redirector/example.edu?url=https%3A%2F%2Fdoi.org%2F10.1%2Fx',
+    gateway: OPENATHENS_GATEWAY,
     doi: '10.1/x',
     targetBase: null,
     userContextId: 4_000_001,
@@ -76,7 +78,8 @@ describe('library attempt loading', () => {
         blockRequests.mockImplementationOnce((_context: unknown, blocks: any, onBlocked: any) => {
             expect(blocks('api-1.duosecurity.com')).toBe(true);
             expect(blocks('www.nature.com')).toBe(false);
-            onBlocked();
+            // Duo in a frame is the sign-in too.
+            onBlocked('api-1.duosecurity.com', false);
             return () => {};
         });
         expect(await runLibraryAttempt(browser as any, options())).toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
@@ -328,5 +331,117 @@ describe('library attempt on the article', () => {
         expect(await runLibraryAttempt(browserOn(consent, html) as any, { ...options(), targetBase: 'pnas.org' }))
             .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'pnas.org' });
         expect(openPdfLink).not.toHaveBeenCalled();
+    });
+});
+
+describe('library attempt through EZproxy', () => {
+    const EZ_LINK = 'https://login.ezproxy.lib.example.edu/login?url=https%3A%2F%2Fwww.publisher.com%2Fx';
+    const PROXIED = 'https://www-publisher-com.ezproxy.lib.example.edu/doi/10.1/x';
+    const ez = () => ({ ...options(), url: EZ_LINK, gateway: ezproxyGateway('login.ezproxy.lib.example.edu'), targetBase: 'publisher.com' });
+    const page = (url: string, status: number, sent: string[] = []) => ({ url, status, challenged: false, file: false, cookies: { sent, set: [] } });
+
+    /** A browser whose link answers with `responses`, then shows the last of them with `html`. */
+    function browserThrough(responses: ReturnType<typeof page>[], html: string, cancel = vi.fn()) {
+        const element = { currentURI: { spec: 'about:blank' }, contentTitle: '' };
+        const load = vi.fn(() => {
+            for (const response of responses) {
+                for (const listener of chainListeners) listener(response, { cancel });
+                for (const listener of responseListeners) listener(response);
+            }
+            element.currentURI = { spec: responses[responses.length - 1].url };
+        });
+        return { element, load, html: async () => html, attended: false };
+    }
+
+    beforeEach(() => {
+        clock = 1_000_000;
+        checkUntil = 0;
+        chainListeners.length = 0;
+        responseListeners.length = 0;
+        fileListeners.length = 0;
+        openPdfLink.mockReset();
+        vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        (globalThis as any).Cr = { NS_BINDING_ABORTED: 0x804b0002 };
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        delete (globalThis as any).Cr;
+    });
+
+    it("cancels the proxy's own sign-in page before it renders, for a browser without a session", async () => {
+        const cancel = vi.fn();
+        const browser = browserThrough([page(EZ_LINK, 200)], '<form action=/login><input type=password name=pass></form>', cancel);
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
+        expect(cancel).toHaveBeenCalled();
+    });
+
+    it("cancels the university's sign-in the proxy sends the browser to", async () => {
+        const cancel = vi.fn();
+        const browser = browserThrough([page(EZ_LINK, 302), page('https://idp.example.edu/idp/profile/SAML2/Redirect/SSO', 200)], '', cancel);
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
+        expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it("never lets a form on the proxy's page post on to the university when a session ended", async () => {
+        let blocks: (host: string) => boolean = () => false;
+        let onBlocked: (host: string, topLevel: boolean) => void = () => {};
+        blockRequests.mockImplementationOnce((_context: unknown, predicate: any, blocked: any) => {
+            blocks = predicate;
+            onBlocked = blocked;
+            return () => {};
+        });
+        const samlForm = '<form method=post action="https://idp.example.edu/sso"><input type=hidden name=SAMLRequest value=x></form>';
+        const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], samlForm);
+        // The page renders, and its form posts to the university: the request never goes out.
+        browser.load.mockImplementationOnce(() => {
+            for (const listener of chainListeners) listener(page(EZ_LINK, 200, ['ezproxy']), { cancel: vi.fn() });
+            browser.element.currentURI = { spec: EZ_LINK };
+            expect(blocks('idp.example.edu')).toBe(true);
+            // A frame elsewhere on the page is held back too, without ending the attempt.
+            onBlocked('ads.example.net', false);
+            onBlocked('idp.example.edu', true);
+        });
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
+    });
+
+    it('asks for the sign-in when a session that ended shows the sign-in form on the proxy', async () => {
+        const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], '<form action=/login><input type=password name=pass></form>');
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
+    });
+
+    it("ends at the proxy's page about a site it doesn't proxy as no PDF, never naming the proxy", async () => {
+        const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], '<p>To allow this site, the administrator must add it.</p>');
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });
+    });
+
+    it("gets the PDF from a proxied article, reporting the publisher's host", async () => {
+        const html = `<meta name="citation_doi" content="10.1/x"><meta name="citation_pdf_url" content="/doi/pdf/10.1/x">`;
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        const steps: Array<string | null> = [];
+        const browser = browserThrough([page(EZ_LINK, 302, ['ezproxy']), page(PROXIED, 200, ['ezproxy'])], html);
+        const result = await runLibraryAttempt(browser as any, { ...ez(), onStep: (_step, details) => steps.push(details.host) });
+        expect(result).toMatchObject({ status: 'pdf', url: 'https://www-publisher-com.ezproxy.lib.example.edu/doi/pdf/10.1/x', host: 'www.publisher.com' });
+        expect(steps.filter(Boolean).every((host) => host === 'www.publisher.com')).toBe(true);
+    });
+
+    it('waits in the window while the user signs in on the proxy, then goes on to the article', async () => {
+        const html = `<meta name="citation_doi" content="10.1/x">`;
+        const form = '<form action=/login><input type=password name=pass></form>';
+        let shown = form;
+        const browser = { ...browserThrough([page(EZ_LINK, 200, ['ezproxy'])], form), attended: true };
+        browser.html = async () => shown;
+        const steps: string[] = [];
+        const pending = runLibraryAttempt(browser as any, { ...ez(), onStep: (step) => steps.push(step) });
+        // The attempt polls on a delay that resolves at once: step it along until it asks for the sign-in.
+        for (let n = 0; n < 1_000 && !steps.includes('sign_in'); n++) await Promise.resolve();
+        expect(steps).toContain('sign_in');
+        shown = html;
+        browser.element.currentURI = { spec: PROXIED };
+        for (const listener of chainListeners) listener(page(PROXIED, 200, ['ezproxy']), { cancel: vi.fn() });
+        for (const listener of responseListeners) listener(page(PROXIED, 200, ['ezproxy']));
+        expect(await pending).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'no_pdf_link', host: 'www.publisher.com' });
     });
 });

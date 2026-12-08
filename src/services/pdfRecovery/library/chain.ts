@@ -1,27 +1,37 @@
 /**
  * Where a page sits in a library sign-in's redirect chain.
  *
- * An article loaded through OpenAthens's redirector passes through up to four
+ * An article loaded through the library's link passes through up to four
  * phases, read from the order of the chain's top-level documents rather than
  * from lists of sign-in hosts or from page content:
  *
- * 1. `before`: the redirector, doi.org, and the publisher's hosts that send
- *    the user to OpenAthens (the attempt's sender hosts).
- * 2. `openathens`: `login.openathens.net`, OpenAthens's sign-in service.
- * 3. `idp`: after OpenAthens, the first host that is not OpenAthens, not a
- *    sender host and not on a sender host's base domain: the university's
- *    sign-in, two-factor pages (Duo, Microsoft, Okta).
- * 4. `returned`: after OpenAthens, a sender host, a host on a sender host's
- *    base domain, or a host of OpenAthens's managed proxy. OpenAthens hands
- *    back only once the identity provider is done.
+ * 1. `before`: for OpenAthens, the redirector, doi.org, and the publisher's
+ *    hosts that send the user to OpenAthens (the attempt's sender hosts).
+ * 2. `service`: the library's sign-in service: `login.openathens.net`, or the
+ *    EZproxy server's own hosts handing the user on.
+ * 3. `idp`: the university's sign-in, two-factor pages (Duo, Microsoft, Okta).
+ *    For OpenAthens, the first host after it that is not OpenAthens, not a
+ *    sender host and not on a sender host's base domain. For EZproxy, its own
+ *    sign-in page (a page its server renders for a browser without a
+ *    session), or any host outside the proxy before it hands over.
+ * 4. `returned`: the publisher's pages after the service: for OpenAthens, a
+ *    sender host, a host on a sender host's base domain, or a host of its
+ *    managed proxy; for EZproxy, a publisher's page served on a proxied host.
+ *    The service hands back only once the identity provider is done.
+ *
+ * The service is the library link's `LibraryGateway`, which also maps a
+ * proxied host back to the publisher's.
  *
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
-export type ChainPhase = 'before' | 'openathens' | 'idp' | 'returned';
+import type { LibraryLinkKind } from './link';
+
+export type ChainPhase = 'before' | 'service' | 'idp' | 'returned';
 
 /** OpenAthens's sign-in service. A page that settles there is its sign-in or organisation chooser. */
 export const OPENATHENS_SIGN_IN_HOST = 'login.openathens.net';
+const OPENATHENS_REDIRECTOR_HOST = 'go.openathens.net';
 
 /** Second-level labels under which a country domain registers names (`ac.uk`, `com.au`). */
 const SECOND_LEVEL = new Set(['ac', 'co', 'com', 'edu', 'gov', 'net', 'org', 'or', 'ne', 'go', 'gc', 'nhs']);
@@ -70,23 +80,42 @@ export function isProxyHost(host: string): boolean {
 }
 
 /**
- * The publisher's host a proxy host stands for, where it can be read off:
- * its first label, with `-` for `.` and `--` for `-`
- * (`www-nature-com.proxy.openathens.net` → `www.nature.com`). Null when it
- * is not a proxy host or the label does not read as a host.
+ * The host a proxy writes into one label of its own hosts, with `-` for `.`
+ * and `--` for `-` (`www-sage--pub-com` → `www.sage-pub.com`), as OpenAthens's
+ * managed proxy and EZproxy (`HttpsHyphens`) do. Null when the label does not
+ * read as a host.
  */
-export function unwrapProxyHost(host: string): string | null {
-    if (!isProxyHost(host)) return null;
-    const label = host.split('.')[0];
+function unwrapLabel(label: string): string | null {
     const unwrapped = label.split('--').map((part) => part.replace(/-/g, '.')).join('-');
-    return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(unwrapped) && !unwrapped.includes('..') ? unwrapped : null;
+    return readsAsHost(unwrapped) ? unwrapped : null;
 }
 
-/** The publisher's host behind `host`: itself, a proxy host unwrapped, or null (OpenAthens, or a proxy host that can't be read). */
-export function publisherHost(host: string | null): string | null {
-    if (!host) return null;
-    if (isProxyHost(host)) return unwrapProxyHost(host);
-    return isOpenAthensHost(host) ? null : host;
+/**
+ * Whether `host` reads as a site's host: dotted labels ending in a known
+ * public suffix (`www.nature.com`, not `sso.login`), from Firefox's public
+ * suffix list when it is there.
+ */
+function readsAsHost(host: string): boolean {
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return false;
+    try {
+        const etld = (globalThis as any).Services?.eTLD;
+        if (etld?.hasKnownPublicSuffixFromHost) return etld.hasKnownPublicSuffixFromHost(host);
+    } catch { /* not a host the list reads */ }
+    const tld = host.slice(host.lastIndexOf('.') + 1);
+    return /^[a-z]{2}$/.test(tld) || COMMON_TLDS.has(tld);
+}
+
+/** Generic top-level domains, for reading a host without the public suffix list. */
+const COMMON_TLDS = new Set(['com', 'org', 'net', 'edu', 'gov', 'mil', 'int', 'info', 'io', 'biz', 'science', 'online', 'academy', 'press']);
+
+/**
+ * The publisher's host an OpenAthens proxy host stands for, where it can be
+ * read off its first label (`www-nature-com.proxy.openathens.net` →
+ * `www.nature.com`). Null when it is not a proxy host or the label does not
+ * read as a host.
+ */
+export function unwrapProxyHost(host: string): string | null {
+    return isProxyHost(host) ? unwrapLabel(host.split('.')[0]) : null;
 }
 
 /**
@@ -95,6 +124,107 @@ export function publisherHost(host: string | null): string | null {
  */
 export function isTwoFactorHost(host: string): boolean {
     return isUnder(host, 'duosecurity.com') || host === 'login.microsoftonline.com' || isUnder(host, 'okta.com');
+}
+
+/**
+ * The library's sign-in service as a redirect chain meets it, read from the
+ * library link: which hosts are the service's own, which serve publishers'
+ * pages through it, and which publisher such a host stands for.
+ */
+export interface LibraryGateway {
+    kind: LibraryLinkKind;
+    /** The service's own host: OpenAthens's sign-in, or one of the EZproxy server's own names. */
+    isServiceHost(host: string): boolean;
+    /** A host that serves a publisher's pages through the library: a proxied host. */
+    isProxiedHost(host: string): boolean;
+    /**
+     * The publisher's host behind `host`: itself, a proxied host unwrapped, or
+     * null for the service's own hosts and a proxied host that can't be read.
+     */
+    publisherHost(host: string | null): string | null;
+}
+
+/** OpenAthens: its sign-in service, and the hosts of its managed proxy. */
+export const OPENATHENS_GATEWAY: LibraryGateway = {
+    kind: 'openathens',
+    isServiceHost: (host) => host === OPENATHENS_SIGN_IN_HOST,
+    isProxiedHost: isProxyHost,
+    publisherHost(host) {
+        if (!host) return null;
+        if (isProxyHost(host)) return unwrapProxyHost(host);
+        return isOpenAthensHost(host) ? null : host;
+    },
+};
+
+/**
+ * An EZproxy server, from its login link's host (`ezproxy.lib.example.edu`).
+ *
+ * The server answers under a few names of its own: the link's host, the same
+ * without a leading `login.` or `www.`, and `login.` before either (many send
+ * `/login` on to `login.<proxy>`). A host under one of those names serves a
+ * publisher's pages when what comes before the name reads as the publisher's
+ * host: `www-wiley-com.ezproxy.lib.example.edu` for `www.wiley.com`, or
+ * `www.wiley.com.ezproxy.lib.example.edu` in the older dotted form. Any other
+ * host under it (a sign-in service the institution runs there) is not the
+ * proxy's. A server that proxies by port serves publishers on its own name,
+ * so their host can't be read off the page.
+ *
+ * The root drops `www.` only when what is left is more than an institution's
+ * registered domain: there, every host of the institution, its sign-in
+ * included, would read as proxied.
+ */
+export function ezproxyGateway(linkHost: string): LibraryGateway {
+    const host = linkHost.toLowerCase();
+    const bare = host.replace(/^login\./, '');
+    const withoutWww = bare.replace(/^www\./, '');
+    const root = withoutWww !== bare && withoutWww !== baseDomain(withoutWww) ? withoutWww : bare;
+    const own = new Set([host, bare, root].flatMap((name) => [name, `login.${name}`]));
+    // Longest first: `www-nature-com.www.remote.uwosh.edu` is under `www.remote.uwosh.edu`.
+    const names = [...own].sort((a, b) => b.length - a.length);
+    /** The publisher's host a proxied host stands for; null for any other host. */
+    const unwrap = (candidate: string): string | null => {
+        const name = names.find((own) => candidate.endsWith(`.${own}`));
+        if (!name) return null;
+        const written = candidate.slice(0, -(name.length + 1));
+        // One label carries the host with hyphens; the dotted form writes it out.
+        return written.includes('.') ? (readsAsHost(written) ? written : null) : unwrapLabel(written);
+    };
+    return {
+        kind: 'ezproxy',
+        isServiceHost: (candidate) => own.has(candidate),
+        isProxiedHost: (candidate) => !own.has(candidate) && unwrap(candidate) !== null,
+        publisherHost(candidate) {
+            if (!candidate || own.has(candidate)) return null;
+            return unwrap(candidate) ?? candidate;
+        },
+    };
+}
+
+/** The gateway of a library link: OpenAthens's redirector, or an EZproxy server's login link. */
+export function libraryGateway(link: string): LibraryGateway {
+    const host = hostOf(link);
+    return !host || host === OPENATHENS_REDIRECTOR_HOST ? OPENATHENS_GATEWAY : ezproxyGateway(host);
+}
+
+/** The host to show the user for a page: a proxied host as the publisher's own, when it can be read. */
+export function displayHost(gateway: LibraryGateway, host: string): string {
+    return gateway.isProxiedHost(host) ? gateway.publisherHost(host) ?? host : host;
+}
+
+/**
+ * EZproxy's session cookies: `ezproxy`, and its SameSite variants `ezproxyl`
+ * and `ezproxyn`. A server can rename them; then its sign-in is read from the
+ * chain's hosts alone.
+ */
+const EZPROXY_SESSION_COOKIE = /^ezproxy[ln]?$/i;
+
+/** What the chain reads off a document response besides its address. */
+export interface ChainResponse {
+    status?: number;
+    /** A bot check (`challenged`): not a step of a loop. */
+    challenged?: boolean;
+    /** The names of the cookies the request sent, and of those the response set. */
+    cookies?: { sent: readonly string[]; set: readonly string[] };
 }
 
 /** Most documents a chain may load before it counts as a loop. */
@@ -109,8 +239,10 @@ export class RedirectChain {
     private seen = new Map<string, number>();
     private count = 0;
     private last: string | null = null;
-    /** The chain went through OpenAthens's sign-in. */
-    enteredOpenAthens = false;
+    /** The chain went through the library's sign-in service. */
+    enteredService = false;
+    /** An EZproxy server started a session in this chain: it set its session cookie. */
+    sessionStarted = false;
     /** The latest document's phase. */
     phase: ChainPhase = 'before';
     /** The chain reached the identity provider at some point. */
@@ -118,9 +250,55 @@ export class RedirectChain {
     /** One URL reached three times from elsewhere, or too many documents: a sign-in loop. */
     looping = false;
 
+    /**
+     * `exitBase`: the base domain of the paper's registered target. An EZproxy
+     * server may send a link for a site it doesn't proxy straight on to it
+     * (`RedirectSafe`): that site, or doi.org, is the link leaving the
+     * library's path, not the university's sign-in.
+     */
+    constructor(readonly gateway: LibraryGateway = OPENATHENS_GATEWAY, private readonly exitBase: string | null = null) {}
+
+    private isExit(host: string): boolean {
+        return host === 'doi.org' || host === 'dx.doi.org' || (!!this.exitBase && baseDomain(host) === this.exitBase);
+    }
+
+    /**
+     * Whether a request to `host` must not go out at all: an EZproxy server is
+     * handing the browser on without a session yet, and `host` is neither the
+     * proxy's nor the paper's. That is the university's sign-in, which an
+     * attempt that asks nothing of the user never contacts. The proxy's hosts
+     * are known from its link, so this holds before any request is sent, also
+     * for a form the proxy's own page submits.
+     */
+    blocksRequest(host: string): boolean {
+        if (this.gateway.kind !== 'ezproxy' || this.sessionStarted) return false;
+        // From the link's first request, until the proxy hands over or the link leaves it for the paper's site.
+        if (this.enteredService && this.phase !== 'service' && this.phase !== 'idp') return false;
+        return !this.gateway.isServiceHost(host) && !this.gateway.isProxiedHost(host) && !this.isExit(host);
+    }
+
     /** Whether `url` loaded as a document in this chain. */
     saw(url: string): boolean {
         return this.seen.has(url) || url === this.last;
+    }
+
+    /**
+     * Whether the sign-in went through: the chain came back from the service
+     * to the publisher (an EZproxy server serves a proxied page only to a
+     * session), or an EZproxy server started a session and the chain isn't
+     * at a sign-in.
+     */
+    get signedIn(): boolean {
+        return this.phase === 'returned' || (this.phase !== 'idp' && this.sessionStarted);
+    }
+
+    /**
+     * Whether a page on `host` that stays put shows that the link led to the
+     * article without the library's sign-in: OpenAthens never entered. An
+     * EZproxy server's chain starts at the service, so it can't tell.
+     */
+    bypassedSignIn(host: string): boolean {
+        return this.gateway.kind === 'openathens' && !this.enteredService && !isOpenAthensHost(host);
     }
 
     /**
@@ -128,10 +306,10 @@ export class RedirectChain {
      * (`challenged`) and a page loading itself again, as a check does once it
      * clears, are not steps of a loop and don't count toward one.
      */
-    push(url: string, challenged = false): ChainPhase {
+    push(url: string, response: ChainResponse = {}): ChainPhase {
         const reload = url === this.last;
         this.last = url;
-        if (!challenged && !reload) {
+        if (!response.challenged && !reload) {
             this.count += 1;
             const repeats = (this.seen.get(url) ?? 0) + 1;
             this.seen.set(url, repeats);
@@ -139,18 +317,19 @@ export class RedirectChain {
         }
         const host = hostOf(url);
         if (!host) return this.phase;
-        this.phase = this.phaseOf(host);
+        this.phase = isTwoFactorHost(host) ? 'idp'
+            : this.gateway.kind === 'openathens' ? this.openAthensPhase(host)
+            : this.ezproxyPhase(host, response);
         if (this.phase === 'idp') this.reachedIdp = true;
         return this.phase;
     }
 
-    private phaseOf(host: string): ChainPhase {
-        if (isTwoFactorHost(host)) return 'idp';
+    private openAthensPhase(host: string): ChainPhase {
         if (host === OPENATHENS_SIGN_IN_HOST) {
-            this.enteredOpenAthens = true;
-            return 'openathens';
+            this.enteredService = true;
+            return 'service';
         }
-        if (!this.enteredOpenAthens) {
+        if (!this.enteredService) {
             // OpenAthens's own hosts never make another host a return.
             if (!isOpenAthensHost(host)) {
                 this.senders.add(host);
@@ -159,8 +338,36 @@ export class RedirectChain {
             return 'before';
         }
         if (isProxyHost(host) || this.senders.has(host) || this.senderBases.has(baseDomain(host))) return 'returned';
-        if (isOpenAthensHost(host)) return this.phase === 'returned' ? 'returned' : 'openathens';
+        if (isOpenAthensHost(host)) return this.phase === 'returned' ? 'returned' : 'service';
         // After the return, the publisher's pages are its own, sign-in or not.
         return this.phase === 'returned' ? 'returned' : 'idp';
+    }
+
+    private ezproxyPhase(host: string, response: ChainResponse): ChainPhase {
+        const status = response.status ?? 0;
+        const page = status >= 200 && status < 300;
+        const onProxy = this.gateway.isServiceHost(host) || this.gateway.isProxiedHost(host);
+        if (onProxy && response.cookies?.set.some((name) => EZPROXY_SESSION_COOKIE.test(name))) this.sessionStarted = true;
+        if (this.gateway.isProxiedHost(host)) {
+            this.enteredService = true;
+            // Only a session gets a proxied page; without one, the host sends the browser to the sign-in.
+            // A redirect after the publisher's page (to its PDF) stays with the publisher.
+            return page || this.phase === 'returned' ? 'returned' : 'service';
+        }
+        if (this.gateway.isServiceHost(host)) {
+            this.enteredService = true;
+            // A page of the server's own, for a browser that has no session: its sign-in form, or the
+            // form that posts the user on to the university's sign-in. With a session, it is the
+            // server's message about the link (a database it doesn't proxy), or a session it ended.
+            const session = this.sessionStarted || !!response.cookies?.sent.some((name) => EZPROXY_SESSION_COOKIE.test(name));
+            return page && !session ? 'idp' : 'service';
+        }
+        // Before the proxy, or once the link left it for the paper's own site: outside the library's path.
+        if (this.phase === 'before') return 'before';
+        // The link left the library's path for the paper's own site: not a sign-in, and not through the library.
+        if (this.phase !== 'returned' && !this.sessionStarted && this.isExit(host)) return 'before';
+        // Once the server handed over, a page elsewhere is the publisher's own.
+        if (this.phase === 'returned' || this.sessionStarted) return 'returned';
+        return 'idp';
     }
 }

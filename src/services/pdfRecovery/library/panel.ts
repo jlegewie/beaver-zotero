@@ -56,6 +56,8 @@ export interface LibraryPanelDeps {
     snapshot(): LibraryAccessSnapshot;
     /** The window closed: its next session counts from zero. */
     resetSession(): void;
+    /** The host to show for a page's host: a proxied host as its publisher's. */
+    displayHost(host: string): string;
 }
 
 export interface LibraryHoldOptions {
@@ -229,9 +231,10 @@ export class LibraryPanel {
     }
 
     /**
-     * The page's address in the strip over it: its host, and a lock only when
-     * Gecko reports the page secure (not for a broken connection or mixed
-     * content). Shown in the window only; never logged.
+     * The page's address in the strip over it: its host (a proxied page's
+     * publisher's, not the proxy's), and a lock only when Gecko reports the
+     * page secure (not for a broken connection or mixed content). Shown in the
+     * window only; never logged.
      */
     private renderAddress(): void {
         const doc = this.win?.document;
@@ -244,6 +247,7 @@ export class LibraryPanel {
             const uri = this.element?.currentURI;
             if (uri && (uri.scheme === 'https' || uri.scheme === 'http')) {
                 host = String(uri.host ?? '');
+                if (host) host = this.deps.displayHost(host.toLowerCase());
                 const state = Number(this.element?.securityUI?.state ?? 0);
                 const flags = Ci.nsIWebProgressListener;
                 secure = (state & (flags.STATE_IS_SECURE ?? 0x2)) !== 0 && (state & (flags.STATE_IS_BROKEN ?? 0x1)) === 0;

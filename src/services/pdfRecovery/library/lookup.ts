@@ -16,12 +16,12 @@
 import { ApiService } from '@beaver/agent-core/transport/apiService';
 import { isApiError } from '@beaver/agent-core/types/apiErrors';
 import { logger } from '@beaver/agent-core/platform/logger';
+import type { LibraryLinkKind } from './link';
 
-export type LibraryAccessKind = 'openathens' | 'ezproxy';
 
 /** One way into an institution's library. */
 export interface LibraryLinkCandidate {
-    kind: LibraryAccessKind;
+    kind: LibraryLinkKind;
     /** The prefix an encoded article link is appended to. */
     prefix: string;
     evidence_url?: string | null;

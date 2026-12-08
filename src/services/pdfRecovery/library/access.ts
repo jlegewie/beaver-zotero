@@ -22,8 +22,8 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
-import { hostOf, isOpenAthensHost, type RedirectChain } from './chain';
-import { libraryArticleLink } from './link';
+import { hostOf, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
+import { libraryArticleLink, libraryLinkKind } from './link';
 import type { LibraryStepDetails } from './attempt';
 import {
     LIBRARY_DAILY_LIMIT,
@@ -41,9 +41,11 @@ import {
 
 /**
  * The article a sign-in window opens on: open access at a large publisher
- * that OpenAthens libraries generally configure (Springer Nature).
+ * that libraries generally configure (Springer Nature).
  */
 export const LIBRARY_TEST_DOI = '10.1038/s41586-020-2649-2';
+/** The test article's registered address, which an EZproxy server is given instead of its DOI link. */
+export const LIBRARY_TEST_URL = 'https://www.nature.com/articles/s41586-020-2649-2';
 
 /** The library's cookie container. Zotero's own containers start at a random number between 100,000 and 200,000. */
 export const LIBRARY_USER_CONTEXT_ID = 4_000_001;
@@ -55,7 +57,7 @@ export const LIBRARY_ATTEMPT_BUDGET_MS = 30_000;
 export const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 /** How long the page after the return must stay put for the sign-in to count as complete. */
 const SIGNED_IN_QUIET_MS = 1_000;
-/** How long a page outside OpenAthens must stay put before a sign-in counts as unconfirmed. */
+/** How long a page the link reached without the sign-in service must stay put before a sign-in counts as unconfirmed. */
 const UNCONFIRMED_QUIET_MS = 3_000;
 const POLL_MS = 500;
 
@@ -80,7 +82,10 @@ export interface LibraryWindow {
 export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'closed' | 'timed_out';
 
 export interface LibraryAttemptInput {
-    prefix: string;
+    /** The paper's link through the library. */
+    url: string;
+    /** The link's sign-in service. */
+    gateway: LibraryGateway;
     doi: string;
     /** The base domain of the DOI's registered target, for article recognition. */
     targetBase: string | null;
@@ -106,8 +111,10 @@ export interface LibraryAccessDeps {
     attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult>;
     /** The base domain of a DOI's registered target, from doi.org's handle API. */
     targetBase(doi: string): Promise<string | null>;
-    /** Open the library's window for the user on `url`. */
-    openWindow(url: string): LibraryWindow;
+    /** The DOI's registered target, once `targetBase` has looked it up; null when not known. */
+    targetUrl?(doi: string): string | null;
+    /** Open the library's window for the user on `url`, reading its chain through `gateway`. */
+    openWindow(url: string, gateway: LibraryGateway): LibraryWindow;
     /** Close the library's window, whoever holds it. */
     closeAllWindows(): void;
     /** Remove everything the library's container holds: its cookies, and with them the sign-in. */
@@ -195,15 +202,22 @@ export class LibraryAccess {
         return this.deps.config()?.name ?? null;
     }
 
-    /** The paper's link through the connected library. */
-    articleLink(doi: string): string | null {
+    /**
+     * The paper's link through the connected library. An EZproxy link takes
+     * the DOI's registered target, looked up first if it isn't known yet.
+     */
+    async articleLink(doi: string): Promise<string | null> {
         const config = this.deps.config();
-        return config?.confirmed ? libraryArticleLink(config.prefix, doi) : null;
+        if (!config?.confirmed) return null;
+        if (libraryLinkKind(config.prefix) === 'ezproxy' && !this.deps.targetUrl?.(doi)) await this.targetBase(doi);
+        const current = this.deps.config();
+        return current?.confirmed ? libraryArticleLink(current.prefix, doi, this.deps.targetUrl?.(doi)) : null;
     }
 
     /** The test article's link through the library, where a sign-in window opens. */
     signInLink(): string | null {
-        return this.articleLink(LIBRARY_TEST_DOI);
+        const config = this.deps.config();
+        return config?.confirmed ? libraryArticleLink(config.prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL) : null;
     }
 
     state(): LibraryState {
@@ -226,6 +240,7 @@ export class LibraryAccess {
         return {
             connected: !this.disposed && !!config?.confirmed,
             name: config?.name ?? null,
+            service: config ? libraryLinkKind(config.prefix) : null,
             state: this.libraryState,
             waiting: this.waiting.map((entry) => entry.key),
             running: this.running,
@@ -405,9 +420,9 @@ export class LibraryAccess {
 
     /**
      * Connect a library link: save it, clear the container, so a leftover
-     * publisher session can't let the chain skip OpenAthens, then sign in on
-     * the test article. The link counts as connected once that sign-in went
-     * through OpenAthens; otherwise it stays saved, not connected.
+     * publisher session can't let the chain skip the sign-in service, then
+     * sign in on the test article. The link counts as connected once that
+     * sign-in went through the service; otherwise it stays saved, not connected.
      */
     async connect(prefix: string, name: string): Promise<SignInOutcome> {
         this.endSession();
@@ -417,7 +432,7 @@ export class LibraryAccess {
         this.outcomes.clear();
         this.details.clear();
         this.setState('unknown');
-        const outcome = await this.signIn(libraryArticleLink(prefix, LIBRARY_TEST_DOI));
+        const outcome = await this.signIn(libraryArticleLink(prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL));
         const saved = this.deps.config();
         if (outcome === 'signed_in' && saved?.prefix === prefix) this.deps.saveConfig({ ...saved, confirmed: true });
         this.publish();
@@ -433,7 +448,8 @@ export class LibraryAccess {
 
     /** Open the library's window on `url`, in the caller's turn (`exclusive`). */
     openWindow(url: string): LibraryWindow {
-        this.window = this.deps.openWindow(url);
+        const prefix = this.deps.config()?.prefix;
+        this.window = this.deps.openWindow(url, libraryGateway(prefix ?? url));
         return this.window;
     }
 
@@ -601,7 +617,10 @@ export class LibraryAccess {
                 this.activity = { ...this.activity, step, since: this.deps.now(), host: details.host ?? this.activity.host, link: details.link };
                 this.publish();
             };
-            const result = await browse({ prefix, doi: options.doi, targetBase, signal: budget.signal, mayLoad, onStep });
+            const url = libraryArticleLink(prefix, options.doi, this.deps.targetUrl?.(options.doi));
+            const result = await browse({
+                url, gateway: libraryGateway(prefix), doi: options.doi, targetBase, signal: budget.signal, mayLoad, onStep,
+            });
             if (session !== this.session) {
                 // Its pages may have set cookies after the container was cleared.
                 this.deps.clearContainer();
@@ -633,15 +652,15 @@ export class LibraryAccess {
         }
     }
 
-    /** Wait for a sign-in window to reach the publisher again through OpenAthens. */
+    /** Wait for a sign-in window to reach the publisher again through the library's sign-in service. */
     private async waitForSignIn({ window, chain }: LibraryWindow): Promise<SignInOutcome> {
         for (;;) {
             if (window.signal.aborted) return window.endedBy() === 'timeout' ? 'timed_out' : 'closed';
             const quiet = window.quietFor();
-            if (chain.enteredOpenAthens && chain.phase === 'returned' && quiet >= SIGNED_IN_QUIET_MS) return 'signed_in';
+            if (chain.signedIn && quiet >= SIGNED_IN_QUIET_MS) return 'signed_in';
             const host = hostOf(window.location());
             // Only a page this sign-in loaded: a reused window may still show the previous one.
-            if (!chain.enteredOpenAthens && host && !isOpenAthensHost(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS
+            if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS
                 && !isCheckPage(window.lastResponse(), window.location(), window.title())) {
                 return 'unconfirmed';
             }

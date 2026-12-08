@@ -73,6 +73,56 @@ describe('watchPageResponses', () => {
         expect(seen).toHaveLength(2);
     });
 
+    it("reads the names of the cookies a response sent and set, never their values", () => {
+        const seen: any[] = [];
+        watchPageResponses({ userContextId: 4_000_001 }, (response) => seen.push(response.cookies));
+        const channel: any = {
+            URI: { spec: 'https://login.ezproxy.example.edu/login' },
+            isDocument: true,
+            loadInfo: { isTopLevelLoad: true, originAttributes: { userContextId: 4_000_001 } },
+            responseStatus: 302,
+            getRequestHeader: (name: string) => (name.toLowerCase() === 'cookie' ? 'ezproxy=SECRET1; _ga=x' : ''),
+            getResponseHeader: (name: string) => {
+                if (name.toLowerCase() === 'set-cookie') {
+                    // Cookies cleared (an empty value, `Max-Age=0`, an `Expires` in the past) are not set.
+                    return 'ezproxyl=SECRET2; Path=/; HttpOnly\nezproxyn=SECRET3; Secure\nezproxy=; Path=/\n'
+                        + 'old=x; Max-Age=0\nolder=y; Expires=Thu, 01 Jan 1970 00:00:00 GMT\nlater=z; Expires=Fri, 01 Jan 2100 00:00:00 GMT\n'
+                        // A valid Max-Age wins over an Expires in the past.
+                        + 'kept=k; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=3600';
+                }
+                if (name.toLowerCase() === 'content-type') return 'text/html';
+                throw new Error('NS_ERROR_NOT_AVAILABLE');
+            },
+        };
+        channel.QueryInterface = () => channel;
+        for (const observer of [...observers]) observer.observe(channel, 'http-on-examine-response');
+        expect(seen).toEqual([{ sent: ['ezproxy', '_ga'], set: ['ezproxyl', 'ezproxyn', 'later', 'kept'] }]);
+        // A request without cookies.
+        respond('https://www.nature.com/a', 4_000_001);
+        expect(seen[1]).toEqual({ sent: [], set: [] });
+    });
+
+    it('reads responses from the cache only when asked to', () => {
+        const plain: string[] = [];
+        const cached: string[] = [];
+        watchPageResponses({ userContextId: 4_000_001 }, (response) => plain.push(response.url));
+        watchPageResponses({ userContextId: 4_000_001 }, (response) => cached.push(response.url), { cached: true });
+        const channel: any = {
+            URI: { spec: 'https://login.ezproxy.example.edu/login' },
+            isDocument: true,
+            loadInfo: { isTopLevelLoad: true, originAttributes: { userContextId: 4_000_001 } },
+            responseStatus: 302,
+            getResponseHeader: () => { throw new Error('NS_ERROR_NOT_AVAILABLE'); },
+        };
+        channel.QueryInterface = () => channel;
+        for (const observer of new Set(observers)) {
+            const topics = (globalThis as any).Services.obs.addObserver.mock.calls.filter(([o]: any[]) => o === observer).map(([, topic]: any[]) => topic);
+            if (topics.includes('http-on-examine-cached-response')) observer.observe(channel, 'http-on-examine-cached-response');
+        }
+        expect(plain).toEqual([]);
+        expect(cached).toEqual(['https://login.ezproxy.example.edu/login']);
+    });
+
     it('still watches one browser element when given one', () => {
         const browser = { loadURI: vi.fn() };
         const seen: string[] = [];

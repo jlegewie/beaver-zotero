@@ -6,6 +6,7 @@ import {
     LIBRARY_ATTEMPT_BUDGET_MS,
     LIBRARY_PACE_MS,
     LIBRARY_TEST_DOI,
+    LIBRARY_TEST_URL,
     LibraryAccess,
     type LibraryAccessDeps,
     type LibraryAttemptResult,
@@ -14,35 +15,73 @@ import {
 } from '../../../src/services/pdfRecovery/library/access';
 import { isArticlePage, isConsentPage, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
 import {
+    OPENATHENS_GATEWAY,
     RedirectChain,
     baseDomain,
+    displayHost,
+    ezproxyGateway,
     isProxyHost,
-    publisherHost,
+    libraryGateway,
     unwrapProxyHost,
+    type LibraryGateway,
 } from '../../../src/services/pdfRecovery/library/chain';
-import { libraryArticleLink, libraryNameFromDomain, parseLibraryLink } from '../../../src/services/pdfRecovery/library/link';
+import {
+    libraryArticleLink,
+    libraryLinkKind,
+    libraryLinkPlace,
+    libraryNameFromDomain,
+    parseLibraryLink,
+} from '../../../src/services/pdfRecovery/library/link';
 import { LIBRARY_DAILY_LIMIT, LIBRARY_RUN_LIMIT, type LibraryAccessSnapshot } from '../../../src/services/pdfRecovery/library/types';
 import type { CheckWindow } from '../../../src/services/pdfRecovery/checkWindow';
 
 const PREFIX = 'https://go.openathens.net/redirector/example.edu?url=';
+const OA: LibraryGateway = OPENATHENS_GATEWAY;
 const DOI = '10.1000/xyz123';
 
 describe('library link', () => {
     it('reads a redirector link and cuts a whole article link down to its prefix', () => {
         expect(parseLibraryLink(' https://go.openathens.net/redirector/harvard.edu?url= ')).toEqual({
-            ok: true, prefix: 'https://go.openathens.net/redirector/harvard.edu?url=', name: 'Harvard Library',
+            ok: true, kind: 'openathens', prefix: 'https://go.openathens.net/redirector/harvard.edu?url=', name: 'Harvard Library',
         });
         const whole = parseLibraryLink('https://go.openathens.net/redirector/Example.AC.UK?url=https%3A%2F%2Fdoi.org%2F10.1%2Fx');
         expect(whole).toMatchObject({ ok: true, prefix: 'https://go.openathens.net/redirector/example.ac.uk?url=' });
         expect(parseLibraryLink('https://go.openathens.net/redirector/mit.edu')).toMatchObject({ ok: true, name: 'MIT Library' });
     });
 
-    it('tells EZproxy links and other links apart from an empty field', () => {
+    it('reads an EZproxy login link and cuts it down to its prefix', () => {
+        expect(parseLibraryLink('https://ezproxy.example.edu/login?url=https://doi.org/10.1/x')).toEqual({
+            ok: true, kind: 'ezproxy', prefix: 'https://ezproxy.example.edu/login?url=', name: 'Example Library',
+        });
+        expect(parseLibraryLink('https://proxy.example.edu/login?qurl=x')).toMatchObject({ ok: true, prefix: 'https://proxy.example.edu/login?qurl=' });
+        // Its port, scheme and a `$@` template as the library's pages write them; a default port is dropped.
+        expect(parseLibraryLink('http://ezproxy.acadiau.ca:2048/login?url=$@')).toMatchObject({ ok: true, prefix: 'http://ezproxy.acadiau.ca:2048/login?url=', name: 'Acadiau Library' });
+        expect(parseLibraryLink('https://login.ezproxy.example.edu:443/Login/?url=')).toMatchObject({ prefix: 'https://login.ezproxy.example.edu/login?url=' });
+        // Another parameter before the article link stays out of the prefix.
+        expect(parseLibraryLink('https://holycross.idm.oclc.org/login?auth=cas&url=x')).toMatchObject({ prefix: 'https://holycross.idm.oclc.org/login?url=', name: 'Holycross Library' });
+        // A bare proxy host.
+        expect(parseLibraryLink('ezproxy.lib.ucl.ac.uk')).toMatchObject({ ok: true, prefix: 'https://ezproxy.lib.ucl.ac.uk/login?url=', name: 'UCL Library' });
+    });
+
+    it('refuses what is not a library link', () => {
         expect(parseLibraryLink('   ')).toEqual({ ok: false, reason: 'empty' });
-        expect(parseLibraryLink('https://ezproxy.example.edu/login?url=https://doi.org/10.1/x')).toEqual({ ok: false, reason: 'ezproxy' });
-        expect(parseLibraryLink('https://proxy.example.edu/login?qurl=x')).toEqual({ ok: false, reason: 'ezproxy' });
-        expect(parseLibraryLink('https://example.edu/library')).toEqual({ ok: false, reason: 'invalid' });
-        expect(parseLibraryLink('https://go.openathens.net/redirector/')).toEqual({ ok: false, reason: 'invalid' });
+        for (const link of [
+            'https://example.edu/library',
+            'https://go.openathens.net/redirector/',
+            'https://www.example.edu/login?next=/home',
+            'ftp://ezproxy.example.edu/login?url=',
+            'https://user:pass@ezproxy.example.edu/login?url=',
+            'https://192.168.1.1/login?url=',
+            'https://x.openathens.net/login?url=',
+            'https://www.example.edu',
+        ]) expect(parseLibraryLink(link)).toEqual({ ok: false, reason: 'invalid' });
+    });
+
+    it('says where a link signs in, and what kind it is', () => {
+        expect(libraryLinkPlace('https://go.openathens.net/redirector/harvard.edu?url=')).toBe('harvard.edu');
+        expect(libraryLinkPlace('http://ezproxy.acadiau.ca:2048/login?url=')).toBe('ezproxy.acadiau.ca:2048');
+        expect(libraryLinkKind('https://go.openathens.net/redirector/harvard.edu?url=')).toBe('openathens');
+        expect(libraryLinkKind('https://ezproxy.example.edu/login?url=')).toBe('ezproxy');
     });
 
     it('names a library from its organisation domain', () => {
@@ -53,6 +92,14 @@ describe('library link', () => {
 
     it('appends the encoded doi.org link to the prefix', () => {
         expect(libraryArticleLink(PREFIX, '10.1000/a?b')).toBe(`${PREFIX}https%3A%2F%2Fdoi.org%2F10.1000%2Fa%3Fb`);
+        // OpenAthens always takes the DOI link.
+        expect(libraryArticleLink(PREFIX, '10.1/x', 'https://www.publisher.com/x')).toBe(`${PREFIX}https%3A%2F%2Fdoi.org%2F10.1%2Fx`);
+    });
+
+    it("gives an EZproxy server the DOI's registered target when it is known", () => {
+        const prefix = 'https://ezproxy.example.edu/login?qurl=';
+        expect(libraryArticleLink(prefix, '10.1/x', 'https://www.publisher.com/x?a=1')).toBe(`${prefix}https%3A%2F%2Fwww.publisher.com%2Fx%3Fa%3D1`);
+        expect(libraryArticleLink(prefix, '10.1/x', null)).toBe(`${prefix}https%3A%2F%2Fdoi.org%2F10.1%2Fx`);
     });
 });
 
@@ -78,9 +125,10 @@ describe('redirect chain', () => {
             'https://www.nature.com/articles/x',
         ]);
         expect(phases).toEqual([
-            'before', 'before', 'before', 'before', 'openathens', 'idp', 'idp', 'idp', 'openathens', 'returned', 'returned',
+            'before', 'before', 'before', 'before', 'service', 'idp', 'idp', 'idp', 'service', 'returned', 'returned',
         ]);
-        expect(chain.enteredOpenAthens).toBe(true);
+        expect(chain.enteredService).toBe(true);
+        expect(chain.signedIn).toBe(true);
         expect(chain.reachedIdp).toBe(true);
         expect(chain.looping).toBe(false);
     });
@@ -99,7 +147,8 @@ describe('redirect chain', () => {
     it('stays before the sign-in when the chain never enters OpenAthens', () => {
         const { chain } = chainOf([`${PREFIX}x`, 'https://doi.org/10.1/x', 'https://www.publisher.com/doi/10.1/x']);
         expect(chain.phase).toBe('before');
-        expect(chain.enteredOpenAthens).toBe(false);
+        expect(chain.enteredService).toBe(false);
+        expect(chain.bypassedSignIn('www.publisher.com')).toBe(true);
     });
 
     it('treats two-factor hosts as the identity provider even before OpenAthens', () => {
@@ -157,9 +206,10 @@ describe('redirect chain', () => {
         expect(unwrapProxyHost('www-nature-com.proxy.openathens.net')).toBe('www.nature.com');
         expect(unwrapProxyHost('www-sage--pub-com.proxy.openathens.net')).toBe('www.sage-pub.com');
         expect(unwrapProxyHost('abc.proxy.openathens.net')).toBeNull();
-        expect(publisherHost('login.openathens.net')).toBeNull();
-        expect(publisherHost('www.nature.com')).toBe('www.nature.com');
-        expect(publisherHost(null)).toBeNull();
+        expect(OPENATHENS_GATEWAY.publisherHost('login.openathens.net')).toBeNull();
+        expect(OPENATHENS_GATEWAY.publisherHost('www-nature-com.proxy.openathens.net')).toBe('www.nature.com');
+        expect(OPENATHENS_GATEWAY.publisherHost('www.nature.com')).toBe('www.nature.com');
+        expect(OPENATHENS_GATEWAY.publisherHost(null)).toBeNull();
     });
 
     it('finds base domains without the public suffix list', () => {
@@ -169,36 +219,289 @@ describe('redirect chain', () => {
     });
 });
 
+describe('EZproxy', () => {
+    it("loads a paper through an EZproxy server at the DOI's registered target", async () => {
+        const ez = 'https://ezproxy.lib.example.edu/login?qurl=';
+        const target = 'https://www.publisher.com/doi/10.1000/xyz123';
+        const { library, attempts, setConfig } = setup({ targetUrl: (doi) => (doi === DOI ? target : null) });
+        setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+        await library.fetch(ref('A'), fetchOptions());
+        expect(attempts[0]).toMatchObject({ url: `${ez}${encodeURIComponent(target)}`, gateway: expect.objectContaining({ kind: 'ezproxy' }) });
+        expect(await library.articleLink(DOI)).toBe(`${ez}${encodeURIComponent(target)}`);
+    });
+
+    it("looks up an EZproxy paper's registered target before giving its link", async () => {
+        const ez = 'https://ezproxy.lib.example.edu/login?qurl=';
+        const target = 'https://www.publisher.com/doi/10.1000/xyz123';
+        const known = new Map<string, string>();
+        const { library, deps, setConfig } = setup({
+            targetBase: vi.fn(async (doi: string) => { known.set(doi, target); return 'publisher.com'; }),
+            targetUrl: (doi) => known.get(doi) ?? null,
+        });
+        setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+        expect(await library.articleLink(DOI)).toBe(`${ez}${encodeURIComponent(target)}`);
+        expect(deps.targetBase).toHaveBeenCalledWith(DOI);
+        expect(library.signInLink()).toBe(`${ez}${encodeURIComponent(LIBRARY_TEST_URL)}`);
+    });
+
+    const EZ = 'https://login.ezproxy.lib.example.edu/login?url=';
+    const gateway = ezproxyGateway('login.ezproxy.lib.example.edu');
+    const page = (status = 200, sent: string[] = [], set: string[] = []) => ({ status, cookies: { sent, set } });
+    const chainOf = (steps: Array<[string, ReturnType<typeof page>]>) => {
+        const chain = new RedirectChain(gateway);
+        const phases = steps.map(([url, response]) => chain.push(url, response));
+        return { chain, phases };
+    };
+
+    it("tells the proxy's own hosts from the publishers' it serves", () => {
+        for (const host of ['ezproxy.lib.example.edu', 'login.ezproxy.lib.example.edu']) {
+            expect(gateway.isServiceHost(host)).toBe(true);
+            expect(gateway.isProxiedHost(host)).toBe(false);
+            expect(gateway.publisherHost(host)).toBeNull();
+        }
+        expect(gateway.isProxiedHost('www-wiley-com.ezproxy.lib.example.edu')).toBe(true);
+        expect(gateway.publisherHost('www-wiley-com.ezproxy.lib.example.edu')).toBe('www.wiley.com');
+        expect(gateway.publisherHost('pubs-acs--org-org.ezproxy.lib.example.edu')).toBe('pubs.acs-org.org');
+        // The older dotted form.
+        expect(gateway.publisherHost('www.wiley.com.ezproxy.lib.example.edu')).toBe('www.wiley.com');
+        // A host under the proxy that doesn't read as a publisher's is not proxied: the institution may sign in there.
+        expect(gateway.isProxiedHost('sso.ezproxy.lib.example.edu')).toBe(false);
+        expect(gateway.isProxiedHost('sso-login.ezproxy.lib.example.edu')).toBe(false);
+        expect(gateway.publisherHost('sso.ezproxy.lib.example.edu')).toBe('sso.ezproxy.lib.example.edu');
+        // The dotted form keeps a publisher's own hyphens.
+        expect(gateway.publisherHost('sub-domain.publisher.org.ezproxy.lib.example.edu')).toBe('sub-domain.publisher.org');
+        // Hosts elsewhere stand for themselves: the institution's sign-in is not the proxy's.
+        expect(gateway.isServiceHost('idp.example.edu')).toBe(false);
+        expect(gateway.isProxiedHost('idp.example.edu')).toBe(false);
+        expect(gateway.publisherHost('www.wiley.com')).toBe('www.wiley.com');
+    });
+
+    it('roots a proxy under its name without `www.`, unless that is the institution itself', () => {
+        // `www.ezproxy.uca.fr` sends its sign-in to `login.ezproxy.uca.fr`.
+        const uca = ezproxyGateway('www.ezproxy.uca.fr');
+        expect(uca.isServiceHost('login.ezproxy.uca.fr')).toBe(true);
+        expect(uca.publisherHost('onlinelibrary-wiley-com.ezproxy.uca.fr')).toBe('onlinelibrary.wiley.com');
+        // `www.remote.uwosh.edu` sends it to `login.www.remote.uwosh.edu`.
+        const uwosh = ezproxyGateway('www.remote.uwosh.edu');
+        expect(uwosh.isServiceHost('login.www.remote.uwosh.edu')).toBe(true);
+        expect(uwosh.publisherHost('www-nature-com.www.remote.uwosh.edu')).toBe('www.nature.com');
+        // `www.example.edu` is the institution's own name: its sign-in host is not proxied.
+        const bare = ezproxyGateway('www.example.edu');
+        expect(bare.isProxiedHost('idp.example.edu')).toBe(false);
+        expect(bare.isServiceHost('login.www.example.edu')).toBe(true);
+        // OCLC's hosted proxies.
+        const oclc = ezproxyGateway('login.dcu.idm.oclc.org');
+        expect(oclc.isServiceHost('dcu.idm.oclc.org')).toBe(true);
+        expect(oclc.publisherHost('www-nature-com.dcu.idm.oclc.org')).toBe('www.nature.com');
+        expect(oclc.isProxiedHost('www-nature-com.other.idm.oclc.org')).toBe(false);
+    });
+
+    it("picks a link's gateway from its host", () => {
+        expect(libraryGateway(PREFIX)).toBe(OPENATHENS_GATEWAY);
+        expect(libraryGateway(EZ).kind).toBe('ezproxy');
+        expect(libraryGateway(EZ).isProxiedHost('www-wiley-com.ezproxy.lib.example.edu')).toBe(true);
+    });
+
+    it("shows a proxied page as its publisher's, and the proxy's own sign-in as itself", () => {
+        expect(displayHost(gateway, 'www-wiley-com.ezproxy.lib.example.edu')).toBe('www.wiley.com');
+        expect(displayHost(gateway, 'login.ezproxy.lib.example.edu')).toBe('login.ezproxy.lib.example.edu');
+        expect(displayHost(gateway, 'idp.example.edu')).toBe('idp.example.edu');
+        expect(displayHost(OPENATHENS_GATEWAY, 'www-nature-com.proxy.openathens.net')).toBe('www.nature.com');
+    });
+
+    it('goes straight to the article with a live session', () => {
+        const { chain, phases } = chainOf([
+            [`${EZ}x`, page(302, ['ezproxy'])],
+            ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', page(200, ['ezproxy'])],
+        ]);
+        expect(phases).toEqual(['service', 'returned']);
+        expect(chain.signedIn).toBe(true);
+        expect(chain.reachedIdp).toBe(false);
+    });
+
+    it("reads the proxy's own sign-in form, without a session, as the sign-in", () => {
+        const { chain, phases } = chainOf([
+            ['http://ezproxy.lib.example.edu/login?url=x', page(302)],
+            [`${EZ}x`, page(200)],
+        ]);
+        expect(phases).toEqual(['service', 'idp']);
+        expect(chain.signedIn).toBe(false);
+        // The user signs in: the server starts a session and hands over.
+        chain.push(`${EZ}x`, page(302, [], ['ezproxy', 'ezproxyl', 'ezproxyn']));
+        expect(chain.phase).toBe('service');
+        expect(chain.signedIn).toBe(true);
+        chain.push('https://www-nature-com.ezproxy.lib.example.edu/articles/x', page(200, ['ezproxy']));
+        expect(chain.phase).toBe('returned');
+        expect(chain.signedIn).toBe(true);
+    });
+
+    it('reads a SAML sign-in through the university', () => {
+        const { chain, phases } = chainOf([
+            [`${EZ}x`, page(200)],
+            ['https://idp.example.edu/idp/profile/SAML2/POST/SSO', page(200)],
+            ['https://api-1.duosecurity.com/frame', page(200)],
+            ['https://login.ezproxy.lib.example.edu/Shibboleth.sso/SAML2/POST', page(302, [], ['ezproxy'])],
+            ['https://login.ezproxy.lib.example.edu/connect?session=s1&url=x', page(302, ['ezproxy'])],
+            ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', page(200, ['ezproxy'])],
+        ]);
+        expect(phases).toEqual(['idp', 'idp', 'idp', 'service', 'service', 'returned']);
+        expect(chain.reachedIdp).toBe(true);
+        expect(chain.signedIn).toBe(true);
+    });
+
+    it('reads a redirect to the university, and a proxied host sending a browser without a session to sign in', () => {
+        const { chain, phases } = chainOf([
+            ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', page(302)],
+            ['https://login.ezproxy.lib.example.edu/login?qurl=x', page(302)],
+            ['https://engine.surfconext.nl/authentication/idp/single-sign-on', page(200)],
+        ]);
+        expect(phases).toEqual(['service', 'service', 'idp']);
+        expect(chain.signedIn).toBe(false);
+    });
+
+    it("lets the server's page about a link, for a browser with a session, through: it isn't a sign-in", () => {
+        const { chain } = chainOf([[`${EZ}x`, page(200, ['ezproxy'])]]);
+        expect(chain.phase).toBe('service');
+        expect(chain.reachedIdp).toBe(false);
+        // A session that ended still sends the user on to the university: that is the sign-in.
+        chain.push('https://idp.example.edu/idp/profile/SAML2/POST/SSO', page(200));
+        expect(chain.phase).toBe('idp');
+    });
+
+    it('signs in by address on campus without a sign-in page', () => {
+        const { chain } = chainOf([
+            [`${EZ}x`, page(302, [], ['ezproxy'])],
+            ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', page(200, ['ezproxy'])],
+        ]);
+        expect(chain.signedIn).toBe(true);
+        expect(chain.reachedIdp).toBe(false);
+    });
+
+    it("keeps a publisher's own pages after the hand-over as the publisher's", () => {
+        const { chain } = chainOf([
+            [`${EZ}x`, page(302, ['ezproxy'])],
+            ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', page(200, ['ezproxy'])],
+            ['https://static.publisher-cdn.com/x', page(200)],
+        ]);
+        expect(chain.phase).toBe('returned');
+    });
+
+    it("never takes a renamed or other site's cookie for the proxy's session", () => {
+        const { chain } = chainOf([[`${EZ}x`, page(200, ['JSESSIONID', 'ezproxyx'], ['__cf_bm'])]]);
+        expect(chain.phase).toBe('idp');
+        // A cookie set by the university's sign-in is not the proxy's session.
+        chain.push('https://idp.example.edu/x', page(302, [], ['ezproxy']));
+        expect(chain.sessionStarted).toBe(false);
+    });
+
+    it("reads a host under the proxy that isn't a publisher's, after its hand-off, as the university's sign-in", () => {
+        const { chain } = chainOf([[`${EZ}x`, page(302)], ['https://sso.ezproxy.lib.example.edu/login', page(200)]]);
+        expect(chain.phase).toBe('idp');
+        expect(chain.signedIn).toBe(false);
+    });
+
+    it("lets no request leave for the university's sign-in while the proxy is still at its sign-in", () => {
+        const chain = new RedirectChain(gateway, 'publisher.com');
+        // From the link's first request: a redirect read from the cache is never seen before it goes on.
+        expect(chain.blocksRequest('idp.example.edu')).toBe(true);
+        expect(chain.blocksRequest('login.ezproxy.lib.example.edu')).toBe(false);
+        chain.push(`${EZ}x`, page(200, ['ezproxy']));
+        expect(chain.blocksRequest('idp.example.edu')).toBe(true);
+        expect(chain.blocksRequest('sso.ezproxy.lib.example.edu')).toBe(true);
+        expect(chain.blocksRequest('login.ezproxy.lib.example.edu')).toBe(false);
+        expect(chain.blocksRequest('www-publisher-com.ezproxy.lib.example.edu')).toBe(false);
+        // The paper's own site and doi.org may follow: the proxy sent the link past itself.
+        expect(chain.blocksRequest('www.publisher.com')).toBe(false);
+        expect(chain.blocksRequest('doi.org')).toBe(false);
+        // Once the proxy serves the publisher, the publisher's pages are its own.
+        chain.push('https://www-publisher-com.ezproxy.lib.example.edu/a', page(200, ['ezproxy']));
+        expect(chain.blocksRequest('cdn.publisher-assets.net')).toBe(false);
+        // An OpenAthens chain holds nothing back this way.
+        const openAthens = new RedirectChain(OPENATHENS_GATEWAY);
+        openAthens.push('https://login.openathens.net/x');
+        expect(openAthens.blocksRequest('idp.example.edu')).toBe(false);
+    });
+
+    it("reads the proxy sending a link straight on to the paper's site as leaving the library's path, not a sign-in", () => {
+        const chain = new RedirectChain(gateway, 'publisher.com');
+        chain.push(`${EZ}x`, page(302, ['ezproxy']));
+        expect(chain.push('https://www.publisher.com/doi/10.1/x', page(302))).toBe('before');
+        // The paper's site sends it on to another of its domains: still outside, nothing held back.
+        expect(chain.push('https://www.publisher-journals.org/x', page(200))).toBe('before');
+        expect(chain.blocksRequest('cdn.publisher-assets.net')).toBe(false);
+        expect(chain.reachedIdp).toBe(false);
+        expect(chain.signedIn).toBe(false);
+        // Back at the proxy, its sign-in is read again.
+        chain.push(`${EZ}y`, page(200));
+        expect(chain.phase).toBe('idp');
+        expect(chain.blocksRequest('idp.example.edu')).toBe(true);
+    });
+
+    it("keeps a proxied article's redirect to its PDF with the publisher", () => {
+        const chain = new RedirectChain(gateway, 'publisher.com');
+        chain.push(`${EZ}x`, page(302, ['ezproxy']));
+        chain.push('https://www-publisher-com.ezproxy.lib.example.edu/a', page(200, ['ezproxy']));
+        expect(chain.push('https://www-publisher-com.ezproxy.lib.example.edu/a/pdf', page(302, ['ezproxy']))).toBe('returned');
+        expect(chain.blocksRequest('pdfs.publisher-cdn.net')).toBe(false);
+        expect(chain.push('https://pdfs.publisher-cdn.net/a.pdf', page(200))).toBe('returned');
+    });
+
+    it("is never confirmed by an article reached without the sign-in: the chain starts at the proxy", () => {
+        const { chain } = chainOf([[`${EZ}x`, page(302)]]);
+        expect(chain.bypassedSignIn('www.nature.com')).toBe(false);
+    });
+
+    it("recognises a proxied article by its publisher's base domain, and keeps its PDF links on the proxy", () => {
+        const article = { url: 'https://www-tandfonline-com.ezproxy.lib.example.edu/doi/full/10.1/x', doi: '10.1/x', html: '<p>Abstract</p>' };
+        expect(isArticlePage(article, 'tandfonline.com', gateway)).toBe(true);
+        expect(isArticlePage({ ...article, url: `${EZ}x` }, 'tandfonline.com', gateway)).toBe(false);
+        // The site's own rule writes the publisher's address: the link stays on the proxy.
+        expect(libraryPdfLinks(article, gateway)[0]).toBe('https://www-tandfonline-com.ezproxy.lib.example.edu/doi/pdf/10.1/x?download=true');
+        // On a proxy with a port of its own, over http, the link keeps the page's scheme and port.
+        const ported = { ...article, url: 'http://www-tandfonline-com.ezproxy.lib.example.edu:2048/doi/full/10.1/x' };
+        expect(libraryPdfLinks(ported, gateway)[0]).toBe('http://www-tandfonline-com.ezproxy.lib.example.edu:2048/doi/pdf/10.1/x?download=true');
+        // A publisher link with a port of its own takes the proxy's (here, none).
+        const publisherPort = { ...article, html: '<meta name="citation_pdf_url" content="https://www.tandfonline.com:8443/doi/pdf/10.1/y">' };
+        expect(libraryPdfLinks(publisherPort, gateway)).toContain('https://www-tandfonline-com.ezproxy.lib.example.edu/doi/pdf/10.1/y');
+        // A link on another host is left alone.
+        const elsewhere = { ...article, html: '<meta name="citation_pdf_url" content="https://cdn.example.org/x.pdf">' };
+        expect(libraryPdfLinks(elsewhere, gateway)).toContain('https://cdn.example.org/x.pdf');
+        // A meta tag that already names the proxied host is kept as it is.
+        const sage = { url: 'https://journals-sagepub-com.ezproxy.lib.example.edu/doi/10.1/x', doi: '10.1/x', html: '<meta name="citation_pdf_url" content="https://journals-sagepub-com.ezproxy.lib.example.edu/doi/pdf/10.1/x">' };
+        expect(libraryPdfLinks(sage, gateway)).toContain('https://journals-sagepub-com.ezproxy.lib.example.edu/doi/pdf/10.1/x');
+    });
+});
+
 describe('article page', () => {
     const page = (url: string, html: string, doi: string | null = DOI) => ({ url, html, doi });
 
     it('recognises the article by its DOI, even with a sign-in box', () => {
         const html = `<meta name="citation_doi" content="doi:${DOI.toUpperCase()}"><input type="password">`;
-        expect(isArticlePage(page('https://other.org/a', html), null)).toBe(true);
-        expect(isArticlePage(page('https://other.org/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/other">'), null)).toBe(false);
+        expect(isArticlePage(page('https://other.org/a', html), null, OA)).toBe(true);
+        expect(isArticlePage(page('https://other.org/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/other">'), null, OA)).toBe(false);
     });
 
     it('recognises the article on the DOI target domain without a password field', () => {
-        expect(isArticlePage(page('https://www.publisher.com/a', '<p>Abstract</p>'), 'publisher.com')).toBe(true);
-        expect(isArticlePage(page('https://www.publisher.com/login', '<input type=password>'), 'publisher.com')).toBe(false);
-        expect(isArticlePage(page('https://www.elsewhere.com/a', '<p>Abstract</p>'), 'publisher.com')).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/a', '<p>Abstract</p>'), 'publisher.com', OA)).toBe(true);
+        expect(isArticlePage(page('https://www.publisher.com/login', '<input type=password>'), 'publisher.com', OA)).toBe(false);
+        expect(isArticlePage(page('https://www.elsewhere.com/a', '<p>Abstract</p>'), 'publisher.com', OA)).toBe(false);
     });
 
     it("rejects another paper's page on the DOI target domain, by either DOI field", () => {
         const other = (name: string) => `<meta name="${name}" content="10.1000/other"><p>Abstract</p>`;
-        expect(isArticlePage(page('https://www.publisher.com/b', other('citation_doi')), 'publisher.com')).toBe(false);
-        expect(isArticlePage(page('https://www.publisher.com/b', other('dc.identifier')), 'publisher.com')).toBe(false);
-        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="dc.identifier" content="info:doi/10.1000/other">'), 'publisher.com')).toBe(false);
-        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="citation_doi" content="10.1000.10/other">'), 'publisher.com')).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/b', other('citation_doi')), 'publisher.com', OA)).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/b', other('dc.identifier')), 'publisher.com', OA)).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="dc.identifier" content="info:doi/10.1000/other">'), 'publisher.com', OA)).toBe(false);
+        expect(isArticlePage(page('https://www.publisher.com/b', '<meta name="citation_doi" content="10.1000.10/other">'), 'publisher.com', OA)).toBe(false);
         // The paper's own DOI as a percent-encoded resolver link is still the paper's.
-        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/a%28b%29">', '10.1000/a(b)'), 'publisher.com')).toBe(true);
+        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="https://doi.org/10.1000/a%28b%29">', '10.1000/a(b)'), 'publisher.com', OA)).toBe(true);
         // An identifier that isn't a DOI says nothing about which paper it is.
-        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="ISSN 1234-5678">'), 'publisher.com')).toBe(true);
+        expect(isArticlePage(page('https://www.publisher.com/a', '<meta name="dc.identifier" content="ISSN 1234-5678">'), 'publisher.com', OA)).toBe(true);
     });
 
     it("recognises the article on a managed proxy by its publisher's host", () => {
-        expect(isArticlePage(page('https://www-publisher-com.proxy.openathens.net/a', '<p>Abstract</p>'), 'publisher.com')).toBe(true);
-        expect(isArticlePage(page('https://login.openathens.net/a', '<p>Choose</p>'), 'openathens.net')).toBe(false);
+        expect(isArticlePage(page('https://www-publisher-com.proxy.openathens.net/a', '<p>Abstract</p>'), 'publisher.com', OA)).toBe(true);
+        expect(isArticlePage(page('https://login.openathens.net/a', '<p>Choose</p>'), 'openathens.net', OA)).toBe(false);
     });
 
     it('normalises DOIs', () => {
@@ -207,15 +510,15 @@ describe('article page', () => {
     });
 
     it('takes citation_pdf_url, else an Atypon file link', () => {
-        expect(libraryPdfLinks(page('https://www.publisher.com/a', '<meta name="citation_pdf_url" content="/pdf/a.pdf">'))).toEqual(['https://www.publisher.com/pdf/a.pdf']);
-        expect(libraryPdfLinks(page('https://journals.example.org/doi/10.1000/xyz123', `<a href="/doi/epdf/${DOI}?src=x">Read</a>`)))
+        expect(libraryPdfLinks(page('https://www.publisher.com/a', '<meta name="citation_pdf_url" content="/pdf/a.pdf">'), OA)).toEqual(['https://www.publisher.com/pdf/a.pdf']);
+        expect(libraryPdfLinks(page('https://journals.example.org/doi/10.1000/xyz123', `<a href="/doi/epdf/${DOI}?src=x">Read</a>`), OA))
             .toEqual([`https://journals.example.org/doi/pdf/${DOI}?download=true`]);
-        expect(libraryPdfLinks(page('https://www.publisher.com/a', '<p>No file</p>'))).toEqual([]);
+        expect(libraryPdfLinks(page('https://www.publisher.com/a', '<p>No file</p>'), OA)).toEqual([]);
     });
 
     it('takes the file behind SAGE\'s eReader link', () => {
         const html = `<a href="/doi/suppl/${DOI}/suppl_file/s1.pdf">Supplement</a><a href="/doi/reader/${DOI}" class="btn btn--pdf">View PDF/EPUB</a>`;
-        expect(libraryPdfLinks(page(`https://journals.sagepub.com/doi/${DOI}`, html))[0]).toBe(`https://journals.sagepub.com/doi/pdf/${DOI}?download=true`);
+        expect(libraryPdfLinks(page(`https://journals.sagepub.com/doi/${DOI}`, html), OA)[0]).toBe(`https://journals.sagepub.com/doi/pdf/${DOI}?download=true`);
     });
 
     it('lists the page\'s PDF links in order, at most three, without repeats, and no other "PDF" links', () => {
@@ -227,7 +530,7 @@ describe('article page', () => {
             '<a href="/doi/pdf/10.1000/related">PDF</a>',
             '<a href="/asset/s1.pdf">Supporting Information (PDF)</a>',
         ].join('');
-        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))).toEqual([
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html), OA)).toEqual([
             'https://journals.example.org/content/a.pdf',
             `https://journals.example.org/doi/pdf/${DOI}?download=true`,
         ]);
@@ -242,12 +545,12 @@ describe('article page', () => {
 
     it('ignores a link to another paper whose query names this paper\'s file', () => {
         const html = `<a href="/doi/pdf/10.1000/related?next=/doi/pdf/${DOI}">PDF</a>`;
-        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))).toEqual([]);
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html), OA)).toEqual([]);
     });
 
     it('keeps each distinct Atypon file link, in page order', () => {
         const html = `<a href="/doi/pdf/${DOI}">Download</a><a href="/doi/pdfdirect/${DOI}">Download</a>`;
-        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))).toEqual([
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html), OA)).toEqual([
             `https://journals.example.org/doi/pdf/${DOI}?download=true`,
             `https://journals.example.org/doi/pdfdirect/${DOI}?download=true`,
         ]);
@@ -255,12 +558,12 @@ describe('article page', () => {
 
     it('prefers a file link on the page to a reader link before it', () => {
         const html = `<a href="/doi/reader/${DOI}">Read</a><a href="/doi/pdfdirect/${DOI}">Download PDF</a>`;
-        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html))[0]).toBe(`https://journals.example.org/doi/pdfdirect/${DOI}?download=true`);
+        expect(libraryPdfLinks(page(`https://journals.example.org/doi/${DOI}`, html), OA)[0]).toBe(`https://journals.example.org/doi/pdfdirect/${DOI}?download=true`);
     });
 });
 
 /** A sign-in window the test drives through its chain. */
-function signInWindow() {
+function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
     const state = { location: '', title: '', quiet: 0 };
     const gone = new AbortController();
     let ended: 'user' | 'timeout' | 'beaver' | null = null;
@@ -274,14 +577,18 @@ function signInWindow() {
         focus: vi.fn(),
         close: vi.fn(() => { ended ??= 'beaver'; gone.abort(); }),
     } as unknown as CheckWindow;
-    const chain = new RedirectChain();
+    const chain = new RedirectChain(gateway);
     const libraryWindow: LibraryWindow = { window, chain };
     return {
         libraryWindow,
         state,
-        visit(urls: string[], quiet = 2_000) {
-            for (const url of urls) chain.push(url);
-            state.location = urls[urls.length - 1];
+        visit(urls: Array<string | [string, Parameters<RedirectChain['push']>[1]]>, quiet = 2_000) {
+            for (const entry of urls) {
+                if (typeof entry === 'string') chain.push(entry);
+                else chain.push(...entry);
+            }
+            const last = urls[urls.length - 1];
+            state.location = typeof last === 'string' ? last : last[0];
             state.quiet = quiet;
         },
         end(by: 'user' | 'timeout') { ended = by; gone.abort(); },
@@ -305,8 +612,8 @@ function setup(overrides: Partial<LibraryAccessDeps> = {}) {
         }),
         targetBase: vi.fn(async () => 'publisher.com'),
         closeAllWindows: vi.fn(),
-        openWindow: vi.fn(() => {
-            const next = signInWindow();
+        openWindow: vi.fn((_url: string, gateway: LibraryGateway) => {
+            const next = signInWindow(gateway);
             windows.push(next);
             return next.libraryWindow;
         }),
@@ -351,13 +658,13 @@ const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve()
 describe('LibraryAccess', () => {
     beforeEach(() => vi.clearAllMocks());
 
-    it('is not connected until a sign-in confirmed the link', () => {
+    it('is not connected until a sign-in confirmed the link', async () => {
         const { library, setConfig } = setup();
         expect(library.connected()).toBe(true);
-        expect(library.articleLink(DOI)).toBe(libraryArticleLink(PREFIX, DOI));
+        expect(await library.articleLink(DOI)).toBe(libraryArticleLink(PREFIX, DOI));
         setConfig({ prefix: PREFIX, name: 'X', confirmed: false });
         expect(library.connected()).toBe(false);
-        expect(library.articleLink(DOI)).toBeNull();
+        expect(await library.articleLink(DOI)).toBeNull();
     });
 
     it('fetches a paper and records it as added', async () => {
@@ -651,7 +958,7 @@ describe('LibraryAccess', () => {
         const result = await library.exclusive(() => library.attemptHere(ref('W'), { doi: DOI, signal: new AbortController().signal }, browse));
         expect(result.status).toBe('pdf');
         expect(attempts).toHaveLength(1);
-        expect(browse).toHaveBeenCalledWith(expect.objectContaining({ prefix: PREFIX, doi: DOI, targetBase: 'publisher.com' }));
+        expect(browse).toHaveBeenCalledWith(expect.objectContaining({ url: libraryArticleLink(PREFIX, DOI), gateway: OPENATHENS_GATEWAY, doi: DOI, targetBase: 'publisher.com' }));
         // Spaced after the hidden attempt at the same publisher, and with no budget of its own.
         expect(deps.delay).toHaveBeenCalledWith(LIBRARY_PACE_MS);
         expect(deps.delay).not.toHaveBeenCalledWith(LIBRARY_ATTEMPT_BUDGET_MS);
@@ -694,7 +1001,7 @@ describe('LibraryAccess', () => {
             const connecting = library.connect(PREFIX, 'Example Library');
             await flush();
             expect(deps.clearContainer).toHaveBeenCalled();
-            expect(deps.openWindow).toHaveBeenCalledWith(libraryArticleLink(PREFIX, LIBRARY_TEST_DOI));
+            expect(deps.openWindow).toHaveBeenCalledWith(libraryArticleLink(PREFIX, LIBRARY_TEST_DOI), OPENATHENS_GATEWAY);
             windows[0].visit([
                 `${PREFIX}x`, 'https://www.nature.com/articles/x', 'https://login.openathens.net/saml',
                 'https://sso.example.edu/login', 'https://login.openathens.net/saml/response', 'https://www.nature.com/articles/x',
@@ -756,6 +1063,41 @@ describe('LibraryAccess', () => {
             windows[0].visit(['https://www.nature.com/a', 'https://login.openathens.net/x', 'https://www.nature.com/a']);
             expect(await signingIn).toBe('signed_in');
             expect((await library.fetch(ref('B'), fetchOptions())).status).toBe('pdf');
+        });
+
+        it('connects an EZproxy link once the proxy starts a session, on the test article\'s own address', async () => {
+            const ez = 'https://login.ezproxy.lib.example.edu/login?url=';
+            const { library, deps, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(ez, 'Example Library');
+            await flush();
+            expect(deps.openWindow).toHaveBeenCalledWith(`${ez}${encodeURIComponent(LIBRARY_TEST_URL)}`, expect.objectContaining({ kind: 'ezproxy' }));
+            windows[0].visit([[`${ez}x`, { status: 200, cookies: { sent: [], set: [] } }]], 60_000);
+            await flush();
+            expect(library.connected()).toBe(false);
+            windows[0].visit([
+                [`${ez}x`, { status: 302, cookies: { sent: [], set: ['ezproxy'] } }],
+                ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', { status: 200, cookies: { sent: ['ezproxy'], set: [] } }],
+            ]);
+            expect(await connecting).toBe('signed_in');
+            expect(library.connected()).toBe(true);
+            expect(library.snapshot().service).toBe('ezproxy');
+        });
+
+        it('does not take an EZproxy session that ended as signed in while its sign-in form shows', async () => {
+            const ez = 'https://login.ezproxy.lib.example.edu/login?url=';
+            const { library, windows, setConfig } = setup();
+            setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+            const signingIn = library.signIn(library.signInLink()!);
+            await flush();
+            // A proxied host sends the browser to the sign-in; the old session cookie still goes along.
+            windows[0].visit([
+                ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', { status: 302, cookies: { sent: ['ezproxy'], set: [] } }],
+                [`${ez}x`, { status: 200, cookies: { sent: ['ezproxy'], set: [] } }],
+            ], 60_000);
+            await flush();
+            windows[0].end('user');
+            expect(await signingIn).toBe('closed');
         });
 
         it('keeps the window open after signInHere succeeds, for the caller', async () => {

@@ -15,7 +15,7 @@ import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindo
 import { itemDoi, itemPageUrl } from './itemPage';
 import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess } from './library/access';
 import { runLibraryAttempt } from './library/attempt';
-import { LIBRARY_TARGET_ID, libraryArticleLink } from './library/link';
+import { LIBRARY_TARGET_ID } from './library/link';
 import { createLibraryAccess } from './library/zotero';
 import { siteBrowserSource, storeFile, windowSiteBrowser } from './siteBrowserSource';
 import {
@@ -41,7 +41,7 @@ async function checkUrl(ref: PdfRecoveryJobItem, library: LibraryAccess): Promis
         assertAccess();
         if (ref.siteHost === LIBRARY_TARGET_ID) {
             const doi = itemDoi(item);
-            return doi ? library.articleLink(doi) : null;
+            return doi ? await library.articleLink(doi) : null;
         }
         return ref.pageUrl ?? itemPageUrl(item);
     } catch {
@@ -81,7 +81,8 @@ async function fetchLibraryPdf(
         // Saved within the attempt, so the window counts a PDF only once Zotero has it.
         const result = await library.attemptHere(ref, { doi, title, signal, assertAccess }, async (input) => {
             const found = await runLibraryAttempt(browser, {
-                url: libraryArticleLink(input.prefix, input.doi),
+                url: input.url,
+                gateway: input.gateway,
                 doi: input.doi,
                 targetBase: input.targetBase,
                 userContextId: LIBRARY_USER_CONTEXT_ID,

@@ -19,8 +19,8 @@ import {
     type LibraryWindow,
 } from './access';
 import { runLibraryAttempt } from './attempt';
-import { baseDomain, hostOf, RedirectChain } from './chain';
-import { libraryArticleLink, parseLibraryLink } from './link';
+import { baseDomain, displayHost, hostOf, libraryGateway, RedirectChain, type LibraryGateway } from './chain';
+import { parseLibraryLink } from './link';
 import { LibraryPanel } from './panel';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './types';
 
@@ -54,7 +54,8 @@ function clearContainer(): void {
     }
 }
 
-const targetBases = new Map<string, string | null>();
+/** Each DOI's registered target, as doi.org gave it; null when it didn't. */
+const targets = new Map<string, { url: string; base: string } | null>();
 
 /**
  * The base domain of the DOI's registered target, from doi.org's handle API,
@@ -62,8 +63,8 @@ const targetBases = new Map<string, string | null>();
  */
 async function targetBase(doi: string): Promise<string | null> {
     const key = doi.toLowerCase();
-    if (targetBases.has(key)) return targetBases.get(key)!;
-    let base: string | null = null;
+    if (targets.has(key)) return targets.get(key)?.base ?? null;
+    let target: { url: string; base: string } | null = null;
     try {
         const xhr = await Zotero.HTTP.request('GET', `https://doi.org/api/handles/${doi.split("/").map(encodeURIComponent).join("/")}?type=URL`, {
             responseType: 'json',
@@ -72,11 +73,11 @@ async function targetBase(doi: string): Promise<string | null> {
         } as any);
         const values = (xhr as any).response?.values;
         const url = Array.isArray(values) ? values.find((value: any) => value?.type === 'URL')?.data?.value : null;
-        const host = typeof url === 'string' ? hostOf(url) : null;
-        base = host ? baseDomain(host) : null;
+        const host = typeof url === 'string' && /^https?:\/\//i.test(url) ? hostOf(url) : null;
+        target = host ? { url, base: baseDomain(host) } : null;
     } catch { /* recognised by its DOI alone */ }
-    targetBases.set(key, base);
-    return base;
+    targets.set(key, target);
+    return target?.base ?? null;
 }
 
 /**
@@ -88,7 +89,8 @@ async function attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult
     const browser = await hiddenSiteBrowser({ userContextId: LIBRARY_USER_CONTEXT_ID });
     try {
         return await runLibraryAttempt(browser, {
-            url: libraryArticleLink(input.prefix, input.doi),
+            url: input.url,
+            gateway: input.gateway,
             doi: input.doi,
             targetBase: input.targetBase,
             userContextId: LIBRARY_USER_CONTEXT_ID,
@@ -101,14 +103,14 @@ async function attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult
 }
 
 /** The library's window for the user, reading its redirect chain; each new page gives it its full time again. */
-function openWindow(panel: LibraryPanel, url: string): LibraryWindow {
-    const chain = new RedirectChain();
+function openWindow(panel: LibraryPanel, url: string, gateway: LibraryGateway): LibraryWindow {
+    const chain = new RedirectChain(gateway);
     const window = panel.hold({
         // The window shows what it showed until an attempt loads the paper.
         url: url === 'about:blank' ? undefined : url,
         timeoutMs: SIGN_IN_TIMEOUT_MS,
         onResponse: (response) => {
-            if (!response.file) chain.push(response.url);
+            if (!response.file) chain.push(response.url, response);
             window.keepOpen();
         },
     });
@@ -128,6 +130,11 @@ export function createLibraryAccess(): LibraryAccess {
         userContextId: LIBRARY_USER_CONTEXT_ID,
         userAgent: () => (Zotero as any).VersionHeader.getPlainFirefoxUA(),
         snapshot: () => library!.snapshot(),
+        // A proxied page shows as its publisher's.
+        displayHost: (host) => {
+            const prefix = readConfig()?.prefix;
+            return prefix ? displayHost(libraryGateway(prefix), host) : host;
+        },
         resetSession: () => library?.resetSession(),
     });
     library = new LibraryAccess({
@@ -135,7 +142,8 @@ export function createLibraryAccess(): LibraryAccess {
         saveConfig,
         attempt,
         targetBase,
-        openWindow: (url) => openWindow(panel, url),
+        targetUrl: (doi) => targets.get(doi.toLowerCase())?.url ?? null,
+        openWindow: (url, gateway) => openWindow(panel, url, gateway),
         closeAllWindows: () => panel.close(),
         clearContainer,
         readDaily: () => {

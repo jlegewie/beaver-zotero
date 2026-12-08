@@ -9,6 +9,7 @@ import {
     Spinner,
 } from '@beaver/agent-ui/icons';
 import type { LibraryInstitutionMatch, LookupFailure } from '../../../../src/services/pdfRecovery/library/lookup';
+import { LIBRARY_SERVICE_NAMES } from '../../../../src/services/pdfRecovery/library/link';
 import type { InstitutionView, LookupView } from './lookupView';
 
 /** A lookup, from the user's request to its answer. */
@@ -50,8 +51,8 @@ const FoundLibrary: React.FC<{
             <div className="library-access-badge"><Icon icon={LibraryIcon} /></div>
             <div className="display-flex flex-col gap-05 flex-1 min-w-0">
                 <div className="font-color-primary text-base font-medium truncate">{view.name}</div>
-                <div className="font-color-secondary text-sm truncate">
-                    OpenAthens · {view.domain}
+                <div className="font-color-secondary text-sm truncate" title={view.place}>
+                    {LIBRARY_SERVICE_NAMES[view.service]} · {view.place}
                     {view.country ? ` · ${view.country}` : ''}
                 </div>
             </div>
@@ -68,9 +69,17 @@ const FoundLibrary: React.FC<{
                     Library link found, but it couldn't be checked automatically.
                 </span>
             )}
-            <span className="font-color-tertiary">
-                Connect opens a window where you sign in once with your university account.
-            </span>
+            {view.service === 'ezproxy' ? (
+                // The proxy's address came from the library's web pages: the user checks it before signing in there.
+                <span className="font-color-tertiary">
+                    Connect opens your library's sign-in at <span className="font-color-secondary">{view.place}</span>.
+                    Check that this is your library's address before you sign in.
+                </span>
+            ) : (
+                <span className="font-color-tertiary">
+                    Connect opens a window where you sign in once with your university account.
+                </span>
+            )}
         </div>
     </div>
 );
@@ -135,13 +144,6 @@ const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect
             return <FoundLibrary view={view} disabled={disabled} onConnect={onConnect} />;
         case 'choose':
             return <ChooseInstitution label={lookup.label} options={view.options} onChoose={onChoose} />;
-        case 'unsupported':
-            return (
-                <Notice icon={InformationCircleIcon}>
-                    <span className="font-color-primary text-sm">{place(view.name, view.country)} uses an EZproxy link ({view.host}).</span>
-                    <span className="font-color-secondary text-sm">Beaver doesn't support EZproxy links yet.</span>
-                </Notice>
-            );
         case 'not_found':
             return (
                 <Notice icon={InformationCircleIcon}>
@@ -150,8 +152,8 @@ const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect
                     </span>
                     <span className="font-color-secondary text-sm">
                         {view.name
-                            ? 'If your library uses OpenAthens, you can set it up manually with its link.'
-                            : 'Check the spelling or try the full name. If your library uses OpenAthens, you can also set it up manually.'}
+                            ? 'You can set it up manually with your library\'s off-campus link.'
+                            : 'Check the spelling or try the full name. You can also set it up manually with your library\'s off-campus link.'}
                     </span>
                 </Notice>
             );

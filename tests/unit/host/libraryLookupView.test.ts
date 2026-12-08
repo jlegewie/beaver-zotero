@@ -7,7 +7,7 @@ const OA = (domain: string, verified = true) => ({
     prefix: `https://go.openathens.net/redirector/${domain}?url=`,
     verified,
 });
-const EZ = (host: string) => ({ kind: 'ezproxy' as const, prefix: `https://${host}/login?url=`, verified: true });
+const EZ = (host: string, verified = true) => ({ kind: 'ezproxy' as const, prefix: `https://${host}/login?url=`, verified });
 
 function response(overrides: Partial<LibraryLookupResponse>): LibraryLookupResponse {
     return { status: 'found', institution_name: null, country: null, candidates: [], options: [], ...overrides };
@@ -23,20 +23,39 @@ describe('lookupView', () => {
             kind: 'found',
             name: 'Harvard University',
             country: 'United States',
+            service: 'openathens',
             prefix: 'https://go.openathens.net/redirector/harvard.edu?url=',
-            domain: 'harvard.edu',
+            place: 'harvard.edu',
             verified: true,
         });
     });
 
-    it('prefers OpenAthens even when an EZproxy link comes first', () => {
-        const view = lookupView(response({ institution_name: 'X', candidates: [EZ('proxy.x.edu'), OA('x.edu', false)] }));
-        expect(view).toMatchObject({ kind: 'found', domain: 'x.edu', verified: false });
+    it('prefers OpenAthens among links equally checked, even when an EZproxy link comes first', () => {
+        const view = lookupView(response({ institution_name: 'X', candidates: [EZ('proxy.x.edu', false), OA('x.edu', false)] }));
+        expect(view).toMatchObject({ kind: 'found', service: 'openathens', place: 'x.edu', verified: false });
     });
 
-    it('says an EZproxy-only library is not supported yet', () => {
-        expect(lookupView(response({ institution_name: 'University of Michigan', candidates: [EZ('proxy.lib.umich.edu')] })))
-            .toEqual({ kind: 'unsupported', name: 'University of Michigan', country: null, host: 'proxy.lib.umich.edu' });
+    it('prefers a checked EZproxy link to an unchecked OpenAthens one', () => {
+        const view = lookupView(response({ institution_name: 'X', candidates: [OA('x.edu', false), EZ('proxy.x.edu')] }));
+        expect(view).toMatchObject({ kind: 'found', service: 'ezproxy', place: 'proxy.x.edu', verified: true });
+    });
+
+    it("offers an EZproxy-only library, showing the proxy's host and port", () => {
+        expect(lookupView(response({ institution_name: 'University of Michigan', candidates: [{ ...EZ('proxy.lib.umich.edu:2443'), prefix: 'https://proxy.lib.umich.edu:2443/login?qurl=' }] })))
+            .toEqual({
+                kind: 'found',
+                name: 'University of Michigan',
+                country: null,
+                service: 'ezproxy',
+                prefix: 'https://proxy.lib.umich.edu:2443/login?qurl=',
+                place: 'proxy.lib.umich.edu:2443',
+                verified: true,
+            });
+    });
+
+    it('skips a link whose kind is not what the backend says', () => {
+        const view = lookupView(response({ institution_name: 'X', candidates: [{ kind: 'ezproxy', prefix: 'https://go.openathens.net/redirector/x.edu?url=', verified: true }] }));
+        expect(view.kind).toBe('not_found');
     });
 
     it('reports no link, with the recognised name when there is one', () => {
@@ -64,7 +83,7 @@ describe('lookupView', () => {
         expect(view.kind).toBe('choose');
         if (view.kind !== 'choose') return;
         expect(view.options.map((o) => [o.institution_name, optionView(o).kind])).toEqual([
-            ['Washington University in St. Louis', 'unsupported'],
+            ['Washington University in St. Louis', 'found'],
             ['University of Washington', 'found'],
         ]);
     });

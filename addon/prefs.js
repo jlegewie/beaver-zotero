@@ -215,7 +215,7 @@ pref("tables.fillWaitSeconds", 480);
 
 pref("cloudPreparationConsent", "");
 
-// Library access for paywalled PDFs (OpenAthens). Local only: never part of
+// Library access for paywalled PDFs (OpenAthens or EZproxy). Local only: never part of
 // the profile, never sent to the backend, never logged.
 pref("libraryAccessLink", "");
 pref("libraryAccessName", "");
