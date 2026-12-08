@@ -10,13 +10,18 @@ export interface ThreadDateGroupRows {
     threads: ThreadData[];
 }
 
-/** Buckets chats by the age of their last update, dropping empty groups. */
-export function groupThreadsByDate(threads: ThreadData[]): ThreadDateGroupRows[] {
-    const groups = new Map<ThreadDateGroup, ThreadData[]>(THREAD_DATE_GROUPS.map(label => [label, []]));
-    for (const thread of threads) {
-        groups.get(getDateGroup(thread.updatedAt) as ThreadDateGroup)?.push(thread);
+/** Buckets rows by the age of a date (a UTC string) each carries, dropping empty groups. */
+export function groupByDate<T>(rows: T[], dateOf: (row: T) => string): { label: ThreadDateGroup; rows: T[] }[] {
+    const groups = new Map<ThreadDateGroup, T[]>(THREAD_DATE_GROUPS.map(label => [label, []]));
+    for (const row of rows) {
+        groups.get(getDateGroup(dateOf(row)) as ThreadDateGroup)?.push(row);
     }
     return THREAD_DATE_GROUPS
-        .map(label => ({ label, threads: groups.get(label) ?? [] }))
-        .filter(group => group.threads.length > 0);
+        .map(label => ({ label, rows: groups.get(label) ?? [] }))
+        .filter(group => group.rows.length > 0);
+}
+
+/** Buckets chats by the age of their last update, dropping empty groups. */
+export function groupThreadsByDate(threads: ThreadData[]): ThreadDateGroupRows[] {
+    return groupByDate(threads, thread => thread.updatedAt).map(({ label, rows }) => ({ label, threads: rows }));
 }

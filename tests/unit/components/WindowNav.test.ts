@@ -14,12 +14,37 @@ const thread = { id: 'thread-1', name: 'Reading list', isPinned: false };
 
 const mocks = vi.hoisted(() => ({
     history: null as any,
+    tables: null as any[] | null,
+    kind: 'chats' as string,
+    setKind: null as any,
 }));
 
-vi.mock('jotai', () => ({ useAtomValue: () => null, useSetAtom: () => vi.fn() }));
+vi.mock('jotai', () => ({
+    atom: () => ({}),
+    useAtomValue: () => null,
+    useSetAtom: () => vi.fn(),
+}));
+vi.mock('../../../react/hooks/useTableList', async () => ({
+    // The real list mode, over the kind and tables mocked here.
+    useHistoryListMode: (await vi.importActual<typeof import('../../../react/hooks/useTableList')>('../../../react/hooks/useTableList')).useHistoryListMode,
+    useTablesForItem: () => null,
+    useHistoryKind: () => {
+        const hasTables = !!mocks.tables && mocks.tables.length > 0;
+        return { tables: mocks.tables, hasTables, kind: hasTables ? mocks.kind : 'chats', setKind: mocks.setKind };
+    },
+    filterTablesByTitle: (tables: any[], query: string) => tables.filter(t => t.title.toLowerCase().includes(query.trim().toLowerCase())),
+}));
+vi.mock('../../../react/components/tableList/TableListRow', () => ({
+    default: ({ entry }: any) => React.createElement('div', { 'data-table-key': entry.key }, entry.title),
+}));
 vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
-vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {} }));
+vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {}, searchableLibraryIdsAtom: {} }));
+vi.mock('../../../react/components/ui/menus/ThreadFilterMenu', () => ({
+    default: () => React.createElement('button', { 'data-filter-menu': true }, 'Filter'),
+}));
+vi.mock('../../../react/components/icons/zotero', () => ({ CSSIcon: () => null, CSSItemTypeIcon: () => null }));
+vi.mock('../../../react/utils/threadItemFilter', () => ({ buildThreadItemFilter: vi.fn() }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
 vi.mock('../../../react/hooks/useThreadHistory', () => ({ useThreadHistory: () => mocks.history }));
 vi.mock('../../../react/hooks/useThreadHistoryScroll', () => ({
@@ -31,7 +56,7 @@ vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => nul
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
     return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
-        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
+        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, ChattingIcon: NullIcon, TableIcon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({ default: () => null }));
@@ -45,7 +70,7 @@ const makeHistory = (overrides: Record<string, unknown> = {}) => ({
     activeQuery: '',
     submitSearch: vi.fn(),
     isLoading: false,
-    view: { error: null, hasMore: false },
+    view: { error: null, hasMore: false, status: 'ready' },
     reload: vi.fn(),
     visibleRows: [thread],
     pinnedThreads: [],
@@ -85,7 +110,7 @@ const placeMenuButton = () => {
     });
 };
 
-beforeEach(() => { mocks.history = makeHistory(); });
+beforeEach(() => { mocks.history = makeHistory(); mocks.tables = null; mocks.kind = 'chats'; mocks.setKind = vi.fn(); });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
 
 describe('thread row menu', () => {
@@ -166,5 +191,120 @@ describe('chat waiting on the user', () => {
 
         expect(row().querySelector('.thread-awaiting-input')).toBeNull();
         expect(rowButton().hasAttribute('aria-label')).toBe(false);
+    });
+});
+
+describe('history kind', () => {
+    const table = { libraryID: 1, key: 'TABLE1', itemID: 1, title: 'Knee OA trajectories', modified: Date.now(), fileModified: Date.now() };
+    const toggle = () => container.querySelector('[role="group"][aria-label="History"]');
+    const search = () => container.querySelector<HTMLInputElement>('.beaver-window-nav-search-input')!;
+
+    it('shows no toggle and the chats to a user without tables, whatever was chosen before', () => {
+        mocks.tables = [];
+        mocks.kind = 'tables';
+        render();
+        expect(toggle()).toBeNull();
+        expect(row()).not.toBeNull();
+        expect(search().placeholder).toBe('Search chats');
+    });
+
+    it('lists the tables in place of the chats when the user chose them', () => {
+        mocks.tables = [table];
+        mocks.kind = 'tables';
+        render();
+        expect(toggle()).not.toBeNull();
+        expect(container.querySelector('[data-thread-id="thread-1"]')).toBeNull();
+        expect(container.querySelector('[data-table-key="TABLE1"]')?.textContent).toBe('Knee OA trajectories');
+        expect(search().placeholder).toBe('Search chats and tables');
+    });
+
+    it('searches both: matching tables first, then the chats, with neither tab selected', () => {
+        mocks.tables = [table, { ...table, key: 'TABLE2', title: 'Biochar imaging' }];
+        mocks.kind = 'tables';
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: 'knee' });
+        render();
+        const pressed = Array.from(toggle()!.querySelectorAll('button')).map(b => b.getAttribute('aria-pressed'));
+        expect(pressed).toEqual(['false', 'false']);
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        expect(container.querySelector('[data-table-key="TABLE2"]')).toBeNull();
+        expect(row()).not.toBeNull();
+        const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
+        expect(labels).toEqual(['Tables', 'Chats']);
+
+        // A tab narrows the results to its kind; clicking it again shows both.
+        const tablesTab = () => toggle()!.querySelectorAll('button')[1] as HTMLButtonElement;
+        act(() => tablesTab().click());
+        expect(row()).toBeNull();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        act(() => tablesTab().click());
+        expect(row()).not.toBeNull();
+        // Narrowing one search is not a browsing choice.
+        expect(mocks.setKind).not.toHaveBeenCalled();
+    });
+
+    it('remembers a tab picked while browsing', () => {
+        mocks.tables = [table];
+        render();
+        act(() => (toggle()!.querySelectorAll('button')[1] as HTMLButtonElement).click());
+        expect(mocks.setKind).toHaveBeenCalledWith('tables');
+    });
+
+    it('says no chats matched, under their heading, when only tables did', () => {
+        mocks.tables = [table];
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: 'knee', visibleRows: [], groups: [] });
+        render();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
+        expect(labels).toEqual(['Tables', 'Chats']);
+        expect(container.querySelector('.beaver-window-nav-empty')?.textContent).toBe('No matching chats');
+    });
+
+    it('says nothing about chats until the typed search has settled', () => {
+        mocks.tables = [table];
+        // Typed, not yet searched: the tables match at once, the chats not yet.
+        mocks.history = makeHistory({ searchQuery: 'knee', activeQuery: '', visibleRows: [], groups: [] });
+        render();
+        expect(container.querySelector('[data-table-key="TABLE1"]')).not.toBeNull();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
+    });
+
+    it('says nothing about chats while the settled search has not loaded yet', () => {
+        mocks.tables = [table];
+        mocks.history = makeHistory({
+            searchQuery: 'knee', activeQuery: 'knee', visibleRows: [], groups: [],
+            view: { error: null, hasMore: false, status: 'idle' },
+        });
+        render();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
+    });
+
+    it('names the list "History" once it holds tables', () => {
+        mocks.tables = [];
+        render();
+        expect(container.querySelector('nav')!.getAttribute('aria-label')).toBe('Chat history');
+        act(() => root.unmount());
+        container.remove();
+        mocks.tables = [table];
+        render();
+        expect(container.querySelector('nav')!.getAttribute('aria-label')).toBe('History');
+    });
+
+    it('offers the item filter beside the tabs only to a user with tables', () => {
+        mocks.tables = [];
+        render();
+        expect(container.querySelector('[data-filter-menu]')).toBeNull();
+        act(() => root.unmount());
+        container.remove();
+        mocks.tables = [table];
+        render();
+        expect(container.querySelector('.beaver-window-nav-kind [data-filter-menu]')).not.toBeNull();
+    });
+
+    it('keeps the chats with the toggle on Chats', () => {
+        mocks.tables = [table];
+        render();
+        const pressed = Array.from(toggle()!.querySelectorAll('button')).map(b => [b.textContent, b.getAttribute('aria-pressed')]);
+        expect(pressed).toEqual([['Chats', 'true'], ['Tables', 'false']]);
+        expect(row()).not.toBeNull();
     });
 });

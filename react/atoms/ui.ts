@@ -127,6 +127,13 @@ export type { ThreadItemFilter } from '../../src/services/threads/types';
 export const threadListFilterAtom = atom<ThreadItemFilter | null>(null);
 
 /**
+ * The kind the thread list's first results are narrowed to when it opens, or
+ * null for both: the home footer's "View All" for a paper's tables opens on
+ * its tables. Cleared whenever the thread list view closes.
+ */
+export const threadListResultKindAtom = atom<'chats' | 'tables' | null>(null);
+
+/**
  * Whether the thread list shows chats from every Zotero account/profile
  * instead of only those created with the current one. Deliberately global and
  * not reset when the thread list view closes: a user who opted out of instance
@@ -145,7 +152,10 @@ export const isThreadListViewAtom = atom(
     (get) => get(isThreadListViewBaseAtom),
     (get, set, value: boolean) => {
         set(isThreadListViewBaseAtom, value);
-        if (!value) set(threadListFilterAtom, null);
+        if (!value) {
+            set(threadListFilterAtom, null);
+            set(threadListResultKindAtom, null);
+        }
     }
 );
 

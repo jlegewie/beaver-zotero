@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { newThreadAtom, ThreadData } from '../../atoms/threads';
 import { userAtom } from '../../atoms/auth';
@@ -17,6 +17,15 @@ import Spinner from '@beaver/agent-ui/icons/Spinner';
 import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import ContextMenu, { MenuItem, MenuPosition } from '@beaver/agent-ui/primitives/ContextMenu';
+import { filterTablesByTitle, useHistoryKind, useHistoryListMode, useTablesForItem } from '../../hooks/useTableList';
+import HistoryKindToggle, { HistoryKindHeading } from '../tableList/HistoryKindToggle';
+import TableGroups from '../tableList/TableGroups';
+import ThreadFilterMenu from '../ui/menus/ThreadFilterMenu';
+import { ChipButton } from '../agentRuns/requestChips/ChipButton';
+import { CSSIcon, CSSItemTypeIcon } from '../icons/zotero';
+import { searchableLibraryIdsAtom } from '../../atoms/profile';
+import type { ThreadItemFilter } from '../../atoms/ui';
+import { buildThreadItemFilter } from '../../utils/threadItemFilter';
 
 const UNNAMED_CHAT = 'Unnamed conversation';
 
@@ -243,15 +252,50 @@ interface WindowNavProps {
 const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     const surfaceWindow = useSurfaceWindow();
     const newThread = useSetAtom(newThreadAtom);
-    const history = useThreadHistory();
-    const { scrollRef, sentinelRef } = useThreadHistoryScroll(history, !collapsed);
+    const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
+    const historyKind = useHistoryKind();
+    // The window's own item filter (only offered with tables), apart from the
+    // chat list overlay's, which closing that overlay clears.
+    const [filter, setFilter] = useState<ThreadItemFilter | null>(null);
+    const clearFilter = useCallback(() => setFilter(null), []);
+    // Browsing tables loads no chats; a search or filter lists both kinds.
+    const history = useThreadHistory({
+        filter,
+        onFilterUnavailable: clearFilter,
+        enabled: historyKind.kind === 'chats' ? true : 'narrowed',
+    });
+    const { searchQuery, setSearchQuery } = history;
+    const { hasTables, tables, combined, tabKind, selectTab, showChats, showTables } =
+        useHistoryListMode(!!searchQuery.trim() || !!filter, historyKind);
+    // Paging follows the chats list.
+    const { scrollRef, sentinelRef } = useThreadHistoryScroll(history, !collapsed && showChats);
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const navRef = useRef<HTMLElement | null>(null);
+    // Tables: every listed one, or those with a row about the filtered item;
+    // matched by title, locally and at once.
+    const relatedTables = useTablesForItem(hasTables && filter ? { libraryId: filter.libraryId, keys: filter.keys } : null);
+    const tableSource = filter ? relatedTables : tables;
+    const tableMatches = useMemo(() => filterTablesByTitle(tableSource ?? [], searchQuery), [tableSource, searchQuery]);
+    const browsingTables = showTables && !combined;
+    const tablesListed = combined && showTables && tableMatches.length > 0;
+    // A filter's tables are still being looked up: nothing is "not found" yet.
+    const tablesPending = combined && showTables && tableSource === null;
+    // The filter is offered only with tables: once the last one is gone, it
+    // goes too, so no hidden filter keeps narrowing the chats.
+    useEffect(() => {
+        if (tables && !hasTables) setFilter(null);
+    }, [tables, hasTables]);
+
+    const handleSelectFilterItem = async (item: Zotero.Item) => {
+        const next = await buildThreadItemFilter(item, searchableLibraryIds);
+        if (next) setFilter(next);
+    };
 
     const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
         if (e.key === 'Escape') {
             e.preventDefault();
-            history.setSearchQuery('');
+            setSearchQuery('');
             e.currentTarget.blur();
         } else if (e.key === 'Enter') {
             e.preventDefault();
@@ -285,12 +329,22 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     );
 
     const hasRows = history.visibleRows.length > 0 || history.pinnedThreads.length > 0;
-    const showEmpty = !history.isLoading && !hasRows && !history.view.error;
+    // Tables match as the user types; chats once the search settles. Until
+    // then no chat result is "not found".
+    const typedQuery = searchQuery.trim();
+    const chatsSettled = !combined || (searchQuery === history.activeQuery && history.view.status === 'ready');
+    const showEmpty = !history.isLoading && !hasRows && !history.view.error && !tablesPending && chatsSettled;
+    const emptyLabel = tablesListed
+        ? (typedQuery ? 'No matching chats' : `No chats related to ${filter?.label}`)
+        : combined && showTables
+        ? (typedQuery ? 'No matching chats or tables' : `No chats or tables related to ${filter?.label}`)
+        : history.activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats yet';
 
     return (
         <nav
+            ref={navRef}
             className="beaver-window-nav-content"
-            aria-label="Chat history"
+            aria-label={hasTables ? 'History' : 'Chat history'}
             aria-hidden={collapsed}
             // @ts-expect-error `inert` is not in React's attribute typings for this React version.
             inert={collapsed ? '' : undefined}
@@ -316,66 +370,144 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
                     ref={searchInputRef}
                     type="text"
                     className="beaver-window-nav-search-input"
-                    placeholder="Search chats"
-                    aria-label="Search chats"
-                    value={history.searchQuery}
-                    onChange={e => history.setSearchQuery(e.target.value)}
+                    placeholder={hasTables ? 'Search chats and tables' : 'Search chats'}
+                    aria-label={hasTables ? 'Search chats and tables' : 'Search chats'}
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
                     onKeyDown={handleSearchKeyDown}
                 />
-                {history.isLoading ? (
+                {showChats && history.isLoading ? (
                     <span className="beaver-window-nav-search-trailing"><Spinner size={12} /></span>
-                ) : history.searchQuery ? (
+                ) : searchQuery ? (
                     <button
                         type="button"
                         className="beaver-window-nav-search-trailing beaver-window-nav-search-clear"
                         aria-label="Clear search"
-                        onClick={() => { history.setSearchQuery(''); searchInputRef.current?.focus(); }}
+                        onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
                     >
                         <CancelIcon width={12} height={12} />
                     </button>
                 ) : null}
             </div>
 
+            {/* With tables: the Chats | Tables tabs and, at the right, the
+                item filter; its chip goes on a line of its own. */}
+            {hasTables && (
+                <div className="beaver-window-nav-kind">
+                    <HistoryKindToggle kind={tabKind} onChange={selectTab} icons />
+                    <div className="beaver-window-nav-kind-end">
+                        <ThreadFilterMenu
+                            disabled={showChats && history.isLoading}
+                            noun="chats and tables"
+                            iconOnly
+                            activeFilter={filter}
+                            onSelect={item => void handleSelectFilterItem(item)}
+                            menuPortalContainer={navRef.current?.closest('#beaver-pane-window') as HTMLElement | null}
+                        />
+                    </div>
+                </div>
+            )}
+            {hasTables && filter && (
+                <div className="beaver-window-nav-filter">
+                    <ChipButton className="thread-filter-chip" onClick={() => {}} aria-label={`Filtered by ${filter.label}`}>
+                        <CSSItemTypeIcon itemType={filter.itemType} className="scale-80" />
+                        <span className="truncate">{filter.label}</span>
+                        <span
+                            role="button"
+                            aria-label="Remove filter"
+                            className="thread-filter-chip-remove"
+                            onClick={(e) => { e.stopPropagation(); setFilter(null); }}
+                        >
+                            <CSSIcon name="x-8" className="icon-16 scale-80" />
+                        </span>
+                    </ChipButton>
+                </div>
+            )}
+
             {/* History */}
             <div className="beaver-window-nav-scroll scrollbar" ref={scrollRef}>
-                {history.pinnedThreads.length > 0 && (
-                    <section className="beaver-window-nav-group" aria-label="Pinned chats">
-                        <div className="beaver-window-nav-group-label">Pinned</div>
-                        {history.pinnedThreads.map(renderRow)}
-                    </section>
-                )}
-                {history.groups.map((group, index) => (
-                    <section key={group.label} className="beaver-window-nav-group" aria-label={`${group.label} chats`}>
-                        <div className="beaver-window-nav-group-label">
-                            {history.activeQuery && index === 0 ? 'Results' : group.label}
-                        </div>
-                        {group.threads.map(renderRow)}
-                    </section>
-                ))}
+                {browsingTables ? (
+                    tables && tables.length ? (
+                        <TableGroups tables={tables} groupClassName="beaver-window-nav-group" labelClassName="beaver-window-nav-group-label" variant="nav" />
+                    ) : (
+                        <div className="beaver-window-nav-empty"><Spinner size={16} /></div>
+                    )
+                ) : (
+                    <>
+                        {/* A search's or filter's results: matching tables first, then the chats. */}
+                        {tablesListed && (
+                            <TableGroups
+                                tables={tableMatches}
+                                query={searchQuery}
+                                heading={<HistoryKindHeading kind="tables" className="beaver-window-nav-group-label" />}
+                                groupClassName="beaver-window-nav-group"
+                                labelClassName="beaver-window-nav-group-label"
+                                variant="nav"
+                            />
+                        )}
+                        {tablesPending && (
+                            <section className="beaver-window-nav-group" aria-label="Finding tables">
+                                <HistoryKindHeading kind="tables" className="beaver-window-nav-group-label" />
+                                <div className="beaver-window-nav-empty" role="status"><Spinner size={14} /></div>
+                            </section>
+                        )}
+                        {combined && showTables && !showChats && !tablesListed && tableSource && (
+                            <div className="beaver-window-nav-empty">
+                                {searchQuery.trim() ? 'No matching tables' : `No tables related to ${filter?.label}`}
+                            </div>
+                        )}
+                        {showChats && (
+                            <>
+                                {history.pinnedThreads.length > 0 && (
+                                    <section className="beaver-window-nav-group" aria-label="Pinned chats">
+                                        <div className="beaver-window-nav-group-label">Pinned</div>
+                                        {history.pinnedThreads.map(renderRow)}
+                                    </section>
+                                )}
+                                {combined ? (
+                                    history.groups.length > 0 && (
+                                        <section className="beaver-window-nav-group" aria-label="Matching chats">
+                                            <HistoryKindHeading kind="chats" className="beaver-window-nav-group-label" />
+                                            {history.groups.flatMap(group => group.threads).map(renderRow)}
+                                        </section>
+                                    )
+                                ) : history.groups.map((group, index) => (
+                                    <section key={group.label} className="beaver-window-nav-group" aria-label={`${group.label} chats`}>
+                                        <div className="beaver-window-nav-group-label">
+                                            {history.activeQuery && index === 0 ? 'Results' : group.label}
+                                        </div>
+                                        {group.threads.map(renderRow)}
+                                    </section>
+                                ))}
 
-                {history.view.error && !history.isLoading && (
-                    <div className="px-2">
-                        <ChatLoadFailure error={history.view.error} retry={history.reload} />
-                    </div>
-                )}
+                                {history.view.error && !history.isLoading && (
+                                    <div className="px-2">
+                                        <ChatLoadFailure error={history.view.error} retry={history.reload} />
+                                    </div>
+                                )}
 
-                {showEmpty && (
-                    <div className="beaver-window-nav-empty">
-                        {history.activeQuery ? 'No matching chats' : 'No chats yet'}
-                    </div>
-                )}
+                                {showEmpty && (tablesListed ? (
+                                    <section className="beaver-window-nav-group" aria-label="Matching chats">
+                                        <HistoryKindHeading kind="chats" className="beaver-window-nav-group-label" />
+                                        <div className="beaver-window-nav-empty beaver-window-nav-empty-quiet">{emptyLabel}</div>
+                                    </section>
+                                ) : <div className="beaver-window-nav-empty">{emptyLabel}</div>)}
 
-                {history.isLoading && !hasRows && (
-                    <div className="beaver-window-nav-empty"><Spinner size={16} /></div>
-                )}
+                                {history.isLoading && !hasRows && (
+                                    <div className="beaver-window-nav-empty"><Spinner size={16} /></div>
+                                )}
 
-                <div ref={sentinelRef} style={{ minHeight: history.view.hasMore ? 32 : 1 }}>
-                    {history.isLoading && hasRows && (
-                        <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
-                            <Spinner size={16} />
-                        </div>
-                    )}
-                </div>
+                                <div ref={sentinelRef} style={{ minHeight: history.view.hasMore ? 32 : 1 }}>
+                                    {history.isLoading && hasRows && (
+                                        <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
+                                            <Spinner size={16} />
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </>
+                )}
             </div>
 
             <WindowAccountFooter />
