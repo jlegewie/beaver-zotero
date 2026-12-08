@@ -3,7 +3,7 @@ import type { TableListEntry } from '../../../src/services/artifacts/tableLibrar
 import type { HistoryKind } from '../../atoms/historyKind';
 import { useTablesForItem } from '../../hooks/useTableList';
 import HistoryKindToggle from './HistoryKindToggle';
-import TableListRow from './TableListRow';
+import TableHistoryRow from '../history/TableHistoryRow';
 import RecentRowsPlaceholder from '../RecentRowsPlaceholder';
 import Button from '@beaver/agent-ui/primitives/Button';
 
@@ -85,7 +85,7 @@ const RecentTables: React.FC<RecentTablesProps> = ({ tables, limit, lookup, cont
                 // Holds the rows' place, so the header does not move.
                 <RecentRowsPlaceholder count={limit} />
             ) : rows.map(entry => (
-                <TableListRow key={`${entry.libraryID}/${entry.key}`} entry={entry} />
+                <TableHistoryRow key={`${entry.libraryID}/${entry.key}`} entry={entry} density="compact" />
             ))}
         </div>
     );

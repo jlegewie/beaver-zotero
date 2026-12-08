@@ -98,20 +98,16 @@ export interface ThreadHistory {
  * instances (`showAllThreadInstancesAtom`).
  */
 export function useThreadHistory({ filter = null, onFilterUnavailable, enabled = true }: UseThreadHistoryOptions = {}): ThreadHistory {
-    const surfaceWindow = useSurfaceWindow();
     const user = useAtomValue(userAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const showAllInstances = useAtomValue(showAllThreadInstancesAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const entities = useAtomValue(threadEntitiesAtom);
     const views = useAtomValue(threadViewsAtom);
-    const pinsPending = useAtomValue(pinsPendingAtom);
     const loadPage = useSetAtom(loadThreadPageAtom);
     const loadMoreThreads = useSetAtom(loadMoreThreadsAtom);
     const loadPinned = useSetAtom(loadPinnedThreadsAtom);
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
-    const setThreadPinned = useSetAtom(setThreadPinnedAtom);
-    const loadThread = useSetAtom(loadThreadAtom);
 
     const [searchQuery, setSearchQuery] = useState('');
     const [activeQuery, setActiveQuery] = useState('');
@@ -246,6 +242,57 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
         [showPinnedGroup, visibleRows]
     );
 
+    const { selectThread, togglePin, deleteThread, isPinPending: isPinPendingFor } = useChatRowActions(viewKey);
+
+    return {
+        searchQuery,
+        setSearchQuery,
+        activeQuery,
+        submitSearch,
+        isLoading,
+        view,
+        viewKey,
+        loadMore,
+        reload,
+        instanceRef,
+        scope,
+        rows,
+        visibleRows,
+        showPinnedGroup,
+        pinnedThreads,
+        groups,
+        currentThreadId,
+        isPinPending: isPinPendingFor,
+        selectThread,
+        togglePin,
+        renameThread: renameThreadAction,
+        deleteThread,
+    };
+}
+
+/** What a chat row does: open, pin, rename and delete the chat. */
+export interface ChatRowActions {
+    /** Opens the chat. Resolves to whether it is now the open chat. */
+    selectThread: (thread: ThreadData) => Promise<boolean>;
+    togglePin: (thread: ThreadData) => void;
+    renameThread: (threadId: string, name: string) => Promise<void>;
+    /** Confirms with the user, then deletes. */
+    deleteThread: (threadId: string) => Promise<void>;
+    isPinPending: (threadId: string) => boolean;
+}
+
+/**
+ * The chat row actions of a history surface. `viewKey` is the view the rows
+ * come from, so an unpin keeps its row in that view.
+ */
+export function useChatRowActions(viewKey: string | undefined): ChatRowActions {
+    const surfaceWindow = useSurfaceWindow();
+    const user = useAtomValue(userAtom);
+    const currentThreadId = useAtomValue(currentThreadIdAtom);
+    const pinsPending = useAtomValue(pinsPendingAtom);
+    const setThreadPinned = useSetAtom(setThreadPinnedAtom);
+    const loadThread = useSetAtom(loadThreadAtom);
+
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
         if (!user) return false;
         if (thread.id === currentThreadId) return true;
@@ -281,28 +328,5 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
         [pinsPending]
     );
 
-    return {
-        searchQuery,
-        setSearchQuery,
-        activeQuery,
-        submitSearch,
-        isLoading,
-        view,
-        viewKey,
-        loadMore,
-        reload,
-        instanceRef,
-        scope,
-        rows,
-        visibleRows,
-        showPinnedGroup,
-        pinnedThreads,
-        groups,
-        currentThreadId,
-        isPinPending: isPinPendingFor,
-        selectThread,
-        togglePin,
-        renameThread: renameThreadAction,
-        deleteThread,
-    };
+    return { selectThread, togglePin, renameThread: renameThreadAction, deleteThread, isPinPending: isPinPendingFor };
 }

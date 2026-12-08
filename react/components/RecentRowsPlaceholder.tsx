@@ -12,14 +12,18 @@ const WIDTHS = ['72%', '56%', '64%'];
 const RecentRowsPlaceholder: React.FC<{ count: number }> = ({ count }) => (
     <div role="status" aria-label="Loading">
         {Array.from({ length: count }, (_, index) => (
-            <div key={index} className="recent-chats-item recent-chats-placeholder" aria-hidden="true">
-                <span className="recent-chats-item-name">
-                    <span className="recent-chats-placeholder-bar" style={{ width: WIDTHS[index % WIDTHS.length] }} />
-                    {'​'}
-                </span>
-                <span className="recent-chats-item-time">
-                    <span className="recent-chats-placeholder-bar" style={{ width: '1.6em' }} />
-                    {'​'}
+            <div key={index} className="history-row history-row-compact history-row-placeholder" aria-hidden="true">
+                <span className="history-row-main">
+                    <span className="history-row-line">
+                        <span className="history-row-name">
+                            <span className="history-row-placeholder-bar" style={{ width: WIDTHS[index % WIDTHS.length] }} />
+                            {'\u200b'}
+                        </span>
+                        <span className="history-row-meta">
+                            <span className="history-row-placeholder-bar" style={{ width: '1.6em' }} />
+                            {'\u200b'}
+                        </span>
+                    </span>
                 </span>
             </div>
         ))}

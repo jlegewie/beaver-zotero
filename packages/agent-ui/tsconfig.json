@@ -197,6 +197,7 @@
     "./src/primitives/Button.tsx",
     "./src/primitives/ContextMenu.tsx",
     "./src/primitives/DocsLink.tsx",
+    "./src/primitives/HistoryRow.tsx",
     "./src/primitives/IconButton.tsx",
     "./src/primitives/InstructionsDisclosure.tsx",
     "./src/primitives/MenuButton.tsx",

@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../react/hooks/useTableList', () => ({
     useTablesForItem: (lookup: unknown) => { mocks.lookups.push(lookup); return lookup ? mocks.related : null; },
 }));
-vi.mock('../../../react/components/tableList/TableListRow', () => ({
+vi.mock('../../../react/components/history/TableHistoryRow', () => ({
     default: ({ entry }: any) => React.createElement('div', { 'data-table-key': entry.key }, entry.title),
 }));
 vi.mock('@beaver/agent-ui/primitives/Button', () => ({
@@ -92,7 +92,7 @@ describe('RecentTables', () => {
     it('holds the rows’ place with placeholders while the paper’s tables are looked up', () => {
         render({ libraryId: 1, keys: ['PDF1'] });
         expect(shownKeys()).toEqual([]);
-        expect(container.querySelectorAll('.recent-chats-placeholder')).toHaveLength(3);
+        expect(container.querySelectorAll('.history-row-placeholder')).toHaveLength(3);
         // Whether View All opens the paper's tables is not known yet.
         expect(container.querySelector<HTMLButtonElement>('[data-view-all]')!.disabled).toBe(true);
         // Nor whether the rows will be the paper's own.

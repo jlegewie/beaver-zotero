@@ -4708,108 +4708,16 @@
     padding: 4px 16px 8px;
 }
 
-[id^="beaver-pane-"] .thread-list-item {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    padding: 6px 12px;
-    cursor: pointer;
-    border-radius: 6px;
-    margin: 0 4px;
-}
 
-[id^="beaver-pane-"] .thread-list-item-hovered {
-    background: var(--fill-senary);
-}
 
-/* The title, and the waiting-chat dot right after it. */
-[id^="beaver-pane-"] .thread-list-item-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-}
 
-[id^="beaver-pane-"] .thread-list-item-title .thread-list-item-name {
-    min-width: 0;
-}
 
-[id^="beaver-pane-"] .thread-list-item-name {
-    font-size: 0.95rem;
-    color: var(--fill-secondary);
-    line-height: 1.3;
-}
 
-/* Flex so the trailing badge sits on the same baseline row as the timestamp
-   and can shrink instead of widening the item past the sidebar. */
-[id^="beaver-pane-"] .thread-list-item-time {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    font-size: 0.9rem;
-    color: var(--fill-tertiary);
-    margin-top: 1px;
-}
 
-/* Marks a chat created in a different Zotero profile. Only visible while the
-   list is showing all instances. */
-[id^="beaver-pane-"] .thread-list-item-badge {
-    flex-shrink: 1;
-    min-width: 0;
-    padding: 0 4px;
-    border: 1px solid var(--fill-quarternary);
-    border-radius: 4px;
-    font-size: 0.8rem;
-    line-height: 1.5;
-    color: var(--fill-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
 
-[id^="beaver-pane-"] .thread-list-item-actions {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    flex-shrink: 0;
-    margin-left: 4px;
-    opacity: 0;
-    pointer-events: none;
-}
 
-[id^="beaver-pane-"] .thread-list-item-hovered .thread-list-item-actions,
-[id^="beaver-pane-"] .thread-list-item-editing .thread-list-item-actions,
-[id^="beaver-pane-"] .thread-list-item:focus-within .thread-list-item-actions {
-    opacity: 1;
-    pointer-events: auto;
-}
 
-[id^="beaver-pane-"] .thread-list-item:focus-visible,
-[id^="beaver-pane-"] .recent-chats-item:focus-visible {
-    outline: 2px solid var(--accent-blue);
-    outline-offset: -2px;
-}
 
-[id^="beaver-pane-"] .thread-rename-input {
-    display: block;
-    width: 100%;
-    height: 1.17rem;
-    min-height: 0;
-    padding: 0;
-    margin: 0;
-    background: transparent;
-    border: 0;
-    border-width: 0;
-    color: var(--fill-secondary);
-    font-size: 0.95rem;
-    line-height: 1.3;
-    outline: none;
-    font-family: inherit;
-    box-sizing: border-box;
-    -moz-appearance: none;
-    appearance: none;
-}
 
 /* Toggle active state for chat history icon */
 [id^="beaver-pane-"] .thread-list-toggle-active {
@@ -4835,41 +4743,10 @@
     color: var(--fill-secondary);
 }
 
-[id^="beaver-pane-"] .recent-chats-item {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    padding: 5px 8px;
-    cursor: pointer;
-    border-radius: 6px;
-}
 
-[id^="beaver-pane-"] .recent-chats-item:hover {
-    background: var(--fill-senary);
-}
 
-/* The title, and the waiting-chat dot right after it. */
-[id^="beaver-pane-"] .recent-chats-item-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 1;
-    min-width: 0;
-}
 
-[id^="beaver-pane-"] .recent-chats-item-name {
-    font-size: 0.9rem;
-    color: var(--fill-secondary);
-    min-width: 0;
-}
 
-[id^="beaver-pane-"] .recent-chats-item-time {
-    font-size: 0.85rem;
-    color: var(--fill-secondary);
-    flex-shrink: 0;
-    margin-left: 8px;
-}
 
 /* A chat whose parked run waits on the user's answers, marked after its
    title. The wrapper widens the hover target of the dot for its tooltip. */
@@ -4898,17 +4775,25 @@
 }
 
 /* Placeholder rows while the footer's list loads (RecentRowsPlaceholder). */
-[id^="beaver-pane-"] .recent-chats-placeholder,
-[id^="beaver-pane-"] .recent-chats-placeholder:hover {
-    cursor: default;
+[id^="beaver-pane-"] .history-row-placeholder,
+[id^="beaver-pane-"] .history-row-placeholder:hover {
     background: transparent;
 }
 
-[id^="beaver-pane-"] .recent-chats-placeholder .recent-chats-item-name {
+[id^="beaver-pane-"] .history-row-placeholder .history-row-main {
+    cursor: default;
+}
+
+[id^="beaver-pane-"] .history-row-placeholder .history-row-name {
     flex: 1;
 }
 
-[id^="beaver-pane-"] .recent-chats-placeholder-bar {
+/* The meta stays: nothing replaces it on a placeholder. */
+[id^="beaver-pane-"] .history-row-placeholder:hover .history-row-meta {
+    display: inline;
+}
+
+[id^="beaver-pane-"] .history-row-placeholder-bar {
     display: inline-block;
     height: 0.75em;
     border-radius: 3px;
@@ -4923,9 +4808,21 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    [id^="beaver-pane-"] .recent-chats-placeholder-bar {
+    [id^="beaver-pane-"] .history-row-placeholder-bar {
         animation: none;
     }
+}
+
+/* A table row's "(12 items)" after the title (home footer), kept whole while
+   the title truncates, and the spinner while the table fills. */
+[id^="beaver-pane-"] .table-history-row-count {
+    font-size: 0.9rem;
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .table-history-row-status {
+    display: inline-flex;
+    align-items: center;
 }
 
 /* ───── History kind toggle (Chats · Tables) ─────
@@ -5025,74 +4922,15 @@
     outline-offset: -2px;
 }
 
-/* ───── Table rows (home footer, chat list, window sidebar) ───── */
 
-[id^="beaver-pane-"] .table-list-row {
-    display: flex;
-    align-items: center;
-    padding: 5px 8px;
-    border-radius: 6px;
-    cursor: pointer;
-    min-width: 0;
-}
 
-[id^="beaver-pane-"] .table-list-row:hover {
-    background: var(--fill-senary);
-}
 
-[id^="beaver-pane-"] .table-list-row:focus-visible {
-    outline: 2px solid var(--accent-blue);
-    outline-offset: -2px;
-}
 
-[id^="beaver-pane-"] .table-list-row-title {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex: 1;
-    min-width: 0;
-}
 
-/* "(12 items)" after the title; stays whole while the title truncates. */
-[id^="beaver-pane-"] .table-list-row-count {
-    flex-shrink: 0;
-    font-size: 0.9rem;
-    color: var(--fill-secondary);
-    white-space: nowrap;
-}
 
-[id^="beaver-pane-"] .table-list-row-name {
-    font-size: 0.9rem;
-    color: var(--fill-secondary);
-    min-width: 0;
-}
 
-/* A spinner after the title while the table fills. */
-[id^="beaver-pane-"] .table-list-row-status {
-    display: inline-flex;
-    align-items: center;
-    flex-shrink: 0;
-}
 
-[id^="beaver-pane-"] .table-list-row-meta {
-    flex-shrink: 0;
-    margin-left: 8px;
-    font-size: 0.85rem;
-    color: var(--fill-secondary);
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-}
 
-/* A table in the chat list uses the chat row's layout; the list marks a
-   hovered chat from script, a table row by :hover. */
-[id^="beaver-pane-"] .table-list-row-list:hover {
-    background: var(--fill-senary);
-}
-
-[id^="beaver-pane-"] .table-list-row-list:hover .thread-list-item-actions {
-    opacity: 1;
-    pointer-events: auto;
-}
 
 /* The chat list's tabs row: room below the search field, the tabs as
    separate pills at the left, the filter at the right. */
@@ -5151,28 +4989,8 @@
     color: var(--fill-secondary);
 }
 
-/* A table in the window sidebar uses the chat nav row; its name holds the
-   title, the item count that stays visible while the title truncates, and
-   the fill marker. The count keeps to the right edge, so the counts of a
-   list line up whether or not their titles truncate. */
-#beaver-pane-window .beaver-window-nav-row-name.table-list-row-nav-name {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex: 1;
-    min-width: 0;
-}
 
-#beaver-pane-window .table-list-row-nav-name > .truncate {
-    min-width: 0;
-    margin-right: auto;
-}
 
-/* With no chat to open there is no action to fade the count under. */
-#beaver-pane-window .beaver-window-nav-row.table-list-row-nav-plain:hover .beaver-window-nav-row-name,
-#beaver-pane-window .beaver-window-nav-row.table-list-row-nav-plain:focus-within .beaver-window-nav-row-name {
-    mask-image: none;
-}
 
 /* "No matching chats" under the Chats heading, when tables were found. */
 #beaver-pane-window .beaver-window-nav-empty.beaver-window-nav-empty-quiet {
@@ -5486,125 +5304,6 @@
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--fill-tertiary);
-}
-
-#beaver-pane-window .beaver-window-nav-row {
-    position: relative;
-    display: flex;
-    align-items: center;
-    border-radius: 8px;
-    transition: background-color 0.12s ease;
-}
-
-#beaver-pane-window .beaver-window-nav-row:hover,
-#beaver-pane-window .beaver-window-nav-row-menu-open,
-#beaver-pane-window .beaver-window-nav-row:focus-within {
-    background-color: var(--fill-quinary);
-}
-
-#beaver-pane-window .beaver-window-nav-row-current,
-#beaver-pane-window .beaver-window-nav-row-current:hover {
-    background-color: var(--fill-quarternary);
-}
-
-#beaver-pane-window .beaver-window-nav-row-button {
-    flex: 1;
-    width: auto;
-    padding: 6px 8px;
-}
-
-#beaver-pane-window .beaver-window-nav-row-name {
-    display: block;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-/* A truncated name scrolls to its end while hovered (the distance and pace
- * are set inline by the row), after a short pause so a passing pointer does
- * not set every row in motion. */
-#beaver-pane-window .beaver-window-nav-row-name-scrolling {
-    text-overflow: clip;
-}
-
-/* Inline until it moves: an inline-block child is clipped rather than
- * ellipsized, and only a block can be transformed. */
-#beaver-pane-window .beaver-window-nav-row-name-scrolling .beaver-window-nav-row-name-text {
-    display: inline-block;
-    transform: translateX(calc(-1 * var(--beaver-nav-name-overflow, 0px)));
-    transition: transform var(--beaver-nav-name-scroll-duration, 2s) linear 0.6s;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    #beaver-pane-window .beaver-window-nav-row-name-scrolling .beaver-window-nav-row-name-text {
-        transition: none;
-    }
-}
-
-/* The row's actions appear on hover, fading the name out under them rather
- * than pushing it. */
-#beaver-pane-window .beaver-window-nav-row:hover .beaver-window-nav-row-name,
-#beaver-pane-window .beaver-window-nav-row-menu-open .beaver-window-nav-row-name,
-#beaver-pane-window .beaver-window-nav-row:focus-within .beaver-window-nav-row-name {
-    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent calc(100% - 14px));
-}
-
-#beaver-pane-window .beaver-window-nav-row-actions {
-    position: absolute;
-    top: 0;
-    right: 4px;
-    bottom: 0;
-    display: flex;
-    align-items: center;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.12s ease;
-}
-
-#beaver-pane-window .beaver-window-nav-row:hover .beaver-window-nav-row-actions,
-#beaver-pane-window .beaver-window-nav-row-menu-open .beaver-window-nav-row-actions,
-#beaver-pane-window .beaver-window-nav-row:focus-within .beaver-window-nav-row-actions {
-    opacity: 1;
-    pointer-events: auto;
-}
-
-/* The waiting-chat dot ends the row, and moves aside for the actions. */
-#beaver-pane-window .beaver-window-nav-row .thread-awaiting-input {
-    margin-right: 8px;
-}
-
-#beaver-pane-window .beaver-window-nav-row:hover .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row-menu-open .thread-awaiting-input,
-#beaver-pane-window .beaver-window-nav-row:focus-within .thread-awaiting-input {
-    margin-right: 30px;
-}
-
-#beaver-pane-window .beaver-window-nav-row-menu {
-    width: 24px;
-    height: 24px;
-    padding: 0;
-}
-
-#beaver-pane-window .beaver-window-nav-row-spinner {
-    display: flex;
-    align-items: center;
-    padding: 0 6px;
-    color: var(--fill-tertiary);
-}
-
-#beaver-pane-window .beaver-window-nav-rename {
-    width: 100%;
-    margin: 0;
-    padding: 6px 8px;
-    border: 1px solid var(--color-accent);
-    border-radius: 8px;
-    background-color: var(--material-background);
-    color: var(--fill-primary);
-    font: inherit;
-    font-size: 1rem;
-    line-height: 1.3;
-    outline: none;
-    box-sizing: border-box;
 }
 
 #beaver-pane-window .beaver-window-nav-empty {
