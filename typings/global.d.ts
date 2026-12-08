@@ -774,9 +774,26 @@ declare namespace Zotero {
     namespace FullText {
         function queueItem(item: Zotero.Item): Promise<void>;
     }
+
+    /** `notifierQueue` is missing from zotero-types. */
+    namespace DataObject {
+        interface SaveOptions {
+            /** Hold this write's notifications in the queue until it is committed. */
+            notifierQueue?: _ZoteroTypes.Notifier.Queue;
+        }
+        interface EraseOptions {
+            /** Hold this erase's notifications in the queue until it is committed. */
+            notifierQueue?: _ZoteroTypes.Notifier.Queue;
+        }
+    }
 }
 
 declare namespace _ZoteroTypes {
+    /** The queue constructor is missing from zotero-types. */
+    interface Notifier {
+        Queue: new (options?: object) => Notifier.Queue;
+    }
+
     interface HTTP {
         UnexpectedStatusException: new (...args: any[]) => Error;
         BrowserOfflineException: new (...args: any[]) => Error;
