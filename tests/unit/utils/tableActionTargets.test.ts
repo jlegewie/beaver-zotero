@@ -149,6 +149,39 @@ describe('actions for a table open in its tab', () => {
     });
 });
 
+describe('an open file, table or note that is also attached', () => {
+    it('lists an open table once, not again as attached', () => {
+        const t = table();
+        const groups = computeActionGroups(ACTIONS, context({ type: 'reader', readerAttachment: t } as any, [t]));
+        expect(groups.map(g => g.id)).toEqual(['reader', 'global']);
+    });
+
+    it('lists an open file once, also when a paper action attached it with its paper', () => {
+        const parent = paper();
+        const pdf = attachment({ getItemTypeIconName: () => 'attachmentPDF', parentItem: parent, parentItemID: parent.id });
+        for (const attached of [[pdf], [parent, pdf]]) {
+            const groups = computeActionGroups(ACTIONS, context({ type: 'reader', readerAttachment: pdf } as any, attached));
+            expect(groups.map(g => g.id)).toEqual(['reader', 'global']);
+        }
+    });
+
+    it('keeps the whole attached group, open file included, once something else is attached', () => {
+        const pdf = attachment({ getItemTypeIconName: () => 'attachmentPDF' });
+        const other = attachment({ getItemTypeIconName: () => 'attachmentPDF', getDisplayTitle: () => 'Other' });
+        const compare = action('compare', ['items', 'attachment'], { multipleItems: true });
+        const groups = computeActionGroups([compare], context({ type: 'reader', readerAttachment: pdf } as any, [pdf, other]));
+        const attached = groups.find(g => g.id === 'manual');
+        expect(attached?.label).toBe('2 attached attachments');
+        expect(ids(attached?.actions)).toEqual(['compare']);
+    });
+
+    it('lists an open note once', () => {
+        const note = { id: nextId++, libraryID: 1, key: 'NOTE0001', isRegularItem: () => false, isAttachment: () => false, isNote: () => true, isInTrash: () => false, getNoteTitle: () => 'My note' } as unknown as Zotero.Item;
+        const groups = computeActionGroups([action('note-action', ['note'])], context({ type: 'note', noteItem: note } as any, [note]));
+        expect(groups.map(g => g.id)).toEqual(['note']);
+    });
+});
+
 describe('actions for attached or selected tables', () => {
     it('labels an attached table by kind', () => {
         const group = computeActionGroups(ACTIONS, context({}, [table(), table()])).find(g => g.id === 'manual');
