@@ -86,6 +86,15 @@ describe('library attempt loading', () => {
         expect(blockRequests).not.toHaveBeenCalled();
     });
 
+    it('ends as needing a sign-in on OpenAthens\'s sign-in page whose query names a SAML hand-off', async () => {
+        const signIn = 'https://login.openathens.net/auth/example.edu/o/12345?t=%2Fsaml%2F2%2Fsso%2Fexample.edu%2Fo%2F12345%2Fc%2Fsp';
+        const controller = new AbortController();
+        // Only a page taken for a hand-off is read before it settles: end the attempt there.
+        const browser = { ...browserOn(signIn, ''), html: async () => { controller.abort(); return ''; } };
+        expect(await runLibraryAttempt(browser as any, { ...options(), signal: controller.signal }))
+            .toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+    });
+
     it('loads the link once more when the browser dropped the first load', async () => {
         const browser = browserDropping(1);
         const result = await runLibraryAttempt(browser as any, options());
