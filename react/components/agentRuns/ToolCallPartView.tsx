@@ -87,6 +87,7 @@ const TOOL_ICONS: Record<string, IconComponent> = {
     // Annotation tools
     get_annotations: HighlighterIcon,
     find_annotations: HighlighterIcon,
+    find_highlight_passages: HighlighterIcon,
 
     // Reading tools
     search_in_documents: TextAlignLeftIcon,
