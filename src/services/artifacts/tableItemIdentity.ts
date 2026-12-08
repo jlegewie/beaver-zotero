@@ -57,6 +57,12 @@ export const TABLE_SIDECAR_DIR = 'beaver';
 /** The file that is the table, beside the rendered snapshot. */
 export const TABLE_FILE_NAME = 'table.json';
 
+/**
+ * Event name (`Zotero.Beaver.runtime`) the store publishes after a write, and
+ * a table tab, the window, any card and the table list listen for.
+ */
+export const TABLE_UPDATED_EVENT = 'beaverTableUpdated';
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -198,8 +204,11 @@ export function isTableItem(item: Zotero.Item | null | undefined): boolean {
     return isTableAttachment(item) && !!item?.hasTag(TABLE_TAG);
 }
 
-/** The primary-data half of {@link isTableAttachment}: a top-level HTML snapshot. */
-function hasTableShape(item: Zotero.Item): boolean {
+/**
+ * The primary-data half of {@link isTableAttachment}: a top-level HTML
+ * snapshot. Needs no `itemData`, so it is cheap on items from a lazy path.
+ */
+export function hasTableShape(item: Zotero.Item): boolean {
     return item.isAttachment()
         && item.attachmentContentType === 'text/html'
         && item.isTopLevelItem()

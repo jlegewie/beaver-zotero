@@ -4892,6 +4892,244 @@
     opacity: 0.5;
 }
 
+/* Placeholder rows while the footer's list loads (RecentRowsPlaceholder). */
+[id^="beaver-pane-"] .recent-chats-placeholder,
+[id^="beaver-pane-"] .recent-chats-placeholder:hover {
+    cursor: default;
+    background: transparent;
+}
+
+[id^="beaver-pane-"] .recent-chats-placeholder .recent-chats-item-name {
+    flex: 1;
+}
+
+[id^="beaver-pane-"] .recent-chats-placeholder-bar {
+    display: inline-block;
+    height: 0.75em;
+    border-radius: 3px;
+    vertical-align: middle;
+    background: var(--fill-quinary);
+    animation: recent-chats-placeholder-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes recent-chats-placeholder-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .recent-chats-placeholder-bar {
+        animation: none;
+    }
+}
+
+/* ───── History kind toggle (Chats · Tables) ─────
+   Two ghost-style options in place of a list's title: the home footer, the
+   chat list and the separate window's sidebar. Both keep the title's color;
+   the active one has the ghost button's gray background. The negative margin
+   lines the first option's text up with the rows below. */
+
+[id^="beaver-pane-"] .history-kind-toggle {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    margin-left: -6px;
+}
+
+[id^="beaver-pane-"] .history-kind-option {
+    appearance: none;
+    -moz-appearance: none;
+    background-color: transparent;
+    border: 0;
+    border-radius: 5px;
+    padding: 2px 6px;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.2s ease-in-out;
+}
+
+[id^="beaver-pane-"] .history-kind-option:hover,
+[id^="beaver-pane-"] .history-kind-option-active {
+    background-color: var(--fill-quinary);
+}
+
+[id^="beaver-pane-"] .history-kind-option-active {
+    cursor: default;
+}
+
+/* In the home footer, the first tab's icon lines up with the rows below. */
+[id^="beaver-pane-"] .recent-chats-header .history-kind-toggle {
+    margin-left: -8px;
+}
+
+/* A loading spinner after the options. */
+[id^="beaver-pane-"] .history-kind-toggle > :not(button) {
+    margin-left: 4px;
+}
+
+/* Icons before the labels (the history lists' tabs). */
+[id^="beaver-pane-"] .history-kind-option svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+}
+
+[id^="beaver-pane-"] .history-kind-option-icon {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+}
+
+[id^="beaver-pane-"] .history-kind-option:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: -2px;
+}
+
+/* ───── Table rows (home footer, chat list, window sidebar) ───── */
+
+[id^="beaver-pane-"] .table-list-row {
+    display: flex;
+    align-items: center;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    min-width: 0;
+}
+
+[id^="beaver-pane-"] .table-list-row:hover {
+    background: var(--fill-senary);
+}
+
+[id^="beaver-pane-"] .table-list-row:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: -2px;
+}
+
+[id^="beaver-pane-"] .table-list-row-title {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+}
+
+/* "(12 items)" after the title; stays whole while the title truncates. */
+[id^="beaver-pane-"] .table-list-row-count {
+    flex-shrink: 0;
+    font-size: 0.9rem;
+    color: var(--fill-secondary);
+    white-space: nowrap;
+}
+
+[id^="beaver-pane-"] .table-list-row-name {
+    font-size: 0.9rem;
+    color: var(--fill-secondary);
+    min-width: 0;
+}
+
+/* A spinner after the title while the table fills. */
+[id^="beaver-pane-"] .table-list-row-status {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+[id^="beaver-pane-"] .table-list-row-meta {
+    flex-shrink: 0;
+    margin-left: 8px;
+    font-size: 0.85rem;
+    color: var(--fill-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* A table in the chat list uses the chat row's layout; the list marks a
+   hovered chat from script, a table row by :hover. */
+[id^="beaver-pane-"] .table-list-row-list:hover {
+    background: var(--fill-senary);
+}
+
+[id^="beaver-pane-"] .table-list-row-list:hover .thread-list-item-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* The chat list's tabs row: room below the search field, the tabs as
+   separate pills at the left, the filter at the right. */
+[id^="beaver-pane-"] .thread-kind-row {
+    padding-top: 2px;
+    padding-bottom: 10px;
+}
+
+[id^="beaver-pane-"] .thread-kind-row .history-kind-toggle,
+#beaver-pane-window .beaver-window-nav-kind .history-kind-toggle {
+    margin-left: 0;
+    gap: 4px;
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--fill-secondary);
+}
+
+/* The heading of one kind's results in a list showing both: its tab's icon
+   and name. */
+[id^="beaver-pane-"] .history-kind-heading {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+[id^="beaver-pane-"] .history-kind-heading svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+}
+
+/* The separate window's sidebar: the toggle under its search, and table
+   rows matching its chat rows. */
+#beaver-pane-window .beaver-window-nav-kind {
+    flex: none;
+    display: flex;
+    align-items: center;
+    margin: 10px 10px 6px;
+}
+
+#beaver-pane-window .beaver-window-nav-kind-end {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+
+#beaver-pane-window .beaver-window-nav-filter {
+    flex: none;
+    display: flex;
+    min-width: 0;
+    margin: 0 10px 6px;
+}
+
+/* Result headings read like the list's other labels, but stronger: they name
+   what follows. */
+#beaver-pane-window .beaver-window-nav-group-label.history-kind-heading {
+    color: var(--fill-secondary);
+}
+
+/* A table in the window sidebar uses the chat nav row; its name holds the
+   title, the item count that stays visible while the title truncates, and
+   the fill marker. */
+#beaver-pane-window .beaver-window-nav-row-name.table-list-row-nav-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+#beaver-pane-window .table-list-row-nav-name > .truncate {
+    min-width: 0;
+}
+
 /* File status bar (homepage footer indicator) */
 [id^="beaver-pane-"] .file-status-bar {
     display: flex;

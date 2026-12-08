@@ -22,6 +22,9 @@ import ThreadFilterMenu from './ui/menus/ThreadFilterMenu';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import AwaitingInputDot from './AwaitingInputDot';
 import { awaitingInputLabel } from '../../src/services/threads/awaitingInput';
+import { filterTablesByTitle, useHistoryKind, useHistoryListMode, useTablesForItem } from '../hooks/useTableList';
+import HistoryKindToggle, { HistoryKindHeading } from './tableList/HistoryKindToggle';
+import TableGroups from './tableList/TableGroups';
 
 interface ThreadListViewProps {
     isWindow?: boolean;
@@ -41,6 +44,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     const setFilter = useSetAtom(threadListFilterAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const views = useAtomValue(threadViewsAtom);
+    const historyKind = useHistoryKind();
 
     // Instance scoping: hide threads stamped by other Zotero accounts/installs
     // by default; "Show all" reveals them. Global so the choice survives closing
@@ -49,8 +53,24 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     const setShowAllInstances = useSetAtom(showAllThreadInstancesAtom);
 
     const clearFilter = useCallback(() => setFilter(null), [setFilter]);
-    const history = useThreadHistory({ filter, onFilterUnavailable: clearFilter });
-    const { scrollRef, sentinelRef } = useThreadHistoryScroll(history);
+    // Browsing tables loads no chats; a search or filter lists both kinds.
+    const history = useThreadHistory({
+        filter,
+        onFilterUnavailable: clearFilter,
+        enabled: historyKind.kind === 'chats' ? true : 'narrowed',
+    });
+    const { hasTables, tables, combined, tabKind, selectTab, showChats, showTables } =
+        useHistoryListMode(!!history.searchQuery.trim() || !!filter, historyKind);
+    // Paging follows the chats list.
+    const { scrollRef, sentinelRef } = useThreadHistoryScroll(history, showChats);
+    // Tables: every listed one, or those with a row about the filtered item;
+    // matched by title while searching.
+    const relatedTables = useTablesForItem(hasTables && filter ? { libraryId: filter.libraryId, keys: filter.keys } : null);
+    const tableSource = filter ? relatedTables : tables;
+    const tableMatches = useMemo(
+        () => filterTablesByTitle(tableSource ?? [], history.searchQuery),
+        [tableSource, history.searchQuery],
+    );
     const {
         activeQuery,
         isLoading,
@@ -343,6 +363,102 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
         );
     };
 
+    const itemFilterChip = filter && (
+        <ChipButton
+            className="thread-filter-chip"
+            onClick={() => {}}
+            aria-label={`Filtered by ${filter.label}`}
+        >
+            <CSSItemTypeIcon itemType={filter.itemType} className="scale-80" />
+            <span className="truncate">{filter.label}</span>
+            <span
+                role="button"
+                aria-label="Remove filter"
+                className="thread-filter-chip-remove"
+                onClick={(e) => { e.stopPropagation(); setFilter(null); focusSearchInput(); }}
+            >
+                <CSSIcon name="x-8" className="icon-16 scale-80" />
+            </span>
+        </ChipButton>
+    );
+
+    // Active-scope chip mirroring the item-filter chip beside it: it names the
+    // current scope, and clicking it (the "x") drops back to this profile. The
+    // entry point into "show all" lives in the footer / empty state below the list.
+    const scopeChip = showChats && showAllInstances && (
+        <div className="thread-filter-row-end">
+            <Tooltip
+                content="Showing all Zotero profiles"
+                secondaryContent="Beaver normally shows only chats created with this Zotero profile."
+                width="220px"
+            >
+                <ChipButton
+                    onClick={() => toggleShowAllInstances(false)}
+                    aria-label="Showing chats from all Zotero profiles. Show only this profile's chats"
+                >
+                    <span className="truncate">All profiles</span>
+                    <span className="thread-filter-chip-remove" aria-hidden="true">
+                        <CSSIcon name="x-8" className="icon-16 scale-80" />
+                    </span>
+                </ChipButton>
+            </Tooltip>
+        </div>
+    );
+
+    const filterMenu = (
+        <ThreadFilterMenu
+            disabled={showChats && isLoading}
+            noun={hasTables ? 'chats and tables' : 'chats'}
+            activeFilter={filter}
+            onSelect={handleSelectFilterItem}
+            menuPortalContainer={menuPortalContainer}
+        />
+    );
+
+    // With tables: the Chats | Tables tabs and, at the right, the filter;
+    // the active chips go on a line of their own. Without: the chats' row.
+    const filterRow = hasTables ? (
+        <>
+            <div className="thread-filter-row thread-kind-row">
+                <HistoryKindToggle kind={tabKind} onChange={selectTab} icons />
+                <div className="thread-filter-row-end">{filterMenu}</div>
+            </div>
+            {(itemFilterChip || scopeChip) && (
+                <div className="thread-filter-row">
+                    {itemFilterChip}
+                    {scopeChip}
+                </div>
+            )}
+        </>
+    ) : (
+        <div className="thread-filter-row">
+            {filterMenu}
+            {filter && (
+                <>
+                    <div className="thread-filter-divider" />
+                    {itemFilterChip}
+                </>
+            )}
+            {scopeChip}
+        </div>
+    );
+
+    // What the list shows: browsing tables, or a search's or filter's
+    // results, where matching tables come before the chats.
+    const browsingTables = showTables && !combined;
+    const tablesListed = combined && showTables && tableMatches.length > 0;
+    const filterCountParts = [
+        showChats && !isLoading ? `${displayedCount} chat${displayedCount === 1 ? '' : 's'}` : null,
+        showTables && tableSource ? `${tableMatches.length} table${tableMatches.length === 1 ? '' : 's'}` : null,
+    ].filter(Boolean);
+    // With nothing found, the empty state below says so on its own.
+    const filterFound = (showChats ? displayedCount : 0) + (showTables ? tableMatches.length : 0) > 0;
+    const noChatsLabel = combined && showTables
+        ? (activeQuery ? 'No matching chats or tables' : `No chats or tables about ${filter?.label}`)
+        : (activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : null);
+
+    const closeList = () => setIsThreadListView(false);
+
     return (
         <div
             className="display-flex flex-col flex-1 min-h-0"
@@ -350,8 +466,8 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
             onMouseMove={e => { pointerRef.current = { x: e.clientX, y: e.clientY }; }}
             onMouseLeave={() => { pointerRef.current = null; }}
         >
-            {/* Title */}
-            <div className="thread-overlay-title mb-1">Chats</div>
+            {/* Title: "History" once it lists tables too. */}
+            <div className="thread-overlay-title mb-1">{hasTables ? 'History' : 'Chats'}</div>
 
             {/* Search bar */}
             <div className="px-3 pb-2">
@@ -364,15 +480,15 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                     <input
                         type="text"
                         className="thread-search-input"
-                        placeholder="Search chats..."
-                        aria-label="Search chats"
+                        placeholder={hasTables ? 'Search chats and tables...' : 'Search chats...'}
+                        aria-label={hasTables ? 'Search chats and tables' : 'Search chats'}
                         value={history.searchQuery}
                         onChange={e => history.setSearchQuery(e.target.value)}
                         onKeyDown={handleSearchKeyDown}
                         autoFocus
                         ref={searchInputRef}
                     />
-                    {isLoading && (
+                    {showChats && isLoading && (
                         <div className="thread-search-spinner">
                             <Spinner size={12} />
                         </div>
@@ -380,134 +496,128 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
                 </div>
             </div>
 
-            {/* Filter row */}
-            <div className="thread-filter-row">
-                <ThreadFilterMenu
-                    disabled={isLoading}
-                    activeFilter={filter}
-                    onSelect={handleSelectFilterItem}
-                    menuPortalContainer={menuPortalContainer}
-                />
-                {filter && (
-                    <>
-                        <div className="thread-filter-divider" />
-                        <ChipButton
-                            className="thread-filter-chip"
-                            onClick={() => {}}
-                            aria-label={`Filtered by ${filter.label}`}
-                        >
-                            <CSSItemTypeIcon itemType={filter.itemType} className="scale-80" />
-                            <span className="truncate">{filter.label}</span>
-                            <span
-                                role="button"
-                                aria-label="Remove filter"
-                                className="thread-filter-chip-remove"
-                                onClick={(e) => { e.stopPropagation(); setFilter(null); focusSearchInput(); }}
-                            >
-                                <CSSIcon name="x-8" className="icon-16 scale-80" />
-                            </span>
-                        </ChipButton>
-                    </>
-                )}
-                {/* Active-scope chip mirroring the item-filter chip beside it:
-                    it names the current scope, and clicking it (the "x") drops
-                    back to this profile. The entry point into "show all" lives
-                    in the footer / empty state below the list. */}
-                {showAllInstances && (
-                    <div className="thread-filter-row-end">
-                        <Tooltip
-                            content="Showing all Zotero profiles"
-                            secondaryContent="Beaver normally shows only chats created with this Zotero profile."
-                            width="220px"
-                        >
-                            <ChipButton
-                                onClick={() => toggleShowAllInstances(false)}
-                                aria-label="Showing chats from all Zotero profiles. Show only this profile's chats"
-                            >
-                                <span className="truncate">All profiles</span>
-                                <span className="thread-filter-chip-remove" aria-hidden="true">
-                                    <CSSIcon name="x-8" className="icon-16 scale-80" />
-                                </span>
-                            </ChipButton>
-                        </Tooltip>
-                    </div>
-                )}
-            </div>
-            {filter && !isLoading && (
+            {filterRow}
+            {filter && filterFound && filterCountParts.length > 0 && (
                 <div className="thread-filter-count">
-                    Showing {displayedCount} chat{displayedCount === 1 ? '' : 's'} related to {filter.label}
+                    Showing {filterCountParts.join(' and ')} related to {filter.label}
                 </div>
             )}
 
             {/* Thread list */}
             <div className="flex-1 min-h-0 overflow-y-auto px-1" ref={scrollRef}>
-                {pinnedThreads.length > 0 && (
-                    <div>
-                        <div className="thread-group-header">Pinned</div>
-                        {pinnedThreads.map(renderThreadRow)}
-                    </div>
-                )}
-                {groups.map(group => (
-                    <div key={group.label}>
-                        <div className="thread-group-header">{group.label}</div>
-                        {group.threads.map(renderThreadRow)}
-                    </div>
-                ))}
-                {!isLoading && fetchError && (
-                    <ChatLoadFailure error={fetchError} retry={history.reload} />
-                )}
-
-                {/* Empty state — prominent variant. With nothing else on screen
-                    the hidden chats are the whole story, so they get the full
-                    explanation plus the escape hatch instead of a footer note. */}
-                {!isLoading && !hasVisibleRows && !fetchError && canShowHidden && (
-                    <div className="display-flex flex-col items-center justify-center gap-3 py-6 text-center px-3 mt-2">
-                        <span className="font-color-primary font-semibold text-base">
-                            {activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats on this Zotero profile'}
-                        </span>
-                        <span className="font-color-secondary text-base">
-                            {hiddenExplanation}
-                        </span>
-                        <Button
-                            variant="outline"
-                            onClick={() => toggleShowAllInstances(true)}
-                            type="button"
-                            className="mt-2"
-                        >
-                            Show all chats
-                        </Button>
-                    </div>
-                )}
-
-                {/* Empty state */}
-                {!isLoading && !hasVisibleRows && !fetchError && !canShowHidden && (
-                    <div className="display-flex items-center justify-center py-6">
-                        <span className="font-color-tertiary text-sm">
-                            {activeQuery ? 'No matching chats' : filter ? `No chats about ${filter.label}` : 'No chats yet'}
-                        </span>
-                    </div>
-                )}
-
-                {/* Loading spinner */}
-                {isLoading && !hasVisibleRows && (
-                    <div className="display-flex items-center justify-center py-6">
-                        <Spinner size={18} />
-                    </div>
-                )}
-
-                <div ref={sentinelRef} style={{ minHeight: view.hasMore ? 32 : 1 }}>
-                    {isLoading && hasVisibleRows && (
-                        <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
-                            <Spinner size={16} />
+                {browsingTables ? (
+                    tableSource === null ? (
+                        <div className="display-flex items-center justify-center py-6"><Spinner size={18} /></div>
+                    ) : tableMatches.length ? (
+                        <TableGroups tables={tableMatches} labelClassName="thread-group-header" variant="list" onOpened={closeList} onChatOpened={closeList} />
+                    ) : (
+                        <div className="display-flex items-center justify-center py-6">
+                            <span className="font-color-tertiary text-sm">
+                                {filter ? `No tables with ${filter.label}` : 'No tables yet'}
+                            </span>
                         </div>
-                    )}
-                </div>
+                    )
+                ) : (
+                    <>
+                        {/* A search's or filter's results: matching tables first, then the chats. */}
+                        {tablesListed && (
+                            <TableGroups
+                                tables={tableMatches}
+                                query={history.searchQuery}
+                                heading={<HistoryKindHeading kind="tables" className="thread-group-header" />}
+                                labelClassName="thread-group-header"
+                                variant="list"
+                                onOpened={closeList}
+                                onChatOpened={closeList}
+                            />
+                        )}
+                        {combined && showTables && !showChats && !tablesListed && tableSource && (
+                            <div className="display-flex items-center justify-center py-6">
+                                <span className="font-color-tertiary text-sm">
+                                    {history.searchQuery.trim() ? 'No matching tables' : `No tables with ${filter?.label}`}
+                                </span>
+                            </div>
+                        )}
+                        {showChats && (
+                            <>
+                                {pinnedThreads.length > 0 && (
+                                    <div>
+                                        <div className="thread-group-header">Pinned</div>
+                                        {pinnedThreads.map(renderThreadRow)}
+                                    </div>
+                                )}
+                                {combined ? (
+                                    groups.length > 0 && (
+                                        <div>
+                                            <HistoryKindHeading kind="chats" className="thread-group-header" />
+                                            {groups.flatMap(group => group.threads).map(renderThreadRow)}
+                                        </div>
+                                    )
+                                ) : groups.map(group => (
+                                    <div key={group.label}>
+                                        <div className="thread-group-header">{group.label}</div>
+                                        {group.threads.map(renderThreadRow)}
+                                    </div>
+                                ))}
+                                {!isLoading && fetchError && (
+                                    <ChatLoadFailure error={fetchError} retry={history.reload} />
+                                )}
+
+                                {/* Empty state — prominent variant. With nothing else on screen
+                                    the hidden chats are the whole story, so they get the full
+                                    explanation plus the escape hatch instead of a footer note. */}
+                                {!isLoading && !hasVisibleRows && !fetchError && !tablesListed && canShowHidden && (
+                                    <div className="display-flex flex-col items-center justify-center gap-3 py-6 text-center px-3 mt-2">
+                                        <span className="font-color-primary font-semibold text-base">
+                                            {noChatsLabel ?? 'No chats on this Zotero profile'}
+                                        </span>
+                                        <span className="font-color-secondary text-base">
+                                            {hiddenExplanation}
+                                        </span>
+                                        <Button
+                                            variant="outline"
+                                            onClick={() => toggleShowAllInstances(true)}
+                                            type="button"
+                                            className="mt-2"
+                                        >
+                                            Show all chats
+                                        </Button>
+                                    </div>
+                                )}
+
+                                {/* Empty state */}
+                                {!isLoading && !hasVisibleRows && !fetchError && !tablesListed && !canShowHidden && (
+                                    <div className="display-flex items-center justify-center py-6">
+                                        <span className="font-color-tertiary text-sm">
+                                            {noChatsLabel ?? 'No chats yet'}
+                                        </span>
+                                    </div>
+                                )}
+
+                                {/* Loading spinner */}
+                                {isLoading && !hasVisibleRows && (
+                                    <div className="display-flex items-center justify-center py-6">
+                                        <Spinner size={18} />
+                                    </div>
+                                )}
+
+                                <div ref={sentinelRef} style={{ minHeight: view.hasMore ? 32 : 1 }}>
+                                    {isLoading && hasVisibleRows && (
+                                        <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
+                                            <Spinner size={16} />
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </>
+                )}
             </div>
 
             {/* Footer: instance-scoping escape hatch. Outside the scroll area so
                 it stays visible, and only while the list has rows — an empty
                 list gets the prominent variant above instead. */}
-            {canShowHidden && hasVisibleRows && (
+            {showChats && canShowHidden && hasVisibleRows && (
                 <div className="thread-filter-footer-note">
                     {hiddenCountSummary}
                     {' · '}

@@ -41,6 +41,7 @@ declare namespace _ZoteroTypes {
       "enableResponseCompleteNotifications": boolean;
       "enableRunStatusPopup": boolean;
       "windowSidebarCollapsed": boolean;
+      "historyKind": string;
       "showActionsTray": boolean;
       "homeActions": string;
       "featureCreditsCardDismissed": boolean;

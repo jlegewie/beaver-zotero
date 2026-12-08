@@ -57,6 +57,8 @@ export interface ThreadFilterMenuProps {
     onSelect: (item: Zotero.Item) => void;
     menuPortalContainer?: HTMLElement | null;
     disabled?: boolean;
+    /** What the list filters, for the button's label ("chats", "chats and tables"). */
+    noun?: string;
 }
 
 /**
@@ -65,7 +67,7 @@ export interface ThreadFilterMenuProps {
  * current reader/note/library selection as the first row, followed by
  * recently used items; typing searches by title, creator, and year.
  */
-const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSelect, menuPortalContainer, disabled }) => {
+const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSelect, menuPortalContainer, disabled, noun = 'chats' }) => {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [menuPosition, setMenuPosition] = useState<MenuPosition>({ x: 0, y: 0 });
     const [searchQuery, setSearchQuery] = useState('');
@@ -198,10 +200,10 @@ const ThreadFilterMenu: React.FC<ThreadFilterMenuProps> = ({ activeFilter, onSel
 
     return (
         <>
-            <Tooltip content="Filter chats by Zotero item" disabled={isMenuOpen}>
+            <Tooltip content={`Filter ${noun} by Zotero item`} disabled={isMenuOpen}>
                 <ChipButton
                     onClick={handleButtonClick}
-                    aria-label="Filter chats by Zotero item"
+                    aria-label={`Filter ${noun} by Zotero item`}
                     aria-haspopup="menu"
                     aria-expanded={isMenuOpen}
                     disabled={disabled}
