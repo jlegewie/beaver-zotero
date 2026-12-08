@@ -3,9 +3,10 @@
  * plus items attached to the message), grouped by what they would act on.
  *
  * Every surface uses the same rule. An action applies to a source (the open
- * reader file, the attached items, the selected items, the open note, the
- * selected collections) when it accepts that source's kind; for items, a paper
- * and its file stand in for each other (`src/services/actions/actionItemTargets`).
+ * reader file or table tab, the attached items, the selected items, the open
+ * note, the selected collections) when it accepts that source's kind; for
+ * items, a paper and its file stand in for each other, and a research table is
+ * a kind of its own (`src/services/actions/actionItemTargets`).
  * Category never affects visibility — it only sets the icon.
  *
  * `computeActionGroups` builds one group per source in priority order. The
@@ -97,10 +98,10 @@ function hasCollectionTarget(selection: CollectionTargetSelection): boolean {
 // ---------------------------------------------------------------------------
 
 /** Icon info for group headers — rendered by UI components */
-export interface GroupIconInfo {
-    type: 'css-icon' | 'item-type';
-    name: string;
-}
+export type GroupIconInfo =
+    | { type: 'css-icon' | 'item-type'; name: string }
+    /** Beaver's research-table icon. */
+    | { type: 'table' };
 
 /** How picking an action from a group binds it to that group's source. */
 export interface ActionBinding {
@@ -129,6 +130,8 @@ export interface ActionGroup {
     subject?: string;
     /** Set on an item group whose source holds only notes. */
     notesOnly?: boolean;
+    /** Set on an item group whose source holds only research tables. */
+    tablesOnly?: boolean;
     actions: Action[];
     /** Icon to display in group headers */
     iconInfo?: GroupIconInfo;
@@ -137,8 +140,10 @@ export interface ActionGroup {
 }
 
 /** The item's own type icon. A file keeps its file icon while its label names
- *  its paper, so the header still shows that the file is the source. */
+ *  its paper, so the header still shows that the file is the source. A table
+ *  gets the table icon its chip shows, not Zotero's snapshot icon. */
 export function getIconInfoForItem(item: Zotero.Item): GroupIconInfo | undefined {
+    if (itemTargetKind(item) === 'table') return { type: 'table' };
     try {
         const name = item.getItemTypeIconName();
         return name ? { type: 'item-type', name } : undefined;
@@ -169,9 +174,12 @@ function itemGroup(
     if (!hasItemTargets(kinds)) return null;
     const actions = allActions.filter(a => offersActionForItems(a, kinds, items));
     if (actions.length === 0) return null;
-    const subject = id === 'reader' ? 'this file' : items.length === 1 ? 'this item' : 'these items';
-    const notesOnly = kinds.note && !kinds.items && !kinds.attachment;
-    return { id, ...labels, subject, notesOnly, actions, iconInfo: getIconInfoForItem(items[0]), bind };
+    const tablesOnly = kinds.table && !kinds.items && !kinds.attachment && !kinds.note;
+    const subject = tablesOnly
+        ? items.length === 1 ? 'this table' : 'these tables'
+        : id === 'reader' ? 'this file' : items.length === 1 ? 'this item' : 'these items';
+    const notesOnly = kinds.note && !kinds.items && !kinds.attachment && !kinds.table;
+    return { id, ...labels, subject, notesOnly, tablesOnly, actions, iconInfo: getIconInfoForItem(items[0]), bind };
 }
 
 /**
@@ -183,7 +191,8 @@ function itemGroup(
  * acts on, but never in the global group once a context group lists it: the
  * global entry would bind to nothing and silently drop the selection it was
  * meant to run on. The selected-items group is skipped when it is the same set
- * as the attached items.
+ * as the attached items, and the attached-items group when it holds only the
+ * open file (with its paper), table or note, which has a group of its own.
  *
  * When a staged /command attached all of the attached items, a different
  * selection comes before them: selecting other items and picking an action
@@ -195,10 +204,12 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     const groups: ActionGroup[] = [];
     const push = (group: ActionGroup | null) => { if (group) groups.push(group); };
 
-    // --- Reader: the open file. Its parent stands in for item actions, and
-    // the live reader context resolves both (see resolveTargetContext).
+    // --- Reader: the open file, or the table open in a Beaver tab. A file's
+    // parent stands in for item actions, and the live reader context resolves
+    // both (see resolveTargetContext).
     const readerAtt = ctx.zotero.type === 'reader' ? ctx.zotero.readerAttachment : null;
-    if (readerAtt && itemTargetKind(readerAtt) === 'attachment') {
+    const readerKind = readerAtt ? itemTargetKind(readerAtt) : null;
+    if (readerAtt && (readerKind === 'attachment' || readerKind === 'table')) {
         push(itemGroup('reader', [readerAtt], allActions, { label: getItemLabel(readerAtt) }, action => ({
             targetType: resolveItemTargets(action.targets, [readerAtt]).targetType ?? undefined,
         })));
@@ -221,9 +232,11 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     }
 
     // --- Items attached to the message. An action taking them as they are
-    // adds nothing; one that needs their paper or file attaches it.
+    // adds nothing; one that needs their paper or file attaches it. Picking an
+    // action for the open file, table or note attaches it (and a file's
+    // paper), so attached items that are only that add no group of their own.
     const manual = usableItems(ctx.manualItems);
-    const manualGroup = manual.length > 0
+    const manualGroup = manual.some(i => !isOpenTabItem(i, ctx))
         ? itemGroup('manual', manual, allActions, getManualLabels(manual), action => {
             const resolved = resolveItemTargets(action.targets, manual);
             const manualIds = new Set(manual.map(i => i.id));
@@ -288,6 +301,14 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     return groups;
 }
 
+/** Whether `item` is the file, table or note open in the current tab, or an
+ *  open file's paper. */
+function isOpenTabItem(item: Zotero.Item, { zotero }: ActionContext): boolean {
+    if (zotero.type === 'note') return item.id === zotero.noteItem?.id;
+    const open = zotero.type === 'reader' ? zotero.readerAttachment : null;
+    return !!open && (item.id === open.id || item.id === open.parentItemID);
+}
+
 /** The context the homepage actions tray names and acts on: the first context
  *  group. */
 export function primaryActionGroup(groups: readonly ActionGroup[]): ActionGroup | null {
@@ -331,7 +352,8 @@ function getManualLabels(items: Zotero.Item[]): Pick<ActionGroup, 'label' | 'sho
         const name = getItemLabel(items[0]);
         return { label: `${name} (attached)`, shortLabel: name };
     }
-    const kind = items.every(i => i.isAttachment()) ? 'attachments'
+    const kind = items.every(i => itemTargetKind(i) === 'table') ? 'tables'
+        : items.every(i => i.isAttachment()) ? 'attachments'
         : items.every(i => i.isNote()) ? 'notes'
         : 'items';
     return { label: `${items.length} attached ${kind}`, shortLabel: `${items.length} ${kind}` };
@@ -361,6 +383,7 @@ function getSelectedLabel(items: Zotero.Item[], count: number): string {
     if (count <= MAX_LABEL_ITEMS) {
         return items[0].isNote() ? getNoteLabel(items[0]) : getItemLabel(items[0]);
     }
+    if (items.every(i => itemTargetKind(i) === 'table')) return `${count} selected tables`;
     if (items.every(i => i.isAttachment())) return `${count} selected attachments`;
     if (items.every(i => i.isNote())) return `${count} selected notes`;
     return `${count} selected items`;

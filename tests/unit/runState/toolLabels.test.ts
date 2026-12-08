@@ -46,6 +46,17 @@ describe('getToolCallLabel', () => {
             .toBe('Find patent families: Querying the registry');
     });
 
+    it('names find_highlight_passages by its label, else by how many documents it reads', () => {
+        const call = (args: Record<string, unknown>) => toolCall({ tool_name: 'find_highlight_passages', args });
+
+        expect(getToolCallLabel(call({ attachment_ids: ['u-AAAA1111'], request: 'r', label: 'Selecting book highlights' }), 'completed'))
+            .toBe('Finding passages: Selecting book highlights');
+        expect(getToolCallLabel(call({ attachment_ids: ['u-AAAA1111', 'u-BBBB2222'], request: 'r' }), 'completed'))
+            .toBe('Finding passages: 2 papers');
+        expect(getToolCallLabel({ ...call({ attachment_ids: ['u-AAAA1111'] }), progress: 'Processed 1/2 papers' }, 'in_progress'))
+            .toBe('Finding passages: Processed 1/2 papers');
+    });
+
     it('names find_book_chapters', () => {
         const part = toolCall({ tool_name: 'find_book_chapters', args: { book: ['10.1002/9783527677429'] } });
         expect(getToolCallLabel(part, 'completed')).toBe('Book chapters');

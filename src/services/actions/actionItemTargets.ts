@@ -12,27 +12,36 @@
  * - an attachment an action can't take directly is replaced by its regular
  *   parent when the action accepts items.
  *
+ * A research table is a snapshot attachment in Zotero but its own kind here
+ * (`table`): it is a set of papers, not a document to read or annotate, so
+ * file and paper actions never act on it and it never stands in for either.
+ *
  * Must stay React-free: the library context menu (esbuild bundle) uses it.
  */
 
-import type { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
+import { ITEM_TARGET_TYPES, type Action, type ActionTargetType, type ItemTargetType } from '@beaver/agent-core/types/actions';
 import { agentItemFilter } from '../../utils/agentItemSupport';
 import { safeIsInTrash } from '../../utils/zoteroItemUtils';
 import { getReadableContentKind } from '../documentExtraction/attachmentResolution';
+import { isTableAttachment } from '../artifacts/tableItemIdentity';
 
 /** Target kinds an item selection can satisfy. */
-export type ItemTargetKind = 'items' | 'attachment' | 'note';
-
-/** Item kinds in the order a mixed selection resolves its wire target type. */
-const ITEM_TARGET_KINDS: readonly ItemTargetKind[] = ['items', 'attachment', 'note'];
+export type ItemTargetKind = ItemTargetType;
 
 export const isItemTargetKind = (target: ActionTargetType): target is ItemTargetKind =>
-    target === 'items' || target === 'attachment' || target === 'note';
+    (ITEM_TARGET_TYPES as readonly ActionTargetType[]).includes(target);
 
-/** The kind an item counts as on its own, or null when no action can use it. */
+/**
+ * The kind an item counts as on its own, or null when no action can use it.
+ * A table is recognized by its URL, so its `itemData` must be loaded; items
+ * shown in the items tree, a reader or the composer already have it.
+ */
 export function itemTargetKind(item: Zotero.Item): ItemTargetKind | null {
     if (item.isRegularItem()) return agentItemFilter(item) ? 'items' : null;
-    if (item.isAttachment()) return agentItemFilter(item) ? 'attachment' : null;
+    if (item.isAttachment()) {
+        if (!agentItemFilter(item)) return null;
+        return isTableAttachment(item) ? 'table' : 'attachment';
+    }
     if (item.isNote()) return safeIsInTrash(item) === false ? 'note' : null;
     return null;
 }
@@ -124,7 +133,7 @@ export function resolveItemTargets(
         }
     }
     const presentKinds = new Set(resolved.map(itemTargetKind));
-    const targetType = ITEM_TARGET_KINDS.find(kind => accepted.has(kind) && presentKinds.has(kind)) ?? null;
+    const targetType = ITEM_TARGET_TYPES.find(kind => accepted.has(kind) && presentKinds.has(kind)) ?? null;
     return { items: resolved, targetType };
 }
 
@@ -137,7 +146,7 @@ export function resolveItemTargets(
 export type ItemSelectionKinds = Record<ItemTargetKind, boolean>;
 
 export function summarizeItemSelection(items: readonly Zotero.Item[]): ItemSelectionKinds {
-    const kinds: ItemSelectionKinds = { items: false, attachment: false, note: false };
+    const kinds: ItemSelectionKinds = { items: false, attachment: false, note: false, table: false };
     for (const item of items) {
         const kind = itemTargetKind(item);
         if (!kind) continue;
@@ -165,7 +174,8 @@ function countDistinctItems(items: readonly Zotero.Item[]): number {
 
 /**
  * Whether an item selection offers this action: the action acts on something
- * in it, and an action for several items (`multipleItems`) acts on two or more.
+ * in it, and an action for several items (`multipleItems`) acts on two or more,
+ * or on a table, which holds several papers.
  * `kinds` is `summarizeItemSelection(items)`, computed once per selection.
  */
 export function offersActionForItems(
@@ -174,10 +184,11 @@ export function offersActionForItems(
     items: readonly Zotero.Item[],
 ): boolean {
     if (!actsOnSelection(action.targets, kinds)) return false;
-    return !action.multipleItems || countDistinctItems(resolveItemTargets(action.targets, items).items) >= 2;
+    if (!action.multipleItems || (kinds.table && action.targets.includes('table'))) return true;
+    return countDistinctItems(resolveItemTargets(action.targets, items).items) >= 2;
 }
 
 /** Whether a selection offers anything an action could act on. */
 export function hasItemTargets(kinds: ItemSelectionKinds): boolean {
-    return kinds.items || kinds.attachment || kinds.note;
+    return kinds.items || kinds.attachment || kinds.note || kinds.table;
 }

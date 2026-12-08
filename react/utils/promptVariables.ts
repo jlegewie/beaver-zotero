@@ -30,7 +30,7 @@ import { currentReaderAttachmentAtom } from '../atoms/messageComposition';
 import { selectedZoteroItemsAtom, currentNoteItemAtom, libraryViewAtom } from '../atoms/zoteroContext';
 import { MAX_ACTION_ITEMS } from '../constants/selectionLimits';
 import { collectionTargetSelection } from './actionVisibility';
-import { resolveItemTargets } from '../../src/services/actions/actionItemTargets';
+import { itemTargetKind, resolveItemTargets } from '../../src/services/actions/actionItemTargets';
 import { ActionTargetType } from '@beaver/agent-core/types/actions';
 import { CollectionReference } from '@beaver/agent-core/types/zotero';
 import { collectionToReference, isTargetInLibraries, viewToAttachment } from './zoteroReferences';
@@ -239,6 +239,26 @@ function isActionableItem(item: Zotero.Item): boolean {
 }
 
 /**
+ * What a paper, file or table action acts on: the file open in a reader or
+ * the table open in a Beaver tab, else the library selection. While a file or
+ * table is open it is the item context, so an action on the other kind gets no
+ * items rather than the library selection behind the tab.
+ */
+function itemTargetContext(kind: 'items' | 'attachment' | 'table'): TargetTypeContext {
+    const open = store.get(currentReaderAttachmentAtom);
+    const openKind = open ? itemTargetKind(open) : null;
+    if (!open || !openKind) {
+        // Library context: the selected items of this kind, with a paper and
+        // its file standing in for each other
+        return { items: selectedItemTargets(kind), collections: [] };
+    }
+    if ((openKind === 'table') !== (kind === 'table')) return { items: [], collections: [] };
+    // An item action on an open file attaches its paper too
+    const parent = kind === 'items' ? open.parentItem : undefined;
+    return { items: parent ? [parent, open] : [open], collections: [] };
+}
+
+/**
  * The selected collections as wire references, following the shared
  * {@link collectionTargetSelection} rule: empty unless the collections-tree
  * selection is nothing but collections and collection-like views. Collections
@@ -269,33 +289,16 @@ function selectedViewAttachments(): ViewAttachment[] {
 }
 
 /** The selected items an action of this kind acts on (see `resolveItemTargets`). */
-function selectedItemTargets(kind: 'items' | 'attachment'): Zotero.Item[] {
+function selectedItemTargets(kind: 'items' | 'attachment' | 'table'): Zotero.Item[] {
     return resolveItemTargets([kind], store.get(selectedZoteroItemsAtom)).items.slice(0, MAX_ACTION_ITEMS);
 }
 
 function resolveTargetTypeContext(targetType: ActionTargetType): TargetTypeContext {
     switch (targetType) {
-        case 'items': {
-            // Reader context: parent item + attachment (only if supported)
-            const readerAttachment = store.get(currentReaderAttachmentAtom);
-            if (readerAttachment && isActionableItem(readerAttachment)) {
-                const parent = readerAttachment.parentItem;
-                return { items: parent ? [parent, readerAttachment] : [readerAttachment], collections: [] };
-            }
-            // Library context: the selected papers, with a selected file
-            // standing in for its parent
-            return { items: selectedItemTargets('items'), collections: [] };
-        }
-        case 'attachment': {
-            // Reader context: attachment open in reader (only if supported)
-            const readerAttachment = store.get(currentReaderAttachmentAtom);
-            if (readerAttachment && isActionableItem(readerAttachment)) {
-                return { items: [readerAttachment], collections: [] };
-            }
-            // Library context: the selected files, with a selected paper
-            // standing in for its best readable file
-            return { items: selectedItemTargets('attachment'), collections: [] };
-        }
+        case 'items':
+        case 'attachment':
+        case 'table':
+            return itemTargetContext(targetType);
         case 'collection': {
             // Attach every selected collection, saved search and view, so an
             // action launched over a multi-row selection reaches the model with

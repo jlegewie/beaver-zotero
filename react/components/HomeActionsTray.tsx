@@ -17,6 +17,7 @@ import { openPreferencesWindow } from "../ui/openPreferencesWindow";
 function appliesToFilter(group: ActionGroup): AppliesToFilter {
     if (group.id === 'collection') return 'collection';
     if (group.id === 'note' || group.notesOnly) return 'note';
+    if (group.tablesOnly) return 'table';
     return 'items';
 }
 

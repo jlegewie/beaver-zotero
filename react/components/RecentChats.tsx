@@ -23,11 +23,9 @@ import Button from '@beaver/agent-ui/primitives/Button';
 import { useHistoryKind } from '../hooks/useTableList';
 import HistoryKindToggle from './tableList/HistoryKindToggle';
 import RecentTables, { HistoryFooterContext, type ContextNoun } from './tableList/RecentTables';
-import { isTableAttachment } from '../../src/services/artifacts/tableItemIdentity';
 import RecentRowsPlaceholder from './RecentRowsPlaceholder';
 
 const MAX_RECENT = 3;
-type ContextType = 'recent' | 'file' | 'note';
 
 const RecentChats: React.FC = () => {
     const surfaceWindow = useSurfaceWindow();
@@ -69,11 +67,8 @@ const RecentChats: React.FC = () => {
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
     const threads = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
-    const contextType: ContextType = useItems ? ctx?.source === 'reader' ? 'file' : 'note' : 'recent';
     /** What the open tab is, when its chats or tables could be listed: the rows say whether they are its own. */
-    const contextNoun: ContextNoun | null = !ctx ? null
-        : isTableAttachment(ctx.item) ? 'table'
-        : ctx.source === 'reader' ? 'file' : 'note';
+    const contextNoun: ContextNoun | null = !ctx ? null : ctx.source === 'reader' ? 'file' : ctx.source;
     const fetchError = activeView.error;
     const isLoaded = activeView.status === 'ready' || activeView.status === 'error';
     const isFetching = activeView.status === 'loading';
@@ -128,7 +123,7 @@ const RecentChats: React.FC = () => {
         setIsThreadListView(true);
     };
 
-    const handleViewAll = () => openFullList(contextType === 'file' || contextType === 'note');
+    const handleViewAll = () => openFullList(useItems);
 
     if (kind === 'tables' && tables) {
         return (
@@ -152,10 +147,7 @@ const RecentChats: React.FC = () => {
         if (isLoaded && threads.length === 0 && !isFetching && !fetchError) return null;
     }
 
-    const contextLabel = contextType === 'file' ? 'Related to this file'
-        : contextType === 'note' ? 'Related to this note'
-        : null;
-    const headerLabel = contextLabel ?? 'Recent';
+    const headerLabel = useItems && contextNoun ? `Related to this ${contextNoun}` : 'Recent';
     const spinner = isFetching && threads.length > 0 ? <Spinner size={11} /> : null;
 
     return (
@@ -166,7 +158,7 @@ const RecentChats: React.FC = () => {
                         <HistoryKindToggle kind="chats" onChange={setKind} icons className="recent-chats-label" />
                         <HistoryFooterContext
                             noun={contextNoun}
-                            related={contextType !== 'recent'}
+                            related={useItems}
                             trailing={spinner}
                         />
                     </>

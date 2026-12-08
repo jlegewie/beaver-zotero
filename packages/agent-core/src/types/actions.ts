@@ -8,8 +8,9 @@
  * An action declares the kinds of context it accepts via `targets` (a set of
  * target types). Visibility is an OR over the set: the action shows whenever
  * at least one eligible item of an accepted kind is in context, where a paper
- * and its file stand in for each other. Only `targets` decides where an action
- * appears; `category` sets its icon. At invocation a single *resolved* target
+ * and its file stand in for each other. A research table is its own kind
+ * (`table`): it never stands in for a paper or a file. Only `targets` decides
+ * where an action appears; `category` sets its icon. At invocation a single *resolved* target
  * type is chosen by the entry point (actions tray, slash-menu group, context
  * menu) and carried on the pill / wire — the list exists only at the
  * declaration layer.
@@ -25,7 +26,14 @@ import type { BeaverClientType } from "../protocol/agentProtocol";
 // Core types
 // ---------------------------------------------------------------------------
 
-export type ActionTargetType = "items" | "attachment" | "note" | "collection" | "global";
+export type ActionTargetType = "items" | "attachment" | "note" | "table" | "collection" | "global";
+
+/** Target types an item satisfies, in the order a selection of several kinds
+ *  resolves the one target type sent with an action. */
+export const ITEM_TARGET_TYPES = ["items", "attachment", "note", "table"] as const satisfies readonly ActionTargetType[];
+
+/** A target type an item satisfies. */
+export type ItemTargetType = (typeof ITEM_TARGET_TYPES)[number];
 
 /**
  * Clients an action can run in. An action is only usable in a client listed
@@ -240,6 +248,8 @@ export interface AppliesTo {
     /** Items only through a file (`attachment` without `items`). */
     needsFile: boolean;
     notes: boolean;
+    /** Research tables (`table`). */
+    tables: boolean;
     collections: boolean;
     /** General: needs no selection (`global`). */
     general: boolean;
@@ -252,6 +262,7 @@ export function appliesToFromTargets(targets: readonly ActionTargetType[]): Appl
         items: acceptsItems || acceptsFiles,
         needsFile: acceptsFiles && !acceptsItems,
         notes: targets.includes('note'),
+        tables: targets.includes('table'),
         collections: targets.includes('collection'),
         general: targets.includes('global'),
     };
@@ -270,6 +281,7 @@ export function targetsFromAppliesTo(choice: AppliesTo, previous: readonly Actio
         else targets.push('items', 'attachment');
     }
     if (choice.notes) targets.push('note');
+    if (choice.tables) targets.push('table');
     if (choice.collections) targets.push('collection');
     if (choice.general || targets.length === 0) targets.push('global');
     return targets;
@@ -281,17 +293,19 @@ export function appliesToLabel(targets: readonly ActionTargetType[], multipleIte
     const parts: string[] = [];
     if (choice.items) parts.push(`${choice.needsFile ? 'Item files' : 'Items'}${multipleItems ? ' (2+)' : ''}`);
     if (choice.notes) parts.push('Notes');
+    if (choice.tables) parts.push('Tables');
     if (choice.collections) parts.push('Collections');
     if (choice.general || parts.length === 0) parts.push('General');
     return parts.join(' · ');
 }
 
 /** "Applies to" values the Actions preferences list can filter by. */
-export type AppliesToFilter = 'items' | 'note' | 'collection' | 'global';
+export type AppliesToFilter = 'items' | 'note' | 'table' | 'collection' | 'global';
 
 export const APPLIES_TO_FILTER_LABELS: Record<AppliesToFilter, string> = {
     items: 'Items',
     note: 'Notes',
+    table: 'Tables',
     collection: 'Collections',
     global: 'General',
 };
@@ -302,13 +316,7 @@ export const matchesAppliesToFilter = (targets: readonly ActionTargetType[], fil
 
 /** Targets for a new action created under an "Applies to" filter. */
 export const targetsForAppliesToFilter = (filter: AppliesToFilter): ActionTargetType[] =>
-    targetsFromAppliesTo({
-        items: filter === 'items',
-        needsFile: false,
-        notes: filter === 'note',
-        collections: filter === 'collection',
-        general: filter === 'global',
-    });
+    filter === 'items' ? ['items', 'attachment'] : [filter];
 
 /** A request to pre-filter the Actions preferences list (and so the defaults
  *  of an action added there). */
@@ -326,7 +334,7 @@ export interface ActionsListFilter {
 // writers always persist `targets`.
 // ---------------------------------------------------------------------------
 
-const VALID_TARGET_TYPES: Set<string> = new Set(["items", "attachment", "note", "collection", "global"]);
+const VALID_TARGET_TYPES: Set<string> = new Set(["items", "attachment", "note", "table", "collection", "global"]);
 
 /** Shape only. Rejecting an unknown value would drop the action on save. */
 const isValidCategory = (value: unknown): boolean =>

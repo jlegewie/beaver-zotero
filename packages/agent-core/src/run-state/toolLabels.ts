@@ -156,7 +156,9 @@ export function getToolResultLabelSuffix(
     switch (view.view_type) {
         case 'item_list': {
             const n = view.items.length;
-            return n ? ` (${plural(n, 'result')})` : null;
+            // The passage finder's rows are the documents it read, not passages.
+            const noun = toolName === 'find_highlight_passages' ? 'document' : 'result';
+            return n ? ` (${plural(n, noun)})` : null;
         }
         case 'collection_list': {
             const n = view.total_count;
@@ -847,8 +849,9 @@ function computeMainLabel(
             return baseLabel;
         }
 
-        // === Extract tool ===
-        case 'extract': {
+        // === Extract and passage finder (both fan out over attachments) ===
+        case 'extract':
+        case 'find_highlight_passages': {
             const attachmentIds = args.attachment_ids as string[] | undefined;
             const count = Array.isArray(attachmentIds) ? attachmentIds.length : 0;
             const label = args.label as string | undefined;
