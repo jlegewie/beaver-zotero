@@ -36,6 +36,7 @@ import {
     TextAlignLeftIcon,
     DocumentValidationIcon,
     FolderDetailIcon,
+    FolderIcon,
     FolderAddIcon,
     DatabaseIcon,
     IdeaIcon,
@@ -134,6 +135,8 @@ const TOOL_ICONS: Record<string, IconComponent> = {
 
     // Organize items tool
     organize_items: TaskDoneIcon,
+    edit_item_tags: TagIcon,
+    edit_item_collections: FolderIcon,
 
     // Tag and collection management (matches getAgentActionToolIcon)
     manage_tags: TagIcon,
@@ -316,6 +319,8 @@ export const ToolCallPartView: React.FC<ToolCallPartViewProps> = ({ part, runId,
         part.tool_name === 'edit_annotations' ||
         part.tool_name === 'delete_annotations' ||
         part.tool_name === 'organize_items' ||
+        part.tool_name === 'edit_item_tags' ||
+        part.tool_name === 'edit_item_collections' ||
         part.tool_name === 'merge_items' ||
         part.tool_name === 'manage_tags' ||
         part.tool_name === 'manage_collections' ||

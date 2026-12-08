@@ -6,8 +6,6 @@ import HomeLauncher from "../HomeLauncher";
 import HomeActionsTray from "../HomeActionsTray";
 import { showActionsTrayAtom } from "../../atoms/actions";
 import FeatureCreditsCard from "../featureCredits/FeatureCreditsCard";
-import FeatureCreditsTeaser from "../featureCredits/FeatureCreditsTeaser";
-import { featureCreditEntriesAtom, featureCreditsCardVisibleAtom, featureCreditsTeaserVisibleAtom } from "../../atoms/featureCredits";
 import { isCreditsFirstRunAtom } from "../../atoms/firstRun";
 import { activeFeatureTaskAtom } from "../../atoms/featureCreditRuns";
 import InputArea from "../input/InputArea";
@@ -48,26 +46,17 @@ const AllLibrariesExcludedMessage = () => (
 const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
     const allLibrariesExcluded = useAtomValue(allLibrariesExcludedAtom);
     const showActionsTray = useAtomValue(showActionsTrayAtom);
-    const featureCreditsVisible = useAtomValue(featureCreditsCardVisibleAtom);
-    const featureCreditEntries = useAtomValue(featureCreditEntriesAtom);
     const activeFeatureTask = useAtomValue(activeFeatureTaskAtom);
-    const featureCreditsTeaserVisible = useAtomValue(featureCreditsTeaserVisibleAtom);
     const isCreditsFirstRun = useAtomValue(isCreditsFirstRunAtom);
     // An attached research table Beaver can only read takes the tray under
-    // the input from the feature-credit list or line. Not from a setup card,
-    // which says itself which model its task needs.
+    // the input. Not from a feature-credit setup card, which says itself which
+    // model its task needs.
     const showTableNotice = useAtomValue(tablePlusToolsNoticeAtom) !== null && !activeFeatureTask;
-    // A setup card stays while its task is open, even if the list is dismissed.
-    const showFeatureCredits = !allLibrariesExcluded && !showTableNotice && (featureCreditsVisible || !!activeFeatureTask);
-    // Someone who already uses Beaver first gets one line that leads to the
-    // card, with the launcher and recent chats still on screen.
-    const showTeaser = showFeatureCredits && featureCreditsTeaserVisible && !activeFeatureTask;
-    // The card takes the place of the launcher and recent chats while it is
-    // on screen (it renders nothing without tasks); the header's history
-    // button still lists them.
-    const trayOnScreen = showFeatureCredits && !!featureCreditEntries;
-    const cardOnScreen = trayOnScreen && !showTeaser;
-    const showRecentChats = !isWindow && !cardOnScreen;
+    // A feature-credit task's setup card (opened from a home button with a
+    // reward) takes the tray, and the place of the launcher and recent chats;
+    // the header's history button still lists them.
+    const setupOnScreen = !allLibrariesExcluded && !!activeFeatureTask;
+    const showRecentChats = !isWindow && !setupOnScreen;
 
     // Beta versions use a pre-release tag (e.g. "0.20.0-beta.1")
     const isBeta = /-beta\.\d+$/.test(Zotero.Beaver?.pluginVersion ?? "");
@@ -78,7 +67,7 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
             className="display-flex flex-col flex-1 min-h-0"
         >
             {/* Scrollable top section */}
-            <div className={`display-flex flex-col flex-1 overflow-y-auto scrollbar px-3 pt-4 ${cardOnScreen ? 'pb-3' : ''}`}>
+            <div className={`display-flex flex-col flex-1 overflow-y-auto scrollbar px-3 pt-4 ${setupOnScreen ? 'pb-3' : ''}`}>
                 <div className="display-flex flex-col flex-1 gap-4 beaver-content-column">
                     <PaymentPastDueBanner />
                     <PlanEndingBanner />
@@ -87,29 +76,29 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
                     <div className="flex-1" style={{ minHeight: '2vh', maxHeight: isWindow ? '18vh' : '4vh' }} />
 
                     {/* Greeting. A feature-credits first run welcomes the new
-                        user to the task list under the input. */}
+                        user to the action buttons and their rewards. */}
                     <div className="text-2xl font-semibold text-center p-2">
                         {isCreditsFirstRun ? 'Welcome! Where should we start?' : 'How can I help you?'}
                     </div>
 
-                    {/* Input area, with at most one tray tucked under it.
-                        Feature-credit tasks take the launcher's place; the
-                        table notice and the feature-credit trays take
+                    {/* Input area, with at most one tray tucked under it. The
+                        table notice and a feature-credit setup card take
                         precedence over the actions tray. */}
                     <div className="home-composer-dock">
                         <DragDropWrapper>
                             <InputArea inputRef={inputRef} verticalPosition="below" hideTablePlusToolsNotice />
                         </DragDropWrapper>
                         {showTableNotice && <TablePlusToolsNotice placement="tray" />}
-                        {showFeatureCredits && (showTeaser ? <FeatureCreditsTeaser /> : <FeatureCreditsCard />)}
-                        {showActionsTray && !allLibrariesExcluded && !showTableNotice && !trayOnScreen && <HomeActionsTray />}
+                        {setupOnScreen && <FeatureCreditsCard />}
+                        {showActionsTray && !allLibrariesExcluded && !showTableNotice && !setupOnScreen && <HomeActionsTray />}
                     </div>
 
-                    {/* Action launcher — category row + expandable panels */}
+                    {/* Action launcher — one button per home-screen action,
+                        under a caption on the feature-credit rewards some carry */}
                     {allLibrariesExcluded ? (
                         <AllLibrariesExcludedMessage />
                     ) : (
-                        !cardOnScreen && <HomeLauncher />
+                        !setupOnScreen && <HomeLauncher />
                     )}
 
                     {/* Bottom spacer */}

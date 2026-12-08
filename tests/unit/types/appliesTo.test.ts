@@ -40,6 +40,8 @@ describe('"Applies to" model', () => {
         expect(appliesToLabel(['attachment'])).toBe('Item files');
         expect(appliesToLabel(['items', 'collection'])).toBe('Items · Collections');
         expect(appliesToLabel(['items', 'collection', 'global'])).toBe('Items · Collections · General');
+        expect(appliesToLabel(['items', 'collection'], true)).toBe('Items (2+) · Collections');
+        expect(appliesToLabel(['collection'], true)).toBe('Collections');
     });
 
     it('filters Items to cover both papers and files', () => {

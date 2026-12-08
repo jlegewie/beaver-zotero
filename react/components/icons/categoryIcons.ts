@@ -15,8 +15,12 @@ const CATEGORY_ICON_ENTRIES = {
 const CATEGORY_ICONS = new Map<string, IconComponent>(Object.entries(CATEGORY_ICON_ENTRIES));
 
 /**
- * The icon for an action's category — the same one the homepage category
- * buttons use. Zap for no category or one this build doesn't know.
+ * The icon for an action's category. Zap for no category or one this build
+ * doesn't know.
  */
 export const categoryIcon = (category: ActionCategory | undefined): IconComponent =>
     (category && CATEGORY_ICONS.get(category)) || ZapIcon;
+
+/** The icon for an action: its own, if it has one, otherwise its category's.
+ *  Shared with the /command hover card so every surface agrees. */
+export { actionIcon } from '@beaver/agent-ui/chat/actionPopup';

@@ -124,3 +124,17 @@ describe('manage_tags no-op results', () => {
         expect(isNotFoundWriteReturn(null)).toBe(false);
     });
 });
+
+describe('item edit no-op results', () => {
+    const itemEdit = (content: Record<string, unknown>) => toolReturn({ tool_name: 'edit_item_tags', content });
+
+    it('treats an applied call that changed no item as no change', () => {
+        expect(isEmptyWriteReturn(itemEdit({ status: 'applied', item_count: 0, unchanged_items: ['u-AAAA2222'] }))).toBe(true);
+    });
+
+    it('keeps calls that changed, failed, or wait for the user', () => {
+        expect(isEmptyWriteReturn(itemEdit({ status: 'applied', item_count: 2 }))).toBe(false);
+        expect(isEmptyWriteReturn(itemEdit({ status: 'applied', item_count: 0, skipped_items: ['u-AAAA2222'] }))).toBe(false);
+        expect(isEmptyWriteReturn(itemEdit({ status: 'pending', item_count: 0 }))).toBe(false);
+    });
+});

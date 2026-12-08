@@ -2,27 +2,36 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
 
 const staged = vi.hoisted(() => [] as unknown[]);
+// What staging returns: false when every bound item was turned away.
+const staging = vi.hoisted(() => ({ succeeds: true }));
 vi.mock('../../../react/atoms/actions', async () => {
     const { atom } = await import('jotai');
     return {
         stageActionPillAtom: atom(null, (_get, _set, payload: unknown) => {
             staged.push(payload);
-            return true;
+            return staging.succeeds;
         }),
     };
 });
 const selectedModels = vi.hoisted(() => [] as unknown[]);
+const modelAtoms = vi.hoisted(() => ({} as Record<string, unknown>));
 vi.mock('../../../react/atoms/models', async () => {
     const { atom } = await import('jotai');
     const beaverDefaultModelAtom = atom({ id: 'beaver-default', allow_app_key: true });
+    // The selected model; Beaver's when its id is `beaver-default`.
+    const selectedModelAtom = atom<{ id: string } | null>({ id: 'beaver-default' });
+    modelAtoms.selectedModelAtom = selectedModelAtom;
     return {
         beaverDefaultModelAtom,
-        isUsingBeaverCreditsAtom: atom(true),
-        updateSelectedModelAtom: atom(null, (_get, _set, model: unknown) => {
+        selectedModelAtom,
+        isUsingBeaverCreditsAtom: atom((get) => get(selectedModelAtom)?.id === 'beaver-default'),
+        updateSelectedModelAtom: atom(null, (_get, set, model: { id: string }) => {
             selectedModels.push(model);
+            set(selectedModelAtom, model);
         }),
-        selectBeaverModelAtom: atom(null, (get) => {
+        selectBeaverModelAtom: atom(null, (get, set) => {
             selectedModels.push({ ...get(beaverDefaultModelAtom), access_mode: 'app_key' });
+            set(selectedModelAtom, { id: 'beaver-default' });
             return true;
         }),
     };
@@ -36,8 +45,13 @@ vi.mock('../../../react/utils/sourceUtils', () => ({ getDisplayNameFromItem: () 
 vi.mock('../../../src/utils/libraryIdentity', () => ({ resolveLibraryRef: () => 1 }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-import { leaveFeatureTaskAtom, startFeatureTaskAtom } from '../../../react/atoms/featureCredits';
-import { activeFeatureTaskAtom } from '../../../react/atoms/featureCreditRuns';
+import { endFeatureTaskSetupAtom, leaveFeatureTaskAtom, startFeatureTaskAtom } from '../../../react/atoms/featureCredits';
+import {
+    activeFeatureTaskAtom,
+    featureTaskSwitchedModelAtom,
+    keepFeatureTaskModelAtom,
+    watchFeatureCreditGrants,
+} from '../../../react/atoms/featureCreditRuns';
 import {
     automaticMessageCollectionsAtom,
     automaticMessageItemKeysAtom,
@@ -46,9 +60,12 @@ import {
     currentMessageContentAtom,
     currentMessageItemsAtom,
     currentMessagePillsAtom,
+    currentMessageViewsAtom,
     pendingPillInsertsAtom,
     readerActionContextAtom,
+    stagedCommandAttachmentsAtom,
 } from '../../../react/atoms/messageComposition';
+import { messageAttachmentKey } from '@beaver/agent-core/types/attachments/apiTypes';
 
 const pill = (actionId: string) => ({ actionId, commandName: actionId.replace(/^builtin-/, ''), title: actionId });
 
@@ -56,6 +73,7 @@ describe('startFeatureTaskAtom', () => {
     beforeEach(() => {
         staged.length = 0;
         selectedModels.length = 0;
+        staging.succeeds = true;
     });
 
     it('stages the task action and opens its setup card', () => {
@@ -75,14 +93,6 @@ describe('startFeatureTaskAtom', () => {
         })]);
     });
 
-    it('attaches the collection the task should work on, once', () => {
-        const store = createStore();
-        const collection = { library_id: 1, zotero_key: 'COLL0001', name: 'School choice', parent_key: null };
-        store.set(startFeatureTaskAtom, { key: 'research_table', collection });
-        store.set(startFeatureTaskAtom, { key: 'research_table', collection });
-        expect(store.get(currentMessageCollectionsAtom)).toEqual([collection]);
-    });
-
     it('keeps its own /command, and only sets its text when an example is picked', () => {
         const store = createStore();
         store.set(currentMessagePillsAtom, [pill('builtin-tidy-up')]);
@@ -93,17 +103,37 @@ describe('startFeatureTaskAtom', () => {
         expect(staged).toEqual([{ actionId: 'builtin-tidy-up', targetWindow: undefined, argumentText: 'tag my untagged papers' }]);
     });
 
-    it("has a picked example's topic placeholder selected, so typing replaces it", () => {
+    it('stages a home button\'s action on what the button binds, in place of every other /command', () => {
         const store = createStore();
-        store.set(startFeatureTaskAtom, {
-            key: 'literature_review',
-            argumentText: 'Background on [your topic] for a grant proposal',
-        });
-        expect(staged).toEqual([expect.objectContaining({
-            actionId: 'builtin-collection-literature-review',
-            argumentText: 'Background on [your topic] for a grant proposal',
-            selectText: '[your topic]',
-        })]);
+        const paper = { key: 'PAPER001', libraryID: 1, id: 7 } as unknown as Zotero.Item;
+        const binding = { targetType: 'items' as const, items: [paper], selectionCap: { kept: 1, total: 2 } };
+        store.set(startFeatureTaskAtom, { key: 'research_table', binding });
+        expect(store.get(activeFeatureTaskAtom)).toBe('research_table');
+        expect(staged).toEqual([{
+            actionId: 'builtin-research-table',
+            targetType: 'items',
+            contextOverride: { items: [paper], collections: [] },
+            targetWindow: undefined,
+            replaceStaged: true,
+            selectionCap: { kept: 1, total: 2 },
+        }]);
+    });
+
+    it('stages a home button\'s action again when its /command is already in the chat input', () => {
+        const store = createStore();
+        store.set(currentMessagePillsAtom, [pill('builtin-find-papers')]);
+        store.set(startFeatureTaskAtom, { key: 'start_project', binding: { targetType: 'global' } });
+        expect(staged).toEqual([expect.objectContaining({ actionId: 'builtin-find-papers', targetType: 'global', replaceStaged: true })]);
+        expect(store.get(activeFeatureTaskAtom)).toBe('start_project');
+    });
+
+    it('opens no setup when nothing could be staged, and puts the model back', () => {
+        const store = createStore();
+        store.set(modelAtoms.selectedModelAtom as never, { id: 'gpt-own-key' } as never);
+        staging.succeeds = false;
+        expect(store.set(startFeatureTaskAtom, { key: 'research_table', binding: { targetType: 'items', items: [] } })).toBe(false);
+        expect(store.get(activeFeatureTaskAtom)).toBeNull();
+        expect(store.get(modelAtoms.selectedModelAtom as never)).toEqual({ id: 'gpt-own-key' });
     });
 
     it('does nothing for a task this client does not know', () => {
@@ -119,6 +149,82 @@ describe('startFeatureTaskAtom', () => {
         expect(selectedModels).toEqual([{ id: 'beaver-default', allow_app_key: true, access_mode: 'app_key' }]);
         store.set(startFeatureTaskAtom, { key: 'annotate', argumentText: 'Highlight key passages' });
         expect(selectedModels).toHaveLength(1);
+    });
+
+    describe('the model a task switches away from', () => {
+        const ownKey = { id: 'gpt-own-key' };
+        const withOwnKey = () => {
+            const store = createStore();
+            store.set(modelAtoms.selectedModelAtom as never, ownKey as never);
+            return store;
+        };
+        const selected = (store: ReturnType<typeof createStore>) => store.get(modelAtoms.selectedModelAtom as never);
+
+        it('comes back when the user leaves the setup without sending', () => {
+            const store = withOwnKey();
+            store.set(startFeatureTaskAtom, { key: 'organize' });
+            expect(selected(store)).toEqual({ id: 'beaver-default' });
+            expect(store.get(featureTaskSwitchedModelAtom)).toBe(true);
+            store.set(leaveFeatureTaskAtom);
+            expect(selected(store)).toEqual(ownKey);
+            expect(store.get(featureTaskSwitchedModelAtom)).toBe(false);
+        });
+
+        it('comes back from a second task started in the same chat input', () => {
+            const store = withOwnKey();
+            store.set(startFeatureTaskAtom, { key: 'organize' });
+            store.set(startFeatureTaskAtom, { key: 'research_table' });
+            store.set(endFeatureTaskSetupAtom);
+            expect(selected(store)).toEqual(ownKey);
+        });
+
+        it('comes back when another chat replaces the unsent setup, and stays once it was sent', () => {
+            const left = withOwnKey();
+            const unwatch = watchFeatureCreditGrants(left);
+            left.set(startFeatureTaskAtom, { key: 'organize' });
+            // Opening another chat resets the chat input.
+            left.set(composerResetTokenAtom, left.get(composerResetTokenAtom) + 1);
+            expect(selected(left)).toEqual(ownKey);
+            unwatch();
+
+            const sent = withOwnKey();
+            const unwatchSent = watchFeatureCreditGrants(sent);
+            sent.set(startFeatureTaskAtom, { key: 'organize' });
+            // Sending marks the model kept, then resets the chat input.
+            sent.set(keepFeatureTaskModelAtom);
+            sent.set(composerResetTokenAtom, sent.get(composerResetTokenAtom) + 1);
+            sent.set(endFeatureTaskSetupAtom);
+            expect(selected(sent)).toEqual({ id: 'beaver-default' });
+            unwatchSent();
+        });
+
+        it('is not put back after the selection was cleared, as signing in to another account does', () => {
+            const store = withOwnKey();
+            const unwatch = watchFeatureCreditGrants(store);
+            store.set(startFeatureTaskAtom, { key: 'organize' });
+            // The account change clears the selected model, then the chat input.
+            store.set(modelAtoms.selectedModelAtom as never, null as never);
+            store.set(composerResetTokenAtom, store.get(composerResetTokenAtom) + 1);
+            expect(selected(store)).toBeNull();
+            unwatch();
+        });
+
+        it('never replaces a model the user picked since', () => {
+
+            const picked = withOwnKey();
+            picked.set(startFeatureTaskAtom, { key: 'organize' });
+            picked.set(modelAtoms.selectedModelAtom as never, { id: 'claude-own-key' } as never);
+            picked.set(leaveFeatureTaskAtom);
+            expect(selected(picked)).toEqual({ id: 'claude-own-key' });
+        });
+
+        it('is not recorded for someone already on the Beaver model', () => {
+            const store = createStore();
+            store.set(startFeatureTaskAtom, { key: 'organize' });
+            expect(store.get(featureTaskSwitchedModelAtom)).toBe(false);
+            store.set(leaveFeatureTaskAtom);
+            expect(selected(store)).toEqual({ id: 'beaver-default' });
+        });
     });
 
     describe('attachments taken from the Zotero selection', () => {
@@ -145,6 +251,13 @@ describe('startFeatureTaskAtom', () => {
                 expect(store.get(currentMessageCollectionsAtom).map((c) => c.zotero_key)).toEqual(['PICKED']);
                 expect(store.get(automaticMessageCollectionsAtom)).toEqual([]);
             }
+        });
+
+        it('stay when a home button starts the task: its binding decides what is attached', () => {
+            const store = withSelection();
+            store.set(startFeatureTaskAtom, { key: 'research_table', binding: {} });
+            expect(store.get(currentMessageItemsAtom).map((i) => i.key)).toEqual(['SELECTED', 'ADDED']);
+            expect(store.get(automaticMessageCollectionsAtom)).toHaveLength(1);
         });
 
         it('stay for annotating, where a selected paper is the input', () => {
@@ -175,14 +288,6 @@ describe('leaveFeatureTaskAtom', () => {
         expect(store.get(currentMessagePillsAtom)).toEqual([]);
     });
 
-    it('replaces the one-line prompt with the task list for good', () => {
-        prefs.clear();
-        const store = storeWith('/color-code ', [colorCode]);
-        expect(prefs.has('featureCreditsTeaserDone')).toBe(false);
-        store.set(leaveFeatureTaskAtom);
-        expect(prefs.get('featureCreditsTeaserDone')).toBe(true);
-    });
-
     it('leaves the attachments\' reader context and files being attached alone', () => {
         const store = storeWith('/color-code ', [colorCode]);
         const context = { item: { id: 1 } as Zotero.Item, selection: null };
@@ -192,6 +297,19 @@ describe('leaveFeatureTaskAtom', () => {
         expect(store.get(currentMessagePillsAtom)).toEqual([]);
         expect(store.get(readerActionContextAtom)).toBe(context);
         expect(store.get(composerResetTokenAtom)).toBe(token);
+    });
+
+    it('takes back what the /command attached, and keeps what the user attached', () => {
+        const store = storeWith('/color-code ', [colorCode]);
+        const unfiled = { type: 'special_collection' as const, special_collection: 'unfiled', library_id: 1, library_ref: 'u', name: 'Unfiled Items' };
+        const search = { type: 'saved_search' as const, zotero_key: 'SEARCH01', library_id: 1, library_ref: 'u', name: 'Mine' };
+        store.set(currentMessageViewsAtom, [unfiled, search] as never);
+        store.set(stagedCommandAttachmentsAtom, {
+            'builtin-color-code': { items: [], collections: [], views: [messageAttachmentKey(unfiled as never)] },
+        });
+        store.set(leaveFeatureTaskAtom);
+        expect(store.get(currentMessageViewsAtom)).toEqual([search]);
+        expect(store.get(stagedCommandAttachmentsAtom)).toEqual({});
     });
 
     it('keeps the /command with text the user typed', () => {

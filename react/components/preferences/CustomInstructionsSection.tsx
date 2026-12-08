@@ -55,12 +55,13 @@ const CustomInstructionsSection: React.FC = () => {
             <SectionLabel>Reader Explain Prompt</SectionLabel>
             <div className="text-base font-color-secondary mb-2" style={{ paddingLeft: '2px' }}>
                 The prompt sent when you click "Explain" on selected text or annotations in the PDF reader.
+                Replies to the default prompt use your Language for Actions (on the Actions page); a changed prompt is answered in the language you write it in.
             </div>
             <div className="custom-prompt-card" style={{ cursor: 'default' }}>
                 <textarea
                     value={readerExplainPrompt}
                     onChange={handleReaderExplainPromptChange}
-                    placeholder="Explain the selected passage from this paper in plain language..."
+                    placeholder="Explain the selected passage or annotation(s) from this paper in plain language..."
                     aria-label="Reader explain prompt"
                     rows={4}
                     className="chat-input custom-prompt-edit-textarea text-base"

@@ -1,3 +1,4 @@
+import { countItemEditTargets, type ItemEditsView } from '@beaver/agent-core/run-state/toolResultViews';
 import { withMergeChoicesForDisplay } from '../../../atoms/mergeItemsChoices';
 import { getHostWindow } from '../../../runtime/windowRuntime';
 import React from 'react';
@@ -12,6 +13,7 @@ import {
     PropertyEditIcon,
     FolderAddIcon,
     FolderDetailIcon,
+    FolderIcon,
     TaskDoneIcon,
     TagIcon,
     BookCopyIcon,
@@ -354,6 +356,8 @@ export function getAgentActionToolIcon(toolName: string): React.FC<React.SVGProp
     if (toolName === 'edit_annotations' || toolName === 'delete_annotations') return HighlighterIcon;
     if (toolName === 'create_collection') return FolderAddIcon;
     if (toolName === 'organize_items') return TaskDoneIcon;
+    if (toolName === 'edit_item_tags') return TagIcon;
+    if (toolName === 'edit_item_collections') return FolderIcon;
     if (toolName === 'merge_items') return BookCopyIcon;
     if (toolName === 'manage_tags') return TagIcon;
     if (toolName === 'manage_collections') return FolderDetailIcon;
@@ -482,6 +486,10 @@ export function getActionLabel(
             return completed ? 'Created Collection' : 'Create Collection';
         case 'organize_items':
             return completed ? 'Organized' : 'Organize';
+        case 'edit_item_tags':
+            return completed ? 'Tagged' : 'Tag';
+        case 'edit_item_collections':
+            return completed ? 'Filed' : 'File';
         case 'merge_items':
             return completed ? 'Merged Duplicates' : 'Merge Duplicates';
         case 'manage_tags':
@@ -524,6 +532,11 @@ export function getActionTitle(
             return null;
         case 'create_collection':
             return actionData?.name ?? actionData?.proposed_data?.name ?? null;
+        case 'edit_item_tags':
+        case 'edit_item_collections': {
+            const count = countItemEditTargets(actionData);
+            return count ? `${count} item${count === 1 ? '' : 's'}` : null;
+        }
         case 'organize_items': {
             const itemCount = actionData?.item_ids?.length ?? 0;
             if (itemCount === 0) return null;
@@ -610,6 +623,8 @@ export interface PreviewData {
     actionType: string;
     actionData: Record<string, any>;
     currentValue?: any;
+    /** The live approval request's view model, for the cards that render from one. */
+    view?: ItemEditsView;
     resultData?: Record<string, any>;
     errorMessage?: string;
 }
@@ -627,6 +642,7 @@ export function buildPreviewData(
             actionType: pendingApproval.actionType,
             actionData: pendingApproval.actionData,
             currentValue: pendingApproval.currentValue,
+            ...(pendingApproval.view ? { view: pendingApproval.view } : {}),
         };
     }
 

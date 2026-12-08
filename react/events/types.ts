@@ -5,6 +5,9 @@ export interface BeaverEvents {
     toggleChat: {
         forceOpen?: boolean;
         skipAutoPopulate?: boolean;
+        /** Open without resetting the message box: what is attached to the
+         *  draft stays, and the selection is not added. */
+        keepDraft?: boolean;
     };
     loadThread: {
         threadId: string;

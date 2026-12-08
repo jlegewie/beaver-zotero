@@ -90,6 +90,8 @@ import {
 import { StaleProposalNote } from './StaleProposalNote';
 import { isStaleMergeProposal } from './mergeItemsErrors';
 import { ActionPreview } from './ActionPreview';
+import { useItemEditsView } from './ItemEditsActionPreview';
+import { ITEM_EDIT_TOOL_NAMES, itemEditsHeadline } from '@beaver/agent-core/run-state/toolResultViews';
 import { useApprovalRecovery } from './useApprovalRecovery';
 import {
     isCoveredByFullAccess,
@@ -618,7 +620,9 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     // A refused stale proposal awaits the same decision; its ✓ applies anyway.
     const isStaleDecision = !isDecisionState && config.showApplyAnyway === true;
     const showDecisionButtons = (isDecisionState || isStaleDecision) && !isExpanded && !isProcessing && !isConfirmAction && !hasNoActionData;
-    const previewData = buildPreviewData(toolName, pendingApproval, action);
+    const itemEditsView = useItemEditsView(ITEM_EDIT_TOOL_NAMES.has(toolName) ? toolcallId : null, pendingApproval?.view, action?.result_data);
+    const basePreviewData = buildPreviewData(toolName, pendingApproval, action);
+    const previewData = basePreviewData && itemEditsView ? { ...basePreviewData, view: itemEditsView } : basePreviewData;
     const runPermissionMode: RunPermissionMode =
         isFullAccessGrantedForRun(runApprovalPolicy, runId) ? 'full_access' : 'ask';
 
@@ -639,7 +643,9 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         return config.icon !== null || !isAwaitingApproval;
     };
 
-    const actionTitle = getActionTitle(toolName, action?.proposed_data, itemTitle, actions);
+    const actionTitle = itemEditsView
+        ? itemEditsHeadline(itemEditsView)
+        : getActionTitle(toolName, action?.proposed_data, itemTitle, actions);
     const mergedItemReference = action ? getMergedItemReference(action) : null;
     const annotationKind = toolName === 'create_highlight_annotations'
         ? 'highlight'

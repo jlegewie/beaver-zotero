@@ -18,6 +18,8 @@ export const DEFAULT_DEFERRED_TOOL_GROUPS: Record<string, string> = {
     create_note: 'note_creation',
     create_collection: 'library_modifications',
     organize_items: 'library_modifications',
+    edit_item_tags: 'library_modifications',
+    edit_item_collections: 'library_modifications',
     merge_items: 'duplicate_merges',
     manage_tags: 'library_structure',
     manage_collections: 'library_structure',

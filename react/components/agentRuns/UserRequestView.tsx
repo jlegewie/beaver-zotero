@@ -3,7 +3,7 @@ import { chatLineSpacingAtom } from '../../atoms/preferences';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { BeaverAgentPrompt, MessageSearchFilters } from '@beaver/agent-core/agents/types';
+import { BeaverAgentPrompt, MessageSearchFilters, CLIENT_AUTHORED_ORIGIN_KINDS } from '@beaver/agent-core/agents/types';
 import {
     messageAttachmentIdentity,
     mergeMessageAttachments,
@@ -559,8 +559,11 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
 
         const attachments = mergeMessageAttachments(editedAttachments, result.addedAttachments);
 
+        // Rewritten text is the user's own, so it loses a client-authored origin.
+        const keepsOrigin = !CLIENT_AUTHORED_ORIGIN_KINDS.has(userPrompt.origin?.kind ?? '') || content === userPrompt.content;
         const editedPrompt: BeaverAgentPrompt = {
             ...userPrompt,
+            origin: keepsOrigin ? userPrompt.origin : undefined,
             content,
             actions: result.actions,
             attachments: attachments.length > 0 ? attachments : undefined,

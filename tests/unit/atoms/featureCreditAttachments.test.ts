@@ -196,12 +196,12 @@ describe('featureTaskSendBlockAtom', () => {
         expect(store.get(featureTaskSendBlockAtom)).toBeNull();
     });
 
-    it('lets a table or review go without a topic, but not with a picked example left unfilled', () => {
+    it('lets a table or review go without a topic', () => {
         const cases = [
-            { key: 'research_table', actionId: 'builtin-research-table', command: '/table', example: 'Papers on [your topic]: method, sample, and main finding' },
-            { key: 'literature_review', actionId: 'builtin-collection-literature-review', command: '/review', example: 'Background on [your topic] for a grant proposal' },
+            { key: 'research_table', actionId: 'builtin-research-table', command: '/table' },
+            { key: 'literature_review', actionId: 'builtin-collection-literature-review', command: '/review' },
         ];
-        for (const { key, actionId, command, example } of cases) {
+        for (const { key, actionId, command } of cases) {
             const store = createStore();
             store.set(profileProjectionAtom, {
                 feature_credits: { tasks: [{ key, credits: 5, completed_at: null }] },
@@ -210,9 +210,7 @@ describe('featureTaskSendBlockAtom', () => {
             store.set(currentMessagePillsAtom, [{ actionId, commandName: command.slice(1), title: key }] as any);
             store.set(currentMessageContentAtom, `${command} `);
             expect(store.get(featureTaskSendBlockAtom)).toBeNull();
-            store.set(currentMessageContentAtom, `${command} ${example}`);
-            expect(store.get(featureTaskSendBlockAtom)).toEqual({ hint: 'Replace [your topic] with your topic' });
-            store.set(currentMessageContentAtom, `${command} ${example.replace('[your topic]', 'school choice')}`);
+            store.set(currentMessageContentAtom, `${command} school choice`);
             expect(store.get(featureTaskSendBlockAtom)).toBeNull();
         }
     });
@@ -252,7 +250,7 @@ describe('featureTaskSendBlockAtom', () => {
 
         expect(prompt().text).toContain('send as is and Beaver suggests topics');
         store.set(currentReaderAttachmentAtom, table('TBL1', 'Education & Inequality') as any);
-        expect(prompt()).toMatchObject({ status: 'done', hideExamples: true });
+        expect(prompt()).toMatchObject({ status: 'done' });
         expect(prompt().text).toContain('the papers in the “Education & Inequality” table');
         // The same table attached as well counts once.
         store.set(currentMessageItemsAtom, [table('TBL1', 'Education & Inequality'), attachment('PDF1', 'pdf')] as any);

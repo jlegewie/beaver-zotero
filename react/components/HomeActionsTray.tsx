@@ -4,7 +4,7 @@ import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
 import { MenuItem } from "@beaver/agent-ui/primitives/ContextMenu";
 import { Icon, ArrowDownIcon, SettingsIcon, ZapIcon } from "./icons/icons";
 import GroupIcon from "./icons/GroupIcon";
-import { categoryIcon } from "./icons/categoryIcons";
+import { actionIcon } from "./icons/categoryIcons";
 import { actionGroupsAtom } from "../atoms/actions";
 import { primaryActionGroup, type ActionGroup } from "../utils/actionVisibility";
 import type { AppliesToFilter } from "@beaver/agent-core/types/actions";
@@ -44,7 +44,7 @@ const HomeActionsTray: React.FC = () => {
     const menuItems: MenuItem[] = [
         ...shown.actions.map((action): MenuItem => ({
             label: action.title,
-            icon: categoryIcon(action.category),
+            icon: actionIcon(action),
             disabled: isBusy || !group,
             onClick: () => runAction(action, shown.bind(action), surfaceWindow),
         })),

@@ -423,6 +423,25 @@ export function countEditAnnotationTargets(actionData?: Record<string, any>): nu
 }
 
 /**
+ * Items an item edit changes, before or without a write result: the plan's
+ * items minus those whose validate-time snapshot already holds every change.
+ */
+function countItemsToChange(data: Record<string, any> | undefined, tags: boolean): number {
+    const items: Array<Record<string, any>> = Array.isArray(data?.items) ? data!.items : [];
+    const snapshot: Record<string, Record<string, string[]>> = data?.current_state ?? {};
+    const [add, remove, field] = tags
+        ? ['add_tags', 'remove_tags', 'tags']
+        : ['add_to_collections', 'remove_from_collections', 'collections'];
+    return items.filter((item) => {
+        const held = snapshot[item.item_id]?.[field];
+        if (!Array.isArray(held)) return true;
+        const current = new Set(held);
+        return (item[add] ?? []).some((value: string) => !current.has(value))
+            || (item[remove] ?? []).some((value: string) => current.has(value));
+    }).length;
+}
+
+/**
  * How many things one completed action changed. Most tools store one action per
  * change, but the batch tools carry all of their targets inside a single action,
  * and what an apply reports having done is preferred over what it proposed —
@@ -433,6 +452,9 @@ function countChangedUnits(action: AgentAction): number {
     switch (changeTypeKey(action)) {
         case 'organize_items':
             return action.result_data?.items_modified ?? data?.item_ids?.length ?? 0;
+        case 'edit_item_tags':
+        case 'edit_item_collections':
+            return action.result_data?.items_modified ?? countItemsToChange(data, changeTypeKey(action) === 'edit_item_tags');
         case 'create_highlight_annotations':
         case 'create_underline_annotations':
         case 'create_note_annotations':
@@ -497,6 +519,8 @@ const CHANGE_KINDS: Record<string, { verb: string; noun: string }> = {
     edit_metadata: { verb: 'edited', noun: 'item' },
     edit_note: { verb: 'edited', noun: 'note' },
     organize_items: { verb: 'organized', noun: 'item' },
+    edit_item_tags: { verb: 'tagged', noun: 'item' },
+    edit_item_collections: { verb: 'filed', noun: 'item' },
     merge_items: { verb: 'merged', noun: 'group' },
     manage_tags: { verb: 'updated', noun: 'tag' },
     manage_collections: { verb: 'updated', noun: 'collection' },

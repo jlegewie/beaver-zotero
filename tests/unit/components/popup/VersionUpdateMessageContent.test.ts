@@ -46,9 +46,9 @@ vi.mock('../../../../react/atoms/actions', async () => {
 vi.mock('../../../../react/atoms/featureCredits', async () => {
     const { atom } = await import('jotai');
     return {
-        featureCreditEntriesAtom: atom(() => mocks.featureTasks?.map((task) => ({ task, definition: { key: task.key } })) ?? null),
-        featureTaskUnavailableAtom: atom(() => (definition: { key: string }) =>
-            mocks.unavailableTasks.includes(definition.key)),
+        openFeatureCreditTasksAtom: atom(() => (mocks.featureTasks ?? [])
+            .filter((task) => !task.completed_at)
+            .map((task) => ({ task, definition: { key: task.key }, locked: mocks.unavailableTasks.includes(task.key) }))),
     };
 });
 vi.mock('../../../../react/hooks/useStartFeatureTaskInNewChat', () => ({

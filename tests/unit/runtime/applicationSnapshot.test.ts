@@ -98,6 +98,20 @@ it.each(['epub', 'snapshot'] as const)('preserves staged %s reader metadata afte
     });
 });
 
+it('reports a staged PDF selection on its own page and the viewport as the current page', async () => {
+    const { getReaderState } = await import('../../../react/atoms/applicationState');
+    const { readerActionContextAtom, currentMessageItemsAtom } = await import('../../../react/atoms/messageComposition');
+    const store = createStore();
+    const source = { id: 42, libraryID: 1, key: 'SOURCE' } as any;
+    store.set(currentMessageItemsAtom, [source]);
+    store.set(readerActionContextAtom, {
+        item: source, selection: { text: 'regularize', page: 6 },
+        location: { contentKind: 'pdf', currentPage: 5 },
+    });
+    expect(getReaderState(store.get, new Set([1]))).toMatchObject({
+        current_page: 5, text_selection: { text: 'regularize', page: 6 },
+    });
+});
 
 it('suppresses destination library and note state for a staged reader action', async () => {
     const { readerActionContextAtom, currentMessageItemsAtom } = await import('../../../react/atoms/messageComposition');

@@ -672,10 +672,29 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         title: "Find the sources your library is missing",
         text: "External search just got a major upgrade: better results across 240M+ papers, plus dedicated PubMed (38M+), clinical trials (500K+), and web search. Imported straight to Zotero with available PDFs.",
         showcase: 'find-sources',
-        primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-start-project', requiresPlusTools: true, featureTask: 'start_project' },
+        primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-find-papers', requiresPlusTools: true, featureTask: 'start_project' },
         inPanel: false,
         learnMoreUrl: "https://www.beaverapp.ai/docs/find-sources",
         learnMoreLabel: "Learn more",
+    },
+    {
+        version: "0.29.0",
+        title: "Version 0.29: A new home screen and simpler actions",
+        featureList: [
+            {
+                title: "Start tasks from the home screen",
+                description: "One-click buttons for common tasks. Select papers in Zotero to see what Beaver can do with them.",
+            },
+            {
+                title: "Selected items are no longer attached automatically",
+                description: "Beaver still sees your selection when you ask about \"this paper\". To attach selected items again, <a href='beaver://settings/general'>turn it on in settings</a>.",
+            },
+            {
+                title: "Fewer built-in actions",
+                description: "We combined or removed rarely used actions. If you edited one, your version is kept. <a href='beaver://settings/actions'>Create your own action</a>",
+            },
+        ],
+        inPanel: true,
     },
 ];
 

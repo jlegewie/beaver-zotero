@@ -117,6 +117,15 @@ export const automaticMessageCollectionsAtom = atom<CollectionReference[]>([]);
 
 const messageItemsAtom = atom<Zotero.Item[]>([]);
 
+/** Drop these items from the attachments staged /commands own. */
+function disownCommandItems(get: Getter, set: Setter, keys: ReadonlySet<string>) {
+    if (keys.size === 0) return;
+    const staged = get(stagedCommandAttachmentsAtom);
+    if (!Object.values(staged).some(entry => entry.items.some(key => keys.has(key)))) return;
+    set(stagedCommandAttachmentsAtom, Object.fromEntries(Object.entries(staged).map(([actionId, entry]) =>
+        [actionId, { ...entry, items: entry.items.filter(key => !keys.has(key)) }])));
+}
+
 /**
  * Bumped when attached items finish loading data their labels read. Label
  * consumers subscribe to it to re-render; it is deliberately not part of the
@@ -134,13 +143,7 @@ export const currentMessageItemsAtom = atom(
         if (nextOrigins.size !== origins.size) set(automaticMessageItemKeysAtom, nextOrigins);
         // An item that leaves the input is no longer a command's: attached
         // again later, it is the user's.
-        const removed = previous.map(messageItemKey).filter(key => !retained.has(key));
-        if (removed.length > 0) {
-            const staged = get(stagedCommandAttachmentsAtom);
-            const pruned = Object.fromEntries(Object.entries(staged).map(([actionId, entry]) =>
-                [actionId, { ...entry, items: entry.items.filter(key => !removed.includes(key)) }]));
-            set(stagedCommandAttachmentsAtom, pruned);
-        }
+        disownCommandItems(get, set, new Set(previous.map(messageItemKey).filter(key => !retained.has(key))));
         set(messageItemsAtom, items);
 
         // Items from a library not opened this session carry only primary
@@ -266,8 +269,6 @@ export interface PendingPillInsert {
     /** Text to set right after the pill, replacing anything already after it
      *  (see `stageActionPillAtom`). Absent → the pill is inserted as is. */
     argumentText?: string;
-    /** A part of `argumentText` selected once it is placed, so typing replaces it. */
-    selectText?: string;
     /** Actions whose pills this one replaces: every pill of each is removed,
      *  with its text, before this pill is placed. */
     replaceActionIds?: string[];
@@ -576,6 +577,7 @@ export const addItemToCurrentMessageItemsAtom = atom(
     null,
     async (get, set, item: Zotero.Item) => {
         set(automaticMessageItemKeysAtom, prev => new Set([...prev].filter(key => key !== messageItemKey(item))));
+        disownCommandItems(get, set, new Set([messageItemKey(item)]));
         const currentItems = get(currentMessageItemsAtom);
         if(currentItems.some((i) => messageItemKey(i) === messageItemKey(item))) return;
         
@@ -597,7 +599,11 @@ export const addItemsToCurrentMessageItemsAtom = atom(
         const items = Array.isArray(input) ? input : input.items;
         const automatic = !Array.isArray(input);
         const keys = new Set(items.map(messageItemKey));
-        if (!automatic) set(automaticMessageItemKeysAtom, previous => new Set([...previous].filter(key => !keys.has(key))));
+        // An item the user attaches is theirs, even one already in the input.
+        if (!automatic) {
+            set(automaticMessageItemKeysAtom, previous => new Set([...previous].filter(key => !keys.has(key))));
+            disownCommandItems(get, set, keys);
+        }
         // Filter out already added items
         const currentItems = get(currentMessageItemsAtom);
         const currentKeys = new Set(currentItems.map(messageItemKey));
@@ -627,7 +633,7 @@ export const addItemsToCurrentMessageItemsAtom = atom(
  * With `replaces`, the action takes the place of those actions' commands: it
  * takes over what they added and it binds as well, and what they added that it
  * does not bind is removed, unless it now comes from the Zotero selection.
- * Anything the user attached themselves stays.
+ * Anything else the user attached themselves stays.
  */
 export const attachCommandTargetsAtom = atom(
     null,
@@ -653,8 +659,10 @@ export const attachCommandTargetsAtom = atom(
         };
 
         // Goes through the shared add path, so the targets are validated in
-        // the background like any other attachment the user adds.
-        if (items.length > 0) void set(addItemsToCurrentMessageItemsAtom, items);
+        // the background like any other attachment the user adds. Only new
+        // items: that path makes the items it is given the user's.
+        const newItems = items.filter(item => !had.items.has(messageItemKey(item)));
+        if (newItems.length > 0) void set(addItemsToCurrentMessageItemsAtom, newItems);
         // Merged rather than replaced: the composer may already carry
         // collections the user attached.
         if (collections.length > 0) set(addCollectionsToCurrentMessageAtom, collections);
@@ -663,8 +671,12 @@ export const attachCommandTargetsAtom = atom(
         const staged = { ...get(stagedCommandAttachmentsAtom) };
         const replacedEntries = replaces.map(id => staged[id]).filter((entry): entry is StagedCommandAttachments => !!entry);
         for (const id of replaces) delete staged[id];
-        // A second pill of the same action keeps what the first one added.
-        const kept = staged[actionId];
+        // A second pill of the same action keeps what the first one added,
+        // while that pill is still in the input: a deleted pill's record no
+        // longer claims what it added.
+        const staysStaged = get(currentMessagePillsAtom).some(pill => pill.actionId === actionId)
+            || get(pendingPillInsertsAtom).some(insert => insert.descriptor.actionId === actionId);
+        const kept = staysStaged ? staged[actionId] : undefined;
         const replaced = (kind: keyof StagedCommandAttachments) => new Set(replacedEntries.flatMap(entry => entry[kind]));
         const owned = (kind: keyof StagedCommandAttachments) => [...new Set([
             ...(kept?.[kind] ?? []),
@@ -675,29 +687,50 @@ export const attachCommandTargetsAtom = atom(
         set(stagedCommandAttachmentsAtom, staged);
 
         const dropped = (kind: keyof StagedCommandAttachments) =>
-            new Set([...replaced(kind)].filter(key => !bound[kind].has(key)));
-        const droppedItems = dropped('items');
-        if (droppedItems.size > 0) {
-            const automatic = get(automaticMessageItemKeysAtom);
-            for (const item of get(currentMessageItemsAtom)) {
-                const key = messageItemKey(item);
-                if (droppedItems.has(key) && !automatic.has(key)) set(removeItemFromMessageAtom, item);
-            }
-        }
-        const droppedCollections = dropped('collections');
-        if (droppedCollections.size > 0) {
-            const automatic = new Set(get(automaticMessageCollectionsAtom).map(collectionReferenceKey));
-            set(currentMessageCollectionsAtom, current => current.filter(collection => {
-                const key = collectionReferenceKey(collection);
-                return !droppedCollections.has(key) || automatic.has(key);
-            }));
-        }
-        const droppedViews = dropped('views');
-        if (droppedViews.size > 0) {
-            set(currentMessageViewsAtom, current => current.filter(view => !droppedViews.has(messageAttachmentKey(view))));
-        }
+            [...replaced(kind)].filter(key => !bound[kind].has(key));
+        set(removeCommandAttachmentsAtom, { items: dropped('items'), collections: dropped('collections'), views: dropped('views') });
     },
 );
+
+/**
+ * Remove attachments a /command added (see `StagedCommandAttachments`), except
+ * those that now come from the Zotero selection.
+ */
+const removeCommandAttachmentsAtom = atom(null, (get, set, keys: StagedCommandAttachments) => {
+    const automatic = get(automaticMessageItemKeysAtom);
+    const removedItems = new Set(keys.items.filter(key => !automatic.has(key)));
+    if (removedItems.size > 0) {
+        for (const item of get(currentMessageItemsAtom)) {
+            if (removedItems.has(messageItemKey(item))) set(removeItemFromMessageAtom, item);
+        }
+    }
+    const droppedCollections = new Set(keys.collections);
+    if (droppedCollections.size > 0) {
+        const automaticCollections = new Set(get(automaticMessageCollectionsAtom).map(collectionReferenceKey));
+        set(currentMessageCollectionsAtom, current => current.filter(collection => {
+            const key = collectionReferenceKey(collection);
+            return !droppedCollections.has(key) || automaticCollections.has(key);
+        }));
+    }
+    const droppedViews = new Set(keys.views);
+    if (droppedViews.size > 0) {
+        set(currentMessageViewsAtom, current => current.filter(view => !droppedViews.has(messageAttachmentKey(view))));
+    }
+});
+
+/**
+ * Take back what an action's /command added to the chat input's attachments,
+ * for a command the user backs out of. Attachments the user added stay.
+ */
+export const detachCommandTargetsAtom = atom(null, (get, set, actionId: string) => {
+    const staged = get(stagedCommandAttachmentsAtom);
+    const entry = staged[actionId];
+    if (!entry) return;
+    const rest = { ...staged };
+    delete rest[actionId];
+    set(stagedCommandAttachmentsAtom, rest);
+    set(removeCommandAttachmentsAtom, entry);
+});
 
 /**
  * Whether to warn that a freshly added regular item has unreadable attachments.

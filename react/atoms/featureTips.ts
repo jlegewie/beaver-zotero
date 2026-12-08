@@ -35,8 +35,9 @@ export interface ShowFeatureTipOptions {
  *
  * A tip is shown once, never while another popup of either kind is up, and
  * never within the gap of the previous tip, the release notes, or the welcome
- * card — the user is being told one thing at a time. Returns whether it was
- * shown; the trigger uses that to stop asking.
+ * card (unless the tip `skipsWelcomeGap`) — the user is being told one thing
+ * at a time. Returns whether it was shown; the trigger uses that to stop
+ * asking.
  */
 export const showFeatureTipAtom = atom(
     null,
@@ -48,10 +49,9 @@ export const showFeatureTipAtom = atom(
             const state = readFeatureTipState();
             if (hasSeenFeatureTip(state, tipId)) return false;
             if (isFeatureTipDeferred(state, tipId, Date.now())) return false;
-            if (isWithinFeatureTipGap(state, Date.now(), [
-                getPref('versionUpdatePopupShownAt'),
-                getPref('onboardingWelcomeShownAt'),
-            ])) {
+            const otherShownAt = [getPref('versionUpdatePopupShownAt')];
+            if (!definition.skipsWelcomeGap) otherShownAt.push(getPref('onboardingWelcomeShownAt'));
+            if (isWithinFeatureTipGap(state, Date.now(), otherShownAt)) {
                 logger(`showFeatureTipAtom: Holding "${tipId}" (another tip was shown recently)`);
                 return false;
             }

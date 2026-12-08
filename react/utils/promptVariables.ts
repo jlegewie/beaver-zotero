@@ -28,6 +28,7 @@ import { store } from '../store';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { currentReaderAttachmentAtom } from '../atoms/messageComposition';
 import { selectedZoteroItemsAtom, currentNoteItemAtom, libraryViewAtom } from '../atoms/zoteroContext';
+import { MAX_ACTION_ITEMS } from '../constants/selectionLimits';
 import { collectionTargetSelection } from './actionVisibility';
 import { resolveItemTargets } from '../../src/services/actions/actionItemTargets';
 import { ActionTargetType } from '@beaver/agent-core/types/actions';
@@ -269,7 +270,7 @@ function selectedViewAttachments(): ViewAttachment[] {
 
 /** The selected items an action of this kind acts on (see `resolveItemTargets`). */
 function selectedItemTargets(kind: 'items' | 'attachment'): Zotero.Item[] {
-    return resolveItemTargets([kind], store.get(selectedZoteroItemsAtom)).items.slice(0, 10);
+    return resolveItemTargets([kind], store.get(selectedZoteroItemsAtom)).items.slice(0, MAX_ACTION_ITEMS);
 }
 
 function resolveTargetTypeContext(targetType: ActionTargetType): TargetTypeContext {
@@ -307,7 +308,7 @@ function resolveTargetTypeContext(targetType: ActionTargetType): TargetTypeConte
             // Fallback: selected notes in library view
             const selectedItems = store.get(selectedZoteroItemsAtom);
             const notes = selectedItems.filter((i: Zotero.Item) => i.isNote());
-            return { items: notes.slice(0, 10), collections: [] };
+            return { items: notes.slice(0, MAX_ACTION_ITEMS), collections: [] };
         }
         case 'global':
             return { items: [], collections: [] };
@@ -358,7 +359,7 @@ async function resolveSelectedItems(): Promise<ResolvedVariable> {
 
         const selectedItems: Zotero.Item[] = zp.getSelectedItems?.() || [];
         const regularItems = selectedItems.filter((item: Zotero.Item) => item.isRegularItem() && isActionableItem(item));
-        return { text: '', items: regularItems.slice(0, 10) };
+        return { text: '', items: regularItems.slice(0, MAX_ACTION_ITEMS) };
     } catch (e) {
         logger(`promptVariables: resolveSelectedItems error: ${e}`, 1);
         return { text: '', items: [] };
@@ -427,7 +428,7 @@ async function resolveActiveItem(): Promise<ResolvedVariable> {
                 selectedItems.filter((item: Zotero.Item) => item.isRegularItem() && isActionableItem(item)),
             );
             if (regularItems.length > 0) {
-                return { text: '', items: regularItems.slice(0, 10) };
+                return { text: '', items: regularItems.slice(0, MAX_ACTION_ITEMS) };
             }
         }
 

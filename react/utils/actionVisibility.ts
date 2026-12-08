@@ -9,8 +9,9 @@
  * Category never affects visibility — it only sets the icon.
  *
  * `computeActionGroups` builds one group per source in priority order. The
- * first context group is what the homepage actions tray acts on; the slash menu
- * lists them all. Each group binds a picked action to its source.
+ * first context group is what the homepage actions tray and buttons act on;
+ * the slash menu lists them all. Each group binds a picked action to its
+ * source.
  */
 
 import { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
@@ -18,7 +19,7 @@ import { Action, ActionTargetType } from '@beaver/agent-core/types/actions';
 // client behind it) into consumers that only need the visibility rules.
 import type { ZoteroContext, LibraryViewInfo, SelectedCollectionInfo, SelectedViewInfo } from '../atoms/zoteroContext';
 import {
-    actsOnSelection,
+    offersActionForItems,
     hasItemTargets,
     itemTargetKind,
     resolveItemTargets,
@@ -27,6 +28,8 @@ import {
 import { getDisplayNameFromItem } from './sourceUtils';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { readOrFallback } from '../../src/utils/zoteroDataLoading';
+import { getItemKey } from '../../src/utils/zoteroItemUtils';
+import { MAX_ACTION_ITEMS } from '../constants/selectionLimits';
 
 // ---------------------------------------------------------------------------
 // ActionContext — combines Zotero state with manually-attached message items
@@ -35,6 +38,9 @@ import { readOrFallback } from '../../src/utils/zoteroDataLoading';
 export interface ActionContext {
     zotero: ZoteroContext;
     manualItems: Zotero.Item[];  // from currentMessageItemsAtom
+    /** Keys (`libraryID-key`) of the attached items a /command still in the
+     *  input added, rather than the user. */
+    commandItemKeys?: ReadonlySet<string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -43,8 +49,6 @@ export interface ActionContext {
 
 const MAX_LABEL_ITEM_LENGTH = 50;
 const MAX_LABEL_ITEMS = 1;
-/** Most selected items an action launched from a menu attaches. */
-const MAX_BOUND_SELECTED_ITEMS = 10;
 
 // ---------------------------------------------------------------------------
 // Collection selection rule
@@ -108,6 +112,10 @@ export interface ActionBinding {
      *  a target type, the attached items the action runs on: nothing is added,
      *  but a pick that takes the place of another keeps them. */
     items?: Zotero.Item[];
+    /** Set when the action runs on only part of the selection
+     *  (`MAX_ACTION_ITEMS`, `MAX_SELECTED_ROWS`): how many items it runs on,
+     *  of how many selected rows. */
+    selectionCap?: { kept: number; total: number };
 }
 
 export interface ActionGroup {
@@ -128,7 +136,8 @@ export interface ActionGroup {
     bind: (action: Action) => ActionBinding;
 }
 
-/** Get icon info for an item, following the same parent-resolution as getItemLabel */
+/** The item's own type icon. A file keeps its file icon while its label names
+ *  its paper, so the header still shows that the file is the source. */
 export function getIconInfoForItem(item: Zotero.Item): GroupIconInfo | undefined {
     try {
         const name = item.getItemTypeIconName();
@@ -141,8 +150,8 @@ export function getIconInfoForItem(item: Zotero.Item): GroupIconInfo | undefined
 /** Check if two item sets are identical by libraryID-key */
 function sameItemSet(a: Zotero.Item[], b: Zotero.Item[]): boolean {
     if (a.length !== b.length) return false;
-    const keys = new Set(a.map(i => `${i.libraryID}-${i.key}`));
-    return b.every(i => keys.has(`${i.libraryID}-${i.key}`));
+    const keys = new Set(a.map(getItemKey));
+    return b.every(i => keys.has(getItemKey(i)));
 }
 
 /** Items an action can use at all (supported, not in the trash). */
@@ -158,7 +167,7 @@ function itemGroup(
 ): ActionGroup | null {
     const kinds = summarizeItemSelection(items);
     if (!hasItemTargets(kinds)) return null;
-    const actions = allActions.filter(a => actsOnSelection(a.targets, kinds));
+    const actions = allActions.filter(a => offersActionForItems(a, kinds, items));
     if (actions.length === 0) return null;
     const subject = id === 'reader' ? 'this file' : items.length === 1 ? 'this item' : 'these items';
     const notesOnly = kinds.note && !kinds.items && !kinds.attachment;
@@ -173,8 +182,14 @@ function itemGroup(
  * A multi-target action appears in every context group that has something it
  * acts on, but never in the global group once a context group lists it: the
  * global entry would bind to nothing and silently drop the selection it was
- * meant to run on. The selected-items group is skipped when it is the same
- * set as the attached items.
+ * meant to run on. The selected-items group is skipped when it is the same set
+ * as the attached items.
+ *
+ * When a staged /command attached all of the attached items, a different
+ * selection comes before them: selecting other items and picking an action
+ * again runs it on the new selection (a pick that replaces the command
+ * removes what it attached). Items the user attached themselves keep the
+ * attached group ahead of the selection.
  */
 export function computeActionGroups(allActions: Action[], ctx: ActionContext): ActionGroup[] {
     const groups: ActionGroup[] = [];
@@ -208,27 +223,43 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     // --- Items attached to the message. An action taking them as they are
     // adds nothing; one that needs their paper or file attaches it.
     const manual = usableItems(ctx.manualItems);
-    if (manual.length > 0) {
-        push(itemGroup('manual', manual, allActions, getManualLabels(manual), action => {
+    const manualGroup = manual.length > 0
+        ? itemGroup('manual', manual, allActions, getManualLabels(manual), action => {
             const resolved = resolveItemTargets(action.targets, manual);
             const manualIds = new Set(manual.map(i => i.id));
             if (resolved.items.every(i => manualIds.has(i.id))) return { items: resolved.items };
             return { targetType: resolved.targetType ?? undefined, items: resolved.items };
-        }));
-    }
+        })
+        : null;
 
     // --- Selected items
-    if (ctx.zotero.type === 'items_selected') {
-        const selected = usableItems(ctx.zotero.selectedItems);
-        if (selected.length > 0 && !sameItemSet(manual, selected)) {
-            push(itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected) }, action => {
-                const resolved = resolveItemTargets(action.targets, selected);
-                return {
-                    targetType: resolved.targetType ?? undefined,
-                    items: resolved.items.slice(0, MAX_BOUND_SELECTED_ITEMS),
-                };
-            }));
-        }
+    const selected = ctx.zotero.type === 'items_selected' ? usableItems(ctx.zotero.selectedItems) : [];
+    // Context keeps only the first rows of a large selection (`MAX_SELECTED_ROWS`).
+    const rowsLeftOut = Math.max(0, (ctx.zotero.selectedItemCount ?? 0) - ctx.zotero.selectedItems.length);
+    // What the selection bar and the cap notice call the selection's size.
+    const selectedCount = selected.length + rowsLeftOut;
+    const commandKeys = ctx.commandItemKeys;
+    // Items only a staged command attached give way to a different selection.
+    const selectionFirst = !!commandKeys && manual.every(i => commandKeys.has(getItemKey(i)));
+    const selectedGroup = selected.length > 0 && !sameItemSet(manual, selected)
+        ? itemGroup('selected', selected, allActions, { label: getSelectedLabel(selected, selectedCount) }, action => {
+            const resolved = resolveItemTargets(action.targets, selected);
+            const items = capActionItems(resolved.items);
+            const capped = resolved.items.length > items.length || rowsLeftOut > 0;
+            return {
+                targetType: resolved.targetType ?? undefined,
+                items,
+                ...(capped ? { selectionCap: { kept: items.length, total: selectedCount } } : {}),
+            };
+        })
+        : null;
+
+    if (selectionFirst) {
+        push(selectedGroup);
+        push(manualGroup);
+    } else {
+        push(manualGroup);
+        push(selectedGroup);
     }
 
     // --- Selected collections, saved searches or views
@@ -257,18 +288,38 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     return groups;
 }
 
-/** The context the homepage actions tray acts on: the first context group. */
-export function primaryActionGroup(groups: ActionGroup[]): ActionGroup | null {
+/** The context the homepage actions tray names and acts on: the first context
+ *  group. */
+export function primaryActionGroup(groups: readonly ActionGroup[]): ActionGroup | null {
     return groups.find(g => g.id !== 'global') ?? null;
 }
 
 /**
- * Binding for an action launched outside a group (a homepage category list):
- * the first context group that lists it, else no context.
+ * The group a homepage button runs its action on: the one the actions tray
+ * names, when it lists the action. Other context groups never count, so a
+ * button does not act on something the tray does not show, such as a
+ * collection browsed behind selected items.
  */
-export function bindingForAction(action: Action, groups: ActionGroup[]): ActionBinding {
-    const group = groups.find(g => g.id !== 'global' && g.actions.includes(action));
-    return group ? group.bind(action) : { targetType: 'global' };
+export function homeGroupForAction(action: Action, groups: readonly ActionGroup[]): ActionGroup | null {
+    const primary = primaryActionGroup(groups);
+    return primary?.actions.some(a => a.id === action.id) ? primary : null;
+}
+
+/** What a binding stages with its action (see `stageActionPillAtom`). */
+export function bindingStaging(binding: ActionBinding) {
+    return {
+        targetType: binding.targetType,
+        contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
+        selectionCap: binding.selectionCap,
+    };
+}
+
+/**
+ * Binding for an action launched from a homepage button: the same as picking
+ * it from the actions tray when the tray lists it, else no context.
+ */
+export function bindingForAction(action: Action, groups: readonly ActionGroup[]): ActionBinding {
+    return homeGroupForAction(action, groups)?.bind(action) ?? { targetType: 'global' };
 }
 
 // ---------------------------------------------------------------------------
@@ -286,13 +337,33 @@ function getManualLabels(items: Zotero.Item[]): Pick<ActionGroup, 'label' | 'sho
     return { label: `${items.length} attached ${kind}`, shortLabel: `${items.length} ${kind}` };
 }
 
-function getSelectedLabel(items: Zotero.Item[]): string {
-    if (items.length <= MAX_LABEL_ITEMS) {
+/**
+ * The first `MAX_ACTION_ITEMS` papers, files or notes an action runs on. A file
+ * kept together with its own paper (an action that takes papers and files)
+ * counts with the paper; files without their paper each count.
+ */
+function capActionItems(items: Zotero.Item[]): Zotero.Item[] {
+    const keptIds = new Set<number>();
+    let counted = 0;
+    return items.filter(item => {
+        const withItsPaper = item.isAttachment() && !!item.parentItemID && keptIds.has(item.parentItemID);
+        if (!withItsPaper) {
+            if (counted >= MAX_ACTION_ITEMS) return false;
+            counted++;
+        }
+        keptIds.add(item.id);
+        return true;
+    });
+}
+
+/** `count` is the whole selection, which can exceed the items kept in context. */
+function getSelectedLabel(items: Zotero.Item[], count: number): string {
+    if (count <= MAX_LABEL_ITEMS) {
         return items[0].isNote() ? getNoteLabel(items[0]) : getItemLabel(items[0]);
     }
-    if (items.every(i => i.isAttachment())) return `${items.length} selected attachments`;
-    if (items.every(i => i.isNote())) return `${items.length} selected notes`;
-    return `${items.length} selected items`;
+    if (items.every(i => i.isAttachment())) return `${count} selected attachments`;
+    if (items.every(i => i.isNote())) return `${count} selected notes`;
+    return `${count} selected items`;
 }
 
 
@@ -330,15 +401,19 @@ function getCollectionIconInfo({ collections, views }: CollectionTargetSelection
 
 /**
  * Display name for any item type — regular items use author/year, others their
- * display title. An item whose data is not loaded yet (a library not opened
- * this session) gets a generic label instead of throwing; the composer loads
- * the data and re-renders with the real one.
+ * display title. A file is named by its paper, since its own title is often
+ * just "PDF" or "Full Text" and it offers the same actions as the paper. An
+ * item whose data is not loaded yet (a library not opened this session) gets a
+ * generic label instead of throwing; the composer loads the data and
+ * re-renders with the real one.
  */
 function getItemLabel(item: Zotero.Item): string {
     const fallback = item.isNote() ? 'Note' : item.isAttachment() ? 'Attachment' : 'Item';
     return readOrFallback(() => {
-        if (item.isRegularItem()) {
-            return truncateText(getDisplayNameFromItem(item), MAX_LABEL_ITEM_LENGTH);
+        const paper = item.isAttachment() ? item.parentItem : undefined;
+        const named = paper && paper.isRegularItem() ? paper : item;
+        if (named.isRegularItem()) {
+            return truncateText(getDisplayNameFromItem(named), MAX_LABEL_ITEM_LENGTH);
         }
         return truncateText(item.getDisplayTitle(), MAX_LABEL_ITEM_LENGTH);
     }, fallback);

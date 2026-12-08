@@ -100,14 +100,23 @@ interface RowEventProps {
  */
 export type ItemRowAction = (row: ItemRowView) => React.ReactNode;
 
-const ItemRow: React.FC<{
+/**
+ * One item row: type icon, `display_name`, then the subtitle. Also used by
+ * cards that list items with more to say about each (`details` under the
+ * subtitle, `label` in place of the location label at the right of line 1).
+ */
+export const ItemRow: React.FC<{
     row: ItemRowView;
     action?: ItemRowAction;
     onContextMenu?: (event: React.MouseEvent) => void;
+    details?: React.ReactNode;
+    label?: React.ReactNode;
 } & RowEventProps> = ({
     row,
     action,
     onContextMenu,
+    details,
+    label,
     isHovered,
     onMouseEnter,
     onMouseLeave,
@@ -140,7 +149,14 @@ const ItemRow: React.FC<{
                     <div className="truncate font-color-primary" style={{ fontSize: '0.925rem' }}>
                         {row.display_name}
                     </div>
-                    {row.location_label && row.content_kind !== 'snapshot' && (
+                    {label ? (
+                        <>
+                            <div className="flex-1" />
+                            <div className="text-sm font-color-secondary" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+                                {label}
+                            </div>
+                        </>
+                    ) : row.location_label && row.content_kind !== 'snapshot' && (
                         <>
                             <div className="flex-1" />
                             <div className="text-sm font-color-tertiary" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
@@ -171,6 +187,7 @@ const ItemRow: React.FC<{
                         )} */}
                     </div>
                 )}
+                {details}
             </div>
             {action && (
                 <div className="flex-shrink-0 display-flex items-center" style={{ alignSelf: 'center' }}>
