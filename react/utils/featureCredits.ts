@@ -111,8 +111,6 @@ export interface SetupInput {
     tables?: string[];
     /** How many papers it carries, for a task that works on attached papers. */
     paperCount?: number;
-    /** How many papers are selected in Zotero, for a task that works on attached papers. */
-    selectedPaperCount?: number;
 }
 
 /** How a task's `collectionHint` names the collections and views attached. */
@@ -138,12 +136,11 @@ function attachedTables(names: string[]): string {
  *
  * What Beaver should do is optional, since the task can find it out itself.
  * What is attached settles it (a collection, then for a task that takes them
- * two or more papers, then a research table), and a single paper is named as
- * too few for such a task.
+ * two or more papers, then a research table), and a single attached paper is
+ * named as too few for such a task.
  */
 export function setupSteps({
     definition, papers, onBeaverModel, hasInstruction, collections = [], views = [], tables = [], paperCount = 0,
-    selectedPaperCount = 0,
 }: SetupInput): SetupStep[] {
     const steps: SetupStep[] = [];
     if (definition.requiresBeaverModel && !onBeaverModel) {
@@ -173,11 +170,9 @@ export function setupSteps({
         const onPapers = !onCollection && !!prompt.itemsHint && paperCount >= MIN_ATTACHED_PAPERS;
         const onTable = !onCollection && !onPapers && !!prompt.tableHint && tables.length > 0;
         const settled = onCollection || onPapers || onTable;
-        // One paper is too few for a task that works on several: say why it
-        // is not what the task works on.
-        const onePaper = !settled && !!prompt.onePaperHint
-            ? paperCount === 1 ? 'One attached paper' : paperCount === 0 && selectedPaperCount === 1 ? 'One selected paper' : null
-            : null;
+        // One attached paper is too few for a task that works on several: say
+        // why it is not what the task works on.
+        const onePaper = !settled && !!prompt.onePaperHint && paperCount === 1;
         steps.push({
             key: 'prompt',
             title: prompt.heading,
@@ -188,7 +183,7 @@ export function setupSteps({
                     : onTable
                         ? prompt.tableHint!.replace('{table}', attachedTables(tables))
                         : onePaper
-                            ? prompt.onePaperHint!.replace('{paper}', onePaper)
+                            ? prompt.onePaperHint!
                             : prompt.hint,
             status: hasInstruction || settled ? 'done' : 'pending',
         });

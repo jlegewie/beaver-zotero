@@ -141,21 +141,20 @@ describe('setup card steps and Send', () => {
         }
     });
 
-    it('says one attached or selected paper is too few for a table or review, and still takes a topic', () => {
+    it('says one attached paper is too few for a table or review, and still takes a topic', () => {
         expect(steps('research_table', { paperCount: 1 })[0]).toMatchObject({
             status: 'pending',
-            text: 'One attached paper isn’t enough to compare. Type @ to add more papers or a collection, or type a topic.',
+            text: 'One paper isn’t enough to compare. Type @ to add more papers or a collection, or type a topic.',
         });
-        expect(steps('literature_review', { selectedPaperCount: 1 })[0].text)
-            .toBe('One selected paper isn’t enough for a review. Type @ to add more papers or a collection, or type a topic.');
-        // What is attached wins over the selection, and a collection settles it.
-        expect(steps('literature_review', { paperCount: 2, selectedPaperCount: 1 })[0].text).toContain('the 2 attached papers');
-        expect(steps('literature_review', { selectedPaperCount: 1, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
+        expect(steps('literature_review', { paperCount: 1 })[0].text)
+            .toBe('One paper isn’t enough for a review. Type @ to add more papers or a collection, or type a topic.');
+        // A collection settles it.
+        expect(steps('literature_review', { paperCount: 1, collections: ['Thesis'] })[0].text).toContain('the “Thesis” collection');
         // A topic still settles it.
         expect(steps('research_table', { paperCount: 1, hasInstruction: true })[0].status).toBe('done');
         // Tasks that do not work on attached papers say nothing about one.
         for (const key of ['start_project', 'organize']) {
-            expect(steps(key, { paperCount: 1, selectedPaperCount: 1 })[0]).toEqual(steps(key)[0]);
+            expect(steps(key, { paperCount: 1 })[0]).toEqual(steps(key)[0]);
         }
     });
 

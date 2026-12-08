@@ -45,9 +45,7 @@ export interface FeatureTaskPrompt {
     itemsHint?: string;
     /**
      * Set on a task with an `itemsHint`: shown instead of `hint` while a
-     * single paper is attached, or none is and a single one is selected, which
-     * is not enough for the task to work on. `{paper}` stands for it ("One
-     * selected paper").
+     * single paper is attached, which is not enough for the task to work on.
      */
     onePaperHint?: string;
     /**
@@ -160,7 +158,7 @@ const TASKS: TaskWords[] = [
             hint: 'Type a topic, or send as is and Beaver suggests topics from your library. You can add a purpose or length.',
             collectionHint: 'Beaver reviews the papers in {collection}. Add a purpose or length, or send as is.',
             itemsHint: 'Beaver reviews {papers}. Add a purpose or length, or send as is.',
-            onePaperHint: '{paper} isn’t enough for a review. Type @ to add more papers or a collection, or type a topic.',
+            onePaperHint: 'One paper isn’t enough for a review. Type @ to add more papers or a collection, or type a topic.',
             tableHint: 'Beaver reviews the papers in {table}. Add a purpose or length, or send as is.',
         },
         completion: {
@@ -181,7 +179,7 @@ const TASKS: TaskWords[] = [
             hint: 'Type a topic, or send as is and Beaver suggests topics from your library. You can say what to ask of each paper.',
             collectionHint: 'Beaver compares the papers in {collection}. Say what to ask of each, or send as is.',
             itemsHint: 'Beaver compares {papers}. Say what to ask of each, or send as is.',
-            onePaperHint: '{paper} isn’t enough to compare. Type @ to add more papers or a collection, or type a topic.',
+            onePaperHint: 'One paper isn’t enough to compare. Type @ to add more papers or a collection, or type a topic.',
         },
         completion: {
             tip: 'Click a citation to open the passage it cites.',

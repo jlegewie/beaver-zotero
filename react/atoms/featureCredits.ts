@@ -9,8 +9,8 @@
  */
 import { atom } from 'jotai';
 import type { FeatureCreditTask } from '@beaver/agent-core/types/profile';
-import { allLibrariesExcludedAtom, profileWithPlanAtom, searchableLibraryIdsAtom } from './profile';
-import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD, zoteroContextAtom } from './zoteroContext';
+import { allLibrariesExcludedAtom, profileWithPlanAtom } from './profile';
+import { libraryItemCountAtom, SMALL_LIBRARY_THRESHOLD } from './zoteroContext';
 import { isUsingBeaverCreditsAtom, selectBeaverModelAtom, selectedModelAtom } from './models';
 import { preferencesRevisionAtom } from './preferences';
 import { getPref, setPref } from '../../src/utils/prefs';
@@ -408,19 +408,6 @@ const attachedPaperCountAtom = atom((get) => {
     return papers.size;
 });
 
-/**
- * How many papers are selected in the library tab, counted only up to one: a
- * file stands for its paper, and items in libraries Beaver cannot read do not
- * count. 0 for a larger selection, which the setup card does not name.
- */
-const selectedPaperCountAtom = atom((get) => {
-    const { isLibraryTab, selectedItemCount, selectedItems } = get(zoteroContextAtom);
-    if (!isLibraryTab || selectedItemCount !== 1 || selectedItems.length !== 1) return 0;
-    const [item] = selectedItems;
-    if (!get(searchableLibraryIdsAtom).includes(item.libraryID)) return 0;
-    return item.isRegularItem() || (ownFile(item) && !isTableAttachment(item)) ? 1 : 0;
-});
-
 /** The message text without the `@query` an open Add Sources menu is searching from. */
 function withoutSourceSearch(content: string, search: string | null): string {
     const index = search ? content.lastIndexOf(search) : -1;
@@ -444,7 +431,6 @@ export const featureTaskSetupStepsAtom = atom<SetupStep[] | null>((get) => {
         views: get(currentMessageViewsAtom).map((view) => view.name),
         tables: definition.prompt?.tableHint ? get(messageTableNamesAtom) : [],
         paperCount: definition.prompt?.itemsHint ? get(attachedPaperCountAtom) : 0,
-        selectedPaperCount: definition.prompt?.onePaperHint ? get(selectedPaperCountAtom) : 0,
     });
 });
 
