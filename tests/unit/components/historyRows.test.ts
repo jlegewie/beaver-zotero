@@ -164,8 +164,20 @@ describe('TableHistoryRow', () => {
 
         mocks.details = { available: true, rows: 12, threadId: 'thread-9' };
         mount(React.createElement(TableHistoryRow, { entry, density: 'compact' }));
-        expect(openMenu()).toEqual(['Open table', 'Open the chat that made it', 'Show in library', 'Ask Beaver about this table', 'Move table to trash…']);
+        expect(openMenu()).toEqual(['Open table', 'Open original chat', 'Show in library', 'Ask Beaver about this table', 'Move table to trash…']);
         expect(container.querySelector('.table-history-row-count')?.textContent).toBe('(12 items)');
+    });
+
+    it('always offers more than the trash as inline icons in the overlay', () => {
+        mount(React.createElement(TableHistoryRow, { entry, density: 'detailed', actions: 'inline' }));
+        const labels = () => Array.from(container.querySelectorAll('.history-row-action')).map(b => b.getAttribute('aria-label'));
+        expect(labels()).toEqual(['Show in library', 'Move table to trash']);
+        act(() => root.unmount());
+        container.remove();
+
+        mocks.details = { available: true, rows: 3, threadId: 'thread-9' };
+        mount(React.createElement(TableHistoryRow, { entry, density: 'detailed', actions: 'inline' }));
+        expect(labels()).toEqual(['Open original chat', 'Show in library', 'Move table to trash']);
     });
 
     it('moves the table to the trash only after confirmation', async () => {

@@ -28,7 +28,7 @@ import { menuDivider } from '../../utils/saveNoteMenu';
 export interface TableHistoryRowProps {
     entry: TableListEntry;
     density: HistoryRowDensity;
-    /** `inline`: the chat and trash actions as icons; `menu`: a ⋯ button. */
+    /** `inline`: open the chat (when one made the table), show in library and trash as icons; `menu`: a ⋯ button. */
     actions?: 'menu' | 'inline';
     /** Search text to highlight in the title. */
     query?: string;
@@ -156,7 +156,7 @@ const TableHistoryRow: React.FC<TableHistoryRowProps> = ({ entry, density, actio
 
     const menuItems = (): MenuItem[] => [
         { label: 'Open table', icon: TableIcon, onClick: () => void open(surfaceWindow) },
-        ...(threadId ? [{ label: 'Open the chat that made it', icon: ChattingIcon, onClick: () => void openChat() }] : []),
+        ...(threadId ? [{ label: 'Open original chat', icon: ChattingIcon, onClick: () => void openChat() }] : []),
         menuDivider('table-row-open-divider'),
         { label: 'Show in library', icon: LibraryIcon, onClick: showInLibrary },
         { label: 'Ask Beaver about this table', icon: BubbleChatQuestionIcon, onClick: askAbout },
@@ -165,7 +165,8 @@ const TableHistoryRow: React.FC<TableHistoryRowProps> = ({ entry, density, actio
     ];
 
     const quickActions: HistoryRowAction[] | undefined = actions === 'inline' ? [
-        ...(threadId ? [{ label: 'Open the chat that made this table', icon: ChattingIcon, onClick: () => void openChat() }] : []),
+        ...(threadId ? [{ label: 'Open original chat', icon: ChattingIcon, onClick: () => void openChat() }] : []),
+        { label: 'Show in library', icon: LibraryIcon, onClick: showInLibrary },
         { label: 'Move table to trash', icon: DeleteIcon, onClick: trash, danger: true },
     ] : undefined;
 
