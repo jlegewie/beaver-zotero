@@ -3,8 +3,14 @@
  * React.
  */
 
-import { libraryLinkPlace, parseLibraryLink, type LibraryLinkKind } from '../../../../src/services/pdfRecovery/library/link';
+import {
+    LIBRARY_SERVICE_NAMES,
+    libraryLinkPlace,
+    parseLibraryLink,
+    type LibraryLinkKind,
+} from '../../../../src/services/pdfRecovery/library/link';
 import type {
+    InstitutionEntry,
     LibraryInstitutionMatch,
     LibraryLinkCandidate,
     LibraryLookupResponse,
@@ -31,6 +37,16 @@ export type LookupView =
     | InstitutionView
     /** The name fits several institutions: the user picks one. */
     | { kind: 'choose'; options: LibraryInstitutionMatch[] };
+
+/**
+ * A suggestion's second line: its country, and the kind of link a lookup of
+ * it is known to return (`access`, from the backend), when Beaver can sign in
+ * with that kind. Nothing is promised that a lookup wouldn't find.
+ */
+export function suggestionDetail(institution: InstitutionEntry): string | null {
+    const access = institution.access && Object.hasOwn(LIBRARY_SERVICE_NAMES, institution.access) ? LIBRARY_SERVICE_NAMES[institution.access] : null;
+    return [institution.country, access].filter(Boolean).join(' · ') || null;
+}
 
 /** Verified links first, then OpenAthens before EZproxy; otherwise in the backend's order. */
 function rank(candidate: LibraryLinkCandidate): number {

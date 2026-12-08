@@ -48,6 +48,10 @@ export interface LibraryLookupResponse {
 export interface InstitutionEntry {
     name: string;
     country: string | null;
+    /** How well known the institution is, higher first; absent when unknown. Orders matches of equal quality. */
+    prominence?: number | null;
+    /** A library link a lookup of this institution is known to return; absent when none is known. */
+    access?: LibraryLinkKind | null;
 }
 
 /** A data source of the institutions list, to attribute. */

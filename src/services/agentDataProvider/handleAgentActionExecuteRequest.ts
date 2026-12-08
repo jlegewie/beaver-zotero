@@ -14,7 +14,7 @@ import { executeEditNoteAction } from './actions/editNote';
 import { executeEditNoteBatchAction } from './actions/editNoteBatch';
 import { executeManageCollectionsAction } from './actions/manageCollections';
 import { executeManageTagsAction } from './actions/manageTags';
-import { executeOrganizeItemsAction } from './actions/organizeItems';
+import { executeItemChangesAction, executeOrganizeItemsAction } from './actions/organizeItems';
 import type { ActionExecuteRequest } from './operationContext';
 import { DEFAULT_TIMEOUT_SECONDS, TimeoutContext, TimeoutError } from './timeout';
 
@@ -94,6 +94,8 @@ export async function executeRequest(
             result = await executeCreateCollectionAction(request, ctx);
         } else if (request.action_type === 'organize_items') {
             result = await executeOrganizeItemsAction(request, ctx);
+        } else if (request.action_type === 'edit_item_tags' || request.action_type === 'edit_item_collections') {
+            result = await executeItemChangesAction(request.action_type, request, ctx);
         } else if (request.action_type === 'create_item') {
             result = await executeCreateItemAction(request, ctx);
         } else if (request.action_type === 'import_item') {

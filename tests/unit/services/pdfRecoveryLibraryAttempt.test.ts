@@ -89,6 +89,15 @@ describe('library attempt loading', () => {
         expect(blockRequests).not.toHaveBeenCalled();
     });
 
+    it('ends as needing a sign-in on OpenAthens\'s sign-in page whose query names a SAML hand-off', async () => {
+        const signIn = 'https://login.openathens.net/auth/example.edu/o/12345?t=%2Fsaml%2F2%2Fsso%2Fexample.edu%2Fo%2F12345%2Fc%2Fsp';
+        const controller = new AbortController();
+        // Only a page taken for a hand-off is read before it settles: end the attempt there.
+        const browser = { ...browserOn(signIn, ''), html: async () => { controller.abort(); return ''; } };
+        expect(await runLibraryAttempt(browser as any, { ...options(), signal: controller.signal }))
+            .toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+    });
+
     it('loads the link once more when the browser dropped the first load', async () => {
         const browser = browserDropping(1);
         const result = await runLibraryAttempt(browser as any, options());
@@ -403,6 +412,24 @@ describe('library attempt through EZproxy', () => {
             onBlocked('idp.example.edu', true);
         });
         expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
+    });
+
+    it("asks for the sign-in on the proxy's form when the link's target names a SAML path", async () => {
+        // The proxy's sign-in page carries the paper's address in its query; only its path says what the page is.
+        const link = 'https://login.ezproxy.lib.example.edu/login?qurl=https%3A%2F%2Fwww.publisher.com%2Fsaml%2Fsso%2Fx';
+        const controller = new AbortController();
+        const browser = browserThrough([page(link, 200, ['ezproxy'])], '<form action=/login><input type=password name=pass></form>');
+        // A page that never settles ends the attempt here instead of polling on.
+        let reads = 0;
+        const element = browser.element;
+        browser.element = new Proxy(element, {
+            get(target, key) {
+                if (key === 'currentURI' && ++reads > 200) controller.abort();
+                return (target as any)[key];
+            },
+        });
+        expect(await runLibraryAttempt(browser as any, { ...ez(), url: link, signal: controller.signal }))
+            .toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
     });
 
     it('asks for the sign-in when a session that ended shows the sign-in form on the proxy', async () => {

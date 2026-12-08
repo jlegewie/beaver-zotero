@@ -18,6 +18,7 @@ export function useActionPopupResolver(): (actionId: string) => ActionPopupSourc
             const action = actions.find((a) => a.id === actionId);
             if (!action) return null;
             return {
+                id: action.id,
                 title: action.title,
                 description: action.description,
                 prompt: action.text,

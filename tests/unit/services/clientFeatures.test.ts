@@ -136,6 +136,9 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // recovery card can be named in the create_items result.
 // library_access is declaration-only because only a client that offers the
 // library's sign-in on that card can be named in the create_items result.
+// item_change_maps is declaration-only because only a client that validates,
+// executes, renders and undoes edit_item_tags / edit_item_collections may be
+// offered them in place of organize_items.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -178,6 +181,7 @@ const DECLARATION_ONLY_FEATURES = [
     'stop_closes_parked_run',
     'pdf_recovery',
     'library_access',
+    'item_change_maps',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every

@@ -102,6 +102,7 @@ describe('executeOrganizeItemsAction unchanged_items', () => {
                 ),
             },
             Items: {
+                loadDataTypes: vi.fn(async () => undefined),
                 getByLibraryAndKeyAsync: vi.fn((_lib: number, key: string) => items[key] ?? null),
             },
             DB: {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lookupView, optionView } from '../../../react/components/preferences/libraryAccess/lookupView';
+import { lookupView, optionView, suggestionDetail } from '../../../react/components/preferences/libraryAccess/lookupView';
 import type { LibraryLookupResponse } from '../../../src/services/pdfRecovery/library/lookup';
 
 const OA = (domain: string, verified = true) => ({
@@ -86,5 +86,15 @@ describe('lookupView', () => {
             ['Washington University in St. Louis', 'found'],
             ['University of Washington', 'found'],
         ]);
+    });
+
+    it('names the link a lookup is known to find in a suggestion\'s second line, only when Beaver can use it', () => {
+        expect(suggestionDetail({ name: 'Harvard University', country: 'United States', access: 'openathens' })).toBe('United States · OpenAthens');
+        expect(suggestionDetail({ name: 'University of Michigan', country: 'United States', access: 'ezproxy' })).toBe('United States · EZproxy');
+        // A kind of link Beaver can't sign in with is not named.
+        expect(suggestionDetail({ name: 'Somewhere', country: 'Japan', access: 'shibboleth' as any })).toBe('Japan');
+        expect(suggestionDetail({ name: 'Somewhere', country: 'Japan', access: 'toString' as any })).toBe('Japan');
+        expect(suggestionDetail({ name: 'Humboldt-Universität zu Berlin', country: 'Germany' })).toBe('Germany');
+        expect(suggestionDetail({ name: 'Somewhere', country: null })).toBeNull();
     });
 });

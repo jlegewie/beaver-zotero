@@ -58,10 +58,19 @@ const PAGE_READ_MS = 30_000;
  * Pages on the way that don't count as where the chain settled: the
  * redirector, SAML and SSO hand-offs. One that stays put is read once, in
  * case it is a publisher's consent page waiting for the user.
+ *
+ * Read from the path only: a sign-in page's query can name the hand-off it
+ * returns to (OpenAthens's `?t=%2Fsaml%2F2%2Fsso%2F…`), and a sign-in page
+ * taken for a hand-off never settles.
  */
 function isTransitPage(url: string): boolean {
-    const host = hostOf(url);
-    return host === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf/i.test(url);
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return false;
+    }
+    return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf/i.test(parsed.pathname);
 }
 
 /**

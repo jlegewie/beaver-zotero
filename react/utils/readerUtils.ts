@@ -5,6 +5,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { ZoteroReader } from './annotationUtils';
 import { waitForPDFDocument } from './pdfUtils';
 import type { CitationReaderTarget } from '@beaver/agent-ui/host/types';
+import { getPdfSelectionPage } from '../../src/runtime/readerActionLocation';
 
 
 /**
@@ -276,9 +277,11 @@ function getSelectedText(reader?: _ZoteroTypes.Reader): string | null {
 function getSelectedTextAsTextSelection(reader: any): TextSelection | null {
     const text = getSelectedText(reader);
     if (!text) return null;
+    // Prefer the page the PDF selection is on; the viewer's current page is
+    // only the page filling most of the viewport.
     return {
         text,
-        page: getCurrentPage(reader)
+        page: getPdfSelectionPage(reader) ?? getCurrentPage(reader)
     } as TextSelection;
 }
 

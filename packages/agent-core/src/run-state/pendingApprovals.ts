@@ -8,6 +8,7 @@
 
 import { atom } from 'jotai/vanilla';
 import type { AgentActionType, WSDeferredApprovalRequest } from '../protocol/agentProtocol';
+import { asItemEditsView, type ItemEditsView } from './toolResultViews';
 
 /**
  * A write the backend has deferred for user approval, as carried by the
@@ -22,6 +23,8 @@ export interface PendingApproval {
     actionData: Record<string, any>;
     /** Prior value of the edited object, when the backend sent one (for diffs). */
     currentValue?: any;
+    /** The card's view model, for the action types whose card renders from one. */
+    view?: ItemEditsView;
 }
 
 /**
@@ -32,11 +35,13 @@ export const pendingApprovalsAtom = atom<Map<string, PendingApproval>>(new Map()
 
 /** The pending approval a `deferred_approval_request` event asks for. */
 export function pendingApprovalFromRequest(event: WSDeferredApprovalRequest): PendingApproval {
+    const view = asItemEditsView(event.view);
     return {
         actionId: event.action_id,
         toolcallId: event.toolcall_id,
         actionType: event.action_type as AgentActionType,
         actionData: event.action_data,
         currentValue: event.current_value,
+        ...(view ? { view } : {}),
     };
 }

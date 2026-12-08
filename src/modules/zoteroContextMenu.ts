@@ -19,6 +19,7 @@ import { resolveChatWindow } from '../runtime/navigation';
 import {
     Action,
     ActionCustomizations,
+    settleLockedOverrides,
     isActionCustomizations,
     isStoredAction,
     normalizeStoredAction,
@@ -29,7 +30,7 @@ import { getPref } from '../utils/prefs';
 import { getSelectedCollection, getSelectedLibraryId, isCollectionTargetViewType } from '../utils/zoteroSelection';
 import { openPreferencesWindow } from '../ui/openPreferencesWindow';
 import {
-    actsOnSelection,
+    offersActionForItems,
     hasItemTargets,
     isItemTargetKind,
     itemTargetKind,
@@ -167,6 +168,8 @@ function getActionCustomizations(): ActionCustomizations {
                 // Accept both stored shapes (legacy single `targetType` and
                 // current `targets` array) and normalize
                 parsed.custom = parsed.custom.filter(isStoredAction).map(a => normalizeStoredAction(a as unknown as Record<string, unknown>));
+                // Same as actionStorage.
+                settleLockedOverrides(parsed, ALL_BUILTIN_ACTIONS);
                 return parsed;
             }
         }
@@ -194,6 +197,7 @@ export function getMergedActions(): Action[] {
             if (o.name !== undefined) merged.name = o.name;
             if (o.id_model !== undefined) merged.id_model = o.id_model;
             if (o.targets !== undefined) merged.targets = o.targets;
+            if (o.multipleItems !== undefined) merged.multipleItems = o.multipleItems;
             // null = cleared; coerce to undefined so it doesn't leak onto Action.
             if (o.category !== undefined) merged.category = o.category ?? undefined;
             if (o.argumentHint !== undefined) merged.argumentHint = o.argumentHint;
@@ -610,8 +614,9 @@ function filterItemAction(action: Action, context: any): void {
         return;
     }
 
-    // Show when the action acts on something in the selection
-    setVisible(actsOnSelection(action.targets, itemMenuSelection.kinds));
+    // Show when the action acts on something in the selection (and, for an
+    // action for several items, on two or more)
+    setVisible(offersActionForItems(action, itemMenuSelection.kinds, items));
 }
 
 function filterCollectionAction(_action: Action, context: any): void {

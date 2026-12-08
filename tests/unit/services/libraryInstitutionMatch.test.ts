@@ -52,6 +52,31 @@ describe('suggestInstitutions', () => {
         expect(names('KCL', list)[0]).toBe("King's College London, University of London");
     });
 
+    it('puts better-known institutions first among matches of equal quality', () => {
+        const list: InstitutionEntry[] = [
+            { name: 'Madras Institute of Technology', country: 'India', prominence: 3 },
+            { name: 'Massachusetts Institute of Technology', country: 'United States', prominence: 250 },
+            { name: 'Muroran Institute of Technology', country: 'Japan' },
+            { name: 'Oxford Brookes University', country: 'United Kingdom', prominence: 40 },
+            { name: 'University of Oxford', country: 'United Kingdom', prominence: 300 },
+        ];
+        expect(names('MIT', list)).toEqual([
+            'Massachusetts Institute of Technology',
+            'Madras Institute of Technology',
+            'Muroran Institute of Technology',
+        ]);
+        // A name that starts with the text is no better a match than one with a word that does.
+        expect(names('Oxford', list)).toEqual(['University of Oxford', 'Oxford Brookes University']);
+        expect(names('oxford univ', list)).toEqual(['University of Oxford', 'Oxford Brookes University']);
+        // A match on the name beats one that needs the country's words, however well known.
+        expect(names('United States', [
+            { name: 'Harvard University', country: 'United States', prominence: 500 },
+            { name: 'United States Naval Academy', country: 'United States', prominence: 20 },
+        ])).toEqual(['United States Naval Academy', 'Harvard University']);
+        // Without prominence, a name that starts with the text comes first.
+        expect(names('Oxford', list.map(({ prominence: _, ...entry }) => entry))).toEqual(['Oxford Brookes University', 'University of Oxford']);
+    });
+
     it('matches initials', () => {
         expect(names('MIT')[0]).toBe('Massachusetts Institute of Technology');
         expect(names('ucl')[0]).toBe('University College London');

@@ -19,6 +19,7 @@ import { preloadNotePageLabels } from '../../../utils/noteCitationExpand';
 import { getLatestNoteHtml } from '../../../utils/noteEditorIO';
 import { getOrSimplify } from '../../../utils/noteHtmlSimplifier';
 import { getBeaverNoteFooterHTML } from '../../../utils/noteProvenance';
+import { escapeHtml } from '../../../utils/html';
 import { TimingAccumulator } from '../../../utils/timing';
 import { lookupZoteroReferences, LookupZoteroReferencesResult } from '../lookupZoteroReferences';
 import type { ActionExecuteRequest, ActionValidateRequest, OperationContext } from '../operationContext';
@@ -621,7 +622,8 @@ async function createNote(
     assertLibraryNotExcluded(targetLibraryId);
 
     try {
-        const markdownContent = `<h1>${title}</h1>\n\n${content}`;
+        // The title is plain text: escape it so `&` or `<` in it can't break the heading.
+        const markdownContent = `<h1>${escapeHtml(title)}</h1>\n\n${content}`;
         const renderStart = Date.now();
         const rendered = await renderNoteMarkdown(markdownContent.trim(), operationContext);
         let htmlContent = rendered.html;

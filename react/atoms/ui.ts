@@ -149,12 +149,6 @@ export const isThreadListViewAtom = atom(
     }
 );
 
-/**
- * HomeLauncher — selected category for the current UI session (`null` = collapsed)
- */
-export type HomeLauncherCategoryId = 'research' | 'write' | 'organize' | 'annotate';
-export const homeLauncherCategoryAtom = atom<HomeLauncherCategoryId | null>(null);
-
 // Error Report Dialog
 export const isErrorReportDialogVisibleAtom = atom(false);
 export const errorReportTextAtom = atom('');

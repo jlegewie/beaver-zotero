@@ -17,8 +17,14 @@ describe('firstRunFollowups', () => {
                 .toEqual(['summarize_in_note', 'related_in_library', 'find_recent_external']);
             expect(ids(getFollowupsForWhereToStart('builtin-tidy-up')))
                 .toEqual(['continue_next_batch', 'design_tag_vocabulary']);
-            expect(ids(getFollowupsForWhereToStart('builtin-whats-new')))
+            expect(ids(getFollowupsForWhereToStart('builtin-find-papers')))
                 .toEqual(['save_top_to_collection', 'compare_to_library']);
+        });
+
+        it('keeps the follow-ups of threads started with /discover, which /find-papers replaced', () => {
+            expect(getFollowupsForWhereToStart('builtin-whats-new'))
+                .toEqual(getFollowupsForWhereToStart('builtin-find-papers'));
+            expect(getWhereToStartCardKind('builtin-whats-new')).toBe('discover_research');
         });
 
         it('returns an empty list for an unknown action id', () => {
@@ -31,7 +37,7 @@ describe('firstRunFollowups', () => {
             expect(getWhereToStartCardKind('builtin-start-project')).toBe('literature_review');
             expect(getWhereToStartCardKind('builtin-color-code')).toBe('reading_assistant');
             expect(getWhereToStartCardKind('builtin-tidy-up')).toBe('organize_library');
-            expect(getWhereToStartCardKind('builtin-whats-new')).toBe('discover_research');
+            expect(getWhereToStartCardKind('builtin-find-papers')).toBe('discover_research');
         });
 
         it('falls back for an unknown action id', () => {

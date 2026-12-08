@@ -22,11 +22,17 @@ import { lookupView, optionView, type InstitutionView } from './lookupView';
 import { libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
 import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 
-/** Sign-in after Connect: running, or how it ended. */
-type ConnectStatus = 'idle' | 'connecting' | SignInOutcome;
+/**
+ * Sign-in after Connect: running, or how it ended. `signing_in`: a sign-in this
+ * section didn't start (from the import card, or from Connect before
+ * preferences were reopened) is running.
+ */
+type ConnectStatus = 'idle' | 'connecting' | 'signing_in' | SignInOutcome;
 
 const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'>, string> = {
     connecting: 'Sign in in the window if it asks. It closes when you\'re done.',
+    // From the import card, the window stays open afterwards to get the PDFs.
+    signing_in: 'Signing in to your library in its window.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
     closed: 'Not connected yet: the window closed before sign-in finished.',
     timed_out: 'Not connected yet: sign-in timed out.',
@@ -63,7 +69,7 @@ const SavedLibrary: React.FC<{
     onRemove(): void;
 }> = ({ name, connected, status, onConnect, onRemove }) => {
     const prefix = String(getPref('libraryAccessLink') ?? '');
-    const connecting = status === 'connecting';
+    const connecting = status === 'connecting' || status === 'signing_in';
     const message = status === 'idle' || status === 'signed_in' ? null : CONNECT_TEXT[status];
     return (
         <>
@@ -72,16 +78,18 @@ const SavedLibrary: React.FC<{
                 <div className="display-flex flex-col gap-05 flex-1 min-w-0">
                     <div className="font-color-primary text-base font-medium truncate">{name}</div>
                     <div className="display-flex flex-row items-center gap-1 font-color-secondary text-sm min-w-0">
-                        {connected && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
+                        {connected && !connecting && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
                         <span className="truncate">
-                            {connected ? 'Connected' : connecting ? 'Signing in…' : 'Not connected'}
+                            {/* The import card signs in again with a connected library: the sign-in shows first. */}
+                            {connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
                             {prefix ? ` · ${libraryLinkPlace(prefix)}` : ''}
                         </span>
                     </div>
                 </div>
                 <div className="display-flex flex-row items-center gap-2 flex-shrink-0">
                     {connected ? (
-                        <Button variant="outline" onClick={onRemove}>Disconnect</Button>
+                        // Disconnecting would close the sign-in window under the user.
+                        <Button variant="outline" onClick={onRemove} disabled={connecting}>Disconnect</Button>
                     ) : (
                         <>
                             <Button variant="ghost-secondary" onClick={onRemove} disabled={connecting}>Remove</Button>
@@ -160,7 +168,10 @@ const LibraryAccessSection: React.FC = () => {
 
     if (!supported) return null;
     const recovery = () => Zotero.Beaver.pdfRecovery?.library;
-    const connecting = status === 'connecting';
+    // A sign-in can run without this section having started it: from the import
+    // card, or from Connect before preferences were closed and opened again.
+    const shownStatus: ConnectStatus = status !== 'connecting' && library.activity?.step === 'sign_in' ? 'signing_in' : status;
+    const connecting = shownStatus === 'connecting' || shownStatus === 'signing_in';
 
     const runLookup = async (institution: string, country: string | null) => {
         const win = sectionRef.current?.ownerDocument?.defaultView;
@@ -238,7 +249,7 @@ const LibraryAccessSection: React.FC = () => {
                     <SavedLibrary
                         name={library.name ?? ''}
                         connected={library.connected}
-                        status={status}
+                        status={shownStatus}
                         onConnect={reconnect}
                         onRemove={remove}
                     />

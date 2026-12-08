@@ -145,15 +145,26 @@ const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect
         case 'choose':
             return <ChooseInstitution label={lookup.label} options={view.options} onChoose={onChoose} />;
         case 'not_found':
+            // A recognised institution was searched for and has no link Beaver can use.
+            if (view.name) {
+                return (
+                    <Notice icon={InformationCircleIcon}>
+                        <span className="font-color-primary text-sm">
+                            Beaver couldn't find an OpenAthens or EZproxy link for {place(view.name, view.country)}.
+                        </span>
+                        <span className="font-color-secondary text-sm">
+                            Many universities use a VPN or a publisher's own institutional login instead, which Beaver
+                            can't use yet. If you have an OpenAthens or EZproxy link, you can set it up manually below.
+                        </span>
+                    </Notice>
+                );
+            }
             return (
                 <Notice icon={InformationCircleIcon}>
-                    <span className="font-color-primary text-sm">
-                        No library link found for {view.name ? place(view.name, view.country) : `“${lookup.label}”`}.
-                    </span>
+                    <span className="font-color-primary text-sm">No library link found for “{lookup.label}”.</span>
                     <span className="font-color-secondary text-sm">
-                        {view.name
-                            ? 'You can set it up manually with your library\'s off-campus link.'
-                            : 'Check the spelling or try the full name. You can also set it up manually with your library\'s off-campus link.'}
+                        Check the spelling or try the full name. You can also set it up manually with your library's
+                        off-campus link.
                     </span>
                 </Notice>
             );

@@ -4,7 +4,7 @@ import { plusToolsAccessAtom } from '../../../atoms/chatAccess';
 import { openQuickPromptAtom } from '../../../atoms/quickPrompt';
 import { actionGroupsAtom, actionsAtom } from '../../../atoms/actions';
 import { bindingForAction } from '../../../utils/actionVisibility';
-import { featureCreditEntriesAtom, featureTaskUnavailableAtom } from '../../../atoms/featureCredits';
+import { openFeatureCreditTasksAtom } from '../../../atoms/featureCredits';
 import { useStartFeatureTaskInNewChat } from '../../../hooks/useStartFeatureTaskInNewChat';
 import { requestPlusToolsAtom } from '../../../atoms/ui';
 import { useActionRunner } from '../../../hooks/useActionRunner';
@@ -153,15 +153,11 @@ const FloatingVersionCard: React.FC<{
     onDismiss: () => void;
 }> = ({ version, title, text, subtitle, features, footer, learnMoreUrl, learnMoreLabel, Showcase, alsoNew, primaryAction, onDismiss }) => {
     const access = useAtomValue(plusToolsAccessAtom);
-    const featureCreditEntries = useAtomValue(featureCreditEntriesAtom);
-    const featureTaskUnavailable = useAtomValue(featureTaskUnavailableAtom);
-    // Tasks the account can still earn and start now, as the task list shows
-    // them, with what each earns.
+    const openFeatureTasks = useAtomValue(openFeatureCreditTasksAtom);
+    // Tasks the account can still earn and start now, with what each earns.
     const earnableFeatureTasks = useMemo(
-        () => new Map((featureCreditEntries ?? [])
-            .filter(({ task, definition }) => !task.completed_at && !featureTaskUnavailable(definition))
-            .map(({ task }) => [task.key, task.credits] as const)),
-        [featureCreditEntries, featureTaskUnavailable],
+        () => new Map(openFeatureTasks.filter(({ locked }) => !locked).map(({ task }) => [task.key, task.credits] as const)),
+        [openFeatureTasks],
     );
     const action = resolveVersionUpdateAction(primaryAction, access, earnableFeatureTasks);
     const startFeatureTask = useStartFeatureTaskInNewChat();

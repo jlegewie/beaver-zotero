@@ -3,6 +3,7 @@ import Button from '@beaver/agent-ui/primitives/Button';
 import { Icon, SearchIcon } from '@beaver/agent-ui/icons';
 import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import { isLookupName, type InstitutionEntry } from '../../../../src/services/pdfRecovery/library/lookup';
+import { suggestionDetail } from './lookupView';
 
 interface InstitutionSearchProps {
     value: string;
@@ -53,7 +54,7 @@ const InstitutionSearch: React.FC<InstitutionSearchProps> = ({
     // view as they open, and the active one as the arrow keys move.
     useEffect(() => {
         if (showList) listRef.current?.scrollIntoView?.({ block: 'nearest' });
-    }, [showList]);
+    }, [showList, suggestions.length]);
     useEffect(() => {
         if (showList && active >= 0) listRef.current?.children[active]?.scrollIntoView?.({ block: 'nearest' });
     }, [showList, active]);
@@ -152,8 +153,8 @@ const InstitutionSearch: React.FC<InstitutionSearchProps> = ({
                         onMouseMove={() => { if (index !== active) setActive(index); }}
                     >
                         <div className="library-access-suggestion-name">{highlighted(institution.name, value)}</div>
-                        {institution.country && (
-                            <div className="library-access-suggestion-detail">{institution.country}</div>
+                        {suggestionDetail(institution) && (
+                            <div className="library-access-suggestion-detail">{suggestionDetail(institution)}</div>
                         )}
                     </div>
                 ))}

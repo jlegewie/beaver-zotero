@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ handler: undefined as any, navigation: 0, begin: vi.fn(), newThread: vi.fn(), stage: vi.fn() }));
+const mocks = vi.hoisted(() => ({ handler: undefined as any, navigation: 0, begin: vi.fn(), newThread: vi.fn(), stage: vi.fn(), allowStart: vi.fn(() => true), actionsAtom: {}, actions: [] as any[] }));
 vi.mock('react', () => ({ useRef: (current: any) => ({ current }) }));
 vi.mock('jotai', () => ({ useSetAtom: (atom: any) => atom, useAtomValue: (atom: any) => atom }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: { id: 'user' } }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: [1] }));
 vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: mocks.newThread, threadNavigationSeqAtom: {} }));
-vi.mock('../../../react/store', () => ({ store: { get: () => mocks.navigation } }));
-vi.mock('../../../react/atoms/actions', () => ({ stageActionPillAtom: mocks.stage }));
+vi.mock('../../../react/store', () => ({ store: { get: (atom: any) => atom === mocks.actionsAtom ? mocks.actions : mocks.navigation } }));
+vi.mock('../../../react/atoms/actions', () => ({ stageActionPillAtom: mocks.stage, actionsAtom: mocks.actionsAtom }));
+vi.mock('../../../react/atoms/plusToolsGate', () => ({ allowActionStartAtom: mocks.allowStart }));
 vi.mock('../../../react/utils/popupMessageUtils', () => ({ addPopupMessageAtom: vi.fn() }));
 vi.mock('../../../react/utils/zoteroReferences', () => ({
     collectionToReference: vi.fn(),
@@ -19,9 +20,10 @@ vi.mock('../../../react/hooks/useEventSubscription', () => ({ useEventSubscripti
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 import { useContextMenuActionHandler } from '../../../react/hooks/useContextMenuActionHandler';
 import { addPopupMessageAtom } from '../../../react/utils/popupMessageUtils';
+import { eventManager } from '../../../react/events/eventManager';
 const detail = { actionId: 'action', actionTitle: 'Action', targetType: 'item', itemIds: [42], collections: [] };
 beforeEach(() => {
-    vi.clearAllMocks(); mocks.navigation = 0;
+    vi.clearAllMocks(); mocks.navigation = 0; mocks.actions = []; mocks.allowStart.mockReturnValue(true);
     // Starts the thread through the hook's callback, like the real helper.
     mocks.begin.mockImplementation(async (newThread: any) => { await newThread({ skipAutoPopulate: true }); return () => true; });
     vi.stubGlobal('Zotero', { Items: {
@@ -78,5 +80,16 @@ it('refuses a collection action over a view in an excluded library', async () =>
     await mocks.handler({ ...detail, targetType: 'collection', itemIds: [], views: [{ libraryId: 3, type: 'unfiled', name: 'Unfiled Items' }] });
     expect(addPopupMessageAtom).toHaveBeenCalledOnce();
     expect(mocks.begin).not.toHaveBeenCalled();
+    expect(mocks.stage).not.toHaveBeenCalled();
+});
+it('starts nothing, and keeps the draft, for an action whose Plus Tools the next message would not get', async () => {
+    const action = { id: 'action', title: 'Action', requiresPlusTools: true };
+    mocks.actions = [action];
+    mocks.allowStart.mockReturnValue(false);
+    await mocks.handler(detail);
+    expect(mocks.allowStart).toHaveBeenCalledWith(action);
+    // The sidebar opens for the popup without resetting the draft.
+    expect(eventManager.dispatch).toHaveBeenCalledExactlyOnceWith('toggleChat', { forceOpen: true, keepDraft: true });
+    expect(mocks.newThread).not.toHaveBeenCalled();
     expect(mocks.stage).not.toHaveBeenCalled();
 });

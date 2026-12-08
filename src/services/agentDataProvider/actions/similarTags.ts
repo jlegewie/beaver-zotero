@@ -9,6 +9,7 @@
  * the write. Every query is best-effort.
  */
 
+import { logger } from '@beaver/agent-core/platform/logger';
 import { libraryRefForLibraryID } from '../../../utils/libraryIdentity';
 import { canonicalTagForm } from './manageTags';
 
@@ -100,6 +101,34 @@ export async function snapshotSimilarTags(
         similar.set(key, [...(similar.get(key) ?? []), name]);
     }
     return { existing, similar };
+}
+
+export type SimilarTagSnapshot = Awaited<ReturnType<typeof snapshotSimilarTags>>;
+
+/**
+ * The tags each library would gain, and a pre-write snapshot of each such
+ * library. A library whose lookup fails has no snapshot, which `createdTags`
+ * reads as "unknown" and `similarExistingTags` skips.
+ */
+export async function snapshotAddedTags(
+    entries: Iterable<{ libraryID: number; addTags: readonly string[] }>,
+): Promise<{ added: Map<number, Set<string>>; snapshots: Map<number, SimilarTagSnapshot> }> {
+    const added = new Map<number, Set<string>>();
+    for (const { libraryID, addTags } of entries) {
+        if (addTags.length === 0) continue;
+        const tags = added.get(libraryID) ?? new Set<string>();
+        for (const tag of addTags) tags.add(tag);
+        added.set(libraryID, tags);
+    }
+    const snapshots = new Map<number, SimilarTagSnapshot>();
+    for (const [libraryID, tags] of added) {
+        try {
+            snapshots.set(libraryID, await snapshotSimilarTags(libraryID, [...tags]));
+        } catch (error) {
+            logger(`similarTags: lookup failed for library ${libraryID}: ${error}`, 1);
+        }
+    }
+    return { added, snapshots };
 }
 
 /**
