@@ -16,7 +16,7 @@ import {
     MAX_ITEM_DISPLAY_IDS,
     handleItemDisplayRequest,
 } from '../../../../src/services/agentDataProvider/handleItemDisplayRequest';
-import { handleResolvePopulationRequest } from '../../../../src/services/agentDataProvider/handleResolvePopulationRequest';
+import { resolveScopePopulation } from '../../../../src/services/artifacts/tableSources';
 import { resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
 
 /** Rows a table holds; the population is asked for no more. */
@@ -87,25 +87,7 @@ export async function resolveItems(ids: string[]): Promise<LiveSource> {
 export async function resolveLibraryScopeIds(scope: TableCardLibraryScope) {
     const libraryID = resolveLibraryRef({ library_ref: scope.library_ref });
     if (!libraryID) return { ok: false, error: 'This library is not available.' } as const;
-    const response = await handleResolvePopulationRequest({
-        event: 'resolve_population_request',
-        request_id: requestId('population'),
-        library_id: libraryID,
-        collection_keys: scope.kind === 'collection' && scope.key ? [scope.key] : null,
-        // A collection includes its subcollections, as the backend resolves it.
-        recursive: true,
-        tags: scope.kind === 'tag' && scope.tag ? [scope.tag] : null,
-        unfiled: false,
-        untagged: false,
-        conditions:
-            scope.kind === 'saved_search' && scope.key
-                ? [{ field: 'savedSearch', operator: 'is', value: scope.key }]
-                : [],
-        item_category: 'regular',
-        max_items: ROW_CAP,
-    });
-    if (response.error) return { ok: false, error: String(response.error) } as const;
-    return { ok: true, ids: response.item_ids ?? [], response } as const;
+    return resolveScopePopulation(libraryID, scope, ROW_CAP);
 }
 
 /** A collection, tag or saved search, as the population request resolves it. */
@@ -118,12 +100,7 @@ export async function resolveLibraryScope(scope: TableCardLibraryScope): Promise
     if (!found.ok) return failed(found.error);
     const { ids, response } = found;
     const rows = await describeItems(ids);
-    const name =
-        scope.kind === 'collection'
-            ? response.collection_names?.[0]
-            : scope.kind === 'saved_search' && scope.key
-              ? response.saved_search_names?.[scope.key]
-              : scope.tag ?? undefined;
+    const name = found.name ?? scope.tag ?? undefined;
     return {
         resolved: block(rows, response.total_count ?? rows.length, !!response.truncated),
         rows,

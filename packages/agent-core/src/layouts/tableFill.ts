@@ -15,6 +15,7 @@ import {
     isFillableColumn,
     isExtractionColumn,
     isStale,
+    isTitleAbstractOnly,
     rowInScope,
     type Cell,
     type Column,
@@ -400,6 +401,27 @@ export function rereadRows(
             );
         })
         .map((planned) => planned.row);
+}
+
+/**
+ * Whether an item row was filled without a document and a fill has a
+ * question of it to answer: it names none, a question is not the user's, and
+ * a question cell holds a filler answer read from its title and abstract (or
+ * the user's correction of one), or its last fill failed for having nothing
+ * to read. A readable document attached to its item since is what a fill
+ * would now read it from.
+ */
+export function filledWithoutDocument(
+    row: Row,
+    fillable: readonly Column[],
+): boolean {
+    if (row.ref?.kind !== "item" || row.documents?.length) return false;
+    if (!fillable.some((column) => !isUserCell(row.cells[column.id]))) return false;
+    if (row.failure?.code === NO_SOURCE) return true;
+    return fillable.some((column) => {
+        const cell = row.cells[column.id];
+        return isTitleAbstractOnly(cell) || isTitleAbstractOnly(cell?.replaced);
+    });
 }
 
 /**

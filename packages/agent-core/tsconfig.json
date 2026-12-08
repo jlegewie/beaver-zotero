@@ -126,6 +126,7 @@
     "./src/layouts/tableMerge.ts",
     "./src/layouts/tableEdit.ts",
     "./src/layouts/tableFill.ts",
+    "./src/layouts/tableUpdates.ts",
     "./src/layouts/tableCitations.ts",
     "./src/layouts/tableExport.ts",
     "./src/run-state/toolResultTypes.ts",

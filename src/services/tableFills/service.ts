@@ -24,10 +24,11 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { questionHash, type Cell, type TableSpec } from '@beaver/agent-core/layouts/table';
+import { isFillableColumn, questionHash, type Cell, type TableSpec } from '@beaver/agent-core/layouts/table';
 import { applyMutations, type CellWrite, type SkippedCell, type TableMutation } from '@beaver/agent-core/layouts/tableMutations';
 import {
     cellsToFill,
+    filledWithoutDocument,
     pendingWork,
     rereadRows,
     retryableFailedRows,
@@ -61,6 +62,7 @@ import {
     requestDocumentKind,
     rowsToLookUp,
     type DocumentUpdate,
+    type LookupRow,
     type PlannedColumn,
     type PlannedFill,
     type RowLookup,
@@ -90,7 +92,7 @@ export interface TableFillDeps {
     readTable(target: TableFillTarget): Promise<TableFillTableRead>;
     /** Why the table cannot be written, or null. */
     writeRefusal(target: TableFillTarget): TableFillWriteRefusal | null;
-    lookupRows(rows: readonly Row[]): Promise<Map<string, RowLookup>>;
+    lookupRows(rows: readonly LookupRow[]): Promise<Map<string, RowLookup>>;
     /** Whether the row may be sent off the device (library exclusions). */
     rowSendable(row: Pick<Row, 'ref'>): boolean;
     /** Whether the document may be sent off the device (its library's exclusion). */
@@ -1020,7 +1022,9 @@ export class InstanceTableFills {
                 message: 'This table refers to items in a library Beaver cannot access, so it cannot be filled.',
             };
         // A row from an excluded library is never sent: it gets the failure.
+        // Each row read is then marked with what it takes in, for the summary.
         const byId = new Map(spec.rows.map((row) => [row.id, row]));
+        const fillable = spec.columns.filter(isFillableColumn);
         for (const row of planned.rows) {
             const tableRow = byId.get(row.row);
             const documentExcluded = row.mode === 'document' && row.document && !this.deps.documentSendable(row.document.id);
@@ -1030,6 +1034,12 @@ export class InstanceTableFills {
                 row.error = 'library_excluded';
                 delete row.document;
             }
+            // What the plan takes in, for its summary: a document found for a
+            // row filled without one, else a new item (never filled, no
+            // failure), whether or not it can be read.
+            if (tableRow && row.mode === 'document' && filledWithoutDocument(tableRow, fillable)) row.update = 'document_found';
+            else if (tableRow && !tableRow.failure && !fillable.some((column) => tableRow.cells[column.id] !== undefined))
+                row.update = 'new_item';
         }
         return {
             ok: true,
@@ -1097,6 +1107,8 @@ export class InstanceTableFills {
             cells: parts.cells,
             documents: count('document'),
             document_kinds: documentKinds(rows),
+            documents_found: rows.filter((row) => row.update === 'document_found').length,
+            new_rows: rows.filter((row) => row.update === 'new_item').length,
             title_abstract: count('metadata'),
             no_input: count('no_input'),
             unavailable: count('unavailable'),
