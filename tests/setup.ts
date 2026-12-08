@@ -207,6 +207,8 @@ function testRemoveDiacritics(s: string): string {
     Notifier: {
         registerObserver: vi.fn(() => 'beaver-bg-extractor'),
         unregisterObserver: vi.fn(),
+        Queue: class MockNotifierQueue {},
+        commit: vi.fn(async () => {}),
     },
     Sync: {
         Runner: {
