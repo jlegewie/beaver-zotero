@@ -6,8 +6,8 @@
  * answer never shows a filled table as empty; what is left to fill is said
  * there, and filled from the table itself. Export and Open are offered while
  * the table can be read and opened, Stop while a fill runs (with the
- * progress rule), and Undo only on an edit, while the table is still as that
- * edit left it.
+ * progress rule), Undo only on an edit, while the table is still as that
+ * edit left it, and Update when the table has updates to take in.
  *
  * Pure: the component gathers the live state and renders what this returns.
  */
@@ -15,7 +15,8 @@
 import type { TableRecord } from '@beaver/agent-core/protocol/artifactProtocol';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { tableChangeLines } from '@beaver/agent-core/run-state/tableEditCopy';
-import { progressLine } from '@beaver/agent-core/run-state/tableFillCopy';
+import { hasUpdates, type TableUpdateInput, type TableUpdates } from '@beaver/agent-core/layouts/tableUpdates';
+import { progressLine, updatesText } from '@beaver/agent-core/run-state/tableFillCopy';
 import { formatTableCounts } from '../../../../components/agentRuns/toolResultViews/TableResultView';
 
 /** Why the table cannot be filled from here. */
@@ -42,6 +43,8 @@ export type TableReceiptLive =
           version: number;
           /** Set when Beaver may not fill this table; null when it may or the scope is not known yet. */
           blocked: TableReceiptBlock | null;
+          /** What update detection reads of the table (`tableUpdateInput`); null when it can have none. */
+          updateInput: TableUpdateInput | null;
       }
     /** `openable`: the files are not on this device yet, and opening the table downloads them. */
     | { status: 'unavailable'; reason: string; openable?: boolean };
@@ -62,6 +65,8 @@ export interface TableReceiptModel {
     open: boolean;
     /** Undo leads the moves. */
     undo: boolean;
+    /** The table has updates to take in: Update opens it and takes them in. */
+    update: boolean;
     /** The table cannot be reached: the row reads muted and offers nothing. */
     muted: boolean;
 }
@@ -93,16 +98,28 @@ export interface TableReceiptInput {
     job: TableFillJobSnapshot | null;
     /** The host can undo a table edit, and this one was not undone from here yet. */
     undoAvailable: boolean;
+    /** The table's updates (`useTableUpdates`); null or absent for none. */
+    updates?: TableUpdates | null;
 }
 
-export function tableReceiptModel({ record, created, live, job, undoAvailable }: TableReceiptInput): TableReceiptModel {
+export function tableReceiptModel(input: TableReceiptInput): TableReceiptModel {
+    const model = receiptModel(input);
+    const { live, updates } = input;
+    // Updates are offered on a settled table Beaver may fill, after its
+    // condition: "12 rows · 6 columns · 3 new items · 2 new PDFs".
+    if (model.stop || live?.status !== 'available' || live.blocked || !hasUpdates(updates)) return model;
+    const tail = updatesText(updates);
+    return { ...model, condition: model.condition ? `${model.condition} · ${tail}` : tail, update: true };
+}
+
+function receiptModel({ record, created, live, job, undoAvailable }: TableReceiptInput): TableReceiptModel {
     const available = live?.status === 'available' ? live : null;
     const title = (available ? available.title : record.reference.title) || 'Untitled table';
     const edit = created ? null : editHeadline(record);
     const headline = edit ?? title;
     // An edit's headline takes line one, so line two names the table first.
     const withTitle = (text: string) => (edit ? (text ? `${title} · ${text}` : title) : text);
-    const base = { title, headline, warning: null, stop: false, export: true, open: true, undo: false, muted: false };
+    const base = { title, headline, warning: null, stop: false, export: true, open: true, undo: false, update: false, muted: false };
 
     if (live?.status === 'unavailable')
         return live.openable

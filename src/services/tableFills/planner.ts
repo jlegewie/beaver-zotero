@@ -15,15 +15,21 @@
 import {
     REFERENCE_COLUMN_ID,
     YEAR_COLUMN_ID,
-    isTitleAbstractOnly,
     questionHash,
     type Column,
     type Row,
     type TableSpec,
 } from '@beaver/agent-core/layouts/table';
 import { applyMutations, type UpdateRowMutation } from '@beaver/agent-core/layouts/tableMutations';
-import { NO_SOURCE, cellsToFill, selectedColumns, type FillSelection } from '@beaver/agent-core/layouts/tableFill';
+import {
+    NO_SOURCE,
+    cellsToFill,
+    filledWithoutDocument,
+    selectedColumns,
+    type FillSelection,
+} from '@beaver/agent-core/layouts/tableFill';
 import type { TableFillColumn, TableFillDocumentKind, TableFillRequest } from '@beaver/agent-core/protocol/tableFillProtocol';
+import type { NewRowDocument } from '@beaver/agent-core/layouts/tableUpdates';
 
 /** The kinds the document rule picks, in order of preference. */
 export const DOCUMENT_KINDS = ['pdf', 'epub', 'snapshot'] as const;
@@ -48,6 +54,9 @@ export interface DocumentCandidate {
     /** Its file is not on this computer, and Zotero cannot download it. */
     missing?: boolean;
 }
+
+/** What a lookup reads of a row: its id, and its item. */
+export type LookupRow = Pick<Row, 'id' | 'ref'>;
 
 /** What Zotero says about an item row, from metadata only. */
 export interface RowLookup {
@@ -84,6 +93,11 @@ export interface RowPlan {
     error?: string;
     reference: TableFillRequest['row']['reference'];
     abstract?: string;
+    /**
+     * Set by the service for the plan's summary: a row filled without a
+     * document that is read from one now, or a new item never filled.
+     */
+    update?: 'document_found' | 'new_item';
 }
 
 /** A column as the plan answers it. */
@@ -113,6 +127,11 @@ export interface PlannedFill {
  * attachment order wins a tie.
  */
 export function bestDocument(candidates: readonly DocumentCandidate[]): string | undefined {
+    return bestCandidate(candidates)?.id;
+}
+
+/** The candidate {@link bestDocument} picks. */
+function bestCandidate(candidates: readonly DocumentCandidate[]): DocumentCandidate | undefined {
     let best: DocumentCandidate | undefined;
     const rank = (c: DocumentCandidate): [number, number] => [c.primary ? 1 : 0, -DOCUMENT_KINDS.indexOf(c.kind as (typeof DOCUMENT_KINDS)[number])];
     for (const candidate of candidates) {
@@ -125,7 +144,7 @@ export function bestDocument(candidates: readonly DocumentCandidate[]): string |
         const [bp, bk] = rank(best);
         if (p > bp || (p === bp && k > bk)) best = candidate;
     }
-    return best?.id;
+    return best;
 }
 
 /**
@@ -144,7 +163,7 @@ export function rowsToLookUp(spec: TableSpec, selection: FillSelection, columns:
         return (
             initial.has(row.id) ||
             row.failure != null ||
-            (!row.documents?.length && columns.some((column) => isTitleAbstractOnly(row.cells[column.id])))
+            filledWithoutDocument(row, columns)
         );
     });
 }
@@ -169,6 +188,23 @@ export function documentChanges(rows: readonly Row[], lookups: ReadonlyMap<strin
         if (replacement !== undefined) changes.set(row.id, [replacement]);
     }
     return changes;
+}
+
+
+/**
+ * Of rows filled without a document (`filledWithoutDocument` selects them),
+ * those whose item now has one a fill would read: the document rule's pick,
+ * with its file here or downloadable. A row whose pick would fail to read is
+ * left out, since a fill would only record that failure.
+ */
+export function foundDocuments(rows: readonly LookupRow[], lookups: ReadonlyMap<string, RowLookup>): NewRowDocument[] {
+    const found: NewRowDocument[] = [];
+    for (const row of rows) {
+        const lookup = lookups.get(row.id);
+        const document = lookup && !lookup.error ? bestCandidate(lookup.documents) : undefined;
+        if (document && !document.missing) found.push({ row: row.id, document: document.id, kind: document.kind });
+    }
+    return found;
 }
 
 function text(value: unknown, max: number): string | undefined {

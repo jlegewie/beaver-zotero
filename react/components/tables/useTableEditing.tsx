@@ -139,21 +139,21 @@ export function useTableEditing({
     /**
      * Writes one edit. A destructive edit that committed shows the Undo toast;
      * an addition shows what it added and, with `reveal`, hands its new rows
-     * to `onRowsAdded` and its new columns to `onColumnsAdded`. Returns the
-     * refusal's message, if any.
+     * to `onRowsAdded` and its new columns to `onColumnsAdded`. Resolves to
+     * the refusal's message, if any, and the rows it added.
      */
     const run = useCallback(
         async (
             operations: TableUserEdit,
             options: { destructive?: boolean; change?: string; report?: boolean; reveal?: boolean } = {},
-        ) => {
+        ): Promise<{ error: string | null; added: string[] }> => {
             onEditRef.current?.();
             const before = options.reveal ? new Set(specRef.current.rows.map((row) => row.id)) : null;
             const local = commands();
             if (!local) {
                 const message = 'Editing is unavailable right now. Reload Beaver and try again.';
                 setError(message);
-                return message;
+                return { error: message, added: [] };
             }
             let result: TableUserEditResult;
             try {
@@ -165,24 +165,24 @@ export function useTableEditing({
             } catch (thrown) {
                 const message = tableActionErrorMessage(thrown, tableRef);
                 setError(message);
-                return message;
+                return { error: message, added: [] };
             }
             if (!result.ok) {
                 setError(result.message);
-                return result.message;
+                return { error: result.message, added: [] };
             }
             setError(null);
             if (result.committed && options.destructive)
                 setToast({ text: editToastText(result.changes), undo: { version: result.version, sha256: result.sha256 } });
             else if (options.report && result.changes.length) setToast({ text: editToastText(result.changes) });
+            const added = before && result.committed ? result.spec.rows.filter((row) => !before.has(row.id)).map((row) => row.id) : [];
             if (before && result.committed) {
-                const rows = result.spec.rows.filter((row) => !before.has(row.id)).map((row) => row.id);
-                if (rows.length) onRowsAddedRef.current?.(rows);
+                if (added.length) onRowsAddedRef.current?.(added);
                 // Unlike rows, the change list names each added column.
                 const columns = result.changes.flatMap((change: TableChange) => (change.op === 'add_column' ? [change.column] : []));
                 if (columns.length) onColumnsAddedRef.current?.(columns);
             }
-            return null;
+            return { error: null, added };
         },
         [commands, tableRef, session],
     );
@@ -347,7 +347,7 @@ export function useTableEditing({
                 operations = { add_columns: [wireColumn(draft.column)] };
             }
             setSaving(true);
-            const refused = await run(operations, {
+            const { error: refused } = await run(operations, {
                 destructive,
                 reveal: !column,
                 change: column ? `Changed column “${column.header}”` : `Added column “${draft.column.header.trim()}”`,
@@ -393,9 +393,19 @@ export function useTableEditing({
         [run],
     );
 
+    /**
+     * Adds the new items of library sources, as a version of its own with
+     * Undo. Resolves to the rows it added, or null when the edit was refused
+     * (its message is shown).
+     */
     const refresh = useCallback(
-        (sourceIds: string[]) => {
-            if (sourceIds.length) void run({ refresh_sources: sourceIds }, { report: true, reveal: true, change: 'Added new items' });
+        async (sourceIds: string[]): Promise<string[] | null> => {
+            if (!sourceIds.length) return [];
+            const { error, added } = await run(
+                { refresh_sources: sourceIds },
+                { destructive: true, report: true, reveal: true, change: 'Added new items' },
+            );
+            return error ? null : added;
         },
         [run],
     );
@@ -431,12 +441,11 @@ export function useTableEditing({
                 newBySource={newBySource}
                 disabledReason={disabledReason}
                 addMenu={addMenu('Add items or a collection', 'rt-sources-add-menu')}
-                onRefresh={(entry) => refresh([entry.id])}
+                onRefresh={(entry) => void refresh([entry.id])}
                 onRemove={removeSource}
                 onRestore={restore}
             />
         ),
-        onAddNewPapers: () => refresh([...newBySource.keys()]),
         addItems: addMenu('Items', 'rt-add-papers'),
     };
 
@@ -526,5 +535,6 @@ export function useTableEditing({
         canUndo,
         undo,
         removeRows,
+        refreshSources: refresh,
     };
 }

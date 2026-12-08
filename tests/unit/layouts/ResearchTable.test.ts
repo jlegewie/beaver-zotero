@@ -468,12 +468,13 @@ describe("a page tag's passage card", () => {
 describe('pinned columns', () => {
     it('pins the rail and Paper column only while the grid has as much room again beside them', () => {
         let width = 1000;
-        let resized: (() => void) | undefined;
+        // Every observer the table makes (the grid's and the toolbar's).
+        const resized: Array<() => void> = [];
         const win = window as unknown as { ResizeObserver?: unknown };
         const originalObserver = win.ResizeObserver;
         win.ResizeObserver = class {
             constructor(callback: () => void) {
-                resized = callback;
+                resized.push(callback);
             }
             observe() {}
             disconnect() {}
@@ -498,7 +499,7 @@ describe('pinned columns', () => {
             expect(scroller.hasAttribute('data-pinned')).toBe(true);
             // 700 px is less than twice the pinned 360 px: nothing stays put.
             width = 700;
-            act(() => resized?.());
+            act(() => resized.forEach((callback) => callback()));
             expect(scroller.hasAttribute('data-pinned')).toBe(false);
         } finally {
             win.ResizeObserver = originalObserver;
@@ -509,13 +510,14 @@ describe('pinned columns', () => {
 
     it('keeps rows scrolled into view below the sticky header as its height changes', () => {
         let headHeight = 64;
-        let resized: (() => void) | undefined;
+        // Every observer the table makes (the grid's and the toolbar's).
+        const resized: Array<() => void> = [];
         const observed: Element[] = [];
         const win = window as unknown as { ResizeObserver?: unknown };
         const originalObserver = win.ResizeObserver;
         win.ResizeObserver = class {
             constructor(callback: () => void) {
-                resized = callback;
+                resized.push(callback);
             }
             observe(target: Element) {
                 observed.push(target);
@@ -536,7 +538,7 @@ describe('pinned columns', () => {
             // Wrapped column descriptions make the header taller.
             expect(observed).toContain(container!.querySelector('thead'));
             headHeight = 88;
-            act(() => resized?.());
+            act(() => resized.forEach((callback) => callback()));
             expect(scroller.style.scrollPaddingTop).toBe('88px');
         } finally {
             win.ResizeObserver = originalObserver;
@@ -965,7 +967,7 @@ describe('structural edit controls', () => {
     it('offers + Column in the toolbar, which adds a column like (+)', () => {
         const onAddColumn = vi.fn();
         mount({ editing: { onAddColumn, addItems: h('button', { className: 'probe-items' }, 'Items') } });
-        const toolbar = container!.querySelector('.rt-toolbar-left')!;
+        const toolbar = container!.querySelector('.rt-toolbar-changes')!;
         const button = toolbar.querySelector<HTMLButtonElement>('button.rt-add-column-action')!;
         expect(button.textContent).toBe('Column');
         expect(button.getAttribute('aria-label')).toBe('Add column');
@@ -1003,11 +1005,53 @@ describe('structural edit controls', () => {
         expect(button.parentElement!.title).toBe('This library is read-only.');
     });
 
-    it("adds the new papers from the notice's Add", () => {
-        const onAddNewPapers = vi.fn();
-        mount({ newPapers: { count: 3, sources: 1, sourceName: 'Cash transfers' }, editing: { onAddNewPapers } });
-        click(container!.querySelector('.rt-new-papers-add')!);
-        expect(onAddNewPapers).toHaveBeenCalledTimes(1);
+    it("takes the table's updates in from the notice's Update, unless edits are refused", () => {
+        const onUpdate = vi.fn();
+        mount({ updates: { text: '3 new items · 2 new PDFs', title: 'New items: 3 in “Cash transfers”.', onUpdate }, editing: {} });
+        const notice = container!.querySelector('.rt-updates')!;
+        expect(notice.textContent).toContain('3 new items · 2 new PDFs');
+        click(notice.querySelector('.rt-updates-action')!);
+        expect(onUpdate).toHaveBeenCalledTimes(1);
+        act(() => root!.unmount());
+        mount({ updates: { text: '2 new PDFs', onUpdate }, editing: { disabledReason: 'A fill of this table is running.' } });
+        const action = container!.querySelector<HTMLButtonElement>('.rt-updates-action')!;
+        expect(action.disabled).toBe(true);
+        expect(action.title).toBe('A fill of this table is running.');
+        // While an Update is under way, another waits.
+        act(() => root!.unmount());
+        mount({ updates: { text: '2 new PDFs', onUpdate, busy: true }, editing: {} });
+        const waiting = container!.querySelector<HTMLButtonElement>('.rt-updates-action')!;
+        expect(waiting.disabled).toBe(true);
+        expect(waiting.textContent).toBe('Updating…');
+    });
+
+    it('gives the changes group a row of its own only when the toolbar cannot hold everything in one', () => {
+        const width = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            return { width: this.closest('.rt-toolbar') ? 100 : 0 } as DOMRect;
+        });
+        const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get');
+        try {
+            // Sources chip, notice, + Column, search, sort, row height: 600 px and the gaps.
+            clientWidth.mockReturnValue(2000);
+            mount({ updates: { text: '2 new PDFs', onUpdate: vi.fn() }, editing: { onAddColumn: vi.fn() } });
+            const toolbar = container!.querySelector('.rt-toolbar')!;
+            expect(toolbar.classList.contains('rt-toolbar-stacked')).toBe(false);
+            act(() => root!.unmount());
+            clientWidth.mockReturnValue(400);
+            mount({ updates: { text: '2 new PDFs', onUpdate: vi.fn() }, editing: { onAddColumn: vi.fn() } });
+            expect(container!.querySelector('.rt-toolbar')!.classList.contains('rt-toolbar-stacked')).toBe(true);
+            // The notice and + Column are in the group that moves; search and sort are not.
+            const changes = container!.querySelector('.rt-toolbar-changes')!;
+            expect(changes.querySelector('.rt-updates')).not.toBeNull();
+            expect(changes.querySelector('.rt-add-column-action')).not.toBeNull();
+            // The notice follows the add actions, which keep their place when it comes and goes.
+            const notice = changes.querySelector('.rt-updates')!;
+            expect(changes.querySelector('.rt-add-column-action')!.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            expect(changes.querySelector('.rt-search')).toBeNull();
+        } finally {
+            width.mockRestore();
+            clientWidth.mockRestore();
+        }
     });
 });
 

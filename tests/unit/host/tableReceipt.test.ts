@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TableRecord } from '@beaver/agent-core/protocol/artifactProtocol';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
+import type { TableUpdates } from '@beaver/agent-core/layouts/tableUpdates';
 import {
     editHeadline,
     tableReceiptModel,
@@ -27,6 +28,7 @@ const live = (overrides: Partial<Extract<TableReceiptLive, { status: 'available'
     emptyCells: 0,
     version: 3,
     blocked: null,
+    updateInput: null,
     ...overrides,
 });
 
@@ -153,5 +155,37 @@ describe('editHeadline', () => {
         ).toBe('Renamed the table to “New” and 2 more changes');
         expect(editHeadline({ edits: [] })).toBeNull();
         expect(editHeadline({})).toBeNull();
+    });
+
+    const updates = (overrides: Partial<TableUpdates> = {}): TableUpdates => ({
+        new_items: [{ source: 's1', name: 'Heat stress', ids: ['u-A', 'u-B', 'u-C'] }],
+        refresh_sources: ['s1'],
+        new_documents: [
+            { row: 'r1', document: 'u-PDF1', kind: 'pdf' },
+            { row: 'r2', document: 'u-PDF2', kind: 'pdf' },
+        ],
+        ...overrides,
+    });
+
+    it('offers Update after the condition when the table has updates', () => {
+        expect(model({ updates: updates() })).toMatchObject({
+            condition: '12 rows · 6 columns · 3 new items · 2 new PDFs',
+            update: true,
+            export: true,
+            open: true,
+        });
+        expect(model({ updates: updates({ new_items: [] }), live: live({ fillRows: 3, emptyCells: 9 }) })).toMatchObject({
+            condition: '9 cells to fill · 2 new PDFs',
+            update: true,
+        });
+        expect(model({ updates: updates({ new_documents: [] }) }).condition).toBe('12 rows · 6 columns · 3 new items');
+    });
+
+    it('offers no Update while a fill runs, where Beaver may not fill the table, or without updates', () => {
+        expect(model({ updates: updates(), job: job() })).toMatchObject({ stop: true, update: false });
+        expect(model({ updates: updates(), live: live({ blocked: 'read_only' }) }).update).toBe(false);
+        expect(model({ updates: updates(), live: live({ blocked: 'library_excluded' }) }).update).toBe(false);
+        expect(model({ updates: { new_items: [], refresh_sources: [], new_documents: [] } }).update).toBe(false);
+        expect(model().update).toBe(false);
     });
 });

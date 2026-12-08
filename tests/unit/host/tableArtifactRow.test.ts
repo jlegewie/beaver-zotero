@@ -55,6 +55,7 @@ const available = {
     emptyCells: 0,
     version: 7,
     blocked: null,
+    updateInput: null,
 };
 
 function artifact(overrides: Partial<TableArtifact['record']> = {}, created = false): TableArtifact {
@@ -94,7 +95,7 @@ beforeEach(() => {
     setHost({ navigation: { undoTableEdit, openTable, revealInLibrary: vi.fn() } as never });
     openTable.mockResolvedValue({ ok: true });
     exportTable.mockResolvedValue('Cash transfers.xlsx');
-    state.current = { ref: { libraryID: 1, key: 'TABLEKEY' }, live: available, job: null };
+    state.current = { ref: { libraryID: 1, key: 'TABLEKEY' }, live: available, job: null, updates: null };
     (globalThis as any).Zotero.Beaver = { tableFills: { stop } };
 });
 
@@ -105,6 +106,23 @@ afterEach(() => {
 });
 
 describe('the table receipt', () => {
+    it('offers Update when the table has updates, and opens the table to take them in', async () => {
+        state.current = {
+            ...state.current,
+            updates: {
+                new_items: [{ source: 's1', name: 'Heat stress', ids: ['u-A'] }],
+                refresh_sources: ['s1'],
+                new_documents: [{ row: 'r1', document: 'u-PDF1', kind: 'pdf' }],
+            },
+        };
+        mount(h(TableArtifactRow, { row: artifact({ edits: null }, true) }));
+        expect(container!.textContent).toContain('1 new item · 1 new PDF');
+        await act(async () => button('Update')!.click());
+        expect(openTable).toHaveBeenCalledTimes(1);
+        expect(openTable.mock.calls[0][0]).toBe('u-TABLEKEY');
+        expect(openTable.mock.calls[0][2]).toMatchObject({ request: { kind: 'apply_updates' } });
+    });
+
     it('offers Export and Open icons on a filled table, and opens from its lines too', async () => {
         mount(h(TableArtifactRow, { row: artifact({ edits: null }, true) }));
         expect(buttons()).toEqual(['Export', 'Open table']);

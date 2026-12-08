@@ -116,11 +116,15 @@ export type TableFillScope =
     | { kind: "cells"; rows?: string[]; columns?: string[] };
 
 /**
- * What a table's view is asked to do once it shows the table, from a fill's
- * result elsewhere: show only the rows a finished fill could not read.
- * `row_ids` are the job's failed rows, from its result.
+ * What a table's view is asked to do once it shows the table, from elsewhere
+ * (a fill's result, a table card): show only the rows a finished fill could
+ * not read (`row_ids` are the job's failed rows, from its result), or take
+ * in the table's updates.
  */
-export type TableFillViewRequest = { kind: "show_failed"; job_id: string; row_ids: string[] };
+export type TableFillViewRequest =
+    | { kind: "show_failed"; job_id: string; row_ids: string[] }
+    /** Take in the table's updates, as its Update does: add the new items, then show the fill's plan. */
+    | { kind: "apply_updates" };
 
 /** What a plan costs and what it reads, as the Fill popover shows it. */
 export interface TableFillPlanSummary {
@@ -134,6 +138,13 @@ export interface TableFillPlanSummary {
     documents: number;
     /** Of those, by the document's kind where the plan knows it. */
     document_kinds: Partial<Record<"pdf" | "epub" | "snapshot" | "text" | "other", number>>;
+    /**
+     * Of those, rows filled without a document before, whose item has one
+     * now: the plan reads them from it. Absent ⇒ none.
+     */
+    documents_found?: number;
+    /** Rows the plan reads that were never filled: new items. Absent ⇒ none. */
+    new_rows?: number;
     /** Rows answered from title and abstract. */
     title_abstract: number;
     /** Rows with neither: they get a row failure and cost nothing. */

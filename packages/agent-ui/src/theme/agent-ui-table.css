@@ -561,13 +561,29 @@
     border-bottom: 1px solid var(--rt-border);
 }
 
-.beaver-root .rt-toolbar-left,
-.beaver-root .rt-selectionbar {
+/* The toolbar's groups. Main (the sources chip, or the selection bar) and
+   view (search, filter, sort, row height) never wrap. The changes group sits
+   between them while the toolbar fits in one row; otherwise
+   (.rt-toolbar-stacked, set by measuring) it takes a row of its own below. */
+.beaver-root .rt-toolbar-main,
+.beaver-root .rt-selectionbar,
+.beaver-root .rt-toolbar-view,
+.beaver-root .rt-toolbar-changes {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 0.6rem;
     min-width: 0;
+}
+
+.beaver-root .rt-toolbar-changes:empty {
+    display: none;
+}
+
+.beaver-root .rt-toolbar-stacked .rt-toolbar-changes {
+    order: 1;
+    flex-basis: 100%;
+    flex-wrap: wrap;
 }
 
 .beaver-root .rt-toolbar-adds {
@@ -600,7 +616,7 @@
     color: var(--fill-secondary);
 }
 
-.beaver-root .rt-new-papers {
+.beaver-root .rt-updates {
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
@@ -2249,7 +2265,7 @@
     color: var(--fill-tertiary);
 }
 
-.beaver-root .rt-new-papers-add {
+.beaver-root .rt-updates-action {
     height: 1.55rem;
     margin-right: -0.4rem;
     padding: 0 0.6rem;
@@ -2262,7 +2278,7 @@
     cursor: pointer;
 }
 
-.beaver-root .rt-new-papers-add:disabled {
+.beaver-root .rt-updates-action:disabled {
     opacity: 0.5;
     cursor: default;
 }
