@@ -5,6 +5,7 @@ import type { OrganizeItemsResultData } from '@beaver/agent-core/types/agentActi
 import { EditMetadataPreview } from './EditMetadataPreview';
 import { CreateCollectionPreview } from './CreateCollectionPreview';
 import { OrganizeItemsPreview } from './OrganizeItemsPreview';
+import { ItemEditsActionPreview } from './ItemEditsActionPreview';
 import { CreateItemsPreview } from './CreateItemsPreview';
 import { ImportItemsPreview } from './ImportItemsPreview';
 import { ConfirmExtractionPreview } from './ConfirmExtractionPreview';
@@ -216,6 +217,18 @@ export const ActionPreview: React.FC<{
                 collections={collections}
                 status={status}
                 resultData={previewData.resultData as OrganizeItemsResultData | undefined}
+            />
+        );
+    }
+
+    if (toolName === 'edit_item_tags' || toolName === 'edit_item_collections'
+        || previewData.actionType === 'edit_item_tags' || previewData.actionType === 'edit_item_collections') {
+        return (
+            <ItemEditsActionPreview
+                view={previewData.view}
+                actionData={previewData.actionData}
+                status={status}
+                isStreaming={isStreaming}
             />
         );
     }

@@ -32,6 +32,8 @@ import {
 } from '../agentActionViewHelpers';
 import { StaleProposalNote } from '../StaleProposalNote';
 import { ActionPreview } from '../ActionPreview';
+import { useItemEditsView } from '../ItemEditsActionPreview';
+import { ITEM_EDIT_TOOL_NAMES, itemEditsHeadline } from '@beaver/agent-core/run-state/toolResultViews';
 import type { ReviewRow } from '../reviewChangeRows';
 import {
     TickIcon,
@@ -262,8 +264,12 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
     const isInEffect = row.actions.some((action) => action.status === 'applied'
         || (action.status === 'error' && action.result_data != null));
     const label = getActionLabel(row.actionType, firstAction.proposed_data, isInEffect);
-    const title = getActionTitle(row.actionType, firstAction.proposed_data, itemTitle, row.actions);
-    const previewData = buildPreviewData(row.actionType, null, firstAction);
+    const itemEditsView = useItemEditsView(ITEM_EDIT_TOOL_NAMES.has(row.actionType) ? firstAction.toolcall_id : null, null, firstAction.result_data);
+    const title = itemEditsView
+        ? itemEditsHeadline(itemEditsView)
+        : getActionTitle(row.actionType, firstAction.proposed_data, itemTitle, row.actions);
+    const basePreviewData = buildPreviewData(row.actionType, null, firstAction);
+    const previewData = basePreviewData && itemEditsView ? { ...basePreviewData, view: itemEditsView } : basePreviewData;
     // An unconfirmed change offers nothing to click; this says what to do.
     const unconfirmedNote = isBusy ? null : unconfirmedCaption(row.actions);
     const staleDetail = isBusy ? null : staleProposalDetail(row.actions);

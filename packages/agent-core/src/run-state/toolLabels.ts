@@ -2,7 +2,7 @@ import { ToolCallStatus } from './atoms';
 import { ToolCallPart } from '../agents/types';
 import { getToolBaseLabel, parseArgs } from './toolCallRequest';
 import { textAnnotationStyle } from '../types/agentActions/createAnnotations';
-import { isExternalReferenceListView, isItemRow, openAlexFilterName, relatedWorksViewInfo, searchViewInfo, type ToolResultView } from './toolResultViews';
+import { countItemEditTargets, isExternalReferenceListView, isItemRow, openAlexFilterName, relatedWorksViewInfo, searchViewInfo, type ToolResultView } from './toolResultViews';
 import { authorLastNames, webPageDetails, type ExternalReference } from '../types/externalReferences';
 import { LISTABLE_SPECIAL_COLLECTION_NAMES } from '../protocol/agentProtocol';
 
@@ -1078,6 +1078,12 @@ function computeMainLabel(
                 return `${baseLabel}: "${truncate(queries[0], 40)}"`;
             }
             return baseLabel;
+        }
+
+        case 'edit_item_tags':
+        case 'edit_item_collections': {
+            const count = countItemEditTargets(args);
+            return count ? `${baseLabel}: ${count} ${count === 1 ? 'item' : 'items'}` : baseLabel;
         }
 
         // === Tools without dynamic labels ===

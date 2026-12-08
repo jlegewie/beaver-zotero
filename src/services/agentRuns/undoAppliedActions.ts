@@ -23,7 +23,7 @@ import {
     isImportItemAgentAction,
     isManageCollectionsAgentAction,
     isManageTagsAgentAction,
-    isOrganizeItemsAgentAction,
+    isItemChangeAgentAction,
 } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { OperationContext } from '../agentDataProvider/operationContext';
@@ -101,7 +101,7 @@ export async function undoAppliedActions(actions: AgentAction[], context: UndoCo
                 await run('undoImportItemAction', [action]);
             } else if (isCreateCollectionAgentAction(action)) {
                 await run('undoCreateCollectionAction', [action]);
-            } else if (isOrganizeItemsAgentAction(action)) {
+            } else if (isItemChangeAgentAction(action)) {
                 await run('undoOrganizeItemsAction', [action]);
             } else if (isManageTagsAgentAction(action)) {
                 await run('undoManageTagsAction', [action]);
