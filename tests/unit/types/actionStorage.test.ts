@@ -386,11 +386,11 @@ describe('actionStorage', () => {
         expect(getMergedActions().some(a => a.id === archived.id)).toBe(false);
     });
 
-    it('/literature-review keeps its id and is offered for two or more papers, a collection, or no selection', () => {
+    it('/literature-review keeps its id and is offered for two or more papers, a table, a collection, or no selection', () => {
         saveActionCustomizations({ version: 1, overrides: {}, custom: [] });
         const review = getMergedActions().find(a => getActionCommand(a) === 'literature-review')!;
         expect(review.id).toBe('builtin-collection-literature-review');
-        expect(review.targets).toEqual(['items', 'collection', 'global']);
+        expect(review.targets).toEqual(['items', 'table', 'collection', 'global']);
         expect(review.multipleItems).toBe(true);
         expect(review.category).toBe('write');
         expect(review.locked).toBe(true);
@@ -509,16 +509,23 @@ describe('built-in action catalog', () => {
         expect(table.multipleItems).toBe(true);
     });
 
-    it('splits finding papers: /find-papers on a topic or a collection, /find-similar for selected papers', () => {
+    it('splits finding papers: /find-papers on a topic, a table or a collection, /find-similar for selected papers', () => {
         const findPapers = byId('builtin-find-papers')!;
         expect(getActionCommand(findPapers)).toBe('find-papers');
-        expect(findPapers.targets).toEqual(['collection', 'global']);
+        expect(findPapers.targets).toEqual(['table', 'collection', 'global']);
         const related = byId('builtin-find-similar')!;
         expect(getActionCommand(related)).toBe('find-similar');
         expect(related.title).toBe('Find related papers');
         expect(related.targets).toEqual(['items', 'attachment']);
         expect(related.text).toContain('citation_graph');
         expect([findPapers, related].every(a => a.locked && a.requiresPlusTools)).toBe(true);
+    });
+
+    it('offers a research table only Find papers and the literature review among the built-ins', () => {
+        expect(BUILTIN_ACTIONS.filter(a => a.targets.includes('table')).map(a => a.id).sort()).toEqual([
+            'builtin-collection-literature-review',
+            'builtin-find-papers',
+        ]);
     });
 
     it('offers a single paper the paper actions and Find related papers, and a review or comparison only for several', () => {

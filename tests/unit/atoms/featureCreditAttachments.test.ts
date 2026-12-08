@@ -77,6 +77,19 @@ describe('setup card: whether attached papers have a file to annotate', () => {
             .toEqual([{ name: 'P2', document: 'none' }]);
     });
 
+    it('never offers a research table as the file to annotate', async () => {
+        const table = { ...attachment('TABLE1', 'snapshot'), isTable: true };
+        const validated = new Map([['1-TABLE1', checked('readable', 'snapshot')]]);
+        expect(await summarize((store) => {
+            store.set(currentReaderAttachmentAtom, table as any);
+            store.set(itemValidationResultsAtom, validated);
+        })).toEqual([]);
+        expect(await summarize((store) => {
+            store.set(currentMessageItemsAtom, [table] as any);
+            store.set(itemValidationResultsAtom, validated);
+        })).toEqual([]);
+    });
+
     it('waits for the readability check of a paper\'s PDF', async () => {
         items.set(1, attachment('PDF1', 'pdf'));
         expect((await summarize((store) => store.set(currentMessageItemsAtom, [paper('P1', [1])] as any)))[0].document).toBe('checking');

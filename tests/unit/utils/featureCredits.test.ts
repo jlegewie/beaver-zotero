@@ -167,8 +167,13 @@ describe('setup card steps and Send', () => {
         expect(steps('literature_review', { tables: ['A', 'B'] })[0].text).toContain('the 2 attached tables');
         expect(steps('literature_review', { tables: ['A'], collections: ['Thesis'] })[0].text)
             .toContain('the “Thesis” collection');
+        // Finding papers looks for what belongs in the table.
+        expect(steps('start_project', { tables: ['A'] })[0]).toMatchObject({
+            status: 'done',
+            text: 'Beaver looks for papers that belong in the “A” table. To search for something else, type a topic.',
+        });
         // A table does not settle what another task works on.
-        for (const key of ['research_table', 'start_project', 'organize']) {
+        for (const key of ['research_table', 'organize']) {
             expect(steps(key, { tables: ['A'] })[0]).toEqual(steps(key)[0]);
         }
     });
