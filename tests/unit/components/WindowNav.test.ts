@@ -34,7 +34,7 @@ vi.mock('../../../react/hooks/useTableList', async () => ({
     },
     filterTablesByTitle: (tables: any[], query: string) => tables.filter(t => t.title.toLowerCase().includes(query.trim().toLowerCase())),
 }));
-vi.mock('../../../react/components/tableList/TableListRow', () => ({
+vi.mock('../../../react/components/history/TableHistoryRow', () => ({
     default: ({ entry }: any) => React.createElement('div', { 'data-table-key': entry.key }, entry.title),
 }));
 vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
@@ -46,6 +46,8 @@ vi.mock('../../../react/components/ui/menus/ThreadFilterMenu', () => ({
 vi.mock('../../../react/components/icons/zotero', () => ({ CSSIcon: () => null, CSSItemTypeIcon: () => null }));
 vi.mock('../../../react/utils/threadItemFilter', () => ({ buildThreadItemFilter: vi.fn() }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
+vi.mock('../../../src/ui/ui', () => ({ BeaverUIFactory: { commandBeaverWindow: vi.fn() } }));
+vi.mock('../../../react/utils/clipboard', () => ({ copyToClipboard: vi.fn() }));
 vi.mock('../../../react/hooks/useThreadHistory', () => ({ useThreadHistory: () => mocks.history }));
 vi.mock('../../../react/hooks/useThreadHistoryScroll', () => ({
     useThreadHistoryScroll: () => ({ scrollRef: { current: null }, sentinelRef: { current: null } }),
@@ -56,7 +58,8 @@ vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => nul
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
     return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, PlusSignIcon: NullIcon, SearchIcon: NullIcon, UserIcon: NullIcon, CancelIcon: NullIcon,
-        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, ChattingIcon: NullIcon, TableIcon: NullIcon };
+        DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon, ChattingIcon: NullIcon, TableIcon: NullIcon,
+        BubbleChatQuestionIcon: NullIcon, LibraryIcon: NullIcon, LinkIcon: NullIcon, PictureInPictureIcon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({ default: () => null }));
@@ -92,8 +95,8 @@ const render = () => {
 };
 
 const row = () => container.querySelector<HTMLElement>('[data-thread-id="thread-1"]')!;
-const rowButton = () => row().querySelector<HTMLButtonElement>('.beaver-window-nav-row-button')!;
-const menuButton = () => row().querySelector<HTMLButtonElement>('.beaver-window-nav-row-menu')!;
+const rowButton = () => row().querySelector<HTMLButtonElement>('.history-row-main')!;
+const menuButton = () => row().querySelector<HTMLButtonElement>('.history-row-action[aria-haspopup="menu"]')!;
 const menu = () => container.querySelector<HTMLElement>('[role="menu"]');
 
 /** Sends a native right-click and reports whether the native menu was suppressed. */
@@ -126,8 +129,9 @@ describe('thread row menu', () => {
         expect(menu()!.style.left).toBe('120px');
         expect(menu()!.style.top).toBe('240px');
         const labels = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map(el => el.getAttribute('aria-label'));
-        expect(labels).toEqual(['Rename chat', 'Pin chat', 'Delete chat…']);
-        expect(row().classList.contains('beaver-window-nav-row-menu-open')).toBe(true);
+        // In the separate window there is no "Open in Beaver window".
+        expect(labels).toEqual(['Rename chat…', 'Pin chat', 'Copy link to chat', 'Delete chat…']);
+        expect(row().classList.contains('history-row-menu-open')).toBe(true);
     });
 
     it('hangs the menu under the trailing button when that button is clicked', () => {
@@ -257,6 +261,13 @@ describe('history kind', () => {
         const labels = Array.from(container.querySelectorAll('.beaver-window-nav-group-label')).map(el => el.textContent);
         expect(labels).toEqual(['Tables', 'Chats']);
         expect(container.querySelector('.beaver-window-nav-empty')?.textContent).toBe('No matching chats');
+    });
+
+    it('shows no empty state under pinned chats the paged view has not reached', () => {
+        mocks.history = makeHistory({ visibleRows: [], groups: [], pinnedThreads: [{ ...thread, isPinned: true }] });
+        render();
+        expect(row()).not.toBeNull();
+        expect(container.querySelector('.beaver-window-nav-empty')).toBeNull();
     });
 
     it('says nothing about chats until the typed search has settled', () => {

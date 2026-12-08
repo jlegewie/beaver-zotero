@@ -1,18 +1,15 @@
 import ChatLoadFailure from './ChatLoadFailure';
 import { useChatReconnect } from '../hooks/useChatReconnect';
-import { useSurfaceWindow } from '../runtime/SurfaceWindowContext';
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { userAtom } from '../atoms/auth';
 import { isThreadListViewAtom, isLibraryTabAtom, selectedZoteroTabIdAtom, hasPopupMessagesAtom, threadListFilterAtom, threadListResultKindAtom, ThreadItemFilter } from '../atoms/ui';
-import { ThreadData, loadThreadAtom } from '../atoms/threads';
 import { threadEntitiesAtom, threadViewsAtom, threadViewKey, EMPTY_THREAD_VIEW, resolveThreadView, loadThreadPageAtom, loadThreadsByItemAtom } from '../atoms/threadList';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
-import { formatCompactTime } from '../utils/formatCompactTime';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
-import { awaitingInputLabel } from '../../src/services/threads/awaitingInput';
-import AwaitingInputDot from './AwaitingInputDot';
+import { useChatRowActions } from '../hooks/useThreadHistory';
+import ChatHistoryRow from './history/ChatHistoryRow';
 import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { getReaderOrNoteContextItem } from '../utils/zoteroTabContext';
@@ -28,12 +25,10 @@ import RecentRowsPlaceholder from './RecentRowsPlaceholder';
 const MAX_RECENT = 3;
 
 const RecentChats: React.FC = () => {
-    const surfaceWindow = useSurfaceWindow();
     const user = useAtomValue(userAtom);
     const isLibraryTab = useAtomValue(isLibraryTabAtom);
     const selectedTabId = useAtomValue(selectedZoteroTabIdAtom);
     const setIsThreadListView = useSetAtom(isThreadListViewAtom);
-    const loadThread = useSetAtom(loadThreadAtom);
     const setFilter = useSetAtom(threadListFilterAtom);
     const setResultKind = useSetAtom(threadListResultKindAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
@@ -43,6 +38,7 @@ const RecentChats: React.FC = () => {
     const views = useAtomValue(threadViewsAtom);
     const loadPage = useSetAtom(loadThreadPageAtom);
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
+    const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     // Tables are offered only to a user who has one; without, nothing changes.
     const { tables, hasTables, kind, setKind } = useHistoryKind();
     const { ctx, lookup, filter } = useMemo(() => {
@@ -88,23 +84,8 @@ const RecentChats: React.FC = () => {
         if (user && showChats && !useItems) void loadPage({ key: pageKey, query: '', scope, includeOtherCount: scope !== undefined });
     }, [user?.id, showChats, pageKey, scope, useItems, loadPage, activeView.loadedAt]);
 
-    const handleSelectThread = async (thread: ThreadData) => {
-        if (!user || thread.id === currentThreadId) return;
-        try {
-            await loadThread({
-                window: surfaceWindow,
-                user_id: user.id,
-                threadId: thread.id,
-                threadName: thread.name,
-                threadIdentity: {
-                    zoteroUserId: thread.zoteroUserId ?? null,
-                    zoteroLocalId: thread.zoteroLocalId ?? null,
-                },
-            });
-        } catch (error) {
-            console.error('RecentChats: error loading thread:', error);
-        }
-    };
+    // The view the rows come from, so an unpin keeps the row in it.
+    const rowActions = useChatRowActions(useItems ? itemKey ?? undefined : pageKey);
 
     /**
      * Opens the full list, filtered to the open file or note when the rows
@@ -182,30 +163,21 @@ const RecentChats: React.FC = () => {
                 <RecentRowsPlaceholder count={MAX_RECENT} />
             )}
             {threads.map(thread => (
-                <div
+                <ChatHistoryRow
                     key={thread.id}
-                    className="recent-chats-item"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`${thread.name || 'Unnamed conversation'}, ${formatCompactTime(thread.updatedAt)}${thread.awaitingInput ? `, ${awaitingInputLabel(thread.awaitingInput).toLowerCase()}` : ''}`}
-                    onClick={() => handleSelectThread(thread)}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleSelectThread(thread);
-                        }
-                    }}
-                >
-                    <span className="recent-chats-item-title">
-                        <span className="recent-chats-item-name truncate" dir="auto">
-                            {thread.name || 'Unnamed conversation'}
-                        </span>
-                        {thread.awaitingInput && <AwaitingInputDot awaiting={thread.awaitingInput} />}
-                    </span>
-                    <span className="recent-chats-item-time">
-                        {formatCompactTime(thread.updatedAt)}
-                    </span>
-                </div>
+                    thread={thread}
+                    density="compact"
+                    actions="menu"
+                    isCurrent={thread.id === currentThreadId}
+                    pinPending={rowActions.isPinPending(thread.id)}
+                    renaming={editingThreadId === thread.id}
+                    onSelect={t => void rowActions.selectThread(t)}
+                    onTogglePin={rowActions.togglePin}
+                    onStartRename={t => setEditingThreadId(t.id)}
+                    onRename={(t, name) => { setEditingThreadId(null); void rowActions.renameThread(t.id, name); }}
+                    onCancelRename={() => setEditingThreadId(null)}
+                    onDelete={t => void rowActions.deleteThread(t.id)}
+                />
             ))}
         </div>
     );
