@@ -99,8 +99,9 @@ export function getReaderState(get: Getter, searchableLibraryIds: Set<number>): 
         : undefined);
     let currentTextSelection = staged ? staged.selection : get(readerTextSelectionAtom);
 
+    // `current_page` is the viewport page; a selection reports its own page.
     let currentPage = staged
-        ? staged.selection?.page ?? staged.location?.currentPage ?? null
+        ? staged.location?.currentPage ?? staged.selection?.page ?? null
         : reader ? getCurrentPage(reader) : null;
     if (contentKind === 'epub') {
         if (!staged) currentPage = getEpubReaderPage(reader);
