@@ -255,4 +255,16 @@ describe('LibraryAccessSection with a library set up', () => {
         expect(button('Connect').disabled).toBe(true);
         expect(button('Remove').disabled).toBe(true);
     });
+
+    it('shows the import card signing in again with a connected library, and keeps it from being disconnected', async () => {
+        mocks.snapshot = { connected: true, name: 'Harvard University', activity: { step: 'sign_in' } };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Signing in… · harvard.edu');
+        expect(container.textContent).not.toContain('Connected');
+        expect(container.textContent).toContain('Signing in to your library in its window.');
+        expect(button('Disconnect').disabled).toBe(true);
+        await act(async () => button('Disconnect').click());
+        expect(mocks.disconnect).not.toHaveBeenCalled();
+    });
 });

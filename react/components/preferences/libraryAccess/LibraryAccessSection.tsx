@@ -77,16 +77,18 @@ const SavedLibrary: React.FC<{
                 <div className="display-flex flex-col gap-05 flex-1 min-w-0">
                     <div className="font-color-primary text-base font-medium truncate">{name}</div>
                     <div className="display-flex flex-row items-center gap-1 font-color-secondary text-sm min-w-0">
-                        {connected && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
+                        {connected && !connecting && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
                         <span className="truncate">
-                            {connected ? 'Connected' : connecting ? 'Signing in…' : 'Not connected'}
+                            {/* The import card signs in again with a connected library: the sign-in shows first. */}
+                            {connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
                             {prefix ? ` · ${redirectorDomain(prefix)}` : ''}
                         </span>
                     </div>
                 </div>
                 <div className="display-flex flex-row items-center gap-2 flex-shrink-0">
                     {connected ? (
-                        <Button variant="outline" onClick={onRemove}>Disconnect</Button>
+                        // Disconnecting would close the sign-in window under the user.
+                        <Button variant="outline" onClick={onRemove} disabled={connecting}>Disconnect</Button>
                     ) : (
                         <>
                             <Button variant="ghost-secondary" onClick={onRemove} disabled={connecting}>Remove</Button>
