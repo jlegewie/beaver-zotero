@@ -22,7 +22,6 @@ import Spinner from '@beaver/agent-ui/icons/Spinner';
 import Button from '@beaver/agent-ui/primitives/Button';
 
 const MAX_RECENT = 3;
-type ContextType = 'recent' | 'file' | 'note';
 
 /**
  * Compact relative time: "now", "3m", "2h", "1d", "2w", "3mo"
@@ -76,7 +75,6 @@ const RecentChats: React.FC = () => {
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
     const threads = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
-    const contextType: ContextType = useItems ? ctx?.source === 'reader' ? 'file' : 'note' : 'recent';
     const fetchError = activeView.error;
     const isLoaded = activeView.status === 'ready' || activeView.status === 'error';
     const isFetching = activeView.status === 'loading';
@@ -114,7 +112,7 @@ const RecentChats: React.FC = () => {
 
     const handleViewAll = async () => {
         let filter: ThreadItemFilter | null = null;
-        if (contextType === 'file' || contextType === 'note') {
+        if (useItems) {
             const ctx = getReaderOrNoteContextItem(selectedTabId);
             // buildThreadItemFilter returns null for excluded/invalid items
             if (ctx) filter = await buildThreadItemFilter(ctx.item, searchableLibraryIds);
@@ -129,8 +127,8 @@ const RecentChats: React.FC = () => {
     // Loaded but no threads exist
     if (isLoaded && threads.length === 0 && !isFetching && !fetchError) return null;
 
-    const headerLabel = contextType === 'file' ? 'Related to this file'
-        : contextType === 'note' ? 'Related to this note'
+    const headerLabel = useItems && ctx
+        ? `Related to this ${ctx.source === 'reader' ? 'file' : ctx.source}`
         : 'Recent';
 
     return (

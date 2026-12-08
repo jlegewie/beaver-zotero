@@ -191,7 +191,8 @@ function itemGroup(
  * acts on, but never in the global group once a context group lists it: the
  * global entry would bind to nothing and silently drop the selection it was
  * meant to run on. The selected-items group is skipped when it is the same set
- * as the attached items.
+ * as the attached items, and the attached-items group when it holds only the
+ * open file (with its paper), table or note, which has a group of its own.
  *
  * When a staged /command attached all of the attached items, a different
  * selection comes before them: selecting other items and picking an action
@@ -231,9 +232,11 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     }
 
     // --- Items attached to the message. An action taking them as they are
-    // adds nothing; one that needs their paper or file attaches it.
+    // adds nothing; one that needs their paper or file attaches it. Picking an
+    // action for the open file, table or note attaches it (and a file's
+    // paper), so attached items that are only that add no group of their own.
     const manual = usableItems(ctx.manualItems);
-    const manualGroup = manual.length > 0
+    const manualGroup = manual.some(i => !isOpenTabItem(i, ctx))
         ? itemGroup('manual', manual, allActions, getManualLabels(manual), action => {
             const resolved = resolveItemTargets(action.targets, manual);
             const manualIds = new Set(manual.map(i => i.id));
@@ -296,6 +299,14 @@ export function computeActionGroups(allActions: Action[], ctx: ActionContext): A
     }
 
     return groups;
+}
+
+/** Whether `item` is the file, table or note open in the current tab, or an
+ *  open file's paper. */
+function isOpenTabItem(item: Zotero.Item, { zotero }: ActionContext): boolean {
+    if (zotero.type === 'note') return item.id === zotero.noteItem?.id;
+    const open = zotero.type === 'reader' ? zotero.readerAttachment : null;
+    return !!open && (item.id === open.id || item.id === open.parentItemID);
 }
 
 /** The context the homepage actions tray names and acts on: the first context
