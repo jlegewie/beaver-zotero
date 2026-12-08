@@ -48,6 +48,8 @@ import { useActionPopupResolver } from '../../hooks/useActionPopupResolver';
 import { useStopRun } from '../../hooks/useStopRun';
 import { sendComposedMessageAtom } from '../../atoms/actions';
 import { featureTaskSendBlockAtom } from '../../atoms/featureCredits';
+import { withRequest } from '../../utils/featureCredits';
+import { useEventSubscription } from '../../hooks/useEventSubscription';
 import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
 
 const HIGH_INPUT_TOKEN_WARNING_THRESHOLD = 100_000;
@@ -122,6 +124,16 @@ const InputArea: React.FC<InputAreaProps> = ({
     const focusEditor = useCallback(() => {
         editorHandleRef.current?.focus();
     }, []);
+    // A request another surface offers (e.g. a reward card's "Add more
+    // papers"). Text an input method just committed may not have reached the
+    // atom yet; publishing it first keeps it from being overwritten.
+    useEventSubscription('composeRequest', (request) => {
+        request.handled = true;
+        const { text } = request;
+        const content = editorHandleRef.current?.flushPendingText() ?? store.get(currentMessageContentAtom);
+        setMessageContent(withRequest(content, text));
+        focusEditor();
+    });
     // The open Add Sources menu, for stepping back out of one of its submenus.
     const addSourcesMenuRef = useRef<AddSourcesMenuHandle | null>(null);
     const deleteTrailingQuery = useCallback((length: number, keepAfter: number) => {

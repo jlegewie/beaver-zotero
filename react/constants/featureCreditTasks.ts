@@ -112,6 +112,16 @@ export interface FeatureTaskDefinition {
          */
         tableTip?: { text: string; label: string };
         /**
+         * Shown below the table tip while the table still has exactly the
+         * `rows` papers the task caps a first table at: says the cap was for
+         * speed, and a link puts `prompt` in the chat input, so the user asks
+         * for the rest in a follow-up (charged as usual, with the fill card's
+         * cost first). `{count}` stands for the number of papers. With no
+         * credits to spend, `noCredits` replaces the sentence and the link
+         * opens Plan & Usage instead.
+         */
+        addPapers?: { rows: number; text: string; noCredits: string; label: string; prompt: string };
+        /**
          * A starter action of the user's own, offered instead of the docs
          * link: clicking saves it as a custom action and opens it for editing.
          * The tip runs on into its label, which ends the sentence.
@@ -185,6 +195,14 @@ const TASKS: TaskWords[] = [
             tip: 'Click a citation to open the passage it cites.',
             reuse: 'Next time, select papers or a collection and {action}.',
             tableTip: { text: 'Click a cell to see the quote behind it.', label: 'Open the table' },
+            // The backend's scope note caps the first table at 12 papers.
+            addPapers: {
+                rows: 12,
+                text: 'This first table compares {count} papers so it finishes quickly. Beaver can add the rest and fill them, and shows the cost first.',
+                noCredits: 'This first table compares {count} papers so it finishes quickly. Filling more papers uses credits, and you have none left.',
+                label: 'Add more papers',
+                prompt: 'Add the remaining papers to this table and fill them.',
+            },
             docsUrl: `${DOCS_BASE_URL}/research-tables`,
         },
     },
