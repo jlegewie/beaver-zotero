@@ -47,6 +47,7 @@ import {
     currentMessageFiltersAtom,
     clearComposerAtom,
 } from './messageComposition';
+import { keepFeatureTaskModelAtom } from './featureCreditRuns';
 import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllowedAtom } from './ui';
 import { currentNoteItemAtom } from './zoteroContext';
 import { getApplicationStateProvider } from './applicationState';
@@ -515,7 +516,10 @@ const sendWSMessage = async (
             }, () => {
                 const draft = readComposerDraft(get);
                 if (!draft.content) draft.content = message;
-                // Reset user message input after creating the run
+                // Reset user message input after creating the run. The model
+                // this message runs on stays selected, even one a feature
+                // task's setup switched to.
+                set(keepFeatureTaskModelAtom);
                 set(clearComposerAtom);
                 set(removePopupMessagesByTypeAtom, ['items_summary']);
                 set(currentMessageItemsAtom, []);

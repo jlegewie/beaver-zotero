@@ -35,6 +35,7 @@ import {
     pendingPillInsertsAtom,
     messageItemDataRevisionAtom,
     currentMessageViewsAtom,
+    currentReaderAttachmentAtom,
     attachCommandTargetsAtom,
     currentMessagePillsAtom,
     stagedCommandAttachmentsAtom,
@@ -49,6 +50,7 @@ import { MessageAttachment, ViewAttachment, isViewAttachment, messageAttachmentI
 import { toValidatedMessageAttachment } from '../types/attachments/converters';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
 import { activeFeatureTaskAtom, featureTaskForMessage } from './featureCreditRuns';
+import { getFeatureCreditTask } from '../constants/featureCreditTasks';
 import { DEFAULT_HOME_ACTION_IDS, parseHomeActionIds, resolveHomeActions, serializeHomeActionIds } from '../utils/homeActions';
 
 // ---------------------------------------------------------------------------
@@ -558,8 +560,6 @@ export const stageActionPillAtom = atom(
          *  When the editor already holds a pill for this action, no second pill
          *  is inserted: only the text after the existing one is replaced. */
         argumentText?: string;
-        /** A part of `argumentText` to select (see `PendingPillInsert`). */
-        selectText?: string;
         /** Actions whose pills this one replaces (see `PendingPillInsert`). */
         replaceActionIds?: string[];
         /** Take the place of every /command in the chat input, keeping the text
@@ -597,7 +597,6 @@ export const stageActionPillAtom = atom(
                 descriptor,
                 targetWindow: payload.targetWindow,
                 argumentText: payload.argumentText,
-                selectText: payload.selectText,
                 replaceActionIds: payload.replaceActionIds,
                 ...(swapActionIds.length > 0 ? { swapActionIds } : {}),
             },
@@ -873,12 +872,17 @@ export const sendComposedMessageAtom = atom(
         // Only targets the send path keeps count: a library excluded since
         // the action was picked is dropped from the message.
         const searchableLibraryIds = get(searchableLibraryIdsAtom);
+        // A feature task's setup card that asks for a PDF takes the one open
+        // in the reader, so the action runs on it.
+        const reader = get(currentReaderAttachmentAtom);
+        const readerForSetup = !!reader && searchableLibraryIds.includes(reader.libraryID)
+            && !!setupTask && getFeatureCreditTask(setupTask)?.attach === 'pdf';
         const resolved = await set(resolvePillsToPromptActionsAtom, {
             pills,
             hasCollectionTarget: [...get(currentMessageCollectionsAtom), ...get(currentMessageViewsAtom)]
                 .some(target => isTargetInLibraries(target, searchableLibraryIds)),
             // The items the send gate keeps (see `sendWSMessageAtom`).
-            hasItemTarget: get(currentMessageExternalFilesAtom).length > 0
+            hasItemTarget: readerForSetup || get(currentMessageExternalFilesAtom).length > 0
                 || get(currentMessageItemsAtom).some(item =>
                     searchableLibraryIds.includes(item.libraryID)
                     && !isRejectedItemValidation(item, get(itemValidationResultsAtom).get(`${item.libraryID}-${item.key}`))),

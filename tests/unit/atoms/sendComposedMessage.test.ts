@@ -28,6 +28,7 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
     const currentMessageItemsAtom = atom<any[]>([]);
     const currentMessageExternalFilesAtom = atom<any[]>([]);
     const currentMessageViewsAtom = atom<any[]>([]);
+    const currentReaderAttachmentAtom = atom<any>(null);
     const currentMessageCollectionsAtom = atom<any[]>([]);
     const addCollectionsToCurrentMessageAtom = atom(null, (get, set, collections: any[]) => {
         const current = get(currentMessageCollectionsAtom);
@@ -48,6 +49,7 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
         currentMessageExternalFilesAtom,
         currentMessageCollectionsAtom,
         currentMessageViewsAtom,
+        currentReaderAttachmentAtom,
         addCollectionsToCurrentMessageAtom,
         addViewsToCurrentMessageAtom,
         pendingPillInsertsAtom: atom<unknown[]>([]),
@@ -162,6 +164,7 @@ import {
     currentMessageItemsAtom,
     currentMessagePillsAtom,
     currentMessageViewsAtom,
+    currentReaderAttachmentAtom,
     composerResetTokenAtom,
     pendingPillInsertsAtom,
 } from '../../../react/atoms/messageComposition';
@@ -520,6 +523,21 @@ describe('sending from a feature-credit setup card', () => {
         store.set(activeFeatureTaskAtom, null);
         await store.set(sendComposedMessageAtom, { baseText: '/color-code', pills: [pill(colorCode)] });
         expect(sendWSMessageMock.mock.calls[1][1]).not.toHaveProperty('featureTask');
+    });
+
+    it('runs the annotate task on the PDF open in the reader, which its setup card accepts', async () => {
+        const store = makeStore([colorCode]);
+        store.set(currentReaderAttachmentAtom, { id: 9, key: 'READER01', libraryID: 1 } as unknown as Zotero.Item);
+        store.set(activeFeatureTaskAtom, 'annotate');
+        await store.set(sendComposedMessageAtom, { baseText: '/color-code', pills: [pill(colorCode)] });
+        expect(sendWSMessageMock).toHaveBeenCalledTimes(1);
+        expect(sendWSMessageMock.mock.calls[0][1].featureTask).toBe('annotate');
+
+        // Without a setup card the open file does not count as a target.
+        const plain = makeStore([colorCode]);
+        plain.set(currentReaderAttachmentAtom, { id: 9, key: 'READER01', libraryID: 1 } as unknown as Zotero.Item);
+        await plain.set(sendComposedMessageAtom, { baseText: '/color-code', pills: [pill(colorCode)] });
+        expect(sendWSMessageMock).toHaveBeenCalledTimes(1);
     });
 
     it('names no task on a later message, once the chat input was reset', async () => {
@@ -888,10 +906,9 @@ describe('stageActionPillAtom', () => {
 
     it('carries the text to put after the pill', () => {
         const store = makeStore();
-        store.set(stageActionPillAtom, { actionId: 'custom-1', argumentText: 'the methods', selectText: 'methods' });
+        store.set(stageActionPillAtom, { actionId: 'custom-1', argumentText: 'the methods' });
         const pending = store.get(pendingPillInsertsAtom) as any[];
         expect(pending[0].argumentText).toBe('the methods');
-        expect(pending[0].selectText).toBe('methods');
     });
 
     it('takes the place of the commands in the input and those waiting to be inserted', () => {

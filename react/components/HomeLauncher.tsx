@@ -1,9 +1,14 @@
-import React, { useId, useLayoutEffect, useRef, useState } from "react";
-import { useAtomValue } from "jotai";
+import React, { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useAtomValue, useSetAtom } from "jotai";
 import Button from "@beaver/agent-ui/primitives/Button";
 import Tooltip from "@beaver/agent-ui/primitives/Tooltip";
 import { Action } from "@beaver/agent-core/types/actions";
-import { actionGroupsAtom, homeActionsAtom } from "../atoms/actions";
+import { actionGroupsAtom, actionsAtom, homeActionsAtom } from "../atoms/actions";
+import { featureCreditRewardsAtom, startFeatureTaskAtom } from "../atoms/featureCredits";
+import { completeCreditsFirstRunAtom } from "../atoms/firstRun";
+import FeatureCreditBadge from "./featureCredits/FeatureCreditBadge";
+import FeatureCreditsCaption from "./featureCredits/FeatureCreditsCaption";
+import { SMALL_LIBRARY_THRESHOLD } from "../atoms/zoteroContext";
 import { plusToolsAccessAtom } from "../atoms/chatAccess";
 import { bindingForAction } from "../utils/actionVisibility";
 import { balancedRows, homeActionUnavailableReason } from "../utils/homeActions";
@@ -76,20 +81,41 @@ function useLauncherLayout(ref: React.RefObject<HTMLElement | null>, labelsKey: 
  * greyed, and its tooltip (on hover or keyboard focus) says why; clicking one
  * that lacks Plus Tools offers the fix. Under the rows, a quiet "Customize" link
  * to Preferences › Actions shows while the pointer or keyboard focus is in the
- * launcher (always, when there are no buttons).
+ * launcher (always, when there are no buttons), except under the
+ * free-credits caption.
+ *
+ * While the home screen offers the feature-credit tasks, a caption under the
+ * rows explains them, and a button whose action a task teaches carries the
+ * task's reward ("+5") and starts the task instead: it stages the action the
+ * same way and opens the task's setup card, which asks for anything the action
+ * still needs, so the button is never greyed. A task that waits for a bigger
+ * library shows its reward as an outline and the button runs as usual. A task
+ * that can start whose action is not among the buttons gets one after them.
  */
 const HomeLauncher: React.FC = () => {
-    const actions = useAtomValue(homeActionsAtom);
+    const homeActions = useAtomValue(homeActionsAtom);
+    const allActions = useAtomValue(actionsAtom);
+    const rewards = useAtomValue(featureCreditRewardsAtom);
+    const startFeatureTask = useSetAtom(startFeatureTaskAtom);
+    const completeCreditsFirstRun = useSetAtom(completeCreditsFirstRunAtom);
+    const actions = useMemo(() => {
+        const shown = new Set(homeActions.map(action => action.id));
+        const missing = allActions.filter(action => rewards.get(action.id)?.locked === false && !shown.has(action.id));
+        return missing.length > 0 ? [...homeActions, ...missing] : homeActions;
+    }, [homeActions, allActions, rewards]);
     const groups = useAtomValue(actionGroupsAtom);
     const plusToolsAccess = useAtomValue(plusToolsAccessAtom);
-    const { runAction } = useActionRunner({ replaceStaged: true });
+    const { runAction, isBusy } = useActionRunner({ replaceStaged: true });
     const surfaceWindow = useSurfaceWindow();
     const reasonIdPrefix = useId();
     const rootRef = useRef<HTMLDivElement>(null);
     const rowLength = useLauncherLayout(rootRef, actions.map(action => action.shortTitle ?? action.title).join('\n'));
 
     const renderButton = (action: Action) => {
-        const unavailable = homeActionUnavailableReason(action, { groups, plusToolsAccess });
+        const badge = rewards.get(action.id);
+        // A locked task's button runs the action as usual.
+        const reward = badge && !badge.locked ? badge : undefined;
+        const unavailable = reward ? null : homeActionUnavailableReason(action, { groups, plusToolsAccess });
         // Missing Plus Tools still take a click: the runner's popup offers the
         // fix. A missing selection has nothing to offer.
         const inert = unavailable !== null && !actionPlusToolsReason(action, plusToolsAccess);
@@ -108,6 +134,13 @@ const HomeLauncher: React.FC = () => {
                         {(unavailable ?? action.description) && (
                             <span className="text-sm font-color-secondary">{unavailable ?? action.description}</span>
                         )}
+                        {badge && (
+                            <span className={`text-sm ${badge.locked ? 'font-color-secondary' : 'feature-credits-tooltip-reward'}`}>
+                                {badge.locked
+                                    ? `Earns ${badge.task.credits} free credits once your library has ${SMALL_LIBRARY_THRESHOLD} items`
+                                    : `Your first try earns ${badge.task.credits} free credits`}
+                            </span>
+                        )}
                     </div>
                 }
             >
@@ -124,14 +157,33 @@ const HomeLauncher: React.FC = () => {
                     aria-describedby={unavailable !== null ? reasonId : undefined}
                     onClick={(e) => {
                         if (inert) return;
+                        const win = e.currentTarget.ownerDocument.defaultView;
                         // Runs on what the actions tray names when the
                         // action works on it, else without context.
-                        runAction(action, bindingForAction(action, groups), e.currentTarget.ownerDocument.defaultView);
+                        const binding = bindingForAction(action, groups);
+                        if (reward) {
+                            if (isBusy) return;
+                            if (startFeatureTask({ key: reward.definition.key, targetWindow: win ?? undefined, binding })) {
+                                void completeCreditsFirstRun(reward.definition.key);
+                            }
+                            return;
+                        }
+                        runAction(action, binding, win);
                     }}
                     className="home-launcher-button"
                     iconClassName="flex-shrink-0"
                 >
                     <span className="home-launcher-label font-medium truncate">{label}</span>
+                    {badge && (
+                        <>
+                            <FeatureCreditBadge credits={badge.task.credits} locked={badge.locked} hidden />
+                            <span className="sr-only">
+                                {badge.locked
+                                    ? `, earns ${badge.task.credits} free credits once your library has ${SMALL_LIBRARY_THRESHOLD} items`
+                                    : `, earns ${badge.task.credits} free credits`}
+                            </span>
+                        </>
+                    )}
                     {unavailable !== null && <span id={reasonId} hidden>{unavailable}</span>}
                 </Button>
             </Tooltip>
@@ -145,14 +197,17 @@ const HomeLauncher: React.FC = () => {
                     {row.map(renderButton)}
                 </div>
             ))}
-            <Button
+            <FeatureCreditsCaption />
+            {/* Not under the free-credits caption, where it would read as
+                customizing the credits. */}
+            {(rewards.size === 0 || actions.length === 0) && <Button
                 variant="ghost-tertiary"
                 icon={SettingsIcon}
                 className="home-launcher-customize"
                 onClick={() => openPreferencesWindow('actions', undefined, undefined, surfaceWindow)}
             >
                 Customize
-            </Button>
+            </Button>}
         </div>
     );
 };

@@ -5,7 +5,7 @@ import { isWSChatPendingAtom } from '../atoms/agentRunAtoms';
 import { Action } from '@beaver/agent-core/types/actions';
 import { stageActionPillAtom } from '../atoms/actions';
 import { allowActionStartAtom } from '../atoms/plusToolsGate';
-import type { ActionBinding } from '../utils/actionVisibility';
+import { bindingStaging, type ActionBinding } from '../utils/actionVisibility';
 
 /**
  * Shared handler for running an action from a homepage surface (the actions
@@ -35,11 +35,9 @@ export function useActionRunner({ replaceStaged = false }: { replaceStaged?: boo
         if (!allowActionStart(action)) return;
         stageActionPill({
             actionId: action.id,
-            targetType: binding.targetType,
-            contextOverride: binding.items ? { items: binding.items, collections: [] } : undefined,
+            ...bindingStaging(binding),
             targetWindow: sourceWindow ?? undefined,
             replaceStaged,
-            selectionCap: binding.selectionCap,
         });
     }, [allowActionStart, isBusy, replaceStaged, stageActionPill]);
 
