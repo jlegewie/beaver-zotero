@@ -23,6 +23,8 @@ interface IconButtonProps {
     ariaPressed?: React.AriaAttributes['aria-pressed'];
     /** Whether the region the button discloses is open */
     ariaExpanded?: React.AriaAttributes['aria-expanded'];
+    /** The kind of popup the button opens, such as a menu */
+    ariaHasPopup?: React.AriaAttributes['aria-haspopup'];
     /** Id of the region the button controls */
     ariaControls?: string;
     /** Whether the button is unavailable while remaining focusable */
@@ -61,6 +63,7 @@ const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(({
     ariaPressed,
     ariaDisabled,
     ariaExpanded,
+    ariaHasPopup,
     ariaControls,
 }, ref) => {
     // Use the existing icon-button class for ghost variant for compatibility
@@ -79,6 +82,7 @@ const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(({
             aria-describedby={ariaDescribedBy}
             aria-pressed={ariaPressed}
             aria-expanded={ariaExpanded}
+            aria-haspopup={ariaHasPopup}
             aria-controls={ariaControls}
             aria-disabled={ariaDisabled}
             disabled={disabled || loading}

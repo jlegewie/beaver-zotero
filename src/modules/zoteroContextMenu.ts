@@ -109,12 +109,12 @@ function readRowName(row: any): string {
 // each other. On execution it attaches what it acts on and drops the rest.
 // ---------------------------------------------------------------------------
 
-interface SelectionCounts { items: number; attachment: number; note: number }
+interface SelectionCounts { items: number; attachment: number; note: number; table: number }
 interface ItemMenuSelection { kinds: ItemSelectionKinds; counts: SelectionCounts }
 let itemMenuSelection: ItemMenuSelection | null = null;
 
 function readItemMenuSelection(items: any[]): ItemMenuSelection {
-    const counts: SelectionCounts = { items: 0, attachment: 0, note: 0 };
+    const counts: SelectionCounts = { items: 0, attachment: 0, note: 0, table: 0 };
     for (const item of items) {
         const kind = itemTargetKind(item);
         if (kind) counts[kind]++;
@@ -124,7 +124,7 @@ function readItemMenuSelection(items: any[]): ItemMenuSelection {
 
 /** Count of selected items some action could act on. */
 function countTotal(c: SelectionCounts): number {
-    return c.items + c.attachment + c.note;
+    return c.items + c.attachment + c.note + c.table;
 }
 
 /** Human-readable composition label (e.g. "3 items, 1 note"). */
@@ -133,6 +133,7 @@ function countsLabel(c: SelectionCounts): string {
     if (c.items > 0) parts.push(`${c.items} item${c.items !== 1 ? 's' : ''}`);
     if (c.attachment > 0) parts.push(`${c.attachment} attachment${c.attachment !== 1 ? 's' : ''}`);
     if (c.note > 0) parts.push(`${c.note} note${c.note !== 1 ? 's' : ''}`);
+    if (c.table > 0) parts.push(`${c.table} table${c.table !== 1 ? 's' : ''}`);
     return parts.join(', ');
 }
 
@@ -546,8 +547,9 @@ function buildItemMenuItems(itemActions: Action[]): any[] {
         onCommand: (event: any) => {
             // A new action defaults to what was right-clicked.
             const counts = itemMenuSelection?.counts;
-            const onlyNotes = !!counts && counts.note > 0 && counts.items + counts.attachment === 0;
-            openPreferencesWindow('actions', { appliesTo: onlyNotes ? 'note' : 'items' }, undefined, event?.target?.ownerDocument?.defaultView);
+            const only = (kind: keyof SelectionCounts) => !!counts && counts[kind] > 0 && counts[kind] === countTotal(counts);
+            const appliesTo = only('note') ? 'note' : only('table') ? 'table' : 'items';
+            openPreferencesWindow('actions', { appliesTo }, undefined, event?.target?.ownerDocument?.defaultView);
         },
     });
 

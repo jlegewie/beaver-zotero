@@ -42,6 +42,12 @@ export interface UseThreadHistoryOptions {
      * question, so it uses its own loader and partitions client-side.
      */
     filter?: ThreadItemFilter | null;
+    /**
+     * Whether to load chats from the server: always, or only for a search or
+     * an item filter (`'narrowed'`, while the surface browses its tables; a
+     * narrowed list shows both). The filter's library is checked either way.
+     */
+    enabled?: boolean | 'narrowed';
     /** Called when the filter's library is no longer searchable, so the caller can drop it. */
     onFilterUnavailable?: () => void;
 }
@@ -91,21 +97,17 @@ export interface ThreadHistory {
  * Scoped to the current Zotero profile unless the user opted into showing all
  * instances (`showAllThreadInstancesAtom`).
  */
-export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThreadHistoryOptions = {}): ThreadHistory {
-    const surfaceWindow = useSurfaceWindow();
+export function useThreadHistory({ filter = null, onFilterUnavailable, enabled = true }: UseThreadHistoryOptions = {}): ThreadHistory {
     const user = useAtomValue(userAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const showAllInstances = useAtomValue(showAllThreadInstancesAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const entities = useAtomValue(threadEntitiesAtom);
     const views = useAtomValue(threadViewsAtom);
-    const pinsPending = useAtomValue(pinsPendingAtom);
     const loadPage = useSetAtom(loadThreadPageAtom);
     const loadMoreThreads = useSetAtom(loadMoreThreadsAtom);
     const loadPinned = useSetAtom(loadPinnedThreadsAtom);
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
-    const setThreadPinned = useSetAtom(setThreadPinnedAtom);
-    const loadThread = useSetAtom(loadThreadAtom);
 
     const [searchQuery, setSearchQuery] = useState('');
     const [activeQuery, setActiveQuery] = useState('');
@@ -136,6 +138,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     );
     const view = views.get(viewKey) ?? EMPTY_THREAD_VIEW;
     const isLoading = view.status === 'loading';
+    const loads = enabled === true || (enabled === 'narrowed' && (!!activeQuery || !!filter));
 
     // Load this view. Item-filtered mode uses its own loader; both merge into
     // the same entity store.
@@ -148,9 +151,10 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
                 onFilterUnavailable?.();
                 return;
             }
-            loadByItem({ key: viewKey, filter });
+            if (loads) loadByItem({ key: viewKey, filter });
             return;
         }
+        if (!loads) return;
         loadPage({
             key: viewKey,
             query: activeQuery,
@@ -158,7 +162,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
             // Only a scoped first page can report how many threads scoping hides.
             includeOtherCount: scope !== undefined,
         });
-    }, [user, viewKey, filter, activeQuery, scope, searchableLibraryIds, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
+    }, [user, loads, viewKey, filter, activeQuery, scope, searchableLibraryIds, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
 
     // Pinned chats reach further back than the paginated window, so they are
     // a second discovery query into the same view. A search shows only its
@@ -166,9 +170,9 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     // the group.
     const showPinnedGroup = !activeQuery && !filter;
     useEffect(() => {
-        if (!user || !showPinnedGroup) return;
+        if (!user || enabled !== true || !showPinnedGroup) return;
         loadPinned({ key: viewKey, scope });
-    }, [user, showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
+    }, [user, enabled, showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
 
     // Debounced search
     useEffect(() => {
@@ -191,7 +195,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         if (showPinnedGroup) loadPinned({ key: viewKey, scope, force: true });
     }, [user, filter, viewKey, activeQuery, scope, showPinnedGroup, loadPage, loadByItem, loadPinned]);
 
-    useChatReconnect(reload, !!view.error);
+    useChatReconnect(reload, loads && !!view.error);
 
     const submitSearch = useCallback(() => {
         if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -238,6 +242,57 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         [showPinnedGroup, visibleRows]
     );
 
+    const { selectThread, togglePin, deleteThread, isPinPending: isPinPendingFor } = useChatRowActions(viewKey);
+
+    return {
+        searchQuery,
+        setSearchQuery,
+        activeQuery,
+        submitSearch,
+        isLoading,
+        view,
+        viewKey,
+        loadMore,
+        reload,
+        instanceRef,
+        scope,
+        rows,
+        visibleRows,
+        showPinnedGroup,
+        pinnedThreads,
+        groups,
+        currentThreadId,
+        isPinPending: isPinPendingFor,
+        selectThread,
+        togglePin,
+        renameThread: renameThreadAction,
+        deleteThread,
+    };
+}
+
+/** What a chat row does: open, pin, rename and delete the chat. */
+export interface ChatRowActions {
+    /** Opens the chat. Resolves to whether it is now the open chat. */
+    selectThread: (thread: ThreadData) => Promise<boolean>;
+    togglePin: (thread: ThreadData) => void;
+    renameThread: (threadId: string, name: string) => Promise<void>;
+    /** Confirms with the user, then deletes. */
+    deleteThread: (threadId: string) => Promise<void>;
+    isPinPending: (threadId: string) => boolean;
+}
+
+/**
+ * The chat row actions of a history surface. `viewKey` is the view the rows
+ * come from, so an unpin keeps its row in that view.
+ */
+export function useChatRowActions(viewKey: string | undefined): ChatRowActions {
+    const surfaceWindow = useSurfaceWindow();
+    const user = useAtomValue(userAtom);
+    const currentThreadId = useAtomValue(currentThreadIdAtom);
+    const pinsPending = useAtomValue(pinsPendingAtom);
+    const setThreadPinned = useSetAtom(setThreadPinnedAtom);
+    const loadThread = useSetAtom(loadThreadAtom);
+
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
         if (!user) return false;
         if (thread.id === currentThreadId) return true;
@@ -273,28 +328,5 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
         [pinsPending]
     );
 
-    return {
-        searchQuery,
-        setSearchQuery,
-        activeQuery,
-        submitSearch,
-        isLoading,
-        view,
-        viewKey,
-        loadMore,
-        reload,
-        instanceRef,
-        scope,
-        rows,
-        visibleRows,
-        showPinnedGroup,
-        pinnedThreads,
-        groups,
-        currentThreadId,
-        isPinPending: isPinPendingFor,
-        selectThread,
-        togglePin,
-        renameThread: renameThreadAction,
-        deleteThread,
-    };
+    return { selectThread, togglePin, renameThread: renameThreadAction, deleteThread, isPinPending: isPinPendingFor };
 }

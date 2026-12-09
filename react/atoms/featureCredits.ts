@@ -354,7 +354,8 @@ export const lookUpOcrPreparedPdfsAtom = atom(null, async (get, set) => {
     set(ocrPreparedPdfsAtom, new Map([...get(ocrPreparedPdfsAtom), ...results]));
 });
 
-/** The papers the chat input carries, for the setup card's "Choose a PDF" step. */
+/** The papers the chat input carries, for the setup card's "Choose a PDF" step.
+ *  A research table is not one: it has no file to annotate. */
 export const featureTaskAttachedPapersAtom = atom<AttachedPaper[]>((get) => {
     get(messageItemDataRevisionAtom);
     const items = get(currentMessageItemsAtom);
@@ -383,8 +384,9 @@ export const featureTaskAttachedPapersAtom = atom<AttachedPaper[]>((get) => {
             entry.files.push(fileStatus(attachment, getValidation(attachment), ocrPrepared.get(fileKey(attachment))));
         }
     };
-    for (const item of items) add(item);
-    if (reader) add(reader);
+    for (const item of [...items, ...(reader ? [reader] : [])]) {
+        if (!isTableAttachment(item)) add(item);
+    }
 
     return [...papers.values()].map(({ name, files }) => ({ name, document: combineDocumentStatuses(files) }));
 });

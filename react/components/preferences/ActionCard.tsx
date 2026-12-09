@@ -58,6 +58,7 @@ const FieldLabel: React.FC<{ label: string; tooltip: string; className?: string 
 const APPLIES_TO_OPTIONS: { key: Exclude<keyof AppliesTo, 'needsFile'>; label: string }[] = [
     { key: 'items', label: 'Items' },
     { key: 'notes', label: 'Notes' },
+    { key: 'tables', label: 'Tables' },
     { key: 'collections', label: 'Collections' },
     { key: 'general', label: 'General' },
 ];
@@ -79,7 +80,7 @@ const AppliesToPicker: React.FC<{
 }> = ({ targets, savedTargets, multipleItems, disabled, onChange }) => {
     const choice = appliesToFromTargets(targets);
     const update = (next: AppliesTo, nextMultipleItems = multipleItems) => {
-        if (!next.items && !next.notes && !next.collections && !next.general) return;
+        if (!next.items && !next.notes && !next.tables && !next.collections && !next.general) return;
         onChange(targetsFromAppliesTo(next, savedTargets), next.items && nextMultipleItems);
     };
     return (

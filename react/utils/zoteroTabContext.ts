@@ -16,7 +16,7 @@ export interface ReaderOrNoteContext {
     item: Zotero.Item;
     libraryId: number;
     keys: string[];               // [item.key, parentKey?]
-    source: 'reader' | 'note';
+    source: 'reader' | 'note' | 'table';
 }
 
 const NOTE_TAB_TYPES = new Set(['note', 'note-unloaded', 'note-loading']);
@@ -54,8 +54,7 @@ export function getReaderOrNoteContextItem(selectedTabId: string | null): Reader
     try {
         const mainWindow = getContextWindow();
         const tab = mainWindow?.Zotero_Tabs?._tabs?.find((t: any) => t.id === selectedTabId);
-        // A Beaver tab stands for its table the way a reader stands for its
-        // file (a table used to open in a reader on its snapshot).
+        // A Beaver tab stands for its table the way a reader stands for its file.
         const isTable = tab?.type === TABLE_TAB_TYPE;
         if (tab && (NOTE_TAB_TYPES.has(tab.type) || isTable) && tab.data?.itemID) {
             const item = Zotero.Items.get(tab.data.itemID);
@@ -65,7 +64,7 @@ export function getReaderOrNoteContextItem(selectedTabId: string | null): Reader
                     const parent = Zotero.Items.get(item.parentItemID);
                     if (parent) keys.push(parent.key);
                 }
-                return { item, libraryId: item.libraryID, keys, source: isTable ? 'reader' : 'note' };
+                return { item, libraryId: item.libraryID, keys, source: isTable ? 'table' : 'note' };
             }
         }
     } catch (e) {

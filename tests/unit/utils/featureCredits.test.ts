@@ -1,6 +1,7 @@
 import { isStoredAction } from '@beaver/agent-core/types/actions';
 import { describe, expect, it } from 'vitest';
 import {
+    addPapersOffer,
     combineDocumentStatuses,
     createdHighlights,
     pdfSource,
@@ -10,6 +11,7 @@ import {
     type AttachedPaper,
     type DocumentStatus,
     type SetupInput,
+    withRequest,
 } from '../../../react/utils/featureCredits';
 import { FEATURE_CREDIT_TASKS, examplesForLibrary, getFeatureCreditTask } from '../../../react/constants/featureCreditTasks';
 import { ALL_BUILTIN_ACTIONS } from '../../../react/types/builtinActions';
@@ -167,8 +169,13 @@ describe('setup card steps and Send', () => {
         expect(steps('literature_review', { tables: ['A', 'B'] })[0].text).toContain('the 2 attached tables');
         expect(steps('literature_review', { tables: ['A'], collections: ['Thesis'] })[0].text)
             .toContain('the “Thesis” collection');
+        // Finding papers looks for what belongs in the table.
+        expect(steps('start_project', { tables: ['A'] })[0]).toMatchObject({
+            status: 'done',
+            text: 'Beaver looks for papers that belong in the “A” table. To search for something else, type a topic.',
+        });
         // A table does not settle what another task works on.
-        for (const key of ['research_table', 'start_project', 'organize']) {
+        for (const key of ['research_table', 'organize']) {
             expect(steps(key, { tables: ['A'] })[0]).toEqual(steps(key)[0]);
         }
     });
@@ -288,5 +295,44 @@ describe('what a finished task added', () => {
             { library_id: 1, zotero_key: 'PAGE0009' },
             { library_id: 1, zotero_key: 'NOPAGE00' },
         ]);
+    });
+});
+
+describe('a first table capped by its task', () => {
+    const addPapers = getFeatureCreditTask('research_table')!.completion.addPapers!;
+
+    it('caps the first table at the backend scope note limit', () => {
+        expect(addPapers.rows).toBe(12);
+    });
+
+    it('offers to add the rest while the table has the capped papers', () => {
+        expect(addPapersOffer(addPapers, 12, false)).toEqual({
+            text: 'This first table compares 12 papers so it finishes quickly. Beaver can add the rest and fill them, and shows the cost first.',
+            action: 'compose',
+            label: 'Add more papers',
+        });
+    });
+
+    it('sends a user without credits to get some instead', () => {
+        expect(addPapersOffer(addPapers, 12, true)).toEqual({
+            text: 'This first table compares 12 papers so it finishes quickly. Filling more papers uses credits, and you have none left.',
+            action: 'credits',
+            label: 'Get credits',
+        });
+    });
+
+    it('offers nothing once the table has another number of papers, or cannot be read', () => {
+        expect(addPapersOffer(addPapers, 40, false)).toBeNull();
+        expect(addPapersOffer(addPapers, 11, false)).toBeNull();
+        expect(addPapersOffer(addPapers, null, false)).toBeNull();
+    });
+
+    it('puts the request in the chat input without dropping what the user wrote', () => {
+        const request = addPapers.prompt;
+        expect(withRequest('', request)).toBe(request);
+        expect(withRequest('  ', request)).toBe(request);
+        expect(withRequest('Also add a column on sample size.', request)).toBe(`Also add a column on sample size.\n${request}`);
+        expect(withRequest('```\ncode\n```\n', request)).toBe(`\`\`\`\ncode\n\`\`\`\n${request}`);
+        expect(withRequest(`${request} `, request)).toBe(`${request} `);
     });
 });

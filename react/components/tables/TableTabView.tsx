@@ -1,5 +1,5 @@
 import React from 'react';
-import { isTitleAbstractOnly, type TableSpec } from '@beaver/agent-core/layouts/table';
+import { isFillableColumn, type TableSpec } from '@beaver/agent-core/layouts/table';
 import { addColumnBlockedReason } from '@beaver/agent-core/layouts/tableMutations';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ResearchTable, type ResearchTableFocus, type ResearchTableHandle, type ResearchTableReveal } from '@beaver/agent-ui/layouts';
@@ -20,6 +20,10 @@ import {
     type TableFillButtonHandle,
 } from './TableFillControl';
 import type { TableFillScope } from '@beaver/agent-core/protocol/tableFillProtocol';
+import { updatesText, updatesTitle } from '@beaver/agent-core/run-state/tableFillCopy';
+import { hasUpdates, tableUpdateInput } from '@beaver/agent-core/layouts/tableUpdates';
+import { useTableUpdates } from './useTableUpdates';
+import { findTableUpdates } from '../../../src/services/artifacts/tableUpdates';
 import type { ResearchTableFill } from '@beaver/agent-ui/layouts';
 import { TABLE_UPDATED_EVENT, type TableUpdatedDetail } from '../../../src/services/artifacts/tableStore';
 import type {
@@ -33,12 +37,10 @@ import type {
 import { getWindowRuntime } from '../../runtime/windowRuntime';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
-import { describeItems } from './card/liveSources';
-import { libraryRefForLibraryID } from '../../../src/utils/libraryIdentity';
 import { exportTable, tableActionErrorMessage } from '../../../src/ui/tableDocumentActions';
 import { TableVersionHistory } from './TableVersionHistory';
 import { getTablesApi } from '../../../src/services/artifacts/tablesApi';
-import { useNewPapers, useTableDocuments } from './tableTabData';
+import { useTableDocuments } from './tableTabData';
 import { FILL_RUNNING_REASON, useTableEditing } from './useTableEditing';
 import TableCardDropZone from './card/TableCardDropZone';
 import { useAtomValue } from 'jotai';
@@ -55,7 +57,7 @@ export interface TableTabWarningSource {
     onReload(listener: () => void): () => void;
     /** Called when the tab is asked to bring a row or cell into view. */
     onFocus(listener: (target: TableFocusTarget) => void): () => void;
-    /** Called when the tab is asked to show a fill's failed rows. */
+    /** Called when the tab is asked to show a fill's failed rows, or to take its updates in. */
     onRequest(listener: (request: TableTabRequest) => void): () => void;
     /** Called when the window's selected tab changes. */
     onSelectionChange(listener: () => void): () => void;
@@ -78,111 +80,6 @@ interface PendingReport {
     reason: TableTabRenderReport['reason'];
     started: number;
     readMs: number;
-}
-
-/**
- * The item of each row answered from title and abstract that names no
- * document yet: the rows a document gained since would improve. Keyed by the
- * item's portable id. A row that already names documents is left out, since
- * a fill keeps reading those; its cells from title and abstract show as stale
- * instead.
- */
-export function titleAbstractAnsweredItems(spec: TableSpec | null): Map<string, string[]> {
-    const byItem = new Map<string, string[]>();
-    for (const row of spec?.rows ?? []) {
-        if (row.ref?.kind !== 'item' || row.documents?.length) continue;
-        if (!Object.values(row.cells).some((cell) => isTitleAbstractOnly(cell))) continue;
-        const id = `${row.ref.library_ref}-${row.ref.zotero_key}`;
-        byItem.set(id, [...(byItem.get(id) ?? []), row.id]);
-    }
-    return byItem;
-}
-
-/**
- * Of those rows, the ones a fill now would answer from a document: their item
- * has one (`has_pdf` from the item display answer).
- */
-export function improvableRowIds(
-    candidates: Map<string, string[]>,
-    items: ReadonlyArray<{ item_id: string; has_pdf?: boolean }>,
-): Set<string> {
-    const found = new Set<string>();
-    for (const item of items) {
-        if (!item.has_pdf) continue;
-        for (const rowId of candidates.get(item.item_id) ?? []) found.add(rowId);
-    }
-    return found;
-}
-
-/**
- * Rows answered from title and abstract, naming no document yet, whose item
- * now has a PDF, EPUB or snapshot attachment: a fill now would pick it as the
- * row's document and answer them from it. The lookup skips excluded libraries
- * on purpose: the chip offers a fill, and a fill cannot read them. Worked out
- * from the items when the table is shown, never stored; looked up again when
- * the set of such rows changes or one of their items gains or loses an
- * attachment.
- */
-function useImprovableRows(spec: TableSpec | null): ReadonlySet<string> {
-    const candidates = React.useMemo(() => titleAbstractAnsweredItems(spec), [spec]);
-    const key = React.useMemo(() => [...candidates.keys()].sort().join(','), [candidates]);
-    // The rows themselves, so a row gaining or losing such answers looks again.
-    const rowsKey = React.useMemo(() => JSON.stringify([...candidates.values()].flat()), [candidates]);
-    const [improvable, setImprovable] = React.useState<ReadonlySet<string>>(new Set());
-    const [attachmentsChanged, setAttachmentsChanged] = React.useState(0);
-    const candidatesRef = React.useRef(candidates);
-    candidatesRef.current = candidates;
-
-    // An attachment added to, or trashed from, one of those items while the
-    // tab is open changes the answer: look again, once a burst has settled.
-    // The observer is an app-lifetime registry, so it leaves with the tab.
-    React.useEffect(() => {
-        if (!key) return;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const observerID = Zotero.Notifier.registerObserver(
-            {
-                notify: (event: string, _type: string, ids: Array<string | number>) => {
-                    if (!['add', 'modify', 'trash'].includes(event)) return;
-                    const touched = ids.some((id) => {
-                        const item = Zotero.Items.get(Number(id)) as Zotero.Item | false;
-                        const parent = item && item.parentItemID ? (Zotero.Items.get(item.parentItemID) as Zotero.Item | false) : false;
-                        const ref = parent ? libraryRefForLibraryID(parent.libraryID) : null;
-                        return !!parent && !!ref && candidatesRef.current.has(`${ref}-${parent.key}`);
-                    });
-                    if (!touched) return;
-                    if (timer) clearTimeout(timer);
-                    timer = setTimeout(() => setAttachmentsChanged((n) => n + 1), 500);
-                },
-            },
-            ['item'],
-            'beaver-table-improvable',
-        );
-        return () => {
-            if (timer) clearTimeout(timer);
-            Zotero.Notifier.unregisterObserver(observerID);
-        };
-    }, [key]);
-
-    React.useEffect(() => {
-        if (!key) {
-            setImprovable(new Set());
-            return;
-        }
-        let live = true;
-        describeItems(key.split(',')).then(
-            (rows) => {
-                if (!live) return;
-                setImprovable(improvableRowIds(candidatesRef.current, rows));
-            },
-            () => {
-                if (live) setImprovable(new Set());
-            },
-        );
-        return () => {
-            live = false;
-        };
-    }, [key, rowsKey, attachmentsChanged]);
-    return improvable;
 }
 
 /**
@@ -283,6 +180,9 @@ export default function TableTabView({
     );
     // Rows or columns the user just added, brought into view.
     const [reveal, setReveal] = React.useState<ResearchTableReveal | null>(null);
+    // Every successful read of the table, unchanged ones included (a tab
+    // shown again): each looks the table's updates up again.
+    const [reads, setReads] = React.useState(0);
 
     React.useEffect(() => {
         let live = true;
@@ -293,6 +193,7 @@ export default function TableTabView({
             try {
                 const read = await readTable(tableRef);
                 if (!live || mine !== sequence) return;
+                setReads((n) => n + 1);
                 // A re-read that finds the table unchanged (a tab selected
                 // again) keeps what is on screen rather than re-rendering it.
                 const current = stateRef.current;
@@ -332,21 +233,33 @@ export default function TableTabView({
     }, [tableRef.libraryID, tableRef.key]);
 
     const table = state.kind === 'table' ? state.table : null;
-    const improvableRows = useImprovableRows(table?.spec ?? null);
-    const documents = useTableDocuments(table?.spec ?? null);
-    const newPapers = useNewPapers(table?.spec ?? null);
-    const [actionError, setActionError] = React.useState<string | null>(null);
-    const fillJob = useTableFillJob(tableRef);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const library = Zotero.Libraries.get(tableRef.libraryID);
     const readOnly = library ? !tableFilesEditable(library) : false;
+    // A table that cannot take updates in (read-only, or in a library Beaver
+    // may not read) offers none, so nothing is looked up.
+    const updatable = !readOnly && searchableLibraryIds.includes(tableRef.libraryID);
+    const updateInput = React.useMemo(
+        () => (updatable ? tableUpdateInput(table?.spec ?? null) : null),
+        // `reads`: a new input for every read, so each one looks again.
+        [updatable, table?.spec, reads],
+    );
+    const fillJob = useTableFillJob(tableRef);
+    const fillRunning = !!fillJob && fillJob.state !== 'done';
+    const lookedUp = useTableUpdates(tableRef, updateInput, fillRunning);
+    const documentRows = React.useMemo(() => new Set(lookedUp?.new_documents.map((entry) => entry.row)), [lookedUp]);
+    const newBySource = React.useMemo(
+        () => new Map(lookedUp?.new_items.map((source) => [source.source, source.ids.length])),
+        [lookedUp],
+    );
+    const documents = useTableDocuments(table?.spec ?? null);
+    const [actionError, setActionError] = React.useState<string | null>(null);
     const editDisabledReason = readOnly ? 'This library is read-only.' : undefined;
     const [dropNotice, setDropNotice] = React.useState<string | null>(null);
     // A plan asked for from a row, a column or the selection bar, shown by
     // the Fill button's popover.
     const fillButton = React.useRef<TableFillButtonHandle>(null);
-    const requestFill = React.useCallback((scope: TableFillScope) => fillButton.current?.openPlan(scope), []);
-    const fillRunning = !!fillJob && fillJob.state !== 'done';
+    const requestFill = React.useCallback(async (scope: TableFillScope) => fillButton.current?.openPlan(scope), []);
     // On screen: the selected tab of a window that is not hidden. Unknown
     // (null) when the tab's owner cannot say which tab is selected.
     const tabSelected = React.useSyncExternalStore(warnings.onSelectionChange, () => options.isSelected?.() ?? null);
@@ -371,7 +284,7 @@ export default function TableTabView({
         fillRunning,
         surfaceWindow,
         portalContainer: hostRef.current,
-        newBySource: newPapers.bySource,
+        newBySource,
         onEdit: fillResult.onActivity,
         onRowsAdded: (rowIds) => {
             // Rows outside "failed rows only" could not be shown.
@@ -386,11 +299,62 @@ export default function TableTabView({
     const noCreditsNotice = useNoCreditsNotice(!readOnly && !fillRunning);
     const tableMessage =
         useTableMessage(edits.toast, edits.clearToast, fillResult.banner, fillResult.jobId) ?? noCreditsNotice;
-    // A fill's failed rows asked for from the chat, shown once the table is
-    // on screen.
+    // What the chat asks of the tab (a fill's failed rows, or its Update),
+    // done once the table is on screen.
     const [request, setRequest] = React.useState<TableTabRequest | null>(() => options.request ?? null);
     React.useEffect(() => warnings.onRequest(setRequest), [warnings]);
     const tableShown = state.kind === 'table';
+    /**
+     * Takes the table's updates in, as its Update does: looks them up again
+     * on the table as stored now (what the notice shows may predate the last
+     * change), adds the new items of its sources (a version of its own, with
+     * Undo), then shows the plan of filling them and the rows with a new
+     * document, which the user approves.
+     */
+    const { refreshSources } = edits;
+    // One Update at a time: a second would refresh nothing and replace the plan.
+    const applying = React.useRef(false);
+    const [updating, setUpdating] = React.useState(false);
+    // While an Update runs, its notice stays ("Updating…") even once adding
+    // the new items has taken them out of the table's updates.
+    const shownUpdates = React.useRef(lookedUp);
+    if (!updating) shownUpdates.current = lookedUp;
+    // An answer an Update has taken in stays hidden until the next lookup
+    // answers for the table it changed.
+    const takenIn = React.useRef<typeof lookedUp>(null);
+    const updates = updating ? shownUpdates.current : lookedUp === takenIn.current ? null : lookedUp;
+    const applyUpdates = React.useCallback(async () => {
+        if (applying.current) return;
+        if (!updatable) {
+            setActionError(
+                readOnly
+                    ? 'This library is read-only, so the table cannot be updated.'
+                    : 'Beaver cannot access this table’s library, so the table cannot be updated.',
+            );
+            return;
+        }
+        applying.current = true;
+        setUpdating(true);
+        try {
+            const { spec } = await readTable(tableRef);
+            const input = tableUpdateInput(spec);
+            const current = input ? await findTableUpdates(tableRef, input) : null;
+            if (!hasUpdates(current)) return;
+            // A refused refresh shows why; the rows with a new document are still planned.
+            const added = (await refreshSources(current.refresh_sources)) ?? [];
+            const rows = [...added, ...current.new_documents.map((entry) => entry.row)];
+            // The refresh changed the table: its answer is out of date until the next lookup.
+            if (added.length) takenIn.current = shownUpdates.current;
+            // A table without questions has nothing to fill: adding was the update.
+            // Busy until the plan is shown: a second Update would replace it.
+            if (rows.length && spec.columns.some(isFillableColumn)) await requestFill({ kind: 'cells', rows });
+        } catch (error) {
+            setActionError(tableActionErrorMessage(error, tableRef));
+        } finally {
+            applying.current = false;
+            setUpdating(false);
+        }
+    }, [updatable, readOnly, tableRef, refreshSources, requestFill]);
     React.useEffect(() => {
         if (!request || !tableShown) return;
         setRequest(null);
@@ -447,8 +411,8 @@ export default function TableTabView({
             undo: () => void edits.undo(),
             canAddColumn: !!table && !addColumnBlockedReason(table.spec),
             addColumn: edits.editing.onAddColumn,
-            newItems: newPapers.notice?.count ?? 0,
-            addNewItems: edits.editing.onAddNewPapers,
+            hasUpdates: hasUpdates(updates),
+            applyUpdates: () => void applyUpdates(),
             removeRows: edits.removeRows,
             fillRunning,
             openFillPlan: requestFill,
@@ -497,7 +461,16 @@ export default function TableTabView({
                     table={state.table.spec}
                     renderText={renderCellText}
                     documents={documents}
-                    newPapers={newPapers.notice}
+                    updates={
+                        hasUpdates(updates)
+                            ? {
+                                  text: updatesText(updates, { sourceName: true }),
+                                  title: updatesTitle(updates, { fills: !!table?.spec.columns.some(isFillableColumn) }),
+                                  onUpdate: () => void applyUpdates(),
+                                  busy: updating,
+                              }
+                            : null
+                    }
                     virtualize
                     onAskBeaver={onAskBeaver}
                     handleRef={research}
@@ -513,7 +486,7 @@ export default function TableTabView({
                             tableRef={tableRef}
                             table={state.table.spec}
                             job={fillJob}
-                            improvableRows={improvableRows}
+                            improvableRows={documentRows}
                             disabledReason={editDisabledReason}
                             selectedRowIds={selectedRowIds}
                             ref={fillButton}

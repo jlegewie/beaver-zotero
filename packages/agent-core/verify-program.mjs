@@ -175,7 +175,9 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 // `layouts/tableFill.ts` (selection and pending work) and
 // `protocol/tableFillProtocol.ts` (the fill endpoint and the plugin's fill job)
 // are roots for the same reason: a client plans and shows fills with them, and
-// nothing inside the package runs one.
+// nothing inside the package runs one. So is `layouts/tableUpdates.ts`: a
+// client detects a table's updates and shows them; nothing inside the package
+// looks at the library.
 // `protocol/jobCallProtocol.ts` and `run-state/jobCalls.ts` (job calls: the
 // wire shapes and the open thread's job calls) are roots too: a client runs
 // jobs and shows them, and nothing inside the package does.
@@ -229,6 +231,7 @@ const entryPaths = [
   "src/layouts/table.ts",
   "src/layouts/tableMutations.ts",
   "src/layouts/tableFill.ts",
+  "src/layouts/tableUpdates.ts",
   "src/layouts/tableEdit.ts",
   "src/protocol/tableFillProtocol.ts",
   "src/protocol/jobCallProtocol.ts",

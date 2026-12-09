@@ -54,6 +54,12 @@ export interface BeaverEvents {
             | 'copy-ocr-fixture-command';
     };
     focusInput: Record<string, never>;
+    /**
+     * Put a request in the chat input, after what the user wrote, and focus
+     * it. The input sets `handled`; while a card or question has replaced it,
+     * nothing does, and the sender writes the draft itself.
+     */
+    composeRequest: { text: string; handled?: boolean };
     /** The quick prompt shortcut: open or close the closed-sidebar composer. */
     toggleQuickPrompt: Record<string, never>;
     'background-worker:status': {

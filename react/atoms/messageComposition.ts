@@ -1125,6 +1125,15 @@ export const updateTableTabContextAtom = atom(
     async (get, set, itemID: number) => {
         const generation = ++readerAttachmentGeneration;
         set(removePopupMessageAtom, EXCLUDED_LIBRARY_READER_POPUP_ID);
+        // A table already loaded in a searchable library becomes the context
+        // at once, in the same update as the previous tab's context is
+        // cleared, so switching to it swaps the composer's chip instead of
+        // emptying it while the checks below run. They take it back if the
+        // table cannot be sent.
+        const loaded = Zotero.Items.get(itemID) as Zotero.Item | false;
+        if (loaded && get(searchableLibraryIdsAtom).includes(loaded.libraryID) && isTableAttachment(loaded)) {
+            set(currentReaderAttachmentAtom, loaded);
+        }
         const item = await Zotero.Items.getAsync(itemID);
         if (generation !== readerAttachmentGeneration) return;
         if (!item || !get(searchableLibraryIdsAtom).includes(item.libraryID)) {

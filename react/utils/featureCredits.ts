@@ -233,3 +233,37 @@ export function createdHighlights(
 export function hasOpenFeatureTasks(status: FeatureCreditsStatus | null | undefined): boolean {
     return !!status?.tasks?.some((task) => !task.completed_at && !!getFeatureCreditTask(task.key));
 }
+
+type AddPapers = NonNullable<FeatureTaskDefinition['completion']['addPapers']>;
+
+/**
+ * The reward card's offer to add more papers to a table the answer made with
+ * the `rows` papers the task caps a first table at: its sentence and whether
+ * its link puts the request in the chat input or opens Plan & Usage. Null once
+ * the table has another number of papers (the rest were added, or papers
+ * removed) or cannot be read (`liveRows` null).
+ */
+export function addPapersOffer(
+    addPapers: AddPapers,
+    liveRows: number | null,
+    noCredits: boolean,
+): { text: string; action: 'compose' | 'credits'; label: string } | null {
+    if (liveRows !== addPapers.rows) return null;
+    const sentence = noCredits ? addPapers.noCredits : addPapers.text;
+    return {
+        text: sentence.replace('{count}', String(liveRows)),
+        action: noCredits ? 'credits' : 'compose',
+        label: noCredits ? 'Get credits' : addPapers.label,
+    };
+}
+
+/**
+ * The chat input once a request is put in it: the request alone in an empty
+ * input, else on its own line after what the user already wrote, which stays
+ * as typed. An input already ending in the request stays as it is.
+ */
+export function withRequest(content: string, request: string): string {
+    if (!content.trim()) return request;
+    if (content.trimEnd().endsWith(request)) return content;
+    return content.endsWith('\n') ? `${content}${request}` : `${content}\n${request}`;
+}

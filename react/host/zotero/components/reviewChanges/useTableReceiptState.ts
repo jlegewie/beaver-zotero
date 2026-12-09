@@ -4,6 +4,8 @@ import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFill
 import type { TableRef } from '../../../../../src/services/artifacts/tableItemIdentity';
 import { libraryScopeInitializedAtom, searchableLibraryIdsAtom } from '../../../../atoms/profile';
 import { useTableFillJob } from '../../../../components/tables/TableFillControl';
+import type { TableUpdates } from '@beaver/agent-core/layouts/tableUpdates';
+import { useTableUpdates } from '../../../../components/tables/useTableUpdates';
 import { resolveTableReceipt, resolveTableRef, subscribeTableChanges } from '../../tables';
 import type { TableReceiptLive } from './tableReceipt';
 
@@ -15,11 +17,14 @@ export interface TableReceiptState {
     ref: TableRef | null;
     live: TableReceiptLive | undefined;
     job: TableFillJobSnapshot | null;
+    /** The table's updates; null for none or until looked up. */
+    updates: TableUpdates | null;
 }
 
 /**
  * The live state behind a table receipt: the table as it is now (re-read on
- * every change to it and to the library scope) and its fill job.
+ * every change to it and to the library scope), its fill job, and its
+ * updates.
  */
 export function useTableReceiptState(key: string): TableReceiptState {
     const ref = useMemo(() => resolveTableRef(key), [key]);
@@ -50,5 +55,12 @@ export function useTableReceiptState(key: string): TableReceiptState {
         };
     }, [key, searchableLibraryIds, scopeReady]);
 
-    return { ref, live, job };
+    // A table Beaver may not fill offers no Update, so nothing is looked up.
+    const running = !!job && job.state !== 'done';
+    // Only a table Beaver may fill now (its library searchable this moment,
+    // not only when it was last read) is looked up.
+    const fillable = live?.status === 'available' && !live.blocked && !!ref && searchableLibraryIds.includes(ref.libraryID);
+    const updates = useTableUpdates(ref, fillable && live?.status === 'available' ? live.updateInput : null, running);
+
+    return { ref, live, job, updates };
 }

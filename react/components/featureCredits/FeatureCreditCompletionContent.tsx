@@ -6,15 +6,19 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import type { PendingFeatureCredit } from '../../atoms/featureCreditRuns';
 import { ArrowRightIcon, CancelIcon, CheckmarkCircleSolidIcon, DownloadIcon, Icon } from '../icons/icons';
 import { featureCreditEntriesAtom, featureCreditRewardsAtom, openFeatureCreditTasksAtom } from '../../atoms/featureCredits';
-import { currentReaderAttachmentAtom } from '../../atoms/messageComposition';
+import { currentMessageContentAtom, currentReaderAttachmentAtom } from '../../atoms/messageComposition';
 import { selectedTableTabItemID } from '../../../src/ui/tableTabContextPane';
 import { getContextWindow } from '../../runtime/windowRuntime';
 import { newThreadAtom } from '../../atoms/threads';
-import { getFeatureCreditTask } from '../../constants/featureCreditTasks';
+import { getFeatureCreditTask, type FeatureTaskDefinition } from '../../constants/featureCreditTasks';
 import { actionsAtom, homeActionsAtom, importActionAtom } from '../../atoms/actions';
 import { SMALL_LIBRARY_THRESHOLD } from '../../atoms/zoteroContext';
 import { openPreferencesWindow } from '../../ui/openPreferencesWindow';
-import { createdHighlights, rewardRunOutcome } from '../../utils/featureCredits';
+import { addPapersOffer, createdHighlights, rewardRunOutcome, withRequest } from '../../utils/featureCredits';
+import { hasNoCredits } from '@beaver/agent-core/run-state/tableFillCopy';
+import { useCreditBalance } from '../tables/card/TableCardCost';
+import { useTableReceiptState } from '../../host/zotero/components/reviewChanges/useTableReceiptState';
+import { eventManager } from '../../events/eventManager';
 import { getCurrentReader } from '../../utils/readerUtils';
 import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { parseItemReference } from '@beaver/agent-core/identity/libraryRef';
@@ -30,6 +34,51 @@ function noteInLibrary(actions: readonly AgentAction[]): boolean {
     }
     return false;
 }
+
+type AddPapers = NonNullable<FeatureTaskDefinition['completion']['addPapers']>;
+
+/**
+ * The offer to add more papers to the table the answer made, while it still
+ * has the papers the task capped it at. Its link puts the request in the chat
+ * input, where the user can change it before sending; the follow-up's fill
+ * card shows the cost. With no credits to spend, it opens Plan & Usage.
+ * It takes the place of `otherwise` (the line on running the action again):
+ * finishing this table is the next step, not starting another.
+ */
+const AddPapersLine: React.FC<{ addPapers: AddPapers; tableKey: string; otherwise: React.ReactNode }> = ({
+    addPapers,
+    tableKey,
+    otherwise,
+}) => {
+    const { live } = useTableReceiptState(tableKey);
+    const balance = useCreditBalance();
+    const setMessageContent = useSetAtom(currentMessageContentAtom);
+    const liveRows = live?.status === 'available' ? live.rows : null;
+    const offer = addPapersOffer(addPapers, liveRows, hasNoCredits(balance));
+    if (!offer) return <>{otherwise}</>;
+
+    const onClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+        event.preventDefault();
+        if (offer.action === 'credits') {
+            openPreferencesWindow('billing');
+            return;
+        }
+        const request = { text: addPapers.prompt, handled: false };
+        eventManager.dispatch('composeRequest', request);
+        // A card or question in place of the chat input leaves the draft
+        // alone; the input shows it once it returns.
+        if (!request.handled) setMessageContent((content) => withRequest(content, addPapers.prompt));
+    };
+
+    return (
+        <p className="feature-credits-text">
+            {offer.text}{' '}
+            <a href="#" className="feature-credits-link" onClick={onClick}>
+                {offer.label}
+            </a>
+        </p>
+    );
+};
 
 /** Runs whose highlights were shown: once per run, whenever its card mounts. */
 const shownHighlightRuns = new Set<string>();
@@ -53,7 +102,8 @@ interface Props {
  * the answer or what else the skill can do (ending in one link: a starter
  * action of the user's own, or the docs; or, pointing at what the run made,
  * the table to open or the export of the note's card); how to run the action
- * again, by its home screen button; and a way back to the home screen to try
+ * again, by its home screen button (for a first table the task capped, an
+ * offer to add the rest instead); and a way back to the home screen to try
  * another task (or what is left once none can be tried now). An answer that
  * failed or was stopped gets a line saying the credits stay instead of the
  * tip. What Beaver did is in the chat above. It stays until closed.
@@ -72,10 +122,11 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
     const importAction = useSetAtom(importActionAtom);
     const actionsByRun = useAtomValue(useMemo(() => agentActionsForRunsAtom(runs.map((run) => run.id)), [runs]));
     const runActions = useMemo(() => actionsByRun.flat(), [actionsByRun]);
-    const tableKey = useMemo(
-        () => (definition?.completion.tableTip ? collectTableArtifacts(runs)[0]?.record.reference.key ?? null : null),
+    const tableArtifact = useMemo(
+        () => (definition?.completion.tableTip ? collectTableArtifacts(runs)[0] ?? null : null),
         [definition, runs],
     );
+    const tableKey = tableArtifact?.record.reference.key ?? null;
     // No link to the table while its tab is the selected one. The tab context
     // changes on every tab switch, which re-renders this card. The key is a
     // portable item reference.
@@ -114,7 +165,9 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
     const done = entries.filter((entry) => entry.task.completed_at || entry.definition.key === data.key);
     const allDone = entries.length > 0 && done.length === entries.length;
 
-    const { docsUrl, tip, reuse, customAction, noteTip, tableTip } = definition.completion;
+    const { docsUrl, tip, reuse, customAction, noteTip, tableTip, addPapers } = definition.completion;
+    // Only for a table the answer made: an edited one was not capped by it.
+    const answerRows = tableArtifact?.created ? tableArtifact.record.summary.rows ?? null : null;
     // Updates when the user creates a proposed note.
     const showNoteTip = !!noteTip && noteInLibrary(runActions);
     // The answer ended without finishing: its tips may point at nothing.
@@ -124,6 +177,7 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
         '{action}',
         onHomeScreen ? `click ${definition.label} on the home screen` : `pick “${definition.title}” from the / menu`,
     );
+    const reuseLine = <p className="feature-credits-text">{reuseText}</p>;
 
     const openTable = (event: React.MouseEvent<HTMLAnchorElement>) => {
         event.preventDefault();
@@ -213,7 +267,11 @@ const FeatureCreditCompletionContent: React.FC<Props> = ({ data, runs, onDismiss
                     </p>
                 )}
 
-                <p className="feature-credits-text">{reuseText}</p>
+                {!outcome && addPapers && tableKey && answerRows === addPapers.rows ? (
+                    <AddPapersLine addPapers={addPapers} tableKey={tableKey} otherwise={reuseLine} />
+                ) : (
+                    reuseLine
+                )}
 
                 {openCount > 0 ? (
                     <button type="button" className="feature-credits-next" onClick={tryAnother}>

@@ -124,8 +124,9 @@ const {
 
 const READER_ITEM_ID = 55;
 
-function stubZotero(libraryID: number) {
-    const getAsync = vi.fn(async () => ({
+/** `loaded`: the item is already in Zotero's cache, as `Zotero.Items.get` returns it. */
+function stubZotero(libraryID: number, { loaded = false }: { loaded?: boolean } = {}) {
+    const item = {
         id: READER_ITEM_ID,
         key: 'ABCD1234',
         libraryID,
@@ -133,11 +134,13 @@ function stubZotero(libraryID: number) {
         isAttachment: () => true,
         isNote: () => false,
         isAnnotation: () => false,
-    }));
+    };
+    const getAsync = vi.fn(async () => item);
     vi.stubGlobal('Zotero', {
         Items: {
             getLibraryAndKeyFromID: vi.fn(() => ({ libraryID, key: 'ABCD1234' })),
             getAsync,
+            get: vi.fn(() => (loaded ? item : false)),
         },
     });
     return { getAsync };
@@ -404,6 +407,44 @@ describe('updateReaderAttachmentAtom on a Beaver tab', () => {
         await store.set(updateReaderAttachmentAtom);
 
         expect(validateTableMock).toHaveBeenCalled();
+        expect(store.get(currentReaderAttachmentAtom)).toBeNull();
+    });
+
+    it('shows a loaded table at once, without waiting for its checks', async () => {
+        stubZotero(SEARCHABLE_LIBRARY_ID, { loaded: true });
+        selectedTableTabItemIDMock.mockReturnValue(READER_ITEM_ID);
+        let finishCheck!: (value: unknown) => void;
+        validateTableMock.mockReturnValue(new Promise(resolve => { finishCheck = resolve; }));
+        const store = createStore();
+
+        const update = store.set(updateReaderAttachmentAtom);
+        // Set in the same update, so a tab switch never shows an empty composer.
+        expect(store.get(currentReaderAttachmentAtom)?.id).toBe(READER_ITEM_ID);
+
+        finishCheck({ type: 'table', reference: { kind: 'table', key: 'u-TABLE001', title: 'T' } });
+        await update;
+        expect(store.get(currentReaderAttachmentAtom)?.id).toBe(READER_ITEM_ID);
+    });
+
+    it('takes a loaded table back when it could not be sent', async () => {
+        stubZotero(SEARCHABLE_LIBRARY_ID, { loaded: true });
+        selectedTableTabItemIDMock.mockReturnValue(READER_ITEM_ID);
+        validateTableMock.mockRejectedValue(new Error('Table chat is not enabled in this build.'));
+        const store = createStore();
+
+        await store.set(updateReaderAttachmentAtom);
+
+        expect(store.get(currentReaderAttachmentAtom)).toBeNull();
+    });
+
+    it('never shows a loaded table from an excluded library, even for a moment', async () => {
+        stubZotero(EXCLUDED_LIBRARY_ID, { loaded: true });
+        selectedTableTabItemIDMock.mockReturnValue(READER_ITEM_ID);
+        const store = createStore();
+
+        const update = store.set(updateReaderAttachmentAtom);
+        expect(store.get(currentReaderAttachmentAtom)).toBeNull();
+        await update;
         expect(store.get(currentReaderAttachmentAtom)).toBeNull();
     });
 

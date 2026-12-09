@@ -16,6 +16,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { isTableShown, openTable } from '../../ui/openTable';
 import { listTableTabs } from '../../ui/tableTab';
 import { inspectTableShadow } from './recoveryShadow';
+import { TableLibrary } from './tableLibrary';
 import {
     TABLE_SHADOW_RESTORE_UNAVAILABLE,
     clearTableWriteLocks,
@@ -28,12 +29,18 @@ import {
     type TablesApi,
 } from './tablesApi';
 
+/** The table list, with its Notifier observer; one per registration. */
+let tableLibrary: TableLibrary | null = null;
+
 /**
  * Registers the namespace. Safe to call twice — a plugin reload replaces the
  * binding rather than accumulating one.
  */
 export function registerTablesApi(): void {
     registerTableShadowRestore();
+    tableLibrary?.dispose();
+    tableLibrary = new TableLibrary();
+    tableLibrary.start();
     const api: TablesApi = {
         openTable,
         isShown: isTableShown,
@@ -41,6 +48,7 @@ export function registerTablesApi(): void {
         tabs: {
             list: () => listTableTabs(),
         },
+        library: tableLibrary,
         shadow: {
             // Reading the shadow is esbuild-safe, so it is answered here.
             inspect: (ref, observed) => inspectTableShadow(ref, observed ?? null),
@@ -76,6 +84,8 @@ export function registerTablesApi(): void {
  */
 export function unregisterTablesApi(): void {
     setTablesApi(null);
+    tableLibrary?.dispose();
+    tableLibrary = null;
     Zotero.__beaverTableLocalCommands?.clear();
     Zotero.__beaverTableLocalCommands = undefined;
     unregisterTableShadowRestore();
