@@ -46,7 +46,7 @@ const profile = (id = "a") =>
             user_id: id,
             data_version: 1,
             excluded_libraries: [],
-            has_ocr_access: true,
+            ocr_max_pages: 50,
         },
         model_configs: [],
         required_data_version: 1,
@@ -264,7 +264,7 @@ describe("instance account ownership", () => {
         },
     );
 
-    it("takes the OCR entitlement from ocr_max_pages, never the legacy has_ocr_access", async () => {
+    it("takes the OCR entitlement from ocr_max_pages and ignores a has_ocr_access field", async () => {
         await load();
         const legacy = profile();
         legacy.profile.has_ocr_access = true;
@@ -275,7 +275,6 @@ describe("instance account ownership", () => {
         expect(Zotero.Beaver.ocrMaxPages).toBeNull();
 
         const current = profile();
-        current.profile.has_ocr_access = false;
         current.profile.ocr_max_pages = 50;
         current.profile.ocr_consent = "accepted";
         mocks.profile.mockResolvedValue(current);
@@ -289,7 +288,6 @@ describe("instance account ownership", () => {
     it("publishes OCR on read from the backend: entitlement, page limit and upload consent", async () => {
         await load();
         const entitled = profile();
-        entitled.profile.has_ocr_access = false;
         entitled.profile.ocr_max_pages = 300;
         entitled.profile.ocr_consent = null;
         mocks.profile.mockResolvedValue(entitled);

@@ -20,7 +20,6 @@ vi.mock('../../../react/atoms/profile', async () => {
     return {
         cloudConsentAtom: atom('pending'),
         accountGenerationAtom: atom(1),
-        hasOcrAccessAtom: atom(false),
         ocrOnReadStateAtom: atom<'on' | 'needs_consent' | 'unavailable'>('unavailable'),
         ocrMaxPagesAtom: atom<number | null>(500),
         hasSearchIndexAccessAtom: atom((get) => get(searchOverride) ?? access.search,
@@ -715,7 +714,7 @@ it.each(['pending', 'declined', 'accepted'] as const)('locks accepted cloud prep
 it('locks background processing for full-text search only; OCR access does not lock it', async () => {
     const store = createStore();
     store.set(cloudConsentAtom, 'accepted');
-    store.set(ocrOnReadStateAtom as any, "on");
+    store.set(ocrOnReadStateAtom as any, 'on');
     await withView(store, async container => {
         expect(container.textContent).toContain('Process Files in the Background');
         expect(container.textContent).not.toContain('Required for');

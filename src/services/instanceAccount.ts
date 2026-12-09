@@ -502,14 +502,12 @@ export class InstanceAccount {
             && getPref("backgroundProcessingEnabled") !== true) {
             setPref("backgroundProcessingEnabled", true);
         }
-        // OCR runs only when a read needs it: the backend sets a page limit
-        // (`ocr_max_pages`) only for accounts entitled to OCR, and stores the
-        // OCR upload consent. `has_ocr_access` is legacy and always false.
+        // OCR runs only when a read needs it. The backend grants it by sending a
+        // page limit (`ocr_max_pages`) and stores the OCR upload consent.
         // Background OCR is off, so the cloud-preparation consent has no part.
-        const ocrMaxPages = this.snapshot.session ? (profile?.ocr_max_pages ?? null) : null;
-        beaver.hasOcrEntitlement = ocrMaxPages !== null;
+        beaver.hasOcrEntitlement = !!this.snapshot.session && profile?.ocr_max_pages != null;
         beaver.ocrConsented = beaver.hasOcrEntitlement && profile?.ocr_consent === "accepted";
-        beaver.ocrMaxPages = ocrMaxPages;
+        beaver.ocrMaxPages = beaver.hasOcrEntitlement ? (profile?.ocr_max_pages ?? null) : null;
         beaver.hasOcrAccess = false;
         beaver.hasSearchIndexAccess =
             accepted && !!this.snapshot.session && !!profile?.has_search_index_access;

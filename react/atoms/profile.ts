@@ -164,7 +164,7 @@ export const allLibrariesExcludedAtom = atom<boolean>((get) => {
     return get(isLibraryAccessReadyAtom) && get(searchableLibraryIdsAtom).length === 0;
 });
 
-/** Most pages a scan may have for OCR; null without OCR access, so it is also the OCR entitlement. */
+/** Most pages a scan may have for OCR; null without OCR access. The backend grants OCR by sending it. */
 export const ocrMaxPagesAtom = selectAtom(
     profileWithPlanAtom,
     (profile: SafeProfileWithPlan | null) => profile?.ocr_max_pages ?? null,
