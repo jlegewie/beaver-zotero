@@ -5,6 +5,7 @@ import { SubscriptionStatus, ProcessingMode, ChargeType } from '../types/profile
 import { TextPart, ThinkingPart, ToolCallPart, ToolReturnPart, RetryPromptPart, RunUsage } from '../agents/types';
 import { ZoteroItemReference } from '../types/zotero';
 import { ItemDataWithStatus, AttachmentDataWithStatus, ItemStub, ItemSummary, AttachmentInfo, AttachmentStub } from '../types/zotero';
+import type { OcrReason } from '../types/zotero';
 import { ReaderState, NoteState, TableState } from '../types/attachments/apiTypes';
 import { BeaverAgentPrompt } from '../agents/types';
 import type { RetryTrigger } from '../agents/types';
@@ -1289,6 +1290,8 @@ export interface WSZoteroDocumentResponse {
     error_code?: ZoteroDocumentErrorCode | null;
     /** The OCR job to wait for, on an `ocr_pending` response. */
     ocr_job_id?: string | null;
+    /** Why a scan has no text, on a PDF's `no_text_layer` response; the backend renders the text. */
+    ocr_reason?: OcrReason | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Where the request spent its time in the plugin (PDF success responses). */

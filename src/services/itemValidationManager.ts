@@ -7,6 +7,7 @@ import {
 import type { AttachmentInfo, ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import { effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
 import { parseItemReference } from '../utils/libraryIdentity';
+import { scanReasonText } from './ocr/ocrOnRead';
 import { getParentItemAsync, isInTrashAsync } from '../utils/zoteroDataLoading';
 
 export type ItemValidationResultState = 'readable' | 'unreadable' | 'blocked';
@@ -107,7 +108,9 @@ function reasonFromAttachmentInfo(info: AttachmentInfo): string | undefined {
         return 'PDF file is invalid or corrupted';
     }
     if (info.status_code === 'pdf_needs_ocr') {
-        return 'PDF requires OCR (no text layer). Select a model with vision support or enabled Plus Tools.';
+        return info.ocr_reason
+            ? scanReasonText(info.ocr_reason, info.page_count ?? null)
+            : 'PDF requires OCR (no text layer). Select a model with vision support or enabled Plus Tools.';
     }
     if (info.status_code === 'pdf_parser_crash') {
         return 'PDF crashes the local PDF parser';

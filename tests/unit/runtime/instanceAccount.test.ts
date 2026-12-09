@@ -264,6 +264,27 @@ describe("instance account ownership", () => {
         },
     );
 
+    it("takes the OCR entitlement from ocr_max_pages and ignores a has_ocr_access field", async () => {
+        await load();
+        const legacy = profile();
+        legacy.profile.has_ocr_access = true;
+        legacy.profile.ocr_max_pages = null;
+        mocks.profile.mockResolvedValue(legacy);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(false);
+        expect(Zotero.Beaver.ocrMaxPages).toBeNull();
+
+        const current = profile();
+        current.profile.ocr_max_pages = 50;
+        current.profile.ocr_consent = "accepted";
+        mocks.profile.mockResolvedValue(current);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(true);
+        expect(Zotero.Beaver.ocrMaxPages).toBe(50);
+        expect(Zotero.Beaver.ocrConsented).toBe(true);
+        expect(Zotero.Beaver.hasOcrAccess).toBe(false);
+    });
+
     it("publishes OCR on read from the backend: entitlement, page limit and upload consent", async () => {
         await load();
         const entitled = profile();

@@ -9,12 +9,12 @@ vi.mock('../../../src/services/ocr/enqueueOcr', () => ({
 
 import { OcrCompletionSignals } from '../../../src/services/ocr/ocrCompletion';
 import {
-    SCAN_PREPARING_MESSAGE,
-    SCAN_REQUESTED_MESSAGE,
-    describeOcrFailure,
     ocrJobSettlement,
     ocrReadWaitMs,
     prepareScanForRead,
+    scanAttachmentStatus,
+    scanOcrEligibility,
+    scanReasonText,
     waitForHandedOffOcr,
 } from '../../../src/services/ocr/ocrOnRead';
 import {
@@ -75,7 +75,7 @@ describe('prepareScanForRead', () => {
         vi.useFakeTimers();
         const preparing = prepareScanForRead({ item, pageCount: 449, waitMs: 1_000 });
         await vi.advanceTimersByTimeAsync(1_000);
-        expect(await preparing).toEqual({ reread: false, message: SCAN_PREPARING_MESSAGE, detailed: true });
+        expect(await preparing).toEqual({ reread: false, ocrReason: 'failed' });
         expect(signals.hasWaiters()).toBe(false);
     });
 
@@ -85,7 +85,7 @@ describe('prepareScanForRead', () => {
         mocks.requestOcrTicket.mockReturnValue(new Promise((resolve) => { queued = resolve; }));
         const preparing = prepareScanForRead({ item, pageCount: 4, waitMs: 1_000 });
         await vi.advanceTimersByTimeAsync(1_000);
-        expect(await preparing).toEqual({ reread: false, message: SCAN_REQUESTED_MESSAGE, detailed: true });
+        expect(await preparing).toEqual({ reread: false, ocrReason: 'failed' });
         queued({ status: 'queued' });
     });
 
@@ -94,78 +94,59 @@ describe('prepareScanForRead', () => {
         const preparing = prepareScanForRead({ item, pageCount: 4, waitMs: 60_000, signals: [undefined, controller.signal] });
         await vi.waitFor(() => expect(signals.hasWaiters()).toBe(true));
         controller.abort();
-        expect(await preparing).toEqual({ reread: false, message: SCAN_PREPARING_MESSAGE, detailed: true });
+        expect(await preparing).toEqual({ reread: false, ocrReason: 'failed' });
     });
 
     it('queues without waiting, and without awaiting the queueing, when there is no budget', async () => {
         mocks.requestOcrTicket.mockReturnValue(new Promise(() => undefined));
         expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 0 }))
-            .toEqual({ reread: false, message: SCAN_REQUESTED_MESSAGE, detailed: true });
+            .toEqual({ reread: false, ocrReason: 'failed' });
         expect(mocks.requestOcrTicket).toHaveBeenCalledTimes(1);
         expect(signals.hasWaiters()).toBe(false);
     });
 
-    it('reports a permanent failure with its reason', async () => {
+    it('reports a permanent failure as failed', async () => {
         const preparing = prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 });
         await vi.waitFor(() => expect(mocks.requestOcrTicket).toHaveBeenCalled());
         signals.settle(1, 'SCAN', { kind: 'failed', reason: 'low_confidence: Recognition confidence too low' });
-        expect(await preparing).toEqual({
-            reread: false,
-            message: 'OCR could not read it: the recognized text was too unreliable to use (low_confidence).',
-            detailed: true,
-        });
+        expect(await preparing).toEqual({ reread: false, ocrReason: 'failed' });
     });
 
-    it('reports a failure recorded before the read without queueing', async () => {
+    it('reports a failure recorded before the read as failed, without waiting', async () => {
         mocks.requestOcrTicket.mockResolvedValue({ status: 'failed', reason: 'ocr_page_cap: 600 pages' });
-        expect(await prepareScanForRead({ item, pageCount: 400, waitMs: 60_000 })).toEqual({
-            reread: false,
-            message: 'OCR could not read it: it has more pages than OCR accepts (ocr_page_cap).',
-            detailed: true,
-        });
+        expect(await prepareScanForRead({ item, pageCount: 400, waitMs: 60_000 })).toEqual({ reread: false, ocrReason: 'failed' });
         expect(signals.hasWaiters()).toBe(false);
     });
 
-    it('says OCR is unavailable without the entitlement, without queueing', async () => {
+    it('says OCR is not available without the entitlement, without queueing', async () => {
         (Zotero.Beaver as any).hasOcrEntitlement = false;
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({
-            reread: false,
-            message: 'OCR is not available on this account, so its text cannot be read.',
-            detailed: false,
-        });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({ reread: false, ocrReason: 'not_available' });
         expect(mocks.requestOcrTicket).not.toHaveBeenCalled();
         expect(signals.hasWaiters()).toBe(false);
     });
 
-    it('does not send a scan without the OCR upload consent, telling the model how to turn it on', async () => {
+    it('does not send a scan without the OCR upload consent', async () => {
         (Zotero.Beaver as any).ocrConsented = false;
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({
-            reread: false,
-            message: 'Reading scanned PDFs with OCR is turned off. The user can turn it on in Beaver Settings → Search & Files.',
-            detailed: true,
-        });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({ reread: false, ocrReason: 'off' });
         expect(mocks.requestOcrTicket).not.toHaveBeenCalled();
     });
 
     it('does not queue a scan over the page limit', async () => {
-        expect(await prepareScanForRead({ item, pageCount: 501, waitMs: 60_000 })).toEqual({
-            reread: false, message: 'It has 501 pages, more than the 500 pages OCR accepts.', detailed: true,
-        });
+        expect(await prepareScanForRead({ item, pageCount: 501, waitMs: 60_000 })).toEqual({ reread: false, ocrReason: 'too_many_pages' });
         expect(mocks.requestOcrTicket).not.toHaveBeenCalled();
     });
 
     it('hands the wait off once a ticket is queued, without waiting itself', async () => {
         const preparation = await prepareScanForRead({ item, pageCount: 4, waitMs: 5_000, handoff: true });
-        expect(preparation).toMatchObject({ reread: false, message: SCAN_PREPARING_MESSAGE, detailed: true });
+        expect(preparation).toMatchObject({ reread: false });
         expect(preparation.pendingJobId).toMatch(/^1:SCAN@\d+$/);
         expect(signals.hasWaiters()).toBe(false);
     });
 
     it('answers a hand-off with the failure when no ticket could be queued', async () => {
         mocks.requestOcrTicket.mockResolvedValue({ status: 'failed', reason: 'low_confidence: too low' });
-        const preparation = await prepareScanForRead({ item, pageCount: 4, waitMs: 5_000, handoff: true });
-        expect(preparation.pendingJobId).toBeUndefined();
-        expect(preparation.message).toContain('too unreliable');
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 5_000, handoff: true }))
+            .toEqual({ reread: false, ocrReason: 'failed' });
     });
 
     it('does not hand off when queueing outlasts the request deadline', async () => {
@@ -173,93 +154,65 @@ describe('prepareScanForRead', () => {
         mocks.requestOcrTicket.mockReturnValue(new Promise(() => undefined));
         const preparing = prepareScanForRead({ item, pageCount: 4, waitMs: 1_000, handoff: true });
         await vi.advanceTimersByTimeAsync(1_000);
-        const preparation = await preparing;
-        expect(preparation.pendingJobId).toBeUndefined();
-        expect(preparation.message).toBe(SCAN_REQUESTED_MESSAGE);
+        expect(await preparing).toEqual({ reread: false, ocrReason: 'failed' });
     });
 
     it.each([
-        [{ kind: 'ended', reason: 'ocr_disabled' }, 'OCR is temporarily unavailable; read it again later.'],
-        [{ kind: 'failed', reason: 'low_confidence: too low' },
-            'OCR could not read it: the recognized text was too unreliable to use (low_confidence).'],
-    ] as const)('reports how a handed-off job ended on the follow-up read, without queueing again: %j', async (settlement, message) => {
+        [{ kind: 'ended', reason: 'ocr_disabled' }, 'failed'],
+        [{ kind: 'failed', reason: 'low_confidence: too low' }, 'failed'],
+        [{ kind: 'ended', reason: 'library_excluded' }, 'not_available'],
+    ] as const)('reports how a handed-off job ended on the follow-up read, without queueing again: %j', async (settlement, ocrReason) => {
         signals.settle(1, 'SCAN', settlement);
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 0, afterHandoff: true })).toEqual({
-            reread: false, message, detailed: true,
-        });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 0, afterHandoff: true })).toEqual({ reread: false, ocrReason });
         expect(mocks.requestOcrTicket).not.toHaveBeenCalled();
     });
 
     it('does not let an earlier outcome answer a fresh read', async () => {
         signals.settle(1, 'SCAN', { kind: 'ended', reason: 'library_excluded' });
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 0 }))
-            .toEqual({ reread: false, message: SCAN_REQUESTED_MESSAGE, detailed: true });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 0 })).toEqual({ reread: false, ocrReason: 'failed' });
         expect(mocks.requestOcrTicket).toHaveBeenCalled();
     });
 
-    it('says OCR is not available for an excluded library', async () => {
-        mocks.requestOcrTicket.mockResolvedValue({ status: 'skipped', reason: 'out_of_scope' });
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({
-            reread: false, message: 'OCR is not available for this library.', detailed: false,
-        });
+    it.each(['no_access', 'out_of_scope'] as const)('says OCR is not available when the ticket is refused as %s', async (reason) => {
+        mocks.requestOcrTicket.mockResolvedValue({ status: 'skipped', reason });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({ reread: false, ocrReason: 'not_available' });
         expect(signals.hasWaiters()).toBe(false);
+        mocks.requestOcrTicket.mockResolvedValue({ status: 'skipped', reason });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 5_000, handoff: true }))
+            .toEqual({ reread: false, ocrReason: 'not_available' });
     });
 
-    it('rereads after a job retired for another reason and explains it', async () => {
+    it('rereads after a job retired for another reason, failed if there is still no text', async () => {
         const preparing = prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 });
         await vi.waitFor(() => expect(mocks.requestOcrTicket).toHaveBeenCalled());
         signals.settle(1, 'SCAN', { kind: 'ended', reason: 'ocr_disabled' });
-        expect(await preparing).toEqual({
-            reread: true,
-            message: 'OCR is temporarily unavailable; read it again later.',
-            detailed: true,
-        });
+        expect(await preparing).toEqual({ reread: true, ocrReason: 'failed' });
     });
 
-    it('tells the reader to come back later when the job failed transiently', async () => {
+    it('reports a transient failure during the wait as failed', async () => {
         const preparing = prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 });
         await vi.waitFor(() => expect(mocks.requestOcrTicket).toHaveBeenCalled());
         signals.settle(1, 'SCAN', { kind: 'transient', reason: 'ocr_backend_failed' });
-        expect(await preparing).toEqual({
-            reread: false, message: 'OCR hit a temporary error; read it again later.', detailed: true,
-        });
+        expect(await preparing).toEqual({ reread: false, ocrReason: 'failed' });
     });
 
     it('answers at once after a transient failure, still queueing the read ticket', async () => {
         signals.settle(1, 'SCAN', { kind: 'transient', reason: 'ocr_backend_failed' });
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({
-            reread: false, message: 'OCR hit a temporary error; read it again later.', detailed: true,
-        });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({ reread: false, ocrReason: 'failed' });
         expect(mocks.requestOcrTicket).toHaveBeenCalledWith(expect.objectContaining({ onRead: true }));
         expect(signals.hasWaiters()).toBe(false);
-    });
-
-    it('reports a file blocked by repeated transient failures as failed', async () => {
-        const error = 'ocr_backend_failed: busy: OCR is temporarily unavailable';
-        (globalThis as any).Zotero.Beaver.db = {
-            getAttachmentProcessingState: vi.fn().mockResolvedValue({ ocrStatus: 'failed', fileHash: 'h' }),
-            isDocumentProcessingPermanentlyFailed: vi.fn().mockResolvedValue(true),
-            getDocumentProcessingFailure: vi.fn().mockResolvedValue({ lastError: error }),
-        };
-        signals.settle(1, 'SCAN', { kind: 'transient', reason: error });
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({
-            reread: false,
-            message: 'OCR could not read it: it failed repeatedly with temporary errors (ocr_backend_failed).',
-            detailed: true,
-        });
     });
 
     it('does not read again when its library left the scope during the wait', async () => {
         const preparing = prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 });
         await vi.waitFor(() => expect(mocks.requestOcrTicket).toHaveBeenCalled());
         signals.settle(1, 'SCAN', { kind: 'ended', reason: 'library_excluded' });
-        expect(await preparing).toEqual({ reread: false, message: 'OCR is not available for this library.', detailed: true });
+        expect(await preparing).toEqual({ reread: false, ocrReason: 'not_available' });
     });
 
     it('never throws when queueing fails', async () => {
         mocks.requestOcrTicket.mockRejectedValue(new Error('db closed'));
-        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 }))
-            .toEqual({ reread: false, message: 'OCR could not be started for it.', detailed: false });
+        expect(await prepareScanForRead({ item, pageCount: 4, waitMs: 60_000 })).toEqual({ reread: false, ocrReason: 'failed' });
     });
 });
 
@@ -296,17 +249,56 @@ describe('ocrReadWaitMs', () => {
     });
 });
 
-describe('describeOcrFailure', () => {
+describe('scanOcrEligibility', () => {
+    it('checks access, then library scope, then the page limit, then consent', () => {
+        (Zotero.Beaver as any).ocrConsented = false;
+        expect(scanOcrEligibility(1, 501)).toEqual({ eligible: false, reason: 'too_many_pages' });
+        expect(scanOcrEligibility(1, 4)).toEqual({ eligible: false, reason: 'off' });
+        expect(scanOcrEligibility(2, 501)).toEqual({ eligible: false, reason: 'not_available' });
+        (Zotero.Beaver as any).ocrMaxPages = null;
+        expect(scanOcrEligibility(1, 501)).toEqual({ eligible: false, reason: 'not_available' });
+    });
+
+    it('allows a consented scan within the limit, and one whose page count is unknown', () => {
+        expect(scanOcrEligibility(1, 500)).toEqual({ eligible: true });
+        expect(scanOcrEligibility(1, null)).toEqual({ eligible: true });
+    });
+});
+
+describe('scanAttachmentStatus', () => {
+    it('lists an eligible scan as readable', async () => {
+        expect(await scanAttachmentStatus(1, 'SCAN', 4)).toEqual({ page_count: 4, status: 'readable' });
+    });
+
+    it('carries the reason, and no status_reason, for an ineligible scan', async () => {
+        (Zotero.Beaver as any).ocrConsented = false;
+        expect(await scanAttachmentStatus(1, 'SCAN', 4)).toEqual({
+            page_count: 4, status: 'unreadable', status_code: 'pdf_needs_ocr', ocr_reason: 'off',
+        });
+        expect(await scanAttachmentStatus(1, 'SCAN', 600)).toMatchObject({ ocr_reason: 'too_many_pages' });
+    });
+
+    it('reports a permanent OCR failure recorded for the file as failed', async () => {
+        (globalThis as any).Zotero.Beaver.db = {
+            getAttachmentProcessingState: vi.fn().mockResolvedValue({ ocrStatus: 'failed', fileHash: 'h' }),
+            isDocumentProcessingPermanentlyFailed: vi.fn().mockResolvedValue(true),
+        };
+        expect(await scanAttachmentStatus(1, 'SCAN', 4)).toEqual({
+            page_count: 4, status: 'unreadable', status_code: 'pdf_needs_ocr', ocr_reason: 'failed',
+        });
+    });
+});
+
+describe('scanReasonText', () => {
     it.each([
-        ['ocr_page_limit: 600 pages exceeds OCR limit 500', 'it has more pages than OCR accepts (ocr_page_limit)'],
-        ['encrypted_pdf: password', 'the PDF is encrypted (encrypted_pdf)'],
-        ['not_pdf: wrong type', 'the file is not a valid PDF (not_pdf)'],
-        ['ocr_no_text: OCR produced no usable text layer', 'OCR found no text in it (ocr_no_text)'],
-        ['OCR geometry mismatch: page 0 rotation', 'the recognized pages did not match the original'],
-        ['ocr_backend_failed: busy: OCR is temporarily unavailable', 'it failed repeatedly with temporary errors (ocr_backend_failed)'],
-        ['something else', 'something else'],
-    ])('describes %s', (reason, description) => {
-        expect(describeOcrFailure(reason)).toBe(description);
+        ['off', 4, 'This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.'],
+        ['not_available', 4, 'This PDF is a scan without a text layer, and OCR is not available for it.'],
+        ['too_many_pages', 600, 'This PDF is a scan without a text layer, and OCR is not available for it: it has 600 pages, more than the 500 pages OCR accepts.'],
+        ['too_many_pages', null, 'This PDF is a scan without a text layer, and OCR is not available for it: it has more pages than the 500 pages OCR accepts.'],
+        ['failed', 4, 'This PDF is a scan without a text layer, and OCR could not provide its text.'],
+        [undefined, 4, 'This PDF is a scan without a text layer.'],
+    ] as const)('words %s', (reason, pageCount, text) => {
+        expect(scanReasonText(reason, pageCount)).toBe(text);
     });
 });
 

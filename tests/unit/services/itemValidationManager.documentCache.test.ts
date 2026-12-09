@@ -348,6 +348,18 @@ describe('resultFromAttachmentInfo', () => {
         expect(result.reason).toContain('PDF requires OCR');
     });
 
+    it.each([
+        ['off', 'This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.'],
+        ['not_available', 'This PDF is a scan without a text layer, and OCR is not available for it.'],
+        ['too_many_pages', 'This PDF is a scan without a text layer, and OCR is not available for it: it has 8 pages, more than the 5 pages OCR accepts.'],
+        ['failed', 'This PDF is a scan without a text layer, and OCR could not provide its text.'],
+    ] as const)('labels a scan by its OCR reason (%s)', (ocrReason, reason) => {
+        (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, ocrMaxPages: 5 };
+        const info = attachmentInfo({ status: 'unreadable', status_code: 'pdf_needs_ocr', ocr_reason: ocrReason, page_count: 8 });
+        expect(resultFromAttachmentInfo(info)).toMatchObject({ state: 'blocked', reason });
+        expect(resultFromAttachmentInfo(info, { canHandleOCRLocally: true })).toMatchObject({ state: 'readable', reason });
+    });
+
     it('promotes scanned PDFs to readable when local OCR is available', () => {
         const result = resultFromAttachmentInfo(attachmentInfo({
             status: 'unreadable',

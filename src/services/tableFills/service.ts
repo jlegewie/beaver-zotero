@@ -56,6 +56,7 @@ import {
     type TableFillWriteRefusal,
 } from '@beaver/agent-core/protocol/tableFillProtocol';
 import type { Row } from '@beaver/agent-core/layouts/table';
+import type { OcrReason } from '@beaver/agent-core/types/zotero';
 import {
     buildPlan,
     readFailureCode,
@@ -86,7 +87,7 @@ export type TableFillCommitResult =
 /** A document read for the endpoint, or why it could not be read. */
 export type TableFillDocumentRead =
     | { ok: true; json: string; contentKind: string }
-    | { ok: false; code: string; contentKind?: string };
+    | { ok: false; code: string; contentKind?: string; ocrReason?: OcrReason };
 
 /** Everything the service needs from Zotero, the store, the account and the network. */
 export interface TableFillDeps {
@@ -553,7 +554,7 @@ class FillJob {
         let document: SerializedFillDocument | undefined;
         if (read && row.document) {
             if (!read.ok) {
-                this.queueRowFailure(row, readFailureCode(read.code, read.contentKind ?? row.document.kind));
+                this.queueRowFailure(row, readFailureCode(read.code, read.contentKind ?? row.document.kind, read.ocrReason));
                 return;
             }
             const kind = requestDocumentKind(read.contentKind);

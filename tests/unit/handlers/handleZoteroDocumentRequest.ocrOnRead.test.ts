@@ -47,7 +47,7 @@ vi.mock('../../../src/utils/libraryIdentity', () => ({
     modelObjectIdFromReference: vi.fn((ref: any) => `${ref.library_id}-${ref.zotero_key}`),
 }));
 
-import { handleZoteroDocumentRequest } from '../../../src/services/agentDataProvider/handleZoteroDocumentRequest';
+import { handleZoteroDocumentRequest, readBackendDocument } from '../../../src/services/agentDataProvider/handleZoteroDocumentRequest';
 import { resolveToReadableAttachment } from '../../../src/services/documentExtraction';
 import { extractAndCacheResolvedPdfDocument } from '../../../src/services/documentExtractionCore';
 import { OCR_READ_RESPONSE_RESERVE_MS } from '../../../src/services/ocr/constants';
@@ -99,7 +99,7 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
         vi.mocked(extractAndCacheResolvedPdfDocument)
             .mockResolvedValueOnce(scan)
             .mockResolvedValueOnce(ocrText as any);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: true, message: 'unused' });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: true, ocrReason: 'failed' });
 
         const response = await read();
 
@@ -113,46 +113,62 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
         expect(waitMs).toBeLessThanOrEqual(40_000 - OCR_READ_RESPONSE_RESERVE_MS);
     });
 
-    it('answers "being prepared" with the scan status when OCR runs past the wait', async () => {
+    it.each(['off', 'not_available', 'too_many_pages', 'failed'] as const)(
+        'answers a scan OCR gave no text with the generic message and ocr_reason %s', async (ocrReason) => {
+            vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+            mocks.prepareScanForRead.mockResolvedValue({ reread: false, ocrReason });
+
+            const response = await read();
+
+            // The backend writes the model-facing sentence from the reason.
+            expect(response).toMatchObject({
+                error_code: 'no_text_layer', total_pages: 4, content_kind: 'pdf', error: scan.message, ocr_reason: ocrReason,
+            });
+            expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it('gives a table fill the reason with the failed read', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({
-            reread: false, message: 'OCR has started and is preparing its text; read it again in a minute.', detailed: true,
-        });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, ocrReason: 'off' });
 
-        const response = await read();
+        const response = await readBackendDocument({
+            event: 'zotero_document_request',
+            request_id: 'req',
+            attachment: { library_id: 1, zotero_key: 'SCAN1234' },
+            mode: 'structured',
+        } as any);
 
-        // Starts with "The id '…'" so the backend's read tools keep it.
-        expect(response).toMatchObject({
-            error_code: 'no_text_layer',
-            total_pages: 4,
-            error: "The id '1-SCAN1234' is a scanned PDF without a text layer. "
-                + 'OCR has started and is preparing its text; read it again in a minute.',
+        expect(response).toEqual({
+            ok: false, code: 'no_text_layer', message: scan.message, contentKind: 'pdf', ocrReason: 'off',
         });
-        expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves the generic scan message when OCR could not start', async () => {
+    it('reports failed when the scan is still unreadable after the job settled', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'OCR is not available.', detailed: false });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: true, ocrReason: 'failed' });
 
         const response = await read();
 
-        expect(response).toMatchObject({ error_code: 'no_text_layer', error: scan.message });
-    });
-
-    it('reports the OCR status when the scan is still unreadable after the job settled', async () => {
-        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: true, message: 'OCR did not prepare its text (file_too_large).', detailed: true });
-
-        const response = await read();
-
-        expect(response).toMatchObject({ error_code: 'no_text_layer', error: expect.stringContaining('file_too_large') });
+        expect(response).toMatchObject({ error_code: 'no_text_layer', error: scan.message, ocr_reason: 'failed' });
         expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not carry a reason onto another error the reread found', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument)
+            .mockResolvedValueOnce(scan)
+            .mockResolvedValueOnce({ ...scan, code: 'encrypted', message: 'locked' });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: true, ocrReason: 'failed' });
+
+        const response = await read();
+
+        expect(response).toMatchObject({ error_code: 'encrypted' });
+        expect(response).not.toHaveProperty('ocr_reason');
     });
 
     it('ends the wait with the run or the request', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'stopped' });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, ocrReason: 'failed' });
         const runStopped = new AbortController();
         await read({}, { waitSignals: [undefined, runStopped.signal] });
         const [{ signals }] = mocks.prepareScanForRead.mock.calls[0];
@@ -163,7 +179,7 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
 
     it('starts OCR without waiting for a non-current schema version', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'OCR has started.' });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, ocrReason: 'failed' });
 
         await read({ schema_version: '4' });
 
@@ -172,10 +188,7 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
 
     it('hands the wait to the backend with ocr_pending when asked to', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({
-            reread: false, detailed: true, pendingJobId: '1:SCAN1234@123',
-            message: 'OCR has started and is preparing its text; read it again in a minute.',
-        });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, ocrReason: 'failed', pendingJobId: '1:SCAN1234@123' });
 
         const response = await read({ ocr_wait: 'handoff' });
 
@@ -189,19 +202,19 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
             ocr_job_id: '1:SCAN1234@123',
             total_pages: 4,
             content_kind: 'pdf',
-            error: "The id '1-SCAN1234' is a scanned PDF without a text layer. "
-                + 'OCR has started and is preparing its text; read it again in a minute.',
+            error: scan.message,
         });
+        expect(response).not.toHaveProperty('ocr_reason');
         expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(1);
     });
 
     it('never waits for ocr_wait none, and waits in the request for an older backend', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: false, detailed: true, message: 'OCR was requested for it.' });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, ocrReason: 'failed' });
 
         const none = await read({ ocr_wait: 'none' });
         expect(mocks.prepareScanForRead).toHaveBeenLastCalledWith(expect.objectContaining({ handoff: false, waitMs: 0, afterHandoff: true }));
-        expect(none).toMatchObject({ error_code: 'no_text_layer' });
+        expect(none).toMatchObject({ error_code: 'no_text_layer', ocr_reason: 'failed' });
 
         await read();
         const legacy = mocks.prepareScanForRead.mock.calls.at(-1)![0];

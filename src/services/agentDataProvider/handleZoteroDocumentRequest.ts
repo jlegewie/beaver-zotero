@@ -31,7 +31,7 @@ import {
     resolveToReadableAttachment,
     resolveAttachmentFileSource,
 } from '../documentExtraction';
-import { readableToExtractKind, type ExtractContentKind, type ReadableContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
+import { readableToExtractKind, type ExtractContentKind, type ReadableContentKind, type OcrReason } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import type { DocumentExtractResult } from '@beaver/agent-core/extract/document/shared/documentExtractResult';
 import { toBackendDocumentPayload } from '../documentExtraction/backendDocumentPayload';
 import {
@@ -758,7 +758,7 @@ export async function handleZoteroDocumentRequest(
         // then serve the prepared text. With `ocr_wait: 'handoff'` the backend
         // waits outside this request instead; with `none` nobody waits; an
         // older backend (no `ocr_wait`) waits here, within the deadline.
-        let scanStatus: string | null = null;
+        let ocrReason: OcrReason | null = null;
         if (isScanResult(result)) {
             // The OCR text is cached at the current schema version only.
             const currentVersion = isCurrentExtractionSchemaVersion('pdf', request.schema_version);
@@ -774,18 +774,13 @@ export async function handleZoteroDocumentRequest(
                 handoff,
                 afterHandoff: request.ocr_wait === 'none',
             });
-            // Named by its id, so the backend's read tools pass the OCR status
-            // to the model instead of their generic scan guidance.
-            if (preparation.detailed) {
-                scanStatus = `The id '${modelObjectId(resolvedItem.libraryID, resolvedItem.key)}' `
-                    + `is a scanned PDF without a text layer. ${preparation.message}`;
-            }
-            if (preparation.pendingJobId && scanStatus) {
+            if (preparation.pendingJobId) {
                 return {
-                    ...errorResponse(scanStatus, 'ocr_pending', result.pageCount, 'pdf'),
+                    ...errorResponse(result.message, 'ocr_pending', result.pageCount, 'pdf'),
                     ocr_job_id: preparation.pendingJobId,
                 };
             }
+            ocrReason = preparation.ocrReason;
             if (preparation.reread) result = await extractPdf();
         }
 
@@ -891,8 +886,9 @@ export async function handleZoteroDocumentRequest(
                 contentKindOnError,
             );
         }
-        const message = scanStatus && isScanResult(result) ? scanStatus : result.message;
-        return errorResponse(message, result.code, result.pageCount, contentKindOnError);
+        const response = errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
+        // The backend renders why a scan has no text from its reason.
+        return ocrReason && isScanResult(result) ? { ...response, ocr_reason: ocrReason } : response;
     } catch (error) {
         // No worker snapshot here: this catch also covers non-PDF document
         // paths (EPUB, snapshot, text) and pre-dispatch phases, where worker
@@ -925,6 +921,8 @@ export type BackendDocumentRead =
           code: ZoteroDocumentErrorCode;
           message: string;
           contentKind?: ExtractContentKind;
+          /** Why a scan has no text (`no_text_layer`). */
+          ocrReason?: OcrReason;
       };
 
 /**
@@ -953,6 +951,7 @@ export async function readBackendDocument(
             code: response.error_code ?? 'extraction_failed',
             message: response.error ?? 'The document response carried no result.',
             ...(response.content_kind ? { contentKind: response.content_kind } : {}),
+            ...(response.ocr_reason ? { ocrReason: response.ocr_reason } : {}),
         };
     }
     return {

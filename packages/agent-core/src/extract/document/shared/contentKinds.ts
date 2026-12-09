@@ -29,12 +29,23 @@ export interface AttachmentStub {
     content_kind: ContentKind;
 }
 
+/**
+ * Why a scan without a text layer has no text (`pdf_needs_ocr` status,
+ * `no_text_layer` read): OCR is turned off (`off`), not available for it
+ * (`not_available`), the scan has more pages than OCR accepts
+ * (`too_many_pages`), or OCR was attempted and gave no text (`failed`).
+ * A wire field the backend renders into model-facing text.
+ */
+export type OcrReason = 'off' | 'not_available' | 'too_many_pages' | 'failed';
+
 export interface AttachmentInfo extends AttachmentStub {
     /** MIME type reported by the attachment host. */
     mime_type?: string | null;
     status: ContentInfoStatus;
     status_code?: string | null;
     status_reason?: string | null;
+    /** Why a scan (`pdf_needs_ocr`) is unreadable. */
+    ocr_reason?: OcrReason | null;
     page_count?: number | null;
     line_count?: number | null;
     is_primary: boolean;

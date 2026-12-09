@@ -1,4 +1,4 @@
-import type { ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
+import type { ContentKind, OcrReason } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import type { ItemValidationState } from '../atoms/itemValidation';
 
 /**
@@ -27,6 +27,8 @@ export interface AttachmentReadabilityInfo {
     pageCount?: number | null;
     /** Blocked for exceeding the page limit, whatever `statusCode` says. */
     pageLimitExceeded?: boolean;
+    /** Why a scan (`pdf_needs_ocr`) has no text. */
+    ocrReason?: OcrReason | null;
     /** True for the item's "best" attachment (usually the main PDF). */
     isPrimary: boolean;
 }
@@ -64,6 +66,14 @@ const CATEGORY_DESCRIPTORS: Readonly<Record<string, string>> = {
     pdf_encrypted: 'password-protected PDF',
 };
 
+/** A blocked scan's label, by why OCR gives no text for it. */
+const SCAN_ISSUE_LABELS: Readonly<Record<OcrReason, string>> = {
+    off: 'Scanned PDF — turn on OCR in Beaver Settings',
+    not_available: 'Scanned PDF — needs a vision model',
+    too_many_pages: 'Scanned PDF — too many pages for OCR',
+    failed: "Scanned PDF — OCR couldn't read it",
+};
+
 /** Nouns for a supported kind's file, composed into "{File} isn't available". */
 const FILE_NOUNS: Partial<Record<ContentKind, string>> = {
     pdf: 'PDF file',
@@ -88,6 +98,7 @@ export function toReadabilityInfo(validation: ItemValidationState | undefined): 
         contentKind: validation.contentKind ?? validation.attachmentInfo?.content_kind,
         pageCount: validation.pageCount ?? validation.attachmentInfo?.page_count,
         pageLimitExceeded: validation.pageLimitExceeded,
+        ocrReason: validation.attachmentInfo?.ocr_reason,
         isPrimary: validation.attachmentInfo?.is_primary ?? false,
     };
 }
@@ -160,7 +171,7 @@ export function attachmentIssueLabel(info: AttachmentReadabilityInfo): string {
     }
     switch (info.statusCode) {
         case 'pdf_needs_ocr':
-            return 'Scanned PDF — needs a vision model';
+            return SCAN_ISSUE_LABELS[info.ocrReason ?? 'not_available'];
         case 'pdf_encrypted':
             return 'PDF is password-protected';
         case 'pdf_invalid':
