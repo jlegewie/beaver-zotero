@@ -20,7 +20,7 @@ import {
 } from './access';
 import { runLibraryAttempt } from './attempt';
 import { baseDomain, displayHost, hostOf, libraryGateway, RedirectChain, type LibraryGateway } from './chain';
-import { parseLibraryLink } from './link';
+import { parseLibraryLink, scienceDirectArticle } from './link';
 import { LibraryPanel } from './panel';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './types';
 
@@ -59,7 +59,9 @@ const targets = new Map<string, { url: string; base: string } | null>();
 
 /**
  * The base domain of the DOI's registered target, from doi.org's handle API,
- * which does not contact the publisher. Null when doi.org doesn't say.
+ * which does not contact the publisher; for an Elsevier article,
+ * ScienceDirect's, where its library link leads (`scienceDirectArticle`).
+ * Null when doi.org doesn't say.
  */
 async function targetBase(doi: string): Promise<string | null> {
     const key = doi.toLowerCase();
@@ -74,7 +76,7 @@ async function targetBase(doi: string): Promise<string | null> {
         const values = (xhr as any).response?.values;
         const url = Array.isArray(values) ? values.find((value: any) => value?.type === 'URL')?.data?.value : null;
         const host = typeof url === 'string' && /^https?:\/\//i.test(url) ? hostOf(url) : null;
-        target = host ? { url, base: baseDomain(host) } : null;
+        target = host ? { url, base: baseDomain(hostOf(scienceDirectArticle(url) ?? url) ?? host) } : null;
     } catch { /* recognised by its DOI alone */ }
     targets.set(key, target);
     return target?.base ?? null;

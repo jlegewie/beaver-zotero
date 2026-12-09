@@ -282,8 +282,12 @@ export function recoverableImportCopies(
     return [...new Set(publisherFirst(sites))].map((site) => ({ site, ...siteCopyAmong(site, data?.pdf_candidates) }));
 }
 
-/** Titles of challenge pages (Cloudflare, the site's own robot check). */
-const CHALLENGE_TITLE = /just a moment|are you a robot|attention required|verify you are human|security check/i;
+/**
+ * Titles of challenge pages: Cloudflare's, a site's own robot check,
+ * Silverchair's crawl prevention ("Validate User", a reCAPTCHA) and Project
+ * MUSE's ("Verification required").
+ */
+const CHALLENGE_TITLE = /just a moment|are you a robot|attention required|verify you are human|security check|validate user|verification required/i;
 
 /** Whether a page title is a challenge page's. */
 export function isChallengeTitle(title: string): boolean {

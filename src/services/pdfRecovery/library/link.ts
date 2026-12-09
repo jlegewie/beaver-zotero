@@ -121,10 +121,23 @@ export function libraryLinkPlace(prefix: string): string {
 }
 
 /**
+ * Elsevier's article on ScienceDirect, for a DOI registered to Elsevier's
+ * link resolver (`linkinghub.elsevier.com/retrieve/pii/<PII>`). The resolver
+ * sends a reader on to a journal's own site (cell.com, thelancet.com), where
+ * a library's ScienceDirect licence often doesn't reach; ScienceDirect holds
+ * every Elsevier article.
+ */
+export function scienceDirectArticle(target: string | null | undefined): string | null {
+    const pii = target && /^https?:\/\/linkinghub\.elsevier\.com\/retrieve\/pii\/([A-Z0-9]+)\/?$/i.exec(target)?.[1];
+    return pii ? `https://www.sciencedirect.com/science/article/pii/${pii.toUpperCase()}` : null;
+}
+
+/**
  * The paper's link through the library. OpenAthens takes the DOI link. An
  * EZproxy server is given the DOI's registered target (`target`) when it is
  * known: it proxies only the sites its library configured, and doi.org is
- * often not one of them.
+ * often not one of them. Either is given ScienceDirect's page for an
+ * Elsevier article (`scienceDirectArticle`).
  *
  * EZproxy's `url=` takes the address as is, to the end of the link: a server
  * may not decode an encoded one, and then shows its menu instead of the
@@ -132,7 +145,7 @@ export function libraryLinkPlace(prefix: string): string {
  */
 export function libraryArticleLink(prefix: string, doi: string, target?: string | null): string {
     const ezproxy = libraryLinkKind(prefix) === 'ezproxy';
-    const article = target && ezproxy ? target : `https://doi.org/${doi}`;
+    const article = scienceDirectArticle(target) ?? (target && ezproxy ? target : `https://doi.org/${doi}`);
     if (ezproxy && /[?&]url=$/i.test(prefix)) {
         let url: URL;
         try {

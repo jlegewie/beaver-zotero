@@ -127,17 +127,82 @@ function atyponLinks(page: SitePage, kinds: string): string[] {
 }
 
 /**
- * JSTOR's file link (`/stable/pdf/<id>.pdf`), from the article's stable
- * address: its pages hold no PDF link of their own, only a button a script draws.
+ * File links that publishers' article pages don't write out as links, read
+ * off the article's address on the publisher's host (`path`, its id
+ * captured) and built on the page's own origin, so a proxied page stays on
+ * the proxy.
  */
-function jstorPdfLink(page: SitePage, publisher: string | null): string | null {
-    if (publisher !== 'www.jstor.org') return null;
+const ADDRESS_PDF_LINKS: ReadonlyArray<{ host: string; path: RegExp; file(id: string): string }> = [
+    // JSTOR's stable address: its Download button is drawn by a script.
+    { host: 'www.jstor.org', path: /^\/stable\/(?!pdf\/)([^?#]+?)\/?$/, file: (id) => `/stable/pdf/${id}.pdf` },
+    // IEEE Xplore: the file behind its PDF viewer (`/stamp/stamp.jsp`).
+    { host: 'ieeexplore.ieee.org', path: /^\/document\/(\d+)\/?$/, file: (id) => `/stampPDF/getPDF.jsp?tp=&arnumber=${id}&ref=` },
+    // APA PsycNet: a record's full text; its page draws the link with a script.
+    { host: 'psycnet.apa.org', path: /^\/record\/(\d{4}-\d{5}-\d{3})\/?$/, file: (id) => `/fulltext/${id}.pdf` },
+    // Project MUSE: an article's PDF, at its own address.
+    { host: 'muse.jhu.edu', path: /^\/(?:pub\/\d+\/)?article\/(\d+)\/?$/, file: (id) => `/article/${id}/pdf` },
+];
+
+/** ScienceDirect's file link: its address is in the page's state, not a link. */
+function scienceDirectPdfLink(page: SitePage, url: URL): string | null {
+    const download = /"pdfDownload":\{[^{}]*"urlMetadata":\{"queryParams":\{"md5":"([0-9a-f]+)","pid":"([^"]+)"\},"pii":"([A-Z0-9]+)","pdfExtension":"(\/[a-z]+)","path":"([a-z/]+)"/i.exec(page.html);
+    if (!download) return null;
+    const [, md5, pid, pii, extension, path] = download;
+    return `${url.origin}/${path}/${pii}${extension}?md5=${md5}&pid=${encodeURIComponent(pid)}`;
+}
+
+/** The publisher's own file link for the page: ScienceDirect's, or one from `ADDRESS_PDF_LINKS`. */
+function sitePdfLink(page: SitePage, publisher: string | null): string | null {
     try {
         const url = new URL(page.url);
-        const id = /^\/stable\/(?!pdf\/)([^?#]+?)\/?$/.exec(url.pathname)?.[1];
-        return id ? `${url.origin}/stable/pdf/${id}.pdf` : null;
+        if (publisher === 'www.sciencedirect.com') return scienceDirectPdfLink(page, url);
+        const rule = ADDRESS_PDF_LINKS.find((entry) => entry.host === publisher);
+        const id = rule?.path.exec(url.pathname)?.[1];
+        return rule && id ? `${url.origin}${rule.file(id)}` : null;
     } catch {
         return null;
+    }
+}
+
+/**
+ * Links and form actions to the paper's file that platforms write without
+ * naming it in a meta tag: a journal's `/<journal>/pdf/<doi>` (APS), and
+ * Ingenta Edify's `/deliver/fulltext/….pdf?…mimeType=pdf` (Annual Reviews),
+ * which its page posts from a form, and whose `itemId` names the paper. Only
+ * links on the page's own site.
+ */
+function platformPdfLinks(page: SitePage): string[] {
+    if (!page.doi) return [];
+    const doi = normalizeDoi(page.doi);
+    const found = (pattern: RegExp) => [...page.html.matchAll(pattern)].flatMap((match) => {
+        try {
+            return [new URL(match[1].replace(/&amp;/g, '&'), page.url)];
+        } catch {
+            return [];
+        }
+    // Only on the page's own origin, once an http link is taken over https.
+    }).filter((url) => new URL(overHttps(url.href, page.url)).origin === new URL(page.url).origin);
+    const journal = found(new RegExp(`(?:href|action)\\s*=\\s*["']([^"'?#]*/(?!doi/)[\\w-]+/pdf/${escapeRegExp(page.doi)}(?:\\.pdf)?)["'?#]`, 'gi'));
+    // Ingenta's `itemId` (`/content/journals/<doi>`) names the paper exactly.
+    const ingenta = found(/(?:href|action)\s*=\s*["']([^"'\s]*\/deliver\/fulltext\/[^"'\s?]+\.pdf\?[^"'\s]*mimeType=pdf[^"'\s]*)["']/gi)
+        .filter((url) => normalizeDoi(/\/(10\.\d{4,9}\/.+)$/.exec(url.searchParams.get('itemId') ?? '')?.[1] ?? '') === doi);
+    return [...journal, ...ingenta].map((url) => url.href);
+}
+
+/**
+ * `link` over https when the page is: a site's meta tag may still name its
+ * file over http, and a browser sends its sign-in cookies (`Secure`) only
+ * over https, so the site would answer as if no one signed in.
+ */
+function overHttps(link: string, pageUrl: string): string {
+    try {
+        const url = new URL(link);
+        const page = new URL(pageUrl);
+        if (url.protocol !== 'http:' || page.protocol !== 'https:' || baseDomain(url.hostname) !== baseDomain(page.hostname)) return link;
+        url.protocol = 'https:';
+        return url.href;
+    } catch {
+        return link;
     }
 }
 
@@ -168,28 +233,41 @@ function throughProxy(link: string, pageUrl: string, publisher: string | null): 
 /**
  * The article page's PDF links, most likely first: a recovery site's own
  * rule when the page is on one (Wiley's `citation_pdf_url` opens its reader,
- * not the file), JSTOR's, `citation_pdf_url`, the Atypon file links to the
- * paper's DOI, then its Atypon reader (SAGE's only link). A proxied page uses
- * the rules of the publisher it stands for (`gateway`), and its links stay on
- * the proxy.
+ * not the file), a publisher's (`sitePdfLink`), `citation_pdf_url`, the
+ * Atypon file links to the paper's DOI, other platforms' file links, then
+ * the Atypon reader (SAGE's only link). A proxied page uses the rules of the
+ * publisher it stands for (`gateway`), and its links stay on the proxy. A
+ * link on the page's site goes over https when the page does.
  */
 export function libraryPdfLinks(page: SitePage, gateway: LibraryGateway): string[] {
     const publisher = gateway.publisherHost(hostOf(page.url));
     const links = [
         pdfRecoverySite(publisher)?.pdfLink?.(page),
-        jstorPdfLink(page, publisher),
+        sitePdfLink(page, publisher),
         citationPdfUrl(page),
         ...atyponLinks(page, 'pdf|pdfdirect|epdf'),
+        ...platformPdfLinks(page),
         ...atyponLinks(page, 'reader'),
-    ].filter((link): link is string => !!link).map((link) => throughProxy(link, page.url, publisher));
+    ].filter((link): link is string => !!link).map((link) => throughProxy(overHttps(link, page.url), page.url, publisher));
     return [...new Set(links)].slice(0, MAX_PDF_LINKS);
 }
 
 /**
- * Whether the page asks the user to confirm sharing their sign-in with the
- * publisher, as Atypon sites do once per publisher, at whichever address
- * (`/action/authenticateSharedSP`, `/action/saml2post`): its consent form.
+ * Whether the page asks the user to agree to something once per publisher
+ * before the article: sharing their sign-in, as Atypon sites ask at
+ * whichever address (`/action/authenticateSharedSP`, `/action/saml2post`),
+ * or the terms of a publisher's accounts service (Taylor & Francis's
+ * `accounts.taylorfrancis.com`, for its books).
  */
 export function isConsentPage(html: string): boolean {
-    return /\bsaml__consent__form\b/.test(html);
+    return /\bsaml__consent__form\b|\bid\s*=\s*["']acceptTermsCheckbox["']/.test(html);
+}
+
+/**
+ * Whether a page of OpenAthens's says the organisation doesn't give its
+ * members this resource (error `OA-AP-4032`, "Access denied"): the library
+ * doesn't provide the publisher, however the user signs in.
+ */
+export function isOpenAthensAccessDenied(html: string): boolean {
+    return /\bOA-AP-4032-\d+\b/.test(html);
 }

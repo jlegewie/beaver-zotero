@@ -59,8 +59,11 @@ function browserDropping(dropped: number) {
         for (const listener of chainListeners) listener(response, { cancel: vi.fn() });
         for (const listener of responseListeners) listener(response);
     });
-    return { element, load, html: async () => '', attended: false };
+    return { element, load, html: async () => SIGN_IN_HTML, attended: false };
 }
+
+/** OpenAthens's sign-in form. */
+const SIGN_IN_HTML = '<form method="post"><input name="username"><input type="password" name="password"></form>';
 
 const options = () => ({
     url: 'https://go.openathens.net/redirector/example.edu?url=https%3A%2F%2Fdoi.org%2F10.1%2Fx',
@@ -105,11 +108,27 @@ describe('library attempt loading', () => {
 
     it('ends as needing a sign-in on OpenAthens\'s sign-in page whose query names a SAML hand-off', async () => {
         const signIn = 'https://login.openathens.net/auth/example.edu/o/12345?t=%2Fsaml%2F2%2Fsso%2Fexample.edu%2Fo%2F12345%2Fc%2Fsp';
-        const controller = new AbortController();
-        // Only a page taken for a hand-off is read before it settles: end the attempt there.
-        const browser = { ...browserOn(signIn, ''), html: async () => { controller.abort(); return ''; } };
-        expect(await runLibraryAttempt(browser as any, { ...options(), signal: controller.signal }))
+        // A page taken for a hand-off would never settle, and the attempt would run out of time.
+        expect(await runLibraryAttempt(browserOn(signIn, SIGN_IN_HTML) as any, options()))
             .toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+    });
+
+    it("doesn't take an OpenAthens page it couldn't read for the sign-in", async () => {
+        const controller = new AbortController();
+        let reads = 0;
+        const browser = { ...browserOn(SIGN_IN, ''), html: async () => { if (++reads === 3) controller.abort(); return ''; } };
+        expect(await runLibraryAttempt(browser as any, { ...options(), signal: controller.signal }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'timed_out' });
+        expect(reads).toBe(3);
+    });
+
+    it("ends as not provided on OpenAthens's access-denied page, in the window too", async () => {
+        const denied = 'https://login.openathens.net/auth/example.edu/o/12345';
+        const html = '<title>Error | OpenAthens</title><p>Access to this resource has been restricted by your organization</p><p>Error OA-AP-4032-01: Access denied</p>';
+        expect(await runLibraryAttempt(browserOn(denied, html) as any, options()))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_provided', host: null });
+        expect(await runLibraryAttempt({ ...browserOn(denied, html), attended: true } as any, options()))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_provided', host: null });
     });
 
     it('loads the link once more when the browser dropped the first load', async () => {
