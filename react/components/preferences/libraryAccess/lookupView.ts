@@ -3,6 +3,7 @@
  * React.
  */
 
+import { isHttpUrl, webPageSiteName } from '@beaver/agent-core/identity/webPages';
 import {
     LIBRARY_SERVICE_NAMES,
     libraryLinkPlace,
@@ -30,6 +31,14 @@ export type InstitutionView =
         place: string;
         /** Whether the backend confirmed the link works. */
         verified: boolean;
+        /**
+         * For a link Beaver couldn't tie to the institution: the host of the
+         * page that named it ("salempl.org"), which the user confirms is their
+         * library's before connecting. Null for a confirmed link.
+         */
+        unconfirmedSite: string | null;
+        /** The page that named an unconfirmed link, for the user to open; null for a confirmed link. */
+        unconfirmedPage: string | null;
     }
     | { kind: 'not_found'; name: string | null; country: string | null };
 
@@ -48,9 +57,12 @@ export function suggestionDetail(institution: InstitutionEntry): string | null {
     return [institution.country, access].filter(Boolean).join(' · ') || null;
 }
 
-/** Verified links first, then OpenAthens before EZproxy; otherwise in the backend's order. */
+/**
+ * Links the institution is shown to own first, then verified ones, then
+ * OpenAthens before EZproxy; otherwise in the backend's order.
+ */
 function rank(candidate: LibraryLinkCandidate): number {
-    return (candidate.verified ? 0 : 2) + (candidate.kind === 'openathens' ? 0 : 1);
+    return (candidate.confirmed === true ? 0 : 4) + (candidate.verified ? 0 : 2) + (candidate.kind === 'openathens' ? 0 : 1);
 }
 
 function institutionView(name: string | null, country: string | null, candidates: LibraryLinkCandidate[]): InstitutionView {
@@ -60,6 +72,11 @@ function institutionView(name: string | null, country: string | null, candidates
         const parsed = parseLibraryLink(candidate.prefix);
         // A candidate whose link reads as the other kind is not what the backend said it is.
         if (!parsed.ok || parsed.kind !== candidate.kind) continue;
+        // Anything but an explicit `true` is unconfirmed. Its warning names the
+        // page that named the link, so one without such a page is not offered.
+        const page = candidate.confirmed === true || !isHttpUrl(candidate.evidence_url) ? null : candidate.evidence_url.trim();
+        const unconfirmedSite = page ? webPageSiteName(null, page) || null : null;
+        if (candidate.confirmed !== true && !unconfirmedSite) continue;
         return {
             kind: 'found',
             name: name ?? parsed.name,
@@ -68,6 +85,8 @@ function institutionView(name: string | null, country: string | null, candidates
             prefix: parsed.prefix,
             place: libraryLinkPlace(parsed.prefix),
             verified: candidate.verified,
+            unconfirmedSite,
+            unconfirmedPage: unconfirmedSite ? page : null,
         };
     }
     return { kind: 'not_found', name, country };

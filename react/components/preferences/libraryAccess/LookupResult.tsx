@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import {
     AlertCircleIcon,
@@ -6,11 +6,13 @@ import {
     Icon,
     InformationCircleIcon,
     LibraryIcon,
+    SecurityWarningIcon,
     Spinner,
 } from '@beaver/agent-ui/icons';
 import type { LibraryInstitutionMatch, LookupFailure } from '../../../../src/services/pdfRecovery/library/lookup';
 import { LIBRARY_SERVICE_NAMES } from '../../../../src/services/pdfRecovery/library/link';
 import type { InstitutionView, LookupView } from './lookupView';
+import { ExternalLink } from '../components/SettingsElements';
 
 /** A lookup, from the user's request to its answer. */
 export type LookupState =
@@ -40,49 +42,98 @@ const Notice: React.FC<{ icon: React.ComponentType<React.SVGProps<SVGSVGElement>
     </div>
 );
 
-/** A library found for the institution, ready to connect. */
+type FoundView = Extract<InstitutionView, { kind: 'found' }>;
+
+/**
+ * A library found for the institution, ready to connect.
+ *
+ * A link Beaver couldn't tie to the institution was found on a page anyone
+ * could have put up, and could lead to someone else's sign-in page. Its card
+ * warns, and Connect waits until the user confirms the page is their library's.
+ */
 const FoundLibrary: React.FC<{
-    view: Extract<InstitutionView, { kind: 'found' }>;
+    view: FoundView;
     disabled: boolean;
-    onConnect(view: Extract<InstitutionView, { kind: 'found' }>): void;
-}> = ({ view, disabled, onConnect }) => (
-    <div className="library-access-found">
-        <div className="library-access-found-row">
-            <div className="library-access-badge"><Icon icon={LibraryIcon} /></div>
-            <div className="display-flex flex-col gap-05 flex-1 min-w-0">
-                <div className="font-color-primary text-base font-medium truncate">{view.name}</div>
-                <div className="font-color-secondary text-sm truncate" title={view.place}>
-                    {LIBRARY_SERVICE_NAMES[view.service]} · {view.place}
-                    {view.country ? ` · ${view.country}` : ''}
+    onConnect(view: FoundView): void;
+}> = ({ view, disabled, onConnect }) => {
+    // The result the user confirmed: any other result, even an equal one, asks again.
+    const [confirmedView, setConfirmedView] = useState<FoundView | null>(null);
+    const site = view.unconfirmedSite;
+    const needsConfirmation = site !== null && confirmedView !== view;
+    return (
+        <div className="library-access-found">
+            <div className="library-access-found-row">
+                <div className="library-access-badge"><Icon icon={LibraryIcon} /></div>
+                <div className="display-flex flex-col gap-05 flex-1 min-w-0">
+                    <div className="font-color-primary text-base font-medium truncate">{view.name}</div>
+                    <div className="font-color-secondary text-sm truncate" title={view.place}>
+                        {LIBRARY_SERVICE_NAMES[view.service]} · {view.place}
+                        {view.country ? ` · ${view.country}` : ''}
+                    </div>
                 </div>
+                <Button
+                    variant="solid"
+                    onClick={() => { if (!needsConfirmation) onConnect(view); }}
+                    disabled={disabled || needsConfirmation}
+                    title={needsConfirmation ? `First confirm that ${site} is your library's website` : undefined}
+                >
+                    Connect
+                </Button>
             </div>
-            <Button variant="solid" onClick={() => onConnect(view)} disabled={disabled}>Connect</Button>
-        </div>
-        <div className="library-access-found-note text-sm">
-            {view.verified ? (
-                <span className="display-flex flex-row items-center gap-1 font-color-secondary">
-                    <Icon icon={CheckmarkCircleIcon} className="font-color-green" />
-                    Library link found and checked.
-                </span>
+            {site !== null ? (
+                // One box holds the warning and the confirmation Connect waits for.
+                // The sign-in host Connect opens is the subtitle above.
+                <div className="library-access-warning text-sm" role="note">
+                    <Icon icon={SecurityWarningIcon} className="font-color-orange" />
+                    <div className="library-access-warning-body">
+                        <span className="font-color-primary">
+                            Beaver found this sign-in link on{' '}
+                            {/* Opens the page that named the link, so the user can check whose site it is. */}
+                            <ExternalLink href={view.unconfirmedPage ?? ''} title={view.unconfirmedPage ?? undefined} className="font-medium">
+                                {site}
+                            </ExternalLink>
+                            {' '}but couldn't confirm that the site belongs to {view.name}. If it doesn't, the sign-in
+                            page could be fake and steal your library password.
+                        </span>
+                        <label className="library-access-confirm font-color-primary">
+                            <input
+                                type="checkbox"
+                                checked={confirmedView === view}
+                                disabled={disabled}
+                                onChange={(event) => setConfirmedView(event.target.checked ? view : null)}
+                            />
+                            <span>{site} is my library's website</span>
+                        </label>
+                    </div>
+                </div>
             ) : (
-                <span className="font-color-secondary">
-                    Library link found, but it couldn't be checked automatically.
-                </span>
-            )}
-            {view.service === 'ezproxy' ? (
-                // The proxy's address came from the library's web pages: the user checks it before signing in there.
-                <span className="font-color-tertiary">
-                    Connect opens your library's sign-in at <span className="font-color-secondary">{view.place}</span>.
-                    Check that this is your library's address before you sign in.
-                </span>
-            ) : (
-                <span className="font-color-tertiary">
-                    Connect opens a window where you sign in once with your university account.
-                </span>
+                <div className="library-access-found-note text-sm">
+                    {view.verified ? (
+                        <span className="display-flex flex-row items-center gap-1 font-color-secondary">
+                            <Icon icon={CheckmarkCircleIcon} className="font-color-green" />
+                            Library link found and checked.
+                        </span>
+                    ) : (
+                        <span className="font-color-secondary">
+                            Library link found, but it couldn't be checked automatically.
+                        </span>
+                    )}
+                    {view.service === 'ezproxy' ? (
+                        // The proxy's address came from the library's web pages: the user checks it before signing in there.
+                        <span className="font-color-tertiary">
+                            Connect opens your library's sign-in at <span className="font-color-secondary">{view.place}</span>.
+                            Check that this is your library's address before you sign in.
+                        </span>
+                    ) : (
+                        <span className="font-color-tertiary">
+                            Connect opens a window where you sign in once with your university account.
+                        </span>
+                    )}
+                </div>
             )}
         </div>
-    </div>
-);
+    );
+};
 
 const ChooseInstitution: React.FC<{ label: string; options: LibraryInstitutionMatch[]; onChoose(option: LibraryInstitutionMatch): void }> = ({
     label, options, onChoose,
@@ -109,7 +160,7 @@ interface LookupResultProps {
     lookup: LookupState;
     /** A sign-in or another change is running: Connect waits. */
     disabled: boolean;
-    onConnect(view: Extract<InstitutionView, { kind: 'found' }>): void;
+    onConnect(view: FoundView): void;
     onChoose(option: LibraryInstitutionMatch): void;
 }
 

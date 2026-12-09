@@ -29,6 +29,8 @@ vi.mock('../../../src/services/pdfRecovery/library/lookup', async (importOrigina
 
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import LibraryAccessSection from '../../../react/components/preferences/libraryAccess/LibraryAccessSection';
+import LookupResult, { type LookupState } from '../../../react/components/preferences/libraryAccess/LookupResult';
+import { lookupView } from '../../../react/components/preferences/libraryAccess/lookupView';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,7 +50,7 @@ const FOUND = {
     status: 'found',
     institution_name: 'Harvard University',
     country: 'United States',
-    candidates: [{ kind: 'openathens', prefix: 'https://go.openathens.net/redirector/harvard.edu?url=', verified: true }],
+    candidates: [{ kind: 'openathens', prefix: 'https://go.openathens.net/redirector/harvard.edu?url=', verified: true, confirmed: true }],
     options: [],
 };
 
@@ -75,6 +77,7 @@ afterEach(async () => {
 
 const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
 const options = () => Array.from(container.querySelectorAll('[role="option"]'));
+const confirmBox = () => container.querySelector<HTMLInputElement>('.library-access-confirm input[type="checkbox"]');
 const button = (label: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === label)!;
 
 async function type(text: string) {
@@ -158,7 +161,7 @@ describe('LibraryAccessSection', () => {
             status: 'ambiguous',
             candidates: [],
             options: [
-                { institution_name: 'Trinity College', country: 'United States', candidates: [{ kind: 'openathens', prefix: 'https://go.openathens.net/redirector/trincoll.edu?url=', verified: true }] },
+                { institution_name: 'Trinity College', country: 'United States', candidates: [{ kind: 'openathens', prefix: 'https://go.openathens.net/redirector/trincoll.edu?url=', verified: true, confirmed: true }] },
                 { institution_name: 'Trinity College Dublin', country: 'Ireland', candidates: [] },
             ],
         });
@@ -200,15 +203,129 @@ describe('LibraryAccessSection', () => {
         mocks.lookupLibrary.mockResolvedValue({
             status: 'found',
             institution_name: 'University of Michigan',
-            candidates: [{ kind: 'ezproxy', prefix: 'https://proxy.lib.umich.edu/login?url=', verified: true }],
+            candidates: [{ kind: 'ezproxy', prefix: 'https://proxy.lib.umich.edu/login?url=', verified: true, confirmed: true }],
             options: [],
         });
         await type('Michigan');
         await act(async () => button('Look up').click());
         expect(container.textContent).toContain('EZproxy · proxy.lib.umich.edu');
         expect(container.textContent).toContain("Connect opens your library's sign-in at proxy.lib.umich.edu.");
+        expect(container.textContent).toContain('Library link found and checked.');
+        // A confirmed link connects in one click.
+        expect(container.textContent).not.toContain('sign-in link on');
+        expect(confirmBox()).toBeNull();
         await act(async () => button('Connect')!.click());
         expect(mocks.connect).toHaveBeenCalledWith('https://proxy.lib.umich.edu/login?url=', 'University of Michigan');
+    });
+
+    describe('an EZproxy link Beaver could not confirm', () => {
+        const SALEM = {
+            status: 'found',
+            institution_name: 'Salem Public Library',
+            country: 'United States',
+            candidates: [{
+                kind: 'ezproxy',
+                prefix: 'https://proxy7.noblenet.org/login?url=',
+                verified: true,
+                confirmed: false,
+                evidence_url: 'https://www.salempl.org/research',
+            }],
+            options: [],
+        };
+
+        it('warns with the site that named it, and connects only once the user confirms that site', async () => {
+            mocks.lookupLibrary.mockResolvedValue(SALEM);
+            await type('Salem Public Library');
+            await act(async () => button('Look up').click());
+
+            const warning = container.querySelector('.library-access-warning')!;
+            expect(warning.querySelector('svg')).not.toBeNull();
+            expect(warning.textContent).toContain(
+                "Beaver found this sign-in link on salempl.org but couldn't confirm that the site belongs to Salem Public Library. " +
+                    "If it doesn't, the sign-in page could be fake and steal your library password.",
+            );
+            // The site links to the page that named the proxy, for the user to check.
+            const page = warning.querySelector<HTMLAnchorElement>('a')!;
+            expect(page.textContent).toBe('salempl.org');
+            expect(page.getAttribute('href')).toBe('https://www.salempl.org/research');
+            expect(page.getAttribute('title')).toBe('https://www.salempl.org/research');
+            // The confirmation sits in the warning; the proxy Connect opens is the subtitle.
+            expect(warning.contains(confirmBox())).toBe(true);
+            expect(warning.textContent).toContain("salempl.org is my library's website");
+            expect(container.textContent).toContain('EZproxy · proxy7.noblenet.org');
+            expect(container.textContent).not.toContain('Library link found and checked.');
+            expect(container.textContent).not.toContain('Connect opens');
+
+            expect(confirmBox()!.checked).toBe(false);
+            expect(button('Connect').disabled).toBe(true);
+            await act(async () => button('Connect').click());
+            expect(mocks.connect).not.toHaveBeenCalled();
+
+            await act(async () => confirmBox()!.click());
+            expect(button('Connect').disabled).toBe(false);
+            await act(async () => confirmBox()!.click());
+            expect(button('Connect').disabled).toBe(true);
+
+            await act(async () => confirmBox()!.click());
+            await act(async () => button('Connect').click());
+            expect(mocks.connect).toHaveBeenCalledWith('https://proxy7.noblenet.org/login?url=', 'Salem Public Library');
+        });
+
+        it('asks again after a new lookup, even with the same answer', async () => {
+            mocks.lookupLibrary.mockResolvedValue(SALEM);
+            await type('Salem Public Library');
+            await act(async () => button('Look up').click());
+            await act(async () => confirmBox()!.click());
+            expect(button('Connect').disabled).toBe(false);
+
+            await act(async () => button('Look up').click());
+            expect(confirmBox()!.checked).toBe(false);
+            expect(button('Connect').disabled).toBe(true);
+        });
+
+        it('asks for each unconfirmed option of an ambiguous name, and not for a confirmed one', async () => {
+            mocks.lookupLibrary.mockResolvedValue({
+                status: 'ambiguous',
+                candidates: [],
+                options: [
+                    { institution_name: 'Salem State University', country: 'United States', candidates: [{ kind: 'ezproxy', prefix: 'https://login.salemstate.idm.oclc.org/login?url=', verified: true, confirmed: true }] },
+                    { institution_name: 'Salem Public Library', country: 'United States', candidates: SALEM.candidates },
+                ],
+            });
+            await type('Salem');
+            await act(async () => button('Look up').click());
+            const choice = (name: string) => Array.from(container.querySelectorAll('.library-access-choice')).find((b) => b.textContent?.startsWith(name)) as HTMLButtonElement;
+
+            await act(async () => choice('Salem Public Library').click());
+            expect(container.textContent).toContain('sign-in link on salempl.org');
+            await act(async () => confirmBox()!.click());
+            expect(button('Connect').disabled).toBe(false);
+
+            await act(async () => button('Look up').click());
+            await act(async () => choice('Salem State University').click());
+            expect(container.textContent).not.toContain('sign-in link on');
+            expect(confirmBox()).toBeNull();
+            expect(button('Connect').disabled).toBe(false);
+
+            await act(async () => button('Look up').click());
+            await act(async () => choice('Salem Public Library').click());
+            expect(confirmBox()!.checked).toBe(false);
+            expect(button('Connect').disabled).toBe(true);
+        });
+
+        it('asks again when the shown result is replaced in place', async () => {
+            const onConnect = vi.fn();
+            const done = (): LookupState => ({ state: 'done', label: 'Salem', view: lookupView(SALEM as any) });
+            const render = (lookup: LookupState) => act(async () => root.render(
+                React.createElement(LookupResult, { lookup, disabled: false, onConnect, onChoose: vi.fn() }),
+            ));
+            await render(done());
+            await act(async () => confirmBox()!.click());
+            expect(button('Connect').disabled).toBe(false);
+            await render(done());
+            expect(confirmBox()!.checked).toBe(false);
+            expect(button('Connect').disabled).toBe(true);
+        });
     });
 
     it('connects with a pasted EZproxy link, saying where it signs in', async () => {

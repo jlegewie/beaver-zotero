@@ -6,8 +6,11 @@ const OA = (domain: string, verified = true) => ({
     kind: 'openathens' as const,
     prefix: `https://go.openathens.net/redirector/${domain}?url=`,
     verified,
+    confirmed: true,
 });
-const EZ = (host: string, verified = true) => ({ kind: 'ezproxy' as const, prefix: `https://${host}/login?url=`, verified });
+const EZ = (host: string, verified = true) => ({ kind: 'ezproxy' as const, prefix: `https://${host}/login?url=`, verified, confirmed: true });
+/** An EZproxy link the lookup found named on `page` but couldn't tie to the institution. */
+const UNCONFIRMED = (host: string, page: string | null, verified = true) => ({ ...EZ(host, verified), confirmed: false, evidence_url: page });
 
 function response(overrides: Partial<LibraryLookupResponse>): LibraryLookupResponse {
     return { status: 'found', institution_name: null, country: null, candidates: [], options: [], ...overrides };
@@ -27,6 +30,8 @@ describe('lookupView', () => {
             prefix: 'https://go.openathens.net/redirector/harvard.edu?url=',
             place: 'harvard.edu',
             verified: true,
+            unconfirmedSite: null,
+            unconfirmedPage: null,
         });
     });
 
@@ -50,11 +55,63 @@ describe('lookupView', () => {
                 prefix: 'https://proxy.lib.umich.edu:2443/login?qurl=',
                 place: 'proxy.lib.umich.edu:2443',
                 verified: true,
+                unconfirmedSite: null,
+                unconfirmedPage: null,
             });
     });
 
+    it('offers an unconfirmed EZproxy link with the site of the page that named it', () => {
+        expect(lookupView(response({
+            institution_name: 'Salem Public Library',
+            candidates: [UNCONFIRMED('proxy7.noblenet.org', 'https://www.salempl.org/research/databases')],
+        }))).toEqual({
+            kind: 'found',
+            name: 'Salem Public Library',
+            country: null,
+            service: 'ezproxy',
+            prefix: 'https://proxy7.noblenet.org/login?url=',
+            place: 'proxy7.noblenet.org',
+            verified: true,
+            unconfirmedSite: 'salempl.org',
+            unconfirmedPage: 'https://www.salempl.org/research/databases',
+        });
+    });
+
+    it('prefers a confirmed link to an unconfirmed one, whatever else ranks them', () => {
+        const view = lookupView(response({
+            institution_name: 'X',
+            candidates: [UNCONFIRMED('proxy.x.org', 'https://x.org/'), OA('x.org', false), EZ('ezp.x.org', false)],
+        }));
+        expect(view).toMatchObject({ kind: 'found', service: 'openathens', verified: false, unconfirmedSite: null });
+        expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy.x.org', 'https://x.org/'), EZ('ezp.x.org', false)] })))
+            .toMatchObject({ place: 'ezp.x.org', unconfirmedSite: null });
+    });
+
+    it('ranks unconfirmed links among themselves as before', () => {
+        const view = lookupView(response({
+            institution_name: 'X',
+            candidates: [UNCONFIRMED('a.x.org', 'https://x.org/', false), UNCONFIRMED('b.x.org', 'https://lib.x.org/')],
+        }));
+        expect(view).toMatchObject({ place: 'b.x.org', unconfirmedSite: 'lib.x.org' });
+    });
+
+    it('skips an unconfirmed link without a web page that named it', () => {
+        for (const page of [null, '', 'not a url', 'javascript:alert(1)', 'file:///etc/passwd']) {
+            expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy.x.org', page)] })).kind).toBe('not_found');
+        }
+        expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy.x.org', null), UNCONFIRMED('ezp.x.org', 'https://x.org/a')] })))
+            .toMatchObject({ place: 'ezp.x.org', unconfirmedSite: 'x.org' });
+    });
+
+    it('treats a link without an explicit confirmation as unconfirmed', () => {
+        const { confirmed: _, ...unmarked } = EZ('proxy.x.org');
+        expect(lookupView(response({ institution_name: 'X', candidates: [unmarked as any] })).kind).toBe('not_found');
+        expect(lookupView(response({ institution_name: 'X', candidates: [{ ...unmarked, evidence_url: 'https://x.org/' } as any] })))
+            .toMatchObject({ unconfirmedSite: 'x.org' });
+    });
+
     it('skips a link whose kind is not what the backend says', () => {
-        const view = lookupView(response({ institution_name: 'X', candidates: [{ kind: 'ezproxy', prefix: 'https://go.openathens.net/redirector/x.edu?url=', verified: true }] }));
+        const view = lookupView(response({ institution_name: 'X', candidates: [{ kind: 'ezproxy', prefix: 'https://go.openathens.net/redirector/x.edu?url=', verified: true, confirmed: true }] }));
         expect(view.kind).toBe('not_found');
     });
 
@@ -67,7 +124,7 @@ describe('lookupView', () => {
     it('skips a link the plugin cannot read', () => {
         const view = lookupView(response({
             institution_name: 'X',
-            candidates: [{ kind: 'openathens', prefix: 'https://example.org/not-a-redirector', verified: true }],
+            candidates: [{ kind: 'openathens', prefix: 'https://example.org/not-a-redirector', verified: true, confirmed: true }],
         }));
         expect(view.kind).toBe('not_found');
     });
@@ -78,13 +135,18 @@ describe('lookupView', () => {
             options: [
                 { institution_name: 'Washington University in St. Louis', country: 'United States', candidates: [EZ('libproxy.wustl.edu')] },
                 { institution_name: 'University of Washington', country: 'United States', candidates: [OA('uw.edu')] },
+                { institution_name: 'Washington County Library', country: 'United States', candidates: [UNCONFIRMED('ezproxy.wcl.org', 'https://wcl.org/research')] },
             ],
         }));
         expect(view.kind).toBe('choose');
         if (view.kind !== 'choose') return;
-        expect(view.options.map((o) => [o.institution_name, optionView(o).kind])).toEqual([
-            ['Washington University in St. Louis', 'found'],
-            ['University of Washington', 'found'],
+        expect(view.options.map((o) => {
+            const option = optionView(o);
+            return [o.institution_name, option.kind, option.kind === 'found' ? option.unconfirmedSite : undefined];
+        })).toEqual([
+            ['Washington University in St. Louis', 'found', null],
+            ['University of Washington', 'found', null],
+            ['Washington County Library', 'found', 'wcl.org'],
         ]);
     });
 

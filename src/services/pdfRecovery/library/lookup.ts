@@ -7,7 +7,7 @@
  *   user types leaves the computer until they look an institution up. The list
  *   is kept in a file and refreshed at most weekly.
  * - `lookup` sends the institution the user looked up, typed or picked from the
- *   list, and returns the library links found for it, verified ones first.
+ *   list, and returns the library links found for it.
  *
  * Esbuild- and webpack-safe: no `react/*` imports, no bare `addon`. Never log
  * the institution name.
@@ -24,9 +24,20 @@ export interface LibraryLinkCandidate {
     kind: LibraryLinkKind;
     /** The prefix an encoded article link is appended to. */
     prefix: string;
+    /**
+     * A page that names the link. Always set when the link is unconfirmed:
+     * then it is where the lookup found it, the institution's own site when it can.
+     */
     evidence_url?: string | null;
     /** Whether the backend confirmed the link works. */
     verified: boolean;
+    /**
+     * Whether the institution is shown to own the link. An unconfirmed link
+     * (EZproxy only) answers as a proxy and is named on a current page, but
+     * nothing trusted ties it to the institution: the user confirms the page
+     * is their library's before connecting.
+     */
+    confirmed: boolean;
 }
 
 export interface LibraryInstitutionMatch {
