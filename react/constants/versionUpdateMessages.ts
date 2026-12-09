@@ -696,6 +696,26 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         ],
         inPanel: true,
     },
+    {
+        version: "0.30.0",
+        title: "Version 0.30: Better highlights and research tables",
+        featureList: [
+            {
+                title: "Improved highlighting",
+                description: "Guided by clear guidelines and new evals, Beaver's highlights are now closer to what you would mark yourself.",
+            },
+            {
+                title: "Your tables next to your chats",
+                description: "Switch between chats and tables on the home screen and in chat history. Actions now work on tables too.",
+            },
+            {
+                title: "Keep research tables up to date",
+                description: "Click Update to fill in papers added to the collection and PDFs found since the last fill. Your own edits are kept.",
+            },
+        ],
+        inPanel: true,
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.30.0" target='_blank'>Full changelog</a>`,
+    },
 ];
 
 versionUpdateMessageList.sort((a, b) => compareVersions(a.version, b.version));
