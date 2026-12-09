@@ -7,13 +7,12 @@ import LocalDocumentCacheRow from '../../../react/components/preferences/LocalDo
 
 const { clearCache, access } = vi.hoisted(() => ({
     clearCache: vi.fn().mockResolvedValue(undefined),
-    access: { ocr: false, search: false },
+    access: { search: false },
 }));
 vi.mock('../../../src/services/backgroundProcessing/resetLocalState', () => ({ clearDocumentCache: clearCache }));
 vi.mock('../../../react/atoms/profile', async () => {
     const { atom } = await import('jotai');
     return {
-        hasOcrAccessAtom: atom(() => access.ocr),
         hasSearchIndexAccessAtom: atom(() => access.search),
     };
 });
@@ -33,7 +32,6 @@ const confirm = vi.fn(() => 0);
 const getStats = vi.fn(async () => stats);
 afterEach(() => {
     vi.clearAllMocks();
-    access.ocr = false;
     access.search = false;
     (Zotero as any).Beaver = previousBeaver;
     (Zotero as any).Prompt = previousPrompt;
@@ -86,7 +84,6 @@ it('does nothing when the confirmation is cancelled', async () => {
 });
 
 it('explains retained OCR and unchanged server membership', async () => {
-    access.ocr = true;
     access.search = true;
     await render(async (container) => {
         await act(async () => clearButton(container).click());

@@ -164,13 +164,7 @@ export const allLibrariesExcludedAtom = atom<boolean>((get) => {
     return get(isLibraryAccessReadyAtom) && get(searchableLibraryIdsAtom).length === 0;
 });
 
-/** Backend-computed OCR entitlement */
-export const hasOcrAccessAtom = selectAtom(
-    profileWithPlanAtom,
-    (profile: SafeProfileWithPlan | null) => profile?.has_ocr_access ?? false,
-);
-
-/** Most pages a scan may have for OCR; null without OCR access. */
+/** Most pages a scan may have for OCR; null without OCR access. The backend grants OCR by sending it. */
 export const ocrMaxPagesAtom = selectAtom(
     profileWithPlanAtom,
     (profile: SafeProfileWithPlan | null) => profile?.ocr_max_pages ?? null,
@@ -188,7 +182,7 @@ export const ocrConsentAtom = selectAtom(
  */
 export type OcrOnReadState = 'on' | 'needs_consent' | 'unavailable';
 export const ocrOnReadStateAtom = atom<OcrOnReadState>((get) => {
-    if (!get(hasOcrAccessAtom) || get(ocrMaxPagesAtom) === null) return 'unavailable';
+    if (get(ocrMaxPagesAtom) === null) return 'unavailable';
     return get(ocrConsentAtom) === 'accepted' ? 'on' : 'needs_consent';
 });
 

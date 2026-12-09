@@ -12,7 +12,6 @@ vi.mock('../../../react/atoms/profile', async () => {
     return {
         cloudConsentAtom: atom('pending'),
         accountGenerationAtom: atom(1),
-        hasOcrAccessAtom: atom(false),
         hasSearchIndexAccessAtom: atom(() => access.search),
         cloudProductNameAtom: atom('Beaver Pro'),
         cloudBetaAtom: atom(true),

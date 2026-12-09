@@ -46,7 +46,7 @@ const profile = (id = "a") =>
             user_id: id,
             data_version: 1,
             excluded_libraries: [],
-            has_ocr_access: true,
+            ocr_max_pages: 50,
         },
         model_configs: [],
         required_data_version: 1,
@@ -241,7 +241,7 @@ describe("instance account ownership", () => {
             await load();
             setPref("backgroundProcessingEnabled", true);
             const entitled = profile();
-            entitled.profile.has_ocr_access = ocr;
+            entitled.profile.ocr_max_pages = ocr ? 50 : null;
             entitled.profile.has_search_index_access = search;
             mocks.profile.mockResolvedValue(entitled);
             await account.refresh();
@@ -255,7 +255,7 @@ describe("instance account ownership", () => {
             // The cloud consent never stands in for the OCR upload consent.
             expect(Zotero.Beaver.ocrConsented).toBe(false);
             const lost = profile();
-            lost.profile.has_ocr_access = false;
+            lost.profile.ocr_max_pages = null;
             lost.profile.has_search_index_access = false;
             mocks.profile.mockResolvedValue(lost);
             await account.refresh();
@@ -267,7 +267,6 @@ describe("instance account ownership", () => {
     it("publishes OCR on read from the backend: entitlement, page limit and upload consent", async () => {
         await load();
         const entitled = profile();
-        entitled.profile.has_ocr_access = true;
         entitled.profile.ocr_max_pages = 300;
         entitled.profile.ocr_consent = null;
         mocks.profile.mockResolvedValue(entitled);
@@ -295,7 +294,7 @@ describe("instance account ownership", () => {
         // A failed write leaves the stored answer.
         expect(Zotero.Beaver.ocrConsented).toBe(true);
 
-        const withoutAccess = { ...accepted, profile: { ...accepted.profile, has_ocr_access: false } };
+        const withoutAccess = { ...accepted, profile: { ...accepted.profile, ocr_max_pages: null } };
         mocks.profile.mockResolvedValue(withoutAccess);
         await account.refresh();
         expect(Zotero.Beaver.ocrConsented).toBe(false);
