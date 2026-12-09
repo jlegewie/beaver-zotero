@@ -471,6 +471,38 @@ export interface WSZoteroDocumentRequest extends WSBaseEvent {
      * mode only); any other version fails with `unsupported_schema_version`.
      */
     schema_version?: string | null;
+    /**
+     * How a read of a scan that needs OCR waits. `handoff`: answer at once
+     * with `ocr_pending` and its `ocr_job_id`; the backend then waits outside
+     * this request with `ocr_wait_request` and fetches again. `none`: start
+     * OCR if needed but never wait. Absent (older backends): wait inside this
+     * request, within its deadline.
+     */
+    ocr_wait?: 'handoff' | 'none' | null;
+}
+
+/**
+ * Request from backend to wait for the OCR of a scan that a document read
+ * answered with `ocr_pending`. The plugin answers `running` at its deadline.
+ */
+export interface WSOcrWaitRequest extends WSBaseEvent {
+    event: 'ocr_wait_request';
+    request_id: string;
+    /** The `ocr_job_id` of the `ocr_pending` document response. */
+    ocr_job_id: string;
+    timeout_seconds: number;
+}
+
+export interface WSOcrWaitResponse {
+    type: 'ocr_wait';
+    request_id: string;
+    ocr_job_id: string;
+    /**
+     * `done`: the OCR job ended (text prepared, failed, or stopped), so the
+     * document can be fetched again. `running`: still going at the deadline.
+     * `not_found`: the id names no OCR job this plugin can wait on.
+     */
+    status: 'done' | 'running' | 'not_found';
 }
 
 /** Request from backend to render attachment pages as images */
@@ -1090,6 +1122,7 @@ export type ZoteroDocumentErrorCode =
     | 'file_permission_denied' // The OS refused Zotero access to the local file (folder permissions, file lock)
     | 'encrypted'           // PDF is password-protected
     | 'no_text_layer'       // PDF needs OCR
+    | 'ocr_pending'         // OCR started for a scan; wait with `ocr_wait_request` (only for `ocr_wait: 'handoff'`)
     | 'invalid_pdf'         // Invalid/corrupted PDF
     | 'empty_document'      // PDF opened but has no readable pages
     | 'pdf_too_complex'     // PDF exhausted the parser's memory
@@ -1253,6 +1286,8 @@ export interface WSZoteroDocumentResponse {
     total_pages?: number | null;
     error?: string | null;
     error_code?: ZoteroDocumentErrorCode | null;
+    /** The OCR job to wait for, on an `ocr_pending` response. */
+    ocr_job_id?: string | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Where the request spent its time in the plugin (PDF success responses). */

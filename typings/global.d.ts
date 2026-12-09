@@ -568,17 +568,17 @@ declare namespace Zotero {
             | import("../src/services/backgroundProcessing/newItemWatcher").NewItemWatcher
             | undefined;
 
-        /**
-         * OCR entitlement with the cloud-preparation consent, published by the
-         * instance account. Gates background OCR.
-         */
+        /** Gates background OCR, which is off: always false. */
         let hasOcrAccess: boolean | undefined;
 
-        /**
-         * OCR entitlement alone, published by the instance account. Gates OCR
-         * that a read of a scan starts.
-         */
+        /** Backend OCR entitlement, published by the instance account. */
         let hasOcrEntitlement: boolean | undefined;
+
+        /** The user accepted the OCR upload consent (stored on the backend). */
+        let ocrConsented: boolean | undefined;
+
+        /** Most pages a scan may have for OCR; null without OCR access. */
+        let ocrMaxPages: number | null | undefined;
 
         /** Completion signals for attachments' OCR jobs, which reads wait on. */
         const ocrCompletions:

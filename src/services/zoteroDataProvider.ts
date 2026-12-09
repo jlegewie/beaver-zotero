@@ -2,6 +2,7 @@ import { handleDuplicatesRequest } from './duplicates/discovery';
 import { handleArtifactRequest, artifactFailure } from './artifacts/artifactProvider';
 import type { OperationContext } from './agentDataProvider/operationContext';
 import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
+import { handleOcrWaitRequest, ocrWaitResponse } from './agentDataProvider/handleOcrWaitRequest';
 /**
  * Zotero implementation of the agent data-provider map.
  *
@@ -69,6 +70,10 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
         job_wait_request: {
             handle: (event, context) => handleJobWaitRequest(event, context),
             errorResponse: (event) => jobWaitFailure(event),
+        },
+        ocr_wait_request: {
+            handle: (event, context) => handleOcrWaitRequest(event, context),
+            errorResponse: (event) => ocrWaitResponse(event, 'running'),
         },
         zotero_document_request: {
             handle: (event, context) => handleZoteroDocumentRequest(event, {

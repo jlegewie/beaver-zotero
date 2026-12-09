@@ -127,7 +127,6 @@ export const validateItemAtom = atom(
                 searchableLibraryIds: get(searchableLibraryIdsAtom),
                 supportsVision: supportsVision(get),
                 canHandleOCRLocally: canHandleOCRLocally(get),
-                canRunOcr: Zotero.Beaver?.hasOcrEntitlement === true,
             };
             
             if (item.isAttachment() && item.attachmentContentType === 'text/html') await loadTableItemFields([item]);
@@ -248,7 +247,6 @@ export const validateRegularItemAtom = atom(
                 searchableLibraryIds: get(searchableLibraryIdsAtom),
                 supportsVision: supportsVision(get),
                 canHandleOCRLocally: canHandleOCRLocally(get),
-                canRunOcr: Zotero.Beaver?.hasOcrEntitlement === true,
             };
             const result = await itemValidationManager.validateRegularItem(item, regularItemOptions);
             

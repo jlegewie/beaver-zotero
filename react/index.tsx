@@ -55,6 +55,7 @@ import { eventManager } from './events/eventManager';
 import { useAuth } from './hooks/useAuth';
 import { useBackgroundProcessingStatus } from './hooks/useBackgroundProcessingStatus';
 import { useBackgroundProcessingWelcome } from './hooks/useBackgroundProcessingWelcome';
+import { useOcrConsentPrompt } from './hooks/useOcrConsentPrompt';
 import { useBackgroundWorkerStatus } from './hooks/useBackgroundWorkerStatus';
 import { useContextMenuActionHandler } from './hooks/useContextMenuActionHandler';
 import { useEmbeddingIndex } from './hooks/useEmbeddingIndex';
@@ -215,6 +216,7 @@ const GlobalContextInitializer = () => {
     useBackgroundWorkerStatus();
 
     useBackgroundProcessingWelcome();
+    useOcrConsentPrompt();
 
     // Table fills a chat waits on: the waiting window resumes the run with the result.
     React.useEffect(() => watchJobCalls(), []);

@@ -1829,7 +1829,7 @@ describe('BackgroundExtractor', () => {
 
         it('runs only read tickets without the cloud-preparation consent', async () => {
             (Zotero as any).Beaver.hasOcrAccess = false;
-            (Zotero as any).Beaver.hasOcrEntitlement = true;
+            (Zotero as any).Beaver.hasOcrEntitlement = true; (Zotero as any).Beaver.ocrConsented = true;
             await enqueueOcr('BACKFILL', false);
             await enqueueOcr('READREAD', true);
             const { BackgroundExtractor } = await loadProcessor();
@@ -1850,7 +1850,7 @@ describe('BackgroundExtractor', () => {
         });
 
         it('keeps a running read ticket when the consent is withdrawn, and stops it with the entitlement', async () => {
-            (Zotero as any).Beaver.hasOcrEntitlement = true;
+            (Zotero as any).Beaver.hasOcrEntitlement = true; (Zotero as any).Beaver.ocrConsented = true;
             await enqueueOcr('READREAD', true);
             const { BackgroundExtractor } = await loadProcessor();
             const proc = new BackgroundExtractor();

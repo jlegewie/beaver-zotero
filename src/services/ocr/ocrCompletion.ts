@@ -37,6 +37,9 @@ interface PendingSignal {
     waiters: number;
 }
 
+/** How long a settlement is remembered for a wait that starts after it. */
+const SETTLED_RETENTION_MS = 10 * 60_000;
+
 function attachmentKey(libraryId: number, zoteroKey: string): string {
     return `${libraryId}-${zoteroKey}`;
 }
@@ -50,6 +53,8 @@ export class OcrCompletionSignals {
      * the retry's backoff.
      */
     private readonly transientFailures = new Set<string>();
+    /** Each attachment's last OCR settlement and when, for reads that come after it. */
+    private readonly lastSettled = new Map<string, { at: number; settlement: OcrJobSettlement }>();
 
     /**
      * Wait for the attachment's OCR job to settle, at most `timeoutMs`. Never
@@ -100,6 +105,7 @@ export class OcrCompletionSignals {
         const key = attachmentKey(libraryId, zoteroKey);
         if (settlement.kind === 'transient') this.transientFailures.add(key);
         else this.transientFailures.delete(key);
+        this.recordSettled(key, settlement);
         const entry = this.pending.get(key);
         if (!entry) return;
         this.pending.delete(key);
@@ -111,8 +117,29 @@ export class OcrCompletionSignals {
         for (const [key, entry] of [...this.pending]) {
             if (inScope(entry.libraryId)) continue;
             this.pending.delete(key);
+            this.recordSettled(key, settlement);
             entry.resolve(settlement);
         }
+    }
+
+    /** True when the attachment's OCR job settled at or after `since`. */
+    settledSince(libraryId: number, zoteroKey: string, since: number): boolean {
+        return (this.lastSettled.get(attachmentKey(libraryId, zoteroKey))?.at ?? -1) >= since;
+    }
+
+    /** The attachment's OCR settlement within the last `withinMs`, if any. */
+    recentSettlement(libraryId: number, zoteroKey: string, withinMs: number): OcrJobSettlement | null {
+        const last = this.lastSettled.get(attachmentKey(libraryId, zoteroKey));
+        return last && Date.now() - last.at <= withinMs ? last.settlement : null;
+    }
+
+    private recordSettled(key: string, settlement: OcrJobSettlement): void {
+        const now = Date.now();
+        // Only reads shortly after a settlement look these up.
+        for (const [other, last] of this.lastSettled) {
+            if (now - last.at > SETTLED_RETENTION_MS) this.lastSettled.delete(other);
+        }
+        this.lastSettled.set(key, { at: now, settlement });
     }
 
     /** A new OCR attempt for the attachment started. */

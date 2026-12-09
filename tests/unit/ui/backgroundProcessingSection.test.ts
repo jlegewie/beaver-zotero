@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
 import { afterEach, expect, it, vi } from 'vitest';
 import { backgroundProcessingStatusAtom, type BackgroundProcessingStatus } from '../../../react/atoms/backgroundProcessing';
-import { cloudConsentAtom, hasOcrAccessAtom, hasSearchIndexAccessAtom } from '../../../react/atoms/profile';
+import { cloudConsentAtom, hasOcrAccessAtom, hasSearchIndexAccessAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile';
 import BackgroundProcessingSection from '../../../react/components/preferences/BackgroundProcessingSection';
 
 const { refresh, prefs, prepareCache, access } = vi.hoisted(() => ({
@@ -21,6 +21,8 @@ vi.mock('../../../react/atoms/profile', async () => {
         cloudConsentAtom: atom('pending'),
         accountGenerationAtom: atom(1),
         hasOcrAccessAtom: atom(false),
+        ocrOnReadStateAtom: atom<'on' | 'needs_consent' | 'unavailable'>('unavailable'),
+        ocrMaxPagesAtom: atom<number | null>(500),
         hasSearchIndexAccessAtom: atom((get) => get(searchOverride) ?? access.search,
             (_get, set, value: boolean) => set(searchOverride, value)),
         cloudProductNameAtom: atom('Beaver Search'),
@@ -710,17 +712,35 @@ it.each(['pending', 'declined', 'accepted'] as const)('locks accepted cloud prep
     });
 });
 
-it('names only the entitled features in the locked description', async () => {
+it('locks background processing for full-text search only; OCR access does not lock it', async () => {
     const store = createStore();
     store.set(cloudConsentAtom, 'accepted');
     store.set(hasOcrAccessAtom as any, true);
     await withView(store, async container => {
         expect(container.textContent).toContain('Process Files in the Background');
-        expect(container.textContent).toContain('Required for OCR of scans ahead of time.');
-        expect(container.textContent).not.toContain('full-text search');
-        expect((container.querySelector('input[type="checkbox"]') as HTMLInputElement).disabled).toBe(true);
+        expect(container.textContent).not.toContain('Required for');
+        expect((container.querySelector('input[aria-label="Process files in the background"]') as HTMLInputElement).disabled).toBe(false);
         await act(async () => store.set(hasSearchIndexAccessAtom as any, true));
         expect(container.textContent).toContain('Keep Full-Text Search Up to Date');
-        expect(container.textContent).toContain('Required for full-text search and OCR of scans ahead of time.');
+        expect(container.textContent).toContain('Required for full-text search.');
+    });
+});
+
+it('offers "Read scanned PDFs" to accounts that may OCR and saves the answer on the backend', async () => {
+    const updateOcrConsent = vi.fn(async () => undefined);
+    (Zotero.Beaver as any).account = { ...(Zotero.Beaver as any).account, updateOcrConsent };
+    const store = createStore();
+    await withView(store, async container => {
+        expect(container.textContent).not.toContain('Read scanned PDFs');
+        await act(async () => store.set(ocrOnReadStateAtom as any, 'needs_consent'));
+        expect(container.textContent).toContain('Read scanned PDFs');
+        expect(container.textContent).toContain('with up to 500 pages');
+        expect(container.textContent).toContain('Powered by Datalab');
+        const toggle = container.querySelector('input[aria-label="Read scanned PDFs"]') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+        await act(async () => toggle.click());
+        expect(updateOcrConsent).toHaveBeenCalledWith(true);
+        await act(async () => store.set(ocrOnReadStateAtom as any, 'on'));
+        expect((container.querySelector('input[aria-label="Read scanned PDFs"]') as HTMLInputElement).checked).toBe(true);
     });
 });

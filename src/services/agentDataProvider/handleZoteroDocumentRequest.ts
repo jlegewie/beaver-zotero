@@ -754,24 +754,37 @@ export async function handleZoteroDocumentRequest(
         });
         let result = await extractPdf();
 
-        // A scan: start OCR and wait for it within the request's deadline,
-        // holding no worker while waiting, then serve the prepared text.
+        // A scan: start OCR and wait for it, holding no worker while waiting,
+        // then serve the prepared text. With `ocr_wait: 'handoff'` the backend
+        // waits outside this request instead; with `none` nobody waits; an
+        // older backend (no `ocr_wait`) waits here, within the deadline.
         let scanStatus: string | null = null;
         if (isScanResult(result)) {
+            // The OCR text is cached at the current schema version only.
+            const currentVersion = isCurrentExtractionSchemaVersion('pdf', request.schema_version);
+            const handoff = request.ocr_wait === 'handoff' && currentVersion;
             const preparation = await prepareScanForRead({
                 item: resolvedItem,
                 pageCount: result.pageCount,
-                // The OCR text is cached at the current schema version only.
-                waitMs: isCurrentExtractionSchemaVersion('pdf', request.schema_version)
+                // In-request wait, or the bound on confirming a hand-off.
+                waitMs: currentVersion && (!request.ocr_wait || handoff)
                     ? ocrReadWaitMs({ startedAt: requestStartedAt, timeoutSeconds: timeout.timeoutSeconds })
                     : 0,
                 signals: [timeout.signal, ...(options.waitSignals ?? [])],
+                handoff,
+                afterHandoff: request.ocr_wait === 'none',
             });
             // Named by its id, so the backend's read tools pass the OCR status
             // to the model instead of their generic scan guidance.
-            if (preparation.started) {
+            if (preparation.detailed) {
                 scanStatus = `The id '${modelObjectId(resolvedItem.libraryID, resolvedItem.key)}' `
                     + `is a scanned PDF without a text layer. ${preparation.message}`;
+            }
+            if (preparation.pendingJobId && scanStatus) {
+                return {
+                    ...errorResponse(scanStatus, 'ocr_pending', result.pageCount, 'pdf'),
+                    ocr_job_id: preparation.pendingJobId,
+                };
             }
             if (preparation.reread) result = await extractPdf();
         }

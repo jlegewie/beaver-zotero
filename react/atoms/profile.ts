@@ -170,6 +170,28 @@ export const hasOcrAccessAtom = selectAtom(
     (profile: SafeProfileWithPlan | null) => profile?.has_ocr_access ?? false,
 );
 
+/** Most pages a scan may have for OCR; null without OCR access. */
+export const ocrMaxPagesAtom = selectAtom(
+    profileWithPlanAtom,
+    (profile: SafeProfileWithPlan | null) => profile?.ocr_max_pages ?? null,
+);
+
+/** The user's answer to the OCR upload consent (stored on the backend); null until asked. */
+export const ocrConsentAtom = selectAtom(
+    profileWithPlanAtom,
+    (profile: SafeProfileWithPlan | null) => profile?.ocr_consent ?? null,
+);
+
+/**
+ * Whether Beaver reads scanned PDFs with OCR: `on`, `needs_consent` (the
+ * account may, the user has not accepted the upload consent) or `unavailable`.
+ */
+export type OcrOnReadState = 'on' | 'needs_consent' | 'unavailable';
+export const ocrOnReadStateAtom = atom<OcrOnReadState>((get) => {
+    if (!get(hasOcrAccessAtom) || get(ocrMaxPagesAtom) === null) return 'unavailable';
+    return get(ocrConsentAtom) === 'accepted' ? 'on' : 'needs_consent';
+});
+
 /** Backend-computed cloud search-index entitlement. */
 export const hasSearchIndexAccessAtom = selectAtom(
     profileWithPlanAtom,

@@ -4,8 +4,8 @@
  * The enqueue path is gated by the searchable-library scope, the OCR access
  * mirror, and the terminal failure table, so an excluded library is never read
  * or processed and unsupported scans do not keep requeueing work. Tickets for a
- * read (`onRead`) need only the OCR entitlement; every other ticket also needs
- * the cloud-preparation consent that `hasOcrAccess` includes.
+ * read (`onRead`) need the OCR entitlement and upload consent; other tickets
+ * are background OCR, which is off.
  *
  * Bundle-neutral (no Supabase / React imports): reaches the queue and the
  * entitlement mirror through `Zotero.Beaver`, so it runs on both the hot
@@ -43,8 +43,8 @@ export interface MaybeEnqueueOcrArgs {
     prepareCache?: boolean;
     /**
      * The ticket serves a read of this attachment. It is gated by the OCR
-     * entitlement alone, not by the cloud-preparation consent, and is always
-     * on-demand, interactive work (`priority` and `requestContext` are ignored).
+     * entitlement and upload consent, and is always on-demand, interactive
+     * work (`priority` and `requestContext` are ignored).
      */
     onRead?: boolean;
 }
@@ -58,10 +58,14 @@ export type OcrTicketResult =
     /** No ticket: OCR access, the library scope or the file hash is missing. */
     | { status: 'skipped'; reason: 'no_access' | 'out_of_scope' | 'unavailable' };
 
-/** Whether OCR may run for a ticket of this kind right now. */
+/**
+ * Whether OCR may run for a ticket of this kind right now. A read's ticket
+ * needs the OCR entitlement and the OCR upload consent; background OCR is off
+ * (`hasOcrAccess` stays false).
+ */
 export function hasOcrAccessFor(onRead: boolean): boolean {
     return onRead
-        ? Zotero.Beaver?.hasOcrEntitlement === true
+        ? Zotero.Beaver?.hasOcrEntitlement === true && Zotero.Beaver?.ocrConsented === true
         : Zotero.Beaver?.hasOcrAccess === true;
 }
 

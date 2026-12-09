@@ -69,6 +69,7 @@ const EXPECTED_EVENTS = [
     'list_libraries_request',
     'read_note_request',
     'job_wait_request',
+    'ocr_wait_request',
     'agent_action_validate',
     'agent_action_execute',
 ];

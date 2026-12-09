@@ -81,10 +81,14 @@ class Addon {
     public processingReconciler?: ReconcilerService;
     public newItemWatcher?: NewItemWatcher;
     public pluginVersion?: typeof version;
-    /** OCR entitlement with cloud-preparation consent; gates background OCR. */
+    /** Gates background OCR, which is off: always false. */
     public hasOcrAccess: boolean = false;
-    /** OCR entitlement alone; gates OCR that a read of a scan starts. */
+    /** Backend OCR entitlement. */
     public hasOcrEntitlement: boolean = false;
+    /** The user accepted the OCR upload consent (stored on the backend). */
+    public ocrConsented: boolean = false;
+    /** Most pages a scan may have for OCR; null without OCR access. */
+    public ocrMaxPages: number | null = null;
     /** Completion signals for attachments' OCR jobs, which reads wait on. */
     public readonly ocrCompletions = new OcrCompletionSignals();
     /** Instance-owned cloud search-index entitlement */

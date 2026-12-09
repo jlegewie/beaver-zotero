@@ -400,9 +400,9 @@ it.each(['normal', 'same-priority', 'insert-race'])('persists semantic promotion
 });
 
 describe('OCR tickets for reads', () => {
-    it('queues a read ticket on the entitlement alone, without the cloud-preparation consent', async () => {
+    it('queues a read ticket on the entitlement and OCR upload consent, without the cloud-preparation consent', async () => {
         setupBeaver(false);
-        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
         expect(await requestOcrTicket({ ...args(), onRead: true, priority: OCR_PRIORITY_BACKFILL, requestContext: 'backfill' }))
             .toEqual({ status: 'queued' });
         expect(enqueueBackgroundJob).toHaveBeenCalledWith(expect.objectContaining({
@@ -411,9 +411,17 @@ describe('OCR tickets for reads', () => {
         }));
     });
 
-    it('does not queue a background ticket without the consent', async () => {
+    it('does not queue a read ticket without the OCR upload consent', async () => {
         setupBeaver(false);
         (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).ocrConsented = false;
+        expect(await requestOcrTicket({ ...args(), onRead: true })).toEqual({ status: 'skipped', reason: 'no_access' });
+        expect(promote).not.toHaveBeenCalled();
+    });
+
+    it('does not queue a background ticket without the consent', async () => {
+        setupBeaver(false);
+        (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
         expect(await requestOcrTicket(args())).toEqual({ status: 'skipped', reason: 'no_access' });
         expect(enqueueBackgroundJob).not.toHaveBeenCalled();
     });
@@ -427,7 +435,7 @@ describe('OCR tickets for reads', () => {
 
     it('keeps an excluded library out of read tickets', async () => {
         setupBeaver(false);
-        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
         (Zotero.Beaver as any).searchableLibraryIds = [2];
         const item = makeItem();
         let hashed = false;
@@ -440,7 +448,7 @@ describe('OCR tickets for reads', () => {
 
     it('reports a recorded permanent failure with its reason', async () => {
         setupBeaver(false);
-        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
         isPermFailed.mockResolvedValue(true);
         expect(await requestOcrTicket({ ...args(), onRead: true }))
             .toEqual({ status: 'failed', reason: 'OCR produced no usable text layer' });
@@ -449,7 +457,7 @@ describe('OCR tickets for reads', () => {
 
     it.each(['existing', 'insert-race'])('marks an %s backfill ticket as a read ticket', async (scenario) => {
         setupBeaver(false);
-        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
         const connection = new MockDBConnection();
         const db = new BeaverDB(connection);
         try {
@@ -513,7 +521,7 @@ function setupBeaverDb(db: BeaverDB) {
 
 it('enqueues a new ticket when the existing one retires during promotion', async () => {
     setupBeaver(false);
-    (Zotero.Beaver as any).hasOcrEntitlement = true;
+    (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
     const connection = new MockDBConnection();
     const db = new BeaverDB(connection);
     try {

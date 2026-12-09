@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
+    ocrConsent: vi.fn(),
     profile: vi.fn(),
     exclusion: vi.fn(),
     preference: vi.fn(),
@@ -10,6 +11,7 @@ vi.mock("@beaver/agent-core/transport/clients/accountService", () => ({
     accountService: {
         getProfileWithPlan: mocks.profile,
         updateExcludedLibraries: mocks.exclusion,
+        updateOcrConsent: mocks.ocrConsent,
         updatePreference: mocks.preference,
     },
 }));
@@ -213,31 +215,28 @@ describe("instance account ownership", () => {
         expect(sdk.auth.signOut).not.toHaveBeenCalled();
     });
 
-    it("consent covers the second feature and rejects a previous account's open prompt", async () => {
+    it("cloud consent belongs to its account and rejects a previous account's open prompt", async () => {
         await load();
         const granted = profile();
-        granted.profile.has_ocr_access = true;
-        granted.profile.has_search_index_access = false;
+        granted.profile.has_search_index_access = true;
         mocks.profile.mockResolvedValue(granted);
         await account.refresh();
         const generation = account.getGeneration();
         account.setCloudConsent(true, generation);
-        granted.profile.has_search_index_access = true;
-        await account.refresh();
         expect(Zotero.Beaver.hasSearchIndexAccess).toBe(true);
         event("SIGNED_IN", session("b"));
         await account.refresh();
         account.setCloudConsent(true, generation);
         expect(account.getSnapshot().cloudConsent).toBe("pending");
-        expect(Zotero.Beaver.hasOcrAccess).toBe(false);
+        expect(Zotero.Beaver.hasSearchIndexAccess).toBe(false);
         event("SIGNED_IN", session("a"));
         await account.refresh();
         expect(account.getSnapshot().cloudConsent).toBe("accepted");
-        expect(Zotero.Beaver.hasOcrAccess).toBe(true);
+        expect(Zotero.Beaver.hasSearchIndexAccess).toBe(true);
     });
 
     it.each([[false, false], [true, false], [false, true], [true, true]])(
-        "requires account consent for OCR=%s search=%s, including local processing users",
+        "cloud consent covers full-text search only (OCR=%s search=%s); background OCR stays off",
         async (ocr, search) => {
             await load();
             setPref("backgroundProcessingEnabled", true);
@@ -246,27 +245,62 @@ describe("instance account ownership", () => {
             entitled.profile.has_search_index_access = search;
             mocks.profile.mockResolvedValue(entitled);
             await account.refresh();
-            expect(Zotero.Beaver.hasOcrAccess).toBe(false);
             expect(Zotero.Beaver.hasSearchIndexAccess).toBe(false);
             account.setCloudConsent(false, account.getGeneration());
-            expect(account.getSnapshot().cloudConsent).toBe(ocr || search ? "declined" : "pending");
+            expect(account.getSnapshot().cloudConsent).toBe(search ? "declined" : "pending");
             account.setCloudConsent(true, account.getGeneration());
-            expect(Zotero.Beaver.hasOcrAccess).toBe(ocr);
             expect(Zotero.Beaver.hasSearchIndexAccess).toBe(search);
-            await account.refresh();
-            expect(Zotero.Beaver.hasSearchIndexAccess).toBe(search);
+            expect(Zotero.Beaver.hasOcrAccess).toBe(false);
+            expect(Zotero.Beaver.hasOcrEntitlement).toBe(ocr);
+            // The cloud consent never stands in for the OCR upload consent.
+            expect(Zotero.Beaver.ocrConsented).toBe(false);
             const lost = profile();
             lost.profile.has_ocr_access = false;
             lost.profile.has_search_index_access = false;
             mocks.profile.mockResolvedValue(lost);
             await account.refresh();
-            expect(Zotero.Beaver.hasOcrAccess).toBe(false);
-            mocks.profile.mockResolvedValue(entitled);
-            await account.refresh();
-            expect(Zotero.Beaver.hasOcrAccess).toBe(ocr);
-            expect(Zotero.Beaver.hasSearchIndexAccess).toBe(search);
+            expect(Zotero.Beaver.hasOcrEntitlement).toBe(false);
+            expect(Zotero.Beaver.hasSearchIndexAccess).toBe(false);
         },
     );
+
+    it("publishes OCR on read from the backend: entitlement, page limit and upload consent", async () => {
+        await load();
+        const entitled = profile();
+        entitled.profile.has_ocr_access = true;
+        entitled.profile.ocr_max_pages = 300;
+        entitled.profile.ocr_consent = null;
+        mocks.profile.mockResolvedValue(entitled);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(true);
+        expect(Zotero.Beaver.ocrMaxPages).toBe(300);
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+
+        let resolveWrite!: () => void;
+        mocks.ocrConsent.mockImplementationOnce(() => new Promise<{ message: string }>((resolve) => {
+            resolveWrite = () => resolve({ message: "ok" });
+        }));
+        const accepted = { ...entitled, profile: { ...entitled.profile, ocr_consent: "accepted" } };
+        mocks.profile.mockResolvedValue(accepted);
+        const write = account.updateOcrConsent(true);
+        // The consent takes effect only once the backend stored it.
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+        expect(mocks.ocrConsent).toHaveBeenCalledWith(true);
+        resolveWrite();
+        await write;
+        expect(Zotero.Beaver.ocrConsented).toBe(true);
+
+        mocks.ocrConsent.mockRejectedValueOnce(new Error("offline"));
+        await expect(account.updateOcrConsent(false)).rejects.toThrow("offline");
+        // A failed write leaves the stored answer.
+        expect(Zotero.Beaver.ocrConsented).toBe(true);
+
+        const withoutAccess = { ...accepted, profile: { ...accepted.profile, has_ocr_access: false } };
+        mocks.profile.mockResolvedValue(withoutAccess);
+        await account.refresh();
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+        expect(Zotero.Beaver.ocrMaxPages).toBeNull();
+    });
 
     it("starts one SDK listener and hydrates subscribers without an update gap", async () => {
         account.start();

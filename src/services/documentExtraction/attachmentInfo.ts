@@ -15,7 +15,7 @@ import { libraryRefForLibraryID, modelObjectId } from '../../utils/libraryIdenti
 import { safeAttachmentFilename } from '../../utils/attachmentFiles';
 import { createAbortController } from '../../utils/abortController';
 import { MAX_INTERACTIVE_PDF_TIMEOUT_SECONDS } from '../agentDataProvider/timeout';
-import { scanStatusReason } from '../ocr/ocrOnRead';
+import { scanAttachmentStatus } from '../ocr/ocrOnRead';
 
 export interface AttachmentInfoOptions {
     parentItemId?: string | null;
@@ -144,9 +144,10 @@ function isRemoteAccessAvailable(item: Zotero.Item): boolean {
     return getPref('accessRemoteFiles') && isAttachmentAvailableRemotely(item);
 }
 
-function statusFromCachedPdf(
+async function statusFromCachedPdf(
     record: { errorCode: string | null; pageCount: number | null },
-): Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'> {
+    attachment: Zotero.Item,
+): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>> {
     if (record.errorCode === 'encrypted') {
         return { page_count: null, status: 'unreadable', status_code: 'pdf_encrypted' };
     }
@@ -154,7 +155,7 @@ function statusFromCachedPdf(
         return { page_count: null, status: 'unreadable', status_code: 'pdf_invalid' };
     }
     if (record.errorCode === 'no_text_layer') {
-        return { page_count: record.pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: scanStatusReason() };
+        return scanAttachmentStatus(attachment.libraryID, attachment.key, record.pageCount);
     }
     return { page_count: record.pageCount, status: 'readable' };
 }
@@ -246,7 +247,7 @@ async function resolvePdfInfo(
             // Only consume PDF-shaped rows: an EPUB row's null errorCode/pageCount
             // would otherwise read as a readable PDF with unknown pages.
             if (cached && cached.contentKind === 'pdf') {
-                const pdfStatus = statusFromCachedPdf(cached);
+                const pdfStatus = await statusFromCachedPdf(cached, attachment);
                 return pdfStatus;
             }
         } catch (error) {
@@ -333,7 +334,7 @@ async function resolvePdfInfo(
         );
         if (ocrAnalysis.needsOCR) {
             await cache?.putErrorMetadata({ item: attachment, filePath: availability.filePath, sourceSizeBytes, contentType: availability.contentType, errorCode: 'no_text_layer', pageCount, pageLabels, pages: pages ?? null });
-            return { page_count: pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: scanStatusReason() };
+            return scanAttachmentStatus(attachment.libraryID, attachment.key, pageCount);
         }
 
         await cache?.putMetadata({

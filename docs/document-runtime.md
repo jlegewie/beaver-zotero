@@ -28,16 +28,20 @@ individual operations within those jobs and interactive requests. The existing
 idle, sync, priority, startup-delay, busy,
 preference, access and entitlement gates still apply with zero main windows.
 
-A read that finds a scan starts OCR itself. It queues (or joins) the
+A read that finds a scan starts OCR itself; background OCR is off. Whether
+OCR may read a scan is one rule (`scanOcrEligibility`): the backend's OCR
+entitlement and page limit (`has_ocr_access`, `ocr_max_pages`), the OCR upload
+consent the backend stores (`ocr_consent`), and the library scope. Attachment
+status reports an eligible scan as readable. The read queues (or joins) the
 attachment's on-demand OCR ticket, marked `on_read`, and waits on the
 attachment's completion signal (`addon.ocrCompletions`), which the dispatcher
-settles when the job leaves the queue. The wait holds no MuPDF worker, MuPDF
-lane or queue slot, and ends at `OCR_READ_WAIT_BUDGET_MS`, before the request's
-own deadline, or when the run stops; the job keeps running and a later read
-finds the text cached or joins the same wait. Read tickets need only the OCR
-entitlement (`hasOcrEntitlement`) and the library scope. Background OCR also
-needs the cloud-preparation consent (`hasOcrAccess`) and background processing;
-without the consent, the OCR lane claims only read tickets.
+settles when the job leaves the queue or fails transiently. The wait holds no
+MuPDF worker, MuPDF lane or queue slot. With `ocr_wait: 'handoff'` the read
+answers at once with `ocr_pending` and the backend waits through
+`ocr_wait_request`, outside the document request and its PDF permit, then
+fetches again with `ocr_wait: 'none'`. Without `ocr_wait` (older backends, table
+fills) the read waits itself, up to `OCR_READ_WAIT_BUDGET_MS` and before its own
+deadline. The OCR job keeps running when a wait ends.
 
 The instance also owns metadata embedding scans and their item observer,
 remote-reference sweeps, exclusion cleanup, notification claims and background

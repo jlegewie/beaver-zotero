@@ -345,7 +345,9 @@ export class OcrExecutor implements JobExecutor {
         }
 
         logger(`OcrExecutor: ${job.sourceKey} requesting OCR (pages=${job.pageCount})`, 3);
-        const requestResult = await ocrApiClient.requestOcr(job.fileHash, job.pageCount, requestContext);
+        const requestResult = await ocrApiClient.requestOcr(
+            job.fileHash, job.pageCount, requestContext, this.onReadJobs.has(ctx),
+        );
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         return this.resolveToReadyGetUrl(requestResult, job, ctx, recordId);
     }

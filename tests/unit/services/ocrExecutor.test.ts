@@ -196,11 +196,11 @@ describe('OcrExecutor', () => {
 
     it('runs a read ticket on the OCR entitlement alone, as interactive work', async () => {
         Zotero.Beaver.hasOcrAccess = false;
-        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).hasOcrEntitlement = true; (Zotero.Beaver as any).ocrConsented = true;
         api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/get' });
         const onRead = { ...record, payload: { ...record.payload, request_context: 'interactive', on_read: true } } as any;
         expect(await executor.execute(onRead, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive', true);
     });
 
     it('does not run a read ticket without the OCR entitlement', async () => {
@@ -296,7 +296,7 @@ describe('OcrExecutor', () => {
 
         const outcome = await executor.execute(record, ctx);
 
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false);
         expect(mockedGet).toHaveBeenCalledWith('https://gcs/get', expect.anything());
         expect(mockedPut).not.toHaveBeenCalled();
         expect(ctx.runOnMuPDFWorker).toHaveBeenCalledOnce();
@@ -434,7 +434,7 @@ describe('OcrExecutor', () => {
         api.requestOcr.mockResolvedValue({ status: 'disabled' });
         await executor.execute(record, makeCtx());
         expect(recovery).toHaveBeenCalledWith(expect.objectContaining({ jobType: 'document_extract', payload: expect.objectContaining({ content_kind: 'pdf' }) }), expect.anything());
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false);
         recovery.mockRestore();
     });
 
@@ -495,7 +495,7 @@ describe('OcrExecutor', () => {
         expect(await executor.execute(record, makeCtx()))
             .toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).toHaveBeenCalledOnce();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill', false);
         recovery.mockRestore();
     });
 
@@ -512,7 +512,7 @@ describe('OcrExecutor', () => {
         expect(await executor.execute(preparation, makeCtx()))
             .toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).not.toHaveBeenCalled();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false);
         recovery.mockRestore();
     });
 
@@ -530,7 +530,7 @@ describe('OcrExecutor', () => {
 
         expect(await executor.execute(record, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
         expect(recovery).not.toHaveBeenCalled();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false);
         expect(mockedPut).not.toHaveBeenCalled();
         expect(mockedReextract).toHaveBeenCalledWith(expect.objectContaining({ expectedPageCount: 5 }));
         expect(dbStub.markAttachmentOcrDone).toHaveBeenCalledWith(expect.objectContaining({
@@ -553,7 +553,7 @@ describe('OcrExecutor', () => {
 
         expect(await executor.execute(record, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).not.toHaveBeenCalled();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'backfill', false);
         recovery.mockRestore();
     });
 
@@ -574,7 +574,7 @@ describe('OcrExecutor', () => {
 
         expect(await executor.execute(record, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_disabled' });
         expect(recovery).toHaveBeenCalledOnce();
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 3, 'backfill', false);
         recovery.mockRestore();
     });
 
@@ -840,7 +840,7 @@ describe('OcrExecutor', () => {
         // in-memory download, not the (absent) local file.
         const first = await executor.execute(record, makeCtx());
         expect(first).toEqual({ kind: 'defer', reason: 'ocr_polling' });
-        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill', false);
         expect(mockedLoad).toHaveBeenCalledOnce();
         expect((globalThis as any).IOUtils.read).not.toHaveBeenCalled();
         expect(mockedPut).toHaveBeenCalledWith('https://gcs/put', expect.any(Uint8Array), expect.anything());
@@ -871,7 +871,7 @@ describe('OcrExecutor', () => {
         const outcome = await executor.execute(backfillRecord, makeCtx());
 
         expect(outcome).toEqual({ kind: 'defer', reason: 'ocr_polling' });
-        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenCalledWith('synced999', 5, 'backfill', false);
         expect(mockedLoad).toHaveBeenCalledOnce();
     });
 
@@ -1080,7 +1080,7 @@ describe('OcrExecutor', () => {
         const promoted = { ...record, payload: { request_context: 'interactive' } };
         await ex.execute(promoted, makeCtx());
         await ex.drainTracks();
-        expect(api.requestOcr).toHaveBeenLastCalledWith('hash123', 5, 'interactive');
+        expect(api.requestOcr).toHaveBeenLastCalledWith('hash123', 5, 'interactive', false);
         api.status.mockResolvedValue({ status: 'completed', get_url: 'https://gcs/get' });
         expect(await ex.execute(promoted, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
         expect(api.requestOcr).toHaveBeenCalledTimes(2);
@@ -1093,7 +1093,7 @@ describe('OcrExecutor', () => {
         const persisted = JSON.parse(JSON.stringify({ ...record, payload: { request_context: 'interactive' } }));
         const restarted = new OcrExecutor(fakePoller as any);
         expect(await restarted.execute(persisted, makeCtx())).toEqual({ kind: 'complete', reason: 'ocr_ok' });
-        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive');
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 5, 'interactive', false);
         expect(mockedPut).not.toHaveBeenCalled();
         restarted.dispose();
     });
@@ -1152,7 +1152,7 @@ describe('OcrExecutor', () => {
         const second = await ex.execute(record, makeCtx());
 
         expect(api.requestOcr).toHaveBeenCalledTimes(2);
-        expect(api.requestOcr).toHaveBeenLastCalledWith('hashCHANGED', 5, 'backfill');
+        expect(api.requestOcr).toHaveBeenLastCalledWith('hashCHANGED', 5, 'backfill', false);
         expect(api.status.mock.calls.length).toBe(statusCallsAfterFirst);
         expect(second).toEqual({ kind: 'complete', reason: 'ocr_ok' });
     });

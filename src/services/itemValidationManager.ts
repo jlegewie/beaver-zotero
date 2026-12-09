@@ -50,8 +50,6 @@ export interface ItemValidationOptions {
     searchableLibraryIds?: number[];
     supportsVision?: boolean;
     canHandleOCRLocally?: boolean;
-    /** The account may OCR scans, which a read of a scan then starts. */
-    canRunOcr?: boolean;
 }
 
 type BasicValidationResult = Pick<ItemValidationResult, 'state' | 'reason'>;
@@ -136,12 +134,11 @@ function reasonFromAttachmentInfo(info: AttachmentInfo): string | undefined {
  */
 export function formatValidationOcrLogSuffix(
     result: Pick<ItemValidationResult, 'state' | 'statusCode'>,
-    options: Pick<ItemValidationOptions, 'supportsVision' | 'canHandleOCRLocally' | 'canRunOcr'>,
+    options: Pick<ItemValidationOptions, 'supportsVision' | 'canHandleOCRLocally'>,
 ): string {
     if (result.statusCode !== 'pdf_needs_ocr') {
         return '';
     }
-    if (result.state === 'readable' && options.canRunOcr) return ', ocr=required, admitted via ocr';
     if (result.state === 'readable' && options.canHandleOCRLocally) {
         const via = options.supportsVision ? 'vision' : 'plus-tools';
         return `, ocr=required, admitted via ${via}`;
@@ -154,7 +151,7 @@ export function formatValidationOcrLogSuffix(
  */
 export function formatRegularItemOcrLogSuffix(
     attachmentResults: Map<string, AttachmentValidationResult>,
-    options: Pick<ItemValidationOptions, 'supportsVision' | 'canHandleOCRLocally' | 'canRunOcr'>,
+    options: Pick<ItemValidationOptions, 'supportsVision' | 'canHandleOCRLocally'>,
 ): string {
     const notes: string[] = [];
     for (const [key, attResult] of attachmentResults) {
@@ -198,9 +195,6 @@ export function resultFromAttachmentInfo(
     }
     if (info.content_kind === 'image' && !options.supportsVision) {
         return blockedResult('Images require a model with vision support.', base);
-    }
-    if (info.status_code === 'pdf_needs_ocr' && options.canRunOcr) {
-        return readableResult({ ...base, reason: 'Scanned PDF: Beaver recognizes its text with OCR when it reads it.' });
     }
     if (info.status_code === 'pdf_needs_ocr' && options.canHandleOCRLocally) {
         return readableResult({

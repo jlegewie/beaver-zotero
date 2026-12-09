@@ -2,6 +2,11 @@
  * OCR on read: a read that finds a scan without a text layer starts OCR and
  * waits for it within a budget.
  *
+ * {@link scanOcrEligibility} is the one rule for which scans OCR may read:
+ * the account's OCR entitlement and page limit (set by the backend), the OCR
+ * upload consent (stored on the backend), and the library scope. Attachment
+ * status and reads both follow it, so an eligible scan reads like any file.
+ *
  * It reuses the queue's OCR ticket and executor. The read queues (or joins) the
  * attachment's on-demand ticket and awaits the attachment's completion signal,
  * holding no MuPDF worker, MuPDF lane or queue slot while it waits. When the
@@ -15,11 +20,14 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { JobOutcome } from '../backgroundQueue/jobExecutor';
 import { createAbortController } from '../../utils/abortController';
 import {
+    OCR_ENGINE_VERSION,
     OCR_READ_RESPONSE_RESERVE_MS,
     OCR_READ_WAIT_BUDGET_MS,
     OCR_SERVICE_UNAVAILABLE,
 } from './constants';
-import { hasOcrAccessFor, requestOcrTicket, type OcrTicketResult } from './enqueueOcr';
+import type { AttachmentInfo } from '@beaver/agent-core/extract/document/shared/contentKinds';
+import { isLibraryInScope } from '../libraryScope';
+import { requestOcrTicket, type OcrTicketResult } from './enqueueOcr';
 import type { OcrJobSettlement, OcrWaitResult } from './ocrCompletion';
 
 /** What a read should do after asking for OCR of a scan. */
@@ -35,23 +43,89 @@ export interface ScanReadPreparation {
      */
     message: string;
     /**
-     * OCR ran or is running for this scan, so `message` says more than the
-     * reader's generic scan guidance. False when OCR could not start.
+     * `message` says more than the reader's generic scan guidance: OCR ran or
+     * is running, or the scan is ineligible for a reason the user can act on.
      */
-    started: boolean;
+    detailed: boolean;
+    /** OCR started and the reader waits elsewhere (`ocr_wait: 'handoff'`). */
+    pendingJobId?: string;
 }
 
 const NO_ACCESS_MESSAGE = 'OCR is not available on this account, so its text cannot be read.';
 const OUT_OF_SCOPE_MESSAGE = 'OCR is not available for this library.';
+const NO_CONSENT_MESSAGE =
+    'Reading scanned PDFs with OCR is turned off. The user can turn it on in Beaver Settings → Search & Files.';
 
-/** Status reason for a scan, for attachment listings that do not start OCR. */
-export function scanStatusReason(): string {
-    return `This PDF is a scan without a text layer. ${
-        hasOcrAccessFor(true) ? 'Reading it starts OCR, which prepares its text.' : NO_ACCESS_MESSAGE}`;
+export type ScanOcrEligibility =
+    | { eligible: true }
+    | { eligible: false; reason: string; detailed: boolean };
+
+/**
+ * Whether OCR may read this scan: the one rule attachment status and reads
+ * share. `pageCount` is the scan's page count when known.
+ */
+export function scanOcrEligibility(libraryId: number, pageCount: number | null): ScanOcrEligibility {
+    const beaver = Zotero.Beaver;
+    const maxPages = beaver?.ocrMaxPages ?? null;
+    if (beaver?.hasOcrEntitlement !== true || maxPages === null) {
+        return { eligible: false, reason: NO_ACCESS_MESSAGE, detailed: false };
+    }
+    if (!isLibraryInScope(libraryId)) return { eligible: false, reason: OUT_OF_SCOPE_MESSAGE, detailed: false };
+    if (beaver.ocrConsented !== true) return { eligible: false, reason: NO_CONSENT_MESSAGE, detailed: true };
+    if (pageCount !== null && pageCount > maxPages) {
+        return {
+            eligible: false,
+            reason: `It has ${pageCount} pages, more than the ${maxPages} pages OCR accepts.`,
+            detailed: true,
+        };
+    }
+    return { eligible: true };
+}
+
+/**
+ * Status of a scan for attachment listings: readable when OCR may read it
+ * (reading it then runs OCR), otherwise unreadable with the reason, including
+ * a permanent OCR failure recorded for the attachment's current file.
+ */
+export async function scanAttachmentStatus(
+    libraryId: number,
+    zoteroKey: string,
+    pageCount: number | null,
+): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>> {
+    const eligibility = scanOcrEligibility(libraryId, pageCount);
+    const reason = eligibility.eligible
+        ? await recordedOcrFailure(libraryId, zoteroKey).then((failure) => failure && failedMessage(failure))
+        : eligibility.reason;
+    if (!reason) return { page_count: pageCount, status: 'readable' };
+    return {
+        page_count: pageCount,
+        status: 'unreadable',
+        status_code: 'pdf_needs_ocr',
+        status_reason: `This PDF is a scan without a text layer. ${reason}`,
+    };
+}
+
+/** The permanent OCR failure recorded for the attachment's file, if any. */
+async function recordedOcrFailure(libraryId: number, zoteroKey: string): Promise<string | null> {
+    const db = Zotero.Beaver?.db;
+    if (!db) return null;
+    try {
+        const state = await db.getAttachmentProcessingState(libraryId, zoteroKey);
+        if (state?.ocrStatus !== 'failed' || !state.fileHash) return null;
+        if (!await db.isDocumentProcessingPermanentlyFailed(state.fileHash, 'ocr', OCR_ENGINE_VERSION)) return null;
+        const failure = await db.getDocumentProcessingFailure(state.fileHash, 'ocr', OCR_ENGINE_VERSION);
+        return failure?.lastError ?? failure?.terminalCode ?? 'OCR failed';
+    } catch (error) {
+        logger(`scanAttachmentStatus: OCR failure lookup failed for ${libraryId}-${zoteroKey}: ${error}`, 2);
+        return null;
+    }
 }
 
 /** Copy for a read whose OCR is running past the wait. */
 export const SCAN_PREPARING_MESSAGE = 'OCR has started and is preparing its text; read it again in a minute.';
+
+/** How long after a job ended without text a read reports that outcome. */
+const RECENT_SETTLEMENT_MS = 2 * 60_000;
 
 /** Copy for a read whose OCR job failed transiently. */
 const SCAN_TEMPORARY_FAILURE_MESSAGE = 'OCR hit a temporary error; read it again later.';
@@ -67,6 +141,8 @@ const FAILURE_DESCRIPTIONS: [RegExp, string][] = [
     [/not_pdf|invalid_pdf/i, 'the file is not a valid PDF'],
     [/ocr_no_text|no usable text/i, 'OCR found no text in it'],
     [/geometry/i, 'the recognized pages did not match the original'],
+    // Repeated temporary errors count as a failure for this file too.
+    [/ocr_backend_failed|ocr_unexpected|temporar/i, 'it failed repeatedly with temporary errors'],
 ];
 
 /** Agent-facing description of a recorded permanent OCR failure. */
@@ -124,26 +200,26 @@ export function ocrReadWaitMs(deadline?: { startedAt: number; timeoutSeconds: nu
 function preparationFor(result: OcrWaitResult): ScanReadPreparation {
     switch (result.kind) {
         case 'ready':
-            return { reread: true, message: SCAN_PREPARING_MESSAGE, started: true };
+            return { reread: true, message: SCAN_PREPARING_MESSAGE, detailed: true };
         case 'failed':
-            return { reread: false, message: failedMessage(result.reason), started: true };
+            return { reread: false, message: failedMessage(result.reason), detailed: true };
         case 'ended':
             // An excluded library is not read again.
             return result.reason === 'library_excluded'
-                ? { reread: false, message: OUT_OF_SCOPE_MESSAGE, started: true }
-                : { reread: true, message: endedMessage(result.reason), started: true };
+                ? { reread: false, message: OUT_OF_SCOPE_MESSAGE, detailed: true }
+                : { reread: true, message: endedMessage(result.reason), detailed: true };
         case 'transient':
-            return { reread: false, message: SCAN_TEMPORARY_FAILURE_MESSAGE, started: true };
+            return { reread: false, message: SCAN_TEMPORARY_FAILURE_MESSAGE, detailed: true };
         default:
-            return { reread: false, message: SCAN_PREPARING_MESSAGE, started: true };
+            return { reread: false, message: SCAN_PREPARING_MESSAGE, detailed: true };
     }
 }
 
 function ticketFailure(ticket: Exclude<OcrTicketResult, { status: 'queued' }>): ScanReadPreparation {
-    if (ticket.status === 'failed') return { reread: false, message: failedMessage(ticket.reason), started: true };
+    if (ticket.status === 'failed') return { reread: false, message: failedMessage(ticket.reason), detailed: true };
     return {
         reread: false,
-        started: false,
+        detailed: false,
         message: ticket.reason === 'no_access'
             ? NO_ACCESS_MESSAGE
             : ticket.reason === 'out_of_scope'
@@ -153,36 +229,95 @@ function ticketFailure(ticket: Exclude<OcrTicketResult, { status: 'queued' }>): 
 }
 
 /**
+ * A controller that aborts when any of `signals` does; `release` detaches it
+ * so long-lived signals (a run's stop) do not keep it.
+ */
+function linkAbortSignals(signals: (AbortSignal | undefined)[]): AbortController & { release: () => void } {
+    const controller = createAbortController();
+    const onAbort = () => controller.abort();
+    const linked = signals.filter((signal): signal is AbortSignal => !!signal);
+    for (const signal of linked) {
+        if (signal.aborted) controller.abort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    return Object.assign(controller, {
+        release: () => { for (const signal of linked) signal.removeEventListener('abort', onAbort); },
+    });
+}
+
+/** Separates an attachment's `libraryId:zoteroKey` from the hand-off time in an OCR wait id. */
+const OCR_WAIT_ID_SEPARATOR = '@';
+
+function ocrWaitJobId(item: Zotero.Item, handedOffAt: number): string {
+    return `${item.libraryID}:${item.key}${OCR_WAIT_ID_SEPARATOR}${handedOffAt}`;
+}
+
+/**
+ * Wait for the OCR job a read handed off (`ocr_wait_request`). `done` once the
+ * attachment's OCR job settled after the hand-off (also when it settled before
+ * this wait began), `running` at the deadline or on abort, `not_found` for an
+ * id this plugin did not issue.
+ */
+export async function waitForHandedOffOcr(
+    ocrJobId: string,
+    timeoutMs: number,
+    signals: (AbortSignal | undefined)[] = [],
+): Promise<'done' | 'running' | 'not_found'> {
+    const match = /^(\d+):([A-Z0-9]+)@(\d+)$/.exec(ocrJobId);
+    const completions = Zotero.Beaver?.ocrCompletions;
+    if (!match || !completions) return 'not_found';
+    const libraryId = Number(match[1]);
+    const zoteroKey = match[2];
+    if (completions.settledSince(libraryId, zoteroKey, Number(match[3]))) return 'done';
+    const stop = linkAbortSignals(signals);
+    try {
+        const result = await completions.wait(libraryId, zoteroKey, { timeoutMs, signal: stop.signal });
+        return result.kind === 'timeout' || result.kind === 'aborted' ? 'running' : 'done';
+    } finally {
+        stop.release();
+    }
+}
+
+/**
  * Start OCR of a scan for a read and wait up to `waitMs` for it. Never throws.
- * Gated by the OCR entitlement and the library scope; any of `signals`
- * aborting ends the wait but not the OCR job.
+ * Only scans {@link scanOcrEligibility} allows are sent; any of `signals`
+ * aborting ends the wait but not the OCR job. With `handoff`, the read does
+ * not wait: once OCR is queued (within `waitMs`) it answers with a
+ * `pendingJobId` to wait on.
  */
 export async function prepareScanForRead(args: {
     item: Zotero.Item;
     pageCount: number | null;
     waitMs: number;
     signals?: (AbortSignal | undefined)[];
+    handoff?: boolean;
+    /** The read follows a hand-off's wait (`ocr_wait: 'none'`). */
+    afterHandoff?: boolean;
 }): Promise<ScanReadPreparation> {
     const { item } = args;
     const ref = `${item.libraryID}-${item.key}`;
     const startedAt = Date.now();
     const completions = Zotero.Beaver?.ocrCompletions;
 
-    const stop = createAbortController();
-    const onAbort = () => stop.abort();
-    const linked = (args.signals ?? []).filter((signal): signal is AbortSignal => !!signal);
-    for (const signal of linked) {
-        if (signal.aborted) stop.abort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-    }
+    const stop = linkAbortSignals(args.signals ?? []);
 
     try {
-        if (!hasOcrAccessFor(true)) return ticketFailure({ status: 'skipped', reason: 'no_access' });
+        const eligibility = scanOcrEligibility(item.libraryID, args.pageCount);
+        if (!eligibility.eligible) {
+            return { reread: false, message: eligibility.reason, detailed: eligibility.detailed };
+        }
+        // A hand-off's follow-up read, after its wait saw the job end without
+        // text (failed, refused, file gone, …): report that outcome rather
+        // than queueing again.
+        const recent = args.afterHandoff
+            ? completions?.recentSettlement(item.libraryID, item.key, RECENT_SETTLEMENT_MS)
+            : null;
+        if (recent?.kind === 'ended' || recent?.kind === 'failed') return { ...preparationFor(recent), reread: false };
         // The last attempt failed transiently and its retry is backing off for
         // longer than a read waits: say so at once.
         const failedTransiently = completions?.failedTransiently(item.libraryID, item.key) === true;
         // Join the wait before queueing, so a job that settles quickly is observed.
-        const waiting = completions && args.waitMs > 0 && !failedTransiently
+        const waiting = completions && args.waitMs > 0 && !failedTransiently && !args.handoff
             ? completions.wait(item.libraryID, item.key, { timeoutMs: args.waitMs, signal: stop.signal })
             : null;
         const ticketing = requestOcrTicket({
@@ -196,10 +331,35 @@ export async function prepareScanForRead(args: {
             logger(`prepareScanForRead: ${ref} OCR request failed: ${error}`, 2);
             return { status: 'skipped', reason: 'unavailable' };
         });
+        if (failedTransiently) {
+            // Repeated transient failures can block the file for good; report
+            // that as attachment status does.
+            const failure = await recordedOcrFailure(item.libraryID, item.key);
+            return { reread: false, message: failure ? failedMessage(failure) : SCAN_TEMPORARY_FAILURE_MESSAGE, detailed: true };
+        }
+        if (args.handoff) {
+            // The reader waits outside this request, so the hand-off is only
+            // given once a ticket is queued, within `waitMs`: queueing may hash
+            // the file, and the request must still answer before its deadline.
+            const handedOffAt = Date.now();
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const ticket = await Promise.race([
+                ticketing,
+                new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, args.waitMs)); }),
+            ]);
+            clearTimeout(timer);
+            if (ticket === null) return { reread: false, message: SCAN_REQUESTED_MESSAGE, detailed: true };
+            if (ticket.status !== 'queued') return ticketFailure(ticket);
+            return {
+                reread: false,
+                message: SCAN_PREPARING_MESSAGE,
+                detailed: true,
+                pendingJobId: ocrWaitJobId(item, handedOffAt),
+            };
+        }
         // Without a wait, queueing (which may hash the file) finishes on its
         // own, and the read answers now without knowing its outcome.
-        if (failedTransiently) return { reread: false, message: SCAN_TEMPORARY_FAILURE_MESSAGE, started: true };
-        if (!waiting) return { reread: false, message: SCAN_REQUESTED_MESSAGE, started: true };
+        if (!waiting) return { reread: false, message: SCAN_REQUESTED_MESSAGE, detailed: true };
 
         // Queueing hashes a new scan's file; a slow hash must not hold the read
         // past its wait, so the wait can end first and queueing continues.
@@ -217,13 +377,13 @@ export async function prepareScanForRead(args: {
             result = await waiting;
         } else if (first.result.kind === 'timeout' || first.result.kind === 'aborted') {
             // The wait ended before queueing confirmed a ticket.
-            return { reread: false, message: SCAN_REQUESTED_MESSAGE, started: true };
+            return { reread: false, message: SCAN_REQUESTED_MESSAGE, detailed: true };
         } else {
             result = first.result;
         }
         logger(`prepareScanForRead: ${ref} OCR wait ended (${result.kind}) after ${Date.now() - startedAt}ms`, 3);
         return preparationFor(result);
     } finally {
-        for (const signal of linked) signal.removeEventListener('abort', onAbort);
+        stop.release();
     }
 }

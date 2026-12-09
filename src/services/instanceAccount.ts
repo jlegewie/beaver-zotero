@@ -458,8 +458,7 @@ export class InstanceAccount {
     }
     setCloudConsent(accepted: boolean, generation: number): void {
         if (this.disposed || generation !== this.snapshot.generation || !this.snapshot.session) return;
-        const profile = this.snapshot.data?.profile;
-        if (!profile?.has_ocr_access && !profile?.has_search_index_access) return;
+        if (!this.snapshot.data?.profile?.has_search_index_access) return;
         writeCloudConsent(this.snapshot.session.user.id, accepted);
         this.publish();
     }
@@ -477,8 +476,9 @@ export class InstanceAccount {
         const previous = JSON.stringify([
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
-            beaver.hasOcrAccess,
             beaver.hasOcrEntitlement,
+            beaver.ocrConsented,
+            beaver.ocrMaxPages,
             beaver.hasSearchIndexAccess,
         ]);
         const previouslySearchable = beaver.searchableLibraryIds ?? [];
@@ -498,12 +498,17 @@ export class InstanceAccount {
         const consent = readCloudConsent(this.snapshot.session?.user.id);
         this.snapshot.cloudConsent = consent;
         const accepted = consent === "accepted";
-        if (accepted && (profile?.has_ocr_access || profile?.has_search_index_access)
+        if (accepted && profile?.has_search_index_access
             && getPref("backgroundProcessingEnabled") !== true) {
             setPref("backgroundProcessingEnabled", true);
         }
+        // OCR runs only when a read needs it: entitlement and page limit come
+        // from the backend, and the OCR upload consent is stored there too.
+        // Background OCR is off, so the cloud-preparation consent has no part.
         beaver.hasOcrEntitlement = !!this.snapshot.session && !!profile?.has_ocr_access;
-        beaver.hasOcrAccess = accepted && beaver.hasOcrEntitlement;
+        beaver.ocrConsented = beaver.hasOcrEntitlement && profile?.ocr_consent === "accepted";
+        beaver.ocrMaxPages = beaver.hasOcrEntitlement ? (profile?.ocr_max_pages ?? null) : null;
+        beaver.hasOcrAccess = false;
         beaver.hasSearchIndexAccess =
             accepted && !!this.snapshot.session && !!profile?.has_search_index_access;
         beaver.libraryScopeInitialized =
@@ -515,8 +520,9 @@ export class InstanceAccount {
         const next = JSON.stringify([
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
-            beaver.hasOcrAccess,
             beaver.hasOcrEntitlement,
+            beaver.ocrConsented,
+            beaver.ocrMaxPages,
             beaver.hasSearchIndexAccess,
         ]);
         if (previous !== next) {
@@ -831,6 +837,32 @@ export class InstanceAccount {
             userId,
             () => !this.disposed && generation === this.snapshot.generation,
         );
+    }
+    /**
+     * Record the OCR upload consent on the backend. It takes effect once the
+     * backend has stored it, since the backend checks it before any upload.
+     */
+    async updateOcrConsent(accepted: boolean): Promise<void> {
+        if (this.settingsPending !== null || !this.snapshot.data)
+            throw new Error(
+                "An account settings update is already pending or the profile is unavailable",
+            );
+        const operation = ++this.nextSettingsOperation;
+        this.settingsPending = operation;
+        const generation = this.snapshot.generation;
+        try {
+            await accountService.updateOcrConsent(accepted);
+            if (generation === this.snapshot.generation && this.snapshot.data) {
+                this.updateProfile(
+                    { ...this.snapshot.data.profile, ocr_consent: accepted ? "accepted" : "declined" },
+                    generation,
+                );
+            }
+        } finally {
+            if (this.settingsPending === operation) this.settingsPending = null;
+            if (generation === this.snapshot.generation)
+                void this.refresh(true);
+        }
     }
     async updateExcludedLibraries(entries: ExcludedLibrary[]): Promise<void> {
         if (this.settingsPending !== null || !this.snapshot.data)

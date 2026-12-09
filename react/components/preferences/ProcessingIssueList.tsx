@@ -1,3 +1,4 @@
+import type { OcrOnReadState } from '../../atoms/profile';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type ItemListRow } from '@beaver/agent-core/run-state/toolResultViews';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -24,15 +25,17 @@ interface ReasonCopy {
 }
 
 /** Title and one-line explanation per reason, as shown in preferences. */
-function reasonCopy(reason: ProcessingIssueReason, hasOcrAccess: boolean): ReasonCopy {
+function reasonCopy(reason: ProcessingIssueReason, ocrOnRead: OcrOnReadState): ReasonCopy {
     switch (reason) {
         case 'scanned':
             return {
                 title: 'Scanned files without a text layer',
-                description: hasOcrAccess
-                    ? 'These files contain only images of text.'
-                    : 'OCR can turn scans into readable, searchable text. It will be included with eligible plans.',
-                plansLink: !hasOcrAccess,
+                description: ocrOnRead === 'on'
+                    ? 'These files contain only images of text. Beaver recognizes their text with OCR when it reads them.'
+                    : ocrOnRead === 'needs_consent'
+                        ? 'These files contain only images of text. Turn on "Read scanned PDFs" to let Beaver read them with OCR.'
+                        : 'OCR can turn scans into readable text. It will be included with eligible plans.',
+                plansLink: ocrOnRead === 'unavailable',
             };
         case 'no_text':
             return {
@@ -197,15 +200,16 @@ const ProcessingIssuePage: React.FC<{
 export const ProcessingIssueGroupRow: React.FC<{
     group: ProcessingIssueSummary;
     hasOcrAccess: boolean;
+    ocrOnRead: OcrOnReadState;
     hasSearchAccess: boolean;
     issuesUpdatedAt: number | null;
     hasBorder?: boolean;
     onRetry?: (reason: ProcessingIssueReason, refs: AttachmentRef[] | null) => Promise<void>;
-}> = ({ group, hasOcrAccess, hasSearchAccess, issuesUpdatedAt, hasBorder = false, onRetry }) => {
+}> = ({ group, hasOcrAccess, ocrOnRead, hasSearchAccess, issuesUpdatedAt, hasBorder = false, onRetry }) => {
     const [open, setOpen] = useState(false);
     const [page, setPage] = useState(0);
     const [retrying, setRetrying] = useState(false);
-    const copy = reasonCopy(group.reason, hasOcrAccess);
+    const copy = reasonCopy(group.reason, ocrOnRead);
     const retryable = Boolean(onRetry) && isRetryableProcessingIssue(group.reason);
     const retry = async (refs: AttachmentRef[] | null) => {
         if (!onRetry || retrying) return;

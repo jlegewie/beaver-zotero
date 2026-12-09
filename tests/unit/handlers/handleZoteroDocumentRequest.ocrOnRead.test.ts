@@ -116,7 +116,7 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
     it('answers "being prepared" with the scan status when OCR runs past the wait', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
         mocks.prepareScanForRead.mockResolvedValue({
-            reread: false, message: 'OCR has started and is preparing its text; read it again in a minute.', started: true,
+            reread: false, message: 'OCR has started and is preparing its text; read it again in a minute.', detailed: true,
         });
 
         const response = await read();
@@ -133,7 +133,7 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
 
     it('leaves the generic scan message when OCR could not start', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'OCR is not available.', started: false });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, message: 'OCR is not available.', detailed: false });
 
         const response = await read();
 
@@ -142,7 +142,7 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
 
     it('reports the OCR status when the scan is still unreadable after the job settled', async () => {
         vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
-        mocks.prepareScanForRead.mockResolvedValue({ reread: true, message: 'OCR did not prepare its text (file_too_large).', started: true });
+        mocks.prepareScanForRead.mockResolvedValue({ reread: true, message: 'OCR did not prepare its text (file_too_large).', detailed: true });
 
         const response = await read();
 
@@ -168,6 +168,45 @@ describe('handleZoteroDocumentRequest OCR on read', () => {
         await read({ schema_version: '4' });
 
         expect(mocks.prepareScanForRead).toHaveBeenCalledWith(expect.objectContaining({ waitMs: 0 }));
+    });
+
+    it('hands the wait to the backend with ocr_pending when asked to', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+        mocks.prepareScanForRead.mockResolvedValue({
+            reread: false, detailed: true, pendingJobId: '1:SCAN1234@123',
+            message: 'OCR has started and is preparing its text; read it again in a minute.',
+        });
+
+        const response = await read({ ocr_wait: 'handoff' });
+
+        const [{ handoff, waitMs }] = mocks.prepareScanForRead.mock.calls[0];
+        expect(handoff).toBe(true);
+        // Bounded by the request deadline, to confirm the ticket.
+        expect(waitMs).toBeGreaterThan(0);
+        expect(waitMs).toBeLessThanOrEqual(40_000 - OCR_READ_RESPONSE_RESERVE_MS);
+        expect(response).toMatchObject({
+            error_code: 'ocr_pending',
+            ocr_job_id: '1:SCAN1234@123',
+            total_pages: 4,
+            content_kind: 'pdf',
+            error: "The id '1-SCAN1234' is a scanned PDF without a text layer. "
+                + 'OCR has started and is preparing its text; read it again in a minute.',
+        });
+        expect(extractAndCacheResolvedPdfDocument).toHaveBeenCalledTimes(1);
+    });
+
+    it('never waits for ocr_wait none, and waits in the request for an older backend', async () => {
+        vi.mocked(extractAndCacheResolvedPdfDocument).mockResolvedValue(scan);
+        mocks.prepareScanForRead.mockResolvedValue({ reread: false, detailed: true, message: 'OCR was requested for it.' });
+
+        const none = await read({ ocr_wait: 'none' });
+        expect(mocks.prepareScanForRead).toHaveBeenLastCalledWith(expect.objectContaining({ handoff: false, waitMs: 0, afterHandoff: true }));
+        expect(none).toMatchObject({ error_code: 'no_text_layer' });
+
+        await read();
+        const legacy = mocks.prepareScanForRead.mock.calls.at(-1)![0];
+        expect(legacy.handoff).toBe(false);
+        expect(legacy.waitMs).toBeGreaterThan(0);
     });
 
     it('does not start OCR for a readable PDF or another error', async () => {

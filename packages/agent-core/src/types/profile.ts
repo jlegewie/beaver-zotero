@@ -185,6 +185,10 @@ export interface SafeProfileModel {
 
     // OCR entitlement
     has_ocr_access: boolean;
+    /** Most pages a scan may have for OCR; null without OCR access. Absent from older backends. */
+    ocr_max_pages?: number | null;
+    /** The user's answer to the OCR upload consent; null until asked. Absent from older backends. */
+    ocr_consent?: 'accepted' | 'declined' | null;
 
     // Cloud search-index entitlement
     has_search_index_access: boolean;
