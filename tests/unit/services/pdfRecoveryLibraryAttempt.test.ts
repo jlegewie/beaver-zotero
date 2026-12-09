@@ -6,6 +6,8 @@ let checkUntil = 0;
 const chainListeners: Array<(response: any, channel: any) => void> = [];
 const responseListeners: Array<(response: any) => void> = [];
 const fileListeners: Array<(bytes: Uint8Array, url: string) => void> = [];
+/** The listeners above that asked for responses read from the cache. */
+const cachedListeners = new Set<unknown>();
 const openPdfLink = vi.fn();
 const blockRequests = vi.fn((..._args: unknown[]) => () => {});
 
@@ -17,16 +19,27 @@ vi.mock('../../../src/services/itemImport/pdfLinkImport', () => ({ looksLikePdfB
 vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({
     isCheckPage: () => clock < checkUntil,
     blockRequests: (...args: unknown[]) => blockRequests(...args),
-    watchPageResponses: (_target: unknown, listener: (response: any, channel: any) => void) => {
+    watchPageResponses: (_target: unknown, listener: (response: any, channel: any) => void, options: { cached?: boolean } = {}) => {
         chainListeners.push(listener);
+        if (options.cached) cachedListeners.add(listener);
         return () => {};
     },
 }));
 vi.mock('../../../src/services/pdfRecovery/siteBrowserSource', () => ({
     openPdfLink: (...args: unknown[]) => openPdfLink(...args),
-    catchFile: (_target: unknown, onFile: (bytes: Uint8Array, url: string) => void, onResponse: (response: any) => void) => {
+    catchFile: (
+        _target: unknown,
+        onFile: (bytes: Uint8Array, url: string) => void,
+        onResponse: (response: any) => void,
+        _onData: unknown,
+        options: { cached?: boolean } = {},
+    ) => {
         fileListeners.push(onFile);
         responseListeners.push(onResponse);
+        if (options.cached) {
+            cachedListeners.add(onFile);
+            cachedListeners.add(onResponse);
+        }
         return () => {};
     },
 }));
@@ -65,6 +78,7 @@ describe('library attempt loading', () => {
         chainListeners.length = 0;
         responseListeners.length = 0;
         fileListeners.length = 0;
+        cachedListeners.clear();
         openPdfLink.mockReset();
         vi.spyOn(Date, 'now').mockImplementation(() => clock);
     });
@@ -125,11 +139,11 @@ describe('library attempt loading', () => {
 const ARTICLE = 'https://journals.example.org/doi/10.1/x';
 const ARTICLE_HTML = '<meta name="citation_doi" content="10.1/x">';
 
-/** A document response at `url`, as the page's watchers see it. */
-function respond(url: string, status = 200) {
+/** A document response at `url`, as the page's watchers see it: from the cache, only those that asked for it. */
+function respond(url: string, status = 200, cached = false) {
     const response = { url, status, challenged: false, file: false };
-    for (const listener of chainListeners) listener(response, { cancel: vi.fn() });
-    for (const listener of responseListeners) listener(response);
+    for (const listener of chainListeners) if (!cached || cachedListeners.has(listener)) listener(response, { cancel: vi.fn() });
+    for (const listener of responseListeners) if (!cached || cachedListeners.has(listener)) listener(response);
 }
 
 /** A browser whose library link settles on `location`, showing `html`. */
@@ -149,6 +163,7 @@ describe('library attempt on the article', () => {
         chainListeners.length = 0;
         responseListeners.length = 0;
         fileListeners.length = 0;
+        cachedListeners.clear();
         openPdfLink.mockReset();
         vi.spyOn(Date, 'now').mockImplementation(() => clock);
     });
@@ -172,6 +187,31 @@ describe('library attempt on the article', () => {
         expect(result).toMatchObject({ status: 'pdf', url: 'https://journals.example.org/doi/pdf/10.1/x?download=true' });
         // What the window shows, each step once.
         expect(steps).toEqual(['opening', 'article', 'pdf 1/2', 'pdf 2/2']);
+    });
+
+    it('settles on an article page read from the cache', async () => {
+        const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
+        const element = { currentURI: { spec: 'about:blank' }, contentTitle: '' };
+        // A paper tried before: the link's redirect and the article come from the cache.
+        const browser = {
+            element,
+            load: vi.fn(() => {
+                respond(options().url, 302, true);
+                element.currentURI = { spec: ARTICLE };
+                respond(ARTICLE, 200, true);
+            }),
+            html: async () => html,
+            attended: false,
+        };
+        // The PDF link itself always goes to the network.
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        // Ends the attempt rather than wait forever on a page it never takes as answered.
+        const start = clock;
+        const signal = { get aborted() { return clock - start > 60_000; } } as AbortSignal;
+        expect(await runLibraryAttempt(browser as any, { ...options(), signal }))
+            .toMatchObject({ status: 'pdf', url: 'https://journals.example.org/a.pdf' });
     });
 
     it('stops saying "checking" once the check clears', async () => {
@@ -368,6 +408,7 @@ describe('library attempt through EZproxy', () => {
         chainListeners.length = 0;
         responseListeners.length = 0;
         fileListeners.length = 0;
+        cachedListeners.clear();
         openPdfLink.mockReset();
         vi.spyOn(Date, 'now').mockImplementation(() => clock);
         (globalThis as any).Cr = { NS_BINDING_ABORTED: 0x804b0002 };

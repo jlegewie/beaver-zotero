@@ -165,13 +165,15 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         else if (phase === 'returned') step('opening', { host: gateway.publisherHost(hostOf(response.url)) });
     // Cached pages too: a sign-in page or redirect read from the cache is read, and stopped, like one from the network.
     }, { cached: true });
+    // Cached responses too: until a page answers, the attempt doesn't read the
+    // browser's address, so a page shown from the cache would never settle.
     const stopFile = catchFile(target, (bytes, url) => {
         if (!file) file = looksLikePdfBytes(bytes) ? { bytes, url } : 'not_pdf';
     }, (response) => {
         lastResponse = response;
         responseAt = Date.now();
         answeredAt = responseAt;
-    }, () => { answeredAt = Date.now(); });
+    }, () => { answeredAt = Date.now(); }, { cached: true });
 
     /** The paper's article page, once the chain settled there. */
     let article = '';

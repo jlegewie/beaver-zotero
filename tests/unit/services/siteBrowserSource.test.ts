@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { siteBrowserSource, SITE_BROWSER_ACCESS_METHOD } from '../../../src/services/pdfRecovery/siteBrowserSource';
+import { catchFile, siteBrowserSource, SITE_BROWSER_ACCESS_METHOD } from '../../../src/services/pdfRecovery/siteBrowserSource';
 import { OFF_SITE_MS, pdfRecoverySite } from '../../../src/services/pdfRecovery/sites';
 import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
 import { ChallengeUrlSkipped } from '../../../src/utils/pdfChallengeUrls';
@@ -278,6 +278,42 @@ async function run(site = OUP, options: { pageUrl?: string; version?: string } =
     expect(settled, `the download did not end within ${ms} ms`).toBe(true);
     return { file: await pending, attempts: diagnostics.attempts(), challenged: diagnostics.challengedHosts() };
 }
+
+describe('catchFile', () => {
+    /** A PDF response in the library's container, as the observers of `topic` see it; returns what reached the watcher. */
+    function sendPdf(topic: string, options: { cached?: boolean }) {
+        const files: string[] = [];
+        const pages: string[] = [];
+        const stop = catchFile({ userContextId: 4_000_001 }, (bytes) => files.push(new TextDecoder().decode(bytes)), (response) => pages.push(response.url), () => {}, options);
+        const channel: any = {
+            URI: { spec: 'https://journals.example.org/a.pdf' },
+            isDocument: true,
+            loadInfo: { isTopLevelLoad: true, originAttributes: { userContextId: 4_000_001 } },
+            responseStatus: 200,
+            getResponseHeader: (name: string) => {
+                if (name.toLowerCase() === 'content-type') return 'application/pdf';
+                throw new Error('NS_ERROR_NOT_AVAILABLE');
+            },
+            setNewListener: (next: unknown) => { channel.listener = next; return replacedListener; },
+        };
+        channel.QueryInterface = () => channel;
+        const calls = (globalThis as any).Services.obs.addObserver.mock.calls as Array<[unknown, string]>;
+        for (const [observer, observed] of calls) if (observed === topic) (observer as any).observe(channel, topic);
+        if (channel.listener) {
+            const bytes = new TextEncoder().encode(PDF_BYTES);
+            channel.listener.onDataAvailable(channel, bytes, 0, bytes.length);
+            channel.listener.onStopRequest(channel, 0);
+        }
+        stop();
+        return { files, pages };
+    }
+
+    it('takes a PDF read from the cache only when asked to', () => {
+        expect(sendPdf('http-on-examine-cached-response', {})).toEqual({ files: [], pages: [] });
+        expect(sendPdf('http-on-examine-cached-response', { cached: true }))
+            .toEqual({ files: [PDF_BYTES], pages: ['https://journals.example.org/a.pdf'] });
+    });
+});
 
 describe('siteBrowserSource', () => {
     it("loads the page under a plain identity and opens the site's PDF link with the page as referrer", async () => {

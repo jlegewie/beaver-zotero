@@ -109,23 +109,23 @@ const FoundLibrary: React.FC<{
             ) : (
                 <div className="library-access-found-note text-sm">
                     {view.verified ? (
-                        <span className="display-flex flex-row items-center gap-1 font-color-secondary">
+                        <span className="display-flex flex-row items-center gap-1 font-color-primary text-base">
                             <Icon icon={CheckmarkCircleIcon} className="font-color-green" />
                             Library link found and checked.
                         </span>
                     ) : (
-                        <span className="font-color-secondary">
+                        <span className="font-color-primary text-base">
                             Library link found, but it couldn't be checked automatically.
                         </span>
                     )}
                     {view.service === 'ezproxy' ? (
                         // The proxy's address came from the library's web pages: the user checks it before signing in there.
-                        <span className="font-color-tertiary">
+                        <span className="font-color-secondary">
                             Connect opens your library's sign-in at <span className="font-color-secondary">{view.place}</span>.
                             Check that this is your library's address before you sign in.
                         </span>
                     ) : (
-                        <span className="font-color-tertiary">
+                        <span className="font-color-secondary">
                             Connect opens a window where you sign in once with your university account.
                         </span>
                     )}
