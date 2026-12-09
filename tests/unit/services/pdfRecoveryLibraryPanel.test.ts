@@ -91,7 +91,7 @@ describe('libraryPanelView', () => {
         const view = libraryPanelView(snapshot(paper('consent', { host: 'www.pnas.org' }), [], 1), NOW, NO_TIMERS);
         expect(view).toMatchObject({
             mode: 'attention',
-            status: 'The publisher asks to confirm sharing your Harvard Library sign-in',
+            status: 'The publisher asks you to confirm first',
             detail: 'Confirm in the page below. Beaver goes on by itself.',
         });
     });
@@ -149,10 +149,11 @@ describe('libraryPanelView', () => {
     });
 
     it('words how each paper ended', () => {
-        expect(lastText('needs_check', 'consent_page', 'Harvard Library')).toBe('Stopped: the publisher asks to confirm sharing your sign-in.');
+        expect(lastText('needs_check', 'consent_page', 'Harvard Library')).toBe('Stopped: the publisher asks you to confirm first.');
         expect(lastText('needs_check', 'check_not_cleared', 'Harvard Library')).toBe("Stopped at the publisher's check.");
         expect(lastText('no_pdf', 'pdf_link_refused', 'Harvard Library')).toBe("The publisher didn't send a PDF.");
         expect(lastText('no_pdf', 'not_saved', 'Harvard Library')).toBe("The PDF couldn't be saved in Zotero.");
+        expect(lastText('no_pdf', 'not_provided', 'Cambridge Public Library')).toBe("Cambridge Public Library doesn't offer this publisher.");
         expect(countdown(65_000)).toBe('1:05');
         expect(countdown(900)).toBe('1 s');
     });

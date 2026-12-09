@@ -86,13 +86,15 @@ export interface SiteBrowser {
  * whatever its type says) goes to `onFile` instead. Zotero's MIME handler
  * would take every PDF document Zotero loads while registered. Every
  * top-level response also goes to `onResponse`, and each piece of a file to
- * `onData`. Returns the function that stops watching.
+ * `onData`. With `cached`, responses read from the cache count too. Returns
+ * the function that stops watching.
  */
 export function catchFile(
     target: PageTarget,
     onFile: (bytes: Uint8Array, url: string) => void,
     onResponse: (response: PageResponse) => void,
     onData: () => void,
+    options: { cached?: boolean } = {},
 ): () => void {
     const BinaryInputStream = Components.Constructor('@mozilla.org/binaryinputstream;1', 'nsIBinaryInputStream', 'setInputStream') as any;
     return watchPageResponses(target, (response, channel) => {
@@ -126,7 +128,7 @@ export function catchFile(
         } catch (error) {
             logger(`siteBrowserSource: could not take the file response: ${error}`, 2);
         }
-    });
+    }, options);
 }
 
 /**
@@ -298,8 +300,8 @@ export function openPdfLink(target: any, link: string, page: string): void {
     target.loadURI(Services.io.newURI(link), {
         triggeringPrincipal: Services.scriptSecurityManager.createContentPrincipal(pageUri, userContextId ? { userContextId } : {}),
         referrerInfo: new ReferrerInfo(Ci.nsIReferrerInfo.UNSAFE_URL, true, pageUri),
-        // `catchFile` sees only responses from the network: a PDF served
-        // from the cache would never arrive.
+        // From the network: unless asked, `catchFile` doesn't see a PDF
+        // served from the cache, and it would never arrive.
         loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE,
     });
 }

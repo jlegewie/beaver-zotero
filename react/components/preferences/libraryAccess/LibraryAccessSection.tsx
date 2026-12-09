@@ -18,7 +18,8 @@ import { ExternalLink, SectionDescription, SectionLabel } from '../components/Se
 import InstitutionSearch from './InstitutionSearch';
 import LookupResult, { type LookupState } from './LookupResult';
 import ManualLinkSetup from './ManualLinkSetup';
-import { lookupView, optionView, redirectorDomain, type InstitutionView } from './lookupView';
+import { lookupView, optionView, type InstitutionView } from './lookupView';
+import { libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
 import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 
 /**
@@ -81,7 +82,7 @@ const SavedLibrary: React.FC<{
                         <span className="truncate">
                             {/* The import card signs in again with a connected library: the sign-in shows first. */}
                             {connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
-                            {prefix ? ` · ${redirectorDomain(prefix)}` : ''}
+                            {prefix ? ` · ${libraryLinkPlace(prefix)}` : ''}
                         </span>
                     </div>
                 </div>

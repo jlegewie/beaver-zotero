@@ -20,6 +20,7 @@
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
+import { LIBRARY_SERVICE_NAMES } from './link';
 import { LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot, type LibraryActivity, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryResult } from './types';
 
 /** How long a check stays up before the window asks the user to look at it. */
@@ -77,12 +78,12 @@ export function countdown(ms: number): string {
 }
 
 /** What the page is doing, and, when the user can help, what to do: the status card while working. */
-function now(activity: LibraryActivity, library: string, at: number): { status: string; ask: string | null } {
+function now(activity: LibraryActivity, library: string, service: LibraryAccessSnapshot['service'], at: number): { status: string; ask: string | null } {
     switch (activity.step) {
         case 'opening':
             return { status: `Opening the paper through ${library}…`, ask: null };
         case 'library':
-            return { status: `Going through ${library}'s sign-in service (OpenAthens)…`, ask: null };
+            return { status: `Going through ${library}'s sign-in service${service ? ` (${LIBRARY_SERVICE_NAMES[service]})` : ''}…`, ask: null };
         case 'sign_in':
             // The sign-in page may let the user through without asking.
             return { status: `Signing in to ${library}`, ask: 'Sign in in the page below if it asks. Beaver goes on by itself once you are signed in.' };
@@ -92,7 +93,7 @@ function now(activity: LibraryActivity, library: string, at: number): { status: 
                 ask: at - activity.since >= CHECK_ATTENTION_MS ? 'If a box appears in the page below, tick it. Otherwise this usually clears by itself.' : null,
             };
         case 'consent':
-            return { status: `The publisher asks to confirm sharing your ${library} sign-in`, ask: 'Confirm in the page below. Beaver goes on by itself.' };
+            return { status: 'The publisher asks you to confirm first', ask: 'Confirm in the page below. Beaver goes on by itself.' };
         case 'article':
             return { status: 'Looking for the PDF on the article page…', ask: null };
         case 'pdf':
@@ -118,13 +119,15 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
         case 'check_on_pdf_link':
             return "Stopped at the publisher's check.";
         case 'consent_page':
-            return 'Stopped: the publisher asks to confirm sharing your sign-in.';
+            return 'Stopped: the publisher asks you to confirm first.';
         case 'check_site':
             return "Not tried: the publisher's check stopped an earlier paper.";
         case 'load_stalled':
             return `The link through ${library} never started loading.`;
         case 'page_not_loaded':
             return "The article page couldn't be read.";
+        case 'not_provided':
+            return `${library} doesn't offer this publisher.`;
         case 'not_article':
             return "The link didn't lead to the article.";
         case 'no_pdf_link':
@@ -211,7 +214,7 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
         };
     }
 
-    const current = activity ? now(activity, library, at) : null;
+    const current = activity ? now(activity, library, snapshot.service, at) : null;
     const subject = paper
         ? { text: paper.title!, paper: true }
         : signInOnly && total > 0 ? { text: `Beaver tries ${total === 1 ? 'it' : 'them'} once you are signed in.`, paper: false }

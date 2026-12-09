@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
-import { parseLibraryLink, type ParsedLibraryLink } from '../../../../src/services/pdfRecovery/library/link';
+import {
+    LIBRARY_SERVICE_NAMES,
+    libraryLinkPlace,
+    parseLibraryLink,
+    type ParsedLibraryLink,
+} from '../../../../src/services/pdfRecovery/library/link';
 
 /** What a link that can't be used is missing. */
 function linkProblem(parsed: ParsedLibraryLink): string | null {
     if (parsed.ok || parsed.reason === 'empty') return null;
-    return parsed.reason === 'ezproxy'
-        ? 'EZproxy links aren\'t supported yet.'
-        : 'Paste an OpenAthens link: it starts with https://go.openathens.net/redirector/';
+    return 'Paste an OpenAthens link (https://go.openathens.net/redirector/…) or an EZproxy link (…/login?url=…).';
 }
 
 interface ManualLinkSetupProps {
@@ -27,14 +30,14 @@ const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onC
     return (
         <div className="display-flex flex-col gap-2">
             <div className="font-color-secondary text-sm">
-                Paste your library's OpenAthens link. Your library's website lists it under off-campus access,
-                or as a link generator or bookmarklet.
+                Paste your library's OpenAthens or EZproxy link. Your library's website lists it under off-campus
+                access, or as a link generator or bookmarklet.
             </div>
             <input
                 type="text"
                 value={link}
                 onChange={(event) => setLink(event.target.value)}
-                placeholder="https://go.openathens.net/redirector/…"
+                placeholder="https://go.openathens.net/redirector/… or https://ezproxy…/login?url="
                 disabled={disabled}
                 aria-label="Library link"
                 aria-invalid={!!problem}
@@ -42,6 +45,11 @@ const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onC
                 className="library-access-input preference-input text-base"
             />
             {problem && <div className="font-color-red text-sm" role="alert">{problem}</div>}
+            {parsed.ok && (
+                <div className="font-color-secondary text-sm" role="status">
+                    {LIBRARY_SERVICE_NAMES[parsed.kind]} · signs in at {libraryLinkPlace(parsed.prefix)}
+                </div>
+            )}
             <input
                 type="text"
                 value={name}

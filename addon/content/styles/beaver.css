@@ -8105,6 +8105,45 @@
     padding-inline-start: 38px;
 }
 
+/* A found link Beaver couldn't tie to the institution: its warning, and the confirmation Connect waits for. */
+.beaver-root .library-access-warning {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--beaver-radius-md);
+    background-color: var(--tag-orange-quinary);
+    border: 1px solid var(--tag-orange-tertiary);
+}
+
+.beaver-root .library-access-warning > svg {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    margin-top: 1px;
+}
+
+.beaver-root .library-access-warning-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.beaver-root .library-access-confirm {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+}
+
+.beaver-root .library-access-confirm input {
+    margin: 0;
+    cursor: pointer;
+}
+
 .beaver-root .library-access-badge {
     display: flex;
     align-items: center;
