@@ -128,6 +128,10 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
             return "The article page couldn't be read.";
         case 'not_provided':
             return `${library} doesn't offer this publisher.`;
+        case 'not_set_up':
+            return `The publisher didn't send Beaver on to ${library}'s sign-in.`;
+        case 'no_direct_link':
+            return `Beaver can't use ${library}'s sign-in at this publisher yet.`;
         case 'not_article':
             return "The link didn't lead to the article.";
         case 'no_pdf_link':

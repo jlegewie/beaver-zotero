@@ -45,7 +45,7 @@ vi.mock('../../../src/services/pdfRecovery/siteBrowserSource', () => ({
 }));
 
 import { runLibraryAttempt } from '../../../src/services/pdfRecovery/library/attempt';
-import { ezproxyGateway, OPENATHENS_GATEWAY } from '../../../src/services/pdfRecovery/library/chain';
+import { ezproxyGateway, OPENATHENS_GATEWAY, samlGateway } from '../../../src/services/pdfRecovery/library/chain';
 
 const SIGN_IN = 'https://login.openathens.net/auth/example.edu';
 
@@ -678,5 +678,158 @@ describe('library attempt through EZproxy', () => {
         for (const listener of chainListeners) listener(page(PROXIED, 200, ['ezproxy']), { cancel: vi.fn() });
         for (const listener of responseListeners) listener(page(PROXIED, 200, ['ezproxy']));
         expect(await pending).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'no_pdf_link', host: 'www.publisher.com' });
+    });
+});
+
+describe('library attempt through a university sign-in (SAML)', () => {
+    const SSO = 'shib-idp.cms.hu-berlin.de';
+    const saml = (url: string, overrides: Record<string, unknown> = {}) => ({
+        ...options(), url, gateway: samlGateway([SSO]), targetBase: 'sciencedirect.com', ...overrides,
+    });
+    const page = (url: string, status = 200) => ({ url, status, challenged: false, file: false });
+
+    /** A browser whose loads answer with the next list of responses, then show the last of them with its html. */
+    function browserThrough(loads: Array<{ responses: ReturnType<typeof page>[]; html: string }>, cancel = vi.fn()) {
+        const element = { currentURI: { spec: 'about:blank' }, contentTitle: '' };
+        let html = '';
+        const load = vi.fn(() => {
+            const next = loads[load.mock.calls.length - 1];
+            if (!next) return;
+            for (const response of next.responses) {
+                for (const listener of chainListeners) listener(response, { cancel });
+                for (const listener of responseListeners) listener(response);
+            }
+            element.currentURI = { spec: next.responses[next.responses.length - 1].url };
+            html = next.html;
+        });
+        return { element, load, html: async () => html, attended: false };
+    }
+
+    beforeEach(() => {
+        clock = 1_000_000;
+        checkUntil = 0;
+        chainListeners.length = 0;
+        responseListeners.length = 0;
+        fileListeners.length = 0;
+        cachedListeners.clear();
+        openPdfLink.mockReset();
+        blockRequests.mockClear();
+        vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        (globalThis as any).Cr = { NS_BINDING_ABORTED: 0x804b0002 };
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        delete (globalThis as any).Cr;
+    });
+
+    it('never contacts the IdP unattended, and cancels any page of the university\'s before it renders', async () => {
+        let blocks: (host: string) => boolean = () => false;
+        blockRequests.mockImplementationOnce((_context: unknown, predicate: any) => {
+            blocks = predicate;
+            return () => {};
+        });
+        const cancel = vi.fn();
+        const browser = browserThrough([{
+            responses: [page('https://auth.elsevier.com/ShibAuth/institutionLogin?entityID=x', 302), page('https://login.cms.hu-berlin.de/cas/login')],
+            html: '',
+        }], cancel);
+        expect(await runLibraryAttempt(browser as any, saml('https://auth.elsevier.com/ShibAuth/institutionLogin?entityID=x')))
+            .toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(blocks(SSO)).toBe(true);
+        expect(blocks('www.sciencedirect.com')).toBe(false);
+    });
+
+    it('ends as not set up when the publisher keeps the link on its own error page', async () => {
+        const browser = browserThrough([{
+            responses: [page('https://fsso.springer.com/saml/login?idp=x', 302), page('https://wayf.springernature.com/error')],
+            html: '<h1>Unexpected error</h1>',
+        }]);
+        expect(await runLibraryAttempt(browser as any, saml('https://fsso.springer.com/saml/login?idp=x', { targetBase: 'nature.com' })))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_set_up' });
+    });
+
+    it('takes a page on the publisher\'s site that never reached the university and doesn\'t name the paper as not set up', async () => {
+        const browser = browserThrough([{
+            responses: [page('https://shibbolethsp.jstor.org/start?entityID=x', 302), page('https://www.jstor.org/action/showLogin')],
+            html: '<h1>Log in through your institution</h1>',
+        }]);
+        expect(await runLibraryAttempt(browser as any, saml('https://shibbolethsp.jstor.org/start?entityID=x', { doi: '10.2307/1', targetBase: 'jstor.org' })))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_set_up' });
+    });
+
+    it('takes a consent-like page before the university as the publisher\'s picker, not a consent', async () => {
+        const browser = browserThrough([{
+            responses: [page('https://www.tandfonline.com/action/ssostart?idp=x&redirectUri=%2Fdoi%2Ffull%2F10.1080%2Fx')],
+            html: '<form class="saml__consent__form"><input type="checkbox" id="acceptTermsCheckbox"> I accept the terms and conditions <button>Yes</button></form>'
+                + '<p>Your organization has not been recognized.</p>',
+        }]);
+        expect(await runLibraryAttempt(browser as any, saml('https://www.tandfonline.com/action/ssostart?idp=x', { targetBase: 'tandfonline.com' })))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_set_up' });
+    });
+
+    it('ends as not set up when the publisher\'s sign-on start stays put on its institution picker', async () => {
+        const browser = browserThrough([{
+            responses: [page('https://www.science.org/action/ssostart?idp=x&redirectUri=%2Fdoi%2F10.1126%2Fx')],
+            html: '<h1>Select your institution</h1>',
+        }]);
+        expect(await runLibraryAttempt(browser as any, saml('https://www.science.org/action/ssostart?idp=x', { targetBase: 'science.org' })))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_set_up' });
+    });
+
+    it('settles on a publisher\'s failed-sign-in hand-off once the university sent the browser back', async () => {
+        const browser = browserThrough([{
+            responses: [
+                page('https://ieeexplore.ieee.org/servlet/wayf.jsp?entityId=x', 302),
+                page(`https://${SSO}/idp/profile/SAML2/Redirect/SSO`),
+                page('https://ieeexplore.ieee.org/Shibboleth/Shibboleth.sso/SAML2/POST'),
+            ],
+            html: '<h1>Shibboleth Authentication Failed</h1>',
+        }]);
+        // Attended: the window lets the university's page load.
+        const result = await runLibraryAttempt({ ...browser, attended: true } as any, saml('https://ieeexplore.ieee.org/servlet/wayf.jsp?entityId=x', {
+            doi: '10.1109/x', targetBase: 'ieee.org',
+        }));
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf' });
+        expect(result).not.toMatchObject({ detail: 'timed_out' });
+    });
+
+    it('ends a two-step link as not set up when the publisher\'s hand-off never reaches the university', async () => {
+        const browser = browserThrough([{
+            responses: [page('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 500)],
+            html: '<h1>Unknown Identity Provider</h1>',
+        }]);
+        const result = await runLibraryAttempt(browser as any, saml('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', {
+            doi: '10.1017/S1', targetBase: 'cambridge.org', next: 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article',
+        }));
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_set_up' });
+        expect(browser.load).toHaveBeenCalledTimes(1);
+    });
+
+    it('never takes the homepage still shown for the article when the article doesn\'t answer', async () => {
+        const browser = browserThrough([
+            { responses: [page('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 302), page('https://www.cambridge.org/core')], html: '<h1>Cambridge Core</h1>' },
+        ]);
+        const result = await runLibraryAttempt(browser as any, saml('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', {
+            doi: '10.1017/S1', targetBase: 'cambridge.org', next: 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article',
+        }));
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'load_stalled' });
+    });
+
+    it('loads the article after a sign-in that returns to the publisher\'s homepage', async () => {
+        const article = 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article';
+        const browser = browserThrough([
+            { responses: [page('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 302), page('https://www.cambridge.org/core')], html: '<h1>Cambridge Core</h1>' },
+            { responses: [page(article)], html: '<meta name="citation_doi" content="10.1017/S1"><meta name="citation_pdf_url" content="/core/x.pdf">' },
+        ]);
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        const result = await runLibraryAttempt(browser as any, saml('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', {
+            doi: '10.1017/S1', targetBase: 'cambridge.org', next: article,
+        }));
+        expect(result).toMatchObject({ status: 'pdf', host: 'www.cambridge.org' });
+        expect(browser.load).toHaveBeenCalledTimes(2);
     });
 });

@@ -32,6 +32,7 @@ describe('lookupView', () => {
             verified: true,
             unconfirmedSite: null,
             unconfirmedPage: null,
+            signIns: [],
         });
     });
 
@@ -57,6 +58,7 @@ describe('lookupView', () => {
                 verified: true,
                 unconfirmedSite: null,
                 unconfirmedPage: null,
+                signIns: [],
             });
     });
 
@@ -74,6 +76,7 @@ describe('lookupView', () => {
             verified: true,
             unconfirmedSite: 'salempl.org',
             unconfirmedPage: 'https://www.salempl.org/research/databases',
+            signIns: [],
         });
     });
 
@@ -158,5 +161,38 @@ describe('lookupView', () => {
         expect(suggestionDetail({ name: 'Somewhere', country: 'Japan', access: 'toString' as any })).toBe('Japan');
         expect(suggestionDetail({ name: 'Humboldt-Universität zu Berlin', country: 'Germany' })).toBe('Germany');
         expect(suggestionDetail({ name: 'Somewhere', country: null })).toBeNull();
+    });
+
+    describe('university sign-in', () => {
+        const SAML = (entityId: string, ssoHosts: string[], displayName: string) => ({
+            kind: 'saml' as const, prefix: '', verified: true, confirmed: true,
+            entity_id: entityId, sso_hosts: ssoHosts, display_name: displayName, federation: 'https://www.aai.dfn.de',
+        });
+        const HU = SAML('https://shib-idp.cms.hu-berlin.de/idp/shibboleth', ['shib-idp.cms.hu-berlin.de'], 'Humboldt-Universität zu Berlin');
+        const MED = SAML('https://auth.medizin.uni-tuebingen.de', ['auth.medizin.uni-tuebingen.de'], 'University Hospital Tuebingen');
+
+        it('offers the institution\'s sign-ins in the backend\'s order, the first one picked', () => {
+            const view = lookupView(response({ institution_name: 'Humboldt-Universität zu Berlin', country: 'Germany', candidates: [HU, MED] }));
+            expect(view).toMatchObject({
+                kind: 'found',
+                service: 'saml',
+                name: 'Humboldt-Universität zu Berlin',
+                prefix: 'saml:shib-idp.cms.hu-berlin.de|https://shib-idp.cms.hu-berlin.de/idp/shibboleth',
+                place: 'shib-idp.cms.hu-berlin.de',
+            });
+            expect(view.kind === 'found' && view.signIns.map((choice) => choice.name)).toEqual(['Humboldt-Universität zu Berlin', 'University Hospital Tuebingen']);
+        });
+
+        it('prefers a checked link the institution owns, and a sign-in to anything else', () => {
+            expect(lookupView(response({ institution_name: 'X', candidates: [HU, OA('x.edu')] }))).toMatchObject({ service: 'openathens' });
+            expect(lookupView(response({ institution_name: 'X', candidates: [OA('x.edu', false), HU] }))).toMatchObject({ service: 'saml' });
+            expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy7.noblenet.org', 'https://www.salempl.org/'), HU] })))
+                .toMatchObject({ service: 'saml' });
+        });
+
+        it('skips a sign-in it can\'t store', () => {
+            const broken = { ...HU, entity_id: null, sso_hosts: ['not a host'] };
+            expect(lookupView(response({ institution_name: 'X', candidates: [broken] }))).toEqual({ kind: 'not_found', name: 'X', country: null });
+        });
     });
 });

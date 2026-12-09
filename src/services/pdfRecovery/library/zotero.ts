@@ -20,14 +20,14 @@ import {
 } from './access';
 import { runLibraryAttempt } from './attempt';
 import { baseDomain, displayHost, hostOf, libraryGateway, RedirectChain, type LibraryGateway } from './chain';
-import { parseLibraryLink, scienceDirectArticle } from './link';
+import { parseSavedLink, scienceDirectArticle } from './link';
 import { LibraryPanel } from './panel';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './types';
 
 /** The saved link, when it is one Beaver can use on this Zotero (9 and later). */
 function readConfig(): LibraryConfig | null {
     if (!canOpenCheckWindow()) return null;
-    const parsed = parseLibraryLink(String(getPref('libraryAccessLink') ?? ''));
+    const parsed = parseSavedLink(String(getPref('libraryAccessLink') ?? ''));
     if (!parsed.ok) return null;
     const name = String(getPref('libraryAccessName') ?? '').trim() || parsed.name;
     return { prefix: parsed.prefix, name, confirmed: getPref('libraryAccessConfirmed') === true };
@@ -92,6 +92,7 @@ async function attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult
     try {
         return await runLibraryAttempt(browser, {
             url: input.url,
+            next: input.next,
             gateway: input.gateway,
             doi: input.doi,
             targetBase: input.targetBase,

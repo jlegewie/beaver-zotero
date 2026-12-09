@@ -10,14 +10,18 @@ import { itemDoi } from '../../../../../src/services/pdfRecovery/itemPage';
 import type { PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { RowPdfView } from './importCardRows';
 
-/** Open the paper's article through the library in the user's default browser. */
+/**
+ * Open the paper's article through the library in the user's default browser;
+ * its DOI link when the library has no link for it (a university sign-in at a
+ * publisher Beaver has no direct link for).
+ */
 async function openLibraryArticle(paper: PdfRecoveryPaper): Promise<void> {
     try {
         const item = await Zotero.Items.getByLibraryAndKeyAsync(paper.libraryId, paper.itemKey);
         if (!item) return;
         await item.loadDataType('itemData');
         const doi = itemDoi(item);
-        const url = doi ? await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi) : null;
+        const url = doi ? await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi) ?? `https://doi.org/${doi}` : null;
         if (url) Zotero.launchURL(url);
     } catch (error) {
         logger(`ImportRowPdf: could not open the article: ${error}`, 2);

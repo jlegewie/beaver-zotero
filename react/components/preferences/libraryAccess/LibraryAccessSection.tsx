@@ -18,8 +18,8 @@ import { ExternalLink, SectionDescription, SectionLabel } from '../components/Se
 import InstitutionSearch from './InstitutionSearch';
 import LookupResult, { type LookupState } from './LookupResult';
 import ManualLinkSetup from './ManualLinkSetup';
-import { lookupView, optionView, type InstitutionView } from './lookupView';
-import { libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
+import { lookupView, optionView } from './lookupView';
+import { libraryLinkKind, libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
 import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 
 /**
@@ -29,11 +29,13 @@ import { useInstitutionSuggestions } from './useInstitutionSuggestions';
  */
 type ConnectStatus = 'idle' | 'connecting' | 'signing_in' | SignInOutcome;
 
-const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'>, string> = {
+const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'> | 'unconfirmed_saml', string> = {
     connecting: 'Sign in in the window if it asks. It closes when you\'re done.',
     // From the import card, the window stays open afterwards to get the PDFs.
     signing_in: 'Signing in to your library in its window.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
+    // A university sign-in's Connect opens Springer Nature's direct link, which didn't go to the university.
+    unconfirmed_saml: 'Springer Nature didn\'t send Beaver on to this university sign-in. Try again, or look up your institution again to pick another sign-in.',
     closed: 'Not connected yet: the window closed before sign-in finished.',
     timed_out: 'Not connected yet: sign-in timed out.',
 };
@@ -70,7 +72,9 @@ const SavedLibrary: React.FC<{
 }> = ({ name, connected, status, onConnect, onRemove }) => {
     const prefix = String(getPref('libraryAccessLink') ?? '');
     const connecting = status === 'connecting' || status === 'signing_in';
-    const message = status === 'idle' || status === 'signed_in' ? null : CONNECT_TEXT[status];
+    const message = status === 'idle' || status === 'signed_in' ? null
+        : status === 'unconfirmed' && libraryLinkKind(prefix) === 'saml' ? CONNECT_TEXT.unconfirmed_saml
+        : CONNECT_TEXT[status];
     return (
         <>
             <div className="library-access-saved">
@@ -275,7 +279,7 @@ const LibraryAccessSection: React.FC = () => {
                             <LookupResult
                                 lookup={lookup}
                                 disabled={connecting}
-                                onConnect={(view: Extract<InstitutionView, { kind: 'found' }>) => void connect(view.prefix, view.name)}
+                                onConnect={(prefix, name) => void connect(prefix, name)}
                                 onChoose={choose}
                             />
                         </div>

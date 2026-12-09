@@ -144,13 +144,14 @@ export function watchPageResponses(
 /**
  * Cancel every request in `userContextId`'s container to a host `blocks`
  * names, before it is sent or read from the cache: pages, frames and their
- * scripts alike. `onBlocked` learns of each blocked document: its host, and
- * whether it was the page itself rather than a frame. Returns the function
- * that stops blocking.
+ * scripts alike. `blocks` is also told whether the request loads the page
+ * itself (`topLevel`). `onBlocked` learns of each blocked document: its host,
+ * and whether it was the page itself rather than a frame. Returns the
+ * function that stops blocking.
  */
 export function blockRequests(
     userContextId: number,
-    blocks: (host: string) => boolean,
+    blocks: (host: string, topLevel: boolean) => boolean,
     onBlocked: (host: string, topLevel: boolean) => void,
 ): () => void {
     const observer = {
@@ -159,9 +160,10 @@ export function blockRequests(
                 const channel = subject.QueryInterface(Ci.nsIHttpChannel);
                 if (channel.loadInfo?.originAttributes?.userContextId !== userContextId) return;
                 const host = String(channel.URI?.host ?? '').toLowerCase();
-                if (!host || !blocks(host)) return;
+                const topLevel = !!channel.isDocument && !!channel.loadInfo?.isTopLevelLoad;
+                if (!host || !blocks(host, topLevel)) return;
                 channel.cancel(Cr.NS_BINDING_ABORTED);
-                if (channel.isDocument) onBlocked(host, !!channel.loadInfo?.isTopLevelLoad);
+                if (channel.isDocument) onBlocked(host, topLevel);
             } catch { /* not an HTTP request, or already done */ }
         },
     };

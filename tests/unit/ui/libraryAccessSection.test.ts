@@ -178,8 +178,8 @@ describe('LibraryAccessSection', () => {
         mocks.lookupLibrary.mockResolvedValue({ status: 'not_found', institution_name: 'Trinity College Dublin', country: 'Ireland', candidates: [], options: [] });
         await act(async () => choice('Ireland').click());
         expect(mocks.lookupLibrary).toHaveBeenLastCalledWith('Trinity College Dublin', 'Ireland');
-        expect(container.textContent).toContain("Beaver couldn't find an OpenAthens or EZproxy link for Trinity College Dublin, Ireland.");
-        expect(container.textContent).toContain('Many universities use a VPN');
+        expect(container.textContent).toContain("Beaver couldn't find a library link or university sign-in for Trinity College Dublin, Ireland.");
+        expect(container.textContent).toContain('Some universities use a VPN instead');
         expect(container.textContent).not.toContain('Check the spelling');
     });
 
@@ -216,6 +216,58 @@ describe('LibraryAccessSection', () => {
         expect(confirmBox()).toBeNull();
         await act(async () => button('Connect')!.click());
         expect(mocks.connect).toHaveBeenCalledWith('https://proxy.lib.umich.edu/login?url=', 'University of Michigan');
+    });
+
+    describe('a university sign-in', () => {
+        const idp = (entityId: string, host: string, name: string) => ({
+            kind: 'saml', prefix: '', verified: true, confirmed: true, entity_id: entityId, sso_hosts: [host], display_name: name,
+        });
+        const TUEBINGEN = {
+            status: 'found',
+            institution_name: 'University of Tübingen',
+            country: 'Germany',
+            candidates: [
+                idp('https://idp.uni-tuebingen.de/shibboleth', 'idp.uni-tuebingen.de', 'University of Tübingen'),
+                idp('https://auth.medizin.uni-tuebingen.de', 'auth.medizin.uni-tuebingen.de', 'University Hospital Tuebingen'),
+            ],
+            options: [],
+        };
+
+        it('connects with the only sign-in, named after the institution, saying what it works with', async () => {
+            mocks.lookupLibrary.mockResolvedValue({ ...TUEBINGEN, candidates: [TUEBINGEN.candidates[0]] });
+            await type('Tübingen');
+            await act(async () => button('Look up').click());
+            expect(container.textContent).toContain('University sign-in · idp.uni-tuebingen.de · Germany');
+            expect(container.textContent).toContain('University sign-in found.');
+            expect(container.textContent).toContain('Beaver can use this sign-in at Elsevier, Springer Nature, Wiley');
+            expect(container.querySelector('input[type="radio"]')).toBeNull();
+            await act(async () => button('Connect').click());
+            expect(mocks.connect).toHaveBeenCalledWith('saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth', 'University of Tübingen');
+        });
+
+        it('lets the user pick among several, the institution\'s own picked first', async () => {
+            mocks.lookupLibrary.mockResolvedValue(TUEBINGEN);
+            await type('Tübingen');
+            await act(async () => button('Look up').click());
+            const radios = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+            expect(radios.map((radio) => radio.checked)).toEqual([true, false]);
+            await act(async () => radios[1].click());
+            expect(container.textContent).toContain('University sign-in · auth.medizin.uni-tuebingen.de');
+            await act(async () => button('Connect').click());
+            expect(mocks.connect).toHaveBeenCalledWith(
+                'saml:auth.medizin.uni-tuebingen.de|https://auth.medizin.uni-tuebingen.de', 'University Hospital Tuebingen',
+            );
+        });
+
+        it('says when Springer Nature did not send the window on to the university', async () => {
+            mocks.prefs.libraryAccessLink = 'saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth';
+            mocks.snapshot = { connected: false, name: 'University of Tübingen', activity: null };
+            mocks.connect.mockResolvedValue('unconfirmed');
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(container.textContent).toContain('Not connected · idp.uni-tuebingen.de');
+            await act(async () => button('Connect').click());
+            expect(container.textContent).toContain("Springer Nature didn't send Beaver on to this university sign-in.");
+        });
     });
 
     describe('an EZproxy link Beaver could not confirm', () => {
