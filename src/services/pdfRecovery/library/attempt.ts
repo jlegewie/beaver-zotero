@@ -13,9 +13,13 @@
  * 2. Wait until a page stays put; redirector, SAML and Cloudflare pages that
  *    clear by themselves don't count. A publisher's consent page (sharing the
  *    sign-in with it) needs the user: an unattended attempt hands the paper to the
- *    window, where the attempt waits for the user to confirm.
+ *    window, where the attempt waits for the user to confirm. A page of an
+ *    EZproxy server's own that doesn't ask for the sign-in means the library
+ *    doesn't proxy the publisher's site.
  * 3. On the paper's article, open its PDF links in turn (`libraryPdfLinks`)
- *    and take the file off the browser's own response (`catchFile`).
+ *    and take the file off the browser's own response (`catchFile`). A link
+ *    that answers with a page asking the user to confirm first (terms of use)
+ *    goes to the window the same way as a consent page.
  *
  * A failed attempt says why in `detail`, for diagnostics.
  *
@@ -29,7 +33,7 @@ import { blockRequests, isCheckPage, watchPageResponses, type PageResponse } fro
 import { catchFile, openPdfLink, type SiteBrowser } from '../siteBrowserSource';
 import type { LibraryAttemptResult } from './access';
 import type { LibraryFailureDetail, LibraryStep } from './types';
-import { hasPasswordField, isArticlePage, isConsentPage, libraryPdfLinks } from './article';
+import { asksToConfirmPdf, isArticlePage, isConsentPage, isSignInForm, libraryPdfLinks } from './article';
 import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, RedirectChain, type LibraryGateway } from './chain';
 
 /** How long a page must stay put to count as where the chain settled. */
@@ -71,22 +75,6 @@ function isTransitPage(url: string): boolean {
         return false;
     }
     return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf/i.test(parsed.pathname);
-}
-
-/**
- * Whether a page on an EZproxy server's own host asks the user to sign in: a
- * password field, a form that posts a sign-in request on to the university,
- * or EZproxy's own login form, a form sent to `/login` with a `user` or
- * `pass` field (some libraries ask only for a card number). A server whose
- * session ended shows one of these.
- */
-function isSignInForm(html: string): boolean {
-    if (hasPasswordField(html) || /\bname\s*=\s*["']?SAMLRequest\b/i.test(html)) return true;
-    for (const [, attributes, body] of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)) {
-        if (/(?:^|\s)action\s*=\s*["']?(?:https?:\/\/[^/"'\s>]*)?\/login(?=["'\s?]|$)/i.test(attributes)
-            && /<input\b[^>]*\sname\s*=\s*["']?(?:user|pass)(?=["'\s/>])/i.test(body)) return true;
-    }
-    return false;
 }
 
 export interface LibraryAttemptOptions {
@@ -309,6 +297,8 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         const linkAt = Date.now();
         lastResponse = null;
         answeredAt = linkAt;
+        /** The page that asks the user to confirm first, while the user does (in the window): its response and the document read. */
+        let confirming: { response: PageResponse; document: unknown } | null = null;
         openPdfLink(browser.element, link, article);
         for (;;) {
             await systemDelay(POLL_MS);
@@ -317,6 +307,10 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             const response = lastResponse as PageResponse | null;
             if (fileNow() === 'not_pdf') return { detail: 'pdf_link_not_pdf' };
             const done = decided(current.location || article);
+            // The window closed while the page waited for the user to confirm: one the window can still get.
+            if (done && confirming && done.status === 'failed' && done.reason === 'no_pdf') {
+                return failed('needs_check', current.location, 'consent_page');
+            }
             // Time ran out on a check the PDF link led to: one the library's window can pass.
             if (done && signal.aborted && done.status === 'failed' && done.reason === 'no_pdf'
                 && response && responseAt >= linkAt && !response.file
@@ -325,6 +319,15 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 return failed('needs_check', current.location, 'check_on_pdf_link');
             }
             if (done) return done;
+            if (confirming) {
+                // Until a new response, or a new document at the same address, replaces it.
+                if (response === confirming.response && currentDocument() === confirming.document) {
+                    answeredAt = now;
+                    continue;
+                }
+                // The page went on: toward the PDF, or to an answer read like any other.
+                confirming = null;
+            }
             if (now - answeredAt > ANSWER_TIMEOUT_MS) return { detail: 'pdf_link_no_answer' };
             // A file keeps coming as long as its data flows.
             if (response?.file && responseAt >= linkAt) step('downloading', { host });
@@ -339,6 +342,20 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             // Not (or no longer) a check: the link's own answer, unless it went back through the sign-in.
             if (chain.phase !== 'service' && chain.phase !== 'idp') step('pdf', { host, link: { index, count } });
             if (now - responseAt > PAGE_INSTEAD_GRACE_MS) {
+                // A page that asks the user to confirm before the file comes (a publisher's terms of use).
+                if (response.status < 400 && current.location) {
+                    const document = currentDocument();
+                    const html = await browser.html();
+                    // The page moved on, or the file came, while it was read: the next turn reads what is there now.
+                    if (lastResponse !== response || fileNow() || currentDocument() !== document) continue;
+                    if (asksToConfirmPdf(html, link, current.location)) {
+                        if (!attended) return failed('needs_check', current.location, 'consent_page');
+                        confirming = { response, document };
+                        step('consent', { host });
+                        answeredAt = Date.now();
+                        continue;
+                    }
+                }
                 return { detail: response.status >= 400 ? 'pdf_link_refused' : 'pdf_link_not_pdf' };
             }
         }
@@ -380,8 +397,9 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 return failed('no_pdf', page.location, 'page_not_loaded');
             }
             const pageHost = hostOf(page.location);
+            const onService = !!pageHost && gateway.isServiceHost(pageHost);
             // An EZproxy server whose session ended asks for the sign-in on its own host.
-            const signIn = !!pageHost && gateway.isServiceHost(pageHost) && isSignInForm(html);
+            const signIn = onService && isSignInForm(html);
             if (!signIn && !isConsentPage(html)) break;
             if (!attended) return signIn ? failed('needs_sign_in') : failed('needs_check', page.location, 'consent_page');
             if (signIn) step('sign_in');
@@ -399,7 +417,11 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
 
         // The article, and its PDF links: each tried in turn while one gives no file.
         const sitePage = { url: page.location, doi: options.doi, html };
-        if (!isArticlePage(sitePage, options.targetBase, gateway)) return failed('no_pdf', page.location, 'not_article');
+        if (!isArticlePage(sitePage, options.targetBase, gateway)) {
+            // A page of the EZproxy server's own: it didn't pass the link on, as the library doesn't proxy the site.
+            const pageHost = hostOf(page.location);
+            return failed('no_pdf', page.location, pageHost && gateway.isServiceHost(pageHost) ? 'not_provided' : 'not_article');
+        }
         article = page.location;
         step('article', { host: reportedHost(article) });
         const links = libraryPdfLinks(sitePage, gateway);

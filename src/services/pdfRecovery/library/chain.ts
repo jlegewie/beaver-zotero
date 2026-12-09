@@ -249,6 +249,13 @@ export class RedirectChain {
     reachedIdp = false;
     /** One URL reached three times from elsewhere, or too many documents: a sign-in loop. */
     looping = false;
+    /**
+     * The latest document, when it is a page of the EZproxy server's own for a
+     * browser that has a session: the server's message about the link (a site
+     * it doesn't proxy), or, for a session that ended, its sign-in form. A new
+     * object for each such response.
+     */
+    sessionPage: { url: string } | null = null;
 
     /**
      * `exitBase`: the base domain of the paper's registered target. An EZproxy
@@ -315,11 +322,12 @@ export class RedirectChain {
             this.seen.set(url, repeats);
             if (repeats >= MAX_REPEATS || this.count > MAX_DOCUMENTS) this.looping = true;
         }
+        this.sessionPage = null;
         const host = hostOf(url);
         if (!host) return this.phase;
         this.phase = isTwoFactorHost(host) ? 'idp'
             : this.gateway.kind === 'openathens' ? this.openAthensPhase(host)
-            : this.ezproxyPhase(host, response);
+            : this.ezproxyPhase(host, response, url);
         if (this.phase === 'idp') this.reachedIdp = true;
         return this.phase;
     }
@@ -343,7 +351,7 @@ export class RedirectChain {
         return this.phase === 'returned' ? 'returned' : 'idp';
     }
 
-    private ezproxyPhase(host: string, response: ChainResponse): ChainPhase {
+    private ezproxyPhase(host: string, response: ChainResponse, url: string): ChainPhase {
         const status = response.status ?? 0;
         const page = status >= 200 && status < 300;
         const onProxy = this.gateway.isServiceHost(host) || this.gateway.isProxiedHost(host);
@@ -360,6 +368,7 @@ export class RedirectChain {
             // form that posts the user on to the university's sign-in. With a session, it is the
             // server's message about the link (a database it doesn't proxy), or a session it ended.
             const session = this.sessionStarted || !!response.cookies?.sent.some((name) => EZPROXY_SESSION_COOKIE.test(name));
+            if (page && session) this.sessionPage = { url };
             return page && !session ? 'idp' : 'service';
         }
         // Before the proxy, or once the link left it for the paper's own site: outside the library's path.

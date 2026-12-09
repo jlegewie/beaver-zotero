@@ -223,13 +223,133 @@ describe('library attempt on the article', () => {
 
     it('ends a paper whose PDF link leads to a consent page as no PDF', async () => {
         const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
-        const browser = browserOn(ARTICLE, html);
+        let shown = html;
+        const browser = { ...browserOn(ARTICLE, html), html: async () => shown };
         openPdfLink.mockImplementation(() => {
+            // Atypon's consent form posts to its own hand-off, not to the PDF.
+            shown = '<form class="saml__consent__form" method="post" action="/action/saml2post"><button>Continue</button></form>';
             browser.element.currentURI = { spec: 'https://journals.example.org/action/authenticateSharedSP?redirectUri=x' };
             respond(browser.element.currentURI.spec);
         });
         expect(await runLibraryAttempt(browser as any, options()))
             .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'pdf_link_not_pdf' });
+    });
+
+    /** An article whose PDF link answers with a terms page whose form posts on to the PDF. */
+    const termsFirst = () => {
+        const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/stable/pdf/1.pdf">`;
+        const terms = '<form action="/tc/verify?origin=/stable/pdf/1.pdf" method="POST"><button>Accept and download</button></form>';
+        let shown = html;
+        const browser = { ...browserOn(ARTICLE, html), html: async () => shown };
+        openPdfLink.mockImplementation(() => {
+            shown = terms;
+            browser.element.currentURI = { spec: 'https://journals.example.org/tc/accept?origin=%2Fstable%2Fpdf%2F1.pdf' };
+            respond(browser.element.currentURI.spec);
+        });
+        return browser;
+    };
+
+    it('hands a paper whose PDF link asks to accept terms first to the window', async () => {
+        expect(await runLibraryAttempt(termsFirst() as any, options()))
+            .toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page', host: 'journals.example.org' });
+    });
+
+    it('waits in the window while the user accepts the terms, then takes the PDF', async () => {
+        const steps: string[] = [];
+        const pending = runLibraryAttempt({ ...termsFirst(), attended: true } as any, { ...options(), onStep: (step) => steps.push(step) });
+        for (let n = 0; n < 1_000 && !steps.includes('consent'); n++) await Promise.resolve();
+        expect(steps).toContain('consent');
+        // Well past the PDF link's answer limit: the user takes their time.
+        for (let n = 0; n < 200; n++) await Promise.resolve();
+        // The user accepts: the form posts on, and the PDF comes.
+        for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), 'https://journals.example.org/stable/pdf/1.pdf');
+        expect(await pending).toMatchObject({ status: 'pdf', url: 'https://journals.example.org/stable/pdf/1.pdf' });
+    });
+
+    it('takes the PDF that arrives while the terms page is being read', async () => {
+        const browser = termsFirst();
+        const read = browser.html;
+        let reads = 0;
+        browser.html = async () => {
+            const html = await read();
+            // The second read is the PDF link's page: the file comes meanwhile.
+            if (++reads === 2) for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), 'https://journals.example.org/stable/pdf/1.pdf');
+            return html;
+        };
+        expect(await runLibraryAttempt(browser as any, options())).toMatchObject({ status: 'pdf' });
+    });
+
+    it('reads the page that replaces the terms at the same address instead of waiting on it', async () => {
+        const steps: string[] = [];
+        const browser = { ...termsFirst(), attended: true };
+        let refused = false;
+        const pending = runLibraryAttempt(browser as any, {
+            ...options(),
+            onStep: (step) => {
+                steps.push(step);
+                if (step !== 'consent' || refused) return;
+                refused = true;
+                // The form posts back to the same address, which now refuses.
+                browser.html = async () => '<p>We could not process your request.</p>';
+                respond(browser.element.currentURI.spec);
+            },
+        });
+        expect(await pending).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'pdf_link_not_pdf' });
+        expect(steps).toContain('consent');
+    });
+
+    it('reads the page that replaces the terms once its document shows, even when it came before it showed', async () => {
+        const browser = { ...termsFirst(), attended: true };
+        const element = browser.element as any;
+        element._uri = element.currentURI;
+        const terms = browser.html;
+        let posted = false;
+        let armed = false;
+        let polls = 0;
+        // The new document commits a few turns after the attempt read the old one again.
+        Object.defineProperty(element, 'currentURI', {
+            configurable: true,
+            get: () => {
+                if (armed && ++polls === 5) {
+                    element.browsingContext = { currentWindowGlobal: {} };
+                    browser.html = async () => '<p>We could not process your request.</p>';
+                }
+                return element._uri;
+            },
+            set: (value) => { element._uri = value; },
+        });
+        let reads = 0;
+        browser.html = async () => {
+            const html = await terms();
+            // The terms, read again for the new response while the old document still shows.
+            if (posted && ++reads === 1) armed = true;
+            return html;
+        };
+        // Ends the attempt rather than wait forever, should the wait miss the new document.
+        const start = clock;
+        const signal = { get aborted() { return clock - start > 60_000; } } as AbortSignal;
+        const pending = runLibraryAttempt(browser as any, {
+            ...options(),
+            signal,
+            onStep: (step) => {
+                if (step !== 'consent' || posted) return;
+                // The user posts the form back to the same address: its response comes first.
+                posted = true;
+                respond(element._uri.spec);
+            },
+        });
+        expect(await pending).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'pdf_link_not_pdf' });
+    });
+
+    it('keeps the paper for the window when the window closes on the terms', async () => {
+        const controller = new AbortController();
+        const steps: string[] = [];
+        const pending = runLibraryAttempt({ ...termsFirst(), attended: true } as any, {
+            ...options(),
+            signal: controller.signal,
+            onStep: (step) => { steps.push(step); if (step === 'consent') controller.abort(); },
+        });
+        expect(await pending).toMatchObject({ status: 'failed', reason: 'needs_check', detail: 'consent_page' });
     });
 
     it('does not ask the user to sign in when a PDF link goes back through the sign-in', async () => {
@@ -488,18 +608,27 @@ describe('library attempt through EZproxy', () => {
         }
     });
 
-    it("ends at the proxy's menu of databases as no PDF, not a sign-in", async () => {
+    it("ends at the proxy's menu of databases as a site the library doesn't provide, not a sign-in", async () => {
         // Near misses: a `user` field in a form sent elsewhere, and a form sent to /login without one.
         const menu = '<h1>Database Menu</h1><a href="/login?url=https://www.jstor.org/">JSTOR</a>'
             + '<form action="/login/menu"><input name="user"></form><form action="/login"><input name="username"><input name="q"></form>'
             + '<form data-action="/login"><input name="user"></form>';
         const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], menu);
-        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_provided', host: null });
     });
 
-    it("ends at the proxy's page about a site it doesn't proxy as no PDF, never naming the proxy", async () => {
+    it("ends at the proxy's page about a site it doesn't proxy as one the library doesn't provide, never naming the proxy", async () => {
         const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], '<p>To allow this site, the administrator must add it.</p>');
-        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_provided', host: null });
+    });
+
+    it("takes the article on the proxy's own name when the page names the paper's DOI (a server that proxies by port)", async () => {
+        const html = `<meta name="citation_doi" content="10.1/x"><meta name="citation_pdf_url" content="/doi/pdf/10.1/x">`;
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], html);
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'pdf' });
     });
 
     it("gets the PDF from a proxied article, reporting the publisher's host", async () => {

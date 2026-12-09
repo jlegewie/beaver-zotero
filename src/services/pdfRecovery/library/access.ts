@@ -22,6 +22,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
+import { isSignInForm } from './article';
 import { hostOf, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
 import { libraryArticleLink, libraryLinkKind } from './link';
 import type { LibraryStepDetails } from './attempt';
@@ -654,10 +655,24 @@ export class LibraryAccess {
 
     /** Wait for a sign-in window to reach the publisher again through the library's sign-in service. */
     private async waitForSignIn({ window, chain }: LibraryWindow): Promise<SignInOutcome> {
+        /** The session page last read for a sign-in form, so each is read once. */
+        let read: object | null = null;
         for (;;) {
             if (window.signal.aborted) return window.endedBy() === 'timeout' ? 'timed_out' : 'closed';
             const quiet = window.quietFor();
             if (chain.signedIn && quiet >= SIGNED_IN_QUIET_MS) return 'signed_in';
+            // An EZproxy session still good: the server answers with a page of its
+            // own that doesn't ask for the sign-in (the test article's site, which
+            // it doesn't proxy).
+            // Read once the window shows that page, and only while it still does.
+            const page = chain.sessionPage;
+            if (page && page !== read && quiet >= SIGNED_IN_QUIET_MS && window.location() === page.url) {
+                const html = await window.html();
+                if (html && chain.sessionPage === page && window.location() === page.url) {
+                    read = page;
+                    if (!isSignInForm(html)) return 'signed_in';
+                }
+            }
             const host = hostOf(window.location());
             // Only a page this sign-in loaded: a reused window may still show the previous one.
             if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS

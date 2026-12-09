@@ -24,6 +24,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { getSystemTimers } from '../../../utils/systemTimers';
 import type { PageWindow } from '../checkWindow';
 import { watchPageResponses, type PageResponse } from '../pageResponses';
+import { windowSiteBrowser } from '../siteBrowserSource';
 import { libraryPanelView, type LibraryPanelView } from './panelView';
 import type { LibraryAccessSnapshot } from './types';
 
@@ -45,6 +46,8 @@ export interface LibraryWindowHandle extends PageWindow {
     lastResponse(): PageResponse | null;
     /** How long the window has shown the same page, with no new top-level response. */
     quietFor(): number;
+    /** The page's HTML now; '' when it can't be read. */
+    html(): Promise<string>;
     /** Why the hold ended: the user closed the window, its time ran out, or Beaver let go. Null while held. */
     endedBy(): 'user' | 'timeout' | 'beaver' | null;
 }
@@ -159,6 +162,8 @@ export class LibraryPanel {
             });
         }
         const ended = new Promise<null>((resolve) => gone.signal.addEventListener('abort', () => resolve(null), { once: true }));
+        // Null once the hold ends, even if the window never finished opening.
+        const browser = async () => (hold.endedBy ? null : (await Promise.race([ready, ended])) ?? null);
         return {
             signal: gone.signal,
             location: () => this.read().location,
@@ -166,8 +171,11 @@ export class LibraryPanel {
             lastResponse: () => this.lastResponse,
             quietFor: () => Date.now() - this.changedAt,
             endedBy: () => hold.endedBy,
-            // Null once the hold ends, even if the window never finished opening.
-            browser: async () => (hold.endedBy ? null : (await Promise.race([ready, ended])) ?? null),
+            html: async () => {
+                const element = await browser();
+                return element ? windowSiteBrowser(element).html() : '';
+            },
+            browser,
             keepOpen,
             focus: () => this.activate(),
             close: () => hold.end('beaver'),

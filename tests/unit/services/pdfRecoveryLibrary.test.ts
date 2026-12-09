@@ -13,7 +13,7 @@ import {
     type LibraryConfig,
     type LibraryWindow,
 } from '../../../src/services/pdfRecovery/library/access';
-import { isArticlePage, isConsentPage, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
+import { asksToConfirmPdf, isArticlePage, isConsentPage, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
 import {
     OPENATHENS_GATEWAY,
     RedirectChain,
@@ -481,8 +481,45 @@ describe('EZproxy', () => {
     });
 });
 
+describe('EZproxy session page', () => {
+    it("marks only the proxy's own page for a browser with a session, and forgets it on the next page", () => {
+        const chain = new RedirectChain(ezproxyGateway('ezproxy.lib.example.edu'), 'publisher.com');
+        chain.push('https://ezproxy.lib.example.edu/login?url=x', { status: 200, cookies: { sent: [], set: [] } });
+        expect(chain.sessionPage).toBeNull();
+        chain.push('https://ezproxy.lib.example.edu/login?url=y', { status: 200, cookies: { sent: ['ezproxy'], set: [] } });
+        expect(chain.sessionPage).toEqual({ url: 'https://ezproxy.lib.example.edu/login?url=y' });
+        chain.push('https://api-1.duosecurity.com/frame', { status: 200 });
+        expect(chain.sessionPage).toBeNull();
+    });
+});
+
 describe('article page', () => {
     const page = (url: string, html: string, doi: string | null = DOI) => ({ url, html, doi });
+
+    it("builds JSTOR's file link from the article's stable address, on the proxy when it is proxied", () => {
+        const ez = ezproxyGateway('ezproxy.lib.example.edu');
+        expect(libraryPdfLinks(page('https://www-jstor-org.ezproxy.lib.example.edu/stable/2975974?origin=crossref', '<p>Article</p>', '10.2307/2975974'), ez))
+            .toEqual(['https://www-jstor-org.ezproxy.lib.example.edu/stable/pdf/2975974.pdf']);
+        expect(libraryPdfLinks(page('https://www.jstor.org/stable/10.5325/x.8.0001', '<p>Article</p>', '10.5325/x.8.0001'), OA))
+            .toEqual(['https://www.jstor.org/stable/pdf/10.5325/x.8.0001.pdf']);
+        // Not JSTOR, or not an article's stable address.
+        expect(libraryPdfLinks(page('https://www.example.org/stable/1', '<p>Article</p>'), OA)).toEqual([]);
+        expect(libraryPdfLinks(page('https://www.jstor.org/action/doBasicSearch', '<p>Search</p>'), OA)).toEqual([]);
+    });
+
+    it('reads a page that asks to confirm before the PDF from a posted, password-free form that leads on to it', () => {
+        const link = 'https://www-jstor-org.ezproxy.lib.example.edu/stable/pdf/1.pdf';
+        const at = 'https://www-jstor-org.ezproxy.lib.example.edu/tc/accept?origin=%2Fstable%2Fpdf%2F1.pdf';
+        expect(asksToConfirmPdf('<form action="/tc/verify?origin=/stable/pdf/1.pdf" method="POST"><button>Accept</button></form>', link, at)).toBe(true);
+        expect(asksToConfirmPdf("<form method=post action='/tc/verify?origin=%2Fstable%2Fpdf%2F1.pdf'></form>", link, at)).toBe(true);
+        expect(asksToConfirmPdf('<form method="post" action="/stable/pdf/1.pdf"><input type="hidden" name="accept" value="1"></form>', link, at)).toBe(true);
+        // A sign-in that returns to the PDF, a form that isn't posted, a near miss, a form elsewhere, no form.
+        expect(asksToConfirmPdf('<form method="post" action="/login?redirect=/stable/pdf/1.pdf"><input type="password" name="p"></form>', link, at)).toBe(false);
+        expect(asksToConfirmPdf('<form action="/tc/verify?origin=/stable/pdf/1.pdf"></form>', link, at)).toBe(false);
+        expect(asksToConfirmPdf('<form method="post" action="/tc/verify?origin=/stable/pdf/1.pdf.bak"></form>', link, at)).toBe(false);
+        expect(asksToConfirmPdf('<form method="post" action="/action/doBasicSearch"><input name="q"></form>', link, at)).toBe(false);
+        expect(asksToConfirmPdf('<p>Accept the terms at /stable/pdf/1.pdf</p>', link, at)).toBe(false);
+    });
 
     it('recognises the article by its DOI, even with a sign-in box', () => {
         const html = `<meta name="citation_doi" content="doi:${DOI.toUpperCase()}"><input type="password">`;
@@ -573,7 +610,7 @@ describe('article page', () => {
 
 /** A sign-in window the test drives through its chain. */
 function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
-    const state = { location: '', title: '', quiet: 0 };
+    const state = { location: '', title: '', quiet: 0, html: '' };
     const gone = new AbortController();
     let ended: 'user' | 'timeout' | 'beaver' | null = null;
     const window = {
@@ -582,6 +619,7 @@ function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
         title: () => state.title,
         lastResponse: () => null,
         quietFor: () => state.quiet,
+        html: async () => state.html,
         endedBy: () => ended,
         focus: vi.fn(),
         close: vi.fn(() => { ended ??= 'beaver'; gone.abort(); }),
@@ -1100,6 +1138,7 @@ describe('LibraryAccess', () => {
             const signingIn = library.signIn(library.signInLink()!);
             await flush();
             // A proxied host sends the browser to the sign-in; the old session cookie still goes along.
+            windows[0].state.html = '<form action="/login" method="post"><input type="text" name="user"></form>';
             windows[0].visit([
                 ['https://www-nature-com.ezproxy.lib.example.edu/articles/x', { status: 302, cookies: { sent: ['ezproxy'], set: [] } }],
                 [`${ez}x`, { status: 200, cookies: { sent: ['ezproxy'], set: [] } }],
@@ -1107,6 +1146,18 @@ describe('LibraryAccess', () => {
             await flush();
             windows[0].end('user');
             expect(await signingIn).toBe('closed');
+        });
+
+        it("takes an EZproxy session that is still good as signed in on the proxy's page about a site it doesn't proxy", async () => {
+            const ez = 'https://login.ezproxy.lib.example.edu/login?url=';
+            const { library, windows, setConfig } = setup();
+            setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+            const signingIn = library.signIn(library.signInLink()!);
+            await flush();
+            windows[0].state.html = '<title>Host Needed</title><p>To allow this site, the administrator must add it.</p>';
+            windows[0].visit([[`${ez}x`, { status: 200, cookies: { sent: ['ezproxy'], set: [] } }]]);
+            expect(await signingIn).toBe('signed_in');
+            expect(library.state()).toBe('live');
         });
 
         it('keeps the window open after signInHere succeeds, for the caller', async () => {

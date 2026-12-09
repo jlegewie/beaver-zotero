@@ -93,7 +93,7 @@ function now(activity: LibraryActivity, library: string, service: LibraryAccessS
                 ask: at - activity.since >= CHECK_ATTENTION_MS ? 'If a box appears in the page below, tick it. Otherwise this usually clears by itself.' : null,
             };
         case 'consent':
-            return { status: `The publisher asks to confirm sharing your ${library} sign-in`, ask: 'Confirm in the page below. Beaver goes on by itself.' };
+            return { status: 'The publisher asks you to confirm first', ask: 'Confirm in the page below. Beaver goes on by itself.' };
         case 'article':
             return { status: 'Looking for the PDF on the article page…', ask: null };
         case 'pdf':
@@ -119,13 +119,15 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
         case 'check_on_pdf_link':
             return "Stopped at the publisher's check.";
         case 'consent_page':
-            return 'Stopped: the publisher asks to confirm sharing your sign-in.';
+            return 'Stopped: the publisher asks you to confirm first.';
         case 'check_site':
             return "Not tried: the publisher's check stopped an earlier paper.";
         case 'load_stalled':
             return `The link through ${library} never started loading.`;
         case 'page_not_loaded':
             return "The article page couldn't be read.";
+        case 'not_provided':
+            return `${library} doesn't offer this publisher.`;
         case 'not_article':
             return "The link didn't lead to the article.";
         case 'no_pdf_link':

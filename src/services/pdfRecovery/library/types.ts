@@ -34,9 +34,12 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  * host only:
  * - `check_not_cleared`, `check_on_pdf_link`: a site check an unattended attempt
  *   didn't pass, on the way to the article or on its PDF link;
- * - `consent_page`: the publisher asks the user to confirm sharing the sign-in;
+ * - `consent_page`: the publisher asks the user to confirm something first:
+ *   sharing the sign-in, or its terms of use before the PDF;
  * - `check_site`: not tried, the publisher's check stopped an earlier attempt
  *   this session;
+ * - `not_provided`: the library's EZproxy server didn't pass the link on: it
+ *   doesn't proxy the publisher's site;
  * - `not_article`: the chain settled on a page that isn't the paper's;
  * - `no_pdf_link`: the article has no PDF link;
  * - `pdf_link_not_pdf`, `pdf_link_refused`, `pdf_link_no_answer`: what the
@@ -52,6 +55,7 @@ export type LibraryFailureDetail =
     | 'check_on_pdf_link'
     | 'consent_page'
     | 'check_site'
+    | 'not_provided'
     | 'not_article'
     | 'no_pdf_link'
     | 'pdf_link_not_pdf'
@@ -74,7 +78,7 @@ export const LIBRARY_ENDED_OUTCOMES: ReadonlySet<LibraryItemOutcome | undefined>
  * - `library`: the library's sign-in service (OpenAthens, EZproxy), on the way to the publisher;
  * - `sign_in`: the university's sign-in;
  * - `check`: a site check is up;
- * - `consent`: the publisher asks the user to confirm sharing the sign-in;
+ * - `consent`: the publisher asks the user to confirm something first (sharing the sign-in, its terms of use);
  * - `article`: the article loaded, its PDF links are being read;
  * - `pdf`: a PDF link is opening;
  * - `downloading`: a file is arriving;
