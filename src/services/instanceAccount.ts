@@ -794,6 +794,10 @@ export class InstanceAccount {
                     e?.status === 429 ||
                     e?.status >= 500 ||
                     e?.name === "ServerError";
+                recordAuthDiagnostic(
+                    transient ? "profile_failed_transient" : "profile_failed",
+                    describeAuthError(error),
+                );
                 this.snapshot.status = transient
                     ? {
                           kind: "transient",

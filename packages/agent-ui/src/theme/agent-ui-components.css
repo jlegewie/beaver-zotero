@@ -926,6 +926,16 @@
     text-align: left;
 }
 
+/* A page centres the opened details under its links. */
+.beaver-root .beaver-render-error-page .beaver-render-error-details {
+    align-items: center;
+}
+
+.beaver-root .beaver-render-error-page .beaver-render-error-details dl {
+    width: fit-content;
+    max-width: 100%;
+}
+
 .beaver-root .beaver-render-error-details dl {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);
@@ -945,4 +955,285 @@
     font-family: monospace;
     color: var(--fill-primary);
     overflow-wrap: anywhere;
+}
+
+/* ───── Menus: destructive entries ───── */
+
+/* Delete, Move to Trash: icon and label in red, set apart by a divider. */
+.beaver-root .beaver-menu-item-danger {
+    color: var(--tag-red);
+}
+
+/* ───── History rows (chat and table lists) ─────
+ *
+ * One row for every history list: the home footer (`compact`), the window
+ * sidebar (`nav`) and the chat list (`detailed`). The title opens the row's
+ * chat or table; the actions sit at the right edge and appear on hover, on
+ * focus and while the row's menu is open. Then the right-aligned meta goes,
+ * the title gives way to the actions (`--history-row-actions-width`, set by
+ * the row), and a truncated title scrolls to its end.
+ */
+
+.beaver-root .history-row {
+    --history-row-pad-y: 5px;
+    --history-row-pad-x: 8px;
+    --history-row-hover: var(--fill-senary);
+    --history-row-current: var(--fill-quinary);
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    min-width: 0;
+    border-radius: 6px;
+    transition: background-color 0.12s ease;
+}
+
+.beaver-root .history-row-detailed {
+    --history-row-pad-y: 6px;
+    --history-row-pad-x: 12px;
+    margin: 0 4px;
+}
+
+.beaver-root .history-row-nav {
+    --history-row-pad-y: 6px;
+    --history-row-hover: var(--fill-quinary);
+    --history-row-current: var(--fill-quarternary);
+    border-radius: 8px;
+}
+
+.beaver-root .history-row:hover,
+.beaver-root .history-row:focus-within,
+.beaver-root .history-row-menu-open {
+    background-color: var(--history-row-hover);
+}
+
+.beaver-root .history-row-current,
+.beaver-root .history-row-current:hover {
+    background-color: var(--history-row-current);
+}
+
+/* The open button: the chrome button look removed. */
+.beaver-root .history-row-main {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    margin: 0;
+    padding: var(--history-row-pad-y) var(--history-row-pad-x);
+    border: none;
+    border-radius: inherit;
+    background: transparent;
+    color: var(--fill-secondary);
+    font: inherit;
+    font-size: 0.9rem;
+    line-height: 1.3;
+    text-align: start;
+    cursor: pointer;
+    -moz-appearance: none;
+    appearance: none;
+}
+
+.beaver-root .history-row-detailed .history-row-main {
+    font-size: 0.95rem;
+}
+
+.beaver-root .history-row-nav .history-row-main {
+    color: var(--fill-primary);
+    font-size: 1rem;
+}
+
+.beaver-root .history-row-main:focus-visible {
+    outline: 2px solid var(--color-accent, var(--accent-blue));
+    outline-offset: -2px;
+}
+
+/* The row makes room for its actions while they show. */
+.beaver-root .history-row:hover .history-row-main,
+.beaver-root .history-row:focus-within .history-row-main,
+.beaver-root .history-row-menu-open .history-row-main {
+    padding-inline-end: calc(var(--history-row-pad-x) + var(--history-row-actions-width, 0px));
+}
+
+.beaver-root .history-row-editing .history-row-main {
+    cursor: default;
+}
+
+/* Title, its markers, and the meta at the right edge. */
+.beaver-root .history-row-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+}
+
+.beaver-root .history-row-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.beaver-root .history-row-markers {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.beaver-root .history-row-meta {
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    padding-inline-start: 2px;
+    font-size: 0.85rem;
+    color: var(--fill-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.beaver-root .history-row:hover .history-row-meta,
+.beaver-root .history-row:focus-within .history-row-meta,
+.beaver-root .history-row-menu-open .history-row-meta {
+    display: none;
+}
+
+/* The second line of a detailed row: the age and its badges. */
+.beaver-root .history-row-secondary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-top: 1px;
+    font-size: 0.9rem;
+    color: var(--fill-tertiary);
+    white-space: nowrap;
+}
+
+/* A small outlined label in the second line (a chat from another profile). */
+.beaver-root .history-row-badge {
+    flex-shrink: 1;
+    min-width: 0;
+    padding: 0 4px;
+    border: 1px solid var(--fill-quarternary);
+    border-radius: 4px;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--fill-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* A truncated title scrolls to its end while hovered (the distance and pace
+ * are set inline by the row), after a short pause so a passing pointer does
+ * not set every row in motion. Its end fades rather than being cut. */
+.beaver-root .history-row-name-scrolling {
+    text-overflow: clip;
+    mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+}
+
+/* Inline until it moves: an inline-block child is clipped rather than
+ * ellipsized, and only a block can be transformed. */
+.beaver-root .history-row-name-scrolling .history-row-name-text {
+    display: inline-block;
+    transform: translateX(calc(-1 * var(--history-row-name-overflow, 0px)));
+    transition: transform var(--history-row-name-scroll-duration, 2s) linear 0.6s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .beaver-root .history-row-name-scrolling .history-row-name-text {
+        transition: none;
+    }
+}
+
+/* The actions: over the row's right edge, shown with the row's hover. */
+.beaver-root .history-row-actions {
+    position: absolute;
+    top: 0;
+    right: 4px;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+}
+
+.beaver-root .history-row:hover .history-row-actions,
+.beaver-root .history-row:focus-within .history-row-actions,
+.beaver-root .history-row-menu-open .history-row-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.beaver-root .history-row-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fill-secondary);
+    font-size: 14px;
+    cursor: pointer;
+    -moz-appearance: none;
+    appearance: none;
+}
+
+.beaver-root .history-row-action:hover {
+    background-color: var(--fill-quarternary);
+    color: var(--fill-primary);
+}
+
+.beaver-root .history-row-action-danger:hover {
+    color: var(--tag-red);
+}
+
+.beaver-root .history-row-action:disabled {
+    color: var(--fill-tertiary);
+    background: transparent;
+    cursor: default;
+}
+
+.beaver-root .history-row-action:focus-visible {
+    outline: 2px solid var(--color-accent, var(--accent-blue));
+    outline-offset: -2px;
+}
+
+.beaver-root .history-row-spinner {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    color: var(--fill-tertiary);
+}
+
+/* The inline rename field, in the title's place and exactly one title line
+ * high, so the row keeps its height: the outline is a shadow, not a border,
+ * and the padding is pulled back out so the text does not shift. */
+.beaver-root .history-row-rename {
+    flex: 1;
+    width: calc(100% + 8px);
+    min-width: 0;
+    height: 1.3em;
+    margin: 0 -4px;
+    padding: 0 4px;
+    border: none;
+    border-radius: 4px;
+    box-shadow: 0 0 0 1px var(--color-accent, var(--accent-blue));
+    background-color: var(--material-background);
+    color: var(--fill-primary);
+    font: inherit;
+    line-height: inherit;
+    outline: none;
+    box-sizing: border-box;
+    -moz-appearance: none;
+    appearance: none;
 }

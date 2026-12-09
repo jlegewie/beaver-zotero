@@ -63,7 +63,7 @@ import {
     isAnyEditNoteAgentAction,
     isImportItemAgentAction,
     isCreateCollectionAgentAction,
-    isOrganizeItemsAgentAction,
+    isItemChangeAgentAction,
     isManageTagsAgentAction,
     isManageCollectionsAgentAction,
     isEditNoteAgentAction,
@@ -103,7 +103,7 @@ function appliedActionsByKind(actions: AgentAction[]): ActionsToUndo {
         noteEdits: applied(isAnyEditNoteAgentAction),
         createItems: applied(isItemCreatingAgentAction),
         createCollections: applied(isCreateCollectionAgentAction),
-        organizeItems: applied(isOrganizeItemsAgentAction),
+        organizeItems: applied(isItemChangeAgentAction),
         manageTags: applied(isManageTagsAgentAction),
         manageCollections: applied(isManageCollectionsAgentAction),
         createNotes: applied(isCreateNoteAgentAction),
@@ -164,7 +164,7 @@ function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], tablesCh
         changeLines.push(`• ${createCollections.length} created collection${createCollections.length === 1 ? '' : 's'}`);
     }
     if (organizeItems.length > 0) {
-        changeLines.push(`• ${organizeItems.length} organize action${organizeItems.length === 1 ? '' : 's'}`);
+        changeLines.push(`• ${organizeItems.length} tag or collection edit${organizeItems.length === 1 ? '' : 's'}`);
     }
     if (manageTags.length > 0) {
         changeLines.push(`• ${manageTags.length} tag change${manageTags.length === 1 ? '' : 's'}`);

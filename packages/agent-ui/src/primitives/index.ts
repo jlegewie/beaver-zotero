@@ -38,6 +38,9 @@ export type {
 export { default as ContextMenu } from './ContextMenu';
 export type { ContextMenuProps, MenuItem, MenuPosition } from './ContextMenu';
 
+export { default as HistoryRow } from './HistoryRow';
+export type { HistoryRowProps, HistoryRowAction, HistoryRowDensity } from './HistoryRow';
+
 export { default as SearchMenu } from './SearchMenu';
 // `MenuPosition` is deliberately not re-exported here: SearchMenu declares its
 // own, structurally identical to ContextMenu's, and the barrel can only carry

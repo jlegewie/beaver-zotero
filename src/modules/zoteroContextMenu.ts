@@ -19,6 +19,7 @@ import { resolveChatWindow } from '../runtime/navigation';
 import {
     Action,
     ActionCustomizations,
+    settleLockedOverrides,
     isActionCustomizations,
     isStoredAction,
     normalizeStoredAction,
@@ -29,7 +30,7 @@ import { getPref } from '../utils/prefs';
 import { getSelectedCollection, getSelectedLibraryId, isCollectionTargetViewType } from '../utils/zoteroSelection';
 import { openPreferencesWindow } from '../ui/openPreferencesWindow';
 import {
-    actsOnSelection,
+    offersActionForItems,
     hasItemTargets,
     isItemTargetKind,
     itemTargetKind,
@@ -108,12 +109,12 @@ function readRowName(row: any): string {
 // each other. On execution it attaches what it acts on and drops the rest.
 // ---------------------------------------------------------------------------
 
-interface SelectionCounts { items: number; attachment: number; note: number }
+interface SelectionCounts { items: number; attachment: number; note: number; table: number }
 interface ItemMenuSelection { kinds: ItemSelectionKinds; counts: SelectionCounts }
 let itemMenuSelection: ItemMenuSelection | null = null;
 
 function readItemMenuSelection(items: any[]): ItemMenuSelection {
-    const counts: SelectionCounts = { items: 0, attachment: 0, note: 0 };
+    const counts: SelectionCounts = { items: 0, attachment: 0, note: 0, table: 0 };
     for (const item of items) {
         const kind = itemTargetKind(item);
         if (kind) counts[kind]++;
@@ -123,7 +124,7 @@ function readItemMenuSelection(items: any[]): ItemMenuSelection {
 
 /** Count of selected items some action could act on. */
 function countTotal(c: SelectionCounts): number {
-    return c.items + c.attachment + c.note;
+    return c.items + c.attachment + c.note + c.table;
 }
 
 /** Human-readable composition label (e.g. "3 items, 1 note"). */
@@ -132,6 +133,7 @@ function countsLabel(c: SelectionCounts): string {
     if (c.items > 0) parts.push(`${c.items} item${c.items !== 1 ? 's' : ''}`);
     if (c.attachment > 0) parts.push(`${c.attachment} attachment${c.attachment !== 1 ? 's' : ''}`);
     if (c.note > 0) parts.push(`${c.note} note${c.note !== 1 ? 's' : ''}`);
+    if (c.table > 0) parts.push(`${c.table} table${c.table !== 1 ? 's' : ''}`);
     return parts.join(', ');
 }
 
@@ -167,6 +169,8 @@ function getActionCustomizations(): ActionCustomizations {
                 // Accept both stored shapes (legacy single `targetType` and
                 // current `targets` array) and normalize
                 parsed.custom = parsed.custom.filter(isStoredAction).map(a => normalizeStoredAction(a as unknown as Record<string, unknown>));
+                // Same as actionStorage.
+                settleLockedOverrides(parsed, ALL_BUILTIN_ACTIONS);
                 return parsed;
             }
         }
@@ -194,6 +198,7 @@ export function getMergedActions(): Action[] {
             if (o.name !== undefined) merged.name = o.name;
             if (o.id_model !== undefined) merged.id_model = o.id_model;
             if (o.targets !== undefined) merged.targets = o.targets;
+            if (o.multipleItems !== undefined) merged.multipleItems = o.multipleItems;
             // null = cleared; coerce to undefined so it doesn't leak onto Action.
             if (o.category !== undefined) merged.category = o.category ?? undefined;
             if (o.argumentHint !== undefined) merged.argumentHint = o.argumentHint;
@@ -542,8 +547,9 @@ function buildItemMenuItems(itemActions: Action[]): any[] {
         onCommand: (event: any) => {
             // A new action defaults to what was right-clicked.
             const counts = itemMenuSelection?.counts;
-            const onlyNotes = !!counts && counts.note > 0 && counts.items + counts.attachment === 0;
-            openPreferencesWindow('actions', { appliesTo: onlyNotes ? 'note' : 'items' }, undefined, event?.target?.ownerDocument?.defaultView);
+            const only = (kind: keyof SelectionCounts) => !!counts && counts[kind] > 0 && counts[kind] === countTotal(counts);
+            const appliesTo = only('note') ? 'note' : only('table') ? 'table' : 'items';
+            openPreferencesWindow('actions', { appliesTo }, undefined, event?.target?.ownerDocument?.defaultView);
         },
     });
 
@@ -610,8 +616,9 @@ function filterItemAction(action: Action, context: any): void {
         return;
     }
 
-    // Show when the action acts on something in the selection
-    setVisible(actsOnSelection(action.targets, itemMenuSelection.kinds));
+    // Show when the action acts on something in the selection (and, for an
+    // action for several items, on two or more)
+    setVisible(offersActionForItems(action, itemMenuSelection.kinds, items));
 }
 
 function filterCollectionAction(_action: Action, context: any): void {

@@ -17,6 +17,8 @@ export interface MenuItem {
     icon?: React.ComponentType<React.SVGProps<SVGSVGElement>>;
     /** Whether the item is disabled */
     disabled?: boolean;
+    /** A destructive action (delete, move to trash): its icon and label are red. */
+    danger?: boolean;
     /** Keyboard shortcut shown after the label (e.g. `⌘F`); display only. */
     shortcut?: string;
     /**
@@ -787,9 +789,9 @@ const ContextMenu: React.FC<ContextMenuProps> = ({
                         // Otherwise render default icon + label layout
                         <span className="display-flex items-center gap-2 w-full min-w-0">
                             {item.icon && (
-                                <Icon icon={item.icon} size={14} className={itemIconClassName}/>
+                                <Icon icon={item.icon} size={14} className={`${itemIconClassName}${item.danger ? ' beaver-menu-item-danger' : ''}`}/>
                             )}
-                            <span className={itemLabelClassName}>{item.label}</span>
+                            <span className={`${itemLabelClassName}${item.danger ? ' beaver-menu-item-danger' : ''}`}>{item.label}</span>
                             {item.shortcut && (
                                 <span className="text-sm font-color-tertiary flex-shrink-0 ml-2">{item.shortcut}</span>
                             )}

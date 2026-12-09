@@ -47,7 +47,9 @@ import { useComposerPasteHandlers } from '../../hooks/useComposerPasteHandlers';
 import { useActionPopupResolver } from '../../hooks/useActionPopupResolver';
 import { useStopRun } from '../../hooks/useStopRun';
 import { sendComposedMessageAtom } from '../../atoms/actions';
-import { composerSendBlockAtom } from '../../atoms/featureCredits';
+import { featureTaskSendBlockAtom } from '../../atoms/featureCredits';
+import { withRequest } from '../../utils/featureCredits';
+import { useEventSubscription } from '../../hooks/useEventSubscription';
 import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
 
 const HIGH_INPUT_TOKEN_WARNING_THRESHOLD = 100_000;
@@ -104,12 +106,11 @@ const InputArea: React.FC<InputAreaProps> = ({
     const pendingPillInsert = useAtomValue(pendingPillInsertsAtom)[0] ?? null;
     const composerResetToken = useAtomValue(composerResetTokenAtom);
     // Send is held, and its tooltip says what is missing, while a feature
-    // task's setup card has a required step open or a /command pill's action
-    // needs text after it that the message lacks.
-    const sendBlock = useAtomValue(composerSendBlockAtom);
+    // task's setup card has a required step open.
+    const sendBlock = useAtomValue(featureTaskSendBlockAtom);
     const store = useStore();
     const webSearchDescriptionId = useId();
-    const requirementHintId = useId();
+    const sendBlockHintId = useId();
 
     // Turns a paste carrying files or image bytes into message attachments.
     const pasteHandlers = useComposerPasteHandlers();
@@ -123,6 +124,16 @@ const InputArea: React.FC<InputAreaProps> = ({
     const focusEditor = useCallback(() => {
         editorHandleRef.current?.focus();
     }, []);
+    // A request another surface offers (e.g. a reward card's "Add more
+    // papers"). Text an input method just committed may not have reached the
+    // atom yet; publishing it first keeps it from being overwritten.
+    useEventSubscription('composeRequest', (request) => {
+        request.handled = true;
+        const { text } = request;
+        const content = editorHandleRef.current?.flushPendingText() ?? store.get(currentMessageContentAtom);
+        setMessageContent(withRequest(content, text));
+        focusEditor();
+    });
     // The open Add Sources menu, for stepping back out of one of its submenus.
     const addSourcesMenuRef = useRef<AddSourcesMenuHandle | null>(null);
     const deleteTrailingQuery = useCallback((length: number, keepAfter: number) => {
@@ -440,7 +451,7 @@ const InputArea: React.FC<InputAreaProps> = ({
             store.set(pendingPillInsertsAtom, queue.slice(1));
             const editor = editorHandleRef.current;
             if (!editor) return;
-            const { argumentText, selectText, replaceActionIds, swapActionIds } = pendingPillInsert;
+            const { argumentText, replaceActionIds, swapActionIds } = pendingPillInsert;
             // Pills this one takes the place of go first, every one of them,
             // with their text.
             for (const actionId of replaceActionIds ?? []) editor.removeCommandsWithArguments(actionId);
@@ -450,10 +461,10 @@ const InputArea: React.FC<InputAreaProps> = ({
             // Staged with text for after the command (an example the user
             // picked): reuse a pill of the same action rather than adding a
             // second one, and replace whatever follows it.
-            if (argumentText !== undefined && editor.setCommandArgument(descriptor.actionId, argumentText, selectText)) return;
+            if (argumentText !== undefined && editor.setCommandArgument(descriptor.actionId, argumentText)) return;
             editor.insertSlashCommand(descriptor, null);
             if (argumentText !== undefined) {
-                editor.setCommandArgument(descriptor.actionId, argumentText, selectText);
+                editor.setCommandArgument(descriptor.actionId, argumentText);
                 return;
             }
             focusEditor();
@@ -568,9 +579,8 @@ const InputArea: React.FC<InputAreaProps> = ({
         // state before it (see flushPendingText).
         const message = editorHandleRef.current?.flushPendingText() ?? composedMessage;
         if (isPending || message.length === 0) return;
-        // Read from the store, not the render: the flush above may have just
-        // published the text that satisfies the requirement.
-        if (store.get(composerSendBlockAtom)) return;
+        // Read from the store, not the render, which may be a step behind.
+        if (store.get(featureTaskSendBlockAtom)) return;
         // If the message contains /command pills, resolve each back to its
         // action's prompt (and attach its items/collection) before sending.
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
@@ -880,7 +890,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                         {webSearchDescription}
                     </span>
                     {sendBlock && (
-                        <span id={requirementHintId} className="sr-only">
+                        <span id={sendBlockHintId} className="sr-only">
                             {sendBlock.hint}
                         </span>
                     )}
@@ -978,7 +988,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 variant="solid"
                                 className="composer-send"
                                 ariaLabel="Send message"
-                                ariaDescribedBy={sendBlock ? requirementHintId : undefined}
+                                ariaDescribedBy={sendBlock ? sendBlockHintId : undefined}
                                 onClick={handleSubmit}
                                 disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null}
                             />

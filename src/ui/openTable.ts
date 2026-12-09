@@ -240,6 +240,9 @@ export async function openTable(ref: TableRef, options: OpenTableOptions = {}): 
             background: options.background,
             index: options.index,
         });
+        // Opened from another window (the separate Beaver window): bring the
+        // tab's window forward, as Zotero does when it opens a reader.
+        if (!options.background && options.window && options.window !== win) win.focus();
         const warning = await repairOnOpen(item, ref);
         setTableTabWarning(tabID, warning ?? null);
         return {

@@ -11,7 +11,7 @@
  * Lives in the esbuild bundle — must NOT import from react/store or Jotai.
  */
 
-import { captureReaderActionLocation } from '../runtime/readerActionLocation';
+import { captureReaderActionLocation, getPdfSelectionPage, pdfPageFromIndex } from '../runtime/readerActionLocation';
 import { resolveChatWindow } from '../runtime/navigation';
 
 // Module-level references for cleanup
@@ -89,11 +89,11 @@ function onRenderTextSelectionPopup(event: any): void {
     const annotationText = params?.annotation?.text;
     if (!annotationText) return;
 
-    // PDF annotations carry a 0-based pageIndex; EPUB/snapshot selections have
-    // no PDF-style page (the reader position is captured downstream when the
-    // message is sent).
+    // The popup's PDF annotation carries its 0-based page index in
+    // `position.pageIndex`. EPUB/snapshot selections have no PDF-style page
+    // (the reader position is captured downstream when the message is sent).
     const page = reader.type === 'pdf'
-        ? (params.annotation.pageIndex ?? 0) + 1
+        ? pdfPageFromIndex(params.annotation.position?.pageIndex) ?? undefined
         : undefined;
     const readerItemID = reader?.itemID;
     if (!readerItemID) return;
@@ -147,21 +147,9 @@ function onCreateViewContextMenu(event: any): void {
 
     const selectedText = getReaderSelectedText(reader);
 
-    // Current page (1-based) from the PDF viewer. EPUB/snapshot selections have
-    // no PDF-style page; their position is captured downstream.
-    let page: number | undefined = undefined;
-    if (reader?.type === 'pdf') {
-        page = 1;
-        try {
-            const pdfViewer = reader?._internalReader?._primaryView
-                ?._iframeWindow?.PDFViewerApplication?.pdfViewer;
-            if (pdfViewer?.currentPageNumber) {
-                page = pdfViewer.currentPageNumber;
-            }
-        } catch (_e) {
-            // Fallback to page 1
-        }
-    }
+    // Page (1-based) on which the PDF selection starts. EPUB/snapshot
+    // selections have no PDF-style page; their position is captured downstream.
+    const page = getPdfSelectionPage(reader) ?? undefined;
 
     const hasSelection = !!selectedText && selectedText.length > 0;
 

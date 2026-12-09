@@ -1,4 +1,17 @@
 import React from 'react';
+import type { PreferencePageTab } from '../atoms/ui';
+import { openPreferencesWindow } from '../ui/openPreferencesWindow';
+
+/** A link to `beaver://settings/<tab>` opens that tab of Beaver's settings. */
+const SETTINGS_LINK_PREFIX = 'beaver://settings/';
+
+function openLink(url: string): void {
+    if (url.startsWith(SETTINGS_LINK_PREFIX)) {
+        openPreferencesWindow(url.slice(SETTINGS_LINK_PREFIX.length) as PreferencePageTab);
+        return;
+    }
+    Zotero.launchURL(url);
+}
 
 /**
  * Parse text to support newlines and HTML anchor tags
@@ -40,7 +53,7 @@ export const parseTextWithLinksAndNewlines = (text: string, linkClassName?: stri
                     className={`${linkClassName ?? "text-link"}`}
                     onClick={(e) => {
                         e.preventDefault();
-                        Zotero.launchURL(url);
+                        openLink(url);
                     }}
                 >
                     {linkText}

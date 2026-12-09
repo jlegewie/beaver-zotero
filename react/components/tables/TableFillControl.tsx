@@ -101,7 +101,8 @@ export interface TableFillButtonProps {
  * (Refill row, Fill this column, the selection bar's Fill).
  */
 export interface TableFillButtonHandle {
-    openPlan(scope: TableFillScope): void;
+    /** Resolves once the plan is shown (or refused). */
+    openPlan(scope: TableFillScope): Promise<void>;
 }
 
 /** The five-row trial's size. */
@@ -206,8 +207,8 @@ export const TableFillButton = React.forwardRef<TableFillButtonHandle, TableFill
     React.useImperativeHandle(
         ref,
         () => ({
-            openPlan: (scope: TableFillScope) => {
-                if (!running && !disabledReason) void openPlan(scope);
+            openPlan: async (scope: TableFillScope) => {
+                if (!running && !disabledReason) await openPlan(scope);
             },
         }),
         [running, disabledReason, openPlan],

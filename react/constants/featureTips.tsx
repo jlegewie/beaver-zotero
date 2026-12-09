@@ -9,11 +9,12 @@
  * showcase of its own.
  */
 import React from 'react';
-import { BubbleChatQuestionIcon, IdeaIcon } from '../components/icons/icons';
+import { BubbleChatQuestionIcon, GlobeIcon, IdeaIcon } from '../components/icons/icons';
 import RunStatusTipShowcase, { RunStatusTipActions } from '../components/ui/popup/featureTips/RunStatusTipShowcase';
 import NoteExportTipShowcase from '../components/ui/popup/featureTips/NoteExportTipShowcase';
+import { PreferredLanguageTipActions } from '../components/ui/popup/featureTips/PreferredLanguageTipActions';
 
-export type FeatureTipId = 'run-status-popup' | 'note-export';
+export type FeatureTipId = 'run-status-popup' | 'note-export' | 'preferred-language';
 
 export interface FeatureTipActionsProps {
     /** Retires the tip. */
@@ -32,6 +33,11 @@ export interface FeatureTipDefinition {
      * otherwise the floating card in the main window's corner.
      */
     inPanel: boolean;
+    /**
+     * Not held back by the welcome card's gap: the tip answers something the
+     * user just did, which is most useful in their first session.
+     */
+    skipsWelcomeGap?: boolean;
     /** A visual between the text and the buttons — a taste of the feature. */
     Showcase?: React.ComponentType;
     /** The button row. Defaults to a single "Got it". */
@@ -55,5 +61,14 @@ export const FEATURE_TIPS: Record<FeatureTipId, FeatureTipDefinition> = {
         icon: IdeaIcon,
         inPanel: true,
         Showcase: NoteExportTipShowcase,
+    },
+    'preferred-language': {
+        id: 'preferred-language',
+        title: 'Language for actions',
+        text: 'Which language should Beaver use when you run an action without typing? You can change this later in Settings → Actions.',
+        icon: GlobeIcon,
+        inPanel: true,
+        skipsWelcomeGap: true,
+        Actions: PreferredLanguageTipActions,
     },
 };

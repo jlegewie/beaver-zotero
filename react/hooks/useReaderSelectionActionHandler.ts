@@ -16,6 +16,7 @@ import { useEventSubscription } from './useEventSubscription';
 import { store } from '../store';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../src/utils/prefs';
+import { readerExplainMessage } from '../utils/readerExplainPrompt';
 
 export function useReaderSelectionActionHandler() {
     const newThread = useSetAtom(newThreadAtom);
@@ -51,11 +52,8 @@ export function useReaderSelectionActionHandler() {
 
                 // Either send explain prompt or focus input
                 if (action === 'explain') {
-                    const defaultPrompt = 'Explain the selected passage from this paper in plain language. '
-                        + 'Provide context for any technical terms, statistical methods, or domain-specific concepts. '
-                        + 'If it references other work, briefly explain that context too.';
-                    const prompt = getPref('readerExplainPrompt') || defaultPrompt;
-                    await sendWSMessage(prompt);
+                    const { prompt, origin } = readerExplainMessage(getPref('readerExplainPrompt'));
+                    await sendWSMessage(prompt, origin ? { origin } : undefined);
                 } else {
                     // Focus the input textarea for "Ask..."
                     eventManager.dispatch('focusInput', {});

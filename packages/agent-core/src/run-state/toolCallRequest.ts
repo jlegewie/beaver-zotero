@@ -119,6 +119,8 @@ export const TOOL_BASE_LABELS: Record<string, string> = {
 
     // Organization tools
     organize_items: 'Organize items',
+    edit_item_tags: 'Tag items',
+    edit_item_collections: 'File items',
     create_collection: 'Create collection',
 
     // Duplicate tools
@@ -155,6 +157,7 @@ export const TOOL_BASE_LABELS: Record<string, string> = {
     add_note_annotations: 'Note annotations',
     create_highlight_annotations: 'Creating highlight annotations',
     create_note_annotations: 'Creating sticky notes',
+    find_highlight_passages: 'Finding passages',
 
     // Suggestions
     return_suggestions: 'Suggestions',

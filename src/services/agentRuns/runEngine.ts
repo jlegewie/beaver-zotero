@@ -81,6 +81,7 @@ import { threadService } from '@beaver/agent-core/transport/threadService';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { getPref } from '../../utils/prefs';
+import { getPreferredLanguage } from '../../utils/preferredLanguage';
 import { saveInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { AgentRun, BeaverAgentPrompt, ParkedCardAnswer, ResumeTrigger, RetryTrigger, isContinuationPrompt, isRunActive, isRunFinished } from '@beaver/agent-core/agents/types';
 import {
@@ -565,6 +566,9 @@ function createAgentRunShell(
     const usesUserKey = !!modelSelectionOptions.api_key || !!customModel;
     const requestPlusTools = getPref('requestPlusTools') && usesUserKey;
 
+    // A resume continues an earlier turn, so it carries no reply language.
+    const actionLanguage = isContinuationPrompt(userPrompt) ? undefined : getPreferredLanguage();
+
     // Create the request that will be sent to the backend
     // thread_id is null for new threads - backend generates the ID
     // Model selection is included in the request (model_id/api_key for backend models, custom_model for custom)
@@ -575,6 +579,7 @@ function createAgentRunShell(
         user_prompt: {
             ...userPrompt,
             ...(customInstructions ? { custom_instructions: customInstructions } : {}),
+            ...(actionLanguage ? { action_language: actionLanguage } : {}),
         },
         permissions: permissions,
         ...(requestPlusTools ? { request_plus_tools: true } : {}),

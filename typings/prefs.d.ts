@@ -41,13 +41,16 @@ declare namespace _ZoteroTypes {
       "enableResponseCompleteNotifications": boolean;
       "enableRunStatusPopup": boolean;
       "windowSidebarCollapsed": boolean;
+      "historyKind": string;
+      "historyKindWindow": string;
       "showActionsTray": boolean;
+      "homeActions": string;
       "featureCreditsCardDismissed": boolean;
-      "featureCreditsTeaserDone": boolean;
       "planEndingNoticeDismissed": string;
       "sidebarWidth": number;
       "deferredToolPreferences": string;
       "customInstructions": string;
+      "preferredLanguage": string;
       "googleGenerativeAiApiKey": string;
       "openAiApiKey": string;
       "anthropicApiKey": string;

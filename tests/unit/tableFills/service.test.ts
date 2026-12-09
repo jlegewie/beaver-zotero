@@ -3,7 +3,8 @@
  * real mutation engine, a scripted endpoint, a fake account.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Cell, Row, TableSpec } from "@beaver/agent-core/layouts/table";
+import { isFillableColumn, type Cell, type Row, type TableSpec } from "@beaver/agent-core/layouts/table";
+import { filledWithoutDocument, rowFailure } from "@beaver/agent-core/layouts/tableFill";
 import { applyMutations, type TableMutation } from "@beaver/agent-core/layouts/tableMutations";
 import { ApiError, SessionRefreshError } from "@beaver/agent-core/types/apiErrors";
 import type {
@@ -17,7 +18,7 @@ import {
     type TableFillDeps,
     type TableFillDocumentRead,
 } from "../../../src/services/tableFills/service";
-import type { RowLookup } from "../../../src/services/tableFills/planner";
+import { foundDocuments, type RowLookup } from "../../../src/services/tableFills/planner";
 import type { ArtifactRequest } from "@beaver/agent-core/protocol/artifactProtocol";
 import type { AgentDataRequestContext } from "@beaver/agent-core/transport/agentDataDispatch";
 
@@ -218,6 +219,63 @@ describe("planning", () => {
         expect(state.requests.map((r) => r.row_id)).toEqual(["a"]);
         expect(state.table.rows[1].failure?.code).toBe("library_excluded");
         expect(done?.result?.row_failures).toEqual({ library_excluded: 1 });
+    });
+});
+
+describe("documents found for rows filled without one", () => {
+    const fromAbstract: Cell = { outcome: "answered", provenance: "model", value: { kind: "text", text: "From the abstract" } };
+    const userCell: Cell = { outcome: "answered", provenance: "user", value: { kind: "text", text: "Mine" } };
+
+    it("finds them, and refilling them reads each from its document and keeps the user's cells", async () => {
+        const { state, deps, fills } = harness(
+            [
+                itemRow("a", { cells: { method: fromAbstract, design: userCell } }),
+                itemRow("b", { cells: { method: fromAbstract } }),
+                itemRow("c", { documents: ["u-PDFc"], cells: { method: { ...fromAbstract, documents: ["u-PDFc"] } } }),
+            ],
+            { lookups: { b: { documents: [], abstract: "Still only an abstract." } } },
+        );
+        const candidates = () => state.table.rows.filter((row) => filledWithoutDocument(row, state.table.columns.filter(isFillableColumn)));
+        expect(candidates().map((row) => row.id)).toEqual(["a", "b"]);
+        expect(foundDocuments(candidates(), await deps.lookupRows(candidates()))).toEqual([{ row: "a", document: "u-PDFa", kind: "pdf" }]);
+
+        const planned = await fills.plan(TARGET, { kind: "cells", rows: ["a"] });
+        expect(planned.ok && planned.plan).toMatchObject({ rows: 1, documents: 1, documents_found: 1, new_rows: 0, credits: 0.2 });
+        if (!planned.ok) return;
+        const started = await fills.start(planned.plan.plan_id);
+        if (!started.ok) throw new Error(started.message);
+        await fills.wait(started.job.job_id);
+        expect(state.requests.map((request) => [request.row_id, request.document?.id, request.columns.map((c) => c.id)])).toEqual([
+            ["a", "u-PDFa", ["method"]],
+        ]);
+        const row = state.table.rows[0];
+        expect(row.documents).toEqual(["u-PDFa"]);
+        expect(row.cells.method).toMatchObject({ provenance: "model", documents: ["u-PDFa"] });
+        expect(row.cells.design).toEqual(userCell);
+        // Filled from it now: it is no longer a row filled without a document.
+        expect(candidates().map((row) => row.id)).toEqual(["b"]);
+    });
+
+    it("counts them in a default plan, which already reads them from it", async () => {
+        const { fills } = harness([itemRow("a", { cells: { method: fromAbstract, design: fromAbstract } })]);
+        const planned = await fills.plan(TARGET);
+        expect(planned.ok && planned.plan).toMatchObject({ rows: 1, documents_found: 1 });
+    });
+
+    it("counts a row never filled as a new item, not as a document found", async () => {
+        const { fills } = harness(
+            [
+                itemRow("a"),
+                itemRow("b", { cells: { method: fromAbstract } }),
+                // Failed for having nothing to read: a document found, not a new item.
+                itemRow("c", { failure: rowFailure("no_source") }),
+                // New, with nothing to read: still a new item, marked and not charged.
+                itemRow("d"),
+            ],
+            { lookups: { d: { documents: [], abstract: "" } } },
+        );
+        const planned = await fills.plan(TARGET, { kind: "cells", rows: ["a", "b", "c", "d"] });
+        expect(planned.ok && planned.plan).toMatchObject({ rows: 4, documents: 3, no_input: 1, documents_found: 2, new_rows: 2 });
     });
 });
 

@@ -11,8 +11,8 @@ pref("authMethod", "otp");
 // App settings
 pref("keyboardShortcut", "j");
 pref("statefulChat", true);
-pref("addSelectedItemsOnOpen", true);
-pref("addSelectedItemsOnNewThread", true);
+pref("addSelectedItemsOnOpen", false);
+pref("addSelectedItemsOnNewThread", false);
 pref("addBeaverProvenanceNote", false);
 pref("focusResponseForScreenReaders", false);
 pref("chatLineSpacing", "standard");
@@ -68,14 +68,18 @@ pref("enableResponseCompleteNotifications", true);
 pref("enableRunStatusPopup", true);
 // Separate Beaver window: whether the chat history sidebar is collapsed.
 pref("windowSidebarCollapsed", false);
+// Which history the home page, the chat list and the separate window's sidebar
+// show: "chats" or "tables". Tables are offered only to users who have one.
+pref("historyKind", "chats");
+pref("historyKindWindow", "chats");
 // Show the actions for the selected item, collection or open file under the
 // message box on the home page.
 pref("showActionsTray", true);
-// Whether the "Get more out of Beaver" feature-credits card on the home screen was dismissed.
+// The actions shown as buttons on the home page: a JSON array of action ids,
+// or empty for the default set.
+pref("homeActions", "");
+// Whether the free-credit rewards on the home screen's action buttons were dismissed.
 pref("featureCreditsCardDismissed", false);
-// Whether the one-line "Earn free credits" prompt that leads existing users to the
-// feature-credits card was opened or dismissed; it shows once per device.
-pref("featureCreditsTeaserDone", false);
 // The plan-ending home card dismissed on this device, as "<user id>:<plan end, ms since epoch>".
 pref("planEndingNoticeDismissed", "");
 // Width of the sidebar in a main window, in CSS pixels; 0 until it is first shown.
@@ -88,6 +92,8 @@ pref("deferredToolPreferences", "");
 
 // AI settings
 pref("customInstructions", "");
+// BCP 47 tag for replies the user typed no message for; empty follows Zotero's interface language
+pref("preferredLanguage", "");
 pref("googleGenerativeAiApiKey", "");
 pref("openAiApiKey", "");
 pref("anthropicApiKey", "");

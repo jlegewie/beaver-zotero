@@ -190,6 +190,48 @@ function failed(entry: SourceEntry, error: string): ResolvedSource {
     return { entry, papers: [], total: 0, truncated: false, rejected: [], error };
 }
 
+/** A collection, tag or saved search, as a source names it. */
+export interface PopulationScope {
+    kind: 'collection' | 'tag' | 'saved_search';
+    /** Collection or saved-search key. */
+    key?: string | null;
+    /** Tag name. */
+    tag?: string | null;
+}
+
+/**
+ * The item ids a collection, tag or saved search in `libraryID` holds, as the
+ * population request resolves it (regular items, subcollections included, at
+ * most `maxItems`), its collection's or saved search's name, and the
+ * response for its totals. The caller checks that Beaver may read the library.
+ */
+export async function resolveScopePopulation(libraryID: number, scope: PopulationScope, maxItems: number = MAX_ROWS) {
+    const response = await handleResolvePopulationRequest({
+        event: 'resolve_population_request',
+        request_id: requestId(),
+        library_id: libraryID,
+        collection_keys: scope.kind === 'collection' && scope.key ? [scope.key] : null,
+        // A collection includes its subcollections.
+        recursive: true,
+        tags: scope.kind === 'tag' && scope.tag ? [scope.tag] : null,
+        unfiled: false,
+        untagged: false,
+        conditions:
+            scope.kind === 'saved_search' && scope.key ? [{ field: 'savedSearch', operator: 'is', value: scope.key }] : [],
+        item_category: 'regular',
+        max_items: maxItems,
+    });
+    if (response.error) return { ok: false, error: String(response.error) } as const;
+    // A tag's name is the tag itself, which the scope already holds.
+    const name =
+        scope.kind === 'collection'
+            ? response.collection_names?.[0]
+            : scope.kind === 'saved_search' && scope.key
+              ? response.saved_search_names?.[scope.key]
+              : undefined;
+    return { ok: true, ids: response.item_ids ?? [], response, name: name ?? undefined } as const;
+}
+
 /**
  * One source entry: its papers as rows (without origins), its total before
  * the row cap, the ids that yield no row and why, or why it cannot be used.
@@ -218,29 +260,10 @@ export async function resolveSource(entry: SourceEntry, options: ResolveOptions 
     const scope = entry.scope;
     const libraryID = searchableLibrary(scope.library_ref);
     if (libraryID == null) return failed(entry, 'This library is not available to Beaver.');
-    const response = await handleResolvePopulationRequest({
-        event: 'resolve_population_request',
-        request_id: requestId(),
-        library_id: libraryID,
-        collection_keys: scope.kind === 'collection' && scope.key ? [scope.key] : null,
-        // A collection includes its subcollections.
-        recursive: true,
-        tags: scope.kind === 'tag' && scope.tag ? [scope.tag] : null,
-        unfiled: false,
-        untagged: false,
-        conditions:
-            scope.kind === 'saved_search' && scope.key ? [{ field: 'savedSearch', operator: 'is', value: scope.key }] : [],
-        item_category: 'regular',
-        max_items: rowCap,
-    });
-    if (response.error) return failed(entry, response.error);
-    const name =
-        scope.kind === 'collection'
-            ? response.collection_names?.[0]
-            : scope.kind === 'saved_search' && scope.key
-              ? response.saved_search_names?.[scope.key]
-              : undefined;
-    const { items, rejected } = await papersFor(response.item_ids ?? []);
+    const population = await resolveScopePopulation(libraryID, scope, rowCap);
+    if (!population.ok) return failed(entry, population.error);
+    const { response, name } = population;
+    const { items, rejected } = await papersFor(population.ids);
     const papers = await papersFromItems(items);
     return {
         entry: name ? { ...entry, scope: { ...scope, name } } : entry,

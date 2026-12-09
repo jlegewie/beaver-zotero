@@ -14,6 +14,7 @@ import type { BeaverExtractResult } from '../extract/schema';
 import type { ExtractContentKind } from '../extract/document/shared/contentKinds';
 import type { DocumentExtractResult } from '../extract/document/shared/documentExtractResult';
 import type { ConnectionFailureEvidence } from '../transport/connectionFailure';
+import type { ItemEditsView } from '../run-state/toolResultViews';
 
 export { isRenderableMessage } from '../agents/messageVisibility';
 
@@ -2429,7 +2430,7 @@ export interface WSListLibrariesResponse {
 export type DeferredToolPreference = 'always_ask' | 'always_apply' | 'continue_without_applying';
 
 /** Agent action type for deferred tools */
-export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
+export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'edit_item_tags' | 'edit_item_collections' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
 
 /** Request from backend to validate an agent action */
 export interface WSAgentActionValidateRequest extends WSBaseEvent {
@@ -2515,6 +2516,11 @@ export interface WSAgentActionValidateResponse {
     normalized_action_data?: Record<string, any>;
     /** Display names of the collections the action touches */
     collection_names?: Record<string, string>;
+    /**
+     * `edit_item_tags` / `edit_item_collections` only: the display data the
+     * backend builds the approval card's view from.
+     */
+    item_edit_preview?: ItemEditPreview;
     preference: DeferredToolPreference;
     /** Optional warnings surfaced during validation */
     warnings?: string[];
@@ -2523,6 +2529,47 @@ export interface WSAgentActionValidateResponse {
      * scoped to action_type. Backend logs as-is — do not interpret.
      */
     timing?: Record<string, number>;
+}
+
+/** Bibliographic display of one item in an {@link ItemEditPreview}. Missing fields are omitted. */
+export interface ItemEditPreviewDisplay {
+    title?: string;
+    /** Compact last names: "Smith", "Smith & Jones", "Smith et al." */
+    creators?: string;
+    year?: number;
+}
+
+/** One item of an {@link ItemEditPreview}; attachments and notes carry their parent. */
+export interface ItemEditPreviewItem extends ItemEditPreviewDisplay {
+    item_type?: string;
+    parent?: ItemEditPreviewDisplay;
+}
+
+/** A tag an item-edit action adds to a library that does not have it yet. */
+export interface ItemEditPreviewNewTag {
+    tag: string;
+    library_ref: string | null;
+}
+
+/** A new tag that differs from an existing tag of its library only in form. */
+export interface ItemEditPreviewSimilarTag extends ItemEditPreviewNewTag {
+    existing: string[];
+}
+
+/**
+ * Validate-time display data for `edit_item_tags` / `edit_item_collections`.
+ * The backend builds the approval card's view from it; the plugin never
+ * renders it directly.
+ */
+export interface ItemEditPreview {
+    /** Keyed by the normalized portable item id; every validated item. */
+    items: Record<string, ItemEditPreviewItem>;
+    /** `edit_item_collections` only, keyed by portable collection id. `path` includes the name; absent for top-level collections. */
+    collections?: Record<string, { name: string; path?: string }>;
+    /** `edit_item_tags` only: added tags that do not exist yet in an item's library. */
+    new_tags?: ItemEditPreviewNewTag[];
+    /** `edit_item_tags` only: new tags next to existing spellings of nearly the same name. */
+    similar_tags?: ItemEditPreviewSimilarTag[];
 }
 
 /** Request from backend to execute an agent action */
@@ -2572,6 +2619,12 @@ export interface WSDeferredApprovalRequest extends WSBaseEvent {
     action_data: Record<string, any>;
     /** Current value before the change. Shape depends on action_type. */
     current_value?: any;
+    /**
+     * The card's view model (`edit_item_tags` / `edit_item_collections` only).
+     * The approval card renders from it alone; it is persisted with a parked
+     * card and sent again on resume and reattach.
+     */
+    view?: ItemEditsView;
 }
 
 /** Response to deferred approval request (user's decision) */
@@ -3350,6 +3403,13 @@ export const CLIENT_FEATURES = {
      * model about that card instead of leaving the PDFs unexplained.
      */
     PDF_RECOVERY: 'pdf_recovery',
+    /**
+     * `edit_item_tags` and `edit_item_collections` replace `organize_items`:
+     * one card per job, a per-item plan, `item_edit_preview` on validation and
+     * a view model on the approval request and the tool return. A client
+     * without it keeps `organize_items`.
+     */
+    ITEM_CHANGE_MAPS: 'item_change_maps',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

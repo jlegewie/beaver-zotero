@@ -2,7 +2,7 @@ import { ToolCallStatus } from './atoms';
 import { ToolCallPart } from '../agents/types';
 import { getToolBaseLabel, parseArgs } from './toolCallRequest';
 import { textAnnotationStyle } from '../types/agentActions/createAnnotations';
-import { isExternalReferenceListView, isItemRow, openAlexFilterName, relatedWorksViewInfo, searchViewInfo, type ToolResultView } from './toolResultViews';
+import { countItemEditTargets, isExternalReferenceListView, isItemRow, openAlexFilterName, relatedWorksViewInfo, searchViewInfo, type ToolResultView } from './toolResultViews';
 import { authorLastNames, webPageDetails, type ExternalReference } from '../types/externalReferences';
 import { LISTABLE_SPECIAL_COLLECTION_NAMES } from '../protocol/agentProtocol';
 
@@ -155,7 +155,14 @@ export function getToolResultLabelSuffix(
     const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
     switch (view.view_type) {
         case 'item_list': {
-            const n = view.items.length;
+            // A row the tool failed on (a missing file, an unreadable page) is
+            // listed but was not read, so it does not count.
+            const n = view.items.filter((row) => !('status' in row && row.status === 'error')).length;
+            // The passage finder's rows are the documents it read, not passages.
+            if (toolName === 'find_highlight_passages') {
+                if (n) return ` (${plural(n, 'document')})`;
+                return view.items.length ? ' (no documents read)' : null;
+            }
             return n ? ` (${plural(n, 'result')})` : null;
         }
         case 'collection_list': {
@@ -847,8 +854,9 @@ function computeMainLabel(
             return baseLabel;
         }
 
-        // === Extract tool ===
-        case 'extract': {
+        // === Extract and passage finder (both fan out over attachments) ===
+        case 'extract':
+        case 'find_highlight_passages': {
             const attachmentIds = args.attachment_ids as string[] | undefined;
             const count = Array.isArray(attachmentIds) ? attachmentIds.length : 0;
             const label = args.label as string | undefined;
@@ -1078,6 +1086,12 @@ function computeMainLabel(
                 return `${baseLabel}: "${truncate(queries[0], 40)}"`;
             }
             return baseLabel;
+        }
+
+        case 'edit_item_tags':
+        case 'edit_item_collections': {
+            const count = countItemEditTargets(args);
+            return count ? `${baseLabel}: ${count} ${count === 1 ? 'item' : 'items'}` : baseLabel;
         }
 
         // === Tools without dynamic labels ===

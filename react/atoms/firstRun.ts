@@ -3,7 +3,6 @@ import { accountService } from '@beaver/agent-core/transport/clients/accountServ
 import { allLibrariesExcludedAtom, profileWithPlanAtom, isDeviceAuthorizedAtom } from './profile';
 import { hasOpenFeatureTasks } from '../utils/featureCredits';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { setPref } from '../../src/utils/prefs';
 
 /**
  * Session-only preview of the "Where should we start?" first-run page (Dev
@@ -29,7 +28,7 @@ const isFirstRunPendingAtom = atom((get) => {
 
 /**
  * First run for an account that can earn feature credits: the home screen
- * with the task list. It ends on the user's first choice there (see
+ * with the reward line and the rewards on the action buttons. It ends on the user's first choice there (see
  * `completeCreditsFirstRunAtom`). Every other account gets the first-run page.
  */
 export const isCreditsFirstRunAtom = atom((get) =>
@@ -75,9 +74,8 @@ export const markFirstRunCompleteAtom = atom(
 /**
  * End a feature-credits first run with the user's first choice: a task key
  * (they picked a task), `chat` (they sent a message of their own) or
- * `dismiss` (they closed the task list). Recorded as `feature_credits_<choice>`.
- * Someone who has seen the task list never gets the one-line prompt that leads
- * existing users to it. Does nothing outside that first run. Never throws: a
+ * `dismiss` (they closed the reward line). Recorded as `feature_credits_<choice>`.
+ * Does nothing outside that first run. Never throws: a
  * failed request leaves first run open, and the next choice records it.
  */
 export const completeCreditsFirstRunAtom = atom(
@@ -85,7 +83,6 @@ export const completeCreditsFirstRunAtom = atom(
     async (get, set, choice: string) => {
         if (!get(isCreditsFirstRunAtom)) return;
         try {
-            setPref('featureCreditsTeaserDone', true);
             await set(markFirstRunCompleteAtom, `feature_credits_${choice}`);
         } catch (error) {
             logger(`completeCreditsFirstRun: failed to record ${choice}: ${error}`, 1);
