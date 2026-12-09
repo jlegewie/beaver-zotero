@@ -101,6 +101,15 @@ describe('library link', () => {
         expect(libraryArticleLink(prefix, '10.1/x', 'https://www.publisher.com/x?a=1')).toBe(`${prefix}https%3A%2F%2Fwww.publisher.com%2Fx%3Fa%3D1`);
         expect(libraryArticleLink(prefix, '10.1/x', null)).toBe(`${prefix}https%3A%2F%2Fdoi.org%2F10.1%2Fx`);
     });
+
+    it("gives an EZproxy server's url= the address unencoded, as its starting point links do", () => {
+        const prefix = 'https://ezproxy.example.edu/login?url=';
+        expect(libraryArticleLink(prefix, '10.2307/1', 'https://www.jstor.org/stable/1?origin=crossref&a=b#top'))
+            .toBe(`${prefix}https://www.jstor.org/stable/1?origin=crossref&a=b`);
+        expect(libraryArticleLink(prefix, '10.1/x', null)).toBe(`${prefix}https://doi.org/10.1/x`);
+        // An address with spaces or non-ASCII letters goes as a browser would send it.
+        expect(libraryArticleLink(prefix, '10.1/x', 'https://www.publisher.com/a b/é')).toBe(`${prefix}https://www.publisher.com/a%20b/%C3%A9`);
+    });
 });
 
 describe('redirect chain', () => {
@@ -1071,7 +1080,7 @@ describe('LibraryAccess', () => {
             setConfig(null);
             const connecting = library.connect(ez, 'Example Library');
             await flush();
-            expect(deps.openWindow).toHaveBeenCalledWith(`${ez}${encodeURIComponent(LIBRARY_TEST_URL)}`, expect.objectContaining({ kind: 'ezproxy' }));
+            expect(deps.openWindow).toHaveBeenCalledWith(`${ez}${LIBRARY_TEST_URL}`, expect.objectContaining({ kind: 'ezproxy' }));
             windows[0].visit([[`${ez}x`, { status: 200, cookies: { sent: [], set: [] } }]], 60_000);
             await flush();
             expect(library.connected()).toBe(false);

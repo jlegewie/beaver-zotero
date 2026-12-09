@@ -125,8 +125,23 @@ export function libraryLinkPlace(prefix: string): string {
  * EZproxy server is given the DOI's registered target (`target`) when it is
  * known: it proxies only the sites its library configured, and doi.org is
  * often not one of them.
+ *
+ * EZproxy's `url=` takes the address as is, to the end of the link: a server
+ * may not decode an encoded one, and then shows its menu instead of the
+ * article. `qurl=` and the OpenAthens redirector take it encoded.
  */
 export function libraryArticleLink(prefix: string, doi: string, target?: string | null): string {
-    const article = target && libraryLinkKind(prefix) === 'ezproxy' ? target : `https://doi.org/${doi}`;
+    const ezproxy = libraryLinkKind(prefix) === 'ezproxy';
+    const article = target && ezproxy ? target : `https://doi.org/${doi}`;
+    if (ezproxy && /[?&]url=$/i.test(prefix)) {
+        let url: URL;
+        try {
+            url = new URL(article);
+        } catch {
+            url = new URL(`https://doi.org/${doi}`);
+        }
+        url.hash = '';
+        return `${prefix}${url.href}`;
+    }
     return `${prefix}${encodeURIComponent(article)}`;
 }

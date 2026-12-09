@@ -478,6 +478,25 @@ describe('library attempt through EZproxy', () => {
         expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
     });
 
+    it('asks for the sign-in when a session that ended shows a login form asking only for a card number', async () => {
+        for (const form of [
+            '<form action="/login" method="post"><input type="hidden" name="url" value="x" /><input type="text" name="user" /></form>',
+            '<form method=post action=/login><input name=user></form>',
+        ]) {
+            const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], form);
+            expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'needs_sign_in', host: null });
+        }
+    });
+
+    it("ends at the proxy's menu of databases as no PDF, not a sign-in", async () => {
+        // Near misses: a `user` field in a form sent elsewhere, and a form sent to /login without one.
+        const menu = '<h1>Database Menu</h1><a href="/login?url=https://www.jstor.org/">JSTOR</a>'
+            + '<form action="/login/menu"><input name="user"></form><form action="/login"><input name="username"><input name="q"></form>'
+            + '<form data-action="/login"><input name="user"></form>';
+        const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], menu);
+        expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });
+    });
+
     it("ends at the proxy's page about a site it doesn't proxy as no PDF, never naming the proxy", async () => {
         const browser = browserThrough([page(EZ_LINK, 200, ['ezproxy'])], '<p>To allow this site, the administrator must add it.</p>');
         expect(await runLibraryAttempt(browser as any, ez())).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: null });

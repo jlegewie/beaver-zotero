@@ -74,12 +74,19 @@ function isTransitPage(url: string): boolean {
 }
 
 /**
- * Whether a page asks the user to sign in: a password field, or a form that
- * posts a sign-in request on to the university (an EZproxy server whose
- * session ended shows one of these on its own host).
+ * Whether a page on an EZproxy server's own host asks the user to sign in: a
+ * password field, a form that posts a sign-in request on to the university,
+ * or EZproxy's own login form, a form sent to `/login` with a `user` or
+ * `pass` field (some libraries ask only for a card number). A server whose
+ * session ended shows one of these.
  */
 function isSignInForm(html: string): boolean {
-    return hasPasswordField(html) || /\bname\s*=\s*["']?SAMLRequest\b/i.test(html);
+    if (hasPasswordField(html) || /\bname\s*=\s*["']?SAMLRequest\b/i.test(html)) return true;
+    for (const [, attributes, body] of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)) {
+        if (/(?:^|\s)action\s*=\s*["']?(?:https?:\/\/[^/"'\s>]*)?\/login(?=["'\s?]|$)/i.test(attributes)
+            && /<input\b[^>]*\sname\s*=\s*["']?(?:user|pass)(?=["'\s/>])/i.test(body)) return true;
+    }
+    return false;
 }
 
 export interface LibraryAttemptOptions {
