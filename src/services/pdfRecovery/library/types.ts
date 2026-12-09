@@ -17,6 +17,9 @@ export const LIBRARY_ACCESS_CHANGED_EVENT = 'library-access:changed';
  */
 export type LibraryState = 'unknown' | 'live' | 'needs_sign_in';
 
+/** How a sign-in window ended. */
+export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'closed' | 'timed_out';
+
 /**
  * Why a library attempt gave no PDF (`failure_reason` on the wire):
  * - `needs_sign_in`: the attempt reached the university's sign-in;
@@ -134,6 +137,11 @@ export interface LibraryAccessSnapshot {
     details: Record<string, LibraryFailureDetail>;
     /** Today's attempts reached the daily limit. */
     dailyLimitReached: boolean;
+    /**
+     * How the last Connect ended when it didn't sign in, until the next
+     * Connect or a disconnect: Settings shows it after being reopened.
+     */
+    connectOutcome: Exclude<SignInOutcome, 'signed_in'> | null;
     /** What the library's window is doing, while it does something. */
     activity: LibraryActivity | null;
     session: LibrarySession;

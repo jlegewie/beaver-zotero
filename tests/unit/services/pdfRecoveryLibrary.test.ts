@@ -1094,6 +1094,35 @@ describe('LibraryAccess', () => {
             expect(library.connected()).toBe(false);
         });
 
+        it('keeps how a Connect ended until the next Connect or a disconnect, for Settings reopened later', async () => {
+            const { library, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(PREFIX, 'Example Library');
+            await flush();
+            expect(library.snapshot().connectOutcome).toBeNull();
+            windows[0].end('user');
+            expect(await connecting).toBe('closed');
+            expect(library.snapshot().connectOutcome).toBe('closed');
+
+            const again = library.connect(PREFIX, 'Example Library');
+            await flush();
+            // A new Connect starts without the old result.
+            expect(library.snapshot().connectOutcome).toBeNull();
+            windows[1].visit([
+                `${PREFIX}x`, 'https://www.nature.com/articles/x', 'https://login.openathens.net/saml',
+                'https://sso.example.edu/login', 'https://login.openathens.net/saml/response', 'https://www.nature.com/articles/x',
+            ]);
+            expect(await again).toBe('signed_in');
+            expect(library.snapshot().connectOutcome).toBeNull();
+
+            const third = library.connect(PREFIX, 'Example Library');
+            await flush();
+            windows[2].end('user');
+            await third;
+            library.disconnect();
+            expect(library.snapshot().connectOutcome).toBeNull();
+        });
+
         it('reports a window whose time ran out', async () => {
             const { library, windows } = setup();
             const signingIn = library.signIn('https://go.openathens.net/x');

@@ -38,6 +38,7 @@ import {
     type LibrarySession,
     type LibraryState,
     type LibraryStep,
+    type SignInOutcome,
 } from './types';
 
 /**
@@ -78,9 +79,6 @@ export interface LibraryWindow {
     window: LibraryWindowHandle;
     chain: RedirectChain;
 }
-
-/** How a sign-in window ended. */
-export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'closed' | 'timed_out';
 
 export interface LibraryAttemptInput {
     /** The paper's link through the library. */
@@ -187,6 +185,8 @@ export class LibraryAccess {
     /** The window's session: how each finished paper ended. */
     private sessionResults: readonly LibraryResult[] = [];
     private sessionSignedIn = false;
+    /** How the last Connect ended, when it didn't sign in. */
+    private connectOutcome: Exclude<SignInOutcome, 'signed_in'> | null = null;
     /** Which window session an attempt belongs to: `resetSession` starts the next. */
     private windowSession = 0;
     /** Papers a recovery job will try in turn, announced so the window can count them. */
@@ -248,6 +248,7 @@ export class LibraryAccess {
             outcomes: Object.fromEntries([...this.outcomes].filter(([, outcome]) => this.current(outcome, limitReached))),
             details: Object.fromEntries([...this.details].filter(([key]) => this.current(this.outcomes.get(key), limitReached))),
             dailyLimitReached: limitReached,
+            connectOutcome: this.connectOutcome,
             activity: this.activity,
             session: this.session_(),
         };
@@ -427,15 +428,21 @@ export class LibraryAccess {
      */
     async connect(prefix: string, name: string): Promise<SignInOutcome> {
         this.endSession();
+        const session = this.session;
         this.endWaiting(null);
         this.deps.saveConfig({ prefix, name, confirmed: false });
         this.deps.clearContainer();
         this.outcomes.clear();
         this.details.clear();
+        this.connectOutcome = null;
         this.setState('unknown');
         const outcome = await this.signIn(libraryArticleLink(prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL));
         const saved = this.deps.config();
-        if (outcome === 'signed_in' && saved?.prefix === prefix) this.deps.saveConfig({ ...saved, confirmed: true });
+        // Not after a disconnect or another Connect meanwhile, which have their own result.
+        if (session === this.session && saved?.prefix === prefix) {
+            if (outcome === 'signed_in') this.deps.saveConfig({ ...saved, confirmed: true });
+            this.connectOutcome = outcome === 'signed_in' ? null : outcome;
+        }
         this.publish();
         return outcome;
     }
@@ -475,6 +482,7 @@ export class LibraryAccess {
         this.deps.clearContainer();
         this.outcomes.clear();
         this.details.clear();
+        this.connectOutcome = null;
         this.libraryState = 'unknown';
         this.publish();
     }

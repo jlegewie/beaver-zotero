@@ -4,7 +4,9 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    snapshot: { connected: false, name: null as string | null, activity: null as { step: string } | null },
+    snapshot: { connected: false, name: null as string | null, activity: null as { step: string } | null, connectOutcome: null as string | null } as {
+        connected: boolean; name: string | null; activity: { step: string } | null; connectOutcome?: string | null;
+    },
     prefs: {} as Record<string, unknown>,
     lookupLibrary: vi.fn(),
     getInstitutions: vi.fn(),
@@ -370,12 +372,26 @@ describe('LibraryAccessSection with a library set up', () => {
     it('offers to sign in again with a saved library that is not connected', async () => {
         mocks.snapshot = { connected: false, name: 'Harvard University', activity: null };
         mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
-        mocks.connect.mockResolvedValue('closed');
+        // The library publishes how the Connect ended before it resolves.
+        mocks.connect.mockImplementation(async () => {
+            mocks.snapshot = { ...mocks.snapshot, connectOutcome: 'closed' };
+            return 'closed';
+        });
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Not connected · harvard.edu');
         await act(async () => button('Connect').click());
         expect(mocks.connect).toHaveBeenCalledWith('https://go.openathens.net/redirector/harvard.edu?url=', 'Harvard University');
+        // The new snapshot reaches the section the way `useLibraryAccess` delivers it: a re-render.
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('the window closed before sign-in finished');
+    });
+
+    it('shows how the last Connect ended when Settings open again', async () => {
+        mocks.snapshot = { connected: false, name: 'Harvard University', activity: null, connectOutcome: 'timed_out' };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Not connected yet: sign-in timed out.');
+        expect(button('Connect').disabled).toBe(false);
     });
 
     it('shows a sign-in already running, and waits for it instead of starting another', async () => {

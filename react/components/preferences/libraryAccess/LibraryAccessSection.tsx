@@ -4,7 +4,7 @@ import { ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../../../src/utils/prefs';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
-import type { SignInOutcome } from '../../../../src/services/pdfRecovery/library/access';
+import type { SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
     lookupFailure,
     lookupLibrary,
@@ -25,7 +25,8 @@ import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 /**
  * Sign-in after Connect: running, or how it ended. `signing_in`: a sign-in this
  * section didn't start (from the import card, or from Connect before
- * preferences were reopened) is running.
+ * preferences were reopened) is running. How a Connect ended comes from the
+ * library's state, so it outlasts this section.
  */
 type ConnectStatus = 'idle' | 'connecting' | 'signing_in' | SignInOutcome;
 
@@ -170,7 +171,9 @@ const LibraryAccessSection: React.FC = () => {
     const recovery = () => Zotero.Beaver.pdfRecovery?.library;
     // A sign-in can run without this section having started it: from the import
     // card, or from Connect before preferences were closed and opened again.
-    const shownStatus: ConnectStatus = status !== 'connecting' && library.activity?.step === 'sign_in' ? 'signing_in' : status;
+    const shownStatus: ConnectStatus = status !== 'idle' ? status
+        : library.activity?.step === 'sign_in' ? 'signing_in'
+        : library.connectOutcome ?? 'idle';
     const connecting = shownStatus === 'connecting' || shownStatus === 'signing_in';
 
     const runLookup = async (institution: string, country: string | null) => {
@@ -215,8 +218,9 @@ const LibraryAccessSection: React.FC = () => {
     const connect = async (prefix: string, name: string) => {
         setStatus('connecting');
         try {
+            // How it ended reaches this section through the library's state.
             const outcome = await recovery()?.connect(prefix, name);
-            setStatus(outcome ?? 'closed');
+            setStatus(outcome ? 'idle' : 'closed');
         } catch (error) {
             logger(`LibraryAccessSection: connect failed: ${error instanceof Error ? error.name : 'error'}`, 1);
             setStatus('closed');

@@ -110,6 +110,15 @@ describe('pdfRecoveryCardModel', () => {
         expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B']);
     });
 
+    it('shows a paper a stopped job left waiting as it is now, not as waiting', () => {
+        // A got its PDF by hand after the job stopped; B's download failed and can be tried again.
+        const model = pdfRecoveryCardModel([paper('A', false), paper('B')], job('interrupted', ['waiting', 'failed']))!;
+        expect(model.state).toBe('done');
+        const states = paperPdfStates(model);
+        expect(states.has('1-A')).toBe(false);
+        expect(states.get('1-B')).toMatchObject({ state: 'failed', actionable: true });
+    });
+
     it('names the site a paper left waiting had moved on to', () => {
         const interrupted = job('interrupted', ['waiting'], {}, ['papers.ssrn.com']);
         expect(pdfRecoveryCardModel([paper('A', true, 'www.thelancet.com')], interrupted)!.text).toBe('SSRN blocked 1 PDF');

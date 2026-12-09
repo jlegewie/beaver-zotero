@@ -15,6 +15,7 @@ const DISCONNECTED: LibraryAccessSnapshot = {
     outcomes: {},
     details: {},
     dailyLimitReached: false,
+    connectOutcome: null,
     activity: null,
     session: { total: 0, results: [], signedIn: false },
 };

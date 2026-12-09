@@ -246,9 +246,11 @@ export function paperPdfStates(model: PdfRecoveryCardModel | null): Map<string, 
     // A job that no longer runs (it ended, or the user closed its window) waits for nothing.
     const running = model?.state === 'checking' || model?.state === 'downloading';
     for (const row of model?.rows ?? []) {
-        const { paper, state } = row;
+        const { paper } = row;
+        // A paper a stopped job left waiting is in no job: it shows what it has now.
+        const state = row.state === 'waiting' && !running ? undefined : row.state;
         const key = `${paper.libraryId}-${paper.itemKey}`;
-        if (libraryEnded(paper) && (!state || state === 'failed' || (state === 'waiting' && !running))) {
+        if (libraryEnded(paper) && (!state || state === 'failed')) {
             states.set(key, { paper, state: 'library_ended', actionable: true });
             continue;
         }
