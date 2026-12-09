@@ -147,7 +147,7 @@ function isRemoteAccessAvailable(item: Zotero.Item): boolean {
 async function statusFromCachedPdf(
     record: { errorCode: string | null; pageCount: number | null },
     attachment: Zotero.Item,
-): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>> {
+): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>> {
     if (record.errorCode === 'encrypted') {
         return { page_count: null, status: 'unreadable', status_code: 'pdf_encrypted' };
     }
@@ -236,7 +236,7 @@ async function resolvePdfInfo(
     attachment: Zotero.Item,
     availability: Extract<AttachmentAvailabilityResult, { available: true }>,
     options: AttachmentInfoOptions,
-): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>> {
+): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>> {
     const cache = Zotero.Beaver?.documentCache;
     if (cache) {
         try {
@@ -317,7 +317,7 @@ async function resolvePdfInfo(
     const callerSignal = options.signal;
 
     // One worker analysis attempt. The retry loop classifies any thrown error.
-    const runAnalysis = async (): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>> => {
+    const runAnalysis = async (): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>> => {
         const extractor = new BeaverExtractor();
         const metadata = await withWorkerDeadline(
             callerSignal,
@@ -429,7 +429,7 @@ async function resolvePdfInfo(
  * simply reports the attachment as readable — file existence and size were
  * already checked by `checkAttachmentAvailability`.
  */
-type DomDocumentInfo = Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>;
+type DomDocumentInfo = Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>;
 
 /**
  * Read the cached extraction metadata for a DOM-document (EPUB / snapshot)
@@ -549,7 +549,7 @@ async function loadRemoteData(attachment: Zotero.Item, filePath: string): Promis
  */
 function statusFromRemoteLoadFailure(
     failure: Extract<AttachmentDataResult, { kind: 'error' }>,
-): Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'> {
+): Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'> {
     if (failure.permanent) {
         return {
             page_count: null,

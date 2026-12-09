@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
 import { afterEach, expect, it, vi } from 'vitest';
 import { backgroundProcessingStatusAtom, type BackgroundProcessingStatus } from '../../../react/atoms/backgroundProcessing';
-import { cloudConsentAtom, hasOcrAccessAtom, hasSearchIndexAccessAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile';
+import { cloudConsentAtom, hasSearchIndexAccessAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile';
 import BackgroundProcessingSection from '../../../react/components/preferences/BackgroundProcessingSection';
 
 const { refresh, prefs, prepareCache, access } = vi.hoisted(() => ({
@@ -715,7 +715,7 @@ it.each(['pending', 'declined', 'accepted'] as const)('locks accepted cloud prep
 it('locks background processing for full-text search only; OCR access does not lock it', async () => {
     const store = createStore();
     store.set(cloudConsentAtom, 'accepted');
-    store.set(hasOcrAccessAtom as any, true);
+    store.set(ocrOnReadStateAtom as any, "on");
     await withView(store, async container => {
         expect(container.textContent).toContain('Process Files in the Background');
         expect(container.textContent).not.toContain('Required for');

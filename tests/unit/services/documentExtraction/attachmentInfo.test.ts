@@ -126,15 +126,15 @@ describe('getAttachmentInfo', () => {
         expect(info.status).toBe('unreadable');
         expect(info.status_code).toBe('pdf_needs_ocr');
         expect(info.page_count).toBe(7);
-        expect(info.status_reason).toContain('OCR is not available on this account');
+        expect(info.ocr_reason).toBe('not_available');
+        expect(info.status_reason).toBeUndefined();
     });
 
     it.each([
         ['eligible', { ocrConsented: true, ocrMaxPages: 500 }, 'readable', undefined],
-        ['without the OCR upload consent', { ocrConsented: false, ocrMaxPages: 500 }, 'unreadable',
-            'Reading scanned PDFs with OCR is turned off. The user can turn it on in Beaver Settings → Search & Files.'],
-        ['over the OCR page limit', { ocrConsented: true, ocrMaxPages: 5 }, 'unreadable',
-            'It has 7 pages, more than the 5 pages OCR accepts.'],
+        ['without the OCR upload consent', { ocrConsented: false, ocrMaxPages: 500 }, 'unreadable', 'off'],
+        ['over the OCR page limit', { ocrConsented: true, ocrMaxPages: 5 }, 'unreadable', 'too_many_pages'],
+        ['over the OCR page limit, without consent', { ocrConsented: false, ocrMaxPages: 5 }, 'unreadable', 'too_many_pages'],
     ])('reports a scan the account may OCR as readable, and others with the reason: %s', async (_case, ocr, status, reason) => {
         (globalThis as any).Zotero.Beaver = {
             hasOcrEntitlement: true,
@@ -152,7 +152,8 @@ describe('getAttachmentInfo', () => {
         expect(info.page_count).toBe(7);
         if (reason) {
             expect(info.status_code).toBe('pdf_needs_ocr');
-            expect(info.status_reason).toBe(`This PDF is a scan without a text layer. ${reason}`);
+            expect(info.ocr_reason).toBe(reason);
+            expect(info.status_reason).toBeUndefined();
         } else {
             expect(info.status_code).toBeUndefined();
         }
@@ -177,7 +178,7 @@ describe('getAttachmentInfo', () => {
         expect(info).toMatchObject({
             status: 'unreadable',
             status_code: 'pdf_needs_ocr',
-            status_reason: 'This PDF is a scan without a text layer. OCR could not read it: OCR found no text in it (ocr_no_text).',
+            ocr_reason: 'failed',
         });
         expect(db.isDocumentProcessingPermanentlyFailed).toHaveBeenCalledWith('h1', 'ocr', expect.any(String));
 

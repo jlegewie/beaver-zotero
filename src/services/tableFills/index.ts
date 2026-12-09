@@ -87,10 +87,7 @@ const deps: TableFillDeps = {
     readDocument: async (documentId, signal) => {
         const request = fillDocumentRequest(documentId);
         if (!request) return { ok: false, code: 'library_unavailable' };
-        const read = await readBackendDocument(request, [signal]);
-        return read.ok
-            ? { ok: true, json: read.json, contentKind: read.contentKind }
-            : { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
+        return readBackendDocument(request, [signal]);
     },
     pricing: () => tableFillApiClient.pricing(),
     fill: (body, assertDispatch) => tableFillApiClient.fill(body, assertDispatch),

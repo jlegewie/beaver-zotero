@@ -184,8 +184,12 @@ export interface SafeProfileModel {
     data_migrated_at: string | null;
 
     // OCR entitlement
+    /**
+     * Legacy, unused: background OCR in released plugins keys on it, so the
+     * backend reports false. The entitlement is `ocr_max_pages` being set.
+     */
     has_ocr_access: boolean;
-    /** Most pages a scan may have for OCR; null without OCR access. Absent from older backends. */
+    /** Most pages a scan may have for OCR; null without OCR access (the OCR entitlement). Absent from older backends. */
     ocr_max_pages?: number | null;
     /** The user's answer to the OCR upload consent; null until asked. Absent from older backends. */
     ocr_consent?: 'accepted' | 'declined' | null;

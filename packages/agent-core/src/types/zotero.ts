@@ -325,6 +325,8 @@ export interface FrontendFileStatus {
     status_code?: FileStatusCodeValue | null;
     /** Free-form reason. Only set for cases that carry dynamic values (e.g., file too large). */
     status_reason?: string | null;
+    /** Why a scan (`pdf_needs_ocr`) is unreadable; the backend renders the text. */
+    ocr_reason?: OcrReason | null;
 }
 
 /**
@@ -363,10 +365,12 @@ import type {
     AttachmentStub,
     ContentInfoStatus,
     ContentKind,
+    OcrReason,
 } from "../extract/document/shared/contentKinds";
 export type {
     AttachmentInfo,
     AttachmentStub,
     ContentInfoStatus,
     ContentKind,
+    OcrReason,
 } from "../extract/document/shared/contentKinds";

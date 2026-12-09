@@ -139,6 +139,24 @@ describe('attachmentReadabilityCopy', () => {
         });
 
         it.each([
+            [undefined, 'Scanned PDF — needs a vision model'],
+            ['not_available', 'Scanned PDF — needs a vision model'],
+            ['off', 'Scanned PDF — turn on OCR in Beaver Settings'],
+            ['too_many_pages', 'Scanned PDF — too many pages for OCR'],
+            ['failed', "Scanned PDF — OCR couldn't read it"],
+        ] as const)('labels a blocked scan by its OCR reason (%s)', (ocrReason, label) => {
+            const validation = {
+                state: 'blocked' as const,
+                isValidating: false,
+                statusCode: 'pdf_needs_ocr',
+                contentKind: 'pdf' as const,
+                pageCount: 80,
+                attachmentInfo: { content_kind: 'pdf', page_count: 80, is_primary: true, ocr_reason: ocrReason },
+            } as Parameters<typeof toReadabilityInfo>[0];
+            expect(attachmentIssueLabel(toReadabilityInfo(validation))).toBe(label);
+        });
+
+        it.each([
             ['pdf_needs_ocr', "Beaver can't read scanned PDF attachments"],
             ['pdf_encrypted', "Beaver can't read password-protected PDF attachments"],
         ])('names the category Beaver cannot read for %s', (statusCode, label) => {

@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isFillableColumn, type Cell, type Row, type TableSpec } from "@beaver/agent-core/layouts/table";
-import { filledWithoutDocument, rowFailure } from "@beaver/agent-core/layouts/tableFill";
+import { filledWithoutDocument, rowBlocked, rowFailure } from "@beaver/agent-core/layouts/tableFill";
 import { applyMutations, type TableMutation } from "@beaver/agent-core/layouts/tableMutations";
 import { ApiError, SessionRefreshError } from "@beaver/agent-core/types/apiErrors";
 import type {
@@ -431,6 +431,21 @@ describe("a fill", () => {
         expect(state.requests.map((r) => r.row_id)).toEqual(["b"]);
         expect(state.table.rows[0].failure).toEqual({ code: "encrypted", message: "The PDF is password-protected." });
         expect(done?.result).toMatchObject({ row_failures: { encrypted: 1 }, credits_charged: 0.2, failed_row_ids: ["a"] });
+    });
+
+    it.each([
+        ["off", "ocr_off", "Reading scanned PDFs is turned off. Turn it on in Beaver Settings → Search & Files."],
+        ["not_available", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
+        ["too_many_pages", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
+        ["failed", "ocr_failed", "OCR could not read this scanned PDF. Try again later."],
+    ] as const)("fails a scan row by why OCR gave no text (%s), retryable", async (ocrReason, code, message) => {
+        const { state, fills } = harness([itemRow("a")]);
+        state.documents["u-PDFa"] = { ok: false, code: "no_text_layer", contentKind: "pdf", ocrReason };
+        const { job } = await planAndStart(fills);
+        await fills.wait(job.job_id);
+        expect(state.requests).toHaveLength(0);
+        expect(state.table.rows[0].failure).toEqual({ code, message });
+        expect(rowBlocked(state.table.rows[0])).toBe(false);
     });
 
     it("leaves a row whose document was waiting for OCR not started when the job stops, without paying", async () => {

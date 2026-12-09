@@ -524,6 +524,31 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(att.status).toBe('available');
         });
 
+        it('explains a scan from its OCR reason, at either nesting', async () => {
+            (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, ocrMaxPages: 50 };
+            mockHandleItemSearchByTopicRequest.mockResolvedValue({
+                type: 'item_search_by_topic',
+                items: [makeSearchResultItem({
+                    attachments: [
+                        {
+                            attachment_id: '1-SCAN0001', status: 'unreadable', status_code: 'pdf_needs_ocr',
+                            ocr_reason: 'off', page_count: 4,
+                        },
+                        {
+                            attachment: { library_id: 1, zotero_key: 'SCAN0002' },
+                            file_status: { status: 'unreadable', status_code: 'pdf_needs_ocr', ocr_reason: 'too_many_pages', page_count: 80 },
+                        },
+                    ],
+                })],
+            });
+
+            const result = await callTool(endpoint, 'search_by_topic', { topic_query: 'test' });
+            const [off, long] = JSON.parse(result.content[0].text).results[0].attachments;
+
+            expect(off.status_reason).toBe('This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.');
+            expect(long.status_reason).toBe('This PDF is a scan without a text layer, and OCR is not available for it: it has 80 pages, more than the 50 pages OCR accepts.');
+        });
+
         it('includes tags in results', async () => {
             mockHandleItemSearchByTopicRequest.mockResolvedValue({
                 type: 'item_search_by_topic',
@@ -987,6 +1012,21 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(text).toContain('<page2>');
             expect(text).toContain('Methods section');
             expect(text).toContain('</page2>');
+        });
+
+        it('explains a scan read from its OCR reason', async () => {
+            mockHandleZoteroDocumentRequest.mockResolvedValue({
+                ...mockDocumentResponse([], 4, 'The PDF file for 1-KEY is a scan without a text layer'),
+                error_code: 'no_text_layer',
+                ocr_reason: 'failed',
+            });
+
+            const result = await callTool(endpoint, 'read_attachment', { attachment_id: '1-KEY' });
+
+            expect(result.isError).toBe(true);
+            expect(result.content[0].text).toContain(
+                'Cannot read "1-KEY". This PDF is a scan without a text layer, and OCR could not provide its text.',
+            );
         });
 
         it('returns error on backend failure', async () => {
