@@ -73,6 +73,8 @@ import {
 
 export interface ZoteroDocumentRequestOptions {
     responseMode?: 'object' | 'websocket';
+    /** Strip backend-derivable fields from structured documents (when backend advertises support). */
+    compact?: boolean;
 }
 
 type DocumentErrorResponse = (
@@ -183,7 +185,7 @@ function buildDocumentSuccessResponse(
     if (options.responseMode !== 'websocket') {
         return guardPayloadSize(request, { ...envelope, result: document }, totalPages, contentKind, errorResponse);
     }
-    const resultJson = JSON.stringify(toBackendDocumentPayload(document));
+    const resultJson = JSON.stringify(toBackendDocumentPayload(document, { compact: options.compact === true }));
     const oversized = guardSerializedPayloadSize(
         request,
         new TextEncoder().encode(resultJson).byteLength,
@@ -735,7 +737,7 @@ export async function handleZoteroDocumentRequest(
             workerName: 'hot',
             externalAbortSignal: timeout.signal,
             onRemoteDownloadFailure: notifyRemoteDownloadFailure,
-            serializedResult: options.responseMode === 'websocket',
+            serializedResult: options.responseMode === 'websocket' && !options.compact,
             schemaVersion: request.schema_version,
         });
 
@@ -885,8 +887,12 @@ export type BackendDocumentRead =
  */
 export async function readBackendDocument(
     request: WSZoteroDocumentRequest,
+    options?: { compact?: boolean },
 ): Promise<BackendDocumentRead> {
-    const response = await handleZoteroDocumentRequest(request, { responseMode: 'websocket' });
+    const response = await handleZoteroDocumentRequest(request, {
+        responseMode: 'websocket',
+        ...(options?.compact ? { compact: true } : {}),
+    });
     if (isPreparedJsonMessage(response)) {
         const envelope = preparedJsonEnvelope(response) as Omit<WSZoteroDocumentResponse, 'result'>;
         const json = response.rawFields.result;
@@ -1069,7 +1075,7 @@ async function handleExternalFileDocumentRequest(
             timeoutSeconds: timeout_seconds ?? 0,
             workerName: 'hot',
             externalAbortSignal: timeout.signal,
-            serializedResult: options.responseMode === 'websocket',
+            serializedResult: options.responseMode === 'websocket' && !options.compact,
             schemaVersion: request.schema_version,
         });
 

@@ -20,10 +20,12 @@ import {
 import {
     ContinuationOffer,
     WSPartEvent,
+    WSPartDeltaEvent,
     WSToolReturnEvent,
     WSRunCompleteEvent,
     WSToolCallProgressEvent,
     WSToolCallArgsStreamEvent,
+    WSToolCallArgsDeltaEvent,
 } from "../protocol/agentProtocol";
 import { MessageAttachment, isViewAttachment, messageAttachmentKey, messageAttachmentsHaveSameIdentity } from "../types/attachments/apiTypes";
 import { isTableToolName, tableResultBody } from './tableResults';
@@ -710,6 +712,50 @@ export function updateRunWithPart(run: AgentRun, event: WSPartEvent): AgentRun {
 }
 
 /**
+ * Apply an incremental text or thinking delta to an existing part.
+ * Creates the part defensively if a delta arrives before an initial snapshot.
+ */
+export function updateRunWithPartDelta(run: AgentRun, event: WSPartDeltaEvent): AgentRun {
+    if (!event.content_delta) return run;
+
+    const messages = ensureModelResponse(run.model_messages, event.message_index, event.run_id);
+    const message = messages[event.message_index];
+    if (message.kind !== 'response') {
+        logger('Part delta event received for non-response message', 1);
+        return run;
+    }
+
+    const parts = [...message.parts];
+    const existingPart = parts[event.part_index];
+    if (existingPart && existingPart.part_kind === event.part_kind) {
+        parts[event.part_index] = {
+            ...existingPart,
+            content: existingPart.content + event.content_delta,
+        };
+    } else if (event.part_kind === 'text') {
+        parts[event.part_index] = {
+            part_kind: 'text',
+            content: event.content_delta,
+        };
+    } else {
+        parts[event.part_index] = {
+            part_kind: 'thinking',
+            content: event.content_delta,
+        };
+    }
+
+    messages[event.message_index] = {
+        ...message,
+        parts,
+    };
+
+    return {
+        ...run,
+        model_messages: messages,
+    };
+}
+
+/**
  * Update an AgentRun with a tool return event.
  * Tool returns go into a ModelRequest message.
  */
@@ -786,6 +832,48 @@ export function updateRunWithToolCallArgsStream(run: AgentRun, event: WSToolCall
                         ? { ...part, streaming_args: event.args }
                         : part
                 );
+                const newMessages = [...run.model_messages];
+                newMessages[i] = { ...message, parts: newParts };
+                return { ...run, model_messages: newMessages };
+            }
+        }
+    }
+    return run;
+}
+
+/**
+ * Apply an incremental delta (`set` / `append`) to a tool call's streaming args.
+ */
+export function updateRunWithToolCallArgsDelta(run: AgentRun, event: WSToolCallArgsDeltaEvent): AgentRun {
+    const hasSet = event.set && Object.keys(event.set).length > 0;
+    const hasAppend = event.append && Object.keys(event.append).length > 0;
+    if (!hasSet && !hasAppend) return run;
+
+    for (let i = 0; i < run.model_messages.length; i++) {
+        const message = run.model_messages[i];
+        if (message.kind === 'response') {
+            const hasToolCall = message.parts.some(
+                part => part.part_kind === 'tool-call' && part.tool_call_id === event.tool_call_id
+            );
+            if (hasToolCall) {
+                const newParts = message.parts.map(part => {
+                    if (part.part_kind !== 'tool-call' || part.tool_call_id !== event.tool_call_id) {
+                        return part;
+                    }
+                    const nextArgs: Record<string, any> = { ...(part.streaming_args ?? {}) };
+                    if (event.set) {
+                        for (const [key, value] of Object.entries(event.set)) {
+                            nextArgs[key] = value;
+                        }
+                    }
+                    if (event.append) {
+                        for (const [key, suffix] of Object.entries(event.append)) {
+                            const current = typeof nextArgs[key] === 'string' ? nextArgs[key] : '';
+                            nextArgs[key] = current + suffix;
+                        }
+                    }
+                    return { ...part, streaming_args: nextArgs };
+                });
                 const newMessages = [...run.model_messages];
                 newMessages[i] = { ...message, parts: newParts };
                 return { ...run, model_messages: newMessages };

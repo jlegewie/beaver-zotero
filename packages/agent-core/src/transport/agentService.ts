@@ -289,6 +289,8 @@ export class AgentService {
     private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     /** Whether the connected backend lets a run outlive its socket (from the ready event) */
     private serverSupportsRunReattach: boolean = false;
+    /** Whether the connected backend accepts compact structured document payloads (from ready) */
+    private serverSupportsCompactDocuments: boolean = false;
     /** Heartbeat pings written and pongs read on the current connection. */
     private pingsSent: number = 0;
     private pongsReceived: number = 0;
@@ -381,6 +383,7 @@ export class AgentService {
         this.serverSupportsRequestKeepalive = false;
         this.serverSupportsHeartbeat = false;
         this.serverSupportsRunReattach = false;
+        this.serverSupportsCompactDocuments = false;
         this.pingsSent = 0;
         this.pongsReceived = 0;
         if (this.heartbeatTimer !== null) {
@@ -1660,6 +1663,7 @@ export class AgentService {
                     this.serverSupportsRequestKeepalive = event.supports_request_keepalive === true;
                     this.serverSupportsHeartbeat = event.supports_heartbeat === true;
                     this.serverSupportsRunReattach = event.supports_run_reattach === true;
+                    this.serverSupportsCompactDocuments = event.supports_compact_documents === true;
                     // The grace period is the run's: a reattach socket's own
                     // `ready` does not change what the run was offered.
                     const run = this.run;
@@ -1701,6 +1705,10 @@ export class AgentService {
                     await this.callbacks.onPart(event);
                     break;
 
+                case 'part_delta':
+                    this.callbacks.onPartDelta?.(event);
+                    break;
+
                 case 'tool_return':
                     await this.callbacks.onToolReturn(event);
                     break;
@@ -1711,6 +1719,10 @@ export class AgentService {
 
                 case 'tool_call_args_stream':
                     this.callbacks.onToolCallArgsStream(event);
+                    break;
+
+                case 'tool_call_args_delta':
+                    this.callbacks.onToolCallArgsDelta?.(event);
                     break;
 
                 case 'run_complete':
@@ -1976,6 +1988,7 @@ export class AgentService {
                         },
                         receivedAt,
                         reportPhase: (phase) => keepalive.setPhase(phase),
+                        compactDocuments: this.serverSupportsCompactDocuments,
                         ...(owner ? {
                             run: { runId: owner.runId, threadId: owner.threadId },
                             runStopped: owner.stopSignal,
@@ -2311,6 +2324,8 @@ export interface ThreadRunsResponse {
     activity?: ThreadActivity;
     runs: AgentRun[];
     agent_actions: AgentAction[] | null;
+    /** True when the server returned only runs strictly after `after_run_id`. */
+    incremental?: boolean;
 }
 
 /** A thread's last persisted run and reservation activity, without history. */
@@ -2356,23 +2371,36 @@ export class AgentRunService extends ApiService {
      */
     async getThreadRuns(
         threadId: string,
-        includeActions: boolean = false
+        includeActions: boolean = false,
+        options?: { afterRunId?: string | null; slim?: boolean },
     ): Promise<ThreadRunsResponse> {
-        let endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs`;
+        const params = new URLSearchParams();
         if (includeActions) {
-            endpoint += '?include_actions=true';
+            params.set('include_actions', 'true');
         }
+        if (options?.slim !== false) {
+            params.set('slim', 'true');
+        }
+        if (options?.afterRunId) {
+            params.set('after_run_id', options.afterRunId);
+        }
+        const query = params.toString();
+        const endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs${query ? `?${query}` : ''}`;
 
-        const response = await this.get<{ runs: AgentRun[]; agent_actions?: Record<string, any>[] | null
+        const response = await this.get<{
+            runs: AgentRun[];
+            agent_actions?: Record<string, any>[] | null;
             tail_run_id?: string | null;
             activity?: ThreadActivity;
-        }>(endpoint, { timeoutMs: 15000 });
+            incremental?: boolean;
+        }>(endpoint, { timeoutMs: 15000, etagCache: true });
 
         return {
             runs: response.runs,
             tail_run_id: response.tail_run_id,
             activity: response.activity,
-            agent_actions: response.agent_actions?.map(toAgentAction) ?? null
+            agent_actions: response.agent_actions?.map(toAgentAction) ?? null,
+            ...(response.incremental !== undefined ? { incremental: response.incremental } : {}),
         };
     }
 

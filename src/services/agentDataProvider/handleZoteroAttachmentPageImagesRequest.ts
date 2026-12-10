@@ -60,7 +60,7 @@ import { MAX_PAGE_IMAGE_DIMENSION, uint8ToBase64 } from '../images/imageProcessi
 export async function handleZoteroAttachmentPageImagesRequest(
     request: WSZoteroAttachmentPageImagesRequest
 ): Promise<WSZoteroAttachmentPageImagesResponse> {
-    const { attachment, pages, scale, dpi, format, jpeg_quality, prefer_page_labels, request_id, timeout_seconds } = request;
+    const { attachment, pages, scale, dpi, format, jpeg_quality, max_width, max_height, prefer_page_labels, request_id, timeout_seconds } = request;
     const preflight = preflightZoteroAttachmentRequest(attachment, validateZoteroItemReference);
     const { responseAttachment, requestKey } = preflight;
     let errorKey = requestKey;
@@ -378,12 +378,18 @@ export async function handleZoteroAttachmentPageImagesRequest(
         }
 
         // 9. Build render options
+        const requestedBounds = [max_width, max_height].filter(
+            (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+        );
+        const maxDimension = requestedBounds.length > 0
+            ? Math.min(MAX_PAGE_IMAGE_DIMENSION, ...requestedBounds.map((v) => Math.floor(v)))
+            : MAX_PAGE_IMAGE_DIMENSION;
         const renderOptions = {
             scale: scale ?? 1.0,
             dpi: dpi ?? 0,
             format: format ?? 'png' as const,
             jpegQuality: jpeg_quality ?? 85,
-            maxDimension: MAX_PAGE_IMAGE_DIMENSION,
+            maxDimension,
         };
 
         // 10. Render — fused metadata + render in one round-trip.

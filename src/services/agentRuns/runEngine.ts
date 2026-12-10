@@ -47,6 +47,7 @@ import {
     WSReadyData,
     WSRequestAckData,
     WSPartEvent,
+    WSPartDeltaEvent,
     WSToolReturnEvent,
     WSRunCompleteEvent,
     WSRunCitationsEvent,
@@ -56,6 +57,7 @@ import {
     WSAgentActionsEvent,
     WSToolCallProgressEvent,
     WSToolCallArgsStreamEvent,
+    WSToolCallArgsDeltaEvent,
     WSMissingZoteroDataEvent,
     WSDeferredApprovalRequest,
     WSDeferredApprovalStale,
@@ -91,10 +93,12 @@ import {
     currentThreadIdAtom,
     currentThreadNameAtom,
     updateRunWithPart,
+    updateRunWithPartDelta,
     updateRunWithToolReturn,
     updateRunComplete,
     updateRunWithToolCallProgress,
     updateRunWithToolCallArgsStream,
+    updateRunWithToolCallArgsDelta,
     resetRunMessages,
     wsReconnectingAtom,
     wsRetryAtom,
@@ -1510,6 +1514,11 @@ export function createWSCallbacks(
             set(activeRunAtom, (prev) => prev ? updateRunWithPart(prev, event) : prev);
         },
 
+        onPartDelta: (event: WSPartDeltaEvent) => {
+            session.streamActivity.noteActivity(event.run_id);
+            set(activeRunAtom, (prev) => prev ? updateRunWithPartDelta(prev, event) : prev);
+        },
+
         onToolReturn: async (event: WSToolReturnEvent) => {
             session.streamActivity.noteActivity(event.run_id);
             logger('WS onToolReturn:', {
@@ -1600,6 +1609,11 @@ export function createWSCallbacks(
         onToolCallArgsStream: (event: WSToolCallArgsStreamEvent) => {
             session.streamActivity.noteActivity(event.run_id);
             set(activeRunAtom, (prev) => prev ? updateRunWithToolCallArgsStream(prev, event) : prev);
+        },
+
+        onToolCallArgsDelta: (event: WSToolCallArgsDeltaEvent) => {
+            session.streamActivity.noteActivity(event.run_id);
+            set(activeRunAtom, (prev) => prev ? updateRunWithToolCallArgsDelta(prev, event) : prev);
         },
 
         onStreamingDone: (event: WSStreamingDoneEvent) => {

@@ -24,6 +24,10 @@ export interface TableFillPricing {
     document: number;
     /** A row answered from its title and abstract. */
     title_abstract: number;
+    /** Backend accepts compact structured document payloads. */
+    supports_compact_payload?: boolean;
+    /** Backend accepts `doc_hash`-only document references with 409 `payload_required` fallback. */
+    supports_doc_hash?: boolean;
 }
 
 /** The kinds of document a row is read from. */
@@ -69,7 +73,7 @@ export interface TableFillRequest {
         };
         abstract?: string;
     };
-    document?: { id: string; kind: TableFillDocumentKind; content: unknown };
+    document?: { id: string; kind: TableFillDocumentKind; content?: unknown; doc_hash?: string };
 }
 
 export interface TableFillResponse {
@@ -91,6 +95,7 @@ export type TableFillErrorCode =
     | "invalid_request"
     | "insufficient_credits"
     | "price_changed"
+    | "payload_required"
     | "too_large"
     | "rate_limited"
     | "unavailable";

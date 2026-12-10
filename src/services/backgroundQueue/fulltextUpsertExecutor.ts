@@ -374,7 +374,9 @@ export class FulltextUpsertExecutor implements JobExecutor {
                 const eligibility = await checkEligibility();
                 if (eligibility) return eligibility;
                 phaseStart = Date.now();
-                const response = await this.api.upsertPayload({ ...baseRequest, payload });
+                const response = requirements.supports_compact_payload
+                    ? await this.api.upsertPayload({ ...baseRequest, payload }, { compact: true })
+                    : await this.api.upsertPayload({ ...baseRequest, payload });
                 timings.sendMs += Date.now() - phaseStart;
                 this.recordPayloadNeed(FulltextUpsertExecutor.payloadWasNeeded(response));
                 return response;

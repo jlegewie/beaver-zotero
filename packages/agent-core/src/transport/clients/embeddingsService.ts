@@ -1,6 +1,9 @@
 import { ApiService } from '../apiService';
 import { isApiError, isServerError } from '../../types/apiErrors';
 import { logger } from '../../platform/logger';
+import { getRuntimeAdapter } from '../../platform/runtime';
+
+type EmbeddingWireEncoding = 'json' | 'int8_base64';
 
 /**
  * Request to generate embeddings for multiple texts
@@ -8,6 +11,7 @@ import { logger } from '../../platform/logger';
 interface GenerateEmbeddingsRequest {
     texts: string[];
     item_ids: number[];
+    encoding?: EmbeddingWireEncoding;
 }
 
 /**
@@ -27,11 +31,21 @@ interface GenerateEmbeddingsResponse {
     model: string;
 }
 
+/** Compact wire shape when `encoding: 'int8_base64'` is honored by the backend. */
+interface CompactGenerateEmbeddingsResponse {
+    encoding: 'int8_base64';
+    model: string;
+    dimensions: number;
+    item_ids: number[];
+    embeddings_b64: string;
+}
+
 /**
  * Request to generate a query embedding
  */
 interface GenerateQueryRequest {
     query: string;
+    encoding?: EmbeddingWireEncoding;
 }
 
 /**
@@ -41,6 +55,95 @@ interface QueryEmbeddingResponse {
     item_id: number;
     embedding: number[];
     dimensions: number;
+}
+
+/** Compact wire shape for query embedding responses. */
+interface CompactQueryEmbeddingResponse {
+    encoding: 'int8_base64';
+    item_id: number;
+    dimensions: number;
+    embedding_b64: string;
+}
+
+const GZIP_REQUEST_MIN_CHARS = 1024;
+
+const BASE64_LOOKUP = (() => {
+    const table = new Int16Array(128).fill(-1);
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    for (let i = 0; i < alphabet.length; i++) {
+        table[alphabet.charCodeAt(i)] = i;
+    }
+    return table;
+})();
+
+/** Decode a standard base64 string into signed int8 bytes without host globals. */
+export function decodeBase64ToInt8(b64: string): Int8Array {
+    let validChars = 0;
+    let padding = 0;
+    for (let i = 0; i < b64.length; i++) {
+        const code = b64.charCodeAt(i);
+        if (code === 0x3d /* '=' */) {
+            padding++;
+            validChars++;
+        } else if (code < 128 && BASE64_LOOKUP[code] >= 0) {
+            validChars++;
+        }
+    }
+    const byteLength = ((validChars * 3) >> 2) - padding;
+    const out = new Uint8Array(Math.max(0, byteLength));
+    let outOffset = 0;
+    let acc = 0;
+    let bits = 0;
+    for (let i = 0; i < b64.length; i++) {
+        const code = b64.charCodeAt(i);
+        if (code === 0x3d) break;
+        if (code >= 128) continue;
+        const val = BASE64_LOOKUP[code];
+        if (val < 0) continue;
+        acc = (acc << 6) | val;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (outOffset < out.length) {
+                out[outOffset++] = (acc >> bits) & 0xff;
+            }
+        }
+    }
+    return new Int8Array(out.buffer, out.byteOffset, outOffset);
+}
+
+function normalizeEmbeddingsResponse(
+    raw: GenerateEmbeddingsResponse | CompactGenerateEmbeddingsResponse,
+): GenerateEmbeddingsResponse {
+    if ('encoding' in raw && raw.encoding === 'int8_base64' && typeof raw.embeddings_b64 === 'string') {
+        const packed = decodeBase64ToInt8(raw.embeddings_b64);
+        const dim = raw.dimensions;
+        const embeddings: EmbeddingResult[] = raw.item_ids.map((itemId, idx) => {
+            const start = idx * dim;
+            const vec = packed.subarray(start, start + dim);
+            return {
+                item_id: itemId,
+                embedding: Array.from(vec),
+                dimensions: dim,
+            };
+        });
+        return { embeddings, model: raw.model };
+    }
+    return raw as GenerateEmbeddingsResponse;
+}
+
+function normalizeQueryEmbeddingResponse(
+    raw: QueryEmbeddingResponse | CompactQueryEmbeddingResponse,
+): QueryEmbeddingResponse {
+    if ('encoding' in raw && raw.encoding === 'int8_base64' && typeof raw.embedding_b64 === 'string') {
+        const vec = decodeBase64ToInt8(raw.embedding_b64);
+        return {
+            item_id: raw.item_id,
+            embedding: Array.from(vec),
+            dimensions: raw.dimensions,
+        };
+    }
+    return raw as QueryEmbeddingResponse;
 }
 
 /**
@@ -78,6 +181,9 @@ const DEFAULT_BASE_DELAY_MS = 1000;
  * Embeddings API service for generating int8 quantized embeddings
  */
 export class EmbeddingsService extends ApiService {
+    /** Latched false if an older backend rejects `Content-Encoding: gzip` on `/embeddings/generate`. */
+    private serverSupportsGzipRequests = true;
+
     /**
      * Creates a new EmbeddingsService instance
      * @param backendUrl The base URL of the backend API
@@ -149,10 +255,39 @@ export class EmbeddingsService extends ApiService {
             throw new Error('Batch size cannot exceed 500 items');
         }
 
-        return this.post<GenerateEmbeddingsResponse>('/api/v1/embeddings/generate', {
+        const requestBody: GenerateEmbeddingsRequest = {
             texts,
-            item_ids: itemIds
-        } as GenerateEmbeddingsRequest);
+            item_ids: itemIds,
+            encoding: 'int8_base64',
+        };
+        const gzipEncode = this.serverSupportsGzipRequests ? getRuntimeAdapter().gzipEncode : undefined;
+        if (gzipEncode) {
+            const serialized = JSON.stringify(requestBody);
+            if (serialized.length >= GZIP_REQUEST_MIN_CHARS) {
+                try {
+                    const compressed = await gzipEncode(serialized);
+                    const raw = await this.postRaw<GenerateEmbeddingsResponse | CompactGenerateEmbeddingsResponse>(
+                        '/api/v1/embeddings/generate',
+                        compressed,
+                        { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+                    );
+                    return normalizeEmbeddingsResponse(raw);
+                } catch (error) {
+                    if (isApiError(error) && (error.status === 400 || error.status === 415 || error.status === 422)) {
+                        this.serverSupportsGzipRequests = false;
+                        logger('EmbeddingsService: Backend rejected gzip request; falling back to plain JSON', 2);
+                    } else {
+                        throw error;
+                    }
+                }
+            }
+        }
+
+        const raw = await this.post<GenerateEmbeddingsResponse | CompactGenerateEmbeddingsResponse>(
+            '/api/v1/embeddings/generate',
+            requestBody,
+        );
+        return normalizeEmbeddingsResponse(raw);
     }
 
     /**
@@ -211,9 +346,11 @@ export class EmbeddingsService extends ApiService {
             throw new Error('Query cannot be empty');
         }
 
-        return this.post<QueryEmbeddingResponse>('/api/v1/embeddings/generate-query', {
-            query
-        } as GenerateQueryRequest);
+        const raw = await this.post<QueryEmbeddingResponse | CompactQueryEmbeddingResponse>(
+            '/api/v1/embeddings/generate-query',
+            { query, encoding: 'int8_base64' } as GenerateQueryRequest,
+        );
+        return normalizeQueryEmbeddingResponse(raw);
     }
 
     /**

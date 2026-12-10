@@ -46,6 +46,19 @@ export interface RequestOptions {
      * change while it waits on authentication.
      */
     assertDispatch?: () => void;
+    /**
+     * Enable conditional GET caching via `ETag` / `If-None-Match` scoped to the
+     * current credential generation. On HTTP 304, returns a fresh parse of the
+     * cached body without re-downloading it.
+     */
+    etagCache?: boolean;
+}
+
+const MAX_ETAG_CACHE_ENTRIES = 64;
+
+interface EtagCacheEntry {
+    etag: string;
+    bodyText: string;
 }
 
 /** An in-flight call's abort controller plus the deadline that armed it. */
@@ -112,6 +125,8 @@ export class ApiService {
     /** Set only when a caller pins this instance to a specific backend. */
     private overrideBaseUrl?: string;
     private responseGenerations = new WeakMap<Response, number>();
+    private etagCache = new Map<string, EtagCacheEntry>();
+    private etagCacheGeneration: number | undefined;
 
     constructor(baseUrl?: string) {
         this.overrideBaseUrl = baseUrl;
@@ -225,7 +240,12 @@ export class ApiService {
         method: HttpMethod,
         body?: unknown,
         deadline?: RequestDeadline,
-        options?: { rawBody?: Uint8Array; headers?: Record<string, string>; assertDispatch?: () => void },
+        options?: {
+            rawBody?: Uint8Array;
+            headers?: Record<string, string>;
+            assertDispatch?: () => void;
+            acceptNotModified?: boolean;
+        },
     ): Promise<Response> {
         const generation = getCredentialGeneration();
         const configurationError = getTransportConfigurationError();
@@ -246,7 +266,12 @@ export class ApiService {
         method: HttpMethod,
         body?: unknown,
         deadline?: RequestDeadline,
-        options?: { rawBody?: Uint8Array; headers?: Record<string, string>; assertDispatch?: () => void },
+        options?: {
+            rawBody?: Uint8Array;
+            headers?: Record<string, string>;
+            assertDispatch?: () => void;
+            acceptNotModified?: boolean;
+        },
     ): Promise<Response> {
         const generation = getCredentialGeneration();
         const bodyText = body === undefined ? undefined : JSON.stringify(body);
@@ -316,7 +341,7 @@ export class ApiService {
         }
 
         throwIfDeadlineExpired();
-        if (!response.ok) {
+        if (!response.ok && !(options?.acceptNotModified && response.status === 304)) {
             await this.handleApiError(response, generation);
         }
 
@@ -429,13 +454,65 @@ export class ApiService {
         }
     }
     
+    private readEtagCache(generation: number, cacheKey: string): EtagCacheEntry | undefined {
+        if (this.etagCacheGeneration !== generation) {
+            this.etagCache.clear();
+            this.etagCacheGeneration = generation;
+            return undefined;
+        }
+        const entry = this.etagCache.get(cacheKey);
+        if (!entry) return undefined;
+        // Refresh insertion order for LRU eviction.
+        this.etagCache.delete(cacheKey);
+        this.etagCache.set(cacheKey, entry);
+        return entry;
+    }
+
+    private writeEtagCache(generation: number, cacheKey: string, entry: EtagCacheEntry): void {
+        if (this.etagCacheGeneration !== generation) {
+            this.etagCache.clear();
+            this.etagCacheGeneration = generation;
+        }
+        this.etagCache.delete(cacheKey);
+        this.etagCache.set(cacheKey, entry);
+        if (this.etagCache.size > MAX_ETAG_CACHE_ENTRIES) {
+            const oldestKey = this.etagCache.keys().next().value;
+            if (oldestKey !== undefined) this.etagCache.delete(oldestKey);
+        }
+    }
+
     /**
     * Performs a GET request
     */
     async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
-            const response = await this.request(endpoint, 'GET', undefined, deadline);
-            return await this.parseJsonResponse<T>(response, 'GET');
+            if (!options?.etagCache) {
+                const response = await this.request(endpoint, 'GET', undefined, deadline);
+                return await this.parseJsonResponse<T>(response, 'GET');
+            }
+            const generation = getCredentialGeneration();
+            const cacheKey = `${this.baseUrl}${endpoint}`;
+            const cached = this.readEtagCache(generation, cacheKey);
+            const response = await this.request(endpoint, 'GET', undefined, deadline, {
+                ...(cached ? { headers: { 'If-None-Match': cached.etag }, acceptNotModified: true } : {}),
+            });
+            if (response.status === 304 && cached) {
+                assertCredentialGeneration(generation);
+                return JSON.parse(cached.bodyText) as T;
+            }
+            const responseText = await response.text();
+            const responseGen = this.responseGenerations.get(response) ?? generation;
+            assertCredentialGeneration(responseGen);
+            const etag = response.headers?.get?.('etag') ?? response.headers?.get?.('ETag');
+            if (etag) {
+                this.writeEtagCache(responseGen, cacheKey, { etag, bodyText: responseText });
+            }
+            try {
+                return JSON.parse(responseText) as T;
+            } catch (parseError) {
+                logger(`GET: JSON parse error. Response text: ${responseText}`);
+                throw parseError;
+            }
         });
     }
 

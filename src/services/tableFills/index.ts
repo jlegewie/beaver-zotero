@@ -48,6 +48,16 @@ export function fillDocumentRequest(documentId: string): WSZoteroDocumentRequest
     };
 }
 
+async function sha256Hex(text: string): Promise<string | undefined> {
+    try {
+        const bytes = new TextEncoder().encode(text);
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
+        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+        return undefined;
+    }
+}
+
 function balanceOf(): number | null {
     const profile = Zotero.Beaver.account?.getSnapshot().data?.profile;
     if (!profile) return null;
@@ -84,13 +94,15 @@ const deps: TableFillDeps = {
         });
         return sendable;
     },
-    readDocument: async (documentId) => {
+    readDocument: async (documentId, options) => {
         const request = fillDocumentRequest(documentId);
         if (!request) return { ok: false, code: 'library_unavailable' };
-        const read = await readBackendDocument(request);
-        return read.ok
-            ? { ok: true, json: read.json, contentKind: read.contentKind }
-            : { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
+        const read = await readBackendDocument(request, options);
+        if (!read.ok) {
+            return { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
+        }
+        const docHash = await sha256Hex(read.json);
+        return { ok: true, json: read.json, contentKind: read.contentKind, ...(docHash ? { docHash } : {}) };
     },
     pricing: () => tableFillApiClient.pricing(),
     fill: (body, assertDispatch) => tableFillApiClient.fill(body, assertDispatch),

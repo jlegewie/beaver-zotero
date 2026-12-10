@@ -68,7 +68,7 @@ import {
     type RowLookup,
     type RowPlan,
 } from './planner';
-import { classifyFillError, fillRequestBody, type SerializedFillDocument } from './tableFillApi';
+import { classifyFillError, fillRequestBody, isPayloadRequiredError, type SerializedFillDocument } from './tableFillApi';
 import { AgentTableFills } from './agentFill';
 
 /** A table as the store returns it. */
@@ -84,7 +84,7 @@ export type TableFillCommitResult =
 
 /** A document read for the endpoint, or why it could not be read. */
 export type TableFillDocumentRead =
-    | { ok: true; json: string; contentKind: string }
+    | { ok: true; json: string; contentKind: string; docHash?: string }
     | { ok: false; code: string; contentKind?: string };
 
 /** Everything the service needs from Zotero, the store, the account and the network. */
@@ -102,7 +102,7 @@ export interface TableFillDeps {
      * library Beaver may not read (item ids, citation tags, library refs).
      */
     contextSendable(value: unknown): boolean;
-    readDocument(documentId: string): Promise<TableFillDocumentRead>;
+    readDocument(documentId: string, options?: { compact?: boolean }): Promise<TableFillDocumentRead>;
     pricing(): Promise<TableFillPricing>;
     fill(body: string, assertDispatch: () => void): Promise<TableFillResponse>;
     commit(
@@ -529,8 +529,13 @@ class FillJob {
         this.assertMaySend(planned);
         // Reading the document is local and free; whether the row is still
         // wanted is decided after it, at the last moment before paying.
+        const compactDocument = this.plan.summary.prices.supports_compact_payload === true;
         const read =
-            planned.mode === 'document' && planned.document ? await this.deps.readDocument(planned.document.id) : null;
+            planned.mode === 'document' && planned.document
+                ? (compactDocument
+                    ? await this.deps.readDocument(planned.document.id, { compact: true })
+                    : await this.deps.readDocument(planned.document.id))
+                : null;
         this.assertMaySend(planned);
         const row = await this.stillWanted(planned);
         if (!row) {
@@ -539,6 +544,7 @@ class FillJob {
         }
         this.working.set(row.row, { columns: row.columns, saving: false, price: rowPrice(row, this.plan.summary.prices) });
         let document: SerializedFillDocument | undefined;
+        let probeDocument: SerializedFillDocument | undefined;
         if (read && row.document) {
             if (!read.ok) {
                 this.queueRowFailure(row, readFailureCode(read.code, read.contentKind ?? row.document.kind));
@@ -549,29 +555,40 @@ class FillJob {
                 this.queueRowFailure(row, 'unsupported_type');
                 return;
             }
-            document = { id: row.document.id, kind, json: read.json };
+            const useDocHash = this.plan.summary.prices.supports_doc_hash === true && !!read.docHash;
+            document = {
+                id: row.document.id,
+                kind,
+                json: read.json,
+                ...(useDocHash ? { docHash: read.docHash } : {}),
+            };
+            if (useDocHash) {
+                probeDocument = { id: row.document.id, kind, docHash: read.docHash };
+            }
         }
         const price = rowPrice(row, this.plan.summary.prices);
-        const body = fillRequestBody(
-            {
-                job_id: this.id,
-                row_id: row.row,
-                ...(this.origin.run ? { run: this.origin.run } : {}),
-                price,
-                table: this.plan.table,
-                columns: row.columns.map((id) => this.plan.columns.get(id)!.request),
-                row: { reference: row.reference, ...(row.abstract ? { abstract: row.abstract } : {}) },
-            },
-            document,
-        );
+        const requestEnvelope = {
+            job_id: this.id,
+            row_id: row.row,
+            ...(this.origin.run ? { run: this.origin.run } : {}),
+            price,
+            table: this.plan.table,
+            columns: row.columns.map((id) => this.plan.columns.get(id)!.request),
+            row: { reference: row.reference, ...(row.abstract ? { abstract: row.abstract } : {}) },
+        };
+        const fullBody = fillRequestBody(requestEnvelope, document);
+        const probeBody = probeDocument ? fillRequestBody(requestEnvelope, probeDocument) : undefined;
         document = undefined;
-        const response = await this.send(row, body);
+        probeDocument = undefined;
+        const response = await this.send(row, probeBody ?? fullBody, probeBody ? fullBody : undefined);
         if (!response) return;
         this.applyResponse(row, response);
     }
 
     /** Posts the row, retrying with the same key; null when the row stays pending. */
-    private async send(row: RowPlan, body: string): Promise<TableFillResponse | null> {
+    private async send(row: RowPlan, initialBody: string, fallbackFullBody?: string): Promise<TableFillResponse | null> {
+        let body = initialBody;
+        let fallback = fallbackFullBody;
         for (let attempt = 0; ; attempt++) {
             const refusal = this.sendRefusal(row);
             if (refusal) {
@@ -590,6 +607,12 @@ class FillJob {
                 }
                 return response;
             } catch (error) {
+                if (fallback && isPayloadRequiredError(error)) {
+                    body = fallback;
+                    fallback = undefined;
+                    attempt -= 1;
+                    continue;
+                }
                 if (error instanceof JobRefused) {
                     this.refuse(row, error.refusal);
                     return null;
