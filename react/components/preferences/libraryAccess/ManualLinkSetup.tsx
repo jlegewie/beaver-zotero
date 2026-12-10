@@ -16,16 +16,26 @@ function linkProblem(parsed: ParsedLibraryLink): string | null {
 interface ManualLinkSetupProps {
     disabled?: boolean;
     onConnect(prefix: string, name: string): void;
+    /** Offer the VPN: false while a lookup runs or once it found a library link, which is the better way. */
+    offerVpn: boolean;
+    /** The user reaches their library through their university's VPN: save it under `name`. */
+    onUseVpn(name: string): void;
 }
 
-/** Connect with a library link the user pastes, for an institution the lookup doesn't find. */
-const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onConnect }) => {
+/**
+ * Connect with a library link the user pastes, for an institution the lookup
+ * doesn't find; or, without a link, save that the user reaches their library
+ * through their university's VPN.
+ */
+const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onConnect, offerVpn, onUseVpn }) => {
     const [link, setLink] = useState('');
     // Null until the user names it: the library is named from its link.
     const [nameOverride, setNameOverride] = useState<string | null>(null);
     const parsed = parseLibraryLink(link);
     const problem = linkProblem(parsed);
     const name = nameOverride ?? (parsed.ok ? parsed.name : '');
+    // Only without a link (none found, none pasted), under a name the user typed.
+    const vpnName = (nameOverride ?? '').trim();
 
     return (
         <div className="display-flex flex-col gap-2">
@@ -54,7 +64,7 @@ const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onC
                 type="text"
                 value={name}
                 onChange={(event) => setNameOverride(event.target.value)}
-                placeholder="Library name"
+                placeholder="Library or university name"
                 aria-label="Library name"
                 disabled={disabled}
                 className="library-access-input preference-input text-base"
@@ -68,6 +78,24 @@ const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onC
                     Connect
                 </Button>
             </div>
+            {offerVpn && !parsed.ok && (
+                <>
+                    <div className="font-color-secondary text-sm">
+                        No library link? If you reach journals off campus through your university's VPN, enter its
+                        name above and Beaver will remind you to connect the VPN when a PDF is missing.
+                    </div>
+                    <div>
+                        <Button
+                            variant="outline"
+                            disabled={disabled || !vpnName}
+                            title={vpnName ? undefined : 'Enter your library or university name first'}
+                            onClick={() => { if (vpnName) onUseVpn(vpnName); }}
+                        >
+                            My university uses a VPN
+                        </Button>
+                    </div>
+                </>
+            )}
         </div>
     );
 };

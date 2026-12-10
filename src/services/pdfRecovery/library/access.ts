@@ -23,7 +23,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
 import { isSignInForm } from './article';
-import { hostOf, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
+import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
 import { libraryArticleLink, libraryLinkKind } from './link';
 import type { LibraryStepDetails } from './attempt';
 import {
@@ -34,6 +34,7 @@ import {
     type LibraryFailure,
     type LibraryFailureDetail,
     type LibraryItemOutcome,
+    type LibraryKind,
     type LibraryResult,
     type LibrarySession,
     type LibraryState,
@@ -95,8 +96,13 @@ export interface LibraryAttemptInput {
     onStep(step: LibraryStep, details: LibraryStepDetails): void;
 }
 
-/** The library link as saved: `confirmed` once a sign-in through it was. */
+/**
+ * The library as saved: its kind, and for a link kind, the link, `confirmed`
+ * once a sign-in through it was. A VPN has no link (`prefix` is empty) and
+ * is never confirmed: Beaver makes no attempts through it.
+ */
 export interface LibraryConfig {
+    kind: LibraryKind;
     prefix: string;
     name: string;
     confirmed: boolean;
@@ -203,6 +209,11 @@ export class LibraryAccess {
         return this.deps.config()?.name ?? null;
     }
 
+    /** How the saved library is reached, if one is saved. */
+    kind(): LibraryKind | null {
+        return this.deps.config()?.kind ?? null;
+    }
+
     /**
      * The paper's link through the connected library. An EZproxy link takes
      * the DOI's registered target, looked up first if it isn't known yet.
@@ -241,7 +252,7 @@ export class LibraryAccess {
         return {
             connected: !this.disposed && !!config?.confirmed,
             name: config?.name ?? null,
-            service: config ? libraryLinkKind(config.prefix) : null,
+            kind: config?.kind ?? null,
             state: this.libraryState,
             waiting: this.waiting.map((entry) => entry.key),
             running: this.running,
@@ -430,7 +441,7 @@ export class LibraryAccess {
         this.endSession();
         const session = this.session;
         this.endWaiting(null);
-        this.deps.saveConfig({ prefix, name, confirmed: false });
+        this.deps.saveConfig({ kind: libraryLinkKind(prefix), prefix, name, confirmed: false });
         this.deps.clearContainer();
         this.outcomes.clear();
         this.details.clear();
@@ -471,14 +482,29 @@ export class LibraryAccess {
         this.window?.window.focus();
     }
 
-    /** Disconnect: remove the link, close the library's window, forget the session and clear the container. */
+    /** Disconnect: remove the saved library, close the library's window, forget the session and clear the container. */
     disconnect(): void {
+        this.replaceConfig(null);
+    }
+
+    /**
+     * Save that the user reaches their library through their university's
+     * VPN, in place of any library link: nothing to connect, and no library
+     * attempts. The card reminds the user to connect the VPN and try again.
+     */
+    saveVpn(name: string): void {
+        const trimmed = name.trim();
+        if (trimmed) this.replaceConfig({ kind: 'vpn', prefix: '', name: trimmed, confirmed: false });
+    }
+
+    /** Replace the saved library, ending everything the previous one had: its window, attempts, session and container. */
+    private replaceConfig(config: LibraryConfig | null): void {
         this.endSession();
         // At once, not after the window's closing delay: its page could keep the sign-in alive.
         this.deps.closeAllWindows();
         this.window = null;
         this.endWaiting(null);
-        this.deps.saveConfig(null);
+        this.deps.saveConfig(config);
         this.deps.clearContainer();
         this.outcomes.clear();
         this.details.clear();
@@ -669,6 +695,9 @@ export class LibraryAccess {
             if (window.signal.aborted) return window.endedBy() === 'timeout' ? 'timed_out' : 'closed';
             const quiet = window.quietFor();
             if (chain.signedIn && quiet >= SIGNED_IN_QUIET_MS) return 'signed_in';
+            // The redirector's own refusal: no sign-in follows it.
+            if (quiet >= SIGNED_IN_QUIET_MS && isRedirectorRefusal(window.lastResponse())
+                && !isCheckPage(window.lastResponse(), window.location(), window.title())) return 'not_enabled';
             // An EZproxy session still good: the server answers with a page of its
             // own that doesn't ask for the sign-in (the test article's site, which
             // it doesn't proxy).

@@ -24,7 +24,24 @@ export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
 export interface PdfRecoveryLibraryView {
     name: string;
     state: LibraryState;
+    /**
+     * The library is reached through the user's VPN: its papers are tried
+     * again as their imports tried them, once the user has connected it.
+     */
+    vpn?: boolean;
 }
+
+/**
+ * What the card asks of a user whose library is reached through a VPN.
+ * Beaver can't tell whether the VPN is on, so it promises nothing.
+ */
+export const VPN_HINT = 'Connect to your university VPN, then try again.';
+
+/**
+ * What to check after a try through the VPN gave no PDF: many VPNs route only
+ * the university's own sites unless their full-tunnel option is chosen.
+ */
+export const VPN_FULL_TUNNEL_HINT = 'If your VPN is on, switch to its full-tunnel option and try again.';
 
 const isLibraryPaper = (paper: { siteHost: string }) => paper.siteHost === LIBRARY_TARGET_ID;
 
@@ -152,7 +169,7 @@ export function pdfRecoveryCardModel(
         const run = items.filter((item) => item.inRun && (!libraryWindow || isLibraryPaper(item)));
         const runDone = run.filter((item) => item.state === 'added' || item.state === 'failed').length;
         // Library downloads alone run one at a time, in its window or the background.
-        const throughLibrary = run.length > 0 && run.every(isLibraryPaper);
+        const throughLibrary = run.length > 0 && run.every(isLibraryPaper) && !library.vpn;
         return {
             state: libraryWindow ? 'checking' : 'downloading',
             text: `Getting PDFs${throughLibrary ? ` through ${library.name}` : ''} (${runDone} of ${run.length})`,
@@ -171,10 +188,15 @@ export function pdfRecoveryCardModel(
         const viaLibrary = unchecked.filter((paper) => siteOf(paper) === LIBRARY_TARGET_ID);
         const atSites = unchecked.filter((paper) => siteOf(paper) !== LIBRARY_TARGET_ID);
         // The library needs a sign-in, or may (its session ends when Zotero quits).
-        const signIn = viaLibrary.length > 0 && library.state !== 'live';
+        const signIn = viaLibrary.length > 0 && library.state !== 'live' && !library.vpn;
+        // Only papers a VPN may give: the hint is the whole line, and the button tries them again.
+        const vpnOnly = !!library.vpn && viaLibrary.length > 0 && atSites.length === 0;
         let line: string;
         if (viaLibrary.length > 0 && atSites.length > 0) {
-            line = `${sitesSubject(siteNames(atSites.map(siteOf)))} blocked ${pdfs(atSites.length)} · ${viaLibrary.length} through ${library.name}`;
+            const rest = library.vpn ? `for ${viaLibrary.length}, connect to your VPN first` : `${viaLibrary.length} through ${library.name}`;
+            line = `${sitesSubject(siteNames(atSites.map(siteOf)))} blocked ${pdfs(atSites.length)} · ${rest}`;
+        } else if (vpnOnly) {
+            line = VPN_HINT;
         } else if (viaLibrary.length > 0) {
             line = job?.signInTimedOut ? 'Sign-in timed out'
                 : signIn ? `${pdfs(viaLibrary.length)} may be available through ${library.name}`
@@ -184,9 +206,10 @@ export function pdfRecoveryCardModel(
         }
         return {
             state: 'offer',
-            text: retryable.length > 0 ? `${line} · no PDF for ${retryable.length}` : line,
-            button: signIn && atSites.length === 0 ? 'sign_in' : 'get',
-            fetch: [...unchecked, ...retryable],
+            text: retryable.length > 0 && !vpnOnly ? `${line} · no PDF for ${retryable.length}` : line,
+            button: vpnOnly ? 'retry' : signIn && atSites.length === 0 ? 'sign_in' : 'get',
+            // The VPN's Try again tries VPN papers only: a failed site paper keeps its row's own Try again.
+            fetch: [...unchecked, ...(vpnOnly ? retryable.filter(isLibraryPaper) : retryable)],
             // A failed library paper the card no longer offers (its limit, or the library
             // gave nothing) keeps its row, which says why.
             rows: [...unchecked.map((paper) => ({ paper })), ...failed.filter((row) => row.paper.needsPdf || libraryEnded(row.paper)), ...noted],
@@ -204,7 +227,11 @@ export function pdfRecoveryCardModel(
     if (limited) return { state: 'done', text: limitLine, ...retry, rows: [...rows, ...noted] };
     if (total === 0 || (added === 0 && failed.length === 0)) return noted.length > 0 ? { state: 'done', rows: noted } : null;
     if (missing.length === 0) return { state: 'done', rows: [...rows, ...noted] };
-    return { state: 'done', text: noPdfFor(missing.length), ...retry, rows: [...rows, ...noted] };
+    // Only papers the VPN didn't give: what to check before trying again. With
+    // a site paper among them, Try again may open its check, so no VPN hint.
+    const viaVpn = library.vpn && missing.every((row) => isLibraryPaper(row.paper));
+    const text = viaVpn ? `${noPdfFor(missing.length)}. ${VPN_FULL_TUNNEL_HINT}` : noPdfFor(missing.length);
+    return { state: 'done', text, ...retry, rows: [...rows, ...noted] };
 }
 
 /**

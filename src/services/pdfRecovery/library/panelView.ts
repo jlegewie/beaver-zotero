@@ -20,7 +20,7 @@
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
-import { LIBRARY_SERVICE_NAMES } from './link';
+import { LIBRARY_SERVICE_NAMES, type LibraryLinkKind } from './link';
 import { LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot, type LibraryActivity, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryResult } from './types';
 
 /** How long a check stays up before the window asks the user to look at it. */
@@ -78,12 +78,15 @@ export function countdown(ms: number): string {
 }
 
 /** What the page is doing, and, when the user can help, what to do: the status card while working. */
-function now(activity: LibraryActivity, library: string, service: LibraryAccessSnapshot['service'], at: number): { status: string; ask: string | null } {
+function now(activity: LibraryActivity, library: string, kind: LibraryAccessSnapshot['kind'], at: number): { status: string; ask: string | null } {
     switch (activity.step) {
         case 'opening':
             return { status: `Opening the paper through ${library}…`, ask: null };
         case 'library':
-            return { status: `Going through ${library}'s sign-in service${service ? ` (${LIBRARY_SERVICE_NAMES[service]})` : ''}…`, ask: null };
+            return {
+                status: `Going through ${library}'s sign-in service${kind && Object.hasOwn(LIBRARY_SERVICE_NAMES, kind) ? ` (${LIBRARY_SERVICE_NAMES[kind as LibraryLinkKind]})` : ''}…`,
+                ask: null,
+            };
         case 'sign_in':
             // The sign-in page may let the user through without asking.
             return { status: `Signing in to ${library}`, ask: 'Sign in in the page below if it asks. Beaver goes on by itself once you are signed in.' };
@@ -214,7 +217,7 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
         };
     }
 
-    const current = activity ? now(activity, library, snapshot.service, at) : null;
+    const current = activity ? now(activity, library, snapshot.kind, at) : null;
     const subject = paper
         ? { text: paper.title!, paper: true }
         : signInOnly && total > 0 ? { text: `Beaver tries ${total === 1 ? 'it' : 'them'} once you are signed in.`, paper: false }

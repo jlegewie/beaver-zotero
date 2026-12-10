@@ -29,10 +29,6 @@ const FAILURE_TEXT: Record<LookupFailure, string> = {
     unavailable: 'The lookup isn\'t available right now. Try again later, or set up your library manually.',
 };
 
-function place(name: string, country: string | null): string {
-    return country ? `${name}, ${country}` : name;
-}
-
 const Notice: React.FC<{ icon: React.ComponentType<React.SVGProps<SVGSVGElement>>; tone?: 'neutral' | 'error'; children: React.ReactNode }> = ({
     icon, tone = 'neutral', children,
 }) => (
@@ -135,6 +131,35 @@ const FoundLibrary: React.FC<{
     );
 };
 
+/**
+ * A recognised institution without a library link Beaver can use. The user
+ * may reach journals through its VPN instead, or have a link of their own.
+ */
+const NoLinkFound: React.FC<{ name: string; country: string | null; disabled: boolean; onUseVpn(name: string): void }> = ({
+    name, country, disabled, onUseVpn,
+}) => (
+    <div className="library-access-found" role="status">
+        <div className="library-access-found-row">
+            <div className="library-access-badge"><Icon icon={LibraryIcon} /></div>
+            <div className="display-flex flex-col gap-05 flex-1 min-w-0">
+                <div className="font-color-primary text-base font-medium truncate">{name}</div>
+                {country && <div className="font-color-secondary text-sm truncate">{country}</div>}
+            </div>
+            {/* Where Connect sits on a found library: a result's action is always on the right. */}
+            <Button variant="outline" onClick={() => onUseVpn(name)} disabled={disabled} className="flex-none whitespace-nowrap">
+                My university uses a VPN
+            </Button>
+        </div>
+        <div className="library-access-found-note text-sm">
+            <span className="font-color-primary text-base">Beaver can't connect to this library directly.</span>
+            <span className="font-color-secondary">
+                If you read journals off campus through your university's VPN, Beaver can remind you to connect it when a
+                PDF is missing. If your library gave you a link for off-campus access, set it up manually below.
+            </span>
+        </div>
+    </div>
+);
+
 const ChooseInstitution: React.FC<{ label: string; options: LibraryInstitutionMatch[]; onChoose(option: LibraryInstitutionMatch): void }> = ({
     label, options, onChoose,
 }) => (
@@ -162,10 +187,12 @@ interface LookupResultProps {
     disabled: boolean;
     onConnect(view: FoundView): void;
     onChoose(option: LibraryInstitutionMatch): void;
+    /** The user reaches their library through their university's VPN: save it under `name`. */
+    onUseVpn(name: string): void;
 }
 
 /** What a lookup found, or why it found nothing. */
-const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect, onChoose }) => {
+const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect, onChoose, onUseVpn }) => {
     if (lookup.state === 'idle') return null;
     if (lookup.state === 'searching') {
         return (
@@ -197,19 +224,7 @@ const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect
             return <ChooseInstitution label={lookup.label} options={view.options} onChoose={onChoose} />;
         case 'not_found':
             // A recognised institution was searched for and has no link Beaver can use.
-            if (view.name) {
-                return (
-                    <Notice icon={InformationCircleIcon}>
-                        <span className="font-color-primary text-sm">
-                            Beaver couldn't find an OpenAthens or EZproxy link for {place(view.name, view.country)}.
-                        </span>
-                        <span className="font-color-secondary text-sm">
-                            Many universities use a VPN or a publisher's own institutional login instead, which Beaver
-                            can't use yet. If you have an OpenAthens or EZproxy link, you can set it up manually below.
-                        </span>
-                    </Notice>
-                );
-            }
+            if (view.name) return <NoLinkFound name={view.name} country={view.country} disabled={disabled} onUseVpn={onUseVpn} />;
             return (
                 <Notice icon={InformationCircleIcon}>
                     <span className="font-color-primary text-sm">No library link found for “{lookup.label}”.</span>

@@ -116,11 +116,12 @@ async function fetchLibraryPdf(
  * Get one paper's PDF from `site`, the way its entry says: Zotero's resolvers,
  * which reach a site in Zotero's challenge table through its hidden browser,
  * or Beaver's site download from the paper's page, in a hidden browser or
- * in the check window (`options.window`).
+ * in the check window (`options.window`). Without a site, Zotero's resolvers,
+ * wherever they lead: the paper tried again as its import tried it.
  */
 async function fetchRecoveryPdf(
     ref: PdfRecoveryJobItem,
-    site: PdfRecoverySite,
+    site: PdfRecoverySite | null,
     signal: AbortSignal,
     options: { window?: CheckWindow } = {},
 ): Promise<PdfRecoveryFetchResult> {
@@ -142,21 +143,22 @@ async function fetchRecoveryPdf(
         const window = options.window ? await options.window.browser() : undefined;
         if (options.window && !window) return { status: 'failed', challenged: false };
         // Zotero's download keeps to its own budget (`downloadAttachmentFile`).
-        const source: PdfSource = site.pdfLink
+        const source: PdfSource = site?.pdfLink
             ? siteBrowserSource(site, { window, pageUrl: ref.pageUrl, version: ref.version })
-            : zoteroResolverSource(buildPdfResolvers(item, {}));
+            // A retry the user asked for (no site): publishers Zotero lists as checking browsers are tried too.
+            : zoteroResolverSource(buildPdfResolvers(item, {}), { userAsked: !site });
         const outcome = await fetchPdfAttachment(item, [source], signal, assertAccess, diagnostics);
         // `accessMethod` only when this download saved the file, not a PDF that arrived meanwhile.
         if (outcome.attachment) {
             // A resolver may have found the free copy on another host: only the site's own file opens it.
-            const fromSite = diagnostics.attempts().some((attempt) => attempt.outcome === 'ok' && pdfRecoverySite(attempt.host) === site);
+            const fromSite = !site || diagnostics.attempts().some((attempt) => attempt.outcome === 'ok' && pdfRecoverySite(attempt.host) === site);
             return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome && fromSite };
         }
     } catch (error) {
-        logger(`pdfRecovery: ${ref.itemKey} from ${site.host} failed: ${error}`, 2);
+        logger(`pdfRecovery: ${ref.itemKey} from ${site?.host ?? 'its resolvers'} failed: ${error}`, 2);
     }
     // Only the site's own check asks for the site's window.
-    return { status: 'failed', challenged: [...diagnostics.challengedHosts()].some((host) => pdfRecoverySite(host) === site) };
+    return { status: 'failed', challenged: !!site && [...diagnostics.challengedHosts()].some((host) => pdfRecoverySite(host) === site) };
 }
 
 export function createInstancePdfRecovery(): InstancePdfRecovery {

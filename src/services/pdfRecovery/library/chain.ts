@@ -206,6 +206,16 @@ export function libraryGateway(link: string): LibraryGateway {
     return !host || host === OPENATHENS_REDIRECTOR_HOST ? OPENATHENS_GATEWAY : ezproxyGateway(host);
 }
 
+/**
+ * Whether a page is OpenAthens's redirector turning the link away: its 403
+ * "The redirector is not enabled for the specified customer domain", given
+ * to an organisation it doesn't know or whose library hasn't enabled it.
+ */
+export function isRedirectorRefusal(response: { url: string; status: number; challenged?: boolean } | null): boolean {
+    if (!response || response.challenged || hostOf(response.url) !== OPENATHENS_REDIRECTOR_HOST) return false;
+    return response.status === 403 && new URL(response.url).pathname.startsWith('/redirector/');
+}
+
 /** The host to show the user for a page: a proxied host as the publisher's own, when it can be read. */
 export function displayHost(gateway: LibraryGateway, host: string): string {
     return gateway.isProxiedHost(host) ? gateway.publisherHost(host) ?? host : host;

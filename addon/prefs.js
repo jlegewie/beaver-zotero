@@ -223,6 +223,8 @@ pref("cloudPreparationConsent", "");
 
 // Library access for paywalled PDFs (OpenAthens or EZproxy). Local only: never part of
 // the profile, never sent to the backend, never logged.
+// How the saved library is reached: "openathens", "ezproxy" (from its link), or "vpn" (no link).
+pref("libraryAccessKind", "");
 pref("libraryAccessLink", "");
 pref("libraryAccessName", "");
 pref("libraryAccessConfirmed", false);

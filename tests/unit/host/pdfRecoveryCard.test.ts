@@ -10,6 +10,8 @@ import {
     importCardLine,
     paperPdfStates,
     pdfRecoveryCardModel,
+    VPN_FULL_TUNNEL_HINT,
+    VPN_HINT,
     type PdfRecoveryPaper,
 } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 import { recoveryCandidates } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
@@ -406,5 +408,52 @@ describe("the card's library papers", () => {
         ]);
         // A paper a recovery site can give goes to its site.
         expect(recoveryCandidates([importAction()], () => undefined, true).map((c) => c.siteHost)).toEqual([SD]);
+    });
+});
+
+describe("the card's papers through a VPN", () => {
+    const vpnPaper = (itemKey: string, needsPdf = true): PdfRecoveryPaper => ({ ...paper(itemKey, needsPdf, 'library'), hasPdf: !needsPdf });
+    const vpn = { name: 'Humboldt-Universität zu Berlin', state: 'unknown' as const, vpn: true };
+
+    it('asks the user to connect the VPN, then try again', () => {
+        const model = pdfRecoveryCardModel([vpnPaper('A'), vpnPaper('B')], null, vpn);
+        expect(model).toMatchObject({ state: 'offer', text: VPN_HINT, button: 'retry' });
+        expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['A', 'B']);
+        // Never a sign-in, and no library name in the line.
+        expect(model?.text).not.toContain('Humboldt');
+    });
+
+    it('offers sites and VPN papers together with one Get button', () => {
+        expect(pdfRecoveryCardModel([paper('S'), vpnPaper('A')], null, vpn)).toMatchObject({
+            state: 'offer', text: 'ScienceDirect blocked 1 PDF · for 1, connect to your VPN first', button: 'get',
+        });
+    });
+
+    it("keeps a failed site paper out of the VPN's Try again", () => {
+        const earlier = job('done', ['failed'], {}, [SD]);
+        const model = pdfRecoveryCardModel([paper('A'), vpnPaper('B')], earlier, vpn);
+        expect(model).toMatchObject({ state: 'offer', text: VPN_HINT, button: 'retry' });
+        expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['B']);
+    });
+
+    it('counts a retry without naming the library', () => {
+        expect(pdfRecoveryCardModel([vpnPaper('A'), vpnPaper('B')], job('downloading', ['added', 'downloading'], {}, ['library', 'library']), vpn))
+            .toMatchObject({ state: 'downloading', text: 'Getting PDFs (1 of 2)' });
+    });
+
+    it('points to the full-tunnel option after a retry that got no PDF, with Try again', () => {
+        const model = pdfRecoveryCardModel([vpnPaper('A'), vpnPaper('B', false)], job('done', ['failed', 'added'], {}, ['library', 'library']), vpn);
+        expect(model).toMatchObject({ state: 'done', text: `No PDF for 1 paper. ${VPN_FULL_TUNNEL_HINT}`, button: 'retry' });
+        expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['A']);
+    });
+
+    it('leaves the VPN hint off a receipt that also has a site paper', () => {
+        const mixed = job('done', ['failed', 'failed'], {}, [SD, 'library']);
+        expect(pdfRecoveryCardModel([paper('A'), vpnPaper('B')], mixed, vpn)).toMatchObject({ state: 'done', text: 'No PDF for 2 papers', button: 'retry' });
+    });
+
+    it('says nothing once every retried paper has its PDF', () => {
+        expect(pdfRecoveryCardModel([vpnPaper('A', false)], job('done', ['added'], {}, ['library']), vpn)).toMatchObject({ state: 'done' });
+        expect(pdfRecoveryCardModel([vpnPaper('A', false)], job('done', ['added'], {}, ['library']), vpn)?.text).toBeUndefined();
     });
 });

@@ -35,6 +35,7 @@ const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'>, string>
     // From the import card, the window stays open afterwards to get the PDFs.
     signing_in: 'Signing in to your library in its window.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
+    not_enabled: 'Not connected: OpenAthens says this link isn\'t enabled for your institution. Check the link with your library.',
     closed: 'Not connected yet: the window closed before sign-in finished.',
     timed_out: 'Not connected yet: sign-in timed out.',
 };
@@ -61,17 +62,26 @@ const Attribution: React.FC<{ sources: InstitutionSource[] }> = ({ sources }) =>
     );
 };
 
-/** The library that is set up: connected, or saved but not signed in yet. */
+/** What a library reached through the university's VPN means: nothing to connect, a reminder on the import card. */
+const VPN_TEXT = 'When a paper has no PDF, the import card asks you to connect to your VPN and try again. Beaver '
+    + 'can\'t connect the VPN for you or tell whether it\'s on. If PDFs still don\'t arrive, use your VPN\'s '
+    + 'full-tunnel option: many VPNs otherwise leave publishers\' sites out.';
+
+/**
+ * The library that is set up: connected, saved but not signed in yet, or
+ * reached through the university's VPN (`vpn`), which has nothing to connect.
+ */
 const SavedLibrary: React.FC<{
     name: string;
     connected: boolean;
+    vpn: boolean;
     status: ConnectStatus;
     onConnect(): void;
     onRemove(): void;
-}> = ({ name, connected, status, onConnect, onRemove }) => {
+}> = ({ name, connected, vpn, status, onConnect, onRemove }) => {
     const prefix = String(getPref('libraryAccessLink') ?? '');
     const connecting = status === 'connecting' || status === 'signing_in';
-    const message = status === 'idle' || status === 'signed_in' ? null : CONNECT_TEXT[status];
+    const message = vpn ? VPN_TEXT : status === 'idle' || status === 'signed_in' ? null : CONNECT_TEXT[status];
     return (
         <>
             <div className="library-access-saved">
@@ -82,8 +92,8 @@ const SavedLibrary: React.FC<{
                         {connected && !connecting && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
                         <span className="truncate">
                             {/* The import card signs in again with a connected library: the sign-in shows first. */}
-                            {connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
-                            {prefix ? ` · ${libraryLinkPlace(prefix)}` : ''}
+                            {vpn ? 'VPN' : connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
+                            {prefix && !vpn ? ` · ${libraryLinkPlace(prefix)}` : ''}
                         </span>
                     </div>
                 </div>
@@ -94,7 +104,7 @@ const SavedLibrary: React.FC<{
                     ) : (
                         <>
                             <Button variant="ghost-secondary" onClick={onRemove} disabled={connecting}>Remove</Button>
-                            <Button variant="solid" onClick={onConnect} disabled={connecting}>Connect</Button>
+                            {!vpn && <Button variant="solid" onClick={onConnect} disabled={connecting}>Connect</Button>}
                         </>
                     )}
                 </div>
@@ -232,13 +242,23 @@ const LibraryAccessSection: React.FC = () => {
         if (prefix && library.name) void connect(prefix, library.name);
     };
 
-    const remove = () => {
-        recovery()?.disconnect();
+    /** Back to finding a library, with nothing looked up. */
+    const resetSetup = () => {
         lookupId.current++;
         setStatus('idle');
         setLookup({ state: 'idle' });
         setQuery('');
         setManualOpen(false);
+    };
+
+    const remove = () => {
+        recovery()?.disconnect();
+        resetSetup();
+    };
+
+    const chooseVpn = (name: string) => {
+        recovery()?.saveVpn(name);
+        resetSetup();
     };
 
     return (
@@ -253,6 +273,7 @@ const LibraryAccessSection: React.FC = () => {
                     <SavedLibrary
                         name={library.name ?? ''}
                         connected={library.connected}
+                        vpn={library.kind === 'vpn'}
                         status={shownStatus}
                         onConnect={reconnect}
                         onRemove={remove}
@@ -281,6 +302,7 @@ const LibraryAccessSection: React.FC = () => {
                                 disabled={connecting}
                                 onConnect={(view: Extract<InstitutionView, { kind: 'found' }>) => void connect(view.prefix, view.name)}
                                 onChoose={choose}
+                                onUseVpn={chooseVpn}
                             />
                         </div>
                         <div className={`library-access-footer${manualOpen ? ' is-open' : ''}`}>
@@ -294,7 +316,12 @@ const LibraryAccessSection: React.FC = () => {
                                 Set up manually with a library link
                             </button>
                             {manualOpen && (
-                                <ManualLinkSetup disabled={connecting} onConnect={(prefix, name) => void connect(prefix, name)} />
+                                <ManualLinkSetup
+                                    disabled={connecting}
+                                    onConnect={(prefix, name) => void connect(prefix, name)}
+                                    offerVpn={lookup.state !== 'searching' && !(lookup.state === 'done' && lookup.view.kind === 'found')}
+                                    onUseVpn={chooseVpn}
+                                />
                             )}
                         </div>
                     </>

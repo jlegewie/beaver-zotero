@@ -24,16 +24,21 @@ import { parseLibraryLink } from './link';
 import { LibraryPanel } from './panel';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './types';
 
-/** The saved link, when it is one Beaver can use on this Zotero (9 and later). */
+/**
+ * The saved library, when it is one Beaver can use on this Zotero (9 and
+ * later): a VPN by its name, a link kind by its link.
+ */
 function readConfig(): LibraryConfig | null {
     if (!canOpenCheckWindow()) return null;
+    const name = String(getPref('libraryAccessName') ?? '').trim();
+    if (getPref('libraryAccessKind') === 'vpn') return name ? { kind: 'vpn', prefix: '', name, confirmed: false } : null;
     const parsed = parseLibraryLink(String(getPref('libraryAccessLink') ?? ''));
     if (!parsed.ok) return null;
-    const name = String(getPref('libraryAccessName') ?? '').trim() || parsed.name;
-    return { prefix: parsed.prefix, name, confirmed: getPref('libraryAccessConfirmed') === true };
+    return { kind: parsed.kind, prefix: parsed.prefix, name: name || parsed.name, confirmed: getPref('libraryAccessConfirmed') === true };
 }
 
 function saveConfig(config: LibraryConfig | null): void {
+    setPref('libraryAccessKind', config?.kind ?? '');
     setPref('libraryAccessLink', config?.prefix ?? '');
     setPref('libraryAccessName', config?.name ?? '');
     setPref('libraryAccessConfirmed', !!config?.confirmed);
