@@ -1,4 +1,5 @@
 import { ApiService } from '../apiService';
+import { assertCredentialGeneration, getCredentialGeneration } from '../credentials';
 import { isApiError, isServerError } from '../../types/apiErrors';
 import { logger } from '../../platform/logger';
 import { getRuntimeAdapter } from '../../platform/runtime';
@@ -19,7 +20,7 @@ interface GenerateEmbeddingsRequest {
  */
 interface EmbeddingResult {
     item_id: number;
-    embedding: number[];
+    embedding: number[] | Int8Array;
     dimensions: number;
 }
 
@@ -53,7 +54,7 @@ interface GenerateQueryRequest {
  */
 interface QueryEmbeddingResponse {
     item_id: number;
-    embedding: number[];
+    embedding: number[] | Int8Array;
     dimensions: number;
 }
 
@@ -123,7 +124,7 @@ function normalizeEmbeddingsResponse(
             const vec = packed.subarray(start, start + dim);
             return {
                 item_id: itemId,
-                embedding: Array.from(vec),
+                embedding: vec,
                 dimensions: dim,
             };
         });
@@ -139,7 +140,7 @@ function normalizeQueryEmbeddingResponse(
         const vec = decodeBase64ToInt8(raw.embedding_b64);
         return {
             item_id: raw.item_id,
-            embedding: Array.from(vec),
+            embedding: vec,
             dimensions: raw.dimensions,
         };
     }
@@ -206,6 +207,9 @@ export class EmbeddingsService extends ApiService {
      * Client errors (4xx except 429) are not retryable.
      */
     private isTransientError(error: unknown): boolean {
+        if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'ACCOUNT_CHANGED') {
+            return false;
+        }
         // Network errors (fetch failures)
         if (error instanceof TypeError && error.message.includes('fetch')) {
             return true;
@@ -241,7 +245,8 @@ export class EmbeddingsService extends ApiService {
      */
     async generateEmbeddings(
         texts: string[],
-        itemIds: number[]
+        itemIds: number[],
+        expectedGeneration?: number,
     ): Promise<GenerateEmbeddingsResponse> {
         if (texts.length !== itemIds.length) {
             throw new Error('texts and item_ids must have the same length');
@@ -255,6 +260,9 @@ export class EmbeddingsService extends ApiService {
             throw new Error('Batch size cannot exceed 500 items');
         }
 
+        const generation = expectedGeneration ?? getCredentialGeneration();
+        assertCredentialGeneration(generation);
+        const assertDispatch = () => assertCredentialGeneration(generation);
         const requestBody: GenerateEmbeddingsRequest = {
             texts,
             item_ids: itemIds,
@@ -270,6 +278,7 @@ export class EmbeddingsService extends ApiService {
                         '/api/v1/embeddings/generate',
                         compressed,
                         { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+                        { assertDispatch },
                     );
                     return normalizeEmbeddingsResponse(raw);
                 } catch (error) {
@@ -286,6 +295,7 @@ export class EmbeddingsService extends ApiService {
         const raw = await this.post<GenerateEmbeddingsResponse | CompactGenerateEmbeddingsResponse>(
             '/api/v1/embeddings/generate',
             requestBody,
+            { assertDispatch },
         );
         return normalizeEmbeddingsResponse(raw);
     }
@@ -304,11 +314,12 @@ export class EmbeddingsService extends ApiService {
         itemIds: number[],
         maxRetries: number = DEFAULT_MAX_RETRIES
     ): Promise<GenerateEmbeddingsResponse> {
+        const generation = getCredentialGeneration();
         let lastError: Error | null = null;
         
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                return await this.generateEmbeddings(texts, itemIds);
+                return await this.generateEmbeddings(texts, itemIds, generation);
             } catch (error) {
                 lastError = error as Error;
                 

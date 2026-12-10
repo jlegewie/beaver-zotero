@@ -454,30 +454,31 @@ export class ApiService {
         }
     }
     
-    private readEtagCache(generation: number, cacheKey: string): EtagCacheEntry | undefined {
+    private etagCacheFor(generation: number): Map<string, EtagCacheEntry> {
         if (this.etagCacheGeneration !== generation) {
             this.etagCache.clear();
             this.etagCacheGeneration = generation;
-            return undefined;
         }
-        const entry = this.etagCache.get(cacheKey);
+        return this.etagCache;
+    }
+
+    private readEtagCache(generation: number, cacheKey: string): EtagCacheEntry | undefined {
+        const cache = this.etagCacheFor(generation);
+        const entry = cache.get(cacheKey);
         if (!entry) return undefined;
         // Refresh insertion order for LRU eviction.
-        this.etagCache.delete(cacheKey);
-        this.etagCache.set(cacheKey, entry);
+        cache.delete(cacheKey);
+        cache.set(cacheKey, entry);
         return entry;
     }
 
     private writeEtagCache(generation: number, cacheKey: string, entry: EtagCacheEntry): void {
-        if (this.etagCacheGeneration !== generation) {
-            this.etagCache.clear();
-            this.etagCacheGeneration = generation;
-        }
-        this.etagCache.delete(cacheKey);
-        this.etagCache.set(cacheKey, entry);
-        if (this.etagCache.size > MAX_ETAG_CACHE_ENTRIES) {
-            const oldestKey = this.etagCache.keys().next().value;
-            if (oldestKey !== undefined) this.etagCache.delete(oldestKey);
+        const cache = this.etagCacheFor(generation);
+        cache.delete(cacheKey);
+        cache.set(cacheKey, entry);
+        if (cache.size > MAX_ETAG_CACHE_ENTRIES) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey !== undefined) cache.delete(oldestKey);
         }
     }
 

@@ -36,6 +36,24 @@ export const HARD_MAX_IMAGE_DIMENSION = 4096;
  */
 export const MAX_PAGE_IMAGE_DIMENSION = HARD_MAX_IMAGE_DIMENSION;
 
+/** Clamp optional requested PDF page bounds to `MAX_PAGE_IMAGE_DIMENSION`. */
+export function clampPageMaxDimension(
+    maxWidth?: number | null,
+    maxHeight?: number | null,
+): number {
+    const requested = [maxWidth, maxHeight].filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    );
+    return requested.length > 0
+        ? Math.min(MAX_PAGE_IMAGE_DIMENSION, ...requested.map((v) => Math.floor(v)))
+        : MAX_PAGE_IMAGE_DIMENSION;
+}
+
+/** Map a view-image format option to the PDF page renderer's `'jpeg' | 'png'`. */
+export function resolvePdfPageImageFormat(format?: string | null): 'jpeg' | 'png' {
+    return format === 'jpeg' || format === 'auto' ? 'jpeg' : 'png';
+}
+
 /**
  * Maximum decoded image size in pixels (width × height). Enforced from
  * header-declared dimensions before decode when possible, and from bitmap

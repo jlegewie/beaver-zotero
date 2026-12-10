@@ -17,6 +17,7 @@ import { documentSendable, lookupRowDocuments, rowSendable } from './documentLoo
 import { InstanceTableFills, type TableFillDeps } from './service';
 import { DEFAULT_FILL_WAIT_MS } from './agentFill';
 import { getPref } from '../../utils/prefs';
+import { sha256Hex } from '../../utils/hash';
 import { tableFillApiClient } from './tableFillApi';
 
 /** The page cap of a document a fill reads, as the backend's own. */
@@ -48,11 +49,10 @@ export function fillDocumentRequest(documentId: string): WSZoteroDocumentRequest
     };
 }
 
-async function sha256Hex(text: string): Promise<string | undefined> {
+async function computeDocumentHash(text: string): Promise<string | undefined> {
     try {
-        const bytes = new TextEncoder().encode(text);
-        const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
-        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+        const hash = await sha256Hex(text);
+        return hash.length === 64 ? hash : undefined;
     } catch {
         return undefined;
     }
@@ -101,7 +101,7 @@ const deps: TableFillDeps = {
         if (!read.ok) {
             return { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
         }
-        const docHash = await sha256Hex(read.json);
+        const docHash = await computeDocumentHash(read.json);
         return { ok: true, json: read.json, contentKind: read.contentKind, ...(docHash ? { docHash } : {}) };
     },
     pricing: () => tableFillApiClient.pricing(),

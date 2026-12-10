@@ -25,6 +25,16 @@ export interface BackendDocumentPayloadOptions {
 
 const SENTENCE_JOINABLE_KINDS = new Set(['text', 'list_item', 'caption', 'footnote', 'table']);
 
+function isRedundantSentenceText(
+    kind: string,
+    text: string,
+    sentences: readonly { text: string }[] | undefined,
+): boolean {
+    if (!sentences || !SENTENCE_JOINABLE_KINDS.has(kind)) return false;
+    const joiner = kind === 'table' ? '\n' : ' ';
+    return text === sentences.map((s) => s.text).join(joiner);
+}
+
 function mergedSentenceBboxMatches(itemBbox: Rect, sentences: readonly Sentence[]): boolean {
     let minX = Infinity;
     let minY = Infinity;
@@ -80,21 +90,24 @@ function compactPdfItem(item: DocumentItem, pageIndex: number, index: number): R
         out.level = item.level;
     }
 
-    if ('text' in item && item.text !== undefined) {
-        const joiner = item.kind === 'table' ? '\n' : ' ';
-        const canOmitText =
-            sentences !== undefined
-            && SENTENCE_JOINABLE_KINDS.has(item.kind)
-            && item.text === sentences.map((s) => s.text).join(joiner);
-        if (!canOmitText) {
-            out.text = item.text;
-        }
+    if ('text' in item && item.text !== undefined && !isRedundantSentenceText(item.kind, item.text, sentences)) {
+        out.text = item.text;
     }
 
     if (sentences) {
         out.sentences = sentences.map((sentence, sIdx) => compactPdfSentence(sentence, sIdx));
     }
     return out;
+}
+
+function isDefaultPageViewBox(page: StructuredPage): boolean {
+    const vb = page.viewBox;
+    return Array.isArray(vb)
+        && vb.length === 4
+        && vb[0] === 0
+        && vb[1] === 0
+        && vb[2] === page.width
+        && vb[3] === page.height;
 }
 
 function compactPdfPage(page: StructuredPage): Record<string, unknown> {
@@ -105,6 +118,8 @@ function compactPdfPage(page: StructuredPage): Record<string, unknown> {
         items: page.items.map((item, idx) => compactPdfItem(item, page.index, idx)),
     };
     if (page.label !== undefined) out.label = page.label;
+    if (page.viewBox !== undefined && !isDefaultPageViewBox(page)) out.viewBox = page.viewBox;
+    if (page.rotation !== undefined && page.rotation !== 0) out.rotation = page.rotation;
     return out;
 }
 
@@ -134,15 +149,8 @@ function compactDomItem(item: DomItem, sectionIndex: number, index: number): Rec
     if (item.pageNumber !== undefined) out.pageNumber = item.pageNumber;
 
     const sentences = Array.isArray(item.sentences) && item.sentences.length > 0 ? item.sentences : undefined;
-    if (item.text !== undefined) {
-        const joiner = item.kind === 'table' ? '\n' : ' ';
-        const canOmitText =
-            sentences !== undefined
-            && SENTENCE_JOINABLE_KINDS.has(item.kind)
-            && item.text === sentences.map((s) => s.text).join(joiner);
-        if (!canOmitText) {
-            out.text = item.text;
-        }
+    if (item.text !== undefined && !isRedundantSentenceText(item.kind, item.text, sentences)) {
+        out.text = item.text;
     }
     if (sentences) {
         out.sentences = sentences;

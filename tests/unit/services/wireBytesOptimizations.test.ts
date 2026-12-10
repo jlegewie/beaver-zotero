@@ -248,13 +248,12 @@ describe('EmbeddingsService compact encoding and gzip requests', () => {
 
         expect(fetchMock.mock.calls[0][1].headers['Content-Encoding']).toBe('gzip');
         expect(fetchMock.mock.calls[0][1].body).toBeInstanceOf(Uint8Array);
-        expect(result).toEqual({
-            model: 'test-model',
-            embeddings: [
-                { item_id: 101, embedding: [-128, -1, 0, 127], dimensions: 4 },
-                { item_id: 202, embedding: [10, -20, 30, -40], dimensions: 4 },
-            ],
-        });
+        expect(result.model).toBe('test-model');
+        expect(result.embeddings).toHaveLength(2);
+        expect(result.embeddings[0].item_id).toBe(101);
+        expect(Array.from(result.embeddings[0].embedding)).toEqual([-128, -1, 0, 127]);
+        expect(result.embeddings[1].item_id).toBe(202);
+        expect(Array.from(result.embeddings[1].embedding)).toEqual([10, -20, 30, -40]);
     });
 
     it('falls back to uncompressed JSON and latches off gzip when an older backend answers 415', async () => {
@@ -300,7 +299,30 @@ describe('EmbeddingsService compact encoding and gzip requests', () => {
         );
 
         const res = await service.generateQueryEmbedding('climate change');
-        expect(res).toEqual({ item_id: 0, embedding: [-64, 0, 64, 127], dimensions: 4 });
+        expect(res.item_id).toBe(0);
+        expect(res.dimensions).toBe(4);
+        expect(Array.from(res.embedding)).toEqual([-64, 0, 64, 127]);
+    });
+
+    it('aborts generateEmbeddingsWithRetry without retrying when account generation changes during async gzip compression', async () => {
+        let generation = 1;
+        setCredentialAdapter({ auth: mockSupabase.auth as any, getGeneration: () => generation });
+        const gzipSpy = vi.fn(async (text: string) => {
+            generation = 2; // Account switched while compressing
+            return gzipString(text);
+        });
+        setRuntimeAdapter({
+            ...savedAdapter,
+            gzipEncode: gzipSpy,
+        });
+
+        const service = new EmbeddingsService('https://api.example.test');
+        await expect(service.generateEmbeddingsWithRetry(['x'.repeat(2000)], [1], 3)).rejects.toMatchObject({
+            code: 'ACCOUNT_CHANGED',
+        });
+        expect(gzipSpy).toHaveBeenCalledTimes(1);
+        expect(fetchMock).not.toHaveBeenCalled();
+        setCredentialAdapter(undefined);
     });
 });
 

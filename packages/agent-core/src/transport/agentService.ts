@@ -2324,8 +2324,6 @@ export interface ThreadRunsResponse {
     activity?: ThreadActivity;
     runs: AgentRun[];
     agent_actions: AgentAction[] | null;
-    /** True when the server returned only runs strictly after `after_run_id`. */
-    incremental?: boolean;
 }
 
 /** A thread's last persisted run and reservation activity, without history. */
@@ -2372,27 +2370,19 @@ export class AgentRunService extends ApiService {
     async getThreadRuns(
         threadId: string,
         includeActions: boolean = false,
-        options?: { afterRunId?: string | null; slim?: boolean },
     ): Promise<ThreadRunsResponse> {
         const params = new URLSearchParams();
         if (includeActions) {
             params.set('include_actions', 'true');
         }
-        if (options?.slim !== false) {
-            params.set('slim', 'true');
-        }
-        if (options?.afterRunId) {
-            params.set('after_run_id', options.afterRunId);
-        }
-        const query = params.toString();
-        const endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs${query ? `?${query}` : ''}`;
+        params.set('slim', 'true');
+        const endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs?${params.toString()}`;
 
         const response = await this.get<{
             runs: AgentRun[];
             agent_actions?: Record<string, any>[] | null;
             tail_run_id?: string | null;
             activity?: ThreadActivity;
-            incremental?: boolean;
         }>(endpoint, { timeoutMs: 15000, etagCache: true });
 
         return {
@@ -2400,7 +2390,6 @@ export class AgentRunService extends ApiService {
             tail_run_id: response.tail_run_id,
             activity: response.activity,
             agent_actions: response.agent_actions?.map(toAgentAction) ?? null,
-            ...(response.incremental !== undefined ? { incremental: response.incremental } : {}),
         };
     }
 

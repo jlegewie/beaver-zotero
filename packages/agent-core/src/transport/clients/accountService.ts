@@ -125,7 +125,7 @@ export class AccountService extends ApiService {
         generation: number;
         baseUrl: string;
         etag: string;
-        modelConfigs: ModelConfig[];
+        modelConfigsJson: string;
     } | null = null;
 
     /**
@@ -174,13 +174,13 @@ export class AccountService extends ApiService {
             };
             const result = await this.post<ProfileResponse>('/api/v1/account/profile', payload, options);
             if (result.model_configs_unchanged && cached) {
-                result.model_configs = JSON.parse(JSON.stringify(cached.modelConfigs)) as ModelConfig[];
+                result.model_configs = JSON.parse(cached.modelConfigsJson) as ModelConfig[];
             } else if (result.model_configs_etag && Array.isArray(result.model_configs) && result.model_configs.length > 0) {
                 this.modelConfigsCache = {
                     generation,
                     baseUrl,
                     etag: result.model_configs_etag,
-                    modelConfigs: JSON.parse(JSON.stringify(result.model_configs)) as ModelConfig[],
+                    modelConfigsJson: JSON.stringify(result.model_configs),
                 };
             }
             logger(`accountService.getProfileWithPlan: success, has_authorized_access=${result.profile?.has_authorized_access}, has_authorized_free_access=${result.profile?.has_authorized_free_access}`);

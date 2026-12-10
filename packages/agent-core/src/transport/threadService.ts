@@ -267,7 +267,7 @@ export class ThreadService extends ApiService {
         }
         appendInstanceScopeParams(params, scope);
         appendAgentScopeParam(params);
-        return this.get<PaginatedThreadsResponse>(`/api/v1/threads/search?${params.toString()}`, { etagCache: true });
+        return this.get<PaginatedThreadsResponse>(`/api/v1/threads/search?${params.toString()}`);
     }
 
     /**

@@ -51,7 +51,7 @@ import {
     createTimeoutController,
 } from './timeout';
 import { effectiveMaxFileSizeMB, effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
-import { MAX_PAGE_IMAGE_DIMENSION, uint8ToBase64 } from '../images/imageProcessing';
+import { clampPageMaxDimension, uint8ToBase64 } from '../images/imageProcessing';
 
 /**
  * Handle zotero_attachment_page_images_request event.
@@ -378,18 +378,12 @@ export async function handleZoteroAttachmentPageImagesRequest(
         }
 
         // 9. Build render options
-        const requestedBounds = [max_width, max_height].filter(
-            (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
-        );
-        const maxDimension = requestedBounds.length > 0
-            ? Math.min(MAX_PAGE_IMAGE_DIMENSION, ...requestedBounds.map((v) => Math.floor(v)))
-            : MAX_PAGE_IMAGE_DIMENSION;
         const renderOptions = {
             scale: scale ?? 1.0,
             dpi: dpi ?? 0,
             format: format ?? 'png' as const,
             jpegQuality: jpeg_quality ?? 85,
-            maxDimension,
+            maxDimension: clampPageMaxDimension(max_width, max_height),
         };
 
         // 10. Render — fused metadata + render in one round-trip.

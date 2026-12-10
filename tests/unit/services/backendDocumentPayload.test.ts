@@ -144,6 +144,33 @@ describe('toBackendDocumentPayload', () => {
         expect(source.document.pages[0].items[0].text).toBe('First sentence. Second sentence.');
     });
 
+    it('preserves non-default viewBox and rotation on cropped/rotated PDF pages', () => {
+        const source = {
+            content_kind: 'pdf',
+            mode: 'structured',
+            schemaVersion: '4',
+            document: {
+                pageCount: 1,
+                bboxOrigin: 'top-left',
+                bboxPrecision: 1,
+                pages: [
+                    {
+                        index: 0,
+                        width: 500,
+                        height: 700,
+                        viewBox: [12, 24, 512, 724],
+                        rotation: 90,
+                        items: [],
+                    },
+                ],
+            },
+        } as any;
+
+        const compact = toBackendDocumentPayload(source, { compact: true }) as any;
+        expect(compact.document.pages[0].viewBox).toEqual([12, 24, 512, 724]);
+        expect(compact.document.pages[0].rotation).toBe(90);
+    });
+
     it('compacts EPUB and snapshot DOM payloads when compact is true', () => {
         const doc = {
             content_kind: 'epub',

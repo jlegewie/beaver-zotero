@@ -127,14 +127,13 @@ describe('ThreadService instance scoping', () => {
     describe('searchThreads', () => {
         it('sends no identity params when unscoped', async () => {
             await service.searchThreads('foo', 10);
-            expect(getSpy).toHaveBeenCalledWith('/api/v1/threads/search?q=foo&limit=10', { etagCache: true });
+            expect(getSpy).toHaveBeenCalledWith('/api/v1/threads/search?q=foo&limit=10');
         });
 
         it('appends identity params when scoped', async () => {
             await service.searchThreads('foo', 10, null, { zoteroUserId: '123', zoteroLocalId: 'LOCALKEY' });
             expect(getSpy).toHaveBeenCalledWith(
-                '/api/v1/threads/search?q=foo&limit=10&zotero_user_id=123&zotero_local_id=LOCALKEY',
-                { etagCache: true }
+                '/api/v1/threads/search?q=foo&limit=10&zotero_user_id=123&zotero_local_id=LOCALKEY'
             );
         });
     });

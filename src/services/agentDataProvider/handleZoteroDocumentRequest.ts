@@ -737,7 +737,7 @@ export async function handleZoteroDocumentRequest(
             workerName: 'hot',
             externalAbortSignal: timeout.signal,
             onRemoteDownloadFailure: notifyRemoteDownloadFailure,
-            serializedResult: options.responseMode === 'websocket' && !options.compact,
+            serializedResult: options.responseMode === 'websocket' && !(options.compact && mode === 'structured'),
             schemaVersion: request.schema_version,
         });
 
@@ -1075,7 +1075,7 @@ async function handleExternalFileDocumentRequest(
             timeoutSeconds: timeout_seconds ?? 0,
             workerName: 'hot',
             externalAbortSignal: timeout.signal,
-            serializedResult: options.responseMode === 'websocket' && !options.compact,
+            serializedResult: options.responseMode === 'websocket' && !(options.compact && mode === 'structured'),
             schemaVersion: request.schema_version,
         });
 

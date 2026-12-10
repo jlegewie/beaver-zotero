@@ -55,13 +55,14 @@ import {
     createTimeoutController,
 } from './timeout';
 import {
+    clampPageMaxDimension,
     DEFAULT_MAX_IMAGE_DIMENSION,
     HARD_MAX_IMAGE_DIMENSION,
     isImageDecodeError,
     MAX_OUTPUT_IMAGE_BYTES,
-    MAX_PAGE_IMAGE_DIMENSION,
     isUnsupportedImageFormatError,
     processImageBytes,
+    resolvePdfPageImageFormat,
     uint8ToBase64,
 } from '../images/imageProcessing';
 
@@ -340,7 +341,7 @@ export async function handleZoteroViewImagesRequest(
                 attachment: targetRef,
                 pages,
                 dpi: dpi ?? undefined,
-                format: format === 'jpeg' || format === 'auto' ? 'jpeg' : 'png',
+                format: resolvePdfPageImageFormat(format),
                 jpeg_quality: jpeg_quality ?? undefined,
                 ...(max_width != null ? { max_width } : {}),
                 ...(max_height != null ? { max_height } : {}),
@@ -634,20 +635,14 @@ async function handleExternalFileViewRequest(
             );
         }
 
-        const requestedPdfBounds = [max_width, max_height].filter(
-            (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
-        );
-        const externalMaxDimension = requestedPdfBounds.length > 0
-            ? Math.min(MAX_PAGE_IMAGE_DIMENSION, ...requestedPdfBounds.map((v) => Math.floor(v)))
-            : MAX_PAGE_IMAGE_DIMENSION;
         const renderResult = await extractor.renderPages(fileBytes, {
             pageIndices,
             options: {
                 scale: 1.0,
                 dpi: dpi ?? 0,
-                format: format === 'jpeg' || format === 'auto' ? 'jpeg' : 'png',
+                format: resolvePdfPageImageFormat(format),
                 jpegQuality: jpeg_quality ?? 85,
-                maxDimension: externalMaxDimension,
+                maxDimension: clampPageMaxDimension(max_width, max_height),
             },
         }, signal);
         throwIfTimedOut('pdf_render');
