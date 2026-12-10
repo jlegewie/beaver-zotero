@@ -52,6 +52,8 @@ export function fillDocumentRequest(documentId: string): WSZoteroDocumentRequest
 async function computeDocumentHash(text: string): Promise<string | undefined> {
     try {
         const hash = await sha256Hex(text);
+        // Reject sha256Hex's shorter FNV fallback when crypto.subtle is unavailable;
+        // only a full 64-char SHA-256 hex digest is collision-resistant enough to key the backend cache.
         return hash.length === 64 ? hash : undefined;
     } catch {
         return undefined;
