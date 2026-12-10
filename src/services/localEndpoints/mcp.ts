@@ -914,7 +914,11 @@ export async function handleReadAttachment(args: any): Promise<any> {
         mode: args.include_annotation_locations ? 'structured' : 'markdown',
     };
 
-    const response: WSZoteroDocumentResponse = await handleZoteroDocumentRequest(wsRequest);
+    // MCP reads may download a missing file like agent reads; they share a
+    // ten-minute download cap, since MCP calls carry no run.
+    const response: WSZoteroDocumentResponse = await handleZoteroDocumentRequest(wsRequest, {
+        fileDownloadRunId: `mcp-${Math.floor(Date.now() / 600_000)}`,
+    });
 
     if (response.error || !response.result) {
         return mcpError(response.error ?? 'Failed to read attachment');

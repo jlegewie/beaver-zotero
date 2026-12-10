@@ -44,6 +44,7 @@ import { loadFullItemDataWithAllTypes, safeIsInTrash } from '../../src/utils/zot
 import { resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { agentItemFilterAsync } from '../../src/utils/agentItemSupport';
 import { isAttachmentOnServer } from '../../src/utils/webAPI';
+import { willDownloadOnRead } from '../../src/services/documentExtraction/fileDownload';
 import { wasItemAddedBeforeLastSync } from '../utils/sourceUtils';
 import { getAppliedPdfAnnotationCount } from '../agents/agentActionCounts';
 import {
@@ -269,7 +270,10 @@ async function determineMissingReason(view: Store, ref: ZoteroItemReference, use
         }
 
         // Check if available locally or on server
-        const availableLocallyOrOnServer = !item.isAttachment() || (await item.fileExists()) || isAttachmentOnServer(item);
+        const availableLocallyOrOnServer = !item.isAttachment()
+            || (await item.fileExists())
+            || isAttachmentOnServer(item)
+            || willDownloadOnRead(item);
         if (!availableLocallyOrOnServer) {
             return 'file_unavailable_locally_and_on_server';
         }

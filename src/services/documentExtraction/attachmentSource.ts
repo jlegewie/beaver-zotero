@@ -358,6 +358,21 @@ function rememberRemoteMissing(missingKey: string): void {
     missing.set(missingKey, now);
 }
 
+function remoteMissingKey(item: Zotero.Item): string {
+    return `${item.libraryID}-${item.key}#v${item.version || 0}`;
+}
+
+/** True when remote storage answered that it has no copy of this file in the last few minutes. */
+export function wasRemoteFileRecentlyMissing(item: Zotero.Item): boolean {
+    const missingAt = remoteMissingFiles().get(remoteMissingKey(item));
+    return missingAt !== undefined && Date.now() - missingAt < REMOTE_MISSING_TTL_MS;
+}
+
+/** Remember that remote storage has no copy of this file. */
+export function markRemoteFileMissing(item: Zotero.Item): void {
+    rememberRemoteMissing(remoteMissingKey(item));
+}
+
 /** Forget a cached 404 for an attachment, so an explicit retry asks the server again. */
 export function forgetRemoteFileMissing(libraryId: number, zoteroKey: string): void {
     const missing = remoteMissingFiles();
@@ -383,9 +398,8 @@ async function readRemoteAttachmentData(
         return cached.data;
     }
 
-    const missingKey = `${itemRef}#v${item.version || 0}`;
-    const missingAt = remoteMissingFiles().get(missingKey);
-    if (missingAt !== undefined && Date.now() - missingAt < REMOTE_MISSING_TTL_MS) {
+    const missingKey = remoteMissingKey(item);
+    if (wasRemoteFileRecentlyMissing(item)) {
         logger(`loadAttachmentData: remote file recently reported missing for ${itemRef}; not downloading`, 3);
         // Built in this realm so `isRemoteFileMissingError` recognizes it here.
         const error = new PermanentDownloadError('File not found on server (404): reported missing in the last few minutes');

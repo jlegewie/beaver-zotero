@@ -13,7 +13,7 @@ import {
     WSZoteroDocumentRequest,
     WSZoteroDocumentResponse,
 } from '@beaver/agent-core/protocol/agentProtocol';
-import type { ServedAttachmentDiagnostics, WSDocumentTimings, ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
+import type { ServedAttachmentDiagnostics, WSDocumentTimings, WSFileDownloadReport, ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
 import type { AttachmentStub, ItemStub } from '@beaver/agent-core/types/zotero';
 import {
     extractAndCacheEpubDocument,
@@ -58,6 +58,13 @@ import { EXTERNAL_LIBRARY_ID, resolveExternalFile } from '../externalFiles';
 // stored-table subsystem (see its module comment); `tableItem`/`tableStore`
 // must never be imported from here.
 import { isTableAttachment } from '../artifacts/tableItemIdentity';
+import {
+    fileLabelForKind,
+    prepareFileForRead,
+    readDownloadOptions,
+    type AgentReadOptions,
+    type FileReadPreparation,
+} from '../documentExtraction/fileDownload';
 import { effectiveMaxFileSizeMB } from '@beaver/agent-core/transport/attachmentLimits';
 import { withWorkerDiagnostics } from './workerDiagnostics';
 import type { ExternalFileRecord } from '../database';
@@ -71,7 +78,7 @@ import {
     type PreparedJsonMessage,
 } from '@beaver/agent-core/transport/preparedJsonMessage';
 
-export interface ZoteroDocumentRequestOptions {
+export interface ZoteroDocumentRequestOptions extends AgentReadOptions {
     responseMode?: 'object' | 'websocket';
 }
 
@@ -379,6 +386,7 @@ async function settleWithinBudget<T>(pending: Promise<T | null>, budgetMs: numbe
  */
 export function handleZoteroDocumentRequest(
     request: WSZoteroDocumentRequest,
+    options?: ZoteroDocumentRequestOptions & { responseMode?: 'object' },
 ): Promise<WSZoteroDocumentResponse>;
 export function handleZoteroDocumentRequest(
     request: WSZoteroDocumentRequest,
@@ -411,6 +419,11 @@ export async function handleZoteroDocumentRequest(
         return diagnostics ? { attachment_diagnostics: diagnostics } : {};
     };
 
+    // Set when the read downloaded (or tried to download) a missing file.
+    let fileDownload: WSFileDownloadReport | undefined;
+    const fileDownloadField = (): { file_download?: WSFileDownloadReport } =>
+        (fileDownload ? { file_download: fileDownload } : {});
+
     const errorResponse = (
         error: string,
         error_code: ZoteroDocumentErrorCode,
@@ -423,6 +436,7 @@ export async function handleZoteroDocumentRequest(
         ...(content_kind ? { content_kind } : {}),
         ...(parentItem ? { parent_item: parentItem } : {}),
         ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+        ...fileDownloadField(),
         total_pages,
         error,
         error_code,
@@ -531,6 +545,29 @@ export async function handleZoteroDocumentRequest(
             logger(`handleZoteroDocumentRequest: parent stub failed for ${resolvedKey}: ${error}`, 1);
         }
 
+        // A file that is not on this computer is downloaded into Zotero's
+        // storage when the read needs it there and may download it; otherwise
+        // the read reports why the file is missing.
+        const extractKind = readableToExtractKind(contentKind);
+        const preparation: FileReadPreparation = !extractKind ? { kind: 'ready' } : await withRequestDeadline(
+            prepareFileForRead(resolvedItem, {
+                contentKind,
+                fileLabel: fileLabelForKind(contentKind),
+                requestKey: resolvedKey,
+                download: readDownloadOptions(options, timeout.signal),
+            }),
+            'file_download',
+        );
+        fileDownload = preparation.fileDownload;
+        if (preparation.kind === 'error') {
+            // A download still running or refused by the run's cap says nothing about the file.
+            const outcome = preparation.fileDownload?.outcome;
+            if (outcome !== 'timed_out' && outcome !== 'limit_reached') {
+                await recordReadingOutcome(resolvedItem, contentKind, { kind: 'response_error', code: preparation.code }, Date.now());
+            }
+            return errorResponse(preparation.message, preparation.code, null, extractKind);
+        }
+
         if (contentKind === 'text') {
             const attemptedAt = Date.now();
             const source = await resolveAttachmentFileSource({
@@ -637,6 +674,7 @@ export async function handleZoteroDocumentRequest(
                 result,
                 ...(parentItem ? { parent_item: parentItem } : {}),
                 ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                ...fileDownloadField(),
                 ...(await diagnosticsField()),
             }, null, 'text', errorResponse);
         }
@@ -671,6 +709,7 @@ export async function handleZoteroDocumentRequest(
                     content_kind: 'epub',
                     ...(parentItem ? { parent_item: parentItem } : {}),
                     ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                    ...fileDownloadField(),
                     ...(await diagnosticsField()),
                 }, result.document, null, 'epub', errorResponse);
             }
@@ -708,6 +747,7 @@ export async function handleZoteroDocumentRequest(
                     content_kind: 'snapshot',
                     ...(parentItem ? { parent_item: parentItem } : {}),
                     ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                    ...fileDownloadField(),
                     ...(await diagnosticsField()),
                 }, result.document, null, 'snapshot', errorResponse);
             }
@@ -757,6 +797,7 @@ export async function handleZoteroDocumentRequest(
                 content_kind: 'pdf',
                 ...(parentItem ? { parent_item: parentItem } : {}),
                 ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                ...fileDownloadField(),
                 ...diagnostics,
                 ...documentTimingsField(result.timings, requestStartedAt, diagnosticsWaitMs),
             };

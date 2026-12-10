@@ -12,7 +12,7 @@ import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
  * actually imported (see `registerZoteroDataProvider` below).
  */
 
-import { AgentDataProviderMap, setDefaultAgentDataProvider } from '@beaver/agent-core/transport/agentDataDispatch';
+import { AgentDataProviderMap, setDefaultAgentDataProvider, type AgentDataRequestContext } from '@beaver/agent-core/transport/agentDataDispatch';
 import {
     handleAgentActionExecuteRequest,
     handleAgentActionValidateRequest,
@@ -42,6 +42,7 @@ import {
 import {
     pauseSyncForMutatingRun
 } from './syncPause';
+import type { AgentReadOptions } from './documentExtraction/fileDownload';
 
 export interface ZoteroDataProviderOptions {
     source?: "local" | "provider";
@@ -54,6 +55,15 @@ export interface ZoteroDataProviderOptions {
  * per-request error fallbacks the plugin has always sent.
  */
 export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}): AgentDataProviderMap {
+    // Reads may download a missing file into Zotero's storage, counted against
+    // the run that asked for it. A read without a run (the provider socket)
+    // counts against a ten-minute window instead, so the cap never sticks.
+    const readOptions = (context?: AgentDataRequestContext): AgentReadOptions => ({
+        fileDownloadRunId: context?.run?.runId
+            ?? options.operationContext?.()?.runId
+            ?? `no-run-${Math.floor(Date.now() / 600_000)}`,
+        runStopped: context?.runStopped,
+    });
 
     return {
         artifact_request: {
@@ -71,7 +81,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             errorResponse: (event) => jobWaitFailure(event),
         },
         zotero_document_request: {
-            handle: (event) => handleZoteroDocumentRequest(event, { responseMode: 'websocket' }),
+            handle: (event, context) => handleZoteroDocumentRequest(event, { ...readOptions(context), responseMode: 'websocket' }),
             errorResponse: (event, err) => ({
                 type: 'zotero_document',
                 request_id: event.request_id,
@@ -83,7 +93,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_attachment_page_images_request: {
-            handle: handleZoteroAttachmentPageImagesRequest,
+            handle: (event, context) => handleZoteroAttachmentPageImagesRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_attachment_page_images',
                 request_id: event.request_id,
@@ -95,7 +105,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_attachment_image_request: {
-            handle: handleZoteroAttachmentImageRequest,
+            handle: (event, context) => handleZoteroAttachmentImageRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_attachment_image',
                 request_id: event.request_id,
@@ -107,7 +117,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_view_images_request: {
-            handle: handleZoteroViewImagesRequest,
+            handle: (event, context) => handleZoteroViewImagesRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_view_images',
                 request_id: event.request_id,

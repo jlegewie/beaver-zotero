@@ -1229,6 +1229,28 @@ export interface WSDocumentTimings {
     diagnostics_wait_ms?: number;
 }
 
+/**
+ * How a read fetched a file that was not on this computer by downloading it
+ * into Zotero's storage first (Zotero's own on-demand download). Sent on the
+ * read response, success or error, only when a download was attempted.
+ */
+export interface WSFileDownloadReport {
+    /**
+     * `downloaded`: the file is now on this computer. `not_on_server`: remote
+     * storage has no copy. `failed`: the download failed. `timed_out`: still
+     * downloading when the read stopped waiting. `unavailable`: Zotero could
+     * not start a download (offline, not signed in, WebDAV not verified).
+     * `limit_reached`: the run already downloaded its share of files.
+     */
+    outcome: 'downloaded' | 'not_on_server' | 'failed' | 'timed_out' | 'unavailable' | 'limit_reached';
+    /** Zotero had marked the file as available in remote storage before the attempt. */
+    flagged: boolean;
+    library_type: 'user' | 'group' | 'publications' | 'feed';
+    storage_mode: 'zfs' | 'webdav';
+    /** Time the read waited for the download. */
+    duration_ms?: number;
+}
+
 export interface WSZoteroDocumentResponse {
     type: 'zotero_document';
     request_id: string;
@@ -1258,6 +1280,7 @@ export interface WSZoteroDocumentResponse {
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Where the request spent its time in the plugin (PDF success responses). */
     timings?: WSDocumentTimings | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment page image rendering failures */
@@ -1299,6 +1322,7 @@ export interface WSZoteroAttachmentPageImagesResponse {
     error_code?: AttachmentPageImagesErrorCode | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment image failures */
@@ -1354,6 +1378,7 @@ export interface WSZoteroAttachmentImageResponse {
     error?: string | null;
     /** Error code for programmatic handling */
     error_code?: AttachmentImageErrorCode | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for unified view-images failures */
@@ -1413,6 +1438,7 @@ export interface WSZoteroViewImagesResponse {
     error_code?: ViewImagesErrorCode | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment search failures */

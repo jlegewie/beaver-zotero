@@ -171,9 +171,16 @@ export function attachmentIssueLabel(info: AttachmentReadabilityInfo): string {
         case 'file_too_large':
             return `${fileNoun(info)} is too large to read`;
         case 'file_not_local':
+        case 'file_not_on_server':
             return `${fileNoun(info)} isn't available`;
         case 'file_not_local_remote':
+        case 'file_sync_disabled':
+        case 'group_file_sync_disabled':
             return `${fileNoun(info)} isn't downloaded`;
+        case 'linked_file_missing':
+            return 'Linked file is missing';
+        case 'download_failed':
+            return `${fileNoun(info)} couldn't be downloaded`;
         case 'epub_no_text':
         case 'epub_invalid':
             return "EPUB couldn't be read";
