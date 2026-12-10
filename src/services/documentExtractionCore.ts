@@ -1764,8 +1764,8 @@ async function extractAndCacheResolvedPdfDocumentImpl(
 
         const extractionError = asExtractionError(error);
         if (extractionError) {
-            // A retained OCR preparation of this source is unservable after an
-            // extraction update; background processing prepares it again.
+            // A retained OCR preparation of this source is unservable (an
+            // extraction update or missing payload files); OCR prepares it again.
             const repreparing = extractionError.code === ExtractionErrorCode.NO_TEXT_LAYER
                 && resolvedCacheRef !== null && resolvedFilePath !== null
                 && await Zotero.Beaver?.documentCache?.getProtectedRepreparation(
@@ -1773,7 +1773,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     resolvedFilePath,
                 ) != null;
             const noTextLayerMessage = repreparing
-                ? `The PDF file for ${errorKey} is a prepared scan that must be prepared again after an extraction update`
+                ? `The PDF file for ${errorKey} is a prepared scan whose text must be prepared again`
                 : `The PDF file for ${errorKey} is a scan without a text layer`;
             if (
                 resolvedCacheRef

@@ -219,6 +219,28 @@ describe('DocumentCache payloads', () => {
             expect(await cache.getProtectedRepreparationKeys(1)).toEqual(['ABCD1234']);
         });
 
+        it('is reported for the same source when a payload file is gone', async () => {
+            await putStructured(structuredResult, 'ocr');
+            for (const path of [...files.keys()]) if (path !== sourcePath) files.delete(path);
+
+            expect(await cache.getResult(ref, 'structured', sourcePath)).toBeNull();
+            expect(await cache.getProtectedRepreparation(ref, sourcePath)).toEqual({ pageCount: 1, sourceSizeBytes: 3 });
+            // Detection cannot record a no-text verdict over the retained rows.
+            await cache.putErrorMetadata({
+                item: createCacheAttachment(), filePath: sourcePath, sourceSizeBytes: 3,
+                contentType: 'application/pdf', errorCode: 'no_text_layer', pageCount: 1, pageLabels: null, pages: null,
+            });
+            expect((await cache.getMetadata(ref, sourcePath))?.errorCode).toBeNull();
+        });
+
+        it('is not reported for a missing payload file once the source file changed', async () => {
+            await putStructured(structuredResult, 'ocr');
+            for (const path of [...files.keys()]) if (path !== sourcePath) files.delete(path);
+            mockIOUtils.stat.mockResolvedValue({ lastModified: 11, size: 3 } as any);
+
+            expect(await cache.getProtectedRepreparation(ref, sourcePath)).toBeNull();
+        });
+
         it('is not reported once the source file changed', async () => {
             await putStructured(structuredResult, 'ocr');
             await conn.queryAsync('UPDATE document_cache_payloads SET cache_format_version = 0');

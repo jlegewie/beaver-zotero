@@ -63,6 +63,11 @@ import {
 import { OCR_ENGINE_VERSION, OCR_PRIORITY_BACKFILL } from '../../../src/services/ocr/constants';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import type { JobExecutionContext } from '../../../src/services/backgroundQueue/jobExecutor';
+import { BeaverDB } from '../../../src/services/database';
+import { DocumentCache } from '../../../src/services/documentCache';
+import { MockDBConnection } from '../../mocks/mockDBConnection';
+import { createMockAttachment } from '../../helpers/factories';
+import { SCHEMA_VERSION } from '@beaver/agent-core/extract/schema';
 
 const api = ocrApiClient as unknown as {
     requestOcr: ReturnType<typeof vi.fn>;
@@ -1205,5 +1210,92 @@ describe('OcrExecutor', () => {
 
         expect(dbStub.releaseBackgroundJob).not.toHaveBeenCalled();
         expect(executor.getRemoteWaitingCount()).toBe(0);
+    });
+});
+
+describe('OcrExecutor with a retained OCR preparation whose files are gone', () => {
+    const scanPath = '/scan.pdf';
+    let conn: MockDBConnection;
+    let files: Map<string, Uint8Array>;
+    let savedIOUtils: Record<string, unknown>;
+    let cache: DocumentCache;
+    const putOcrPreparation = () => cache.putResult({
+        item: createMockAttachment({ id: 42, key: 'AAAAAAAA', libraryID: 1 }) as any,
+        filePath: scanPath, mode: 'structured', sourceSizeBytes: 3, contentType: 'application/pdf',
+        result: {
+            schemaVersion: SCHEMA_VERSION, mode: 'structured',
+            document: {
+                pageCount: 1, pageLabels: { '0': '1' }, bboxOrigin: 'top-left', bboxPrecision: 2,
+                pages: [{ index: 0, label: '1', width: 100, height: 200, viewBox: [0, 0, 100, 200], rotation: 0, items: [] }],
+                citationIndex: {},
+            },
+        },
+        metadata: {
+            pageCount: 1, pageLabels: { '0': '1' },
+            pages: [{ viewBox: [0, 0, 100, 200], width: 100, height: 200, rotation: 0 }],
+            extractionSource: 'ocr',
+        },
+    });
+
+    beforeEach(async () => {
+        const io = (globalThis as any).IOUtils;
+        savedIOUtils = { ...io };
+        files = new Map([[scanPath, new Uint8Array([1, 2, 3])]]);
+        io.exists = vi.fn(async (path: string) => files.has(path));
+        io.stat = vi.fn(async () => ({ lastModified: 10, size: 3 }));
+        io.write = vi.fn(async (path: string, bytes: Uint8Array) => { files.set(path, new Uint8Array(bytes)); });
+        io.read = vi.fn(async (path: string) => {
+            const bytes = files.get(path);
+            if (!bytes) throw new Error(`missing ${path}`);
+            return bytes;
+        });
+        io.remove = vi.fn(async (path: string) => { files.delete(path); });
+        io.makeDirectory = vi.fn(async () => undefined);
+        mockedResolveSource.mockResolvedValue({
+            kind: 'ok', source: { kind: 'local', filePath: scanPath, isRemoteOnly: false },
+        } as any);
+
+        conn = new MockDBConnection();
+        const db = new BeaverDB(conn);
+        await db.initDatabase('0.99.0');
+        cache = new DocumentCache(db);
+        (cache as any).payloadCacheDir = '/old-profile/beaver/document-cache';
+        // An OCR preparation of this exact scan whose payload files no longer
+        // exist, e.g. after the profile was copied to another path. Its
+        // metadata carries no error verdict.
+        await putOcrPreparation();
+        for (const path of [...files.keys()]) if (path !== scanPath) files.delete(path);
+        Zotero.Beaver.documentCache = cache as any;
+        (Zotero.Beaver as any).hasOcrEntitlement = true;
+        (Zotero.Beaver as any).ocrConsented = true;
+    });
+
+    afterEach(async () => {
+        Object.assign((globalThis as any).IOUtils, savedIOUtils);
+        await conn.closeDatabase();
+    });
+
+    it('requests OCR for a read even though the cache row records no scan verdict', async () => {
+        expect((await Zotero.Beaver.documentCache!.getMetadata(
+            { libraryId: 1, zoteroKey: 'AAAAAAAA' }, scanPath))?.errorCode).toBeNull();
+        dbStub.getAttachmentProcessingState.mockResolvedValue({
+            fileHash: 'hash123', extractStatus: 'done', ocrStatus: 'needed',
+        });
+        const detection = vi.spyOn(DocumentExtractExecutor.prototype, 'execute')
+            .mockResolvedValue({ kind: 'complete', reason: 'needs_ocr' });
+        api.requestOcr.mockResolvedValue({ status: 'ready', get_url: 'https://gcs/get' });
+        const onRead = { ...record, payload: { request_context: 'interactive', on_read: true } } as any;
+
+        mockedReextract.mockImplementationOnce(async () => {
+            await putOcrPreparation();
+            return { kind: 'ok', pageCount: 1 } as any;
+        });
+
+        expect(await new OcrExecutor(fakePoller as any).execute(onRead, makeCtx()))
+            .toEqual({ kind: 'complete', reason: 'ocr_ok' });
+        expect(api.requestOcr).toHaveBeenCalledWith('hash123', 1, 'interactive', true);
+        // The new preparation replaces the stale rows, so it is not reported again.
+        expect(await cache.getProtectedRepreparation({ libraryId: 1, zoteroKey: 'AAAAAAAA' }, scanPath)).toBeNull();
+        detection.mockRestore();
     });
 });

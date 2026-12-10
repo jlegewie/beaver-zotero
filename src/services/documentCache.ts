@@ -337,10 +337,11 @@ export class DocumentCache {
 
     /**
      * Describe a retained OCR preparation of the current source that can no
-     * longer be served because a metadata, payload or extraction version moved
-     * on. Its bytes stay on disk until a compatible OCR preparation replaces
+     * longer be served: a metadata, payload or extraction version moved on, or
+     * a payload file is gone (a deleted cache folder, or a profile copied to
+     * another path). Its rows stay until a compatible OCR preparation replaces
      * them, and the retained record is evidence that this exact source is a
-     * scan. Returns `null` for compatible, native, or replaced sources.
+     * scan. Returns `null` for servable, native, or replaced sources.
      */
     async getProtectedRepreparation(
         ref: DocumentRef,
@@ -352,13 +353,17 @@ export class DocumentCache {
             const payloads = (await this.db.getDocumentCachePayloadsForMetadata(record.id))
                 .filter(p => p.extractionSource === 'ocr');
             if (payloads.length === 0) return null;
-            // Mirrors the incompatible count reported by getStats().
+            // The version test mirrors the incompatible count reported by getStats().
             const schemaVersion = expectedExtractionSchemaVersion('pdf');
             const compatible = record.metadataFormatVersion === DOCUMENT_METADATA_FORMAT_VERSION
                 && record.extractionSchemaVersion === schemaVersion
                 && payloads.every(p => p.cacheFormatVersion === DOCUMENT_PAYLOAD_FORMAT_VERSION
                     && p.extractionSchemaVersion === schemaVersion);
-            if (compatible) return null;
+            // Detection cannot replace these rows with a no-text verdict
+            // (putErrorMetadata keeps them), so a missing file must count here.
+            if (compatible && (await Promise.all(payloads.map(p => IOUtils.exists(p.payloadPath)))).every(Boolean)) {
+                return null;
+            }
             const source = await this.getSourceIdentity(filePath, record.sourceSizeBytes);
             if (!this.sourceIdentityMatches(source, {
                 filePath: record.filePath, fileSignature: record.fileSignature, sourceSizeBytes: record.sourceSizeBytes,
