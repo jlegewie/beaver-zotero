@@ -179,6 +179,7 @@ const DECLARATION_ONLY_FEATURES = [
     'stop_closes_parked_run',
     'pdf_recovery',
     'item_change_maps',
+    'streaming_deltas',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every

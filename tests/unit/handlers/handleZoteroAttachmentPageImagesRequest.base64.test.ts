@@ -89,7 +89,7 @@ vi.mock('../../../src/services/agentDataProvider/utils', async () => {
 
 import { handleZoteroAttachmentPageImagesRequest } from '../../../src/services/agentDataProvider/handleZoteroAttachmentPageImagesRequest';
 import { resolveToPdfAttachment } from '../../../src/services/agentDataProvider/utils';
-import { MAX_PAGE_IMAGE_DIMENSION } from '../../../src/services/images/imageProcessing';
+import { DEFAULT_MAX_PAGE_IMAGE_DIMENSION } from '../../../src/services/images/imageProcessing';
 
 function nodeBase64(bytes: Uint8Array): string {
     return Buffer.from(bytes).toString('base64');
@@ -235,7 +235,7 @@ describe('handleZoteroAttachmentPageImagesRequest render options', () => {
         });
 
         expect(renderOptionsSeen).toHaveLength(1);
-        expect(renderOptionsSeen[0].maxDimension).toBe(MAX_PAGE_IMAGE_DIMENSION);
+        expect(renderOptionsSeen[0].maxDimension).toBe(DEFAULT_MAX_PAGE_IMAGE_DIMENSION);
         expect(renderOptionsSeen[0].dpi).toBe(150);
     });
 });

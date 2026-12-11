@@ -20,19 +20,18 @@ export const SEARCH_INDEX_API_PREFIX = '/api/v1/index';
 const UPSERT_TIMEOUT_MS = 360_000;
 
 /**
- * Compression for upload bodies. Uploads also run while the user is active, so
- * a large document is deflated at the fastest level (about twice as fast as
- * the default, for a body roughly a quarter larger) in short main-thread
- * slices. This runs in the plugin realm, whose timers are not throttled, so
- * the extra yields are cheap.
+ * Compression for upload bodies. Uses standard zlib level 6 in short
+ * main-thread slices so wire bodies stay small without blocking Zotero's UI.
  */
-const UPSERT_GZIP_OPTIONS = { level: 1, yieldAfterChars: 256 * 1024 };
+const UPSERT_GZIP_OPTIONS = { level: 6, yieldAfterChars: 256 * 1024 };
 
 export interface IndexRequirements {
     index_version: number;
     extract_schema_versions: Record<'pdf' | 'epub' | 'snapshot', string[]>;
     /** Per-user upsert in-flight limit; older backends omit it. */
     upsert_max_in_flight?: number;
+    /** Backend accepts compact structured document payloads. */
+    supports_compact_payload?: boolean;
 }
 
 export interface IndexVerifyResponse {
@@ -135,9 +134,15 @@ export class SearchIndexApiClient extends ApiService {
      * payload is sent in its backend projection; `doc_hash` still identifies
      * the cached document.
      */
-    async upsertPayload(request: IndexUpsertRequest): Promise<IndexUpsertResponse> {
+    async upsertPayload(
+        request: IndexUpsertRequest,
+        options?: { compact?: boolean },
+    ): Promise<IndexUpsertResponse> {
         const wireRequest = request.payload
-            ? { ...request, payload: toBackendDocumentPayload(request.payload) }
+            ? {
+                ...request,
+                payload: toBackendDocumentPayload(request.payload, { compact: options?.compact === true }),
+            }
             : request;
         return await this.postRaw<IndexUpsertResponse>(
             `${SEARCH_INDEX_API_PREFIX}/upsert`,
@@ -171,7 +176,7 @@ export class SearchIndexApiClient extends ApiService {
             limit: String(args.limit ?? 1000),
         });
         if (args.cursor) query.set('cursor', args.cursor);
-        return this.get<IndexRefsResponse>(`${SEARCH_INDEX_API_PREFIX}/refs?${query}`);
+        return this.get<IndexRefsResponse>(`${SEARCH_INDEX_API_PREFIX}/refs?${query}`, { etagCache: true });
     }
 
     /**

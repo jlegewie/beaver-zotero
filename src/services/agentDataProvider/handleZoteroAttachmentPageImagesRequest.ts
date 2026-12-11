@@ -51,7 +51,7 @@ import {
     createTimeoutController,
 } from './timeout';
 import { effectiveMaxFileSizeMB, effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
-import { MAX_PAGE_IMAGE_DIMENSION, uint8ToBase64 } from '../images/imageProcessing';
+import { clampPageMaxDimension, uint8ToBase64 } from '../images/imageProcessing';
 
 /**
  * Handle zotero_attachment_page_images_request event.
@@ -60,7 +60,7 @@ import { MAX_PAGE_IMAGE_DIMENSION, uint8ToBase64 } from '../images/imageProcessi
 export async function handleZoteroAttachmentPageImagesRequest(
     request: WSZoteroAttachmentPageImagesRequest
 ): Promise<WSZoteroAttachmentPageImagesResponse> {
-    const { attachment, pages, scale, dpi, format, jpeg_quality, prefer_page_labels, request_id, timeout_seconds } = request;
+    const { attachment, pages, scale, dpi, format, jpeg_quality, max_width, max_height, prefer_page_labels, request_id, timeout_seconds } = request;
     const preflight = preflightZoteroAttachmentRequest(attachment, validateZoteroItemReference);
     const { responseAttachment, requestKey } = preflight;
     let errorKey = requestKey;
@@ -383,7 +383,7 @@ export async function handleZoteroAttachmentPageImagesRequest(
             dpi: dpi ?? 0,
             format: format ?? 'png' as const,
             jpegQuality: jpeg_quality ?? 85,
-            maxDimension: MAX_PAGE_IMAGE_DIMENSION,
+            maxDimension: clampPageMaxDimension(max_width, max_height),
         };
 
         // 10. Render — fused metadata + render in one round-trip.

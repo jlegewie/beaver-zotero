@@ -1178,8 +1178,8 @@ describe("AgentRunService.getThreadActivity", () => {
         expect(await service.getThreadActivity("thread")).toEqual(busy);
         expect(get.mock.calls.map(([endpoint]) => endpoint)).toEqual([
             "/api/v1/agents/beaver/threads/thread/activity",
-            "/api/v1/agents/beaver/threads/thread/runs",
-            "/api/v1/agents/beaver/threads/thread/runs",
+            "/api/v1/agents/beaver/threads/thread/runs?slim=true",
+            "/api/v1/agents/beaver/threads/thread/runs?slim=true",
         ]);
     });
 
