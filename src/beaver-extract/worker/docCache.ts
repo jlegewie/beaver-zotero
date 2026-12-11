@@ -164,6 +164,13 @@ export async function acquireDoc(source: PdfSource): Promise<DocumentLike> {
         "info",
         `[worker-cache] MISS — parsing ${byteLengthOf(pdfData)} bytes${key ? ` key=${shortKey(key)}` : " (cache disabled)"}`,
     );
+    // Evict before parsing: WASM memory never shrinks, so parsing a large PDF
+    // while the documents it will displace are still open raises the heap's
+    // high-water mark by their size for the rest of the worker's life (and
+    // trips the client's heap-limit recycle, which drops the whole cache).
+    // An oversized PDF therefore clears every idle entry too, and entries
+    // stay evicted if the new PDF then fails to open.
+    if (key !== null) evictForInsert(byteLengthOf(pdfData));
     const doc = await openDocUncached(pdfData);
 
     // Insertion path. If anything below fails we still return the doc, and

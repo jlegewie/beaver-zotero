@@ -171,6 +171,25 @@ describe('docCache', () => {
         expect(stats.evictions).toBeGreaterThanOrEqual(1);
     });
 
+    it('evicts the documents a new one displaces before parsing it', async () => {
+        __setCacheConfigForTest({ maxBytes: 8 });
+        const docA = await acquireDoc(new Uint8Array([1, 2, 3, 4, 5]));
+        releaseDoc(docA);
+
+        const { openDocUncached } = await import('../../../src/beaver-extract/worker/docHelpers');
+        let destroyedBeforeOpen: boolean | undefined;
+        vi.mocked(openDocUncached).mockImplementationOnce(async () => {
+            destroyedBeforeOpen = docA.destroy.mock.calls.length > 0;
+            openDocCallCount++;
+            return makeFakeDoc();
+        });
+        const docB = await acquireDoc(new Uint8Array([6, 7, 8, 9, 10]));
+        releaseDoc(docB);
+
+        expect(destroyedBeforeOpen).toBe(true);
+        expect(getCacheStats().entries).toBe(1);
+    });
+
     it('oversized doc bypasses the cache; releaseDoc destroys it directly', async () => {
         __setCacheConfigForTest({ maxBytes: 4 });
 
