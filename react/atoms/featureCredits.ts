@@ -272,23 +272,11 @@ const ANNOTATABLE_KINDS = new Set(['pdf', 'epub', 'snapshot']);
 const fileKey = (item: Zotero.Item) => `${item.libraryID}-${item.key}`;
 
 /**
- * Whether the text of a PDF the chat input can read was prepared by OCR, by
- * `fileKey`. A scan reads like any other PDF once it is prepared, but has no
- * text layer for a highlight to attach to. Absent until looked up (see
- * `lookUpOcrPreparedPdfsAtom`).
- */
-const ocrPreparedPdfsAtom = atom<ReadonlyMap<string, boolean>>(new Map());
-
-/**
  * Whether a file can be annotated, from the chat input's readability check of
- * it and, for a readable PDF, where its text comes from (`ocrPrepared`;
- * undefined while not looked up, when the file is still being checked).
+ * it. A scan OCR has read is readable like any other PDF: its highlights are
+ * placed from the OCR text.
  */
-function fileStatus(
-    attachment: Zotero.Item,
-    validation: ItemValidationState | undefined,
-    ocrPrepared: boolean | undefined,
-): DocumentStatus {
+function fileStatus(attachment: Zotero.Item, validation: ItemValidationState | undefined): DocumentStatus {
     const checked = validation && !validation.isValidating && validation.state !== 'checking' ? validation : undefined;
     const kind = checked?.contentKind ?? getReadableContentKind(attachment);
     if (!kind || !ANNOTATABLE_KINDS.has(kind)) return 'none';
@@ -296,10 +284,7 @@ function fileStatus(
     if (!checked) return 'checking';
     // A scan OCR doesn't read, whose pages a vision model may view.
     if (checked.statusCode === 'pdf_needs_ocr' && checked.state === 'unreadable' && checked.severity === 'info') return 'scan';
-    if (checked.state !== 'readable') return 'unreadable';
-    if (kind !== 'pdf') return 'readable';
-    if (ocrPrepared === undefined) return 'checking';
-    return ocrPrepared ? 'scan' : 'readable';
+    return checked.state === 'readable' ? 'readable' : 'unreadable';
 }
 
 function childAttachments(item: Zotero.Item): Zotero.Item[] {
@@ -326,41 +311,12 @@ function filesOf(item: Zotero.Item): Zotero.Item[] {
     return file ? [file] : item.isRegularItem() ? childAttachments(item) : [];
 }
 
-/**
- * Look up where the text of the attached, readable PDFs comes from, for those
- * not looked up yet. The setup card of a task that works on a PDF runs this
- * as the attachments and their readability checks change.
- */
-export const lookUpOcrPreparedPdfsAtom = atom(null, async (get, set) => {
-    const validations = get(itemValidationResultsAtom);
-    const known = get(ocrPreparedPdfsAtom);
-    const reader = get(currentReaderAttachmentAtom);
-    const attached = reader ? [...get(currentMessageItemsAtom), reader] : get(currentMessageItemsAtom);
-    const pending = attached.flatMap(filesOf).filter((file) => {
-        const validation = validations.get(fileKey(file));
-        return !known.has(fileKey(file))
-            && !!validation && !validation.isValidating && validation.state === 'readable'
-            && validation.contentKind === 'pdf'
-            // A scan not prepared yet says so itself.
-            && validation.statusCode !== 'pdf_needs_ocr';
-    });
-    if (pending.length === 0) return;
-    const cache = Zotero.Beaver?.documentCache;
-    const results = await Promise.all(pending.map(async (file) => {
-        // Without the cache nothing says the PDF is a scan: it counts as annotatable.
-        const prepared = await cache?.hasOcrText({ libraryId: file.libraryID, zoteroKey: file.key }).catch(() => false);
-        return [fileKey(file), prepared === true] as const;
-    }));
-    set(ocrPreparedPdfsAtom, new Map([...get(ocrPreparedPdfsAtom), ...results]));
-});
-
 /** The papers the chat input carries, for the setup card's "Choose a PDF" step.
  *  A research table is not one: it has no file to annotate. */
 export const featureTaskAttachedPapersAtom = atom<AttachedPaper[]>((get) => {
     get(messageItemDataRevisionAtom);
     const items = get(currentMessageItemsAtom);
     const reader = get(currentReaderAttachmentAtom);
-    const ocrPrepared = get(ocrPreparedPdfsAtom);
     // Read the results map itself, not `getItemValidationAtom`: through that
     // derived getter, this atom's subscribers were not notified when a check
     // finished, and the card kept showing "Checking".
@@ -381,7 +337,7 @@ export const featureTaskAttachedPapersAtom = atom<AttachedPaper[]>((get) => {
             papers.set(key, entry);
         }
         for (const attachment of filesOf(item)) {
-            entry.files.push(fileStatus(attachment, getValidation(attachment), ocrPrepared.get(fileKey(attachment))));
+            entry.files.push(fileStatus(attachment, getValidation(attachment)));
         }
     };
     for (const item of [...items, ...(reader ? [reader] : [])]) {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { useAtomValue } from 'jotai';
 import { ocrMaxPagesAtom, ocrOnReadStateAtom } from '../../atoms/profile';
-import { OcrCredit, ocrConsentDisclosure } from '../cloudFeatures/cloudFeatures';
+import { OCR_CONSENT_DISCLOSURE, OcrCredit, ocrPageLimitSentence } from '../cloudFeatures/cloudFeatures';
 import { SectionLabel, SettingsGroup, SettingsRow } from './components/SettingsElements';
 import { useOcrConsentUpdate } from '../../hooks/useOcrConsentUpdate';
 
@@ -25,7 +25,7 @@ const OcrSettingsRow: React.FC = () => {
                     announceDescription
                     description={
                         <>
-                            {ocrConsentDisclosure(maxPages)}
+                            {[OCR_CONSENT_DISCLOSURE, ocrPageLimitSentence(maxPages)].filter(Boolean).join(' ')}
                             <span className="display-flex mt-1"><OcrCredit /></span>
                             {error && <span role="alert" className="display-flex font-color-red mt-1">{error}</span>}
                         </>

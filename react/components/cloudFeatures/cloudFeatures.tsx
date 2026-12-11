@@ -1,6 +1,7 @@
 import React from 'react';
 import { Icon, PdfIcon, BookSearchIcon } from '../icons/icons';
 import { ExternalLink } from '../preferences/components/SettingsElements';
+import { formatPlanTier } from '../../utils/billingPlans';
 
 /**
  * Copy shared by every surface that asks for cloud consent (the welcome popup
@@ -35,32 +36,50 @@ export function OcrCredit(props: { className?: string }): React.ReactElement {
     );
 }
 
-export const OCR_CONSENT_TITLE = 'Read scanned PDFs';
-
-/** What leaves the computer once the OCR upload consent is given. */
-export function ocrConsentDisclosure(maxPages: number | null): string {
-    const limit = maxPages ? ` with up to ${maxPages.toLocaleString()} pages` : '';
-    return `When Beaver reads a scanned PDF${limit}, it uploads the file to Beaver's OCR service, which recognizes its text. `
-        + 'The recognized text is kept on Beaver\'s servers and on this computer, so reading the scan again does not upload it again while the text is kept.';
+/**
+ * Title of the OCR consent card, naming the plan that includes OCR so the user
+ * sees what their subscription gives them: 'plus_max' → "Beaver Plus Max now
+ * includes OCR". Accounts without a credit plan get the plain name.
+ */
+export function ocrConsentCardTitle(creditPlan: string | null): string {
+    return `Beaver${creditPlan ? ` ${formatPlanTier(creditPlan)}` : ''} now includes OCR`;
 }
 
-/** The OCR feature row, as the cloud feature rows look. */
-export function OcrFeatureRow(): React.ReactElement {
+/**
+ * What leaves the computer once the OCR upload consent is given. It covers any
+ * scan Beaver reads; the page limit is stated beside it, as what OCR can do,
+ * so the consent does not read as limited to it.
+ */
+export const OCR_CONSENT_DISCLOSURE = 'When Beaver reads a scanned PDF, it uploads the file to Beaver\'s OCR service to recognize its text. '
+    + 'The text is stored on Beaver\'s servers, so the scan isn\'t uploaded again each time Beaver reads it.';
+
+const formatPages = (maxPages: number) => `${maxPages.toLocaleString()} pages`;
+
+/** The page limit as a sentence of its own, for the "Read scanned PDFs" setting. */
+export function ocrPageLimitSentence(maxPages: number | null): string | null {
+    return maxPages ? `Works for scans of up to ${formatPages(maxPages)}.` : null;
+}
+
+/** The OCR feature row, as the cloud feature rows look, with the page limit. */
+export function OcrFeatureRow(props: { maxPages: number | null }): React.ReactElement {
+    const scans = props.maxPages ? `scans of up to ${formatPages(props.maxPages)}` : 'scans and image-only PDFs';
     return <FeatureRow
         icon={PdfIcon}
         title="Read scanned PDFs"
-        description="OCR makes scans and image-only PDFs readable, so Beaver can quote and cite them."
+        description={`OCR lets Beaver read, cite and annotate ${scans}. It doesn't change your PDF files.`}
         credit
     />;
 }
 
-/** Small uppercase plan eyebrow above a large title. */
-export function CloudFeaturesHeader(props: { eyebrow: string; title: string; titleClassName?: string }): React.ReactElement {
+/** Optional plan eyebrow above a large title. */
+export function CloudFeaturesHeader(props: { eyebrow?: string; title: string; titleClassName?: string }): React.ReactElement {
     return (
         <div className="display-flex flex-col gap-05 w-full">
-            <span className="text-base font-medium font-color-secondary">
-                {props.eyebrow}
-            </span>
+            {props.eyebrow && (
+                <span className="text-base font-medium font-color-secondary">
+                    {props.eyebrow}
+                </span>
+            )}
             <div className={`font-color-primary font-semibold ${props.titleClassName ?? 'text-xl'}`}>{props.title}</div>
         </div>
     );

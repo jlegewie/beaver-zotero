@@ -733,7 +733,8 @@ it('offers "Read scanned PDFs" to accounts that may OCR and saves the answer on 
         expect(container.textContent).not.toContain('Read scanned PDFs');
         await act(async () => store.set(ocrOnReadStateAtom as any, 'needs_consent'));
         expect(container.textContent).toContain('Read scanned PDFs');
-        expect(container.textContent).toContain('with up to 500 pages');
+        expect(container.textContent).toContain('When Beaver reads a scanned PDF, it uploads the file');
+        expect(container.textContent).toContain('Works for scans of up to 500 pages.');
         expect(container.textContent).toContain('Powered by Datalab');
         const toggle = container.querySelector('input[aria-label="Read scanned PDFs"]') as HTMLInputElement;
         expect(toggle.checked).toBe(false);

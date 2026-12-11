@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { atom, createStore } from 'jotai';
 
 vi.mock('../../../react/atoms/actions', () => ({ stageActionPillAtom: atom(null, () => true) }));
@@ -12,7 +12,7 @@ vi.mock('../../../src/services/documentExtraction/attachmentResolution', () => (
     getContentKind: (item: { kind?: string }) => item.kind ?? 'other',
 }));
 
-import { featureTaskAttachedPapersAtom, featureTaskSendBlockAtom, featureTaskSetupStepsAtom, lookUpOcrPreparedPdfsAtom } from '../../../react/atoms/featureCredits';
+import { featureTaskAttachedPapersAtom, featureTaskSendBlockAtom, featureTaskSetupStepsAtom } from '../../../react/atoms/featureCredits';
 import { activeFeatureTaskAtom } from '../../../react/atoms/featureCreditRuns';
 import {
     composerSourceSearchTextAtom,
@@ -60,12 +60,9 @@ describe('setup card: whether attached papers have a file to annotate', () => {
         (Zotero as any).Items = { get: vi.fn((id: number) => items.get(id) ?? false) };
     });
 
-    // With the lookup of where each readable PDF's text comes from, as the
-    // setup card runs it.
     const summarize = async (setup: (store: ReturnType<typeof createStore>) => void) => {
         const store = createStore();
         setup(store);
-        await store.set(lookUpOcrPreparedPdfsAtom);
         return store.get(featureTaskAttachedPapersAtom);
     };
 
@@ -103,63 +100,21 @@ describe('setup card: whether attached papers have a file to annotate', () => {
         }))[0].document).toBe('unreadable');
     });
 
-    it('keeps checking a readable PDF until it is known where its text comes from', () => {
-        items.set(1, attachment('PDF1', 'pdf'));
-        const store = createStore();
-        store.set(currentMessageItemsAtom, [paper('P1', [1])] as any);
-        store.set(itemValidationResultsAtom, new Map([['1-PDF1', checked('readable')]]));
-        expect(store.get(featureTaskAttachedPapersAtom)[0].document).toBe('checking');
-    });
-
-    describe('a scan, which Beaver can read but not highlight', () => {
-        const hasOcrText = vi.fn();
-        let beaver: unknown;
-
-        beforeEach(() => {
-            hasOcrText.mockReset();
-            beaver = (Zotero as any).Beaver;
-            (Zotero as any).Beaver = { documentCache: { hasOcrText } };
-        });
-
-        afterEach(() => {
-            (Zotero as any).Beaver = beaver;
-        });
-
-        const lookedUp = async (validation: ItemValidationState) => {
-            const pdf = attachment('PDF1', 'pdf');
-            items.set(1, pdf);
+    describe('a scan', () => {
+        const withValidation = (validation: ItemValidationState) => {
+            items.set(1, attachment('PDF1', 'pdf'));
             const store = createStore();
             store.set(currentMessageItemsAtom, [paper('P1', [1])] as any);
             store.set(itemValidationResultsAtom, new Map([['1-PDF1', validation]]));
-            await store.set(lookUpOcrPreparedPdfsAtom);
-            return store;
+            return store.get(featureTaskAttachedPapersAtom)[0].document;
         };
 
-        it('is told apart once its text turns out to come from OCR', async () => {
-            hasOcrText.mockResolvedValue(true);
-            const store = await lookedUp(checked('readable'));
-            expect(hasOcrText).toHaveBeenCalledWith({ libraryId: 1, zoteroKey: 'PDF1' });
-            expect(store.get(featureTaskAttachedPapersAtom)).toEqual([{ name: 'P1', document: 'scan' }]);
-            // Looked up once per file.
-            await store.set(lookUpOcrPreparedPdfsAtom);
-            expect(hasOcrText).toHaveBeenCalledTimes(1);
+        it('counts as annotatable when OCR reads it, like any readable PDF', () => {
+            expect(withValidation(checked('readable'))).toBe('readable');
         });
 
-        it('leaves a PDF with its own text layer readable', async () => {
-            hasOcrText.mockResolvedValue(false);
-            expect((await lookedUp(checked('readable'))).get(featureTaskAttachedPapersAtom)[0].document).toBe('readable');
-        });
-
-        it('is known without a lookup while it is not prepared yet', async () => {
-            const store = await lookedUp({ ...checked('unreadable'), severity: 'info', statusCode: 'pdf_needs_ocr' } as ItemValidationState);
-            expect(store.get(featureTaskAttachedPapersAtom)[0].document).toBe('scan');
-            expect(hasOcrText).not.toHaveBeenCalled();
-        });
-
-        it('does not look up files Beaver cannot read, or that are not PDFs', async () => {
-            await lookedUp(checked('unreadable'));
-            await lookedUp(checked('readable', 'epub'));
-            expect(hasOcrText).not.toHaveBeenCalled();
+        it('is told apart when OCR does not read it and Beaver can only view its pages', () => {
+            expect(withValidation({ ...checked('unreadable'), severity: 'info', statusCode: 'pdf_needs_ocr' } as ItemValidationState)).toBe('scan');
         });
     });
 
@@ -196,14 +151,11 @@ describe('featureTaskSendBlockAtom', () => {
         expect(setup().get(featureTaskSendBlockAtom)).toEqual({ hint: 'Choose a PDF' });
     });
 
-    it('lifts once the PDF is attached and checked, with or without an instruction', async () => {
+    it('lifts once the PDF is attached and checked, with or without an instruction', () => {
         const store = setup();
         const pdf = attachment('PDF1', 'pdf');
         store.set(currentMessageItemsAtom, [pdf] as any);
         store.set(itemValidationResultsAtom, new Map([['1-PDF1', checked('readable')]]));
-        // Readable, but not yet known to have a text layer of its own.
-        expect(store.get(featureTaskSendBlockAtom)).toEqual({ hint: 'Checking the PDF…' });
-        await store.set(lookUpOcrPreparedPdfsAtom);
         expect(store.get(featureTaskSendBlockAtom)).toBeNull();
         store.set(currentMessageContentAtom, '/color-code Use red for methods');
         expect(store.get(featureTaskSendBlockAtom)).toBeNull();
