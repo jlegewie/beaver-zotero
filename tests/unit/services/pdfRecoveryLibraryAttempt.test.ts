@@ -208,6 +208,57 @@ describe('library attempt on the article', () => {
         expect(steps).toEqual(['opening', 'article', 'pdf 1/2', 'pdf 2/2']);
     });
 
+    it("settles on a university's sign-in that shares the journal's domain, not taking it for a hand-off", async () => {
+        const login = 'https://shibboleth.example.edu/login';
+        const html = '<form method="post"><input name="j_username"><input type="password" name="j_password"></form>';
+        // A page taken for a hand-off never settles: end the attempt a minute in, on the mocked clock.
+        const controller = new AbortController();
+        const deadline = clock + 60_000;
+        const browser = browserOn(login, html);
+        const element = browser.element;
+        const spec = () => element.currentURI.spec;
+        browser.element = {
+            get currentURI() {
+                if (clock > deadline) controller.abort();
+                return { spec: spec() };
+            },
+            set currentURI(value) { element.currentURI = value; },
+            contentTitle: '',
+        } as any;
+        expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.edu', signal: controller.signal }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article' });
+    });
+
+    it("waits past Cambridge's SSO hand-off, however long it takes", async () => {
+        const handoff = 'https://shibboleth.cambridge.org/CJOShibb2/index?app=https://www.cambridge.org/core/shibboleth';
+        const article = 'https://www.cambridge.org/core/journals/x/article/y';
+        const element = { currentURI: { spec: 'about:blank' }, contentTitle: '' };
+        let reads = 0;
+        const browser = {
+            element,
+            load: vi.fn(() => {
+                element.currentURI = { spec: handoff };
+                respond(handoff);
+            }),
+            // The hand-off forwards to the article only after it was first read, well past the settling time.
+            html: async () => {
+                reads += 1;
+                if (reads === 1) {
+                    element.currentURI = { spec: article };
+                    respond(article);
+                    return '<p>Redirecting…</p>';
+                }
+                return `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
+            },
+            attended: false,
+        };
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'cambridge.org' });
+        expect(result).toMatchObject({ status: 'pdf', url: 'https://www.cambridge.org/a.pdf' });
+    });
+
     it('settles on an article page read from the cache', async () => {
         const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
         const element = { currentURI: { spec: 'about:blank' }, contentTitle: '' };
