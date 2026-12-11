@@ -1,8 +1,6 @@
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 import { BeaverExtractor, ExtractionErrorCode, isTransientWorkerError } from '../../beaver-extract';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { getPref } from '../../utils/prefs';
-import { isAttachmentAvailableRemotely } from '../../utils/webAPI';
 import { effectiveMaxFileSizeMB } from '@beaver/agent-core/transport/attachmentLimits';
 import { isRemoteFilePath, makeRemoteFilePath } from '../documentFileIdentity';
 import type { DocumentCacheMetadata } from '../documentCache';
@@ -16,6 +14,9 @@ import { safeAttachmentFilename } from '../../utils/attachmentFiles';
 import { createAbortController } from '../../utils/abortController';
 import { MAX_INTERACTIVE_PDF_TIMEOUT_SECONDS } from '../agentDataProvider/timeout';
 import { scanAttachmentStatus } from '../ocr/ocrOnRead';
+import { missingFileStatus, readNeedsLocalFile, willDownloadOnRead } from './fileDownload';
+import { isMissingFileStatusCode } from '@beaver/agent-core/types/zotero';
+import { isRemoteAccessAvailable } from './attachmentSource';
 
 export interface AttachmentInfoOptions {
     parentItemId?: string | null;
@@ -43,6 +44,11 @@ type FileStatusCodeValue =
     | 'unsupported_file_type'
     | 'file_not_local'
     | 'file_not_local_remote'
+    | 'linked_file_missing'
+    | 'file_not_on_server'
+    | 'file_sync_disabled'
+    | 'group_file_sync_disabled'
+    | 'download_failed'
     | 'file_too_large'
     | 'pdf_encrypted'
     | 'pdf_invalid'
@@ -54,7 +60,7 @@ type FileStatusCodeValue =
     | 'epub_no_text';
 
 type AttachmentAvailabilityResult =
-    | { available: false; status_code?: FileStatusCodeValue | null; status_reason?: string | null; fileExistsLocally?: boolean }
+    | { available: false; status_code?: FileStatusCodeValue | null; status_reason?: string | null }
     | { available: true; filePath: string; contentType: string };
 
 function attachmentId(item: Zotero.Item): string {
@@ -94,12 +100,7 @@ async function checkAttachmentAvailability(
                 contentType: attachment.attachmentContentType || 'application/octet-stream',
             };
         }
-        const isFileAvailableOnServer = isAttachmentAvailableRemotely(attachment);
-        return {
-            available: false,
-            fileExistsLocally: false,
-            status_code: isFileAvailableOnServer ? 'file_not_local_remote' : 'file_not_local',
-        };
+        return { available: false, ...missingFileStatus(attachment) };
     }
 
     if (!isRemoteFilePath(filePath)) {
@@ -110,7 +111,6 @@ async function checkAttachmentAvailability(
             if (fileSizeInMB > maxFileSizeMB) {
                 return {
                     available: false,
-                    fileExistsLocally: true,
                     status_code: 'file_too_large',
                     status_reason: `File size of ${fileSizeInMB.toFixed(1)}MB exceeds the ${maxFileSizeMB}MB limit.`,
                 };
@@ -124,12 +124,7 @@ async function checkAttachmentAvailability(
                     contentType: attachment.attachmentContentType || 'application/octet-stream',
                 };
             }
-            const isFileAvailableOnServer = isAttachmentAvailableRemotely(attachment);
-            return {
-                available: false,
-                fileExistsLocally: false,
-                status_code: isFileAvailableOnServer ? 'file_not_local_remote' : 'file_not_local',
-            };
+            return { available: false, ...missingFileStatus(attachment) };
         }
     }
 
@@ -138,10 +133,6 @@ async function checkAttachmentAvailability(
         filePath,
         contentType: attachment.attachmentContentType || 'application/octet-stream',
     };
-}
-
-function isRemoteAccessAvailable(item: Zotero.Item): boolean {
-    return getPref('accessRemoteFiles') && isAttachmentAvailableRemotely(item);
 }
 
 async function statusFromCachedPdf(
@@ -543,9 +534,8 @@ async function loadRemoteData(attachment: Zotero.Item, filePath: string): Promis
 
 /**
  * Status for a remote-only file whose download failed. A 404 means the file is
- * neither here nor in remote storage, which is the `file_not_local` case that
- * `checkAttachmentAvailability` reports when Zotero already knows it. Other
- * failures leave the file in remote storage, out of reach for now.
+ * neither here nor in remote storage. Other failures leave the file in remote
+ * storage, out of reach for now.
  */
 function statusFromRemoteLoadFailure(
     failure: Extract<AttachmentDataResult, { kind: 'error' }>,
@@ -554,8 +544,8 @@ function statusFromRemoteLoadFailure(
         return {
             page_count: null,
             status: 'unreadable',
-            status_code: 'file_not_local',
-            status_reason: 'File is not available locally, and remote storage has no copy of it.',
+            status_code: 'file_not_on_server',
+            status_reason: 'The file is not on this computer, and remote storage has no copy of it. It may never have been synced from the computer it was added on.',
         };
     }
     if (failure.code === 'file_too_large') {
@@ -569,8 +559,8 @@ function statusFromRemoteLoadFailure(
     return {
         page_count: null,
         status: 'unreadable',
-        status_code: 'file_not_local_remote',
-        status_reason: 'File is not available locally and could not be downloaded from remote storage.',
+        status_code: 'download_failed',
+        status_reason: 'The file is not on this computer, and downloading it from remote storage failed. The user can open it in Zotero to download it.',
     };
 }
 
@@ -631,6 +621,11 @@ export async function getAttachmentInfo(
 
     const availability = await checkAttachmentAvailability(item);
     if (!availability.available) {
+        // A read downloads a missing file Zotero has not marked as remote
+        // (see fileDownload.ts), so the listing offers it without downloading.
+        if (isMissingFileStatusCode(availability.status_code) && willDownloadOnRead(item)) {
+            return { ...base, status: 'readable' };
+        }
         return {
             ...base,
             status: 'unreadable',
@@ -644,32 +639,23 @@ export async function getAttachmentInfo(
         return { ...base, ...pdfInfo };
     }
 
+    // EPUB and snapshot extraction reads a file on disk, so a read downloads a
+    // remote-only file into Zotero's storage first, which needs Zotero's file
+    // syncing for its library (see fileDownload.ts).
+    if (
+        readNeedsLocalFile(contentKind)
+        && isRemoteFilePath(availability.filePath)
+        && !willDownloadOnRead(item)
+    ) {
+        return { ...base, status: 'unreadable', ...missingFileStatus(item) };
+    }
+
     if (contentKind === 'epub') {
-        // EPUB extraction requires a local file path.
-        if (isRemoteFilePath(availability.filePath)) {
-            return {
-                ...base,
-                status: 'unreadable',
-                status_code: 'file_not_local_remote',
-                status_reason: 'The EPUB file is available remotely but is not synced locally. Sync it in Zotero so Beaver can read it.',
-            };
-        }
         const epubInfo = await resolveEpubInfo(item, availability);
         return { ...base, ...epubInfo };
     }
 
     if (contentKind === 'snapshot') {
-        // Snapshot extraction reads the local HTML file directly and never
-        // downloads remote bytes, so a remote-only snapshot is unreadable even
-        // with remote access enabled.
-        if (isRemoteFilePath(availability.filePath)) {
-            return {
-                ...base,
-                status: 'unreadable',
-                status_code: 'file_not_local_remote',
-                status_reason: 'The snapshot file is available remotely but is not synced locally. Sync it in Zotero so Beaver can read it.',
-            };
-        }
         const snapshotInfo = await resolveSnapshotInfo(item, availability);
         return { ...base, ...snapshotInfo };
     }

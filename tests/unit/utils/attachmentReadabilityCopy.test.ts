@@ -93,6 +93,11 @@ describe('attachmentReadabilityCopy', () => {
         it.each([
             ['file_not_local', "PDF file isn't available"],
             ['file_not_local_remote', "PDF file isn't downloaded"],
+            ['file_not_on_server', "PDF file isn't available"],
+            ['file_sync_disabled', "PDF file isn't downloaded"],
+            ['group_file_sync_disabled', "PDF file isn't downloaded"],
+            ['linked_file_missing', 'Linked file is missing'],
+            ['download_failed', "PDF file couldn't be downloaded"],
             ['file_too_large', 'PDF file is too large to read'],
             ['pdf_invalid', "PDF couldn't be read"],
             ['pdf_analysis_error', "PDF couldn't be read"],

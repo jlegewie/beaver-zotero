@@ -16,16 +16,24 @@ vi.mock('@beaver/agent-core/transport/attachmentLimits', () => ({
     effectiveMaxFileSizeMB: vi.fn(() => 50),
 }));
 
-const { maybeEnqueueOcrJobMock, mockGetMetadata, mockAnalyzeOCRNeeds, mockLoadAttachmentData } = vi.hoisted(() => ({
+const { maybeEnqueueOcrJobMock, mockGetMetadata, mockAnalyzeOCRNeeds, mockLoadAttachmentData, mockRecentlyMissing } = vi.hoisted(() => ({
+    mockRecentlyMissing: vi.fn(() => false),
     maybeEnqueueOcrJobMock: vi.fn(),
     mockGetMetadata: vi.fn(),
     mockAnalyzeOCRNeeds: vi.fn(),
     mockLoadAttachmentData: vi.fn(),
 }));
 
-vi.mock('../../../../src/services/documentExtraction/attachmentSource', () => ({
-    loadAttachmentData: mockLoadAttachmentData,
-}));
+vi.mock('../../../../src/services/documentExtraction/attachmentSource', async () => {
+    const { getPref } = await import('../../../../src/utils/prefs');
+    const { isAttachmentAvailableRemotely } = await import('../../../../src/utils/webAPI');
+    return {
+        loadAttachmentData: mockLoadAttachmentData,
+        wasRemoteFileRecentlyMissing: mockRecentlyMissing,
+        isRemoteAccessAvailable: (item: Zotero.Item) =>
+            !!getPref('accessRemoteFiles') && isAttachmentAvailableRemotely(item),
+    };
+});
 
 vi.mock('../../../../src/services/ocr/enqueueOcr', () => ({
     maybeEnqueueOcrJob: maybeEnqueueOcrJobMock,
@@ -59,6 +67,7 @@ type MockAttachmentOptions = {
     itemDataLoaded?: boolean;
     childItemsLoaded?: boolean;
     filename?: string;
+    isGroup?: boolean;
 };
 
 function makeAttachment(options: MockAttachmentOptions = {}): AttachmentItem {
@@ -78,6 +87,8 @@ function makeAttachment(options: MockAttachmentOptions = {}): AttachmentItem {
         isAttachment: vi.fn(() => true),
         isPDFAttachment: vi.fn(() => contentType === 'application/pdf'),
         isFileAttachment: vi.fn(() => true),
+        isStoredFileAttachment: vi.fn(() => (options.linkMode ?? 0) !== 2),
+        library: { isGroup: !!options.isGroup, libraryType: options.isGroup ? 'group' : 'user' },
         numAnnotations: vi.fn(() => 1),
         getDisplayTitle: vi.fn(() => 'Attachment title'),
         getField: vi.fn(() => 'Attachment title'),
@@ -85,9 +96,19 @@ function makeAttachment(options: MockAttachmentOptions = {}): AttachmentItem {
     } as unknown as AttachmentItem;
 }
 
+const getEnabledForLibrary = vi.fn(() => true);
+
+/** Zotero sync set up, with file syncing on for every library unless a test says otherwise. */
+function mockZoteroSync(): void {
+    (globalThis as any).Zotero.Users = { getCurrentUserID: vi.fn(() => 42) };
+    (globalThis as any).Zotero.Sync.Storage = { Local: { getEnabledForLibrary } };
+    getEnabledForLibrary.mockReturnValue(true);
+}
+
 describe('getAttachmentInfo', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockZoteroSync();
         (globalThis as any).Zotero.Beaver = {};
         (globalThis as any).IOUtils.stat = vi.fn().mockResolvedValue({ size: 1024 });
         vi.mocked(getPref).mockReturnValue(false);
@@ -223,14 +244,76 @@ describe('getAttachmentInfo', () => {
         expect(maybeEnqueueOcrJobMock).not.toHaveBeenCalled();
     });
 
-    it('reports a local-only missing file as unreadable', async () => {
+    it('reports a stored file with no known server copy as file_not_on_server', async () => {
         const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
 
         expect(info).toMatchObject({
             content_kind: 'pdf',
             status: 'unreadable',
-            status_code: 'file_not_local',
+            status_code: 'file_not_on_server',
         });
+        expect(info.status_reason).toContain('no record of a copy');
+    });
+
+    it('lists a stored file Zotero has not marked as remote as readable when a read would download it', async () => {
+        vi.mocked(getPref).mockImplementation((pref) => pref === 'accessRemoteFiles');
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ content_kind: 'pdf', status: 'readable', page_count: null });
+        expect(info.status_code).toBeUndefined();
+    });
+
+    it('reports a file remote storage just answered 404 for as file_not_on_server', async () => {
+        vi.mocked(getPref).mockImplementation((pref) => pref === 'accessRemoteFiles');
+        mockRecentlyMissing.mockReturnValueOnce(true).mockReturnValueOnce(true);
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'file_not_on_server' });
+        expect(info.status_reason).toContain('remote storage has no copy');
+    });
+
+    it('reports a missing linked file as linked_file_missing', async () => {
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null, linkMode: 2 }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'linked_file_missing' });
+        expect(info.status_reason).toContain('relink');
+    });
+
+    it('reports file syncing turned off for My Library as file_sync_disabled', async () => {
+        getEnabledForLibrary.mockReturnValue(false);
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'file_sync_disabled' });
+        expect(info.status_reason).toContain('My Library');
+    });
+
+    it('reports file syncing turned off for groups as group_file_sync_disabled', async () => {
+        getEnabledForLibrary.mockReturnValue(false);
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null, isGroup: true }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'group_file_sync_disabled' });
+        expect(info.status_reason).toContain('group libraries');
+    });
+
+    it('reports a remote file with remote access turned off as file_not_local_remote with the fix', async () => {
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'file_not_local_remote' });
+        expect(info.status_reason).toContain('Access Remote Files');
+    });
+
+    it('reports a missing file without Zotero sync as file_not_local', async () => {
+        (globalThis as any).Zotero.Users.getCurrentUserID.mockReturnValue(null);
+
+        const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
+
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'file_not_local' });
     });
 
     it('reports a stale local path as unreadable when remote access is unavailable', async () => {
@@ -241,7 +324,7 @@ describe('getAttachmentInfo', () => {
         expect(info).toMatchObject({
             content_kind: 'pdf',
             status: 'unreadable',
-            status_code: 'file_not_local',
+            status_code: 'file_not_on_server',
         });
     });
 
@@ -457,7 +540,7 @@ describe('getAttachmentInfo', () => {
         });
     });
 
-    it('reports a remote-only EPUB as unreadable even with remote access enabled', async () => {
+    it('lists a remote-only EPUB as readable when a read may download it', async () => {
         vi.mocked(getPref).mockImplementation((pref) => pref === 'accessRemoteFiles');
         vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
 
@@ -465,10 +548,34 @@ describe('getAttachmentInfo', () => {
             makeAttachment({ contentType: 'application/epub+zip', filePath: null }),
         );
 
+        expect(info).toMatchObject({ content_kind: 'epub', status: 'readable', page_count: null });
+        expect(info.status_code).toBeUndefined();
+    });
+
+    it('lists a remote-only snapshot as readable when a read may download it', async () => {
+        vi.mocked(getPref).mockImplementation((pref) => pref === 'accessRemoteFiles');
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+
+        const info = await getAttachmentInfo(
+            makeAttachment({ contentType: 'text/html', filePath: null, linkMode: 1, filename: 'page.html' }),
+        );
+
+        expect(info).toMatchObject({ content_kind: 'snapshot', status: 'readable' });
+    });
+
+    it('reports a remote-only snapshot as unreadable when file syncing is off for its group', async () => {
+        vi.mocked(getPref).mockImplementation((pref) => pref === 'accessRemoteFiles');
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+        getEnabledForLibrary.mockReturnValue(false);
+
+        const info = await getAttachmentInfo(
+            makeAttachment({ contentType: 'text/html', filePath: null, linkMode: 1, filename: 'page.html', isGroup: true }),
+        );
+
         expect(info).toMatchObject({
-            content_kind: 'epub',
+            content_kind: 'snapshot',
             status: 'unreadable',
-            status_code: 'file_not_local_remote',
+            status_code: 'group_file_sync_disabled',
         });
     });
 
@@ -502,7 +609,7 @@ describe('getAttachmentInfo', () => {
         expect(info).toMatchObject({
             content_kind: 'epub',
             status: 'unreadable',
-            status_code: 'file_not_local',
+            status_code: 'file_not_on_server',
         });
     });
 
@@ -810,7 +917,7 @@ describe('getAttachmentInfo for mislabelled documents', () => {
             filePath: null,
         }));
 
-        expect(info).toMatchObject({ content_kind: 'epub', status: 'unreadable', status_code: 'file_not_local' });
+        expect(info).toMatchObject({ content_kind: 'epub', status: 'unreadable', status_code: 'file_not_on_server' });
     });
 
     it('keeps a generic file without a document extension unreadable as other', async () => {
@@ -833,12 +940,13 @@ describe('getAttachmentInfo for remote-only PDFs', () => {
         mockGetMetadata.mockReset();
         mockAnalyzeOCRNeeds.mockReset();
         mockLoadAttachmentData.mockReset();
+        mockZoteroSync();
         (globalThis as any).Zotero.Beaver = {};
         vi.mocked(getPref).mockImplementation((pref) => pref === 'accessRemoteFiles');
         vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
     });
 
-    it('reports a file the server answers 404 for as file_not_local', async () => {
+    it('reports a file the server answers 404 for as file_not_on_server', async () => {
         mockLoadAttachmentData.mockResolvedValue({
             kind: 'error',
             code: 'download_failed',
@@ -851,13 +959,13 @@ describe('getAttachmentInfo for remote-only PDFs', () => {
         expect(info).toMatchObject({
             content_kind: 'pdf',
             status: 'unreadable',
-            status_code: 'file_not_local',
+            status_code: 'file_not_on_server',
         });
         expect(info.status_reason).toContain('remote storage has no copy');
         expect(mockGetMetadata).not.toHaveBeenCalled();
     });
 
-    it('reports a retryable download failure as file_not_local_remote', async () => {
+    it('reports a retryable download failure as download_failed', async () => {
         mockLoadAttachmentData.mockResolvedValue({
             kind: 'error',
             code: 'download_failed',
@@ -867,7 +975,7 @@ describe('getAttachmentInfo for remote-only PDFs', () => {
 
         const info = await getAttachmentInfo(makeAttachment({ filePath: null }));
 
-        expect(info).toMatchObject({ status: 'unreadable', status_code: 'file_not_local_remote' });
+        expect(info).toMatchObject({ status: 'unreadable', status_code: 'download_failed' });
     });
 
     it('reports a downloaded file over the size limit as file_too_large', async () => {

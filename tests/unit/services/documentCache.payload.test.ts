@@ -684,6 +684,33 @@ describe('DocumentCache payloads', () => {
         )).resolves.toEqual(epubDocument);
     });
 
+    it('a lookup that keeps other sources misses an entry cached from another path without discarding it', async () => {
+        const ref = { libraryId: 1, zoteroKey: 'ABCD1234' };
+        await cache.putResult<EpubDocument>({
+            item: createCacheAttachment(),
+            filePath: sourcePath,
+            mode: 'structured',
+            sourceSizeBytes: 3,
+            contentType: 'application/epub+zip',
+            result: epubDocument,
+            metadata: {
+                contentKind: 'epub',
+                pageCount: null,
+                pageLabels: null,
+                pages: null,
+                epubSections: [{ index: 0, rawHref: 'EPUB/chapter.xhtml', itemCount: 1 }],
+            },
+        });
+
+        await expect(cache.getEpubResult(ref, 'remote:k:1-ABCD1234-v3', { keepOtherSource: true }))
+            .resolves.toBeNull();
+        await expect(cache.getEpubResult(ref, sourcePath)).resolves.toEqual(epubDocument);
+
+        // A plain lookup by another path treats the entry as stale.
+        await expect(cache.getEpubResult(ref, 'remote:k:1-ABCD1234-v3')).resolves.toBeNull();
+        expect(await db.getDocumentCacheMetadataByKey(1, 'ABCD1234')).toBeNull();
+    });
+
     it.each(['text', 'snapshot'] as const)(
         'does not write payload files for uncacheable %s metadata',
         async (contentKind) => {

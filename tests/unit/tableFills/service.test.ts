@@ -17,6 +17,7 @@ import {
     InstanceTableFills,
     type TableFillDeps,
     type TableFillDocumentRead,
+    type TableFillReadOptions,
 } from "../../../src/services/tableFills/service";
 import { foundDocuments, type RowLookup } from "../../../src/services/tableFills/planner";
 import type { ArtifactRequest } from "@beaver/agent-core/protocol/artifactProtocol";
@@ -451,7 +452,7 @@ describe("a fill", () => {
     it("leaves a row whose document was waiting for OCR not started when the job stops, without paying", async () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
         let waitSignal: AbortSignal | undefined;
-        deps.readDocument = (_id, signal) => new Promise((resolve) => {
+        deps.readDocument = (_id, { signal }) => new Promise((resolve) => {
             waitSignal = signal;
             signal?.addEventListener("abort", () => resolve({ ok: false, code: "no_text_layer", contentKind: "pdf" }));
         });
@@ -479,6 +480,19 @@ describe("a fill", () => {
         expect(state.requests).toHaveLength(0);
         expect(state.table.rows[0].failure?.code).toBe("no_text");
         expect(done?.result?.not_started.stopped).toBeUndefined();
+    });
+
+    it("reads with the job's download budget", async () => {
+        const { fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
+        const seen: TableFillReadOptions[] = [];
+        const read = deps.readDocument;
+        deps.readDocument = async (id, options) => {
+            seen.push(options);
+            return read(id, options);
+        };
+        const { job } = await planAndStart(fills);
+        await fills.wait(job.job_id);
+        expect(seen).toEqual([{ compact: false, jobId: job.job_id, signal: expect.any(AbortSignal) }]);
     });
 
     it("fails a row whose document read throws, so it is reported and retried", async () => {
@@ -559,9 +573,9 @@ describe("exclusions", () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
         const key = (state.table.rows[0].ref as { zotero_key: string }).zotero_key;
         const read = deps.readDocument;
-        deps.readDocument = async (id) => {
+        deps.readDocument = async (id, options) => {
             state.excluded.add(key);
-            return read(id);
+            return read(id, options);
         };
         const { job } = await planAndStart(fills);
         const done = await fills.wait(job.job_id);
@@ -575,9 +589,9 @@ describe("exclusions of a document", () => {
     it("never sends a document whose library was excluded, even when the row's is not", async () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
         const read = deps.readDocument;
-        deps.readDocument = async (id) => {
+        deps.readDocument = async (id, options) => {
             state.excluded.add("u-PDFa");
-            return read(id);
+            return read(id, options);
         };
         const { job } = await planAndStart(fills);
         await fills.wait(job.job_id);
@@ -840,13 +854,13 @@ describe("edits during a fill", () => {
     it("sends nothing for a row removed while its document was being read", async () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] }), itemRow("b", { documents: ["u-PDFb"] })]);
         const read = deps.readDocument;
-        deps.readDocument = async (id) => {
+        deps.readDocument = async (id, options) => {
             if (id === "u-PDFa") {
                 const edited = applyMutations(state.table, [{ op: "remove_rows", rows: ["a"] }]);
                 if (!edited.ok) throw new Error(edited.error.message);
                 state.table = edited.spec;
             }
-            return read(id);
+            return read(id, options);
         };
         const { job } = await planAndStart(fills);
         const done = await fills.wait(job.job_id);
@@ -1101,12 +1115,12 @@ describe("failed requests", () => {
         let excluded = false;
         deps.writeRefusal = () => (excluded ? "library_excluded" : null);
         const read = deps.readDocument;
-        deps.readDocument = async (documentId) => {
+        deps.readDocument = async (documentId, options) => {
             if (documentId === "u-PDFr1") {
                 excluded = true;
                 throw new Error("DocumentAccessRevokedError: Document access was revoked");
             }
-            return read(documentId);
+            return read(documentId, options);
         };
         const { job } = await planAndStart(fills);
         const done = await fills.wait(job.job_id);

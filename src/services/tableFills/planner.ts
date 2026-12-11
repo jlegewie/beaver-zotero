@@ -52,7 +52,7 @@ export interface DocumentCandidate {
     kind: RowDocumentKind;
     /** Zotero's primary attachment of the item. */
     primary: boolean;
-    /** Its file is not on this computer, and Zotero cannot download it. */
+    /** Its file is not on this computer, and a read could neither read it remotely nor download it. */
     missing?: boolean;
 }
 

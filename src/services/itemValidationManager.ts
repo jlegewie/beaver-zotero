@@ -6,6 +6,7 @@ import {
 } from './documentExtraction/attachmentInfoBatch';
 import type { AttachmentInfo, ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import { effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
+import { isMissingFileStatusCode } from '@beaver/agent-core/types/zotero';
 import { parseItemReference } from '../utils/libraryIdentity';
 import { scanReasonText } from './ocr/ocrOnRead';
 import { getParentItemAsync, isInTrashAsync } from '../utils/zoteroDataLoading';
@@ -191,11 +192,7 @@ export function resultFromAttachmentInfo(
             );
         }
     }
-    if (
-        info.status_code === 'file_not_local'
-        || info.status_code === 'file_not_local_remote'
-        || info.status_code === 'file_too_large'
-    ) {
+    if (isMissingFileStatusCode(info.status_code) || info.status_code === 'file_too_large') {
         return blockedResult(reasonFromAttachmentInfo(info) || 'Attachment is not available to Beaver', base);
     }
     if (info.content_kind === 'image' && !options.supportsVision) {

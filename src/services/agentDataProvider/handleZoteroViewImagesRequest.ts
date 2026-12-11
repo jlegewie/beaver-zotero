@@ -8,6 +8,7 @@
  * (length 1 for image attachments).
  */
 
+import type { AgentReadOptions } from '../documentExtraction/fileDownload';
 import { isWorkerAbortError } from '../../beaver-extract/MuPDFWorkerClient';
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 
@@ -55,13 +56,14 @@ import {
     createTimeoutController,
 } from './timeout';
 import {
+    clampPageMaxDimension,
     DEFAULT_MAX_IMAGE_DIMENSION,
     HARD_MAX_IMAGE_DIMENSION,
     isImageDecodeError,
     MAX_OUTPUT_IMAGE_BYTES,
-    MAX_PAGE_IMAGE_DIMENSION,
     isUnsupportedImageFormatError,
     processImageBytes,
+    resolvePdfPageImageFormat,
     uint8ToBase64,
 } from '../images/imageProcessing';
 
@@ -175,7 +177,8 @@ async function resolveViewTarget(
  * Handle zotero_view_images_request event.
  */
 export async function handleZoteroViewImagesRequest(
-    request: WSZoteroViewImagesRequest
+    request: WSZoteroViewImagesRequest,
+    options: AgentReadOptions = {},
 ): Promise<WSZoteroViewImagesResponse> {
     const {
         attachment,
@@ -340,11 +343,14 @@ export async function handleZoteroViewImagesRequest(
                 attachment: targetRef,
                 pages,
                 dpi: dpi ?? undefined,
-                format: format === 'jpeg' ? 'jpeg' : 'png',
+                format: resolvePdfPageImageFormat(format),
                 jpeg_quality: jpeg_quality ?? undefined,
+                ...(max_width != null ? { max_width } : {}),
+                ...(max_height != null ? { max_height } : {}),
                 skip_local_limits: skip_local_limits ?? false,
                 timeout_seconds,
-            });
+            }, options);
+            const pdfDownload = pdfResponse.file_download ? { file_download: pdfResponse.file_download } : {};
 
             if (pdfResponse.error) {
                 return {
@@ -356,6 +362,7 @@ export async function handleZoteroViewImagesRequest(
                     ...(pdfResponse.worker_diagnostics
                         ? { worker_diagnostics: pdfResponse.worker_diagnostics }
                         : {}),
+                    ...pdfDownload,
                 };
             }
 
@@ -378,6 +385,7 @@ export async function handleZoteroViewImagesRequest(
                 total_pages: pdfResponse.total_pages,
                 ...(parentItem ? { parent_item: parentItem } : {}),
                 ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                ...pdfDownload,
             };
         }
 
@@ -391,13 +399,17 @@ export async function handleZoteroViewImagesRequest(
             format: format ?? 'auto',
             jpeg_quality: jpeg_quality ?? undefined,
             timeout_seconds,
-        });
+        }, options);
+        const imageDownload = imageResponse.file_download ? { file_download: imageResponse.file_download } : {};
 
         if (imageResponse.error || !imageResponse.image) {
-            return errorResponse(
-                imageResponse.error ?? `Failed to process image for ${requestKey}.`,
-                imageResponse.error_code ?? 'image_processing_failed',
-            );
+            return {
+                ...errorResponse(
+                    imageResponse.error ?? `Failed to process image for ${requestKey}.`,
+                    imageResponse.error_code ?? 'image_processing_failed',
+                ),
+                ...imageDownload,
+            };
         }
 
         return {
@@ -415,6 +427,7 @@ export async function handleZoteroViewImagesRequest(
             total_pages: null,
             ...(parentItem ? { parent_item: parentItem } : {}),
             ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+            ...imageDownload,
         };
 
     } catch (error) {
@@ -637,9 +650,9 @@ async function handleExternalFileViewRequest(
             options: {
                 scale: 1.0,
                 dpi: dpi ?? 0,
-                format: format === 'jpeg' ? 'jpeg' : 'png',
+                format: resolvePdfPageImageFormat(format),
                 jpegQuality: jpeg_quality ?? 85,
-                maxDimension: MAX_PAGE_IMAGE_DIMENSION,
+                maxDimension: clampPageMaxDimension(max_width, max_height),
             },
         }, signal);
         throwIfTimedOut('pdf_render');

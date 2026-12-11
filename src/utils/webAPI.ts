@@ -221,8 +221,28 @@ async function downloadFromZFS(item: Zotero.Item, options?: DownloadOptions): Pr
         ? `${baseApiUrl}groups/${item.library.id}/items/${item.key}/file`
         : `${baseApiUrl}users/${userID}/items/${item.key}/file`;
     
+    // ZFS stores some files as a ZIP of the attachment directory (every
+    // imported `text/*` attachment, i.e. all snapshots, single-file or not).
+    // The API says so in `Zotero-File-Compressed` on its redirect to storage;
+    // the storage response itself does not carry it. Magic bytes cannot tell
+    // either, since an EPUB is a ZIP stored as is.
+    let compressed = false;
+    const notificationCallbacks = {
+        asyncOnChannelRedirect(oldChannel: any, _newChannel: any, _flags: number, callback: any) {
+            try {
+                oldChannel.QueryInterface(Ci.nsIHttpChannel);
+                // Throws when the header is absent, as on a redirect within storage
+                compressed = oldChannel.getResponseHeader('Zotero-File-Compressed') === 'Yes';
+            } catch {
+                // Not the API's redirect: keep what it said.
+            }
+            callback.onRedirectVerifyCallback(Cr.NS_OK);
+        },
+    };
+
     const httpOptions: Record<string, any> = {
         errorDelayIntervals: options?.errorDelayIntervals ?? [500, 1500, 3000],
+        notificationCallbacks,
     };
     if (options?.timeout != null) httpOptions.timeout = options.timeout;
 
@@ -246,7 +266,7 @@ async function downloadFromZFS(item: Zotero.Item, options?: DownloadOptions): Pr
             throw new Error("Downloaded file is empty");
         }
 
-        return data;
+        return compressed ? await extractFileFromZip(data, item) : data;
     } catch (e: any) {
         handleDownloadError(e, 'ZFS');
     }
@@ -303,69 +323,97 @@ async function downloadFromWebDAV(item: Zotero.Item, options?: DownloadOptions):
     }
 }
 
+/** A file entry of a synced attachment ZIP, with its path as Zotero would extract it. */
+interface AttachmentZipEntry {
+    /** Entry name inside the ZIP. */
+    name: string;
+    /** Path relative to the attachment directory. */
+    path: string;
+}
+
 /**
- * Extracts a file from a ZIP archive into memory
+ * Picks the attachment's own file from a synced attachment ZIP, by the rules
+ * Zotero applies when it unpacks one into storage: `.zotero*` entries are
+ * skipped, the entry whose path equals the attachment filename is the file,
+ * and a ZIP with a single remaining file holds the attachment whatever its
+ * name. Returns null when none of these identifies the file.
+ */
+function selectAttachmentZipEntry(
+    entries: AttachmentZipEntry[],
+    attachmentFilename: string | null,
+): string | null {
+    const files = entries.filter(entry => !entry.path.startsWith('.zotero'));
+    const match = attachmentFilename
+        ? files.find(entry => entry.path === attachmentFilename)
+        : undefined;
+    if (match) return match.name;
+    return files.length === 1 ? files[0].name : null;
+}
+
+/**
+ * Extracts the attachment's file from a synced attachment ZIP (WebDAV, or a
+ * compressed ZFS file) into memory. Other entries, such as the resource files
+ * of a multi-file snapshot, are not read.
  * @param zipData The ZIP file data
  * @param item The Zotero item (used to get the expected filename)
  * @returns The extracted file data
  */
 async function extractFileFromZip(zipData: Uint8Array, item: Zotero.Item): Promise<Uint8Array> {
-    // Write ZIP to temp file for extraction (required by nsIZipReader)
-    const tempZipPath = PathUtils.join(Zotero.getTempDirectory().path, `${item.key}_temp.zip`);
-    
+    // nsIZipReader reads from a file. The name is unique so that concurrent
+    // reads of the same attachment do not share a temp file.
+    const tempBase = PathUtils.join(
+        Zotero.getTempDirectory().path,
+        `beaver-zip-${item.key}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    const tempZipPath = `${tempBase}.zip`;
+    const tempEntryPath = `${tempBase}.entry`;
+
     try {
         await IOUtils.write(tempZipPath, zipData);
 
-        // Create and open ZIP reader
         // @ts-ignore - nsIZipReader is available in Zotero/Firefox
         const zipReader = Components.classes["@mozilla.org/libjar/zip-reader;1"]
             .createInstance(Components.interfaces.nsIZipReader);
-        
         zipReader.open(Zotero.File.pathToFile(tempZipPath));
 
         try {
-            // Find the entry to extract - prefer the expected filename, fallback to first entry
+            const entries: AttachmentZipEntry[] = [];
+            const names = zipReader.findEntries(null);
+            while (names.hasMore()) {
+                const name: string = names.getNext();
+                if (zipReader.getEntry(name).isDirectory) continue;
+                // Zotero reads a name ending in `%ZB64` as a base64-encoded path
+                const path = name.endsWith('%ZB64')
+                    ? Zotero.Utilities.Internal.Base64.decode(name.slice(0, -'%ZB64'.length))
+                    : name;
+                entries.push({ name, path });
+            }
+
             const expectedFilename = safeAttachmentFilename(item);
-            let entryName: string;
-            
-            if (expectedFilename && zipReader.hasEntry(expectedFilename)) {
-                entryName = expectedFilename;
-            } else {
-                // Get first entry from the zip
-                const entries = zipReader.findEntries(null);
-                if (!entries.hasMore()) {
-                    throw new Error("ZIP archive is empty");
-                }
-                entryName = entries.getNext();
-                logger(`extractFileFromZip: Expected filename '${expectedFilename}' not found, using '${entryName}'`, 3);
+            const entryName = selectAttachmentZipEntry(entries, expectedFilename);
+            if (!entryName) {
+                throw new Error(
+                    `ZIP archive has no entry for the attachment file (${entries.length} files)`,
+                );
             }
-
-            // Read the entry into memory
-            const inputStream = zipReader.getInputStream(entryName);
-            // @ts-ignore - nsIBinaryInputStream is available in Zotero/Firefox
-            const binaryInputStream = Components.classes["@mozilla.org/binaryinputstream;1"]
-                .createInstance(Components.interfaces.nsIBinaryInputStream);
-            binaryInputStream.setInputStream(inputStream);
-
-            const available = binaryInputStream.available();
-            if (available === 0) {
-                throw new Error("Extracted file is empty");
-            }
-
-            const bytes = binaryInputStream.readByteArray(available);
-            
-            return new Uint8Array(bytes);
-
+            zipReader.extract(entryName, Zotero.File.pathToFile(tempEntryPath));
         } finally {
             zipReader.close();
         }
 
+        const data = await IOUtils.read(tempEntryPath);
+        if (data.length === 0) {
+            throw new Error("Extracted file is empty");
+        }
+        return data;
+
     } finally {
-        // Clean up temp file
-        try {
-            await IOUtils.remove(tempZipPath);
-        } catch (cleanupError) {
-            logger(`extractFileFromZip: Failed to clean up temp file: ${cleanupError}`, 3);
+        for (const path of [tempZipPath, tempEntryPath]) {
+            try {
+                await IOUtils.remove(path, { ignoreAbsent: true });
+            } catch (cleanupError) {
+                logger(`extractFileFromZip: Failed to clean up temp file: ${cleanupError}`, 3);
+            }
         }
     }
 }

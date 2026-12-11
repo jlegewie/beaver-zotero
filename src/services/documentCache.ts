@@ -113,6 +113,18 @@ export interface DocumentCacheItemRef {
     key: string;
 }
 
+export interface SourceLookupOptions {
+    /**
+     * Miss without discarding an entry cached from another path, such as the
+     * local file a remote-identity lookup does not match.
+     */
+    keepOtherSource?: boolean;
+}
+
+export interface DomResultLookupOptions extends SourceLookupOptions {
+    maxSourceSizeBytes?: number;
+}
+
 export interface DocumentCacheSourceIdentity {
     filePath: string;
     fileSignature: FileSignature;
@@ -286,14 +298,19 @@ export class DocumentCache {
         this.payloadCacheDir = cacheDir.path;
     }
 
-    /** Get fresh metadata for the current effective file path. */
+    /**
+     * Get fresh metadata for the current effective file path. An entry cached
+     * from another path is discarded, unless `keepOtherSource` is set.
+     */
     async getMetadata(
         ref: DocumentRef,
         filePath: string,
+        options?: SourceLookupOptions,
     ): Promise<DocumentCacheMetadata | null> {
         try {
             let record = await this.db.getDocumentCacheMetadataByKey(ref.libraryId, ref.zoteroKey);
             if (!record) return null;
+            if (options?.keepOtherSource && record.filePath !== filePath) return null;
 
             if (await this.isMetadataStale(record, filePath)) {
                 const retained = await this.retainProtectedSource(ref, record, filePath);
@@ -536,11 +553,11 @@ export class DocumentCache {
         filePath: string,
         kind: 'epub' | 'snapshot',
         validate: (parsed: unknown) => T,
-        options?: { maxSourceSizeBytes?: number },
+        options?: DomResultLookupOptions,
     ): Promise<T | null> {
         try {
             const payloadKind: PayloadKind = 'structured';
-            const metadata = await this.getMetadata(ref, filePath);
+            const metadata = await this.getMetadata(ref, filePath, options);
             if (!metadata) return null;
             if (options?.maxSourceSizeBytes != null && metadata.sourceSizeBytes > options.maxSourceSizeBytes) {
                 return null;
@@ -564,6 +581,8 @@ export class DocumentCache {
 
             const payload = await this.db.getDocumentCachePayload(ref.libraryId, ref.zoteroKey, payloadKind);
             if (!payload) return null;
+            // A concurrent read may have replaced the entry since its metadata was read.
+            if (options?.keepOtherSource && payload.sourceFilePath !== filePath) return null;
 
             if (!this.isPayloadRowFresh(payload, metadata, payloadKind)) {
                 await this.deletePayload(payload);
@@ -627,7 +646,7 @@ export class DocumentCache {
     getEpubResult(
         ref: DocumentRef,
         filePath: string,
-        options?: { maxSourceSizeBytes?: number },
+        options?: DomResultLookupOptions,
     ): Promise<EpubDocument | null> {
         return this.getDomDocumentResult(ref, filePath, 'epub', validateEpubDocument, options);
     }
@@ -636,7 +655,7 @@ export class DocumentCache {
     getSnapshotResult(
         ref: DocumentRef,
         filePath: string,
-        options?: { maxSourceSizeBytes?: number },
+        options?: DomResultLookupOptions,
     ): Promise<SnapshotDocument | null> {
         return this.getDomDocumentResult(ref, filePath, 'snapshot', validateSnapshotDocument, options);
     }

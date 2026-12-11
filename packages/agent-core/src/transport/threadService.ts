@@ -295,7 +295,7 @@ export class ThreadService extends ApiService {
         if (includeOtherCount) {
             params.set('include_other_count', 'true');
         }
-        return this.get<PaginatedThreadsResponse>(`/api/v1/threads/paginated?${params.toString()}`);
+        return this.get<PaginatedThreadsResponse>(`/api/v1/threads/paginated?${params.toString()}`, { etagCache: true });
     }
 
     /**
@@ -385,7 +385,7 @@ export class ThreadService extends ApiService {
         const params = new URLSearchParams({ limit: String(limit) });
         appendInstanceScopeParams(params, scope);
         appendAgentScopeParam(params);
-        return this.get<ThreadModel[]>(`/api/v1/threads/starred?${params.toString()}`);
+        return this.get<ThreadModel[]>(`/api/v1/threads/starred?${params.toString()}`, { etagCache: true });
     }
 
     /**

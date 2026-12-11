@@ -338,6 +338,13 @@ export const FileStatusCode = {
     UnsupportedFileType: 'unsupported_file_type',
     FileNotLocal: 'file_not_local',
     FileNotLocalRemote: 'file_not_local_remote',
+    // Why a file is not on this computer, when Beaver can tell. Each one is a
+    // `file_not_local` case with its own fix for the user.
+    LinkedFileMissing: 'linked_file_missing',
+    FileNotOnServer: 'file_not_on_server',
+    FileSyncDisabled: 'file_sync_disabled',
+    GroupFileSyncDisabled: 'group_file_sync_disabled',
+    DownloadFailed: 'download_failed',
     PdfEncrypted: 'pdf_encrypted',
     PdfInvalid: 'pdf_invalid',
     PdfNeedsOcr: 'pdf_needs_ocr',
@@ -350,6 +357,21 @@ export const FileStatusCode = {
     EpubInvalid: 'epub_invalid',
 } as const;
 export type FileStatusCodeValue = typeof FileStatusCode[keyof typeof FileStatusCode];
+
+const MISSING_FILE_STATUS_CODES: ReadonlySet<string> = new Set<FileStatusCodeValue>([
+    FileStatusCode.FileNotLocal,
+    FileStatusCode.FileNotLocalRemote,
+    FileStatusCode.LinkedFileMissing,
+    FileStatusCode.FileNotOnServer,
+    FileStatusCode.FileSyncDisabled,
+    FileStatusCode.GroupFileSyncDisabled,
+    FileStatusCode.DownloadFailed,
+]);
+
+/** True for the status codes of a file that is not on this computer. */
+export function isMissingFileStatusCode(code: string | null | undefined): boolean {
+    return !!code && MISSING_FILE_STATUS_CODES.has(code);
+}
 
 /** Attachment data with sync status information */
 export interface AttachmentDataWithStatus {

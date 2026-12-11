@@ -4,7 +4,7 @@
  * These tests exercise the real SQL (via SQLite in MockDBConnection)
  * against a seeded minimal Zotero schema. Tests cover:
  *   - exact-match title fast path
- *   - keyword LIKE fallback
+ *   - keyword scan fallback
  *   - DOI / ISBN identifier match
  *   - phase ordering (Phase 2 skips items already matched by Phase 1)
  *   - no-match fuzzy rejection (DOI conflict, year drift, creator mismatch)
@@ -93,7 +93,7 @@ describe('batchFindExistingReferences — exact-match title fast path', () => {
         expect(timing.matches_by_identifier).toBe(0);
     });
 
-    it('still runs the LIKE scan when 2a finds a candidate — Phase 3 may reject 2a', async () => {
+    it('still runs the keyword scan when 2a finds a candidate — Phase 3 may reject 2a', async () => {
         // Regression: 2a used to populate a "resolved" set that suppressed 2b
         // for that normalized title, even when the 2a candidate was wrong.
         // See reviewer note: two DB items share a normalized title; the
@@ -114,10 +114,10 @@ describe('batchFindExistingReferences — exact-match title fast path', () => {
         const { results } = await batchFindExistingReferences(items, [1]);
 
         expect(results[0].item).not.toBeNull();
-        expect(countSqlCalls('LOWER(title_val.value) LIKE')).toBeGreaterThan(0);
+        expect(countSqlCalls('instr(folded_title')).toBeGreaterThan(0);
     });
 
-    it('falls back to LIKE when the input title differs only in case', async () => {
+    it('falls back to the keyword scan when the input title differs only in case', async () => {
         // Mixed-case DB title, lowercase input → BINARY exact miss.
         await seedZoteroItem(conn, ctx, {
             title: 'NeuroScience',
@@ -128,11 +128,11 @@ describe('batchFindExistingReferences — exact-match title fast path', () => {
         const { results } = await batchFindExistingReferences(items, [1]);
 
         expect(results[0].item).not.toBeNull();
-        expect(countSqlCalls('LOWER(title_val.value) LIKE')).toBeGreaterThan(0);
+        expect(countSqlCalls('instr(folded_title')).toBeGreaterThan(0);
     });
 });
 
-describe('batchFindExistingReferences — keyword LIKE fallback', () => {
+describe('batchFindExistingReferences — keyword scan fallback', () => {
     it('matches across diacritic variants', async () => {
         await seedZoteroItem(conn, ctx, {
             title: 'Études sur la Psychologie',
@@ -144,6 +144,22 @@ describe('batchFindExistingReferences — keyword LIKE fallback', () => {
         const { results } = await batchFindExistingReferences(items, [1]);
 
         expect(results[0].item).not.toBeNull();
+    });
+
+    it('matches each title of a batch whose stored casing differs', async () => {
+        await seedZoteroItem(conn, ctx, { title: 'MACHINE Learning Basics', creators: ['Ng'] });
+        await seedZoteroItem(conn, ctx, { title: 'deep REINFORCEMENT learning', creators: ['Sutton'] });
+
+        const items = [
+            makeItem('a', { title: 'Machine Learning Basics', creators: ['Ng'] }),
+            makeItem('b', { title: 'Deep Reinforcement Learning', creators: ['Sutton'] }),
+            makeItem('c', { title: 'Unrelated Monograph', creators: ['Nobody'] }),
+        ];
+        const { results } = await batchFindExistingReferences(items, [1]);
+
+        expect(results.find(r => r.id === 'a')?.item).not.toBeNull();
+        expect(results.find(r => r.id === 'b')?.item).not.toBeNull();
+        expect(results.find(r => r.id === 'c')?.item).toBeNull();
     });
 });
 

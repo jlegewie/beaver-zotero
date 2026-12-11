@@ -186,6 +186,20 @@ export interface WSPartEvent extends WSBaseEvent {
     part: TextPart | ThinkingPart | ToolCallPart;
 }
 
+/**
+ * Incremental delta for a streaming text or thinking part.
+ * Emitted instead of full accumulated `WSPartEvent` snapshots when the client
+ * declares `CLIENT_FEATURES.STREAMING_DELTAS`.
+ */
+export interface WSPartDeltaEvent extends WSBaseEvent {
+    event: 'part_delta';
+    run_id: string;
+    message_index: number;
+    part_index: number;
+    part_kind: 'text' | 'thinking';
+    content_delta: string;
+}
+
 /** Tool return event for tool execution results */
 export interface WSToolReturnEvent extends WSBaseEvent {
     event: 'tool_return';
@@ -209,6 +223,19 @@ export interface WSToolCallArgsStreamEvent extends WSBaseEvent {
     tool_call_id: string;
     tool_name: string;
     args: Record<string, any>;
+}
+
+/**
+ * Incremental delta for streaming tool call arguments.
+ * `set` replaces keys; `append` appends string suffixes to existing string keys.
+ */
+export interface WSToolCallArgsDeltaEvent extends WSBaseEvent {
+    event: 'tool_call_args_delta';
+    run_id: string;
+    tool_call_id: string;
+    tool_name: string;
+    set?: Record<string, any>;
+    append?: Record<string, string>;
 }
 
 /**
@@ -526,6 +553,10 @@ export interface WSZoteroAttachmentPageImagesRequest extends WSBaseEvent {
     format?: 'png' | 'jpeg';
     /** JPEG quality (1-100), only used for format="jpeg". Default: 85 */
     jpeg_quality?: number;
+    /** Optional max width in pixels for rendered pages (clamped to hard cap). */
+    max_width?: number;
+    /** Optional max height in pixels for rendered pages (clamped to hard cap). */
+    max_height?: number;
     /** Skip caller-specific soft limits. Beaver's hard caps still apply. Default: false */
     skip_local_limits?: boolean;
     /**
@@ -1263,6 +1294,28 @@ export interface WSDocumentTimings {
     diagnostics_wait_ms?: number;
 }
 
+/**
+ * How a read fetched a file that was not on this computer by downloading it
+ * into Zotero's storage first (Zotero's own on-demand download). Sent on the
+ * read response, success or error, only when a download was attempted.
+ */
+export interface WSFileDownloadReport {
+    /**
+     * `downloaded`: the file is now on this computer. `not_on_server`: remote
+     * storage has no copy. `failed`: the download failed. `timed_out`: still
+     * downloading when the read stopped waiting. `unavailable`: Zotero could
+     * not start a download (offline, not signed in, WebDAV not verified).
+     * `limit_reached`: the run already downloaded its share of files.
+     */
+    outcome: 'downloaded' | 'not_on_server' | 'failed' | 'timed_out' | 'unavailable' | 'limit_reached';
+    /** Zotero had marked the file as available in remote storage before the attempt. */
+    flagged: boolean;
+    library_type: 'user' | 'group' | 'publications' | 'feed';
+    storage_mode: 'zfs' | 'webdav';
+    /** Time the read waited for the download. */
+    duration_ms?: number;
+}
+
 export interface WSZoteroDocumentResponse {
     type: 'zotero_document';
     request_id: string;
@@ -1296,6 +1349,7 @@ export interface WSZoteroDocumentResponse {
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Where the request spent its time in the plugin (PDF success responses). */
     timings?: WSDocumentTimings | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment page image rendering failures */
@@ -1337,6 +1391,7 @@ export interface WSZoteroAttachmentPageImagesResponse {
     error_code?: AttachmentPageImagesErrorCode | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment image failures */
@@ -1392,6 +1447,7 @@ export interface WSZoteroAttachmentImageResponse {
     error?: string | null;
     /** Error code for programmatic handling */
     error_code?: AttachmentImageErrorCode | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for unified view-images failures */
@@ -1451,6 +1507,7 @@ export interface WSZoteroViewImagesResponse {
     error_code?: ViewImagesErrorCode | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment search failures */
@@ -3006,9 +3063,11 @@ export type WSEvent =
     | WSReadyEvent
     | WSRequestAckEvent
     | WSPartEvent
+    | WSPartDeltaEvent
     | WSToolReturnEvent
     | WSToolCallProgressEvent
     | WSToolCallArgsStreamEvent
+    | WSToolCallArgsDeltaEvent
     | WSRunCompleteEvent
     | WSRunCitationsEvent
     | WSStreamingDoneEvent
@@ -3413,6 +3472,12 @@ export const CLIENT_FEATURES = {
      * without it keeps `organize_items`.
      */
     ITEM_CHANGE_MAPS: 'item_change_maps',
+    /**
+     * Client handles `part_delta` and `tool_call_args_delta` incremental
+     * WebSocket events instead of cumulative `part` / `tool_call_args_stream`
+     * snapshots on every token.
+     */
+    STREAMING_DELTAS: 'streaming_deltas',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */
@@ -3881,6 +3946,12 @@ export interface WSCallbacks {
     onPart: (event: WSPartEvent) => void | Promise<void>;
 
     /**
+     * Called when an incremental text or thinking part delta is received.
+     * Optional for clients that do not declare `CLIENT_FEATURES.STREAMING_DELTAS`.
+     */
+    onPartDelta?: (event: WSPartDeltaEvent) => void;
+
+    /**
      * Called when a tool return event is received.
      * May be async to process tool return results.
      * @param event The tool return event with run_id, message_index, and part data
@@ -3898,6 +3969,12 @@ export interface WSCallbacks {
      * @param event The tool call args stream event with partially-parsed arguments
      */
     onToolCallArgsStream: (event: WSToolCallArgsStreamEvent) => void;
+
+    /**
+     * Called when incremental streaming tool call argument deltas are received.
+     * Optional for clients that do not declare `CLIENT_FEATURES.STREAMING_DELTAS`.
+     */
+    onToolCallArgsDelta?: (event: WSToolCallArgsDeltaEvent) => void;
 
     /**
      * Called when the agent run completes.

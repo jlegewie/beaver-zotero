@@ -341,7 +341,8 @@ async function handleAttachmentDocumentHttpRequest(request: any) {
         timeout_seconds: request.timeout_seconds,
     };
 
-    const response = await handleZoteroDocumentRequest(wsRequest);
+    // Downloads into Zotero's storage only when the caller names a run to count them against.
+    const response = await handleZoteroDocumentRequest(wsRequest, { fileDownloadRunId: request.file_download_run_id });
 
     return {
         resolved_attachment: response.resolved_attachment,
@@ -352,6 +353,7 @@ async function handleAttachmentDocumentHttpRequest(request: any) {
         total_pages: response.total_pages,
         error: response.error,
         error_code: response.error_code,
+        file_download: response.file_download ?? null,
     };
 }
 
@@ -370,7 +372,7 @@ async function handleAttachmentPageImagesHttpRequest(request: any) {
         timeout_seconds: request.timeout_seconds,
     };
     
-    const response = await handleZoteroAttachmentPageImagesRequest(wsRequest);
+    const response = await handleZoteroAttachmentPageImagesRequest(wsRequest, { fileDownloadRunId: request.file_download_run_id });
     
     return {
         attachment: response.attachment,
@@ -378,6 +380,7 @@ async function handleAttachmentPageImagesHttpRequest(request: any) {
         total_pages: response.total_pages,
         error: response.error,
         error_code: response.error_code,
+        file_download: response.file_download ?? null,
     };
 }
 

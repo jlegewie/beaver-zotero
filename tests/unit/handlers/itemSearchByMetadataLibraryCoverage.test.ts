@@ -21,12 +21,16 @@ vi.mock('../../../src/utils/zoteroSerializers', () => ({
 
 const mocks = vi.hoisted(() => ({
     searchItemsByMetadata: vi.fn(),
+    searchItemIDsByMetadataInLibraries: vi.fn(),
+    loadMetadataMatches: vi.fn(),
     getSearchableLibraryIds: vi.fn(() => [3, 1]),
     resolveLibrariesFilter: vi.fn(() => ({ libraryIds: [3, 1], unresolved: [], excluded: [] })),
     resolveTagsFilter: vi.fn(async () => ({ tags: [], unresolved: [] })),
 }));
 const {
     searchItemsByMetadata,
+    searchItemIDsByMetadataInLibraries,
+    loadMetadataMatches,
     getSearchableLibraryIds,
     resolveLibrariesFilter,
     resolveTagsFilter,
@@ -34,6 +38,8 @@ const {
 
 vi.mock('../../../src/utils/searchTools', () => ({
     searchItemsByMetadata: mocks.searchItemsByMetadata,
+    searchItemIDsByMetadataInLibraries: mocks.searchItemIDsByMetadataInLibraries,
+    loadMetadataMatches: mocks.loadMetadataMatches,
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
@@ -66,6 +72,14 @@ function hits(libraryID: number, count: number) {
     return Array.from({ length: count }, (_, i) => searchHit(libraryID, i));
 }
 
+/** Make the shared search find `count` items in each library. */
+function matchCounts(counts: Record<number, number>) {
+    searchItemIDsByMetadataInLibraries.mockResolvedValue(new Map(
+        Object.entries(counts).map(([libraryID, count]) =>
+            [Number(libraryID), hits(Number(libraryID), count).map((hit) => hit.id)]),
+    ));
+}
+
 beforeEach(() => {
     vi.clearAllMocks();
     getSearchableLibraryIds.mockReturnValue([3, 1]);
@@ -76,14 +90,14 @@ beforeEach(() => {
     vi.mocked(tagsFilterError).mockReturnValue(null);
     const zotero = (globalThis as any).Zotero;
     zotero.Items = { ...(zotero.Items ?? {}), loadDataTypes: vi.fn(async () => {}) };
+    matchCounts({});
+    loadMetadataMatches.mockImplementation(async (ids: number[]) =>
+        ids.map((id) => searchHit(Math.floor(id / 10000), id % 10000)));
 });
 
 describe('handleItemSearchByMetadataRequest library coverage', () => {
-    it('searches every requested library even when the first one fills the search budget', async () => {
-        // Library 3 alone returns more than the per-library budget of (0 + 4) * 2.
-        searchItemsByMetadata.mockImplementation(async (libraryId: number) =>
-            libraryId === 3 ? hits(3, 9) : hits(1, 30)
-        );
+    it('searches every requested library with one shared search', async () => {
+        matchCounts({ 3: 9, 1: 30 });
 
         await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
@@ -92,13 +106,15 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
             limit: 4,
         } as any);
 
-        const searched = searchItemsByMetadata.mock.calls.map((c) => c[0]);
-        expect(searched).toEqual([3, 1]);
+        expect(searchItemIDsByMetadataInLibraries).toHaveBeenCalledTimes(1);
+        expect(searchItemIDsByMetadataInLibraries.mock.calls[0][0]).toEqual([3, 1]);
+        expect(searchItemsByMetadata).not.toHaveBeenCalled();
+        // Each library's matches are loaded, even after library 3 alone
+        // exceeds the per-library budget of (0 + 4) * 2.
+        expect(loadMetadataMatches.mock.calls.map((c) => c[0].length)).toEqual([9, 30]);
     });
 
     it('gives every library the same over-fetch budget', async () => {
-        searchItemsByMetadata.mockResolvedValue([]);
-
         await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
             request_id: 'r2',
@@ -107,13 +123,11 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
             offset: 5,
         } as any);
 
-        const limits = searchItemsByMetadata.mock.calls.map((c) => c[1].limit);
+        const limits = loadMetadataMatches.mock.calls.map((c) => c[1].limit);
         expect(limits).toEqual([30, 30]); // (5 + 10) * 2
     });
 
     it('caps the per-library budget so a deep offset cannot ask for unbounded rows', async () => {
-        searchItemsByMetadata.mockResolvedValue([]);
-
         await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
             request_id: 'r3',
@@ -122,13 +136,11 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
             offset: 5000,
         } as any);
 
-        const limits = searchItemsByMetadata.mock.calls.map((c) => c[1].limit);
+        const limits = loadMetadataMatches.mock.calls.map((c) => c[1].limit);
         expect(limits).toEqual([1000, 1000]);
     });
 
     it('passes a non-positive limit through as unlimited', async () => {
-        searchItemsByMetadata.mockResolvedValue([]);
-
         await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
             request_id: 'r4',
@@ -136,13 +148,11 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
             limit: 0,
         } as any);
 
-        const limits = searchItemsByMetadata.mock.calls.map((c) => c[1].limit);
+        const limits = loadMetadataMatches.mock.calls.map((c) => c[1].limit);
         expect(limits).toEqual([0, 0]);
     });
 
     it('forwards an unset tags_filter as undefined rather than the payload null', async () => {
-        searchItemsByMetadata.mockResolvedValue([]);
-
         await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
             request_id: 'r6',
@@ -151,15 +161,13 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
             limit: 10,
         } as any);
 
-        const tags = searchItemsByMetadata.mock.calls.map((c) => c[1].tags);
-        expect(tags).toEqual([undefined, undefined]);
+        expect(searchItemIDsByMetadataInLibraries.mock.calls[0][1].tags).toBeUndefined();
     });
 
     it('searches for the resolved tag names rather than the requested spelling', async () => {
         // The Zotero search matches tags case-sensitively, so only the stored
         // spelling finds anything.
         resolveTagsFilter.mockResolvedValue({ tags: ['Economics'], unresolved: [] });
-        searchItemsByMetadata.mockResolvedValue([]);
 
         await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
@@ -170,8 +178,7 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         } as any);
 
         expect(resolveTagsFilter).toHaveBeenCalledWith(['economics'], [3, 1]);
-        const tags = searchItemsByMetadata.mock.calls.map((c) => c[1].tags);
-        expect(tags).toEqual([['Economics'], ['Economics']]);
+        expect(searchItemIDsByMetadataInLibraries.mock.calls[0][1].tags).toEqual(['Economics']);
     });
 
     it('reports an unusable tags_filter as an error rather than an empty result', async () => {
@@ -197,7 +204,7 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         expect(res.error_code).toBe('tag_not_found');
         expect(res.error).toContain('did you mean "Economics"');
         // The search must never run unfiltered after an unusable filter.
-        expect(searchItemsByMetadata).not.toHaveBeenCalled();
+        expect(searchItemIDsByMetadataInLibraries).not.toHaveBeenCalled();
     });
 
     it('returns no results rather than dropping a tags_filter that resolved to nothing', async () => {
@@ -215,11 +222,11 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
 
         expect(res.items).toEqual([]);
         expect(res.error).toBeUndefined();
-        expect(searchItemsByMetadata).not.toHaveBeenCalled();
+        expect(searchItemIDsByMetadataInLibraries).not.toHaveBeenCalled();
     });
 
-    it('reports an error when every searched library failed', async () => {
-        searchItemsByMetadata.mockRejectedValue(new Error('boom'));
+    it('reports an error when the search failed', async () => {
+        searchItemIDsByMetadataInLibraries.mockRejectedValue(new Error('boom'));
 
         const res = await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
@@ -232,12 +239,29 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         expect(res.items).toEqual([]);
         expect(res.error_code).toBe('internal_error');
         expect(res.error).toBeTruthy();
+        expect(loadMetadataMatches).not.toHaveBeenCalled();
+    });
+
+    it('reports an error when every library failed to load its matches', async () => {
+        matchCounts({ 3: 1, 1: 1 });
+        loadMetadataMatches.mockRejectedValue(new Error('boom'));
+
+        const res = await handleItemSearchByMetadataRequest({
+            type: 'item_search_by_metadata_request',
+            request_id: 'r7a',
+            author_query: 'Dean',
+            limit: 10,
+        } as any);
+
+        expect(res.items).toEqual([]);
+        expect(res.error_code).toBe('internal_error');
     });
 
     it('returns the libraries that answered when only some failed', async () => {
-        searchItemsByMetadata.mockImplementation(async (libraryId: number) => {
-            if (libraryId === 3) throw new Error('boom');
-            return hits(1, 2);
+        matchCounts({ 3: 1, 1: 2 });
+        loadMetadataMatches.mockImplementation(async (ids: number[]) => {
+            if (ids.some((id) => Math.floor(id / 10000) === 3)) throw new Error('boom');
+            return ids.map((id) => searchHit(1, id % 10000));
         });
 
         const res = await handleItemSearchByMetadataRequest({
@@ -249,6 +273,21 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
 
         expect(res.error).toBeUndefined();
         expect(res.items.map((i: any) => i.item.library_id)).toEqual([1, 1]);
+    });
+
+    it('does not search when no library is searchable', async () => {
+        getSearchableLibraryIds.mockReturnValue([]);
+
+        const res = await handleItemSearchByMetadataRequest({
+            type: 'item_search_by_metadata_request',
+            request_id: 'r8a',
+            title_query: 'the',
+            limit: 10,
+        } as any);
+
+        expect(res.items).toEqual([]);
+        expect(res.error).toBeUndefined();
+        expect(searchItemIDsByMetadataInLibraries).not.toHaveBeenCalled();
     });
 
     it('reports an unusable libraries_filter as an error rather than an empty result', async () => {
@@ -275,34 +314,50 @@ describe('handleItemSearchByMetadataRequest library coverage', () => {
         expect(res.error_code).toBe('library_not_found');
         expect(res.error).toBe('Library not found: "g999999".');
         // The search must never run library-wide after an unusable filter.
-        expect(searchItemsByMetadata).not.toHaveBeenCalled();
+        expect(searchItemIDsByMetadataInLibraries).not.toHaveBeenCalled();
     });
 
     it('searches only the libraries a partially resolvable filter found', async () => {
         resolveLibrariesFilter.mockReturnValue({
-            libraryIds: [1],
+            libraryIds: [3, 1],
             unresolved: ['g999999'],
             excluded: [],
         });
-        searchItemsByMetadata.mockImplementation(async () => hits(1, 2));
+        matchCounts({ 3: 1, 1: 2 });
 
         const res = await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
             request_id: 'r10',
             title_query: 'the',
-            libraries_filter: ['u', 'g999999'],
+            libraries_filter: ['g3', 'u', 'g999999'],
             limit: 10,
         } as any);
 
         expect(res.error).toBeUndefined();
-        expect(searchItemsByMetadata.mock.calls.map((c) => c[0])).toEqual([1]);
+        expect(searchItemIDsByMetadataInLibraries.mock.calls[0][0]).toEqual([3, 1]);
+        expect(res.items).toHaveLength(3);
+    });
+
+    it('keeps the library-scoped search when only one library is searched', async () => {
+        // An unscoped search would cost the same and return every library's IDs.
+        resolveLibrariesFilter.mockReturnValue({ libraryIds: [1], unresolved: [], excluded: [] });
+        searchItemsByMetadata.mockResolvedValue(hits(1, 2));
+
+        const res = await handleItemSearchByMetadataRequest({
+            type: 'item_search_by_metadata_request',
+            request_id: 'r11',
+            title_query: 'the',
+            libraries_filter: ['u'],
+            limit: 10,
+        } as any);
+
+        expect(searchItemIDsByMetadataInLibraries).not.toHaveBeenCalled();
+        expect(searchItemsByMetadata.mock.calls.map((c) => [c[0], c[1].collection_keys])).toEqual([[1, undefined]]);
         expect(res.items).toHaveLength(2);
     });
 
-    it('keeps searching later libraries so their items can fill a later page', async () => {
-        searchItemsByMetadata.mockImplementation(async (libraryId: number) =>
-            libraryId === 3 ? hits(3, 9) : hits(1, 30)
-        );
+    it('keeps loading later libraries so their items can fill a later page', async () => {
+        matchCounts({ 3: 9, 1: 30 });
 
         const res = await handleItemSearchByMetadataRequest({
             type: 'item_search_by_metadata_request',
