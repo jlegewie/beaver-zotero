@@ -215,13 +215,14 @@ export class LibraryAccess {
     }
 
     /**
-     * The paper's link through the connected library. An EZproxy link takes
-     * the DOI's registered target, looked up first if it isn't known yet.
+     * The paper's link through the connected library, from the DOI's
+     * registered target (`libraryArticleLink`), looked up first if it isn't
+     * known yet.
      */
     async articleLink(doi: string): Promise<string | null> {
         const config = this.deps.config();
         if (!config?.confirmed) return null;
-        if (libraryLinkKind(config.prefix) === 'ezproxy' && !this.deps.targetUrl?.(doi)) await this.targetBase(doi);
+        if (!this.deps.targetUrl?.(doi)) await this.targetBase(doi);
         const current = this.deps.config();
         return current?.confirmed ? libraryArticleLink(current.prefix, doi, this.deps.targetUrl?.(doi)) : null;
     }

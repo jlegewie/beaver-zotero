@@ -13,7 +13,7 @@ import {
     type LibraryConfig,
     type LibraryWindow,
 } from '../../../src/services/pdfRecovery/library/access';
-import { asksToConfirmPdf, isArticlePage, isConsentPage, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
+import { asksToConfirmPdf, isArticlePage, isConsentPage, isOpenAthensAccessDenied, libraryPdfLinks, normalizeDoi } from '../../../src/services/pdfRecovery/library/article';
 import {
     OPENATHENS_GATEWAY,
     RedirectChain,
@@ -101,6 +101,17 @@ describe('library link', () => {
         const prefix = 'https://ezproxy.example.edu/login?qurl=';
         expect(libraryArticleLink(prefix, '10.1/x', 'https://www.publisher.com/x?a=1')).toBe(`${prefix}https%3A%2F%2Fwww.publisher.com%2Fx%3Fa%3D1`);
         expect(libraryArticleLink(prefix, '10.1/x', null)).toBe(`${prefix}https%3A%2F%2Fdoi.org%2F10.1%2Fx`);
+    });
+
+    it("sends an Elsevier article to ScienceDirect, whatever site Elsevier's resolver would choose", () => {
+        const target = 'https://linkinghub.elsevier.com/retrieve/pii/S0092867426004605';
+        const article = 'https://www.sciencedirect.com/science/article/pii/S0092867426004605';
+        expect(libraryArticleLink(PREFIX, '10.1016/j.cell.2026.04.025', target)).toBe(`${PREFIX}${encodeURIComponent(article)}`);
+        expect(libraryArticleLink('https://ezproxy.example.edu/login?url=', '10.1016/j.cell.2026.04.025', target))
+            .toBe(`https://ezproxy.example.edu/login?url=${article}`);
+        // Any other resolver address, or none, keeps the DOI link.
+        expect(libraryArticleLink(PREFIX, '10.1016/x', 'https://linkinghub.elsevier.com/retrieve/articleSelectSinglePerm?pii=S1'))
+            .toBe(`${PREFIX}https%3A%2F%2Fdoi.org%2F10.1016%2Fx`);
     });
 
     it("gives an EZproxy server's url= the address unencoded, as its starting point links do", () => {
@@ -601,6 +612,71 @@ describe('article page', () => {
             `https://journals.example.org/doi/pdf/${DOI}?download=true`,
             `https://journals.example.org/doi/pdfdirect/${DOI}?download=true`,
         ]);
+    });
+
+    it("builds ScienceDirect's file link from the page's download data, on the proxy when it is proxied", () => {
+        const data = '<script>window.__PRELOADED_STATE__ = {"article":{"pdfDownload":{"isPdfFullText":false,"urlMetadata":{"queryParams":{"md5":"aa87bd","pid":"1-s2.0-S0049089X06000135-main.pdf"},"pii":"S0049089X06000135","pdfExtension":"/pdfft","path":"science/article/pii"}}}}</script>';
+        expect(libraryPdfLinks(page('https://www.sciencedirect.com/science/article/pii/S0049089X06000135', data), OA)[0])
+            .toBe('https://www.sciencedirect.com/science/article/pii/S0049089X06000135/pdfft?md5=aa87bd&pid=1-s2.0-S0049089X06000135-main.pdf');
+        const ez = ezproxyGateway('ezproxy.lib.example.edu');
+        expect(libraryPdfLinks(page('https://www-sciencedirect-com.ezproxy.lib.example.edu/science/article/pii/S0049089X06000135', data), ez)[0])
+            .toBe('https://www-sciencedirect-com.ezproxy.lib.example.edu/science/article/pii/S0049089X06000135/pdfft?md5=aa87bd&pid=1-s2.0-S0049089X06000135-main.pdf');
+        // A page without it has no file link of its own.
+        expect(libraryPdfLinks(page('https://www.sciencedirect.com/science/article/pii/S1', '<p>Abstract</p>'), OA)).toEqual([]);
+    });
+
+    it("builds IEEE Xplore's, APA PsycNet's and Project MUSE's file links from the article's address", () => {
+        expect(libraryPdfLinks(page('https://ieeexplore.ieee.org/document/4160265/', '<p>Abstract</p>'), OA))
+            .toEqual(['https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber=4160265&ref=']);
+        expect(libraryPdfLinks(page('https://psycnet.apa.org/record/2021-98816-001?doi=1', '<p>Abstract</p>'), OA))
+            .toEqual(['https://psycnet.apa.org/fulltext/2021-98816-001.pdf']);
+        expect(libraryPdfLinks(page('https://muse.jhu.edu/pub/1/article/907693', '<p>Abstract</p>'), OA))
+            .toEqual(['https://muse.jhu.edu/article/907693/pdf']);
+        // Another page on the same site.
+        expect(libraryPdfLinks(page('https://ieeexplore.ieee.org/search/searchresult.jsp', '<p>Results</p>'), OA)).toEqual([]);
+        expect(libraryPdfLinks(page('https://psycnet.apa.org/buy/2021-98816-001', '<p>Buy</p>'), OA)).toEqual([]);
+    });
+
+    it("takes Ingenta Edify's file form and a journal's /pdf/<doi> link", () => {
+        const annual = '<form method="POST" action="/deliver/fulltext/clinpsy/18/1/annurev-clinpsy-1.pdf?itemId=%2Fcontent%2Fjournals%2F10.1146%2Fannurev-clinpsy-1&amp;mimeType=pdf&amp;containerItemId=content/journals/clinpsy"></form>'
+            + '<a href="/deliver/fulltext/clinpsy/18/1/annurev-clinpsy-1.html?itemId=x&amp;mimeType=html">HTML</a>';
+        expect(libraryPdfLinks(page('https://www.annualreviews.org/content/journals/10.1146/annurev-clinpsy-1', annual, '10.1146/annurev-clinpsy-1'), OA)).toEqual([
+            'https://www.annualreviews.org/deliver/fulltext/clinpsy/18/1/annurev-clinpsy-1.pdf?itemId=%2Fcontent%2Fjournals%2F10.1146%2Fannurev-clinpsy-1&mimeType=pdf&containerItemId=content/journals/clinpsy',
+        ]);
+        const aps = '<a href="/prl/export/10.1103/PhysRevLett.130.216701?type=bibtex">BibTeX</a><a href="/prl/pdf/10.1103/PhysRevLett.130.216701">PDF</a>';
+        expect(libraryPdfLinks(page('https://journals.aps.org/prl/abstract/10.1103/PhysRevLett.130.216701', aps, '10.1103/physrevlett.130.216701'), OA))
+            .toEqual(['https://journals.aps.org/prl/pdf/10.1103/PhysRevLett.130.216701']);
+        // Another paper's file, or another site's.
+        expect(libraryPdfLinks(page('https://journals.aps.org/prl/abstract/10.1103/a', '<a href="/prl/pdf/10.1103/b">PDF</a>', '10.1103/a'), OA)).toEqual([]);
+        const other = '<form method="POST" action="/deliver/fulltext/clinpsy/18/1/annurev-clinpsy-2.pdf?itemId=%2Fcontent%2Fjournals%2F10.1146%2Fannurev-clinpsy-2&amp;mimeType=pdf"></form>'
+            + '<a href="/deliver/fulltext/clinpsy/18/1/annurev-clinpsy-10.pdf?itemId=%2Fcontent%2Fjournals%2F10.1146%2Fannurev-clinpsy-10&amp;mimeType=pdf">PDF</a>'
+            + '<a href="https://elsewhere.example.org/deliver/fulltext/x/annurev-clinpsy-1.pdf?itemId=%2Fcontent%2Fjournals%2F10.1146%2Fannurev-clinpsy-1&amp;mimeType=pdf">PDF</a>';
+        expect(libraryPdfLinks(page('https://www.annualreviews.org/content/journals/10.1146/annurev-clinpsy-1', other, '10.1146/annurev-clinpsy-1'), OA)).toEqual([]);
+    });
+
+    it("asks for a file on the page's own site over https when the page is", () => {
+        const html = '<meta name="citation_pdf_url" content="http://link.aps.org/pdf/10.1103/x">';
+        expect(libraryPdfLinks(page('https://journals.aps.org/prl/abstract/10.1103/x', html, '10.1103/x'), OA)[0]).toBe('https://link.aps.org/pdf/10.1103/x');
+        // A journal's own file link written over http, on the page's host.
+        expect(libraryPdfLinks(page('https://journals.aps.org/prl/abstract/10.1103/x', '<a href="http://journals.aps.org/prl/pdf/10.1103/x">PDF</a>', '10.1103/x'), OA))
+            .toEqual(['https://journals.aps.org/prl/pdf/10.1103/x']);
+        // The same host on another port is another site: a proxy serving on its own port.
+        expect(libraryPdfLinks(page('https://ezproxy.example.edu:2443/prl/abstract/10.1103/x', '<a href="https://ezproxy.example.edu:9443/prl/pdf/10.1103/x">PDF</a>', '10.1103/x'), OA))
+            .toEqual([]);
+        // Another site's link, or a page that is itself on http, stays as written.
+        expect(libraryPdfLinks(page('https://www.publisher.com/a', '<meta name="citation_pdf_url" content="http://files.example.net/a.pdf">'), OA)[0])
+            .toBe('http://files.example.net/a.pdf');
+        expect(libraryPdfLinks(page('http://www.publisher.com/a', '<meta name="citation_pdf_url" content="http://www.publisher.com/a.pdf">'), OA)[0])
+            .toBe('http://www.publisher.com/a.pdf');
+    });
+
+    it("recognises Taylor & Francis's terms page as one to agree to, and OpenAthens's access-denied page", () => {
+        expect(isConsentPage('<input _ngcontent-ng-c1="" id="acceptTermsCheckbox" type="checkbox" class="accept-terms-checkbox">')).toBe(true);
+        expect(isConsentPage('<input id="acceptTermsCheckboxLabel">')).toBe(false);
+        expect(isOpenAthensAccessDenied('<p>Error OA-AP-4032-01: Access denied</p>')).toBe(true);
+        // Another of its errors, or its sign-in.
+        expect(isOpenAthensAccessDenied('<p>Error OA-AP-4001-11: Expected OpenAthens cookie not present</p>')).toBe(false);
+        expect(isOpenAthensAccessDenied('<form><input type="password"></form>')).toBe(false);
     });
 
     it('prefers a file link on the page to a reader link before it', () => {

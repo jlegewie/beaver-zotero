@@ -33,7 +33,7 @@ import { blockRequests, isCheckPage, watchPageResponses, type PageResponse } fro
 import { catchFile, openPdfLink, type SiteBrowser } from '../siteBrowserSource';
 import type { LibraryAttemptResult } from './access';
 import type { LibraryFailureDetail, LibraryStep } from './types';
-import { asksToConfirmPdf, isArticlePage, isConsentPage, isSignInForm, libraryPdfLinks } from './article';
+import { asksToConfirmPdf, isArticlePage, isConsentPage, isOpenAthensAccessDenied, isSignInForm, libraryPdfLinks } from './article';
 import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, RedirectChain, type LibraryGateway } from './chain';
 
 /** How long a page must stay put to count as where the chain settled. */
@@ -65,7 +65,8 @@ const PAGE_READ_MS = 30_000;
  *
  * Read from the path only: a sign-in page's query can name the hand-off it
  * returns to (OpenAthens's `?t=%2Fsaml%2F2%2Fsso%2F…`), and a sign-in page
- * taken for a hand-off never settles.
+ * taken for a hand-off never settles. Cambridge's own hand-off
+ * (`/CJOShibb2/…`) can take seconds before it forwards.
  */
 function isTransitPage(url: string): boolean {
     let parsed: URL;
@@ -74,7 +75,7 @@ function isTransitPage(url: string): boolean {
     } catch {
         return false;
     }
-    return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf/i.test(parsed.pathname);
+    return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf|\/cjoshibb\d*\//i.test(parsed.pathname);
 }
 
 export interface LibraryAttemptOptions {
@@ -258,17 +259,21 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 checkSince = null;
                 const quiet = Math.min(now - since, now - responseAt);
                 const transit = !host || isTransitPage(location) || !!(lastResponse as PageResponse | null)?.file;
-                // A hand-off that stays put may be the publisher's consent page (Atypon's `saml2post`).
-                if (transit && host && quiet >= SETTLE_MS && location !== probed) {
+                // A hand-off that stays put may be the publisher's consent page (Atypon's `saml2post`),
+                // and a page of OpenAthens's its message that the library doesn't give access.
+                const openAthens = host === OPENATHENS_SIGN_IN_HOST;
+                if ((transit || openAthens) && host && quiet >= SETTLE_MS && location !== probed) {
                     const html = await browser.html();
                     // A read that timed out ('') is tried again on a later turn.
                     if (html) probed = location;
-                    if (isConsentPage(html)) return { location };
+                    if (openAthens && isOpenAthensAccessDenied(html)) return failed('no_pdf', location, 'not_provided');
+                    if (transit && isConsentPage(html)) return { location };
                 }
                 if (!transit && quiet >= SETTLE_MS) {
-                    // OpenAthens's own sign-in or organisation chooser.
-                    if (host === OPENATHENS_SIGN_IN_HOST) {
-                        if (!attended) return failed('needs_sign_in');
+                    // OpenAthens's own sign-in or organisation chooser, once read and not its access-denied page:
+                    // a page that couldn't be read is read again until the attempt's time runs out.
+                    if (openAthens) {
+                        if (!attended && probed === location) return failed('needs_sign_in');
                     // In the window, the user is signing in.
                     } else if (!(attended && chain.phase === 'idp')) {
                         return { location };

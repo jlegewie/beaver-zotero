@@ -59,8 +59,11 @@ function browserDropping(dropped: number) {
         for (const listener of chainListeners) listener(response, { cancel: vi.fn() });
         for (const listener of responseListeners) listener(response);
     });
-    return { element, load, html: async () => '', attended: false };
+    return { element, load, html: async () => SIGN_IN_HTML, attended: false };
 }
+
+/** OpenAthens's sign-in form. */
+const SIGN_IN_HTML = '<form method="post"><input name="username"><input type="password" name="password"></form>';
 
 const options = () => ({
     url: 'https://go.openathens.net/redirector/example.edu?url=https%3A%2F%2Fdoi.org%2F10.1%2Fx',
@@ -105,11 +108,27 @@ describe('library attempt loading', () => {
 
     it('ends as needing a sign-in on OpenAthens\'s sign-in page whose query names a SAML hand-off', async () => {
         const signIn = 'https://login.openathens.net/auth/example.edu/o/12345?t=%2Fsaml%2F2%2Fsso%2Fexample.edu%2Fo%2F12345%2Fc%2Fsp';
-        const controller = new AbortController();
-        // Only a page taken for a hand-off is read before it settles: end the attempt there.
-        const browser = { ...browserOn(signIn, ''), html: async () => { controller.abort(); return ''; } };
-        expect(await runLibraryAttempt(browser as any, { ...options(), signal: controller.signal }))
+        // A page taken for a hand-off would never settle, and the attempt would run out of time.
+        expect(await runLibraryAttempt(browserOn(signIn, SIGN_IN_HTML) as any, options()))
             .toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+    });
+
+    it("doesn't take an OpenAthens page it couldn't read for the sign-in", async () => {
+        const controller = new AbortController();
+        let reads = 0;
+        const browser = { ...browserOn(SIGN_IN, ''), html: async () => { if (++reads === 3) controller.abort(); return ''; } };
+        expect(await runLibraryAttempt(browser as any, { ...options(), signal: controller.signal }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'timed_out' });
+        expect(reads).toBe(3);
+    });
+
+    it("ends as not provided on OpenAthens's access-denied page, in the window too", async () => {
+        const denied = 'https://login.openathens.net/auth/example.edu/o/12345';
+        const html = '<title>Error | OpenAthens</title><p>Access to this resource has been restricted by your organization</p><p>Error OA-AP-4032-01: Access denied</p>';
+        expect(await runLibraryAttempt(browserOn(denied, html) as any, options()))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_provided', host: null });
+        expect(await runLibraryAttempt({ ...browserOn(denied, html), attended: true } as any, options()))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_provided', host: null });
     });
 
     it('loads the link once more when the browser dropped the first load', async () => {
@@ -187,6 +206,57 @@ describe('library attempt on the article', () => {
         expect(result).toMatchObject({ status: 'pdf', url: 'https://journals.example.org/doi/pdf/10.1/x?download=true' });
         // What the window shows, each step once.
         expect(steps).toEqual(['opening', 'article', 'pdf 1/2', 'pdf 2/2']);
+    });
+
+    it("settles on a university's sign-in that shares the journal's domain, not taking it for a hand-off", async () => {
+        const login = 'https://shibboleth.example.edu/login';
+        const html = '<form method="post"><input name="j_username"><input type="password" name="j_password"></form>';
+        // A page taken for a hand-off never settles: end the attempt a minute in, on the mocked clock.
+        const controller = new AbortController();
+        const deadline = clock + 60_000;
+        const browser = browserOn(login, html);
+        const element = browser.element;
+        const spec = () => element.currentURI.spec;
+        browser.element = {
+            get currentURI() {
+                if (clock > deadline) controller.abort();
+                return { spec: spec() };
+            },
+            set currentURI(value) { element.currentURI = value; },
+            contentTitle: '',
+        } as any;
+        expect(await runLibraryAttempt(browser as any, { ...options(), targetBase: 'example.edu', signal: controller.signal }))
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article' });
+    });
+
+    it("waits past Cambridge's SSO hand-off, however long it takes", async () => {
+        const handoff = 'https://shibboleth.cambridge.org/CJOShibb2/index?app=https://www.cambridge.org/core/shibboleth';
+        const article = 'https://www.cambridge.org/core/journals/x/article/y';
+        const element = { currentURI: { spec: 'about:blank' }, contentTitle: '' };
+        let reads = 0;
+        const browser = {
+            element,
+            load: vi.fn(() => {
+                element.currentURI = { spec: handoff };
+                respond(handoff);
+            }),
+            // The hand-off forwards to the article only after it was first read, well past the settling time.
+            html: async () => {
+                reads += 1;
+                if (reads === 1) {
+                    element.currentURI = { spec: article };
+                    respond(article);
+                    return '<p>Redirecting…</p>';
+                }
+                return `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
+            },
+            attended: false,
+        };
+        openPdfLink.mockImplementation((_element: unknown, link: string) => {
+            for (const listener of fileListeners) listener(new Uint8Array([37, 80, 68, 70]), link);
+        });
+        const result = await runLibraryAttempt(browser as any, { ...options(), targetBase: 'cambridge.org' });
+        expect(result).toMatchObject({ status: 'pdf', url: 'https://www.cambridge.org/a.pdf' });
     });
 
     it('settles on an article page read from the cache', async () => {
