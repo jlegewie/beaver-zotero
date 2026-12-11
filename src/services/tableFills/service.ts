@@ -87,6 +87,13 @@ export type TableFillDocumentRead =
     | { ok: true; json: string; contentKind: string }
     | { ok: false; code: string; contentKind?: string };
 
+/** How a job reads a row's document. */
+export interface TableFillReadOptions {
+    compact?: boolean;
+    /** The job reading: its reads share one budget for downloading missing files. */
+    jobId: string;
+}
+
 /** Everything the service needs from Zotero, the store, the account and the network. */
 export interface TableFillDeps {
     readTable(target: TableFillTarget): Promise<TableFillTableRead>;
@@ -102,7 +109,7 @@ export interface TableFillDeps {
      * library Beaver may not read (item ids, citation tags, library refs).
      */
     contextSendable(value: unknown): boolean;
-    readDocument(documentId: string, options?: { compact?: boolean }): Promise<TableFillDocumentRead>;
+    readDocument(documentId: string, options: TableFillReadOptions): Promise<TableFillDocumentRead>;
     pricing(): Promise<TableFillPricing>;
     fill(body: string, assertDispatch: () => void): Promise<TableFillResponse>;
     commit(
@@ -529,12 +536,12 @@ class FillJob {
         this.assertMaySend(planned);
         // Reading the document is local and free; whether the row is still
         // wanted is decided after it, at the last moment before paying.
-        const compactDocument = this.plan.summary.prices.supports_compact_payload === true;
         const read =
             planned.mode === 'document' && planned.document
-                ? (compactDocument
-                    ? await this.deps.readDocument(planned.document.id, { compact: true })
-                    : await this.deps.readDocument(planned.document.id))
+                ? await this.deps.readDocument(planned.document.id, {
+                    compact: this.plan.summary.prices.supports_compact_payload === true,
+                    jobId: this.id,
+                })
                 : null;
         this.assertMaySend(planned);
         const row = await this.stillWanted(planned);

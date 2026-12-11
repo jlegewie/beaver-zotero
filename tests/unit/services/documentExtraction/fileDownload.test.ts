@@ -17,8 +17,10 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({
 
 import {
     MAX_FILE_DOWNLOADS_PER_RUN,
+    canReadMissingFile,
     downloadFileOnDemand,
     prepareFileForRead,
+    readDownloadOptions,
     resetFileDownloadsForTests,
 } from '../../../../src/services/documentExtraction/fileDownload';
 import { getPref } from '../../../../src/utils/prefs';
@@ -125,6 +127,10 @@ describe('prepareFileForRead', () => {
         expect(first.kind === 'error' && first.message).toContain('remote storage has no copy');
         expect(second).toMatchObject({ kind: 'error', fileDownload: { outcome: 'not_on_server' } });
         expect(downloadFile).toHaveBeenCalledTimes(1);
+        expect(canReadMissingFile(item, 'pdf')).toBe(false);
+        // Not even from remote storage in memory, which honors the same answer.
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+        expect(canReadMissingFile(item, 'pdf')).toBe(false);
     });
 
     it('reports a download Zotero cannot start as download_failed', async () => {
@@ -153,6 +159,20 @@ describe('prepareFileForRead', () => {
 
         expect(capped).toMatchObject({ kind: 'error', code: 'download_failed', fileDownload: { outcome: 'limit_reached' } });
         expect(otherRun.kind).toBe('ready');
+        expect(downloadFile).toHaveBeenCalledTimes(MAX_FILE_DOWNLOADS_PER_RUN + 1);
+    });
+
+    it('lets a read with its own bounds download past the chat cap', async () => {
+        const download = readDownloadOptions({
+            fileDownloadRunId: 'table-fill-job-1',
+            fileDownloadBounds: { uncapped: true, waitMs: 60_000 },
+        });
+        expect(download).toMatchObject({ runId: 'table-fill-job-1', uncapped: true, waitMs: 60_000 });
+
+        for (let i = 0; i <= MAX_FILE_DOWNLOADS_PER_RUN; i++) {
+            const result = await prepareFileForRead(makeItem(), { contentKind: 'pdf', fileLabel: 'PDF', requestKey: '1-KEY', download });
+            expect(result.kind).toBe('ready');
+        }
         expect(downloadFile).toHaveBeenCalledTimes(MAX_FILE_DOWNLOADS_PER_RUN + 1);
     });
 
@@ -185,11 +205,11 @@ describe('prepareFileForRead', () => {
         }));
         const item = makeItem();
 
-        const slow = await downloadFileOnDemand(item, { runId: 'run-1' }, 5);
+        const slow = await downloadFileOnDemand(item, { runId: 'run-1', waitMs: 5 });
         expect(slow.outcome).toBe('timed_out');
 
         finish();
-        const next = await downloadFileOnDemand(item, { runId: 'run-1' }, 1000);
+        const next = await downloadFileOnDemand(item, { runId: 'run-1', waitMs: 1000 });
         expect(next.outcome).toBe('downloaded');
         expect(downloadFile).toHaveBeenCalledTimes(1);
     });
@@ -261,5 +281,40 @@ describe('prepareFileForRead', () => {
         expect(result).toMatchObject({ kind: 'error', code: 'file_missing' });
         expect(result.kind === 'error' && result.message).toContain('linked file');
         expect(downloadFile).not.toHaveBeenCalled();
+    });
+});
+
+describe('canReadMissingFile', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        (globalThis as any).Zotero.Sync.Storage = { Local: { getEnabledForLibrary } };
+        getEnabledForLibrary.mockReturnValue(true);
+        vi.mocked(getPref).mockReturnValue(true);
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(false);
+    });
+
+    it('accepts a file a read would download', () => {
+        expect(canReadMissingFile(makeItem(), 'snapshot')).toBe(true);
+    });
+
+    it('accepts a remote PDF read in memory without file syncing', () => {
+        getEnabledForLibrary.mockReturnValue(false);
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+
+        expect(canReadMissingFile(makeItem(), 'pdf')).toBe(true);
+    });
+
+    it('rejects a remote snapshot that needs a download file syncing does not allow', () => {
+        getEnabledForLibrary.mockReturnValue(false);
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+
+        expect(canReadMissingFile(makeItem(), 'snapshot')).toBe(false);
+    });
+
+    it('rejects every missing file without remote file access', () => {
+        vi.mocked(getPref).mockReturnValue(false);
+        vi.mocked(isAttachmentAvailableRemotely).mockReturnValue(true);
+
+        expect(canReadMissingFile(makeItem(), 'pdf')).toBe(false);
     });
 });

@@ -1,8 +1,9 @@
 /**
  * `readBackendDocument`: the document a table fill posts is the one the chat
  * socket would have sent for the same request, serialized once — EPUB and
- * snapshot documents without their citation index — and a failed read
- * comes back as its error code.
+ * snapshot documents without their citation index — a failed read comes
+ * back as its error code, and the read may download a missing file as an
+ * agent read does.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,6 +27,12 @@ vi.mock('../../../src/services/documentExtraction', async () => {
         validateZoteroItemReference: vi.fn(() => null),
     };
 });
+vi.mock('../../../src/services/documentExtraction/fileDownload', async () => {
+    const actual = await vi.importActual<typeof import('../../../src/services/documentExtraction/fileDownload')>(
+        '../../../src/services/documentExtraction/fileDownload',
+    );
+    return { ...actual, prepareFileForRead: vi.fn(actual.prepareFileForRead) };
+});
 vi.mock('../../../src/services/documentExtractionCore', () => ({
     extractAndCacheEpubDocument: vi.fn(),
     extractAndCacheResolvedPdfDocument: vi.fn(),
@@ -35,6 +42,7 @@ vi.mock('../../../src/services/documentExtractionCore', () => ({
 import { readBackendDocument } from '../../../src/services/agentDataProvider/handleZoteroDocumentRequest';
 import { resolveToReadableAttachment } from '../../../src/services/documentExtraction';
 import { extractAndCacheSnapshotDocument } from '../../../src/services/documentExtractionCore';
+import { prepareFileForRead } from '../../../src/services/documentExtraction/fileDownload';
 
 const snapshot = {
     schemaVersion: '1',
@@ -49,6 +57,8 @@ function item() {
         libraryID: 1,
         parentItemID: null,
         isAttachment: () => true,
+        isFileAttachment: () => true,
+        getFilePathAsync: vi.fn().mockResolvedValue('/storage/SNAP0001/page.html'),
         isTopLevelItem: () => true,
         hasTag: () => false,
         getField: () => '',
@@ -106,6 +116,23 @@ describe('readBackendDocument', () => {
             ok: false,
             code: 'empty_document',
             contentKind: 'snapshot',
+        });
+    });
+
+    it('hands the read its download run and bounds', async () => {
+        vi.mocked(extractAndCacheSnapshotDocument).mockResolvedValue({
+            kind: 'error',
+            code: 'empty_document',
+            message: 'Nothing to read.',
+        } as any);
+        await readBackendDocument(request, {
+            fileDownloadRunId: 'table-fill-job-1',
+            fileDownloadBounds: { uncapped: true, waitMs: 60_000 },
+        });
+        expect(vi.mocked(prepareFileForRead).mock.calls[0][1].download).toMatchObject({
+            runId: 'table-fill-job-1',
+            uncapped: true,
+            waitMs: 60_000,
         });
     });
 });

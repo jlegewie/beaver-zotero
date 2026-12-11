@@ -925,16 +925,14 @@ export type BackendDocumentRead =
  * as serialized JSON rather than wrapped in a socket message. Callers that
  * post a document over HTTP (such as table fills) use this shared extraction
  * path and may opt into compact structured encoding when the backend
- * advertises support.
+ * advertises support. A read downloads a missing file only with
+ * `fileDownloadRunId`, as an agent read does.
  */
 export async function readBackendDocument(
     request: WSZoteroDocumentRequest,
-    options?: { compact?: boolean },
+    options: Omit<ZoteroDocumentRequestOptions, 'responseMode'> = {},
 ): Promise<BackendDocumentRead> {
-    const response = await handleZoteroDocumentRequest(request, {
-        responseMode: 'websocket',
-        ...(options?.compact ? { compact: true } : {}),
-    });
+    const response = await handleZoteroDocumentRequest(request, { ...options, responseMode: 'websocket' });
     if (isPreparedJsonMessage(response)) {
         const envelope = preparedJsonEnvelope(response) as Omit<WSZoteroDocumentResponse, 'result'>;
         const json = response.rawFields.result;
