@@ -19,6 +19,7 @@ import {
     extractAndCacheEpubDocument,
     extractAndCacheResolvedPdfDocument,
     extractAndCacheSnapshotDocument,
+    readCachedRemoteDocument,
     type PdfDocumentTimings,
 } from '../documentExtractionCore';
 import {
@@ -547,11 +548,29 @@ export async function handleZoteroDocumentRequest(
             logger(`handleZoteroDocumentRequest: parent stub failed for ${resolvedKey}: ${error}`, 1);
         }
 
-        // A file that is not on this computer is downloaded into Zotero's
-        // storage when the read needs it there and may download it; otherwise
-        // the read reports why the file is missing.
+        // An EPUB that is not on this computer is served from the extraction
+        // cached for its remote copy, without downloading the file. Snapshots
+        // are not: remote storage keeps a snapshot as a ZIP archive, which the
+        // in-memory download does not unpack, so that extraction is not the page.
+        const cachedRemote = contentKind === 'epub'
+            ? await withRequestDeadline(
+                readCachedRemoteDocument({
+                    source: { kind: 'zotero', item: resolvedItem },
+                    contentKind,
+                    resolvedKey,
+                    contentType,
+                    maxPages: max_pages ?? null,
+                    externalAbortSignal: timeout.signal,
+                }),
+                'remote_cache_lookup',
+            )
+            : null;
+
+        // Otherwise a file that is not on this computer is downloaded into
+        // Zotero's storage when the read needs it there and may download it;
+        // failing that, the read reports why the file is missing.
         const extractKind = readableToExtractKind(contentKind);
-        const preparation: FileReadPreparation = !extractKind ? { kind: 'ready' } : await withRequestDeadline(
+        const preparation: FileReadPreparation = !extractKind || cachedRemote ? { kind: 'ready' } : await withRequestDeadline(
             prepareFileForRead(resolvedItem, {
                 contentKind,
                 fileLabel: fileLabelForKind(contentKind),
@@ -682,7 +701,7 @@ export async function handleZoteroDocumentRequest(
         }
 
         if (contentKind === 'epub') {
-            const result = await withRequestDeadline(
+            const result = cachedRemote?.contentKind === 'epub' ? cachedRemote.result : await withRequestDeadline(
                 extractAndCacheEpubDocument({
                     source: { kind: 'zotero', item: resolvedItem },
                     resolvedKey,

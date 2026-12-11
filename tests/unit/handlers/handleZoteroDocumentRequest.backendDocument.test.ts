@@ -30,6 +30,7 @@ vi.mock('../../../src/services/documentExtractionCore', () => ({
     extractAndCacheEpubDocument: vi.fn(),
     extractAndCacheResolvedPdfDocument: vi.fn(),
     extractAndCacheSnapshotDocument: vi.fn(),
+    readCachedRemoteDocument: vi.fn(async () => null),
 }));
 
 import { readBackendDocument } from '../../../src/services/agentDataProvider/handleZoteroDocumentRequest';
