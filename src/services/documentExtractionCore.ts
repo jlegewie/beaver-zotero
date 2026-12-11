@@ -21,6 +21,7 @@ import type {
     BeaverExtractResult,
     SerializedBeaverExtractResult,
 } from '../beaver-extract/schema';
+import { markPdfBytesFixed } from '../beaver-extract/MuPDFWorkerClient';
 import type { PageGeometry } from '@beaver/agent-core/extract/types';
 import { derivedPageLabelsForCache } from '../beaver-extract/pipeline/output';
 import {
@@ -1545,7 +1546,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     resolvedAttachment,
                 };
             }
-            pdfData = loaded.data;
+            pdfData = markPdfBytesFixed(loaded.data);
             throwIfTimedOut('pdf_data_load_for_page_count');
             loadedPdfData = pdfData;
             workerDispatched = true;

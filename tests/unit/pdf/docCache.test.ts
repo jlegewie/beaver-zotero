@@ -59,8 +59,11 @@ import {
     __setCacheConfigForTest,
     acquireDoc,
     clearAllCachedDocs,
+    DocumentNotResidentError,
     getCacheStats,
     releaseDoc,
+    requirePdfBytes,
+    residentKeyOf,
     sweepExpiredEntries,
 } from '../../../src/beaver-extract/worker/docCache';
 
@@ -372,5 +375,77 @@ describe('docCache', () => {
         expect(stats.evictions).toBeGreaterThanOrEqual(1);
         expect(stats.discards).toBe(0);
         expect(stats.entries).toBe(1);
+    });
+
+    describe('resident references', () => {
+        it('reports the key of cached bytes and serves a reference to it without reopening', async () => {
+            const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+            const doc = await acquireDoc(bytes);
+            releaseDoc(doc);
+
+            const residentKey = residentKeyOf(bytes);
+            expect(residentKey).toMatch(/^5\|[0-9a-f]{64}$/);
+            expect(residentKeyOf({ residentKey })).toBe(residentKey);
+
+            const again = await acquireDoc({ residentKey: residentKey! });
+            releaseDoc(again);
+            expect(again).toBe(doc);
+            expect(openDocCallCount).toBe(1);
+            expect(getCacheStats().hits).toBe(1);
+        });
+
+        it('gives equal bytes in different buffers the same key', async () => {
+            const a = new Uint8Array([7, 8, 9]);
+            const b = new Uint8Array([7, 8, 9]);
+            releaseDoc(await acquireDoc(a));
+            releaseDoc(await acquireDoc(b));
+            expect(residentKeyOf(b)).toBe(residentKeyOf(a));
+            expect(openDocCallCount).toBe(1);
+        });
+
+        it('rejects a reference whose document was discarded, evicted or never cached', async () => {
+            const bytes = new Uint8Array([4, 4, 4]);
+            const doc = await acquireDoc(bytes);
+            const residentKey = residentKeyOf(bytes)!;
+            releaseDoc(doc, true);
+
+            expect(residentKeyOf(bytes)).toBeUndefined();
+            await expect(acquireDoc({ residentKey })).rejects.toBeInstanceOf(DocumentNotResidentError);
+            await expect(acquireDoc({ residentKey: 'unknown' })).rejects.toMatchObject({
+                name: 'DocumentNotResidentError',
+            });
+            expect(openDocCallCount).toBe(1);
+        });
+
+        it('rejects a reference to an entry past its deadline', async () => {
+            __setCacheConfigForTest({ ttlMs: 100 });
+            const bytes = new Uint8Array([5, 5]);
+            releaseDoc(await acquireDoc(bytes));
+            const residentKey = residentKeyOf(bytes)!;
+
+            const realNow = Date.now;
+            try {
+                const t = realNow.call(Date);
+                Date.now = () => t + 200;
+                expect(residentKeyOf({ residentKey })).toBeUndefined();
+                await expect(acquireDoc({ residentKey })).rejects.toBeInstanceOf(DocumentNotResidentError);
+            } finally {
+                Date.now = realNow;
+            }
+        });
+
+        it('reports no key for bytes that bypassed the cache', async () => {
+            __setCacheConfigForTest({ maxBytes: 4 });
+            const big = new Uint8Array([1, 2, 3, 4, 5]);
+            releaseDoc(await acquireDoc(big));
+            expect(residentKeyOf(big)).toBeUndefined();
+            expect(residentKeyOf(undefined)).toBeUndefined();
+        });
+
+        it('requirePdfBytes passes bytes through and rejects a reference', () => {
+            const bytes = new Uint8Array([1]);
+            expect(requirePdfBytes(bytes)).toBe(bytes);
+            expect(() => requirePdfBytes({ residentKey: 'k' })).toThrow(DocumentNotResidentError);
+        });
     });
 });

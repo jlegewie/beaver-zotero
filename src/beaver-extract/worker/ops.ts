@@ -63,7 +63,7 @@ import {
 import { bboxToRect } from "../schema/bbox";
 import { ERROR_CODES, postLog, workerError } from "./errors";
 import { isRecoverablePageError } from "../wasmFatal";
-import { acquireDoc, releaseDoc } from "./docCache";
+import { acquireDoc, releaseDoc, requirePdfBytes, type PdfSource } from "./docCache";
 import { ensureApi } from "./wasmInit";
 import { ensureSentencex } from "./sentencexInit";
 import { resolveSplitter } from "./splitterResolver";
@@ -114,7 +114,7 @@ export interface OpReply<T = unknown> {
 // PR #1 / PR #2 carry-forward ops — semantics must remain byte-identical.
 // ---------------------------------------------------------------------------
 
-export async function opGetPageCount(args: { pdfData: Uint8Array | ArrayBuffer }): Promise<OpReply<{ count: number }>> {
+export async function opGetPageCount(args: { pdfData: PdfSource }): Promise<OpReply<{ count: number }>> {
     const doc = await acquireDoc(args.pdfData);
     let docFailed = false;
     try {
@@ -128,7 +128,7 @@ export async function opGetPageCount(args: { pdfData: Uint8Array | ArrayBuffer }
 }
 
 export async function opGetMetadata(
-    args: { pdfData: Uint8Array | ArrayBuffer },
+    args: { pdfData: PdfSource },
 ): Promise<OpReply<PDFMetadata>> {
     const doc = await acquireDoc(args.pdfData);
     let docFailed = false;
@@ -146,7 +146,7 @@ export async function opGetMetadata(
 }
 
 export async function opExtractRawPageDetailed(
-    args: { pdfData: Uint8Array | ArrayBuffer; pageIndex: number; includeImages?: boolean },
+    args: { pdfData: PdfSource; pageIndex: number; includeImages?: boolean },
 ): Promise<OpReply<RawPageDataDetailed>> {
     const api = await ensureApi();
     const doc = await acquireDoc(args.pdfData);
@@ -188,7 +188,7 @@ export async function opExtractRawPageDetailed(
  */
 export async function opRenderPages(
     args: {
-        pdfData: Uint8Array | ArrayBuffer;
+        pdfData: PdfSource;
         pageIndices?: number[];
         pageRange?: { startIndex: number; endIndex?: number; maxPages?: number };
         options?: PageImageOptions;
@@ -493,7 +493,7 @@ async function assertRegionsSupported(preset: PdfExtractionPreset): Promise<void
 
 /** Arguments every extraction op accepts. */
 type ExtractionRunArgs = {
-    pdfData: Uint8Array | ArrayBuffer;
+    pdfData: PdfSource;
     structured?: {
         splitterConfig?: SentenceSplitterConfig;
         bboxPrecision?: number;
@@ -543,7 +543,7 @@ async function withExtractionRun<T>(
     const tOpStart = performance.now();
     const tDocOpenStart = performance.now();
     const doc = structuredRun.uncachedDoc
-        ? await openDocUncached(args.pdfData)
+        ? await openDocUncached(requirePdfBytes(args.pdfData))
         : await acquireDoc(args.pdfData);
     const docOpenMs = performance.now() - tDocOpenStart;
     let docFailed = false;
@@ -938,7 +938,7 @@ export async function opRegionsExport(
  */
 export async function opAnalyzeLayout(
     args: {
-        pdfData: Uint8Array | ArrayBuffer;
+        pdfData: PdfSource;
         settings?: ExtractionSettings;
         pageIndices?: number[];
         pageRange?: { startIndex: number; endIndex?: number; maxPages?: number };
@@ -1055,7 +1055,7 @@ export async function opAnalyzeLayout(
 }
 
 export async function opAnalyzeOCRNeeds(
-    args: { pdfData: Uint8Array | ArrayBuffer; options?: OCRDetectionOptions },
+    args: { pdfData: PdfSource; options?: OCRDetectionOptions },
 ): Promise<OpReply<OCRDetectionResult>> {
     const doc = await acquireDoc(args.pdfData);
     let docFailed = false;
@@ -1087,7 +1087,7 @@ export async function opAnalyzeOCRNeeds(
 
 export async function opSearch(
     args: {
-        pdfData: Uint8Array | ArrayBuffer;
+        pdfData: PdfSource;
         query: string;
         options?: PDFSearchOptions;
         maxPageCount?: number;

@@ -9,7 +9,7 @@
  */
 
 import type { AgentReadOptions } from '../documentExtraction/fileDownload';
-import { isWorkerAbortError } from '../../beaver-extract/MuPDFWorkerClient';
+import { isWorkerAbortError, markPdfBytesFixed } from '../../beaver-extract/MuPDFWorkerClient';
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -555,7 +555,7 @@ async function handleExternalFileViewRequest(
 
         let fileBytes: Uint8Array;
         try {
-            fileBytes = await IOUtils.read(record.storedPath);
+            fileBytes = markPdfBytesFixed(await IOUtils.read(record.storedPath));
         } catch {
             return errorResponse(externalFileMissingMessage(extKey, record), 'file_missing');
         }
