@@ -28,6 +28,8 @@ export interface ItemValidationResult {
      * `statusCode` still carries the file's own code (e.g. `pdf_needs_ocr`).
      */
     pageLimitExceeded?: boolean;
+    /** The account's OCR page limit, on results for scans (`pdf_needs_ocr`). */
+    ocrMaxPages?: number | null;
     attachmentInfo?: AttachmentInfo;
 }
 
@@ -142,7 +144,7 @@ export function formatValidationOcrLogSuffix(
     if (result.statusCode !== 'pdf_needs_ocr') {
         return '';
     }
-    if (result.state === 'readable' && options.canHandleOCRLocally) {
+    if (result.state !== 'blocked' && options.canHandleOCRLocally) {
         const via = options.supportsVision ? 'vision' : 'plus-tools';
         return `, ocr=required, admitted via ${via}`;
     }
@@ -199,14 +201,13 @@ export function resultFromAttachmentInfo(
     if (info.content_kind === 'image' && !options.supportsVision) {
         return blockedResult('Images require a model with vision support.', base);
     }
-    if (info.status_code === 'pdf_needs_ocr' && options.canHandleOCRLocally) {
-        return readableResult({
-            ...base,
-            reason: reasonFromAttachmentInfo(info),
-        });
-    }
     if (info.status_code === 'pdf_needs_ocr') {
-        return blockedResult(reasonFromAttachmentInfo(info) || 'PDF requires OCR (no text layer). Select a model with vision support or enabled Plus Tools.', base);
+        // A scan OCR can't read here. A model that sees page images (or image
+        // extraction) can still view its pages, so it stays attachable.
+        const scan = { ...base, ocrMaxPages: Zotero.Beaver?.ocrMaxPages ?? null };
+        return options.canHandleOCRLocally
+            ? unreadableResult(reasonFromAttachmentInfo(info), scan, 'info')
+            : blockedResult('This PDF is a scan without a text layer. Select a model with vision support to view its pages.', scan);
     }
     if (info.status_code === 'epub_no_text') {
         return blockedResult(reasonFromAttachmentInfo(info) || 'EPUB contains no extractable text', base);

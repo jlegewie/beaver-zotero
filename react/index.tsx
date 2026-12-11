@@ -63,6 +63,7 @@ import { registerWindowTestCommands } from './hooks/useHttpEndpoints';
 import { useInterruptedThreadPopup } from './hooks/useInterruptedThreadPopup';
 import { useOnboardingPopups } from './hooks/useOnboardingPopups';
 import { useProfileSync } from './hooks/useProfileSync';
+import { useRevalidateOnOcrChange } from './hooks/useRevalidateOnOcrChange';
 import { useReaderAnnotationActionHandler } from './hooks/useReaderAnnotationActionHandler';
 import { useReaderSelectionActionHandler } from './hooks/useReaderSelectionActionHandler';
 import { useReaderTabSelection } from './hooks/useReaderTabSelection';
@@ -179,6 +180,9 @@ const GlobalContextInitializer = () => {
 
     // Realtime listener for user profile
     useProfileSync();
+
+    // Re-check staged scans when OCR is turned on or off
+    useRevalidateOnOcrChange();
 
     // Control visibility of the sidebar (e.g., setup global listeners/state)
     useToggleSidebar();

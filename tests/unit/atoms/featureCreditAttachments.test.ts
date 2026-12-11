@@ -151,7 +151,7 @@ describe('setup card: whether attached papers have a file to annotate', () => {
         });
 
         it('is known without a lookup while it is not prepared yet', async () => {
-            const store = await lookedUp({ ...checked('readable'), statusCode: 'pdf_needs_ocr' } as ItemValidationState);
+            const store = await lookedUp({ ...checked('unreadable'), severity: 'info', statusCode: 'pdf_needs_ocr' } as ItemValidationState);
             expect(store.get(featureTaskAttachedPapersAtom)[0].document).toBe('scan');
             expect(hasOcrText).not.toHaveBeenCalled();
         });

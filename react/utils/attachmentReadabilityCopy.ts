@@ -29,6 +29,8 @@ export interface AttachmentReadabilityInfo {
     pageLimitExceeded?: boolean;
     /** Why a scan (`pdf_needs_ocr`) has no text. */
     ocrReason?: OcrReason | null;
+    /** The account's OCR page limit, for a scan's label. */
+    ocrMaxPages?: number | null;
     /** True for the item's "best" attachment (usually the main PDF). */
     isPrimary: boolean;
 }
@@ -66,13 +68,43 @@ const CATEGORY_DESCRIPTORS: Readonly<Record<string, string>> = {
     pdf_encrypted: 'password-protected PDF',
 };
 
-/** A blocked scan's label, by why OCR gives no text for it. */
-const SCAN_ISSUE_LABELS: Readonly<Record<OcrReason, string>> = {
-    off: 'Scanned PDF — turn on OCR in Beaver Settings',
-    not_available: 'Scanned PDF — needs a vision model',
-    too_many_pages: 'Scanned PDF — too many pages for OCR',
-    failed: "Scanned PDF — OCR couldn't read it",
-};
+/**
+ * Second line for a scan OCR can't read but the model can view page by page.
+ * Only an OCR-read scan supports sentence-level citations and highlights.
+ */
+export const SCAN_PAGES_ONLY_DETAIL = "Beaver can view its pages, but can't cite or highlight its text.";
+
+/**
+ * A scan's label when OCR gives no text for it. Blocked means the model can't
+ * view its pages either; otherwise the label says why OCR doesn't read it.
+ */
+function scanIssueLabel(info: AttachmentReadabilityInfo): string {
+    if (info.state === 'blocked') return 'Scan needs a model with vision';
+    switch (info.ocrReason) {
+        case 'off':
+            return 'Turn on OCR to read this scan';
+        case 'too_many_pages':
+            return info.ocrMaxPages != null
+                ? `Scan is too long for OCR (over ${info.ocrMaxPages} pages)`
+                : 'Scan is too long for OCR';
+        case 'not_available':
+            return "OCR isn't included in your plan";
+        case 'failed':
+            return "OCR couldn't read this scan";
+        default:
+            return 'Scanned PDF without a text layer';
+    }
+}
+
+/** True for a scan OCR can't read whose pages the model can still view. */
+export function isPagesOnlyScan(info: AttachmentReadabilityInfo): boolean {
+    return info.statusCode === 'pdf_needs_ocr' && info.state === 'unreadable' && !info.pageLimitExceeded;
+}
+
+/** The status line's second line for an attachment, if any. */
+export function attachmentIssueDetail(info: AttachmentReadabilityInfo): string | undefined {
+    return isPagesOnlyScan(info) ? SCAN_PAGES_ONLY_DETAIL : undefined;
+}
 
 /** Nouns for a supported kind's file, composed into "{File} isn't available". */
 const FILE_NOUNS: Partial<Record<ContentKind, string>> = {
@@ -99,6 +131,7 @@ export function toReadabilityInfo(validation: ItemValidationState | undefined): 
         pageCount: validation.pageCount ?? validation.attachmentInfo?.page_count,
         pageLimitExceeded: validation.pageLimitExceeded,
         ocrReason: validation.attachmentInfo?.ocr_reason,
+        ocrMaxPages: validation.ocrMaxPages,
         isPrimary: validation.attachmentInfo?.is_primary ?? false,
     };
 }
@@ -171,7 +204,7 @@ export function attachmentIssueLabel(info: AttachmentReadabilityInfo): string {
     }
     switch (info.statusCode) {
         case 'pdf_needs_ocr':
-            return SCAN_ISSUE_LABELS[info.ocrReason ?? 'not_available'];
+            return scanIssueLabel(info);
         case 'pdf_encrypted':
             return 'PDF is password-protected';
         case 'pdf_invalid':
@@ -241,6 +274,8 @@ export interface RegularItemReadabilitySummary {
      * validation is still in progress.
      */
     label: string;
+    /** Optional second line, e.g. that a scan's pages can still be viewed. */
+    detail?: string;
 }
 
 /**
@@ -264,6 +299,7 @@ export function summarizeRegularItemReadability(
     const totalCount = considered.length;
 
     let label = '';
+    let detail: string | undefined;
     if (issues.length > 0) {
         const unsupportedLabel = summarizeUnsupportedAttachments(issues);
         if (unsupportedLabel && issues.every(isTypeProblem)) {
@@ -284,8 +320,10 @@ export function summarizeRegularItemReadability(
             label = descriptor
                 ? `Some ${descriptor} attachments can't be read`
                 : "Some attachments can't be read";
-        } else if (isFileProblem(lead)) {
+        } else if (isFileProblem(lead) || (lead.statusCode === 'pdf_needs_ocr' && issues.length === 1)) {
+            // A lone scan's own label says why OCR doesn't read it and what still works.
             label = attachmentIssueLabel(lead);
+            detail = attachmentIssueDetail(lead);
         } else {
             label = descriptor
                 ? `Beaver can't read ${descriptor} attachments`
@@ -293,5 +331,5 @@ export function summarizeRegularItemReadability(
         }
     }
 
-    return { usable, readableCount, totalCount, label };
+    return { usable, readableCount, totalCount, label, ...(detail ? { detail } : {}) };
 }

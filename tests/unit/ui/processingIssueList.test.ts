@@ -58,6 +58,20 @@ it('drops the badge once the account may read scans with OCR', async () => {
     });
 });
 
+it('states the OCR page limit for scans, since scans over it stay unread', async () => {
+    await render({ ocrOnRead: 'on', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('Scans of up to 50 pages are read with OCR. Longer scans can only be viewed.');
+    });
+    await render({ ocrOnRead: 'needs_consent', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('Turn on "Read scanned PDFs" to read scans of up to 50 pages.');
+    });
+    // A recorded rejection may predate the current limit, so that copy names no number.
+    await render({ group: { reason: 'ocr_page_cap', count: 1 }, ocrOnRead: 'on', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('These scans exceeded the OCR page limit');
+        expect(container.textContent).not.toContain('50-page');
+    });
+});
+
 it('offers Retry all only for retryable reasons and routes it to the group', async () => {
     const onRetry = vi.fn(async () => undefined);
     await render({ group: { reason: 'file_unavailable', count: 2 }, onRetry }, async (container) => {

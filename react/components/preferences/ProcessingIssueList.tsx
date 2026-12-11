@@ -24,19 +24,29 @@ interface ReasonCopy {
     plansLink?: boolean;
 }
 
-/** Title and one-line explanation per reason, as shown in preferences. */
-function reasonCopy(reason: ProcessingIssueReason, ocrOnRead: OcrOnReadState): ReasonCopy {
+/**
+ * Title and one-line explanation per reason, as shown in preferences.
+ * `ocrMaxPages` is the account's OCR page limit; the scanned group also holds
+ * scans over it, which OCR never reads, so the copy states the limit.
+ */
+function reasonCopy(reason: ProcessingIssueReason, ocrOnRead: OcrOnReadState, ocrMaxPages: number | null): ReasonCopy {
     switch (reason) {
-        case 'scanned':
+        case 'scanned': {
+            const description = ocrOnRead === 'on'
+                ? ocrMaxPages != null
+                    ? `Scans of up to ${ocrMaxPages} pages are read with OCR. Longer scans can only be viewed.`
+                    : 'These files contain only images of text. Beaver recognizes their text with OCR when it reads them.'
+                : ocrOnRead === 'needs_consent'
+                    ? ocrMaxPages != null
+                        ? `Turn on "Read scanned PDFs" to read scans of up to ${ocrMaxPages} pages.`
+                        : 'Turn on "Read scanned PDFs" to let Beaver read them with OCR.'
+                    : 'OCR can turn scans into readable text. It will be included with eligible plans.';
             return {
                 title: 'Scanned files without a text layer',
-                description: ocrOnRead === 'on'
-                    ? 'These files contain only images of text. Beaver recognizes their text with OCR when it reads them.'
-                    : ocrOnRead === 'needs_consent'
-                        ? 'These files contain only images of text. Turn on "Read scanned PDFs" to let Beaver read them with OCR.'
-                        : 'OCR can turn scans into readable text. It will be included with eligible plans.',
+                description,
                 plansLink: ocrOnRead === 'unavailable',
             };
+        }
         case 'no_text':
             return {
                 title: 'No readable text',
@@ -82,7 +92,7 @@ function reasonCopy(reason: ProcessingIssueReason, ocrOnRead: OcrOnReadState): R
         case 'ocr_page_cap':
             return {
                 title: 'Exceeds the OCR page limit',
-                description: 'These scans exceed the 500-page OCR limit and will not be retried automatically. Retry after the limit or source changes.',
+                description: 'These scans exceeded the OCR page limit and will not be retried automatically. Retry after the limit or source changes.',
             };
         case 'index_failed':
             return {
@@ -201,15 +211,17 @@ export const ProcessingIssueGroupRow: React.FC<{
     group: ProcessingIssueSummary;
     hasOcrAccess: boolean;
     ocrOnRead: OcrOnReadState;
+    /** The account's OCR page limit; null without OCR access. */
+    ocrMaxPages?: number | null;
     hasSearchAccess: boolean;
     issuesUpdatedAt: number | null;
     hasBorder?: boolean;
     onRetry?: (reason: ProcessingIssueReason, refs: AttachmentRef[] | null) => Promise<void>;
-}> = ({ group, hasOcrAccess, ocrOnRead, hasSearchAccess, issuesUpdatedAt, hasBorder = false, onRetry }) => {
+}> = ({ group, hasOcrAccess, ocrOnRead, ocrMaxPages = null, hasSearchAccess, issuesUpdatedAt, hasBorder = false, onRetry }) => {
     const [open, setOpen] = useState(false);
     const [page, setPage] = useState(0);
     const [retrying, setRetrying] = useState(false);
-    const copy = reasonCopy(group.reason, ocrOnRead);
+    const copy = reasonCopy(group.reason, ocrOnRead, ocrMaxPages);
     const retryable = Boolean(onRetry) && isRetryableProcessingIssue(group.reason);
     const retry = async (refs: AttachmentRef[] | null) => {
         if (!onRetry || retrying) return;

@@ -294,10 +294,10 @@ function fileStatus(
     if (!kind || !ANNOTATABLE_KINDS.has(kind)) return 'none';
     // Not checked yet: the chat input validates every attachment it adds.
     if (!checked) return 'checking';
+    // A scan OCR doesn't read, whose pages a vision model may view.
+    if (checked.statusCode === 'pdf_needs_ocr' && checked.state === 'unreadable' && checked.severity === 'info') return 'scan';
     if (checked.state !== 'readable') return 'unreadable';
     if (kind !== 'pdf') return 'readable';
-    // A scan a vision model may read, not prepared yet.
-    if (checked.statusCode === 'pdf_needs_ocr') return 'scan';
     if (ocrPrepared === undefined) return 'checking';
     return ocrPrepared ? 'scan' : 'readable';
 }

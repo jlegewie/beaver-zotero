@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { cloudConsentAtom, hasSearchIndexAccessAtom, ocrOnReadStateAtom } from '../../atoms/profile';
+import { cloudConsentAtom, hasSearchIndexAccessAtom, ocrMaxPagesAtom, ocrOnReadStateAtom } from '../../atoms/profile';
 import OcrSettingsRow from './OcrSettingsRow';
 import {
     backgroundProcessingStatusAtom,
@@ -248,6 +248,7 @@ export default function BackgroundProcessingSection(): React.ReactElement | null
     // Background OCR is off: scans are read with OCR when a read needs them.
     const hasOcrAccess = false;
     const ocrOnRead = useAtomValue(ocrOnReadStateAtom);
+    const ocrMaxPages = useAtomValue(ocrMaxPagesAtom);
     const locked = hasSearchAccess && consent === 'accepted';
     const snapshot = useAtomValue(backgroundProcessingStatusAtom);
     // Entitlements may change before the next status snapshot arrives.
@@ -421,6 +422,7 @@ export default function BackgroundProcessingSection(): React.ReactElement | null
                         group={group}
                         hasOcrAccess={hasOcrAccess}
                         ocrOnRead={ocrOnRead}
+                        ocrMaxPages={ocrMaxPages}
                         hasSearchAccess={hasSearchAccess}
                         issuesUpdatedAt={status.issuesUpdatedAt}
                         hasBorder
