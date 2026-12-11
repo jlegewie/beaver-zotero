@@ -4,12 +4,15 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    snapshot: { connected: false, name: null as string | null, activity: null as { step: string } | null },
+    snapshot: { connected: false, name: null as string | null, activity: null as { step: string } | null, connectOutcome: null as string | null } as {
+        connected: boolean; name: string | null; activity: { step: string } | null; connectOutcome?: string | null;
+    },
     prefs: {} as Record<string, unknown>,
     lookupLibrary: vi.fn(),
     getInstitutions: vi.fn(),
     connect: vi.fn(),
     disconnect: vi.fn(),
+    saveVpn: vi.fn(),
     takeFocus: vi.fn(() => false),
 }));
 
@@ -63,7 +66,7 @@ beforeEach(async () => {
     mocks.prefs = {};
     mocks.getInstitutions.mockResolvedValue(LIST);
     mocks.connect.mockResolvedValue('signed_in');
-    (Zotero as any).Beaver = { pdfRecovery: { library: { connect: mocks.connect, disconnect: mocks.disconnect } } };
+    (Zotero as any).Beaver = { pdfRecovery: { library: { connect: mocks.connect, disconnect: mocks.disconnect, saveVpn: mocks.saveVpn } } };
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -178,8 +181,9 @@ describe('LibraryAccessSection', () => {
         mocks.lookupLibrary.mockResolvedValue({ status: 'not_found', institution_name: 'Trinity College Dublin', country: 'Ireland', candidates: [], options: [] });
         await act(async () => choice('Ireland').click());
         expect(mocks.lookupLibrary).toHaveBeenLastCalledWith('Trinity College Dublin', 'Ireland');
-        expect(container.textContent).toContain("Beaver couldn't find a library link or university sign-in for Trinity College Dublin, Ireland.");
-        expect(container.textContent).toContain('Some universities use a VPN instead');
+        expect(container.textContent).toContain('Trinity College Dublin');
+        expect(container.textContent).toContain("Beaver can't connect to this library directly.");
+        expect(container.textContent).toContain('My university uses a VPN');
         expect(container.textContent).not.toContain('Check the spelling');
     });
 
@@ -261,7 +265,7 @@ describe('LibraryAccessSection', () => {
 
         it('says when Springer Nature did not send the window on to the university', async () => {
             mocks.prefs.libraryAccessLink = 'saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth';
-            mocks.snapshot = { connected: false, name: 'University of Tübingen', activity: null };
+            mocks.snapshot = { connected: false, name: 'University of Tübingen', activity: null, connectOutcome: 'unconfirmed' };
             mocks.connect.mockResolvedValue('unconfirmed');
             await act(async () => root.render(React.createElement(LibraryAccessSection)));
             expect(container.textContent).toContain('Not connected · idp.uni-tuebingen.de');
@@ -422,12 +426,26 @@ describe('LibraryAccessSection with a library set up', () => {
     it('offers to sign in again with a saved library that is not connected', async () => {
         mocks.snapshot = { connected: false, name: 'Harvard University', activity: null };
         mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
-        mocks.connect.mockResolvedValue('closed');
+        // The library publishes how the Connect ended before it resolves.
+        mocks.connect.mockImplementation(async () => {
+            mocks.snapshot = { ...mocks.snapshot, connectOutcome: 'closed' };
+            return 'closed';
+        });
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Not connected · harvard.edu');
         await act(async () => button('Connect').click());
         expect(mocks.connect).toHaveBeenCalledWith('https://go.openathens.net/redirector/harvard.edu?url=', 'Harvard University');
+        // The new snapshot reaches the section the way `useLibraryAccess` delivers it: a re-render.
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('the window closed before sign-in finished');
+    });
+
+    it('shows how the last Connect ended when Settings open again', async () => {
+        mocks.snapshot = { connected: false, name: 'Harvard University', activity: null, connectOutcome: 'timed_out' };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Not connected yet: sign-in timed out.');
+        expect(button('Connect').disabled).toBe(false);
     });
 
     it('shows a sign-in already running, and waits for it instead of starting another', async () => {
@@ -451,5 +469,91 @@ describe('LibraryAccessSection with a library set up', () => {
         expect(button('Disconnect').disabled).toBe(true);
         await act(async () => button('Disconnect').click());
         expect(mocks.disconnect).not.toHaveBeenCalled();
+    });
+
+    describe('VPN', () => {
+        const NOT_FOUND = { status: 'not_found', institution_name: 'Humboldt-Universität zu Berlin', country: 'Germany', candidates: [], options: [] };
+
+        it('offers the VPN when a recognised institution has no library link, and saves it under its name', async () => {
+            mocks.lookupLibrary.mockResolvedValue(NOT_FOUND);
+            await type('Humboldt');
+            await key('Enter');
+            expect(container.textContent).toContain("Beaver can't connect to this library directly.");
+            expect(container.textContent).toContain('set it up manually below');
+            await act(async () => button('My university uses a VPN').click());
+            expect(mocks.saveVpn).toHaveBeenCalledWith('Humboldt-Universität zu Berlin');
+        });
+
+        it('does not offer the VPN when a library link is found, or for a name it does not know', async () => {
+            mocks.lookupLibrary.mockResolvedValue(FOUND);
+            await type('Harvard University');
+            await key('Enter');
+            expect(container.textContent).toContain('OpenAthens · harvard.edu');
+            expect(button('My university uses a VPN')).toBeUndefined();
+
+            mocks.lookupLibrary.mockResolvedValue({ status: 'not_found', candidates: [], options: [] });
+            await type('Deep Springs');
+            await key('Enter');
+            expect(container.textContent).toContain('No library link found');
+            expect(button('My university uses a VPN')).toBeUndefined();
+        });
+
+        it('saves a VPN from manual setup once a name is entered', async () => {
+            await act(async () => button('Set up manually with a library link').click());
+            const vpn = button('My university uses a VPN');
+            expect(vpn.disabled).toBe(true);
+            const name = container.querySelector<HTMLInputElement>('input[aria-label="Library name"]')!;
+            await act(async () => {
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+                setter.call(name, 'TU Berlin');
+                name.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(button('My university uses a VPN').disabled).toBe(false);
+            await act(async () => button('My university uses a VPN').click());
+            expect(mocks.saveVpn).toHaveBeenCalledWith('TU Berlin');
+        });
+
+        it('leaves the VPN out of manual setup once a link was found or pasted', async () => {
+            await act(async () => button('Set up manually with a library link').click());
+            const link = container.querySelector<HTMLInputElement>('input[aria-label="Library link"]')!;
+            await act(async () => {
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+                setter.call(link, 'https://go.openathens.net/redirector/example.edu?url=');
+                link.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(button('My university uses a VPN')).toBeUndefined();
+
+            mocks.lookupLibrary.mockResolvedValue(FOUND);
+            await type('Harvard University');
+            await key('Enter');
+            await act(async () => {
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+                setter.call(link, '');
+                link.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(container.textContent).toContain('OpenAthens · harvard.edu');
+            expect(button('My university uses a VPN')).toBeUndefined();
+        });
+
+        it('shows a saved VPN with Remove and no Connect, and says what Beaver can and cannot do', async () => {
+            mocks.snapshot = { connected: false, kind: 'vpn', name: 'Humboldt-Universität zu Berlin', activity: null } as any;
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(container.textContent).toContain('Humboldt-Universität zu Berlin');
+            expect(container.textContent).toContain('VPN');
+            expect(container.textContent).toContain("Beaver can't connect the VPN for you or tell whether it's on.");
+            expect(container.textContent).toContain('full-tunnel');
+            expect(button('Connect')).toBeUndefined();
+            expect(input()).toBeNull();
+            await act(async () => button('Remove').click());
+            expect(mocks.disconnect).toHaveBeenCalled();
+        });
+    });
+
+    it('says when OpenAthens turned the link away at Connect', async () => {
+        mocks.snapshot = { connected: false, name: 'University of Oxford', activity: null, connectOutcome: 'not_enabled' };
+        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/ox.ac.uk?url=';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain("Not connected: OpenAthens says this link isn't enabled for your institution.");
+        expect(container.textContent).toContain('Not connected · ox.ac.uk');
     });
 });

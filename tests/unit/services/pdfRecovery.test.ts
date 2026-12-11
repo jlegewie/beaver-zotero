@@ -916,6 +916,7 @@ describe('InstancePdfRecovery: library papers', () => {
         let turn: Promise<unknown> = Promise.resolve();
         const library = {
             connected: vi.fn(() => true),
+            kind: vi.fn((): string | null => 'openathens'),
             name: () => 'Example Library',
             state: vi.fn(() => state),
             outcome: (ref: PdfRecoveryItemRef) => outcomes.get(ref.itemKey),
@@ -1048,6 +1049,53 @@ describe('InstancePdfRecovery: library papers', () => {
         expect(t.service.start('answer-1', [lib('A')])).toBeNull();
         await flush();
         expect(t.libraryCalls()).toEqual([]);
+    });
+
+    it('fails the papers when OpenAthens turns the library\'s link away at the sign-in', async () => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('answer-1', [lib('A'), lib('B')]);
+        await flush();
+        t.finishSignIn('not_enabled' as any);
+        await flush();
+        expect(t.libraryCalls()).toEqual([]);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'failed' }] });
+    });
+
+    describe('through a VPN', () => {
+        function vpnJob() {
+            const t = libraryJob('unknown');
+            t.library.connected.mockReturnValue(false);
+            t.library.kind.mockReturnValue('vpn');
+            t.results.set('A', [{ status: 'added', attachmentKey: 'NETA', downloaded: true }]);
+            t.results.set('B', [{ status: 'failed', challenged: false }, { status: 'failed', challenged: false }]);
+            const fetchNetwork = vi.mocked(t.deps.fetch);
+            return { ...t, fetchNetwork };
+        }
+
+        it('tries each library paper again in the background, with no sign-in and no window', async () => {
+            const t = vpnJob();
+            expect(t.service.start('answer-1', [lib('A'), lib('B')])).not.toBeNull();
+            await flush();
+            expect(t.fetchNetwork.mock.calls.map(([ref, site]) => [ref.itemKey, site])).toEqual([['A', null], ['B', null]]);
+            expect(t.library.signInHere).not.toHaveBeenCalled();
+            expect(t.library.holdForSignIn).not.toHaveBeenCalled();
+            expect(t.library.openWindow).not.toHaveBeenCalled();
+            expect(t.libraryCalls()).toEqual([]);
+            expect(t.last()).toMatchObject({
+                phase: 'done',
+                items: [{ itemKey: 'A', state: 'added', attachmentKey: 'NETA' }, { itemKey: 'B', state: 'failed' }],
+            });
+        });
+
+        it('tries a paper again after its last try gave nothing', async () => {
+            const t = vpnJob();
+            t.service.start('answer-1', [lib('B')]);
+            await flush();
+            expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }] });
+            t.service.start('answer-1', [lib('B')]);
+            await flush();
+            expect(t.fetchNetwork).toHaveBeenCalledTimes(2);
+        });
     });
 
     it('fails library papers whose library was disconnected while the job waited', async () => {

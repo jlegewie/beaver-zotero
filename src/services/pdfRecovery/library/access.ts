@@ -32,7 +32,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
 import { isSignInForm } from './article';
-import { hostOf, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
+import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
 import { libraryLinkKind, libraryPaperLink } from './link';
 import type { LibraryStepDetails } from './attempt';
 import {
@@ -43,10 +43,12 @@ import {
     type LibraryFailure,
     type LibraryFailureDetail,
     type LibraryItemOutcome,
+    type LibraryKind,
     type LibraryResult,
     type LibrarySession,
     type LibraryState,
     type LibraryStep,
+    type SignInOutcome,
 } from './types';
 
 /**
@@ -88,9 +90,6 @@ export interface LibraryWindow {
     chain: RedirectChain;
 }
 
-/** How a sign-in window ended. */
-export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'closed' | 'timed_out';
-
 export interface LibraryAttemptInput {
     /** The paper's link through the library. */
     url: string;
@@ -108,8 +107,13 @@ export interface LibraryAttemptInput {
     onStep(step: LibraryStep, details: LibraryStepDetails): void;
 }
 
-/** The library link as saved: `confirmed` once a sign-in through it was. */
+/**
+ * The library as saved: its kind, and for a link kind, the link, `confirmed`
+ * once a sign-in through it was. A VPN has no link (`prefix` is empty) and
+ * is never confirmed: Beaver makes no attempts through it.
+ */
 export interface LibraryConfig {
+    kind: LibraryKind;
     prefix: string;
     name: string;
     confirmed: boolean;
@@ -218,6 +222,8 @@ export class LibraryAccess {
     /** The window's session: how each finished paper ended. */
     private sessionResults: readonly LibraryResult[] = [];
     private sessionSignedIn = false;
+    /** How the last Connect ended, when it didn't sign in. */
+    private connectOutcome: Exclude<SignInOutcome, 'signed_in'> | null = null;
     /** Which window session an attempt belongs to: `resetSession` starts the next. */
     private windowSession = 0;
     /** Papers a recovery job will try in turn, announced so the window can count them. */
@@ -232,6 +238,11 @@ export class LibraryAccess {
 
     name(): string | null {
         return this.deps.config()?.name ?? null;
+    }
+
+    /** How the saved library is reached, if one is saved. */
+    kind(): LibraryKind | null {
+        return this.deps.config()?.kind ?? null;
     }
 
     /**
@@ -280,13 +291,14 @@ export class LibraryAccess {
         return {
             connected: !this.disposed && !!config?.confirmed,
             name: config?.name ?? null,
-            service: config ? libraryLinkKind(config.prefix) : null,
+            kind: config?.kind ?? null,
             state: this.libraryState,
             waiting: this.waiting.map((entry) => entry.key),
             running: this.running,
             outcomes: Object.fromEntries([...this.outcomes].filter(([, outcome]) => this.current(outcome, limitReached))),
             details: Object.fromEntries([...this.details].filter(([key]) => this.current(this.outcomes.get(key), limitReached))),
             dailyLimitReached: limitReached,
+            connectOutcome: this.connectOutcome,
             activity: this.activity,
             session: this.session_(),
         };
@@ -467,17 +479,23 @@ export class LibraryAccess {
      */
     async connect(prefix: string, name: string): Promise<SignInOutcome> {
         this.endSession();
+        const session = this.session;
         this.endWaiting(null);
-        this.deps.saveConfig({ prefix, name, confirmed: false });
+        this.deps.saveConfig({ kind: libraryLinkKind(prefix), prefix, name, confirmed: false });
         this.deps.clearContainer();
         this.outcomes.clear();
         this.details.clear();
+        this.connectOutcome = null;
         this.setState('unknown');
         const link = libraryPaperLink(prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL);
         if (!link) return 'unconfirmed';
         const outcome = await this.signIn(link.url);
         const saved = this.deps.config();
-        if (outcome === 'signed_in' && saved?.prefix === prefix) this.deps.saveConfig({ ...saved, confirmed: true });
+        // Not after a disconnect or another Connect meanwhile, which have their own result.
+        if (session === this.session && saved?.prefix === prefix) {
+            if (outcome === 'signed_in') this.deps.saveConfig({ ...saved, confirmed: true });
+            this.connectOutcome = outcome === 'signed_in' ? null : outcome;
+        }
         this.publish();
         return outcome;
     }
@@ -506,17 +524,33 @@ export class LibraryAccess {
         this.window?.window.focus();
     }
 
-    /** Disconnect: remove the link, close the library's window, forget the session and clear the container. */
+    /** Disconnect: remove the saved library, close the library's window, forget the session and clear the container. */
     disconnect(): void {
+        this.replaceConfig(null);
+    }
+
+    /**
+     * Save that the user reaches their library through their university's
+     * VPN, in place of any library link: nothing to connect, and no library
+     * attempts. The card reminds the user to connect the VPN and try again.
+     */
+    saveVpn(name: string): void {
+        const trimmed = name.trim();
+        if (trimmed) this.replaceConfig({ kind: 'vpn', prefix: '', name: trimmed, confirmed: false });
+    }
+
+    /** Replace the saved library, ending everything the previous one had: its window, attempts, session and container. */
+    private replaceConfig(config: LibraryConfig | null): void {
         this.endSession();
         // At once, not after the window's closing delay: its page could keep the sign-in alive.
         this.deps.closeAllWindows();
         this.window = null;
         this.endWaiting(null);
-        this.deps.saveConfig(null);
+        this.deps.saveConfig(config);
         this.deps.clearContainer();
         this.outcomes.clear();
         this.details.clear();
+        this.connectOutcome = null;
         this.libraryState = 'unknown';
         this.publish();
     }
@@ -748,6 +782,9 @@ export class LibraryAccess {
             if (window.signal.aborted) return window.endedBy() === 'timeout' ? 'timed_out' : 'closed';
             const quiet = window.quietFor();
             if (chain.signedIn && quiet >= SIGNED_IN_QUIET_MS) return 'signed_in';
+            // The redirector's own refusal: no sign-in follows it.
+            if (quiet >= SIGNED_IN_QUIET_MS && isRedirectorRefusal(window.lastResponse())
+                && !isCheckPage(window.lastResponse(), window.location(), window.title())) return 'not_enabled';
             // An EZproxy session still good: the server answers with a page of its
             // own that doesn't ask for the sign-in (the test article's site, which
             // it doesn't proxy).

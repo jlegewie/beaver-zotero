@@ -155,9 +155,10 @@ export interface PdfRecoveryDeps {
     /**
      * Get one paper's PDF: in the background, or with `window`, in that
      * check window. `signal` aborts when the service is disposed or the
-     * window goes; a failure resolves as `failed`.
+     * window goes; a failure resolves as `failed`. Without a site, the paper
+     * is tried again as its import tried it, with Zotero's resolvers.
      */
-    fetch(item: PdfRecoveryJobItem, site: PdfRecoverySite, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
+    fetch(item: PdfRecoveryJobItem, site: PdfRecoverySite | null, signal: AbortSignal, options?: { window?: CheckWindow }): Promise<PdfRecoveryFetchResult>;
     /** The user's library, when the plugin has one to offer. */
     library?: LibraryAccess;
     /** Get one paper's PDF through the library, in the library's window `window`. */
@@ -216,9 +217,10 @@ export class InstancePdfRecovery {
      */
     start(key: string, items: PdfRecoveryJobItem[]): PdfRecoveryJobSnapshot | null {
         const refKey = (item: PdfRecoveryItemRef) => `${item.libraryId}-${item.itemKey}`;
-        const libraryConnected = !!this.deps.library?.connected();
+        const library = this.deps.library;
+        const libraryOffered = !!library && (library.connected() || library.kind() === 'vpn');
         const wanted = new Map(items.flatMap((item) => {
-            const copies = targetCopies([item, ...(item.fallbacks ?? [])], libraryConnected);
+            const copies = targetCopies([item, ...(item.fallbacks ?? [])], libraryOffered);
             if (copies.length === 0) return [];
             const [first, ...rest] = copies;
             const wantedItem: PdfRecoveryItemSnapshot = {
@@ -458,6 +460,10 @@ export class InstancePdfRecovery {
     private async runLibrary(job: Job): Promise<void> {
         const library = this.deps.library;
         const waiting = () => job.items.filter((item) => item.state === 'waiting' && item.siteHost === LIBRARY_TARGET_ID);
+        if (library?.kind() === 'vpn') {
+            await this.runNetwork(job, waiting());
+            return;
+        }
         if (!library?.connected() || !this.deps.fetchLibrary) {
             for (const entry of waiting()) this.setItem(job, entry, 'failed');
             return;
@@ -487,6 +493,11 @@ export class InstancePdfRecovery {
                         if (outcome === 'closed' || outcome === 'timed_out') {
                             job.checkLeft = true;
                             if (outcome === 'timed_out') job.signInTimedOut = true;
+                            return;
+                        }
+                        // OpenAthens turned the link away: no paper gets through it.
+                        if (outcome === 'not_enabled') {
+                            for (const entry of papers) if (entry.state === 'waiting') this.setItem(job, entry, 'failed');
                             return;
                         }
                     }
@@ -533,6 +544,26 @@ export class InstancePdfRecovery {
             });
         } finally {
             library.unexpect(papers);
+        }
+    }
+
+    /**
+     * The job's library papers when the library is reached through a VPN: each
+     * tried again in the background as its import tried it. Nothing here
+     * knows whether the VPN is on; the result is the answer.
+     */
+    private async runNetwork(job: Job, papers: PdfRecoveryItemSnapshot[]): Promise<void> {
+        for (const entry of papers) {
+            if (!this.current(job)) return;
+            this.setItem(job, entry, 'downloading');
+            const result = await this.deps.fetch(entry, null, this.abort.signal);
+            if (!this.current(job)) return;
+            if (result.status === 'added') {
+                entry.attachmentKey = result.attachmentKey;
+                this.setItem(job, entry, 'added');
+            } else {
+                this.setItem(job, entry, 'failed');
+            }
         }
     }
 
@@ -798,13 +829,13 @@ export class InstancePdfRecovery {
 /**
  * The copies a card asked for, as the job keeps them: on a recovery site, a
  * page only if it leads there, once per site; the library, while one is
- * connected, as itself.
+ * offered (connected, or reached through a VPN), as itself.
  */
-function targetCopies(copies: PdfRecoverySiteCopy[], libraryConnected: boolean): PdfRecoverySiteCopy[] {
+function targetCopies(copies: PdfRecoverySiteCopy[], libraryOffered: boolean): PdfRecoverySiteCopy[] {
     const kept = new Map<string, PdfRecoverySiteCopy>();
     for (const copy of copies) {
         if (copy.siteHost === LIBRARY_TARGET_ID) {
-            if (libraryConnected) kept.set(LIBRARY_TARGET_ID, { siteHost: LIBRARY_TARGET_ID });
+            if (libraryOffered) kept.set(LIBRARY_TARGET_ID, { siteHost: LIBRARY_TARGET_ID });
             continue;
         }
         const site = pdfRecoverySite(copy.siteHost);

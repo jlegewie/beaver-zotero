@@ -77,6 +77,8 @@ interface Hold {
     endedBy: 'user' | 'timeout' | 'beaver' | null;
     /** When the hold gives up waiting (ms). */
     givesUpAt: number;
+    /** Give the hold its full time again. */
+    keepOpen(): void;
     end(by: 'user' | 'timeout' | 'beaver'): void;
 }
 
@@ -117,10 +119,18 @@ export class LibraryPanel {
         const previous = this.current;
         const gone = new AbortController();
         let deadline: any = null;
+        // Defined before the hold, which a render during `previous.end` may already ask to keep open.
+        const keepOpen = () => {
+            if (hold.endedBy) return;
+            this.timers.clearTimeout(deadline);
+            hold.givesUpAt = Date.now() + options.timeoutMs;
+            deadline = this.timers.setTimeout(() => hold.end('timeout'), options.timeoutMs);
+        };
         const hold: Hold = {
             options,
             endedBy: null,
             givesUpAt: 0,
+            keepOpen,
             end: (by) => {
                 if (hold.endedBy) return;
                 hold.endedBy = by;
@@ -142,12 +152,6 @@ export class LibraryPanel {
         this.lastResponse = null;
         this.changedAt = Date.now();
         this.cancelClose();
-        const keepOpen = () => {
-            if (hold.endedBy) return;
-            this.timers.clearTimeout(deadline);
-            hold.givesUpAt = Date.now() + options.timeoutMs;
-            deadline = this.timers.setTimeout(() => hold.end('timeout'), options.timeoutMs);
-        };
         keepOpen();
         const ready = this.open();
         if (options.url) {
@@ -187,11 +191,15 @@ export class LibraryPanel {
         if (snapshot) this.snapshot = snapshot;
         if (!this.win || this.win.closed) return;
         const now = Date.now();
+        // A publisher's consent page waits for the user to read it and confirm:
+        // the hold doesn't give up meanwhile, and the banner shows no countdown.
+        const confirming = this.state().activity?.step === 'consent';
+        if (confirming) this.current?.keepOpen();
         let view: LibraryPanelView;
         try {
             view = libraryPanelView(this.state(), now, {
                 closingIn: this.closingAt !== null ? this.closingAt - now : this.closePaused() ? 'paused' : null,
-                givesUpIn: this.current ? this.current.givesUpAt - now : null,
+                givesUpIn: this.current && !confirming ? this.current.givesUpAt - now : null,
             });
         } catch (error) {
             logger(`libraryPanel: could not show the state: ${error}`, 2);

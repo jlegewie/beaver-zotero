@@ -4,7 +4,7 @@ import { ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../../../src/utils/prefs';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
-import type { SignInOutcome } from '../../../../src/services/pdfRecovery/library/access';
+import type { SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
     lookupFailure,
     lookupLibrary,
@@ -25,7 +25,8 @@ import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 /**
  * Sign-in after Connect: running, or how it ended. `signing_in`: a sign-in this
  * section didn't start (from the import card, or from Connect before
- * preferences were reopened) is running.
+ * preferences were reopened) is running. How a Connect ended comes from the
+ * library's state, so it outlasts this section.
  */
 type ConnectStatus = 'idle' | 'connecting' | 'signing_in' | SignInOutcome;
 
@@ -36,6 +37,7 @@ const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'> | 'uncon
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
     // A university sign-in's Connect opens Springer Nature's direct link, which didn't go to the university.
     unconfirmed_saml: 'Springer Nature didn\'t send Beaver on to this university sign-in. Try again, or look up your institution again to pick another sign-in.',
+    not_enabled: 'Not connected: OpenAthens says this link isn\'t enabled for your institution. Check the link with your library.',
     closed: 'Not connected yet: the window closed before sign-in finished.',
     timed_out: 'Not connected yet: sign-in timed out.',
 };
@@ -62,17 +64,27 @@ const Attribution: React.FC<{ sources: InstitutionSource[] }> = ({ sources }) =>
     );
 };
 
-/** The library that is set up: connected, or saved but not signed in yet. */
+/** What a library reached through the university's VPN means: nothing to connect, a reminder on the import card. */
+const VPN_TEXT = 'When a paper has no PDF, the import card asks you to connect to your VPN and try again. Beaver '
+    + 'can\'t connect the VPN for you or tell whether it\'s on. If PDFs still don\'t arrive, use your VPN\'s '
+    + 'full-tunnel option: many VPNs otherwise leave publishers\' sites out.';
+
+/**
+ * The library that is set up: connected, saved but not signed in yet, or
+ * reached through the university's VPN (`vpn`), which has nothing to connect.
+ */
 const SavedLibrary: React.FC<{
     name: string;
     connected: boolean;
+    vpn: boolean;
     status: ConnectStatus;
     onConnect(): void;
     onRemove(): void;
-}> = ({ name, connected, status, onConnect, onRemove }) => {
+}> = ({ name, connected, vpn, status, onConnect, onRemove }) => {
     const prefix = String(getPref('libraryAccessLink') ?? '');
     const connecting = status === 'connecting' || status === 'signing_in';
-    const message = status === 'idle' || status === 'signed_in' ? null
+    const message = vpn ? VPN_TEXT
+        : status === 'idle' || status === 'signed_in' ? null
         : status === 'unconfirmed' && libraryLinkKind(prefix) === 'saml' ? CONNECT_TEXT.unconfirmed_saml
         : CONNECT_TEXT[status];
     return (
@@ -85,8 +97,8 @@ const SavedLibrary: React.FC<{
                         {connected && !connecting && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
                         <span className="truncate">
                             {/* The import card signs in again with a connected library: the sign-in shows first. */}
-                            {connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
-                            {prefix ? ` · ${libraryLinkPlace(prefix)}` : ''}
+                            {vpn ? 'VPN' : connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
+                            {prefix && !vpn ? ` · ${libraryLinkPlace(prefix)}` : ''}
                         </span>
                     </div>
                 </div>
@@ -97,7 +109,7 @@ const SavedLibrary: React.FC<{
                     ) : (
                         <>
                             <Button variant="ghost-secondary" onClick={onRemove} disabled={connecting}>Remove</Button>
-                            <Button variant="solid" onClick={onConnect} disabled={connecting}>Connect</Button>
+                            {!vpn && <Button variant="solid" onClick={onConnect} disabled={connecting}>Connect</Button>}
                         </>
                     )}
                 </div>
@@ -174,7 +186,9 @@ const LibraryAccessSection: React.FC = () => {
     const recovery = () => Zotero.Beaver.pdfRecovery?.library;
     // A sign-in can run without this section having started it: from the import
     // card, or from Connect before preferences were closed and opened again.
-    const shownStatus: ConnectStatus = status !== 'connecting' && library.activity?.step === 'sign_in' ? 'signing_in' : status;
+    const shownStatus: ConnectStatus = status !== 'idle' ? status
+        : library.activity?.step === 'sign_in' ? 'signing_in'
+        : library.connectOutcome ?? 'idle';
     const connecting = shownStatus === 'connecting' || shownStatus === 'signing_in';
 
     const runLookup = async (institution: string, country: string | null) => {
@@ -219,8 +233,9 @@ const LibraryAccessSection: React.FC = () => {
     const connect = async (prefix: string, name: string) => {
         setStatus('connecting');
         try {
+            // How it ended reaches this section through the library's state.
             const outcome = await recovery()?.connect(prefix, name);
-            setStatus(outcome ?? 'closed');
+            setStatus(outcome ? 'idle' : 'closed');
         } catch (error) {
             logger(`LibraryAccessSection: connect failed: ${error instanceof Error ? error.name : 'error'}`, 1);
             setStatus('closed');
@@ -232,13 +247,23 @@ const LibraryAccessSection: React.FC = () => {
         if (prefix && library.name) void connect(prefix, library.name);
     };
 
-    const remove = () => {
-        recovery()?.disconnect();
+    /** Back to finding a library, with nothing looked up. */
+    const resetSetup = () => {
         lookupId.current++;
         setStatus('idle');
         setLookup({ state: 'idle' });
         setQuery('');
         setManualOpen(false);
+    };
+
+    const remove = () => {
+        recovery()?.disconnect();
+        resetSetup();
+    };
+
+    const chooseVpn = (name: string) => {
+        recovery()?.saveVpn(name);
+        resetSetup();
     };
 
     return (
@@ -253,6 +278,7 @@ const LibraryAccessSection: React.FC = () => {
                     <SavedLibrary
                         name={library.name ?? ''}
                         connected={library.connected}
+                        vpn={library.kind === 'vpn'}
                         status={shownStatus}
                         onConnect={reconnect}
                         onRemove={remove}
@@ -281,6 +307,7 @@ const LibraryAccessSection: React.FC = () => {
                                 disabled={connecting}
                                 onConnect={(prefix, name) => void connect(prefix, name)}
                                 onChoose={choose}
+                                onUseVpn={chooseVpn}
                             />
                         </div>
                         <div className={`library-access-footer${manualOpen ? ' is-open' : ''}`}>
@@ -294,7 +321,12 @@ const LibraryAccessSection: React.FC = () => {
                                 Set up manually with a library link
                             </button>
                             {manualOpen && (
-                                <ManualLinkSetup disabled={connecting} onConnect={(prefix, name) => void connect(prefix, name)} />
+                                <ManualLinkSetup
+                                    disabled={connecting}
+                                    onConnect={(prefix, name) => void connect(prefix, name)}
+                                    offerVpn={lookup.state !== 'searching' && !(lookup.state === 'done' && lookup.view.kind === 'found')}
+                                    onUseVpn={chooseVpn}
+                                />
                             )}
                         </div>
                     </>

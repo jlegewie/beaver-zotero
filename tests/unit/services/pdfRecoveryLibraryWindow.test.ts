@@ -81,7 +81,7 @@ describe('LibraryPanel', () => {
         userAgent: () => 'UA',
         snapshot: () => ({
             connected: true, name: 'Example Library', service: 'ezproxy', state: 'live', waiting: [], running: null, outcomes: {}, details: {},
-            dailyLimitReached: false, activity: null, session: { total: results.length || 1, results, signedIn: false },
+            dailyLimitReached: false, connectOutcome: null, activity: null, session: { total: results.length || 1, results, signedIn: false },
         }),
         resetSession: vi.fn(),
         // A proxied page shows as its publisher's.
@@ -104,6 +104,34 @@ describe('LibraryPanel', () => {
         timeouts[0]();
         expect(hold.endedBy()).toBe('timeout');
         expect(win.close).toHaveBeenCalled();
+    });
+
+    it('does not give up while a consent page waits for the user, and shows no countdown there', async () => {
+        const library = panel();
+        const hold = library.hold({ timeoutMs: 60_000 });
+        win.fire('unload', 'about:blank');
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await hold.browser();
+        const base = {
+            connected: true, name: 'Example Library', service: 'openathens' as const, state: 'live' as const, waiting: [], running: null,
+            outcomes: {}, details: {}, dailyLimitReached: false, connectOutcome: null, session: { total: 1, results: [], signedIn: false },
+        };
+        const consent = { ...base, activity: { title: 'A paper', step: 'consent' as const, since: Date.now(), host: 'www.pnas.org' } };
+        library.render(consent);
+        const timer = win.document.getElementById('beaver-library-timer');
+        expect(timer.textContent).toBe('');
+        // The hold's deadlines (60 s): each render on the consent page renews it, so every earlier one runs out harmlessly.
+        const deadlines = () => delays.flatMap((ms, index) => (ms === 60_000 ? [index] : []));
+        library.render(consent);
+        const renewed = deadlines();
+        expect(renewed.length).toBeGreaterThan(2);
+        renewed.slice(0, -1).forEach((index) => timeouts[index]());
+        expect(hold.endedBy()).toBeNull();
+
+        // Past the consent page, its deadline is no longer renewed and runs out.
+        library.render({ ...base, activity: { title: 'A paper', step: 'pdf', since: Date.now(), host: 'www.pnas.org' } });
+        timeouts[deadlines().at(-1)!]();
+        expect(hold.endedBy()).toBe('timeout');
     });
 
     it('ends the hold when the user closes the window', async () => {

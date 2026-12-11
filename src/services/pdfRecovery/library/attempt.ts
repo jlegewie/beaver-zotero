@@ -77,7 +77,8 @@ const NOT_SET_UP_MS = 15_000;
  *
  * Read from the path only: a sign-in page's query can name the hand-off it
  * returns to (OpenAthens's `?t=%2Fsaml%2F2%2Fsso%2F…`), and a sign-in page
- * taken for a hand-off never settles.
+ * taken for a hand-off never settles. Cambridge's own hand-off
+ * (`/CJOShibb2/…`) can take seconds before it forwards.
  */
 function isTransitPage(url: string): boolean {
     let parsed: URL;
@@ -86,7 +87,7 @@ function isTransitPage(url: string): boolean {
     } catch {
         return false;
     }
-    return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf/i.test(parsed.pathname);
+    return parsed.hostname === 'go.openathens.net' || /saml|ssostart|shibboleth\.sso|\/sso\/|wayf|\/cjoshibb\d*\//i.test(parsed.pathname);
 }
 
 export interface LibraryAttemptOptions {

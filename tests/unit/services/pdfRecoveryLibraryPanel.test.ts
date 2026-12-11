@@ -16,6 +16,7 @@ function snapshot(activity: LibraryActivity | null, results: LibraryResult[] = [
         outcomes: {},
         details: {},
         dailyLimitReached: false,
+        connectOutcome: null,
         activity,
         session: { total, results, signedIn },
     };

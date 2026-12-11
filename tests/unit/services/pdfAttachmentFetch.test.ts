@@ -234,6 +234,25 @@ describe('failure diagnostics', () => {
             expect(sent).toEqual(['https://publisher.example/article/2', 'https://repository.example/2.pdf']);
         });
 
+        it('does not hold back a download the user asked for', async () => {
+            recovery();
+            download.mockImplementation(driveEntries([
+                { method: 'url', url: 'https://publisher.example/article/1', error: challenge },
+            ]));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
+
+            const sent: string[] = [];
+            download.mockImplementation(async (resolvers: unknown, path: string, options: any) => driveEntries([
+                { method: 'doi', url: 'https://publisher.example/article/2', wins: true },
+            ])(resolvers, path, {
+                ...options,
+                onBeforeRequest: async (url: string) => { await options.onBeforeRequest(url); sent.push(url); },
+            }));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([], { userAsked: true })], controller.signal, assertAccess, createPdfFetchDiagnostics());
+            expect(sent).toEqual(['https://publisher.example/article/2']);
+            expect(download.mock.calls.at(-1)?.[2]).toMatchObject({ shouldDisplayCaptcha: false });
+        });
+
         it('is told by the host the challenge came from, or else the URL that was asked for', async () => {
             const { service } = recovery();
             download.mockImplementation(driveEntries([

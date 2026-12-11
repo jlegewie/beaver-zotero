@@ -7,6 +7,14 @@
 
 import type { LibraryLinkKind } from './link';
 
+/**
+ * How the user reaches their library: through a link Beaver signs in with
+ * (`LibraryLinkKind`), or through their university's VPN, which Beaver can't
+ * see or control: it only reminds the user to connect it before trying a
+ * paper again.
+ */
+export type LibraryKind = LibraryLinkKind | 'vpn';
+
 /** Published through `addon.runtime` whenever the library's state, queue or outcomes change. */
 export const LIBRARY_ACCESS_CHANGED_EVENT = 'library-access:changed';
 
@@ -16,6 +24,12 @@ export const LIBRARY_ACCESS_CHANGED_EVENT = 'library-access:changed';
  * - `needs_sign_in`: an attempt reached the university's sign-in.
  */
 export type LibraryState = 'unknown' | 'live' | 'needs_sign_in';
+
+/**
+ * How a sign-in window ended. `not_enabled`: OpenAthens turned the link away
+ * (its redirector isn't enabled for the organisation in the link).
+ */
+export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'not_enabled' | 'closed' | 'timed_out';
 
 /**
  * Why a library attempt gave no PDF (`failure_reason` on the wire):
@@ -128,8 +142,8 @@ export interface LibraryAccessSnapshot {
     connected: boolean;
     /** The library's name, as the user set it. */
     name: string | null;
-    /** The library link's sign-in service, once a link is saved. */
-    service: LibraryLinkKind | null;
+    /** How the saved library is reached: its link's sign-in service, or a VPN. */
+    kind: LibraryKind | null;
     state: LibraryState;
     /** `${libraryId}-${itemKey}` of the import attempts waiting for their turn, in order. */
     waiting: string[];
@@ -141,6 +155,11 @@ export interface LibraryAccessSnapshot {
     details: Record<string, LibraryFailureDetail>;
     /** Today's attempts reached the daily limit. */
     dailyLimitReached: boolean;
+    /**
+     * How the last Connect ended when it didn't sign in, until the next
+     * Connect or a disconnect: Settings shows it after being reopened.
+     */
+    connectOutcome: Exclude<SignInOutcome, 'signed_in'> | null;
     /** What the library's window is doing, while it does something. */
     activity: LibraryActivity | null;
     session: LibrarySession;

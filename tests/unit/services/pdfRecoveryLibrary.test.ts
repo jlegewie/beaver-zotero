@@ -21,6 +21,7 @@ import {
     displayHost,
     ezproxyGateway,
     isProxyHost,
+    isRedirectorRefusal,
     libraryGateway,
     unwrapProxyHost,
     type LibraryGateway,
@@ -249,7 +250,7 @@ describe('EZproxy', () => {
         const ez = 'https://ezproxy.lib.example.edu/login?qurl=';
         const target = 'https://www.publisher.com/doi/10.1000/xyz123';
         const { library, attempts, setConfig } = setup({ targetUrl: (doi) => (doi === DOI ? target : null) });
-        setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+        setConfig({ kind: 'ezproxy', prefix: ez, name: 'Example Library', confirmed: true });
         await library.fetch(ref('A'), fetchOptions());
         expect(attempts[0]).toMatchObject({ url: `${ez}${encodeURIComponent(target)}`, gateway: expect.objectContaining({ kind: 'ezproxy' }) });
         expect(await library.articleLink(DOI)).toBe(`${ez}${encodeURIComponent(target)}`);
@@ -263,7 +264,7 @@ describe('EZproxy', () => {
             targetBase: vi.fn(async (doi: string) => { known.set(doi, target); return 'publisher.com'; }),
             targetUrl: (doi) => known.get(doi) ?? null,
         });
-        setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+        setConfig({ kind: 'ezproxy', prefix: ez, name: 'Example Library', confirmed: true });
         expect(await library.articleLink(DOI)).toBe(`${ez}${encodeURIComponent(target)}`);
         expect(deps.targetBase).toHaveBeenCalledWith(DOI);
         expect(library.signInLink()).toBe(`${ez}${encodeURIComponent(LIBRARY_TEST_URL)}`);
@@ -691,14 +692,14 @@ describe('article page', () => {
 
 /** A sign-in window the test drives through its chain. */
 function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
-    const state = { location: '', title: '', quiet: 0, html: '' };
+    const state = { location: '', title: '', quiet: 0, html: '', response: null as { url: string; status: number } | null };
     const gone = new AbortController();
     let ended: 'user' | 'timeout' | 'beaver' | null = null;
     const window = {
         signal: gone.signal,
         location: () => state.location,
         title: () => state.title,
-        lastResponse: () => null,
+        lastResponse: () => state.response,
         quietFor: () => state.quiet,
         html: async () => state.html,
         endedBy: () => ended,
@@ -724,7 +725,7 @@ function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
 }
 
 function setup(overrides: Partial<LibraryAccessDeps> = {}) {
-    let config: LibraryConfig | null = { prefix: PREFIX, name: 'Example Library', confirmed: true };
+    let config: LibraryConfig | null = { kind: 'openathens', prefix: PREFIX, name: 'Example Library', confirmed: true };
     let daily: { date: string; count: number } | null = null;
     let clock = 0;
     const published: LibraryAccessSnapshot[] = [];
@@ -790,7 +791,7 @@ describe('LibraryAccess', () => {
         const { library, setConfig } = setup();
         expect(library.connected()).toBe(true);
         expect(await library.articleLink(DOI)).toBe(libraryArticleLink(PREFIX, DOI));
-        setConfig({ prefix: PREFIX, name: 'X', confirmed: false });
+        setConfig({ kind: 'openathens', prefix: PREFIX, name: 'X', confirmed: false });
         expect(library.connected()).toBe(false);
         expect(await library.articleLink(DOI)).toBeNull();
     });
@@ -944,7 +945,7 @@ describe('LibraryAccess', () => {
         setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com' }));
         await library.fetch(ref('A'), fetchOptions());
         library.disconnect();
-        setConfig({ prefix: PREFIX, name: 'Example Library', confirmed: true });
+        setConfig({ kind: 'openathens', prefix: PREFIX, name: 'Example Library', confirmed: true });
         await library.fetch(ref('B'), fetchOptions());
         expect(attempts).toHaveLength(2);
     });
@@ -1122,6 +1123,45 @@ describe('LibraryAccess', () => {
         expect(attempts).toHaveLength(0);
     });
 
+    describe('VPN', () => {
+        it('saves a VPN in place of the connected link, ending its session', async () => {
+            const { library, deps } = setup();
+            library.saveVpn('  Humboldt-Universität zu Berlin ');
+            expect(deps.saveConfig).toHaveBeenLastCalledWith({ kind: 'vpn', prefix: '', name: 'Humboldt-Universität zu Berlin', confirmed: false });
+            expect(deps.clearContainer).toHaveBeenCalled();
+            expect(deps.closeAllWindows).toHaveBeenCalled();
+            expect(library.snapshot()).toMatchObject({ connected: false, kind: 'vpn', name: 'Humboldt-Universität zu Berlin', state: 'unknown' });
+            expect(library.kind()).toBe('vpn');
+        });
+
+        it('makes no library attempts and has no links through a VPN', async () => {
+            const { library, attempts } = setup();
+            library.saveVpn('Example University');
+            expect(await library.fetch(ref('A'), fetchOptions())).toEqual({ status: 'cancelled' });
+            expect(await library.articleLink(DOI)).toBeNull();
+            expect(library.signInLink()).toBeNull();
+            expect(attempts).toHaveLength(0);
+        });
+
+        it('ignores a VPN without a name', () => {
+            const { library, deps } = setup();
+            library.saveVpn('   ');
+            expect(deps.saveConfig).not.toHaveBeenCalled();
+            expect(library.kind()).toBe('openathens');
+        });
+
+        it('replaces a VPN with a link on Connect', async () => {
+            const { library, deps, windows } = setup();
+            library.saveVpn('Example University');
+            const connecting = library.connect(PREFIX, 'Example Library');
+            await flush();
+            expect(deps.saveConfig).toHaveBeenLastCalledWith({ kind: 'openathens', prefix: PREFIX, name: 'Example Library', confirmed: false });
+            windows[0].end('user');
+            await connecting;
+            expect(library.kind()).toBe('openathens');
+        });
+    });
+
     describe('sign-in', () => {
         it('confirms a connection once the window returns through OpenAthens', async () => {
             const { library, deps, windows, setConfig } = setup();
@@ -1150,6 +1190,51 @@ describe('LibraryAccess', () => {
             expect(library.connected()).toBe(false);
         });
 
+        it('ends a Connect that OpenAthens\'s redirector turns away, and keeps that result', async () => {
+            const { library, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(PREFIX, 'Example Library');
+            await flush();
+            // "The redirector is not enabled for the specified customer domain."
+            windows[0].visit([`${PREFIX}x`], 2_000);
+            windows[0].state.response = { url: `${PREFIX}x`, status: 403 };
+            expect(await connecting).toBe('not_enabled');
+            expect(library.connected()).toBe(false);
+            expect(library.snapshot().connectOutcome).toBe('not_enabled');
+            expect(windows[0].libraryWindow.window.close).toHaveBeenCalled();
+        });
+
+        it('reads only the redirector\'s own refusal as one', () => {
+            expect(isRedirectorRefusal({ url: `${PREFIX}x`, status: 403 })).toBe(true);
+            expect(isRedirectorRefusal({ url: `${PREFIX}x`, status: 302 })).toBe(false);
+            expect(isRedirectorRefusal({ url: `${PREFIX}x`, status: 404 })).toBe(false);
+            // A bot check in front of the redirector says nothing about the organisation.
+            expect(isRedirectorRefusal({ url: `${PREFIX}x`, status: 403, challenged: true })).toBe(false);
+            expect(isRedirectorRefusal({ url: 'https://ezproxy.lib.example.edu/login?url=x', status: 403 })).toBe(false);
+            expect(isRedirectorRefusal({ url: 'https://login.openathens.net/auth', status: 403 })).toBe(false);
+            expect(isRedirectorRefusal(null)).toBe(false);
+        });
+
+        it('waits on a redirector page that is still loading or answered as usual', async () => {
+            const { library, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(PREFIX, 'Example Library');
+            await flush();
+            windows[0].visit([`${PREFIX}x`], 500);
+            windows[0].state.response = { url: `${PREFIX}x`, status: 403 };
+            await flush();
+            // A bot check in front of the redirector, known by its title.
+            windows[0].state.quiet = 2_000;
+            windows[0].state.title = 'Just a moment...';
+            await flush();
+            windows[0].state.title = '';
+            windows[0].state.quiet = 2_000;
+            windows[0].state.response = { url: `${PREFIX}x`, status: 200 };
+            await flush();
+            windows[0].end('user');
+            expect(await connecting).toBe('closed');
+        });
+
         it('does not take a page this sign-in did not load as the sign-in\'s result', async () => {
             const { library, windows, setConfig } = setup();
             setConfig(null);
@@ -1173,6 +1258,35 @@ describe('LibraryAccess', () => {
             windows[0].end('user');
             expect(await connecting).toBe('closed');
             expect(library.connected()).toBe(false);
+        });
+
+        it('keeps how a Connect ended until the next Connect or a disconnect, for Settings reopened later', async () => {
+            const { library, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(PREFIX, 'Example Library');
+            await flush();
+            expect(library.snapshot().connectOutcome).toBeNull();
+            windows[0].end('user');
+            expect(await connecting).toBe('closed');
+            expect(library.snapshot().connectOutcome).toBe('closed');
+
+            const again = library.connect(PREFIX, 'Example Library');
+            await flush();
+            // A new Connect starts without the old result.
+            expect(library.snapshot().connectOutcome).toBeNull();
+            windows[1].visit([
+                `${PREFIX}x`, 'https://www.nature.com/articles/x', 'https://login.openathens.net/saml',
+                'https://sso.example.edu/login', 'https://login.openathens.net/saml/response', 'https://www.nature.com/articles/x',
+            ]);
+            expect(await again).toBe('signed_in');
+            expect(library.snapshot().connectOutcome).toBeNull();
+
+            const third = library.connect(PREFIX, 'Example Library');
+            await flush();
+            windows[2].end('user');
+            await third;
+            library.disconnect();
+            expect(library.snapshot().connectOutcome).toBeNull();
         });
 
         it('reports a window whose time ran out', async () => {
@@ -1209,13 +1323,13 @@ describe('LibraryAccess', () => {
             ]);
             expect(await connecting).toBe('signed_in');
             expect(library.connected()).toBe(true);
-            expect(library.snapshot().service).toBe('ezproxy');
+            expect(library.snapshot().kind).toBe('ezproxy');
         });
 
         it('does not take an EZproxy session that ended as signed in while its sign-in form shows', async () => {
             const ez = 'https://login.ezproxy.lib.example.edu/login?url=';
             const { library, windows, setConfig } = setup();
-            setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+            setConfig({ kind: 'ezproxy', prefix: ez, name: 'Example Library', confirmed: true });
             const signingIn = library.signIn(library.signInLink()!);
             await flush();
             // A proxied host sends the browser to the sign-in; the old session cookie still goes along.
@@ -1232,7 +1346,7 @@ describe('LibraryAccess', () => {
         it("takes an EZproxy session that is still good as signed in on the proxy's page about a site it doesn't proxy", async () => {
             const ez = 'https://login.ezproxy.lib.example.edu/login?url=';
             const { library, windows, setConfig } = setup();
-            setConfig({ prefix: ez, name: 'Example Library', confirmed: true });
+            setConfig({ kind: 'ezproxy', prefix: ez, name: 'Example Library', confirmed: true });
             const signingIn = library.signIn(library.signInLink()!);
             await flush();
             windows[0].state.html = '<title>Host Needed</title><p>To allow this site, the administrator must add it.</p>';
@@ -1573,7 +1687,7 @@ describe('university sign-in (SAML)', () => {
             ]);
             expect(await connecting).toBe('signed_in');
             expect(library.connected()).toBe(true);
-            expect(library.snapshot().service).toBe('saml');
+            expect(library.snapshot().kind).toBe('saml');
         });
 
         it('leaves the sign-in unconfirmed when Springer Nature keeps the window on its own pages', async () => {

@@ -204,6 +204,17 @@ describe('useRecoveryPapers', () => {
         expect(card).toMatchObject({ connectLibrary: 1 });
     });
 
+    it('offers papers through a VPN instead of the line about connecting a library', async () => {
+        libraryAccess = { snapshot: () => snapshot({ connected: false, kind: 'vpn', name: 'Example University', state: 'unknown' }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card).toMatchObject({ connectLibrary: 0, model: { state: 'offer', button: 'retry' } });
+        expect(card?.model?.fetch?.map((paper) => paper.itemKey)).toEqual(['AAAA1111']);
+        // The in-stream card lists them too, without library outcomes.
+        await render([closedImport('BBBB2222')]);
+        expect(latest?.[0]).toMatchObject({ siteHost: 'library', needsPdf: true });
+        expect(latest?.[0].library).toBeUndefined();
+    });
+
     it('marks only a paper Beaver could otherwise get as stopped by the daily limit', async () => {
         libraryAccess = { snapshot: () => snapshot({ dailyLimitReached: true }) };
         await render([closedImport('AAAA1111')]);

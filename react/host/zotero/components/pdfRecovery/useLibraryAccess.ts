@@ -8,13 +8,14 @@ import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 const DISCONNECTED: LibraryAccessSnapshot = {
     connected: false,
     name: null,
-    service: null,
+    kind: null,
     state: 'unknown',
     waiting: [],
     running: null,
     outcomes: {},
     details: {},
     dailyLimitReached: false,
+    connectOutcome: null,
     activity: null,
     session: { total: 0, results: [], signedIn: false },
 };

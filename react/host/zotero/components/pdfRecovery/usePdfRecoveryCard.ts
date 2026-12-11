@@ -41,7 +41,7 @@ export interface PdfRecoveryCardData {
     /** The tray's PDFs and job; null when only `connectLibrary` has something to say. */
     model: PdfRecoveryCardModel | null;
     /**
-     * With no library connected: how many imported papers still lack a PDF that
+     * With no library set up: how many imported papers still lack a PDF that
      * a university library might give (a DOI, no free copy on a recovery
      * site), for the card's "Connect your library" line. 0 once it was dismissed.
      */
@@ -199,8 +199,8 @@ export function useRecoveryPapers(
     const library = useLibraryAccess();
     // Read only by the import card, which shows the line.
     const [promptDismissed] = usePreference(() => libraryProspects && getPref('libraryAccessPromptDismissed') === true);
-    // Library papers: through the connected library, or as prospects for connecting one.
-    const libraryConnected = library.connected || (libraryProspects && !promptDismissed);
+    // Library papers: through the connected library or the user's VPN, or as prospects for connecting one.
+    const libraryConnected = library.connected || library.kind === 'vpn' || (libraryProspects && !promptDismissed);
     const watchedKeys = useMemo(() => new Set(actions.flatMap((action) => (
         isImportItemAgentAction(action) && action.status === 'applied' && action.result_data?.zotero_key
         && (libraryConnected || mayRecoverOaStatus(importOaStatus(action)))
@@ -264,7 +264,7 @@ export function useRecoveryPapers(
 export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryPaper[] | null): PdfRecoveryCardData | null {
     const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
     const hasPapers = papers !== null;
-    const { name: libraryName, state: libraryState, connected } = useLibraryAccess();
+    const { name: libraryName, state: libraryState, connected, kind } = useLibraryAccess();
 
     // The job, from the plugin's published snapshots.
     useEffect(() => {
@@ -282,12 +282,13 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
     return useMemo(() => {
         if (!key || !papers) return null;
         const name = libraryName ?? LIBRARY_FALLBACK_NAME;
-        const library = { name, state: libraryState };
-        // Without a connected library, its papers are only prospects (`useRecoveryPapers`
+        const vpn = kind === 'vpn';
+        const library = { name, state: libraryState, vpn };
+        // Without a library set up, its papers are only prospects (`useRecoveryPapers`
         // lists them until the line is dismissed): the card offers none of them.
-        const offered = connected ? papers : papers.filter((paper) => !isLibraryPaper(paper));
-        const connectLibrary = connected ? 0 : papers.filter((paper) => isLibraryPaper(paper) && paper.needsPdf).length;
+        const offered = connected || vpn ? papers : papers.filter((paper) => !isLibraryPaper(paper));
+        const connectLibrary = connected || vpn ? 0 : papers.filter((paper) => isLibraryPaper(paper) && paper.needsPdf).length;
         const model = pdfRecoveryCardModel(offered, job, library);
         return model || connectLibrary > 0 ? { cardKey: key, model, connectLibrary, libraryName: name } : null;
-    }, [key, papers, job, libraryName, libraryState, connected]);
+    }, [key, papers, job, libraryName, libraryState, connected, kind]);
 }
