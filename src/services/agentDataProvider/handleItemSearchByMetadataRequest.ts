@@ -14,7 +14,12 @@ import {
     WSItemSearchByMetadataResponse
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { agentItemFilter } from '../../utils/agentItemSupport';
-import { searchItemsByMetadata, SearchItemsByMetadataOptions } from '../../utils/searchTools';
+import {
+    loadMetadataMatches,
+    searchItemIDsByMetadataInLibraries,
+    searchItemsByMetadata,
+    SearchItemsByMetadataOptions,
+} from '../../utils/searchTools';
 import { TimingAccumulator } from '../../utils/timing';
 import { deduplicateItems } from '../../utils/zoteroUtils';
 import { serializeItemSearchRows } from './itemSearchSerialization';
@@ -239,29 +244,49 @@ export async function handleItemSearchByMetadataRequest(
     let searchedLibraries = 0;
     let failedLibraries = 0;
 
-    // Search each library using searchItemsByMetadata
-    for (const libraryId of libraryIds) {
+    const baseOptions: SearchItemsByMetadataOptions = {
+        title_query: request.title_query,
+        author_query: request.author_query,
+        publication_query: request.publication_query,
+        year_min: request.year_min,
+        year_max: request.year_max,
+        item_type: request.item_type_filter,
+        tags: tagNames,
+        limit: perLibraryLimit,
+    };
+
+    // Without a collection scope, one Zotero search covers several libraries: a
+    // search scoped to one library costs as much as one over all of them, so
+    // searching library by library multiplies the cost by the number of libraries.
+    // A single library keeps its scoped search, which returns only its own IDs.
+    // Collection keys resolve per library, so a collection-scoped request still
+    // searches each library on its own.
+    let matchesByLibrary: Map<number, number[]> | null = null;
+    let sharedSearchFailed = false;
+    if (!hasCollectionsFilter && libraryIds.length > 1) {
+        try {
+            matchesByLibrary = await searchItemIDsByMetadataInLibraries(libraryIds, baseOptions);
+        } catch (error) {
+            sharedSearchFailed = true;
+            logger(`handleItemSearchByMetadataRequest: Error searching libraries: ${error}`, 1);
+        }
+    }
+
+    for (const libraryId of sharedSearchFailed ? [] : libraryIds) {
         const collectionKeys = collectionKeysByLibrary.get(libraryId);
 
         // A collection-scoped request must not fall back to a library-wide search
         // in libraries where no collection resolved.
         if (hasCollectionsFilter && !collectionKeys?.size) continue;
 
-        const options: SearchItemsByMetadataOptions = {
-            title_query: request.title_query,
-            author_query: request.author_query,
-            publication_query: request.publication_query,
-            year_min: request.year_min,
-            year_max: request.year_max,
-            item_type: request.item_type_filter,
-            tags: tagNames,
-            collection_keys: collectionKeys ? Array.from(collectionKeys) : undefined,
-            limit: perLibraryLimit,
-        };
-
         searchedLibraries++;
         try {
-            const results = await searchItemsByMetadata(libraryId, options);
+            const results = matchesByLibrary
+                ? await loadMetadataMatches(matchesByLibrary.get(libraryId) ?? [], baseOptions)
+                : await searchItemsByMetadata(libraryId, {
+                    ...baseOptions,
+                    collection_keys: collectionKeys ? Array.from(collectionKeys) : undefined,
+                });
             for (const item of results) {
                 if (item.isRegularItem() && !item.deleted) {
                     const key = makeKey(item.libraryID, item.key);
@@ -281,7 +306,7 @@ export async function handleItemSearchByMetadataRequest(
     // broken search must not be indistinguishable from an empty library. A partial
     // failure still returns the libraries that answered — dropping good results
     // because one library faulted is the worse trade.
-    if (failedLibraries > 0 && failedLibraries === searchedLibraries) {
+    if (sharedSearchFailed || (failedLibraries > 0 && failedLibraries === searchedLibraries)) {
         return {
             type: 'item_search_by_metadata',
             ...(unresolvedCollections.length ? { unresolved_collections: unresolvedCollections } : {}),

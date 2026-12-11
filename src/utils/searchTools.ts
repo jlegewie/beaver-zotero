@@ -37,11 +37,111 @@ export interface SearchItemsByMetadataOptions {
 }
 
 /**
+ * Build a Zotero search with every metadata condition in `options`, but no
+ * collection or tag scope. `libraryID` null leaves the search unscoped, so it
+ * matches items in every library.
+ */
+const buildMetadataSearch = (
+    libraryID: number | null,
+    options: SearchItemsByMetadataOptions,
+): Zotero.Search => {
+    const {
+        title_query,
+        author_query,
+        publication_query,
+        year_min,
+        year_max,
+        year_exact,
+        item_type,
+    } = options;
+
+    // Zotero's default join mode is 'all'. It must stay that way: under 'any' the
+    // collection and itemType conditions below would widen the search instead of
+    // narrowing it.
+    const search = new Zotero.Search();
+    if (libraryID !== null) {
+        search.addCondition('libraryID', 'is', String(libraryID));
+    }
+
+    // Title search
+    if (title_query) {
+        search.addCondition('title', 'contains', title_query);
+    }
+
+    // Author/Creator search
+    if (author_query) {
+        for (const token of author_query.trim().split(/[\s,]+/).filter(Boolean)) {
+            search.addCondition('creator', 'contains', token);
+        }
+    }
+
+    // Publication search
+    if (publication_query) {
+        search.addCondition('publicationTitle', 'contains', publication_query);
+    }
+
+    // Year filters
+    if (year_exact && year_exact > 0) {
+        search.addCondition('year', 'is', String(year_exact));
+    } else {
+        if (year_min && year_min > 0) {
+            search.addCondition('date', 'isAfter', `${year_min - 1}-12-31`);
+        }
+        if (year_max && year_max > 0) {
+            search.addCondition('date', 'isBefore', `${year_max + 1}`);
+        }
+    }
+
+    // Item type filter
+    if (item_type) {
+        search.addCondition('itemType', 'is', item_type);
+    }
+
+    // Exclude standalone attachments, notes, and annotations so the result limit
+    // is applied to regular items only.
+    search.addCondition('itemType', 'isNot', 'attachment');
+    search.addCondition('itemType', 'isNot', 'note');
+    search.addCondition('itemType', 'isNot', 'annotation');
+
+    return search;
+};
+
+/**
+ * Run the search `build` returns and add its item IDs to `into`. Tags are ORed
+ * by running one fresh AND search per tag, so joinMode stays 'all' and the
+ * library and metadata conditions never become optional. (`Search.clone()`
+ * cannot copy a search without a library: it throws.)
+ */
+const runTagScopedSearch = async (
+    build: () => Zotero.Search,
+    tags: string[] | null | undefined,
+    into: Set<number>,
+): Promise<void> => {
+    // Normalized here rather than defaulted: `tags` may arrive as `null`.
+    const tagList = tags ?? [];
+    const searches = tagList.length > 0
+        ? Array.from(new Set(tagList), tag => {
+            const tagSearch = build();
+            tagSearch.addCondition('tag', 'is', tag);
+            return tagSearch.search();
+        })
+        : [build().search()];
+    for (const result of await Promise.all(searches)) {
+        for (const itemID of result) {
+            into.add(itemID);
+        }
+    }
+};
+
+/**
  * Search items by metadata fields (title, author, year, publication, etc.)
  * 
  * This function creates a Zotero search with conditions based on the provided options.
  * All text searches are case-insensitive substring matches unless specified otherwise.
  * Conditions are ANDed; collection keys and tags are each ORed against each other.
+ *
+ * Searching several libraries without a collection scope is much cheaper with
+ * {@link searchItemIDsByMetadataInLibraries} and {@link loadMetadataMatches}.
  *
  * @param libraryID - The library to search in
  * @param options - Search parameters
@@ -61,125 +161,89 @@ export const searchItemsByMetadata = async (
     libraryID: number,
     options: SearchItemsByMetadataOptions
 ): Promise<Zotero.Item[]> => {
-    const {
-        title_query,
-        author_query,
-        publication_query,
-        year_min,
-        year_max,
-        year_exact,
-        item_type,
-        collection_keys,
-        limit = 50
-    } = options;
-
-    // Normalized rather than defaulted in the destructuring above: a default only
-    // fires on `undefined`, and `tags` may arrive as `null`.
-    const tags = options.tags ?? [];
-
-    // Builds a search with every condition except collection and tag scope, so
-    // the same query can be run once per collection key and once per tag.
-    const buildSearch = (): Zotero.Search => {
-        // Zotero's default join mode is 'all'. It must stay that way: under 'any' the
-        // collection and itemType conditions below would widen the search instead of
-        // narrowing it.
-        const search = new Zotero.Search();
-        search.addCondition('libraryID', 'is', String(libraryID));
-
-        // Title search
-        if (title_query) {
-            search.addCondition('title', 'contains', title_query);
-        }
-
-        // Author/Creator search
-        if (author_query) {
-            for (const token of author_query.trim().split(/[\s,]+/).filter(Boolean)) {
-                search.addCondition('creator', 'contains', token);
-            }
-        }
-
-        // Publication search
-        if (publication_query) {
-            search.addCondition('publicationTitle', 'contains', publication_query);
-        }
-
-        // Year filters
-        if (year_exact && year_exact > 0) {
-            search.addCondition('year', 'is', String(year_exact));
-        } else {
-            if (year_min && year_min > 0) {
-                search.addCondition('date', 'isAfter', `${year_min - 1}-12-31`);
-            }
-            if (year_max && year_max > 0) {
-                search.addCondition('date', 'isBefore', `${year_max + 1}`);
-            }
-        }
-
-        // Item type filter
-        if (item_type) {
-            search.addCondition('itemType', 'is', item_type);
-        }
-
-        // Exclude standalone attachments, notes, and annotations so the result limit
-        // is applied to regular items only.
-        search.addCondition('itemType', 'isNot', 'attachment');
-        search.addCondition('itemType', 'isNot', 'note');
-        search.addCondition('itemType', 'isNot', 'annotation');
-
-        return search;
-    };
-
-    /**
-     * Run the base search under an optional collection scope, ORing tags via
-     * one clone per tag so joinMode stays 'all'.
-     */
-    const runScopedSearch = async (
-        addScope: (search: Zotero.Search) => void,
-        into: Set<number>,
-    ): Promise<void> => {
-        const base = buildSearch();
-        addScope(base);
-
-        // Each tag gets its own clone of the base AND search so tags are OR'd
-        // without making the library and metadata conditions optional.
-        const searches = tags.length > 0
-            ? Array.from(new Set(tags), tag => {
-                const tagSearch = base.clone(libraryID);
-                tagSearch.addCondition('tag', 'is', tag);
-                return tagSearch.search();
-            })
-            : [base.search()];
-        const searchResults = await Promise.all(searches);
-        for (const result of searchResults) {
-            for (const itemID of result) {
-                into.add(itemID);
-            }
-        }
-    };
+    const { collection_keys } = options;
 
     // One search per collection key, unioned. Zotero 10's groupStart/groupEnd
     // could express `query AND (collection A OR B)` in a single search, but
     // addCondition throws on those names in Zotero 7, which is still supported.
     const itemIDSet = new Set<number>();
     if (collection_keys && collection_keys.length > 0) {
-        await Promise.all(collection_keys.map(collectionKey => runScopedSearch((search) => {
+        await Promise.all(collection_keys.map(collectionKey => runTagScopedSearch(() => {
+            const search = buildMetadataSearch(libraryID, options);
             search.addCondition('collection', 'is', collectionKey);
             // Collection scope always includes subcollections, matching the other
             // library-browsing tools.
             search.addCondition('recursive', 'true');
-        }, itemIDSet)));
+            return search;
+        }, options.tags, itemIDSet)));
     } else {
-        await runScopedSearch(() => {}, itemIDSet);
+        await runTagScopedSearch(() => buildMetadataSearch(libraryID, options), options.tags, itemIDSet);
     }
 
-    // Zotero returns itemIDs in ascending order; sorting the union preserves
-    // that so a truncated page is deterministic instead of depending on Set
-    // iteration order.
-    const itemIDs = Array.from(itemIDSet).sort((a, b) => a - b);
+    return loadMetadataMatches(Array.from(itemIDSet), options);
+};
+
+/**
+ * Item IDs matching the metadata conditions in `options`, per library, for
+ * every library in `libraryIDs`. `collection_keys` is ignored: a collection
+ * key only resolves within one library, so a collection-scoped search goes
+ * through {@link searchItemsByMetadata} instead.
+ *
+ * Runs one unscoped Zotero search (one per tag) and splits its results by
+ * library. Each condition of a Zotero search is an uncorrelated subquery over
+ * the whole database (e.g. a substring scan of every stored field value), so a
+ * search scoped to one library costs as much as one over all of them; one
+ * search per library would multiply that cost by the number of libraries.
+ * Items in other libraries are dropped here, before anything is loaded.
+ *
+ * @returns Map from library ID to its matching item IDs, ascending. A library
+ *          without matches has no entry.
+ */
+export const searchItemIDsByMetadataInLibraries = async (
+    libraryIDs: number[],
+    options: SearchItemsByMetadataOptions,
+): Promise<Map<number, number[]>> => {
+    const itemIDSet = new Set<number>();
+    await runTagScopedSearch(() => buildMetadataSearch(null, options), options.tags, itemIDSet);
+
+    const wanted = new Set(libraryIDs);
+    const idsByLibrary = new Map<number, number[]>();
+    for (const itemID of Array.from(itemIDSet).sort((a, b) => a - b)) {
+        const libraryAndKey = Zotero.Items.getLibraryAndKeyFromID(itemID);
+        if (!libraryAndKey || !wanted.has(libraryAndKey.libraryID)) continue;
+        let ids = idsByLibrary.get(libraryAndKey.libraryID);
+        if (!ids) {
+            ids = [];
+            idsByLibrary.set(libraryAndKey.libraryID, ids);
+        }
+        ids.push(itemID);
+    }
+    return idsByLibrary;
+};
+
+/**
+ * Load one library's matching items and apply the filters Zotero's search
+ * cannot express exactly (publication year, full creator names) and the
+ * result limit.
+ *
+ * @param itemIDs - Matching item IDs from one library
+ * @param options - The options the IDs were searched with
+ * @returns Up to `options.limit` items (all when the limit is not positive),
+ *          ascending by item ID, with `itemData` and `creators` loaded
+ */
+export const loadMetadataMatches = async (
+    itemIDs: number[],
+    options: SearchItemsByMetadataOptions,
+): Promise<Zotero.Item[]> => {
+    const { author_query, year_min, year_max, year_exact, limit = 50 } = options;
+
+    // Zotero returns itemIDs in ascending order; sorting keeps a truncated page
+    // deterministic when the IDs come from a union of several searches.
+    const sortedIDs = [...itemIDs].sort((a, b) => a - b);
 
     // Apply limit
     const needsFiltering = year_min != null || year_max != null || year_exact != null || !!author_query;
-    const limitedIDs = limit > 0 && !needsFiltering ? itemIDs.slice(0, limit) : itemIDs;
+    const limitedIDs = limit > 0 && !needsFiltering ? sortedIDs.slice(0, limit) : sortedIDs;
 
     if (limitedIDs.length === 0) {
         return [];
