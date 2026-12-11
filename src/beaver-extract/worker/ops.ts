@@ -181,10 +181,10 @@ export async function opExtractRawPageDetailed(
 /**
  * Strict, fused render-pages op for the images handler.
  *
- * Returns metadata alongside the rendered pages in a single doc-open so
- * the handler can populate `total_pages` and per-page `page_label` in
- * the response without an extra round-trip. Image buffers are
- * transferred (per-page `r.data.buffer`).
+ * Returns the page count and the rendered pages' declared labels alongside
+ * the images in a single doc-open, so the handler gets `total_pages` without
+ * an extra round-trip. Image buffers are transferred (per-page
+ * `r.data.buffer`).
  */
 export async function opRenderPages(
     args: {
@@ -210,10 +210,12 @@ export async function opRenderPages(
         assertDocumentHasPages(doc.countPages());
         const pageCount = resolveTruePageCount(doc);
         assertDocumentHasPages(pageCount);
-        const pageLabels = collectPageLabels(doc);
         const indices = args.pageRange
             ? resolvePageRangeOrThrow(pageCount, args.pageRange)
             : resolveExplicitPageIndicesOrThrow(pageCount, args.pageIndices);
+        // Labels of the rendered pages only: a full-document walk loads every
+        // page, which a one-page render of a long book does not need.
+        const pageLabels = collectPageLabels(doc, indices);
         const out: PageImageResult[] = [];
         const transfer: Transferable[] = [];
         for (const pageIndex of indices) {
