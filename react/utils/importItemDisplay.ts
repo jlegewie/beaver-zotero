@@ -103,7 +103,7 @@ export function importSourceDetail(data: ImportItemProposedData | undefined): st
         const provider = externalSourceLabel(source.provider);
         return source.external_id ? `${provider} search result ${source.external_id}` : `${provider} search result`;
     }
-    if (data.resolution?.method === 'recognizer') return 'Identified from the attached file';
+    if (data.resolution?.method === 'recognizer') return data.file?.attachment ? 'Identified from the file' : 'Identified from the attached file';
     return null;
 }
 

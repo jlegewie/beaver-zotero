@@ -24,6 +24,29 @@ describe('import_item action type guards', () => {
     });
 });
 
+describe('create_parent_item actions', () => {
+    const moved = { zotero_key: 'PDFATT01', collection_keys: ['COLLKEY1'] };
+    const parentAction = () => toAgentAction({
+        action_type: 'create_parent_item',
+        proposed_data: {
+            source: { kind: 'file', input: 'u-PDFATT01' },
+            file: { attachment: { library_id: 1, zotero_key: 'PDFATT01', library_ref: 'u' } },
+        },
+        result_data: { zotero_key: 'ABCD1234', library_id: 1, moved_attachment: moved },
+    });
+
+    it('is an import that creates an item', () => {
+        expect(isImportItemAgentAction(parentAction())).toBe(true);
+        expect(isItemCreatingAgentAction(parentAction())).toBe(true);
+    });
+
+    it('is normalized like import_item, keeping the moved attachment', () => {
+        const action = parentAction();
+        expect(action.proposed_data.file).toEqual({ attachment: { library_id: 1, zotero_key: 'PDFATT01', library_ref: 'u' } });
+        expect((action.result_data as any).moved_attachment).toEqual(moved);
+    });
+});
+
 describe('import_item result data', () => {
     it('keeps the site whose check stopped the PDF download', () => {
         const action = importAction({
@@ -143,6 +166,13 @@ describe('toAgentAction for import_item', () => {
             attachment_status: 'none',
             file_attachment_key: '3-FILEKEY1',
         });
+    });
+
+    it('keeps the moved attachment that undo makes standalone again', () => {
+        const moved = { zotero_key: 'PDFATT01', collection_keys: ['COLLKEY1'] };
+        const action = importAction({ result_data: { zotero_key: 'ABCD1234', library_id: 1, moved_attachment: moved } });
+        expect((action.result_data as any).moved_attachment).toEqual(moved);
+        expect((importAction({ result_data: { zotero_key: 'ABCD1234', library_id: 1 } }).result_data as any).moved_attachment).toBeUndefined();
     });
 
     it('keeps explicit snake_case result fields', () => {

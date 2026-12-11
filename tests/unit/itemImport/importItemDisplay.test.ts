@@ -118,6 +118,16 @@ describe('importSourceDetail', () => {
             .toBe('OpenAlex search result W1');
     });
 
+    it('says a recognized item came from the attached file, or from a library file it moves', () => {
+        expect(importSourceDetail(data({ source: { kind: 'file', input: 'ext-K7Q2M9AB' }, resolution: { method: 'recognizer' } })))
+            .toBe('Identified from the attached file');
+        expect(importSourceDetail(data({
+            source: { kind: 'file', input: 'u-PDFATT01' },
+            resolution: { method: 'recognizer' },
+            file: { attachment: { library_id: 1, zotero_key: 'PDFATT01', library_ref: 'u' } },
+        }))).toBe('Identified from the file');
+    });
+
     it('says nothing for model-written metadata', () => {
         expect(importSourceDetail(data({
             source: { kind: 'metadata', input: 'metadata[0]' },

@@ -71,6 +71,8 @@ function normalizeActionType(actionType: string): string {
     // A deletion is an edit_annotations action with proposed_data.operation
     // 'delete'; both route to the same executor.
     if (actionType === 'delete_annotations') return 'edit_annotations';
+    // An import that moves a library attachment writes and undoes like any import.
+    if (actionType === 'create_parent_item') return 'import_item';
     return actionType;
 }
 

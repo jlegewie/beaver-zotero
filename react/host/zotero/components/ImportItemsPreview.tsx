@@ -236,13 +236,17 @@ const ImportItemRow: React.FC<{
     const errorText = status === 'error' && action.error_message
         ? (alreadyInLibrary ? 'Already in your library' : shortenActionError(action.error_message))
         : null;
+    const notDone = status === 'error' || status === 'rejected' || status === 'undone';
+    // A library attachment is moved under the new item, not copied.
     const fileStatus = !file
         ? null
-        : status === 'applied'
-            ? (file.mode === 'link' ? 'linked' : 'attached')
-            : status === 'error' || status === 'rejected' || status === 'undone'
-                ? 'not attached'
-                : (file.mode === 'link' ? 'will be linked' : 'will be attached');
+        : file.attachment
+            ? (status === 'applied' ? 'moved under this item' : notDone ? 'stays standalone' : 'moves under the new item')
+            : status === 'applied'
+                ? (file.mode === 'link' ? 'linked' : 'attached')
+                : notDone
+                    ? 'not attached'
+                    : (file.mode === 'link' ? 'will be linked' : 'will be attached');
 
     const meta = display
         ? isWeb
@@ -306,7 +310,9 @@ const ImportItemRow: React.FC<{
                         <Tooltip content={file.path ?? file.filename ?? ''} singleLine>
                             <span className="display-flex items-center gap-05 text-xs font-color-secondary truncate" style={{ maxWidth: '100%' }}>
                                 <Icon icon={AttachmentIcon} className="scale-80" />
-                                <span className="truncate">{file.filename ?? 'File'} · {fileStatus}</span>
+                                <span className="truncate min-w-0">{file.filename ?? 'File'}</span>
+                                {/* The status stays whole; a long file name is what gets cut. */}
+                                <span className="flex-none">· {fileStatus}</span>
                             </span>
                         </Tooltip>
                     )}

@@ -2,6 +2,7 @@ import { MergeItemsPreview } from './MergeItemsPreview';
 import React, { useEffect, useState } from 'react';
 import type { AgentAction } from '../../../agents/agentActions';
 import type { OrganizeItemsResultData } from '@beaver/agent-core/types/agentActions/base';
+import { isImportActionType } from '@beaver/agent-core/agents/agentActionTypes';
 import { EditMetadataPreview } from './EditMetadataPreview';
 import { CreateCollectionPreview } from './CreateCollectionPreview';
 import { OrganizeItemsPreview } from './OrganizeItemsPreview';
@@ -328,8 +329,8 @@ export const ActionPreview: React.FC<{
         );
     }
 
-    if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || previewData.actionType === 'import_item') {
-        if (actions && actions.length > 0 && actions[0].action_type === 'import_item') {
+    if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || isImportActionType(previewData.actionType)) {
+        if (actions && actions.length > 0 && isImportActionType(actions[0].action_type)) {
             return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} recoveryByKey={recoveryByKey} />;
         }
         // If no actions array provided, return fallback

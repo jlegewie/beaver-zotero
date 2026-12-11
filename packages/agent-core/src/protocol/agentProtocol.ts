@@ -2452,7 +2452,7 @@ export interface WSListLibrariesResponse {
 export type DeferredToolPreference = 'always_ask' | 'always_apply' | 'continue_without_applying';
 
 /** Agent action type for deferred tools */
-export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'edit_item_tags' | 'edit_item_collections' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
+export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'create_parent_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'edit_item_tags' | 'edit_item_collections' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
 
 /** Request from backend to validate an agent action */
 export interface WSAgentActionValidateRequest extends WSBaseEvent {
@@ -3440,6 +3440,13 @@ export const CLIENT_FEATURES = {
      * snapshots on every token.
      */
     STREAMING_DELTAS: 'streaming_deltas',
+    /**
+     * `create_items` takes a standalone attachment id (`u-KEY`) as an item's
+     * `file` (`ImportFileRef.attachment`): the client recognizes the file or
+     * uses the given id or metadata, moves the attachment under the new item,
+     * and makes it standalone again on undo (`moved_attachment`).
+     */
+    IMPORT_STANDALONE_ATTACHMENTS: 'import_standalone_attachments',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */
