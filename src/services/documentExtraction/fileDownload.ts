@@ -44,8 +44,15 @@ export interface MissingFileStatus {
     status_reason: string;
 }
 
+/** Whether a run's downloads are capped, and how long a read waits for one. */
+export interface FileDownloadBounds {
+    /** The run's downloads do not count against the per-run cap. */
+    uncapped: boolean;
+    waitMs: number;
+}
+
 /** Lets a read download a missing file. */
-export interface FileDownloadOptions {
+export interface FileDownloadOptions extends Partial<FileDownloadBounds> {
     /** The run the read belongs to; the per-run download cap counts by it. */
     runId: string;
     /** The read's deadline. */
@@ -98,6 +105,17 @@ export function willDownloadOnRead(item: Zotero.Item): boolean {
 /** Content kinds whose extraction reads a file on disk rather than bytes in memory. */
 export function readNeedsLocalFile(contentKind: string | null | undefined): boolean {
     return contentKind === 'epub' || contentKind === 'snapshot';
+}
+
+/**
+ * Whether a read can still get at an attachment whose file is not on this
+ * computer: from remote storage in memory, or by downloading it first (the
+ * split `prepareFileForRead` makes), unless remote storage just answered that
+ * it has no copy.
+ */
+export function canReadMissingFile(item: Zotero.Item, contentKind: string | null | undefined): boolean {
+    if (wasRemoteFileRecentlyMissing(item)) return false;
+    return (isRemoteAccessAvailable(item) && !readNeedsLocalFile(contentKind)) || canDownloadFileOnDemand(item);
 }
 
 /**
@@ -215,7 +233,6 @@ function waitForDownload(
 export async function downloadFileOnDemand(
     item: Zotero.Item,
     options: FileDownloadOptions,
-    waitMs = DOWNLOAD_WAIT_MS,
 ): Promise<WSFileDownloadReport> {
     const startedAt = Date.now();
     const itemRef = `${item.libraryID}-${item.key}`;
@@ -238,11 +255,11 @@ export async function downloadFileOnDemand(
     if (!pending) {
         // A read that has already ended, or whose run was stopped, never starts a download.
         if (options.signal?.aborted || options.runStopped?.aborted) return report('timed_out');
-        if (!takeDownloadSlot(options.runId)) return report('limit_reached');
+        if (!options.uncapped && !takeDownloadSlot(options.runId)) return report('limit_reached');
         pending = runDownload(item).finally(() => inflightDownloads.delete(itemRef));
         inflightDownloads.set(itemRef, pending);
     }
-    return report(await waitForDownload(pending, waitMs, options.signal));
+    return report(await waitForDownload(pending, options.waitMs ?? DOWNLOAD_WAIT_MS, options.signal));
 }
 
 export type FileReadPreparation =
@@ -342,12 +359,14 @@ export interface AgentReadOptions {
     fileDownloadRunId?: string;
     /** Aborted when the user stops that run. */
     runStopped?: AbortSignal;
+    /** Bounds other than a chat response's, for a table fill's reads. */
+    fileDownloadBounds?: FileDownloadBounds;
 }
 
 /** Download options for a read, or none when it may not download. */
 export function readDownloadOptions(options: AgentReadOptions, signal?: AbortSignal): FileDownloadOptions | undefined {
     return options.fileDownloadRunId
-        ? { runId: options.fileDownloadRunId, signal, runStopped: options.runStopped }
+        ? { runId: options.fileDownloadRunId, signal, runStopped: options.runStopped, ...options.fileDownloadBounds }
         : undefined;
 }
 
