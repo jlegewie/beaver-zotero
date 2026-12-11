@@ -784,6 +784,51 @@ describe('attachment change reconciliation', () => {
         expect(mocks.invalidate).not.toHaveBeenCalled();
     });
 
+    describe('files skipped as too large', () => {
+        const MB = 1024 * 1024;
+
+        async function seedTooLarge(kind: 'pdf' | 'snapshot', sizeBytes: number) {
+            mocks.kind = kind;
+            mocks.stat.mockResolvedValue({ lastModified: 10, size: sizeBytes });
+            await db.ensureAttachmentProcessingState({ libraryId: 1, zoteroKey: item.key, itemId: 7, contentKind: kind });
+            await db.markAttachmentExtractFailure({ libraryId: 1, zoteroKey: item.key, status: 'skipped',
+                error: 'file_too_large', attemptedAt: 100,
+                extractionSource: (await observeAttachmentSource(item, kind))!.identity });
+        }
+
+        it('queues a file skipped under a lower ceiling once a deep check finds it fits, but not on item activity', async () => {
+            await seedTooLarge('pdf', 150 * MB);
+            await notify();
+            expect(await db.peekBackgroundJobs()).toEqual([]);
+            expect(await db.getAttachmentProcessingState(1, item.key))
+                .toMatchObject({ extractStatus: 'skipped', lastError: 'file_too_large' });
+
+            await deepCheck();
+            expect(await db.peekBackgroundJobs()).toHaveLength(1);
+            expect(await db.getAttachmentProcessingState(1, item.key))
+                .toMatchObject({ extractStatus: null, lastError: 'source_recheck' });
+            expect(mocks.invalidate).toHaveBeenCalledWith(1, item.key);
+        });
+
+        it('leaves a file that still exceeds the ceiling skipped without resetting it', async () => {
+            await seedTooLarge('pdf', 250 * MB);
+            mocks.resolve.mockResolvedValue({ kind: 'error', code: 'file_too_large', sizeMB: 250, maxMB: 200 });
+            const before = await db.getAttachmentProcessingState(1, item.key);
+            await deepCheck();
+            expect(await db.peekBackgroundJobs()).toEqual([]);
+            expect(await db.getAttachmentProcessingState(1, item.key)).toEqual(before);
+            expect(mocks.invalidate).not.toHaveBeenCalled();
+        });
+
+        it('keeps a snapshot over the snapshot ceiling skipped although it fits the file ceiling', async () => {
+            await seedTooLarge('snapshot', 60 * MB);
+            const before = await db.getAttachmentProcessingState(1, item.key);
+            await deepCheck();
+            expect(await db.peekBackgroundJobs()).toEqual([]);
+            expect(await db.getAttachmentProcessingState(1, item.key)).toEqual(before);
+        });
+    });
+
     it('retries a missing file when it becomes available, but not on repeated reads while missing', async () => {
         mocks.resolve.mockResolvedValue({ kind: 'error', code: 'file_missing' });
         await notify('add');
