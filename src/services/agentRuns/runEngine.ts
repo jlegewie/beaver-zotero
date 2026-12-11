@@ -2300,6 +2300,10 @@ async function executeWSRequest(
         set(abandonActiveRunLocallyAtom);
         return;
     }
+    // The model often reads several documents at once. The hot worker takes
+    // the first; warming the background worker now lets it take another
+    // instead of waiting for its warm-up.
+    Zotero.Beaver?.backgroundExtractor?.interactiveOverflow.prewarmBackground();
 
     const requestWriter = currentWriter(session);
     // How many attempts this run's connection cost, once it has one.
