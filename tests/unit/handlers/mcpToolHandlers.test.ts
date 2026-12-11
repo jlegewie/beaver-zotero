@@ -546,7 +546,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             const [off, long] = JSON.parse(result.content[0].text).results[0].attachments;
 
             expect(off.status_reason).toBe('This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.');
-            expect(long.status_reason).toBe('This PDF is a scan without a text layer, and OCR is not available for it: it has 80 pages, more than the 50 pages OCR accepts.');
+            expect(long.status_reason).toBe('This PDF is a scan without a text layer, and OCR is not available for it: it has 80 pages, more than the 50 pages OCR accepts. To let Beaver read its full text, the user can add a text layer to the PDF with an OCR app.');
         });
 
         it('includes tags in results', async () => {
@@ -1025,7 +1025,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
 
             expect(result.isError).toBe(true);
             expect(result.content[0].text).toContain(
-                'Cannot read "1-KEY". This PDF is a scan without a text layer, and OCR could not provide its text.',
+                'Cannot read "1-KEY". This PDF is a scan without a text layer, and OCR could not provide its text. To let Beaver read its full text, the user can add a text layer to the PDF with an OCR app.',
             );
         });
 

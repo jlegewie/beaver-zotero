@@ -47,6 +47,13 @@ it('marks scans without OCR access with a passive badge rather than a disabled a
     });
 });
 
+it('points a user without a plan to the plans, without the badge, once OCR is offered', async () => {
+    await render({ ocrOnRead: 'unavailable', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('Beaver plans include OCR, which reads scans of up to 50 pages.');
+        expect(container.textContent).not.toContain('Coming soon');
+    });
+});
+
 it('drops the badge once the account may read scans with OCR', async () => {
     await render({ ocrOnRead: 'on' }, (container) => {
         expect(container.textContent).toContain('Beaver recognizes their text with OCR when it reads them.');

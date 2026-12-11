@@ -18,6 +18,7 @@ import { ocrConsentAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile
 import { floatingPopupMessagesAtom } from '../../../react/atoms/floatingPopup';
 import { isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from '../../../react/atoms/ui';
 import { useOcrConsentPrompt } from '../../../react/hooks/useOcrConsentPrompt';
+import { ocrConsentRequestedAtom } from '../../../react/atoms/scanOcrNotice';
 import OcrConsentContent from '../../../react/components/ui/popup/OcrConsentContent';
 import { ocrConsentCardTitle } from '../../../react/components/cloudFeatures/cloudFeatures';
 
@@ -56,6 +57,40 @@ it('asks in the open sidebar while the account may OCR and the user has not answ
         expect(claimNotification).toHaveBeenCalledTimes(1);
         await act(async () => store.set(ocrConsentAtom as any, 'declined'));
         expect(panelIds(store)).toEqual([]);
+    });
+});
+
+it('asks again on request, after "Not now" and with the session ask used up, and closes on the answer', async () => {
+    const updateOcrConsent = vi.fn(async () => undefined);
+    (Zotero as any).Beaver = { background: { claimNotification: vi.fn(() => false) }, account: { updateOcrConsent } };
+    const store = createStore();
+    store.set(ocrConsentAtom as any, 'declined');
+    store.set(isSidebarVisibleAtom, true);
+    await mount(store, React.createElement(Consumer), async () => {
+        expect(panelIds(store)).toEqual([]);
+        await act(async () => store.set(ocrConsentRequestedAtom, true));
+        expect(panelIds(store)).toEqual(['ocr-upload-consent']);
+
+        // "Not now" again leaves the consent as it was; the card still closes.
+        const content = store.get(popupMessagesAtom)[0].customContent as React.ReactElement;
+        await mount(store, content, async (container) => {
+            const notNow = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Not now'))!;
+            await act(async () => notNow.click());
+        });
+        expect(updateOcrConsent).toHaveBeenCalledWith(false);
+        expect(store.get(ocrConsentRequestedAtom)).toBe(false);
+        expect(panelIds(store)).toEqual([]);
+    });
+});
+
+it('drops a request once OCR is on', async () => {
+    (Zotero as any).Beaver = { background: { claimNotification: vi.fn(() => false) } };
+    const store = createStore();
+    store.set(ocrConsentRequestedAtom, true);
+    store.set(ocrOnReadStateAtom as any, 'on');
+    await mount(store, React.createElement(Consumer), async () => {
+        expect(panelIds(store)).toEqual([]);
+        expect(store.get(ocrConsentRequestedAtom)).toBe(false);
     });
 });
 

@@ -51,16 +51,18 @@ export type ScanOcrEligibility =
 
 /**
  * Whether OCR may read this scan: the one rule attachment status and reads
- * share. Checks the OCR entitlement, the library scope, the page limit, then
- * the OCR upload consent, so a scan consent would not help is not reported as
- * turned off. `pageCount` is the scan's page count when known.
+ * share. Checks that Beaver offers OCR and the library scope, then the page
+ * limit, the entitlement and the OCR upload consent. The limit comes before
+ * the entitlement and the consent, so `not_available` and `off` name only
+ * scans a plan or turning OCR on would let Beaver read. `pageCount` is the
+ * scan's page count when known.
  */
 export function scanOcrEligibility(libraryId: number, pageCount: number | null): ScanOcrEligibility {
     const beaver = Zotero.Beaver;
     const maxPages = beaver?.ocrMaxPages ?? null;
-    if (beaver?.hasOcrEntitlement !== true || maxPages === null) return { eligible: false, reason: 'not_available' };
-    if (!isLibraryInScope(libraryId)) return { eligible: false, reason: 'not_available' };
+    if (maxPages === null || !isLibraryInScope(libraryId)) return { eligible: false, reason: 'not_available' };
     if (pageCount !== null && pageCount > maxPages) return { eligible: false, reason: 'too_many_pages' };
+    if (beaver?.hasOcrEntitlement !== true) return { eligible: false, reason: 'not_available' };
     if (beaver.ocrConsented !== true) return { eligible: false, reason: 'off' };
     return { eligible: true };
 }
@@ -124,6 +126,21 @@ export function scanReasonText(
         default:
             return `${scan}.`;
     }
+}
+
+/**
+ * `scanReasonText` for a model, with the fix only the user can make outside
+ * Beaver: a text layer, for a scan OCR won't read (too long, not in the
+ * plan, or OCR failed). OCR that is turned off is fixed by turning it on.
+ */
+export function scanReasonForModel(
+    reason: OcrReason | null | undefined,
+    pageCount: number | null | undefined,
+): string {
+    const text = scanReasonText(reason, pageCount);
+    return reason === 'too_many_pages' || reason === 'not_available' || reason === 'failed'
+        ? `${text} To let Beaver read its full text, the user can add a text layer to the PDF with an OCR app.`
+        : text;
 }
 
 /** How long after a job ended without text a read reports that outcome. */

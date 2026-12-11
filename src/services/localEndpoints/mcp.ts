@@ -58,7 +58,7 @@ import {
     LIST_LIBRARIES_TOOL,
 } from './mcp/libraryAnnotationTools';
 import { generateRequestId, mcpError } from './mcp/utils';
-import { scanReasonText } from '../ocr/ocrOnRead';
+import { scanReasonForModel } from '../ocr/ocrOnRead';
 
 // =============================================================================
 // MCP stdio bridge script
@@ -695,7 +695,7 @@ function getMcpAttachmentStatus(attachment: any): string {
 function getMcpAttachmentStatusReason(attachment: any): string | null {
     const fileStatus = attachment.file_status;
     if ((attachment.status_code ?? fileStatus?.status_code) === 'pdf_needs_ocr') {
-        return scanReasonText(
+        return scanReasonForModel(
             attachment.ocr_reason ?? fileStatus?.ocr_reason,
             attachment.page_count ?? fileStatus?.page_count ?? null,
         );
@@ -938,7 +938,7 @@ export async function handleReadAttachment(args: any): Promise<any> {
 
     if (response.error || !response.result) {
         if (response.error_code === 'no_text_layer' && response.ocr_reason) {
-            return mcpError(`Cannot read "${args.attachment_id}". ${scanReasonText(response.ocr_reason, response.total_pages ?? null)}`);
+            return mcpError(`Cannot read "${args.attachment_id}". ${scanReasonForModel(response.ocr_reason, response.total_pages ?? null)}`);
         }
         return mcpError(response.error ?? 'Failed to read attachment');
     }

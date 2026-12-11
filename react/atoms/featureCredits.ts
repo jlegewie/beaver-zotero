@@ -306,7 +306,7 @@ function ownFile(item: Zotero.Item): Zotero.Item | null {
 }
 
 /** The files an attached item counts with: its own, or every file of an attached paper. */
-function filesOf(item: Zotero.Item): Zotero.Item[] {
+export function filesOf(item: Zotero.Item): Zotero.Item[] {
     const file = ownFile(item);
     return file ? [file] : item.isRegularItem() ? childAttachments(item) : [];
 }

@@ -26,8 +26,9 @@ interface ReasonCopy {
 
 /**
  * Title and one-line explanation per reason, as shown in preferences.
- * `ocrMaxPages` is the account's OCR page limit; the scanned group also holds
- * scans over it, which OCR never reads, so the copy states the limit.
+ * `ocrMaxPages` is the OCR page limit (null while OCR isn't offered); the
+ * scanned group also holds scans over it, which OCR never reads, so the copy
+ * states the limit.
  */
 function reasonCopy(reason: ProcessingIssueReason, ocrOnRead: OcrOnReadState, ocrMaxPages: number | null): ReasonCopy {
     switch (reason) {
@@ -40,11 +41,14 @@ function reasonCopy(reason: ProcessingIssueReason, ocrOnRead: OcrOnReadState, oc
                     ? ocrMaxPages != null
                         ? `Turn on "Read scanned PDFs" to read scans of up to ${ocrMaxPages} pages.`
                         : 'Turn on "Read scanned PDFs" to let Beaver read them with OCR.'
-                    : 'OCR can turn scans into readable text. It will be included with eligible plans.';
+                    : ocrMaxPages != null
+                        ? `Beaver plans include OCR, which reads scans of up to ${ocrMaxPages} pages.`
+                        : 'OCR can turn scans into readable text. It will be included with eligible plans.';
             return {
                 title: 'Scanned files without a text layer',
                 description,
-                plansLink: ocrOnRead === 'unavailable',
+                // "Coming soon" only while Beaver doesn't offer OCR at all.
+                plansLink: ocrOnRead === 'unavailable' && ocrMaxPages == null,
             };
         }
         case 'no_text':

@@ -18,7 +18,7 @@ import type {
 
 type ResponsePart = ModelResponse['parts'][number];
 
-import { isRunWithNothingToShow, shouldShowRunStatus } from '@beaver/agent-core/run-state/runStatusVisibility';
+import { isRunWithNothingToShow, ocrScansInProgress, shouldShowRunStatus } from '@beaver/agent-core/run-state/runStatusVisibility';
 
 function run(
     messages: ModelMessage[],
@@ -373,5 +373,27 @@ describe('isRunWithNothingToShow', () => {
                 earlier,
             ),
         ).toBe(false);
+    });
+});
+
+describe('ocrScansInProgress', () => {
+    const ocrCall = (toolCallId: string, scans: string[]): ResponsePart => ({
+        part_kind: 'tool-call',
+        tool_name: 'read',
+        args: null,
+        tool_call_id: toolCallId,
+        ocr_scans: scans,
+    });
+
+    it('counts each scan once across the running calls', () => {
+        const r = run([response(ocrCall('a', ['1-SCAN', '1-OTHER']), ocrCall('b', ['1-SCAN']), toolCall('c'))]);
+        expect(ocrScansInProgress(r, new Map())).toBe(2);
+    });
+
+    it('leaves out calls that have their result, and runs that ended', () => {
+        const done = new Map([['a', { part_kind: 'tool-return', tool_call_id: 'a' } as unknown as ToolReturnPart]]);
+        expect(ocrScansInProgress(run([response(ocrCall('a', ['1-SCAN']))]), done)).toBe(0);
+        expect(ocrScansInProgress(run([response(ocrCall('a', ['1-SCAN']))], 'completed'), new Map())).toBe(0);
+        expect(ocrScansInProgress(run([response(ocrCall('a', []))]), new Map())).toBe(0);
     });
 });

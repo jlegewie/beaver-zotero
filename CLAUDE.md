@@ -667,7 +667,7 @@ source Zotero). `fix-db` applies the same treatment to an already-created clone.
 
 - The backend still attaches a frozen legacy `plan` object to the profile for older
   clients. This client neither types nor reads it: use `profile.credit_plan` and the
-  backend-computed entitlements (`ocr_max_pages`, `has_search_index_access`).
+  backend-computed entitlements (`ocr`, `has_search_index_access`).
 
 
 ### Independent chat windows and admission

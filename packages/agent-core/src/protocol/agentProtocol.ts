@@ -213,7 +213,15 @@ export interface WSToolCallProgressEvent extends WSBaseEvent {
     event: 'tool_call_progress';
     run_id: string;
     tool_call_id: string;
+    /** The tool's message and, on older backends only, the OCR note appended to it. */
     progress: string;
+    /** The tool's own message, without the OCR note. Sent with `ocr_scans`. */
+    message?: string | null;
+    /**
+     * Attachments (`libraryId-key`) whose OCR this call is waiting on; empty
+     * when none. Absent from older backends, which put the OCR note in `progress`.
+     */
+    ocr_scans?: string[];
 }
 
 /** Streaming tool call arguments for live preview (e.g., create_note content) */

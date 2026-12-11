@@ -34,6 +34,7 @@ import { preloadPageLabelsForCitations } from '../utils/pageLabels';
 import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
 import { leaveJobWait } from '../atoms/jobLeave';
+import { recordScanReadWithoutOcrAtom } from '../atoms/scanOcrNotice';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import { clearDiffPreviewNoteKey, noteLibraryIdFromActionData, updateDiffPreviewForNote } from '../utils/diffPreviewCoordinator';
 import { processToolReturnResults } from '../agents/toolResultProcessing';
@@ -494,6 +495,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
             }
         },
         leaveJobWaitOnClose: () => leaveJobWait({ closing: tryGetWindowRuntime(true)?.hostWindow ?? null }),
+        scanReadWithoutOcr: (scan) => view.set(recordScanReadWithoutOcrAtom, scan),
 
         addAgentActions: (gate, actions) => windowSet(gate)(addAgentActionsAtom, actions),
         upsertAgentActions: (gate, actions) => windowSet(gate)(upsertAgentActionsAtom, actions),

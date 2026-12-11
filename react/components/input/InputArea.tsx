@@ -27,6 +27,8 @@ import ThreadPresenceBar from './ThreadPresenceBar';
 import BatchProgressPanel from './BatchProgressPanel';
 import HighTokenUsageWarningBar from './HighTokenUsageWarningBar';
 import TablePlusToolsNotice from './TablePlusToolsNotice';
+import ScanOcrNotice from './ScanOcrNotice';
+import { scanOcrNoticeAtom } from '../../atoms/scanOcrNotice';
 import { tablePlusToolsNoticeAtom } from '../../atoms/chatAccess';
 import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
@@ -65,6 +67,9 @@ interface InputAreaProps {
     /** Leave out the table Plus Tools notice: home places it under the
      *  input itself, and the quick prompt has no room for it. */
     hideTablePlusToolsNotice?: boolean;
+    /** Leave out the notice for scanned PDFs OCR didn't read: home and the
+     *  quick prompt have no chat for it to belong to. */
+    hideScanOcrNotice?: boolean;
 }
 
 const InputArea: React.FC<InputAreaProps> = ({
@@ -74,6 +79,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     hideModelSelector = false,
     hideAttachmentMenu = false,
     hideTablePlusToolsNotice = false,
+    hideScanOcrNotice = false,
 }) => {
     const surfaceWindow = useSurfaceWindow();
     // This window cannot write to the chat: another window is responding in
@@ -249,6 +255,9 @@ const InputArea: React.FC<InputAreaProps> = ({
 
     // The message carries a research table Beaver can only read here.
     const showTableNotice = useAtomValue(tablePlusToolsNoticeAtom) !== null && !hideTablePlusToolsNotice;
+    // A scanned PDF in this chat that OCR didn't read, for a reason the user can change.
+    const scanOcrNotice = useAtomValue(scanOcrNoticeAtom);
+    const showScanOcrNotice = scanOcrNotice !== null && !hideScanOcrNotice;
 
     const lastRunUsage = lastRun?.totalUsage;
     const lastRequestInputTokens = lastRunUsage ? getLastRequestInputTokens(lastRunUsage) : null;
@@ -324,12 +333,12 @@ const InputArea: React.FC<InputAreaProps> = ({
     // acted on until that clears), then a blocked decision, then the standing
     // grant that stops decisions being asked for at all, then the offer to
     // finish an unfinished response, then what the message being written
-    // cannot do (a table Beaver can only read), then first-run guidance, then
-    // the cost warning.
+    // cannot do (a table Beaver can only read), then a scan OCR didn't read,
+    // then first-run guidance, then the cost warning.
     // One ordered list (not a suppression clause in each predicate) so a new
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
-    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'table-plus-tools' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
+    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'scan-ocr' | 'table-plus-tools' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
         threadReadOnly || stoppingPreviousRun
             ? 'thread-presence'
             : hasPendingApprovals
@@ -340,13 +349,15 @@ const InputArea: React.FC<InputAreaProps> = ({
                         ? 'continue'
                         : showTableNotice
                             ? 'table-plus-tools'
-                            : canShowNextSteps
-                                ? 'next-steps'
-                                : canShowBackToSuggestions
-                                    ? 'back-to-suggestions'
-                                    : canShowHighTokenWarning
-                                        ? 'high-token'
-                                        : null;
+                            : showScanOcrNotice
+                                ? 'scan-ocr'
+                                : canShowNextSteps
+                                    ? 'next-steps'
+                                    : canShowBackToSuggestions
+                                        ? 'back-to-suggestions'
+                                        : canShowHighTokenWarning
+                                            ? 'high-token'
+                                            : null;
 
     const {
         isSlashMenuOpen,
@@ -738,6 +749,9 @@ const InputArea: React.FC<InputAreaProps> = ({
                     <BackToSuggestions onDismiss={handleDismissNextSteps} />
                 </div>
             )}
+
+            {/* A scanned PDF OCR didn't read: turn OCR on, or see the plans. */}
+            {composerBand === 'scan-ocr' && scanOcrNotice && <ScanOcrNotice notice={scanOcrNotice} />}
 
             {/* The attached research table can only be read: filling and
                 editing it need Plus Tools. */}

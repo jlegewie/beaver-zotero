@@ -87,7 +87,7 @@ class Addon {
     public hasOcrEntitlement: boolean = false;
     /** The user accepted the OCR upload consent (stored on the backend). */
     public ocrConsented: boolean = false;
-    /** Most pages a scan may have for OCR; null without OCR access. */
+    /** Most pages a scan may have for OCR, with or without the entitlement; null while OCR isn't offered. */
     public ocrMaxPages: number | null = null;
     /** Completion signals for attachments' OCR jobs, which reads wait on. */
     public readonly ocrCompletions = new OcrCompletionSignals();

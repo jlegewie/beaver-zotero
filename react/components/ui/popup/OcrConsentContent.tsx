@@ -1,4 +1,5 @@
 import React from 'react';
+import { useSetAtom } from 'jotai';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { useOcrConsentUpdate } from '../../../hooks/useOcrConsentUpdate';
 import {
@@ -6,6 +7,7 @@ import {
     OcrFeatureRow,
     OCR_CONSENT_DISCLOSURE,
 } from '../../cloudFeatures/cloudFeatures';
+import { ocrConsentRequestedAtom } from '../../../atoms/scanOcrNotice';
 
 /**
  * OCR upload consent card, shown in the Beaver panel. Uploading scans is a
@@ -16,7 +18,13 @@ export default function OcrConsentContent(props: {
     title: string;
     maxPages: number | null;
 }): React.ReactElement {
-    const { saving, error, update: answer } = useOcrConsentUpdate();
+    const { saving, error, update } = useOcrConsentUpdate();
+    const setRequested = useSetAtom(ocrConsentRequestedAtom);
+    // A card the user opened closes on any stored answer, including a
+    // repeated "Not now" that leaves the consent as it was.
+    const answer = async (accepted: boolean) => {
+        if (await update(accepted)) setRequested(false);
+    };
 
     return (
         <div className="display-flex flex-col gap-4 w-full">

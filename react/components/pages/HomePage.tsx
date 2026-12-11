@@ -86,7 +86,7 @@ const HomePage: React.FC<HomePageProps> = ({ isWindow = false, inputRef }) => {
                         precedence over the actions tray. */}
                     <div className="home-composer-dock">
                         <DragDropWrapper>
-                            <InputArea inputRef={inputRef} verticalPosition="below" hideTablePlusToolsNotice />
+                            <InputArea inputRef={inputRef} verticalPosition="below" hideTablePlusToolsNotice hideScanOcrNotice />
                         </DragDropWrapper>
                         {showTableNotice && <TablePlusToolsNotice placement="tray" />}
                         {setupOnScreen && <FeatureCreditsCard />}

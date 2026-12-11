@@ -164,10 +164,19 @@ export const allLibrariesExcludedAtom = atom<boolean>((get) => {
     return get(isLibraryAccessReadyAtom) && get(searchableLibraryIdsAtom).length === 0;
 });
 
-/** Most pages a scan may have for OCR; null without OCR access. The backend grants OCR by sending it. */
+/** Whether this user's plan includes OCR. The backend grants it with `ocr.included`. */
+export const hasOcrEntitlementAtom = selectAtom(
+    profileWithPlanAtom,
+    (profile: SafeProfileWithPlan | null) => profile?.ocr?.included === true,
+);
+
+/**
+ * Most pages a scan may have for OCR, also for users whose plan doesn't
+ * include it; null while Beaver doesn't offer OCR.
+ */
 export const ocrMaxPagesAtom = selectAtom(
     profileWithPlanAtom,
-    (profile: SafeProfileWithPlan | null) => profile?.ocr_max_pages ?? null,
+    (profile: SafeProfileWithPlan | null) => profile?.ocr?.max_pages ?? null,
 );
 
 /** The user's answer to the OCR upload consent (stored on the backend); null until asked. */
@@ -182,7 +191,7 @@ export const ocrConsentAtom = selectAtom(
  */
 export type OcrOnReadState = 'on' | 'needs_consent' | 'unavailable';
 export const ocrOnReadStateAtom = atom<OcrOnReadState>((get) => {
-    if (get(ocrMaxPagesAtom) === null) return 'unavailable';
+    if (!get(hasOcrEntitlementAtom)) return 'unavailable';
     return get(ocrConsentAtom) === 'accepted' ? 'on' : 'needs_consent';
 });
 

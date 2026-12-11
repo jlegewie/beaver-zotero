@@ -577,7 +577,7 @@ declare namespace Zotero {
         /** The user accepted the OCR upload consent (stored on the backend). */
         let ocrConsented: boolean | undefined;
 
-        /** Most pages a scan may have for OCR; null without OCR access. */
+        /** Most pages a scan may have for OCR, with or without the entitlement; null while OCR isn't offered. */
         let ocrMaxPages: number | null | undefined;
 
         /** Completion signals for attachments' OCR jobs, which reads wait on. */

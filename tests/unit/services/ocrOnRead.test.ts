@@ -14,6 +14,7 @@ import {
     prepareScanForRead,
     scanAttachmentStatus,
     scanOcrEligibility,
+    scanReasonForModel,
     scanReasonText,
     waitForHandedOffOcr,
 } from '../../../src/services/ocr/ocrOnRead';
@@ -250,13 +251,22 @@ describe('ocrReadWaitMs', () => {
 });
 
 describe('scanOcrEligibility', () => {
-    it('checks access, then library scope, then the page limit, then consent', () => {
+    it('checks that OCR is offered and the library scope, then the page limit, the plan and consent', () => {
         (Zotero.Beaver as any).ocrConsented = false;
         expect(scanOcrEligibility(1, 501)).toEqual({ eligible: false, reason: 'too_many_pages' });
         expect(scanOcrEligibility(1, 4)).toEqual({ eligible: false, reason: 'off' });
         expect(scanOcrEligibility(2, 501)).toEqual({ eligible: false, reason: 'not_available' });
         (Zotero.Beaver as any).ocrMaxPages = null;
         expect(scanOcrEligibility(1, 501)).toEqual({ eligible: false, reason: 'not_available' });
+    });
+
+    it('without the plan, names only scans within the limit not available', () => {
+        // OCR is offered with a limit, but the plan doesn't include it.
+        (Zotero.Beaver as any).hasOcrEntitlement = false;
+        (Zotero.Beaver as any).ocrConsented = false;
+        expect(scanOcrEligibility(1, 4)).toEqual({ eligible: false, reason: 'not_available' });
+        expect(scanOcrEligibility(1, null)).toEqual({ eligible: false, reason: 'not_available' });
+        expect(scanOcrEligibility(1, 501)).toEqual({ eligible: false, reason: 'too_many_pages' });
     });
 
     it('allows a consented scan within the limit, and one whose page count is unknown', () => {
@@ -299,6 +309,17 @@ describe('scanReasonText', () => {
         [undefined, 4, 'This PDF is a scan without a text layer.'],
     ] as const)('words %s', (reason, pageCount, text) => {
         expect(scanReasonText(reason, pageCount)).toBe(text);
+    });
+});
+
+describe('scanReasonForModel', () => {
+    it('adds the text-layer fix where OCR will not read the scan, not where turning it on would', () => {
+        const advice = ' To let Beaver read its full text, the user can add a text layer to the PDF with an OCR app.';
+        for (const reason of ['too_many_pages', 'not_available', 'failed'] as const) {
+            expect(scanReasonForModel(reason, 600)).toBe(scanReasonText(reason, 600) + advice);
+        }
+        expect(scanReasonForModel('off', 4)).toBe(scanReasonText('off', 4));
+        expect(scanReasonForModel(undefined, 4)).toBe(scanReasonText(undefined, 4));
     });
 });
 

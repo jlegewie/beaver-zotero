@@ -29,9 +29,9 @@ idle, sync, priority, startup-delay, busy,
 preference, access and entitlement gates still apply with zero main windows.
 
 A read that finds a scan starts OCR itself; background OCR is off. Whether
-OCR may read a scan is one rule (`scanOcrEligibility`): the backend's OCR
-entitlement, which is a non-null page limit (`ocr_max_pages`), the OCR upload
-consent the backend stores (`ocr_consent`), and the library scope. Attachment
+OCR may read a scan is one rule (`scanOcrEligibility`): the OCR offer on the
+profile (`ocr`: its page limit, and `included` for the entitlement), the OCR
+upload consent the backend stores (`ocr_consent`), and the library scope. Attachment
 status reports an eligible scan as readable. The read queues (or joins) the
 attachment's on-demand OCR ticket, marked `on_read`, and waits on the
 attachment's completion signal (`addon.ocrCompletions`), which the dispatcher

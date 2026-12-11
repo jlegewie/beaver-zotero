@@ -46,7 +46,7 @@ const profile = (id = "a") =>
             user_id: id,
             data_version: 1,
             excluded_libraries: [],
-            ocr_max_pages: 50,
+            ocr: { max_pages: 50, included: true },
         },
         model_configs: [],
         required_data_version: 1,
@@ -241,7 +241,7 @@ describe("instance account ownership", () => {
             await load();
             setPref("backgroundProcessingEnabled", true);
             const entitled = profile();
-            entitled.profile.ocr_max_pages = ocr ? 50 : null;
+            entitled.profile.ocr = { max_pages: 50, included: ocr };
             entitled.profile.has_search_index_access = search;
             mocks.profile.mockResolvedValue(entitled);
             await account.refresh();
@@ -255,7 +255,7 @@ describe("instance account ownership", () => {
             // The cloud consent never stands in for the OCR upload consent.
             expect(Zotero.Beaver.ocrConsented).toBe(false);
             const lost = profile();
-            lost.profile.ocr_max_pages = null;
+            lost.profile.ocr = null;
             lost.profile.has_search_index_access = false;
             mocks.profile.mockResolvedValue(lost);
             await account.refresh();
@@ -264,18 +264,29 @@ describe("instance account ownership", () => {
         },
     );
 
-    it("takes the OCR entitlement from ocr_max_pages and ignores a has_ocr_access field", async () => {
+    it("takes the OCR entitlement from ocr.included and ignores has_ocr_access and ocr_max_pages fields", async () => {
         await load();
         const legacy = profile();
         legacy.profile.has_ocr_access = true;
-        legacy.profile.ocr_max_pages = null;
+        legacy.profile.ocr_max_pages = 50;
+        legacy.profile.ocr = null;
         mocks.profile.mockResolvedValue(legacy);
         await account.refresh();
         expect(Zotero.Beaver.hasOcrEntitlement).toBe(false);
         expect(Zotero.Beaver.ocrMaxPages).toBeNull();
 
+        // Offered without the plan: the limit is known, the entitlement is not given.
+        const offered = profile();
+        offered.profile.ocr = { max_pages: 50, included: false };
+        offered.profile.ocr_consent = "accepted";
+        mocks.profile.mockResolvedValue(offered);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(false);
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+        expect(Zotero.Beaver.ocrMaxPages).toBe(50);
+
         const current = profile();
-        current.profile.ocr_max_pages = 50;
+        current.profile.ocr = { max_pages: 50, included: true };
         current.profile.ocr_consent = "accepted";
         mocks.profile.mockResolvedValue(current);
         await account.refresh();
@@ -288,7 +299,7 @@ describe("instance account ownership", () => {
     it("publishes OCR on read from the backend: entitlement, page limit and upload consent", async () => {
         await load();
         const entitled = profile();
-        entitled.profile.ocr_max_pages = 300;
+        entitled.profile.ocr = { max_pages: 300, included: true };
         entitled.profile.ocr_consent = null;
         mocks.profile.mockResolvedValue(entitled);
         await account.refresh();
@@ -315,7 +326,7 @@ describe("instance account ownership", () => {
         // A failed write leaves the stored answer.
         expect(Zotero.Beaver.ocrConsented).toBe(true);
 
-        const withoutAccess = { ...accepted, profile: { ...accepted.profile, ocr_max_pages: null } };
+        const withoutAccess = { ...accepted, profile: { ...accepted.profile, ocr: null } };
         mocks.profile.mockResolvedValue(withoutAccess);
         await account.refresh();
         expect(Zotero.Beaver.ocrConsented).toBe(false);

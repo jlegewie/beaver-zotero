@@ -5,6 +5,7 @@ import { isBeaverWindowOpenAtom, isSidebarVisibleAtom, popupMessagesAtom } from 
 import { floatingPopupMessagesAtom } from '../atoms/floatingPopup';
 import { addPopupMessageAtom, removePopupMessageAtom } from '../utils/popupMessageUtils';
 import OcrConsentContent from '../components/ui/popup/OcrConsentContent';
+import { ocrConsentRequestedAtom } from '../atoms/scanOcrNotice';
 import { ocrConsentCardTitle } from '../components/cloudFeatures/cloudFeatures';
 
 export const OCR_CONSENT_POPUP_ID = 'ocr-upload-consent';
@@ -18,6 +19,9 @@ export const OCR_CONSENT_POPUP_ID = 'ocr-upload-consent';
  *
  * A main window asks once its sidebar is open; the Beaver window asks once it
  * shows its chat. The quick prompt does not count as an open panel.
+ *
+ * The scanned-PDF notice's "Turn on OCR" asks again on demand
+ * (`ocrConsentRequestedAtom`), also after "Not now" and in the same session.
  */
 export function useOcrConsentPrompt(): void {
     const sidebarVisible = useAtomValue(isSidebarVisibleAtom);
@@ -26,6 +30,8 @@ export function useOcrConsentPrompt(): void {
     const state = useAtomValue(ocrOnReadStateAtom);
     const consent = useAtomValue(ocrConsentAtom);
     const maxPages = useAtomValue(ocrMaxPagesAtom);
+    const requested = useAtomValue(ocrConsentRequestedAtom);
+    const setRequested = useSetAtom(ocrConsentRequestedAtom);
     const creditPlan = useAtomValue(creditPlanAtom).plan;
     const panelMessages = useAtomValue(popupMessagesAtom);
     const floatingMessages = useAtomValue(floatingPopupMessagesAtom);
@@ -37,12 +43,20 @@ export function useOcrConsentPrompt(): void {
     const shown = panelMessages.some((message) => message.id === OCR_CONSENT_POPUP_ID);
 
     useEffect(() => {
-        if (state !== 'needs_consent' || consent !== null) {
+        if (state !== 'needs_consent') {
+            if (requested) setRequested(false);
             removePopup(OCR_CONSENT_POPUP_ID);
             return;
         }
-        if (shown || !panelVisible || releaseNoteShowing) return;
-        if (!Zotero.Beaver.background?.claimNotification(OCR_CONSENT_POPUP_ID)) return;
+        if (consent !== null && !requested) {
+            removePopup(OCR_CONSENT_POPUP_ID);
+            return;
+        }
+        if (shown) return;
+        if (!requested) {
+            if (!panelVisible || releaseNoteShowing) return;
+            if (!Zotero.Beaver.background?.claimNotification(OCR_CONSENT_POPUP_ID)) return;
+        }
         const title = ocrConsentCardTitle(creditPlan);
         addPopup({
             id: OCR_CONSENT_POPUP_ID,
@@ -52,5 +66,5 @@ export function useOcrConsentPrompt(): void {
             cancelable: false,
             customContent: <OcrConsentContent title={title} maxPages={maxPages} />,
         });
-    }, [addPopup, removePopup, state, consent, maxPages, creditPlan, shown, panelVisible, releaseNoteShowing]);
+    }, [addPopup, removePopup, setRequested, state, consent, requested, maxPages, creditPlan, shown, panelVisible, releaseNoteShowing]);
 }
