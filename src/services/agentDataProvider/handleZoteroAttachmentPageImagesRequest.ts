@@ -7,6 +7,13 @@
  * The Beaver agent is the primary agent that handles chat completions and tool execution.
  */
 
+import {
+    prepareFileForRead,
+    readDownloadOptions,
+    withFileDownloadReport,
+    type AgentReadOptions,
+    type FileDownloadSlot,
+} from '../documentExtraction/fileDownload';
 import { isWorkerAbortError } from '../../beaver-extract/MuPDFWorkerClient';
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 
@@ -57,8 +64,17 @@ import { clampPageMaxDimension, uint8ToBase64 } from '../images/imageProcessing'
  * Handle zotero_attachment_page_images_request event.
  * Renders PDF attachment pages as images using the PDF extraction service.
  */
-export async function handleZoteroAttachmentPageImagesRequest(
-    request: WSZoteroAttachmentPageImagesRequest
+export function handleZoteroAttachmentPageImagesRequest(
+    request: WSZoteroAttachmentPageImagesRequest,
+    options: AgentReadOptions = {},
+): Promise<WSZoteroAttachmentPageImagesResponse> {
+    return withFileDownloadReport((slot) => handleZoteroAttachmentPageImagesRequestImpl(request, options, slot));
+}
+
+async function handleZoteroAttachmentPageImagesRequestImpl(
+    request: WSZoteroAttachmentPageImagesRequest,
+    options: AgentReadOptions,
+    downloadSlot: FileDownloadSlot,
 ): Promise<WSZoteroAttachmentPageImagesResponse> {
     const { attachment, pages, scale, dpi, format, jpeg_quality, max_width, max_height, prefer_page_labels, request_id, timeout_seconds } = request;
     const preflight = preflightZoteroAttachmentRequest(attachment, validateZoteroItemReference);
@@ -127,6 +143,20 @@ export async function handleZoteroAttachmentPageImagesRequest(
         }
         const { item: pdfItem, key: pdfKey } = resolveResult;
         errorKey = pdfKey;
+
+        // A file that is not on this computer may be downloaded into Zotero's
+        // storage for the read; otherwise the read reports why it is missing.
+        const preparation = await prepareFileForRead(pdfItem, {
+            contentKind: 'pdf',
+            fileLabel: 'PDF',
+            requestKey: pdfKey,
+            download: readDownloadOptions(options, signal),
+        });
+        throwIfTimedOut('file_download');
+        downloadSlot.report = preparation.fileDownload;
+        if (preparation.kind === 'error') {
+            return errorResponse(preparation.message, preparation.code);
+        }
 
         // 3. Get the file path — returns false if missing or nonexistent
         const rawFilePath = await pdfItem.getFilePathAsync();

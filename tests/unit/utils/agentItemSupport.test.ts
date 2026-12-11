@@ -9,6 +9,10 @@ vi.mock('../../../src/utils/webAPI', () => ({
     isAttachmentAvailableRemotely: vi.fn(() => false),
 }));
 
+vi.mock('../../../src/services/documentExtraction/fileDownload', () => ({
+    willDownloadOnRead: vi.fn(() => false),
+}));
+
 import {
     isAgentSupportedItem,
     agentItemFilter,
@@ -17,6 +21,7 @@ import {
 } from '../../../src/utils/agentItemSupport';
 import { getPref } from '../../../src/utils/prefs';
 import { isAttachmentOnServer, isAttachmentAvailableRemotely } from '../../../src/utils/webAPI';
+import { willDownloadOnRead } from '../../../src/services/documentExtraction/fileDownload';
 import { createMockItem, createMockAttachment } from '../../helpers/factories';
 
 type MockItem = ReturnType<typeof createMockItem>;
@@ -158,6 +163,11 @@ describe('agentItemSupport', () => {
 
         it('rejects attachments with no file anywhere', async () => {
             await expect(agentItemFilterAsync(epubAttachment({ fileExists: false }))).resolves.toBe(false);
+        });
+
+        it('passes a missing file that a read would download', async () => {
+            vi.mocked(willDownloadOnRead).mockReturnValueOnce(true);
+            await expect(agentItemFilterAsync(pdfAttachment({ fileExists: false }))).resolves.toBe(true);
         });
 
         it('resolves trash state through unloaded ancestors instead of dropping the item', async () => {

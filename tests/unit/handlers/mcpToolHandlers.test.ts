@@ -2890,7 +2890,10 @@ describe('MCP libraries and annotations', () => {
             { index: 1, label: 'iii', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30], sentences: [{ text: 'Source.', bboxes: [[10, 20, 80, 30]] }] }] },
         ] } } });
         const result = JSON.parse((await callTool(endpoint, 'read_attachment', { attachment_id: 'u-ATT00001', start_page: 2, include_annotation_locations: true })).content[0].text);
-        expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledWith(expect.objectContaining({ mode: 'structured' }));
+        expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledWith(
+            expect.objectContaining({ mode: 'structured' }),
+            { fileDownloadRunId: expect.stringMatching(/^mcp-/) },
+        );
         expect(result.pages).toHaveLength(1);
         expect(result.pages[0].passages[0]).toEqual({ text: 'Source.', page_label: 'iii', page_locations: [{ page_idx: 1, page_label: 'iii', boxes: [box] }], note_position: { ...note.note_position, page_index: 1 } });
     });
