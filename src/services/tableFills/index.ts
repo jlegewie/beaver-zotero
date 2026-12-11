@@ -17,7 +17,6 @@ import { documentSendable, lookupRowDocuments, rowSendable } from './documentLoo
 import { InstanceTableFills, type TableFillDeps } from './service';
 import { DEFAULT_FILL_WAIT_MS } from './agentFill';
 import { getPref } from '../../utils/prefs';
-import { sha256Hex } from '../../utils/hash';
 import { tableFillApiClient } from './tableFillApi';
 
 /** The page cap of a document a fill reads, as the backend's own. */
@@ -47,17 +46,6 @@ export function fillDocumentRequest(documentId: string): WSZoteroDocumentRequest
             ...(parsed.library_ref ? { library_ref: parsed.library_ref } : {}),
         },
     };
-}
-
-async function computeDocumentHash(text: string): Promise<string | undefined> {
-    try {
-        const hash = await sha256Hex(text);
-        // Reject sha256Hex's shorter FNV fallback when crypto.subtle is unavailable;
-        // only a full 64-char SHA-256 hex digest is collision-resistant enough to key the backend cache.
-        return hash.length === 64 ? hash : undefined;
-    } catch {
-        return undefined;
-    }
 }
 
 function balanceOf(): number | null {
@@ -100,11 +88,9 @@ const deps: TableFillDeps = {
         const request = fillDocumentRequest(documentId);
         if (!request) return { ok: false, code: 'library_unavailable' };
         const read = await readBackendDocument(request, options);
-        if (!read.ok) {
-            return { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
-        }
-        const docHash = await computeDocumentHash(read.json);
-        return { ok: true, json: read.json, contentKind: read.contentKind, ...(docHash ? { docHash } : {}) };
+        return read.ok
+            ? { ok: true, json: read.json, contentKind: read.contentKind }
+            : { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
     },
     pricing: () => tableFillApiClient.pricing(),
     fill: (body, assertDispatch) => tableFillApiClient.fill(body, assertDispatch),

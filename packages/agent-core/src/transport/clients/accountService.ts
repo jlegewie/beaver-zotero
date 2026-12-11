@@ -1,5 +1,4 @@
 import { ApiService, type RequestOptions } from '../apiService';
-import { getCredentialGeneration } from '../credentials';
 import { ExcludedLibrary, SafeProfileWithPlan } from '../../types/profile';
 import { ModelConfig } from '../../types/models';
 import { resolveClientIdentity } from '../clientIdentity';
@@ -17,8 +16,6 @@ interface ProfileRequest {
     zotero_user_id: string | undefined;
     frontend_version: string;
     register_first_device: boolean;
-    /** Cached `model_configs` ETag so unchanged configs can be omitted on refresh. */
-    model_configs_etag?: string;
 }
 
 interface ProfileResponse {
@@ -27,8 +24,6 @@ interface ProfileResponse {
     device_requires_authorization: boolean;
     required_data_version: number;
     minimum_frontend_version: string;
-    model_configs_etag?: string | null;
-    model_configs_unchanged?: boolean;
 }
 
 interface ExcludedLibrariesRequest {
@@ -121,13 +116,6 @@ export interface MigrationResponse {
  * Account-specific API service that extends the base API service
  */
 export class AccountService extends ApiService {
-    private modelConfigsCache: {
-        generation: number;
-        baseUrl: string;
-        etag: string;
-        modelConfigsJson: string;
-    } | null = null;
-
     /**
      * Creates a new AccountService instance
      * @param backendUrl The base URL of the backend API
@@ -153,36 +141,15 @@ export class AccountService extends ApiService {
         const { local_user_key: localUserKey = '', user_id: userID } = zoteroInstance ?? {};
         logger(`accountService.getProfileWithPlan: zotero_local_id=${localUserKey}, zotero_user_id=${userID}, version=${frontendVersion}`);
 
-        const generation = getCredentialGeneration();
-        const baseUrl = this.baseUrl;
-        const cached =
-            this.modelConfigsCache
-            && this.modelConfigsCache.generation === generation
-            && this.modelConfigsCache.baseUrl === baseUrl
-                ? this.modelConfigsCache
-                : null;
-
         try {
-            const payload: ProfileRequest = {
+            const result = await this.post<ProfileResponse>('/api/v1/account/profile', {
                 zotero_local_id: localUserKey,
                 zotero_user_id: userID,
                 frontend_version: frontendVersion,
                 // Opt in to backend auto-registering this device. Backend guarded on
                 // `has_authorized_free_access && zotero_local_ids == []`.
                 register_first_device: true,
-                ...(cached ? { model_configs_etag: cached.etag } : {}),
-            };
-            const result = await this.post<ProfileResponse>('/api/v1/account/profile', payload, options);
-            if (result.model_configs_unchanged && cached) {
-                result.model_configs = JSON.parse(cached.modelConfigsJson) as ModelConfig[];
-            } else if (result.model_configs_etag && Array.isArray(result.model_configs) && result.model_configs.length > 0) {
-                this.modelConfigsCache = {
-                    generation,
-                    baseUrl,
-                    etag: result.model_configs_etag,
-                    modelConfigsJson: JSON.stringify(result.model_configs),
-                };
-            }
+            } as ProfileRequest, options);
             logger(`accountService.getProfileWithPlan: success, has_authorized_access=${result.profile?.has_authorized_access}, has_authorized_free_access=${result.profile?.has_authorized_free_access}`);
             return result;
         } catch (error) {

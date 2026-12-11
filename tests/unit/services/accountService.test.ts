@@ -113,37 +113,4 @@ describe('AccountService identity payloads', () => {
         expect(body.zotero_local_id).toBe('local-key-1');
         expect('zotero_user_id' in body).toBe(false);
     });
-
-    it('caches model_configs by etag and restores them when backend replies unchanged', async () => {
-        const models = [{ id: 'claude-sonnet', name: 'Claude Sonnet' }];
-        fetchMock
-            .mockResolvedValueOnce(
-                new Response(
-                    JSON.stringify({
-                        profile: { id: 'u1' },
-                        model_configs: models,
-                        model_configs_etag: 'mc-v1',
-                    }),
-                    { status: 200, statusText: 'OK' },
-                ),
-            )
-            .mockResolvedValueOnce(
-                new Response(
-                    JSON.stringify({
-                        profile: { id: 'u1' },
-                        model_configs_etag: 'mc-v1',
-                        model_configs_unchanged: true,
-                    }),
-                    { status: 200, statusText: 'OK' },
-                ),
-            );
-
-        const first = await accountService.getProfileWithPlan();
-        expect(first.model_configs).toEqual(models);
-
-        const second = await accountService.getProfileWithPlan();
-        const secondBody = JSON.parse(fetchMock.mock.calls[1][1].body);
-        expect(secondBody.model_configs_etag).toBe('mc-v1');
-        expect(second.model_configs).toEqual(models);
-    });
 });

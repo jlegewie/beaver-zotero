@@ -71,10 +71,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             errorResponse: (event) => jobWaitFailure(event),
         },
         zotero_document_request: {
-            handle: (event, context) => handleZoteroDocumentRequest(event, {
-                responseMode: 'websocket',
-                compact: context?.compactDocuments === true,
-            }),
+            handle: (event) => handleZoteroDocumentRequest(event, { responseMode: 'websocket' }),
             errorResponse: (event, err) => ({
                 type: 'zotero_document',
                 request_id: event.request_id,

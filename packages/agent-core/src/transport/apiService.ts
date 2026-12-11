@@ -54,11 +54,16 @@ export interface RequestOptions {
     etagCache?: boolean;
 }
 
-const MAX_ETAG_CACHE_ENTRIES = 64;
+export const MAX_ETAG_CACHE_ENTRIES = 64;
+/** Maximum UTF-16 byte budget held across all ETag entries per ApiService instance. */
+export const MAX_ETAG_CACHE_BYTES = 4 * 1024 * 1024;
+/** Maximum UTF-16 byte size of a single cached ETag response body. */
+export const MAX_ETAG_CACHE_ENTRY_BYTES = 1 * 1024 * 1024;
 
 interface EtagCacheEntry {
     etag: string;
     bodyText: string;
+    bytes: number;
 }
 
 /** An in-flight call's abort controller plus the deadline that armed it. */
@@ -126,6 +131,7 @@ export class ApiService {
     private overrideBaseUrl?: string;
     private responseGenerations = new WeakMap<Response, number>();
     private etagCache = new Map<string, EtagCacheEntry>();
+    private etagCacheBytes = 0;
     private etagCacheGeneration: number | undefined;
 
     constructor(baseUrl?: string) {
@@ -457,6 +463,7 @@ export class ApiService {
     private etagCacheFor(generation: number): Map<string, EtagCacheEntry> {
         if (this.etagCacheGeneration !== generation) {
             this.etagCache.clear();
+            this.etagCacheBytes = 0;
             this.etagCacheGeneration = generation;
         }
         return this.etagCache;
@@ -472,13 +479,24 @@ export class ApiService {
         return entry;
     }
 
-    private writeEtagCache(generation: number, cacheKey: string, entry: EtagCacheEntry): void {
+    private writeEtagCache(generation: number, cacheKey: string, etag: string, bodyText: string): void {
         const cache = this.etagCacheFor(generation);
-        cache.delete(cacheKey);
-        cache.set(cacheKey, entry);
-        if (cache.size > MAX_ETAG_CACHE_ENTRIES) {
-            const oldestKey = cache.keys().next().value;
-            if (oldestKey !== undefined) cache.delete(oldestKey);
+        const prev = cache.get(cacheKey);
+        if (prev) {
+            this.etagCacheBytes -= prev.bytes;
+            cache.delete(cacheKey);
+        }
+        const bytes = bodyText.length * 2;
+        if (bytes > MAX_ETAG_CACHE_ENTRY_BYTES) {
+            return;
+        }
+        cache.set(cacheKey, { etag, bodyText, bytes });
+        this.etagCacheBytes += bytes;
+        while (cache.size > MAX_ETAG_CACHE_ENTRIES || this.etagCacheBytes > MAX_ETAG_CACHE_BYTES) {
+            const oldest = cache.entries().next().value;
+            if (!oldest) break;
+            cache.delete(oldest[0]);
+            this.etagCacheBytes -= oldest[1].bytes;
         }
     }
 
@@ -506,7 +524,7 @@ export class ApiService {
             assertCredentialGeneration(responseGen);
             const etag = response.headers?.get?.('etag') ?? response.headers?.get?.('ETag');
             if (etag) {
-                this.writeEtagCache(responseGen, cacheKey, { etag, bodyText: responseText });
+                this.writeEtagCache(responseGen, cacheKey, etag, responseText);
             }
             try {
                 return JSON.parse(responseText) as T;

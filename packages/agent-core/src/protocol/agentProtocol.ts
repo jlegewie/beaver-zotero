@@ -53,8 +53,6 @@ export interface WSReadyEvent extends WSBaseEvent {
      */
     supports_run_reattach?: boolean;
     reattach_grace_s?: number | null;
-    /** Backend accepts compact structured documents with derivable fields omitted. */
-    supports_compact_documents?: boolean;
 }
 
 /**
@@ -3416,11 +3414,6 @@ export const CLIENT_FEATURES = {
      * snapshots on every token.
      */
     STREAMING_DELTAS: 'streaming_deltas',
-    /**
-     * Client renders hydrated `metadata.view` on live `tool_return` events and
-     * accepts dehydrated `content` markers plus stripped server-only metadata.
-     */
-    SLIM_TOOL_RETURNS: 'slim_tool_returns',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */

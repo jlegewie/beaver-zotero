@@ -36,10 +36,8 @@ const FILL_GZIP_OPTIONS = { level: 6, yieldAfterChars: 256 * 1024 };
 export interface SerializedFillDocument {
     id: string;
     kind: TableFillDocumentKind;
-    /** The backend-bound extraction as JSON, spliced into the body unparsed. Omit for a `doc_hash`-only probe. */
-    json?: string;
-    /** Stable content hash for backend document-cache reuse across repeat fills. */
-    docHash?: string;
+    /** The backend-bound extraction as JSON, spliced into the body unparsed. */
+    json: string;
 }
 
 /**
@@ -52,19 +50,9 @@ export function fillRequestBody(
 ): string {
     const envelope = JSON.stringify(request);
     if (!document) return envelope;
-    const parts = [
-        `"id":${JSON.stringify(document.id)}`,
-        `"kind":${JSON.stringify(document.kind)}`,
-    ];
-    if (document.docHash) parts.push(`"doc_hash":${JSON.stringify(document.docHash)}`);
-    if (document.json !== undefined) parts.push(`"content":${document.json}`);
-    const field = `"document":{${parts.join(',')}}`;
+    const head = `{"id":${JSON.stringify(document.id)},"kind":${JSON.stringify(document.kind)},"content":`;
+    const field = `"document":${head}${document.json}}`;
     return envelope === '{}' ? `{${field}}` : `${envelope.slice(0, -1)},${field}}`;
-}
-
-/** True when the backend answered HTTP 409 `payload_required` to a `doc_hash`-only fill probe. */
-export function isPayloadRequiredError(error: unknown): boolean {
-    return isApiError(error) && error.status === 409 && error.code === 'payload_required';
 }
 
 /** How a failed request is handled by the job. */

@@ -289,8 +289,6 @@ export class AgentService {
     private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     /** Whether the connected backend lets a run outlive its socket (from the ready event) */
     private serverSupportsRunReattach: boolean = false;
-    /** Whether the connected backend accepts compact structured document payloads (from ready) */
-    private serverSupportsCompactDocuments: boolean = false;
     /** Heartbeat pings written and pongs read on the current connection. */
     private pingsSent: number = 0;
     private pongsReceived: number = 0;
@@ -383,7 +381,6 @@ export class AgentService {
         this.serverSupportsRequestKeepalive = false;
         this.serverSupportsHeartbeat = false;
         this.serverSupportsRunReattach = false;
-        this.serverSupportsCompactDocuments = false;
         this.pingsSent = 0;
         this.pongsReceived = 0;
         if (this.heartbeatTimer !== null) {
@@ -1663,7 +1660,6 @@ export class AgentService {
                     this.serverSupportsRequestKeepalive = event.supports_request_keepalive === true;
                     this.serverSupportsHeartbeat = event.supports_heartbeat === true;
                     this.serverSupportsRunReattach = event.supports_run_reattach === true;
-                    this.serverSupportsCompactDocuments = event.supports_compact_documents === true;
                     // The grace period is the run's: a reattach socket's own
                     // `ready` does not change what the run was offered.
                     const run = this.run;
@@ -1988,7 +1984,6 @@ export class AgentService {
                         },
                         receivedAt,
                         reportPhase: (phase) => keepalive.setPhase(phase),
-                        compactDocuments: this.serverSupportsCompactDocuments,
                         ...(owner ? {
                             run: { runId: owner.runId, threadId: owner.threadId },
                             runStopped: owner.stopSignal,

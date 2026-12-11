@@ -47,8 +47,6 @@ export interface AgentDataRequestContext {
      * sends no cancel of its own.
      */
     runStopped?: AbortSignal;
-    /** Whether the connected backend accepts compact structured document payloads. */
-    compactDocuments?: boolean;
 }
 
 /** A single data-request handler plus its error-fallback response. */

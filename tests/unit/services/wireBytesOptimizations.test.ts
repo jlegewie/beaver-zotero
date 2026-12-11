@@ -14,7 +14,11 @@ vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
 }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-import { ApiService } from '@beaver/agent-core/transport/apiService';
+import {
+    ApiService,
+    MAX_ETAG_CACHE_BYTES,
+    MAX_ETAG_CACHE_ENTRY_BYTES,
+} from '@beaver/agent-core/transport/apiService';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 import { getRuntimeAdapter, setRuntimeAdapter } from '@beaver/agent-core/platform/runtime';
 import {
@@ -26,9 +30,12 @@ import {
     updateRunWithToolCallArgsDelta,
 } from '@beaver/agent-core/run-state/atoms';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import { ApiError } from '@beaver/agent-core/types/apiErrors';
-import { fillRequestBody, isPayloadRequiredError } from '../../../src/services/tableFills/tableFillApi';
 import { gzipString } from '../../../src/utils/gzip';
+import {
+    clampPageMaxDimension,
+    DEFAULT_MAX_PAGE_IMAGE_DIMENSION,
+    MAX_PAGE_IMAGE_DIMENSION,
+} from '../../../src/services/images/imageProcessing';
 
 function makeRun(id: string): AgentRun {
     return {
@@ -37,7 +44,7 @@ function makeRun(id: string): AgentRun {
         thread_id: 't1',
         agent_name: 'beaver',
         user_prompt: { content: 'hi' },
-        status: 'running',
+        status: 'in_progress',
         model_messages: [],
         model_name: 'model',
         created_at: '2026-01-01T00:00:00.000Z',
@@ -50,7 +57,7 @@ describe('Streaming delta run-state reducers', () => {
         let run = makeRun('run-1');
 
         run = updateRunWithPartDelta(run, {
-            type: 'part_delta',
+            event: 'part_delta',
             run_id: 'run-1',
             message_index: 0,
             part_index: 0,
@@ -58,7 +65,7 @@ describe('Streaming delta run-state reducers', () => {
             content_delta: 'Plan: ',
         });
         run = updateRunWithPartDelta(run, {
-            type: 'part_delta',
+            event: 'part_delta',
             run_id: 'run-1',
             message_index: 0,
             part_index: 0,
@@ -66,7 +73,7 @@ describe('Streaming delta run-state reducers', () => {
             content_delta: 'check PDF.',
         });
         run = updateRunWithPartDelta(run, {
-            type: 'part_delta',
+            event: 'part_delta',
             run_id: 'run-1',
             message_index: 0,
             part_index: 1,
@@ -74,7 +81,7 @@ describe('Streaming delta run-state reducers', () => {
             content_delta: 'Hello ',
         });
         run = updateRunWithPartDelta(run, {
-            type: 'part_delta',
+            event: 'part_delta',
             run_id: 'run-1',
             message_index: 0,
             part_index: 1,
@@ -94,6 +101,7 @@ describe('Streaming delta run-state reducers', () => {
             model_messages: [
                 {
                     kind: 'response',
+                    run_id: 'run-2',
                     parts: [
                         {
                             part_kind: 'tool-call',
@@ -107,16 +115,18 @@ describe('Streaming delta run-state reducers', () => {
         };
 
         run = updateRunWithToolCallArgsDelta(run, {
-            type: 'tool_call_args_delta',
+            event: 'tool_call_args_delta',
             run_id: 'run-2',
             tool_call_id: 'tc-1',
+            tool_name: 'edit_note',
             set: { note_key: 'N1', title: 'Summary' },
             append: { content: 'First line\n' },
         });
         run = updateRunWithToolCallArgsDelta(run, {
-            type: 'tool_call_args_delta',
+            event: 'tool_call_args_delta',
             run_id: 'run-2',
             tool_call_id: 'tc-1',
+            tool_name: 'edit_note',
             append: { content: 'Second line' },
         });
 
@@ -190,6 +200,63 @@ describe('ApiService ETag conditional GET cache', () => {
 
         expect(fetchMock.mock.calls[1][1].headers['If-None-Match']).toBeUndefined();
         expect(second).toEqual({ user: 'B' });
+    });
+
+    it('skips caching responses that exceed the per-entry byte limit and clears any stale entry', async () => {
+        const oversizedBody = JSON.stringify({ data: 'x'.repeat(MAX_ETAG_CACHE_ENTRY_BYTES / 2 + 100) });
+        fetchMock
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ data: 'small' }), {
+                    status: 200,
+                    headers: { ETag: '"small-v1"' },
+                }),
+            )
+            .mockResolvedValueOnce(
+                new Response(oversizedBody, {
+                    status: 200,
+                    headers: { ETag: '"big-v2"' },
+                }),
+            )
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ data: 'small-again' }), {
+                    status: 200,
+                    headers: { ETag: '"small-v3"' },
+                }),
+            );
+
+        await service.get('/api/v1/threads/t1/runs', { etagCache: true });
+        await service.get('/api/v1/threads/t1/runs', { etagCache: true });
+        await service.get('/api/v1/threads/t1/runs', { etagCache: true });
+
+        expect(fetchMock.mock.calls[1][1].headers['If-None-Match']).toBe('"small-v1"');
+        // Oversized response was not cached and removed the stale smaller entry.
+        expect(fetchMock.mock.calls[2][1].headers['If-None-Match']).toBeUndefined();
+    });
+
+    it('evicts oldest entries when total cached bytes exceed MAX_ETAG_CACHE_BYTES', async () => {
+        // Each entry is ~450 KB UTF-16 (~225k chars), so 10 entries exceed the 4 MB total cap
+        // while staying well below the 64-entry count limit and 1 MB per-entry limit.
+        const chunkChars = Math.floor((MAX_ETAG_CACHE_BYTES / 9) / 2);
+        const bodyFor = (id: number) => JSON.stringify({ id, pad: 'a'.repeat(chunkChars) });
+
+        for (let i = 0; i < 10; i++) {
+            fetchMock.mockResolvedValueOnce(
+                new Response(bodyFor(i), { status: 200, headers: { ETag: `"etag-${i}"` } }),
+            );
+            await service.get(`/api/v1/threads/t${i}/runs`, { etagCache: true });
+        }
+
+        // Oldest entry (t0) should have been evicted to stay within the byte budget,
+        // while the newest entry (t9) should still be cached.
+        fetchMock
+            .mockResolvedValueOnce(new Response(bodyFor(0), { status: 200, headers: { ETag: '"etag-0-new"' } }))
+            .mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: '"etag-9"' } }));
+
+        await service.get('/api/v1/threads/t0/runs', { etagCache: true });
+        await service.get('/api/v1/threads/t9/runs', { etagCache: true });
+
+        expect(fetchMock.mock.calls[10][1].headers['If-None-Match']).toBeUndefined();
+        expect(fetchMock.mock.calls[11][1].headers['If-None-Match']).toBe('"etag-9"');
     });
 });
 
@@ -281,29 +348,6 @@ describe('EmbeddingsService compact encoding and gzip requests', () => {
         expect(fetchMock.mock.calls[2][1].headers['Content-Encoding']).toBeUndefined();
     });
 
-    it('decodes compact int8_base64 query embeddings', async () => {
-        const service = new EmbeddingsService('https://api.example.test');
-        const vec = new Int8Array([-64, 0, 64, 127]);
-        const b64 = Buffer.from(vec.buffer).toString('base64');
-
-        fetchMock.mockResolvedValueOnce(
-            new Response(
-                JSON.stringify({
-                    encoding: 'int8_base64',
-                    item_id: 0,
-                    dimensions: 4,
-                    embedding_b64: b64,
-                }),
-                { status: 200 },
-            ),
-        );
-
-        const res = await service.generateQueryEmbedding('climate change');
-        expect(res.item_id).toBe(0);
-        expect(res.dimensions).toBe(4);
-        expect(Array.from(res.embedding)).toEqual([-64, 0, 64, 127]);
-    });
-
     it('aborts generateEmbeddingsWithRetry without retrying when account generation changes during async gzip compression', async () => {
         let generation = 1;
         setCredentialAdapter({ auth: mockSupabase.auth as any, getGeneration: () => generation });
@@ -326,27 +370,11 @@ describe('EmbeddingsService compact encoding and gzip requests', () => {
     });
 });
 
-describe('TableFill doc_hash probe helpers', () => {
-    it('omits content in fillRequestBody for doc_hash-only probes and includes it for full uploads', () => {
-        const base = {
-            table_title: 'T',
-            row_id: 'r1',
-            columns: [],
-            price: 1,
-            idempotency_key: 'k1',
-        } as any;
-
-        const probe = JSON.parse(fillRequestBody(base, { id: 'doc1', kind: 'pdf', docHash: 'abc123' }));
-        expect(probe.document).toEqual({ id: 'doc1', kind: 'pdf', doc_hash: 'abc123' });
-        expect('content' in probe.document).toBe(false);
-
-        const full = JSON.parse(fillRequestBody(base, { id: 'doc1', kind: 'pdf', docHash: 'abc123', json: '{"ok":true}' }));
-        expect(full.document).toEqual({ id: 'doc1', kind: 'pdf', doc_hash: 'abc123', content: { ok: true } });
-    });
-
-    it('identifies HTTP 409 payload_required errors', () => {
-        expect(isPayloadRequiredError(new ApiError(409, 'Conflict', 'Payload required', 'payload_required'))).toBe(true);
-        expect(isPayloadRequiredError(new ApiError(409, 'Conflict', 'Price changed', 'price_changed'))).toBe(false);
-        expect(isPayloadRequiredError(new ApiError(400, 'Bad Request', 'Payload required', 'payload_required'))).toBe(false);
+describe('PDF page image dimension clamping', () => {
+    it('defaults to 2000 px when omitted and clamps explicit bounds to the hard cap', () => {
+        expect(clampPageMaxDimension()).toBe(DEFAULT_MAX_PAGE_IMAGE_DIMENSION);
+        expect(clampPageMaxDimension(null, undefined)).toBe(2000);
+        expect(clampPageMaxDimension(1600, 1200)).toBe(1200);
+        expect(clampPageMaxDimension(8000, 6000)).toBe(MAX_PAGE_IMAGE_DIMENSION);
     });
 });

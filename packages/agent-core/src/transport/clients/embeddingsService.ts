@@ -46,7 +46,6 @@ interface CompactGenerateEmbeddingsResponse {
  */
 interface GenerateQueryRequest {
     query: string;
-    encoding?: EmbeddingWireEncoding;
 }
 
 /**
@@ -54,16 +53,8 @@ interface GenerateQueryRequest {
  */
 interface QueryEmbeddingResponse {
     item_id: number;
-    embedding: number[] | Int8Array;
+    embedding: number[];
     dimensions: number;
-}
-
-/** Compact wire shape for query embedding responses. */
-interface CompactQueryEmbeddingResponse {
-    encoding: 'int8_base64';
-    item_id: number;
-    dimensions: number;
-    embedding_b64: string;
 }
 
 const GZIP_REQUEST_MIN_CHARS = 1024;
@@ -131,20 +122,6 @@ function normalizeEmbeddingsResponse(
         return { embeddings, model: raw.model };
     }
     return raw as GenerateEmbeddingsResponse;
-}
-
-function normalizeQueryEmbeddingResponse(
-    raw: QueryEmbeddingResponse | CompactQueryEmbeddingResponse,
-): QueryEmbeddingResponse {
-    if ('encoding' in raw && raw.encoding === 'int8_base64' && typeof raw.embedding_b64 === 'string') {
-        const vec = decodeBase64ToInt8(raw.embedding_b64);
-        return {
-            item_id: raw.item_id,
-            embedding: vec,
-            dimensions: raw.dimensions,
-        };
-    }
-    return raw as QueryEmbeddingResponse;
 }
 
 /**
@@ -357,11 +334,10 @@ export class EmbeddingsService extends ApiService {
             throw new Error('Query cannot be empty');
         }
 
-        const raw = await this.post<QueryEmbeddingResponse | CompactQueryEmbeddingResponse>(
+        return await this.post<QueryEmbeddingResponse>(
             '/api/v1/embeddings/generate-query',
-            { query, encoding: 'int8_base64' } as GenerateQueryRequest,
+            { query } as GenerateQueryRequest,
         );
-        return normalizeQueryEmbeddingResponse(raw);
     }
 
     /**

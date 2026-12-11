@@ -879,11 +879,12 @@ export type BackendDocumentRead =
       };
 
 /**
- * Extracts a document for the backend: the payload the chat socket sends for
- * `zotero_document_request`, with the same resolution, cache, citation level,
- * page and size limits, returned as serialized JSON rather than wrapped in a
- * socket message. Callers that post a document over HTTP (a table fill) use
- * it so the backend reads exactly what the chat path would have sent.
+ * Extracts a document for the backend using the same resolution, cache,
+ * citation level, page and size limits as `zotero_document_request`, returned
+ * as serialized JSON rather than wrapped in a socket message. Callers that
+ * post a document over HTTP (such as table fills) use this shared extraction
+ * path and may opt into compact structured encoding when the backend
+ * advertises support.
  */
 export async function readBackendDocument(
     request: WSZoteroDocumentRequest,

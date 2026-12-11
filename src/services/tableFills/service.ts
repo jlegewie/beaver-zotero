@@ -68,7 +68,7 @@ import {
     type RowLookup,
     type RowPlan,
 } from './planner';
-import { classifyFillError, fillRequestBody, isPayloadRequiredError, type SerializedFillDocument } from './tableFillApi';
+import { classifyFillError, fillRequestBody, type SerializedFillDocument } from './tableFillApi';
 import { AgentTableFills } from './agentFill';
 
 /** A table as the store returns it. */
@@ -84,7 +84,7 @@ export type TableFillCommitResult =
 
 /** A document read for the endpoint, or why it could not be read. */
 export type TableFillDocumentRead =
-    | { ok: true; json: string; contentKind: string; docHash?: string }
+    | { ok: true; json: string; contentKind: string }
     | { ok: false; code: string; contentKind?: string };
 
 /** Everything the service needs from Zotero, the store, the account and the network. */
@@ -544,7 +544,6 @@ class FillJob {
         }
         this.working.set(row.row, { columns: row.columns, saving: false, price: rowPrice(row, this.plan.summary.prices) });
         let document: SerializedFillDocument | undefined;
-        let probeDocument: SerializedFillDocument | undefined;
         if (read && row.document) {
             if (!read.ok) {
                 this.queueRowFailure(row, readFailureCode(read.code, read.contentKind ?? row.document.kind));
@@ -555,40 +554,29 @@ class FillJob {
                 this.queueRowFailure(row, 'unsupported_type');
                 return;
             }
-            const useDocHash = this.plan.summary.prices.supports_doc_hash === true && !!read.docHash;
-            document = {
-                id: row.document.id,
-                kind,
-                json: read.json,
-                ...(useDocHash ? { docHash: read.docHash } : {}),
-            };
-            if (useDocHash) {
-                probeDocument = { id: row.document.id, kind, docHash: read.docHash };
-            }
+            document = { id: row.document.id, kind, json: read.json };
         }
         const price = rowPrice(row, this.plan.summary.prices);
-        const requestEnvelope = {
-            job_id: this.id,
-            row_id: row.row,
-            ...(this.origin.run ? { run: this.origin.run } : {}),
-            price,
-            table: this.plan.table,
-            columns: row.columns.map((id) => this.plan.columns.get(id)!.request),
-            row: { reference: row.reference, ...(row.abstract ? { abstract: row.abstract } : {}) },
-        };
-        const fullBody = fillRequestBody(requestEnvelope, document);
-        const probeBody = probeDocument ? fillRequestBody(requestEnvelope, probeDocument) : undefined;
+        const body = fillRequestBody(
+            {
+                job_id: this.id,
+                row_id: row.row,
+                ...(this.origin.run ? { run: this.origin.run } : {}),
+                price,
+                table: this.plan.table,
+                columns: row.columns.map((id) => this.plan.columns.get(id)!.request),
+                row: { reference: row.reference, ...(row.abstract ? { abstract: row.abstract } : {}) },
+            },
+            document,
+        );
         document = undefined;
-        probeDocument = undefined;
-        const response = await this.send(row, probeBody ?? fullBody, probeBody ? fullBody : undefined);
+        const response = await this.send(row, body);
         if (!response) return;
         this.applyResponse(row, response);
     }
 
     /** Posts the row, retrying with the same key; null when the row stays pending. */
-    private async send(row: RowPlan, initialBody: string, fallbackFullBody?: string): Promise<TableFillResponse | null> {
-        let body = initialBody;
-        let fallback = fallbackFullBody;
+    private async send(row: RowPlan, body: string): Promise<TableFillResponse | null> {
         for (let attempt = 0; ; attempt++) {
             const refusal = this.sendRefusal(row);
             if (refusal) {
@@ -607,12 +595,6 @@ class FillJob {
                 }
                 return response;
             } catch (error) {
-                if (fallback && isPayloadRequiredError(error)) {
-                    body = fallback;
-                    fallback = undefined;
-                    attempt -= 1;
-                    continue;
-                }
                 if (error instanceof JobRefused) {
                     this.refuse(row, error.refusal);
                     return null;

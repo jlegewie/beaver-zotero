@@ -76,7 +76,6 @@ export class ProviderConnection {
     private actionExecutionQueue: Promise<void> = Promise.resolve();
     private serverSupportsRequestAcks: boolean = false;
     private serverSupportsRequestKeepalive: boolean = false;
-    private serverSupportsCompactDocuments: boolean = false;
     /** Arrival times of inbound messages not yet fully handled, including the current one (see AgentService). */
     private queuedMessageArrivals: number[] = [];
     /** Keepalives started on receipt, parked by request id until dispatched, plus all still ticking (see AgentService). */
@@ -322,7 +321,6 @@ export class ProviderConnection {
         this.actionExecutionQueue = Promise.resolve();
         this.serverSupportsRequestAcks = false;
         this.serverSupportsRequestKeepalive = false;
-        this.serverSupportsCompactDocuments = false;
         this.queuedMessageArrivals = [];
         this.stopAllKeepalives();
         this.connectedAt = null;
@@ -506,7 +504,6 @@ export class ProviderConnection {
             case 'ready': {
                 this.serverSupportsRequestAcks = event.supports_request_acks === true;
                 this.serverSupportsRequestKeepalive = event.supports_request_keepalive === true;
-                this.serverSupportsCompactDocuments = event.supports_compact_documents === true;
                 this.connectedAt = Date.now();
                 logger('ProviderConnection: Ready — registered as provider', 1);
                 onReady();
@@ -544,7 +541,6 @@ export class ProviderConnection {
                         },
                     receivedAt,
                     reportPhase: (phase) => keepalive.setPhase(phase),
-                    compactDocuments: this.serverSupportsCompactDocuments,
                 };
                 const runRequest = () => {
                     keepalive.setPhase('running');
