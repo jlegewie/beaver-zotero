@@ -129,6 +129,21 @@ describe('findStandaloneAttachment', () => {
         expect((await findStandaloneAttachment(ref, 1) as any).message).toContain('u-PDFATT01 is a regular item');
     });
 
+    it('refuses a Beaver table, which must stay a top-level item', async () => {
+        Z.Attachments.LINK_MODE_IMPORTED_URL = 1;
+        items.set('PDFATT01', makeItem({
+            attachmentContentType: 'text/html',
+            attachmentLinkMode: 1,
+            isTopLevelItem: () => true,
+            getField: vi.fn((field: string) => (field === 'url' ? 'beaver://table/PDFATT01' : '')),
+        }));
+        expect(await findStandaloneAttachment(ref, 1)).toEqual({
+            ok: false,
+            code: 'not_standalone_attachment',
+            message: 'u-PDFATT01 is a Beaver table, not the file of a work, so it cannot be moved under an item. Leave it out of the import.',
+        });
+    });
+
     it('names the parent of a child attachment and says moving between items is unsupported', async () => {
         items.set('PDFATT01', makeItem({ parentKey: 'PARENT01', parentID: 800 }));
         expect(await findStandaloneAttachment(ref, 1)).toEqual({

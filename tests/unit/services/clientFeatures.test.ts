@@ -60,7 +60,7 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // drops the unknown event silently, so the backend refuses the op up front
 // rather than letting the caller wait out the request timeout.
 // list_items_nested_children, list_items_special_collections,
-// list_items_standalone_attachments, list_collections_recursive,
+// list_items_standalone_attachments, list_items_tables, list_collections_recursive,
 // list_tags_name_query and list_tags_types are declaration-only for the same
 // reason as list_items_include_children: they gate request fields a client
 // only honors if its handler implements them, and a build that predates them
@@ -147,6 +147,7 @@ const DECLARATION_ONLY_FEATURES = [
     'list_items_nested_children',
     'list_items_special_collections',
     'list_items_standalone_attachments',
+    'list_items_tables',
     'create_note_tags_collections',
     'edit_note_batch',
     'edit_annotations',

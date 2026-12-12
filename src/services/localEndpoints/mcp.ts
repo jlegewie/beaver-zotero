@@ -26,7 +26,7 @@ import type {
     WSReadNoteResponse,
     WSZoteroDocumentRequest,
     WSZoteroDocumentResponse,
-    ZoteroItemCategory,
+    ListItemsCategory,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import {
     handleAgentActionExecuteRequest,
@@ -618,9 +618,9 @@ const LIST_ITEMS_TOOL = {
             },
             item_category: {
                 type: 'string',
-                enum: ['regular', 'note', 'attachment', 'all'],
+                enum: ['regular', 'note', 'attachment', 'standalone_attachment', 'all'],
                 description:
-                    'Item type to return: "regular" (bibliographic items), "note", "attachment", or "all" (regular items, notes, and attachments). Default: "regular".',
+                    'Item type to return: "regular" (bibliographic items), "note", "attachment", "standalone_attachment" (attachments with no parent item, other than Beaver tables), or "all" (regular items, notes, and attachments). Default: "regular".',
                 default: 'regular',
             },
             recursive: {
@@ -1428,9 +1428,9 @@ async function handleListItems(args: any): Promise<any> {
     const sortBy = validSortFields.includes(args.sort_by) ? args.sort_by : 'dateModified';
     const sortOrder = args.sort_order === 'asc' ? 'asc' : 'desc';
 
-    const validCategories: ZoteroItemCategory[] = ['regular', 'note', 'attachment', 'all'];
-    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, or all; use find_annotations for annotations.');
-    const itemCategory: ZoteroItemCategory = args.item_category ?? 'regular';
+    const validCategories: ListItemsCategory[] = ['regular', 'note', 'attachment', 'standalone_attachment', 'all'];
+    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, standalone_attachment, or all; use find_annotations for annotations.');
+    const itemCategory: ListItemsCategory = args.item_category ?? 'regular';
 
     const wsRequest: WSListItemsRequest = {
         event: 'list_items_request',

@@ -12,6 +12,7 @@ import type { ImportFileRef, MovedAttachment } from '@beaver/agent-core/types/it
 import type { TimingAccumulator } from '../../utils/timing';
 import { safeAttachmentFilename } from '../../utils/attachmentFiles';
 import { libraryRefForLibraryID, modelObjectId, resolveLibraryRef } from '../../utils/libraryIdentity';
+import { isTableAttachment } from '../artifacts/tableItemIdentity';
 import { runCommittedTransaction } from '../committedTransaction';
 import { ImportItemError } from './errors';
 import type { LocatedFile } from './recognizeFile';
@@ -94,6 +95,14 @@ export async function findStandaloneAttachment(ref: ImportFileRef, libraryID: nu
     }
     // Items of a library not opened yet carry only their primary data.
     await Zotero.Items.loadDataTypes([item], ['itemData', 'collections']);
+    // A table must stay a top-level item: under a parent it is no longer a table.
+    if (isTableAttachment(item)) {
+        return {
+            ok: false,
+            code: 'not_standalone_attachment',
+            message: `${id} is a Beaver table, not the file of a work, so it cannot be moved under an item. Leave it out of the import.`,
+        };
+    }
     return { ok: true, item, id };
 }
 

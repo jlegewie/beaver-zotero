@@ -1627,8 +1627,11 @@ export interface ZoteroSearchCondition {
 /** Zotero item category */
 export type ZoteroItemCategory = 'regular' | 'attachment' | 'note' | 'annotation' | 'all';
 
-/** `list_items` categories: the item categories plus attachments with no parent item. */
-export type ListItemsCategory = ZoteroItemCategory | 'standalone_attachment';
+/**
+ * `list_items` categories: the item categories, attachments with no parent
+ * item (Beaver tables left out), and Beaver tables.
+ */
+export type ListItemsCategory = ZoteroItemCategory | 'standalone_attachment' | 'table';
 
 /** Request from backend for zotero_search */
 export interface WSZoteroSearchRequest extends WSBaseEvent {
@@ -1747,8 +1750,20 @@ export interface AnnotationResultItem {
 /** Result item from zotero_search (regular, note, or attachment) */
 export type ZoteroSearchResultItem = RegularSearchResultItem | NoteResultItem | AttachmentRowResult;
 
-/** Result item from list_items (regular, note, or attachment) */
-export type ListItemsResultItem = RegularListResultItem | NoteResultItem | AttachmentRowResult;
+/** A Beaver table, from list_items with `item_category: 'table'`. */
+export interface TableListResultItem {
+    result_type: 'table';
+    /** The table's item id, e.g. `u-KEY`. */
+    item_id: string;
+    /** Device-portable library identity ("u" | "g<groupID>") of the table. */
+    library_ref?: string;
+    title: string;
+    date_added?: string | null;
+    date_modified?: string | null;
+}
+
+/** Result item from list_items (regular, note, attachment, or table) */
+export type ListItemsResultItem = RegularListResultItem | NoteResultItem | AttachmentRowResult | TableListResultItem;
 
 /** Brief library info for error responses */
 export interface AvailableLibraryInfo {
@@ -1787,7 +1802,8 @@ export interface WSListItemsRequest extends WSBaseEvent {
     tag?: string | null;
     /**
      * `standalone_attachment` is sent only to clients that declare
-     * `list_items_standalone_attachments`.
+     * `list_items_standalone_attachments`, `table` only to clients that
+     * declare `list_items_tables`.
      */
     item_category: ListItemsCategory;
     include_children?: boolean;
@@ -3233,11 +3249,18 @@ export const CLIENT_FEATURES = {
     LIST_ITEMS_SPECIAL_COLLECTIONS: 'list_items_special_collections',
     /**
      * `list_items` honors `item_category: 'standalone_attachment'`, listing
-     * only attachments with no parent item. A client without it does not know
+     * only attachments with no parent item, Beaver tables left out. A client
+     * without it does not know
      * the category and lists the whole library, so the backend only sends it
      * to declaring clients.
      */
     LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
+    /**
+     * `list_items` honors `item_category: 'table'`, listing Beaver tables as
+     * table rows. A client without it does not know the category and lists
+     * the whole library, so the backend only sends it to declaring clients.
+     */
+    LIST_ITEMS_TABLES: 'list_items_tables',
     CREATE_NOTE_TAGS_COLLECTIONS: 'create_note_tags_collections',
     /** Batch multi-edit note editing (edit_note_batch action type). */
     EDIT_NOTE_BATCH: 'edit_note_batch',

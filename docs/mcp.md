@@ -336,7 +336,7 @@ Browse items in the library, optionally filtered by collection or tag.
 | `library` | `string` | No | Library name or ID. Default: user's library. |
 | `collection` | `string` | No | Collection name or key. |
 | `tag` | `string` | No | Tag to filter by. |
-| `item_category` | `string` | No | Item type to return: "regular", "note", "attachment", or "all"; use `find_annotations` for annotations. Default: "regular". |
+| `item_category` | `string` | No | Item type to return: "regular", "note", "attachment", "standalone_attachment" (attachments with no parent item, other than Beaver tables), or "all"; use `find_annotations` for annotations. Default: "regular". |
 | `recursive` | `boolean` | No | Include subcollection items. Default: true. |
 | `sort_by` | `string` | No | Sort field: "dateAdded", "dateModified", "title", "creator", "year". Default: "dateModified". |
 | `sort_order` | `string` | No | "asc" or "desc". Default: "desc". |

@@ -275,6 +275,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 'regular',
                 'note',
                 'attachment',
+                'standalone_attachment',
                 'all',
             ]);
             expect(listItemsTool?.description).not.toContain('annotations');
@@ -2185,7 +2186,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
         });
 
         it('passes valid item_category values', async () => {
-            for (const itemCategory of ['regular', 'note', 'attachment', 'all']) {
+            for (const itemCategory of ['regular', 'note', 'attachment', 'standalone_attachment', 'all']) {
                 vi.clearAllMocks();
                 zotero.Server = { Endpoints: {} };
     zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
