@@ -104,8 +104,8 @@ const PermissionsSection: React.FC = () => {
             <SectionLabel>System Notifications</SectionLabel>
             <SettingsGroup>
                 <SettingsRow
-                    title="Approval Notifications"
-                    description="Show a system notification when Beaver is waiting for your decision and is not visible."
+                    title="Allow Notifications"
+                    description="Allow alerts when a chat needs your input, fails, or finishes."
                     onClick={handleEnableSystemNotificationsToggle}
                     hasBorder
                     control={
@@ -119,13 +119,15 @@ const PermissionsSection: React.FC = () => {
                     }
                 />
                 <SettingsRow
-                    title="Response Notifications"
-                    description="Show a system notification when a response is ready and Beaver is not visible."
+                    title="Finished Responses"
+                    description="Include alerts when a response finishes successfully."
+                    disabled={!enableSystemNotifications}
                     onClick={handleEnableResponseCompleteNotificationsToggle}
                     hasBorder
                     control={
                         <input
                             type="checkbox"
+                            disabled={!enableSystemNotifications}
                             checked={enableResponseCompleteNotifications}
                             onChange={handleEnableResponseCompleteNotificationsToggle}
                             onClick={(e) => e.stopPropagation()}

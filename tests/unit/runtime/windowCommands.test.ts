@@ -91,6 +91,13 @@ it('rejects navigation during destination loading', async () => {
 });
 
 describe('a notification click that opens a chat in a main window', () => {
+    it('ignores an alert dispatched for a previous account before revealing or prompting', async () => {
+        expect(await windowCommands['show-chat']({ threadId: 'requested', generation: -1 })).toEqual({ ok: false, canceled: true });
+        expect(state.focus).not.toHaveBeenCalled();
+        expect(state.confirm).not.toHaveBeenCalled();
+        expect(state.load).not.toHaveBeenCalled();
+    });
+
     it('asks before replacing a draft written for the chat shown, and keeps it when the user cancels', async () => {
         state.confirm.mockReturnValue(1);
         expect(await windowCommands['show-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });

@@ -27,14 +27,7 @@ import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { ExternalRefContext } from '../../utils/noteCitationExpand';
-import {
-    notifyApprovalRequest,
-    notifyBatchApproval,
-    notifyCreditConfirmation,
-    notifyRunComplete,
-    notifyUserQuestion,
-    type NotificationTarget,
-} from '../systemNotifications';
+import type { InputRequest } from '../systemNotifications';
 import { undoAppliedActions } from './undoAppliedActions';
 import { copyIn } from './copyIn';
 import type { UnrecordedResults } from './unrecordedResults';
@@ -46,7 +39,9 @@ import { logger } from '@beaver/agent-core/platform/logger';
 /** Runs `effect` only while the run that asks still owns the chat. */
 export type RunGate = (effect: () => void) => void;
 
-export interface RunViewer extends NotificationTarget {
+export interface RunViewer {
+    hostWindow(): Window | null | undefined;
+    sidebarVisible(): boolean;
     // --- Window inputs -----------------------------------------------------
     getModel(): ModelConfig | null;
     getUserId(): string | null;
@@ -118,8 +113,8 @@ export interface ViewerTarget {
     live(): boolean;
     /** The model of the session's latest message, for runs it starts with no window. */
     model(): ModelConfig | null;
-    /** Open the session's chat in a window, for a notification clicked while no window shows it. */
-    openChat?(): void;
+    /** One OS alert per request, including when the chat has no viewers. */
+    notifyInput?(event: InputRequest): void;
     /** Where results of the session's writes that never reached the server are kept. */
     unrecorded(): UnrecordedResults;
     /**
@@ -169,30 +164,6 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             }
         }));
     };
-    /**
-     * The notification target, read when a notification is shown and clicked.
-     * With no viewer, the main window stands in (notifications fire only while
-     * Zotero is in the background) and a click opens the chat there.
-     */
-    const notificationTarget: NotificationTarget = {
-        hostWindow: () => {
-            const viewer = primary();
-            if (viewer) return viewer.hostWindow();
-            try {
-                const main = Zotero.getMainWindow?.();
-                return main && !main.closed ? main : null;
-            } catch {
-                return null;
-            }
-        },
-        sidebarVisible: () => primary()?.sidebarVisible() ?? false,
-        open: () => {
-            if (!primary()) target.openChat?.();
-        },
-    };
-    const notify = (show: (notificationTarget: NotificationTarget) => void): void => {
-        if (notificationTarget.hostWindow()) show(notificationTarget);
-    };
     const accountUserId = (): string | null => Zotero.Beaver?.account?.getSnapshot().session?.user.id ?? null;
     return {
         getUserId: () => primary()?.getUserId() ?? accountUserId(),
@@ -221,15 +192,14 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
         ),
         addWarning: (set, warning) => each((viewer) => viewer.addWarning(gate(set), warning)),
         reportMissingZoteroData: (set, event) => each((viewer) => viewer.reportMissingZoteroData(gate(set), event)),
-        notifyRunComplete: () => notify((t) => notifyRunComplete(t)),
-        notifyCreditConfirmation: (event) => notify((t) => notifyCreditConfirmation(t, event)),
-        notifyBatchApproval: (event) => notify((t) => notifyBatchApproval(t, event)),
-        notifyUserQuestion: (event) => notify((t) => notifyUserQuestion(t, event)),
+        notifyCreditConfirmation: (event) => target.notifyInput?.(event),
+        notifyBatchApproval: (event) => target.notifyInput?.(event),
+        notifyUserQuestion: (event) => target.notifyInput?.(event),
 
         approvalRequested: (event, { silent }) => {
             each((viewer) => viewer.approvalRequested(event));
             // Tell the user when they can't see the approval (e.g. working in another app).
-            if (!silent) notify((t) => notifyApprovalRequest(t, event));
+            if (!silent) target.notifyInput?.(event);
         },
         approvalsRemoved: (removed) => each((viewer) => viewer.approvalsRemoved(removed)),
         approvalsCleared: () => each((viewer) => viewer.approvalsCleared()),

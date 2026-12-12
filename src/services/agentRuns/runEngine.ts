@@ -1624,12 +1624,6 @@ export function createWSCallbacks(
                 set(addAgentActionsAtom, actions);
                 await session.host.prepareAgentActions(actions);
             }
-
-            // Surface an OS-native notification if the user can't currently see
-            // the completed response (e.g. working in another app). A run that
-            // parked has not finished: it waits on a card (whose own
-            // notification asked for it) or on a fill (its resume notifies).
-            if (!event.parked) session.host.notifyRunComplete();
         },
 
         onRunCitations: (event: WSRunCitationsEvent) => {

@@ -8,6 +8,7 @@
  */
 
 import { store } from '../store';
+import { isSidebarVisibleAtom } from '../atoms/ui';
 import { getSessionPort, installSessionPort } from '../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { attachRunProjection, type RunProjection } from './runProjection';
@@ -48,10 +49,20 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
     registry = runs;
     attached = runtime;
     show(runs.open(runtime.id, null));
+    // Activating a library window with its sidebar closed does not make
+    // that sidebar the last Beaver surface used.
+    const used = () => {
+        if (runtime.kind === 'standalone' || store.get(isSidebarVisibleAtom)) runtime.lastChatUse = Date.now();
+    };
+    const unsubscribe = store.sub(isSidebarVisibleAtom, used);
+    used();
+    runtime.hostWindow?.addEventListener?.('activate', used);
     // Stop applying session state as soon as the window starts closing (the
     // registry drops the viewer itself). Keep returned message-box text for
     // its chat first.
     Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
+        unsubscribe();
+        runtime.hostWindow?.removeEventListener?.('activate', used);
         keepFollowedMessageBox();
         projection?.detach();
         projection = null;

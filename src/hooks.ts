@@ -48,6 +48,7 @@ import {
 } from "./ui/tableWindow";
 import { stopTableTabProbe } from "./ui/tableTabProbe";
 import { cancelAllActiveTasks } from "./utils/backgroundTasks";
+import { SystemNotifications } from "./services/systemNotifications";
 import { InstanceAgentRuns } from "./services/agentRuns/registry";
 import { registerZoteroBusyContext, stopBusyContextHeartbeat } from "./services/busyContext";
 import { compareVersions } from "./utils/compareVersions";
@@ -521,7 +522,9 @@ async function onStartup() {
     addon.localEndpoints.start(addon.account, addon.preferences);
     // Chat runs execute here; register the transport seam they read.
     registerZoteroBusyContext();
-    addon.agentRuns ??= new InstanceAgentRuns();
+    addon.agentRuns ??= new InstanceAgentRuns({
+        notifications: new SystemNotifications(threadId => BeaverUIFactory.commandBeaverWindow("open-chat", { threadId })),
+    });
     addon.agentRuns.start(addon.account);
     addon.tableFills ??= createInstanceTableFills();
     addon.pdfRecovery ??= createInstancePdfRecovery();

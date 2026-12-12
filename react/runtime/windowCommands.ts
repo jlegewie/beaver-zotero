@@ -33,6 +33,12 @@ function waitForSurface(win: Window, delay: number): Promise<void> {
     });
 }
 
+interface OpenChatRequest {
+    threadId: string;
+    /** An alert can be revoked between the click and dispatch in this renderer. */
+    generation?: number;
+}
+
 /**
  * Open the persisted chat `threadId` in this window's chat view (with
  * `reveal`, open the sidebar first). Opening the same chat keeps the draft;
@@ -41,18 +47,19 @@ function waitForSurface(win: Window, delay: number): Promise<void> {
  * navigates, or, for another chat, if the user edits the draft, while it asks
  * or loads.
  */
-async function openChat(request: { threadId: string }, reveal: boolean) {
+async function openChat(request: OpenChatRequest, reveal: boolean) {
     if (!request.threadId) throw new Error("A persisted chat is required");
     const win = getHostWindow();
     const closing = () => win.closed || win.__beaverRuntime?.status === "closing";
     if (closing()) return { ok: false, canceled: true };
+    const generation = getCredentialGeneration();
+    if (request.generation !== undefined && request.generation !== generation) return { ok: false, canceled: true };
     if (reveal) {
         // Open the sidebar with its message box untouched.
         eventManager.dispatch("toggleChat", { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
         await waitForSurface(win, 0);
-        if (closing()) return { ok: false, canceled: true };
+        if (closing() || generation !== getCredentialGeneration()) return { ok: false, canceled: true };
     }
-    const generation = getCredentialGeneration();
     const navigation = store.get(threadNavigationSeqAtom);
     const destination = store.get(currentThreadIdAtom);
     const sameChat = destination === request.threadId;
@@ -137,8 +144,8 @@ export const windowCommands = {
     },
 
     /** Opens a chat in this window: "Open in Beaver window" from a chat's menu. */
-    "open-chat": (request: { threadId: string }) => openChat(request, false),
+    "open-chat": (request: OpenChatRequest) => openChat(request, false),
 
-    /** Opens a chat in this main window's sidebar, from a notification of a run no window shows. */
-    "show-chat": (request: { threadId: string }) => openChat(request, true),
+    /** Reveal a chat in this window, keeping an already shown chat in place. */
+    "show-chat": (request: OpenChatRequest) => openChat(request, true),
 };

@@ -57,7 +57,7 @@ pref("creditConfirmThreshold", 5);
 pref("requestPlusTools", false);
 pref("showDiffPreviewInNoteEditor", true);
 
-// Show an OS-native system notification when an agent action needs approval
+// Allow OS notifications for chat activity
 pref("enableSystemNotifications", true);
 
 // Show an OS-native system notification when a response is complete and Beaver is not visible

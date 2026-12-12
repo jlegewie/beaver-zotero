@@ -19,6 +19,7 @@
 import { atom, createStore } from 'jotai/vanilla';
 import { AgentService } from '@beaver/agent-core/transport/agentService';
 import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAtom, toolResultsMapAtom } from '@beaver/agent-core/run-state/atoms';
+import { isInterruptedRun } from '@beaver/agent-core/run-state/runResumeHelpers';
 import { openParkedRunAtom } from '@beaver/agent-core/run-state/parkedRun';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
@@ -32,6 +33,7 @@ import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { createZoteroDataProvider } from '../zoteroDataProvider';
 import { getDeferredToolPreference } from '../agentDataProvider/utils';
 import type { OperationContext } from '../agentDataProvider/operationContext';
+import type { ChatSurface, InputRequest, SystemNotifications } from '../systemNotifications';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
 import { RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type ScanReadWithoutOcr, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
@@ -134,6 +136,8 @@ interface SessionEntry {
     startedAt: number;
     /** The session's `admissions` when its current work started: more since means a response ran. */
     admissionsAtStart: number;
+    /** Only this account can receive alerts from the current work. */
+    generation: number | undefined;
     /** The session's `admissions` when its current work last parked on a fill, or null. */
     admissionsAtPark: number | null;
     /** When the session's chat began waiting on the user (`waitingOn`), as of its last refresh; null while it does not. */
@@ -228,10 +232,14 @@ function waitingOn(session: RunSession): AwaitingInput | null {
     return awaitingOf(session) ?? (parkedOnJob(session) ? parkedCards(session) : null);
 }
 
+function lastResponse(session: RunSession) {
+    const { get } = session.store;
+    return get(activeRunAtom) ?? get(threadRunsAtom).at(-1);
+}
+
 /** How the last response of a session ended, for a chat no window showed. */
 function outcomeOf(session: RunSession): UnseenOutcome {
-    const { get } = session.store;
-    const run = get(activeRunAtom) ?? get(threadRunsAtom).at(-1);
+    const run = lastResponse(session);
     if (run?.status === 'completed' || run?.status === 'parked') return 'finished';
     return run?.status === 'error' ? 'failed' : 'interrupted';
 }
@@ -355,8 +363,14 @@ export class InstanceAgentRuns {
     /** Creates each session's transport; its data provider runs the session's operations in `operationContext`. */
     private readonly transport?: (operationContext: () => OperationContext) => AgentService;
 
-    /** Optional overrides: where the unseen marks are stored (default: a preference) and how each session's transport is created. */
-    constructor(options: { unseenStorage?: UnseenRecordStorage; transport?: (operationContext: () => OperationContext) => AgentService } = {}) {
+    private readonly notifications?: SystemNotifications;
+
+    constructor(options: {
+        unseenStorage?: UnseenRecordStorage;
+        transport?: (operationContext: () => OperationContext) => AgentService;
+        notifications?: SystemNotifications;
+    } = {}) {
+        this.notifications = options.notifications;
         this.unseen = new UnseenChatRecords(options.unseenStorage);
         this.transport = options.transport;
     }
@@ -438,6 +452,24 @@ export class InstanceAgentRuns {
         this.lifetimes.attach(windowId);
         this.windowOfViewer.set(viewer, windowId);
         this.viewers.set(windowId, viewer);
+    }
+
+    /** Ready chat windows, most recently used first. A closed sidebar still owns its draft. */
+    chatSurfaces(): ChatSurface[] {
+        const surfaces: ChatSurface[] = [];
+        for (const [windowId, viewer] of this.viewers) {
+            const runtime = Zotero.Beaver.runtime.resolveWindow(windowId);
+            if (!runtime || runtime.kind === 'table') continue;
+            const sessionId = this.views.get(windowId);
+            const session = sessionId && this.sessions.get(sessionId)?.session;
+            const standalone = runtime.kind === 'standalone';
+            surfaces.push({
+                windowId, standalone, lastUsed: runtime.lastChatUse ?? 0,
+                threadId: session ? session.store.get(currentThreadIdAtom) : null,
+                visible: standalone || viewer.sidebarVisible(),
+            });
+        }
+        return surfaces.sort((a, b) => b.lastUsed - a.lastUsed);
     }
 
     /**
@@ -550,6 +582,7 @@ export class InstanceAgentRuns {
 
     /** Stop every session's run (account change, library scope loss). Sessions stay while viewed. */
     closeAll(reason: string, cause: StopCause = 'scope'): void {
+        if (cause === 'account') this.notifications?.clear();
         if (this.scanReads.length) this.setScanReads([]);
         for (const entry of [...this.sessions.values()]) {
             const { session } = entry;
@@ -645,6 +678,7 @@ export class InstanceAgentRuns {
      * counted or marked again. Idempotent.
      */
     chatDeleted(threadId: string, { deletedHere = false, name = null }: { deletedHere?: boolean; name?: string | null } = {}): void {
+        this.notifications?.drop(threadId);
         if (this.unseen.clear(threadId)) this.publishUnseen();
         this.unrecorded.forgetChat(threadId);
         forgetInterruptedThread(threadId);
@@ -692,6 +726,7 @@ export class InstanceAgentRuns {
     cutOff(reason: string, { keepOpenOwner = null }: { keepOpenOwner?: string | null } = {}): (() => void) | null {
         if (this.stopped) return null;
         this.stopped = true;
+        this.notifications?.clear();
         const entries = [...this.sessions.values()];
         for (const entry of entries) if (this.shown(entry)) entry.shownAtShutdown = true;
         const ordered = [...entries.filter((entry) => entry.shownAtShutdown), ...entries.filter((entry) => !entry.shownAtShutdown)];
@@ -909,7 +944,9 @@ export class InstanceAgentRuns {
                 threadId: () => entry?.session.store.get(currentThreadIdAtom) ?? null,
                 live: () => !!entry && !entry.session.ended,
                 model: () => entry?.model ?? null,
-                openChat: () => this.openInMainWindow(entry),
+                notifyInput: (event) => {
+                    if (entry && !entry.endCause) this.notifyChat(entry, event);
+                },
                 unrecorded: () => this.unrecorded,
                 untilDetached: (viewer, promise) => {
                     const windowId = this.windowOfViewer.get(viewer);
@@ -929,6 +966,7 @@ export class InstanceAgentRuns {
             busy: false,
             startedAt: Date.now(),
             admissionsAtStart: 0,
+            generation: Zotero.Beaver?.account?.getGeneration(),
             admissionsAtPark: null,
             waitingSince: null,
             endCause: null,
@@ -1050,6 +1088,7 @@ export class InstanceAgentRuns {
         if (busy && !entry.busy) {
             entry.startedAt = Date.now();
             entry.admissionsAtStart = session.admissions;
+            entry.generation = Zotero.Beaver?.account?.getGeneration();
             entry.admissionsAtPark = null;
             // New work: what ended the last is no longer its cause.
             latchEndCause(entry, null);
@@ -1141,6 +1180,7 @@ export class InstanceAgentRuns {
             return;
         }
         const parked = parkedCards(session);
+        if (cause?.kind === 'quiet') this.notifications?.drop(threadId);
         Zotero.Beaver?.threads?.setAwaitingInput(threadId, parked);
         // A chat parked on a fill lists as responding: a wait that ends with
         // no resume since (the fill stopped, or its result dismissed) brings
@@ -1152,6 +1192,12 @@ export class InstanceAgentRuns {
 
     /** Announce a response's end (`RunEnded`), and mark it unseen if no window showed its chat. */
     private reportEnd(entry: SessionEntry, threadId: string, outcome: UnseenOutcome): void {
+        // A partial run_complete can be followed by an error. Only the settled
+        // response has an outcome, and a user cancellation is silent.
+        const run = lastResponse(entry.session);
+        const stopped = outcome === 'interrupted' ? !isInterruptedRun(run) : run?.error?.type === 'canceled';
+        if (stopped && entry.endCause?.kind !== 'scope') this.notifications?.drop(threadId);
+        else this.notifyChat(entry, outcome === 'finished' ? 'finished' : 'failed');
         const ended: RunEnded = { threadId, sessionId: entry.session.id, outcome, at: Date.now() };
         Zotero.Beaver?.runtime?.publish(RUN_ENDED_EVENT, ended);
         if (!this.shown(entry)) this.markUnseen(threadId, outcome);
@@ -1252,19 +1298,13 @@ export class InstanceAgentRuns {
         return { title: CAPACITY_TITLE, text: capacityText(running, purpose) };
     }
 
-    /** A notification of a session no window shows was clicked: open its chat in a main window. */
-    private openInMainWindow(entry: SessionEntry | null): void {
-        const threadId = entry?.session.store.get(currentThreadIdAtom);
+    private notifyChat(entry: SessionEntry, event: InputRequest | 'finished' | 'failed'): void {
+        const { session, generation } = entry;
+        if (!this.notifications || this.stopped || session.ended || session.chatGoneOnServer || generation === undefined) return;
+        const threadId = session.store.get(currentThreadIdAtom);
         if (!threadId) return;
-        try {
-            const main = Zotero.getMainWindow?.();
-            const runtime = main ? Zotero.Beaver?.runtime?.resolveWindowFrom(main) : undefined;
-            if (!runtime) return;
-            void Zotero.Beaver.runtime.dispatchWindowCommand('show-chat', { windowId: runtime.id, threadId })
-                .catch((error: unknown) => logger(`agentRuns: opening chat ${threadId} failed: ${error}`, 1));
-        } catch (error) {
-            logger(`agentRuns: opening chat ${threadId} failed: ${error}`, 1);
-        }
+        const name = session.store.get(currentThreadNameAtom)?.trim() || 'New chat';
+        this.notifications.notify({ threadId, name, generation }, event);
     }
 
     /** What an operation requested by a session's run may do, captured per request. */

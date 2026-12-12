@@ -7,16 +7,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-const { providerOptions, notify, loadThreadRunsMock } = vi.hoisted(() => ({
+const { providerOptions, loadThreadRunsMock } = vi.hoisted(() => ({
     providerOptions: [] as ZoteroDataProviderOptions[],
     loadThreadRunsMock: vi.fn(),
-    notify: {
-        notifyApprovalRequest: vi.fn(),
-        notifyBatchApproval: vi.fn(),
-        notifyCreditConfirmation: vi.fn(),
-        notifyRunComplete: vi.fn(),
-        notifyUserQuestion: vi.fn(),
-    },
 }));
 
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
@@ -31,7 +24,6 @@ vi.mock('../../../src/services/deferredToolPolicy', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     loadPreferences: () => ({ groupPreferences: {}, toolToGroup: {} }),
 }));
-vi.mock('../../../src/services/systemNotifications', () => notify);
 vi.mock('@beaver/agent-core/run-state/loadThreadRuns', () => ({ loadThreadRuns: loadThreadRunsMock }));
 vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     resolveClientIdentity: () => ({ frontendVersion: '0.0.0-test', clientType: 'zotero-plugin', clientFeatures: [], zoteroInstance: {} }),
@@ -2913,7 +2905,7 @@ describe('the host of a session', () => {
     });
 
     /** A host for `viewers`, the first of them the window that started the run. */
-    function hostFor(viewers: RunViewer[], options: { origin?: RunViewer | null; openChat?: () => void } = {}) {
+    function hostFor(viewers: RunViewer[], options: { origin?: RunViewer | null; notifyInput?: (event: unknown) => void } = {}) {
         return createViewerRunHost({
             viewers: () => viewers,
             origin: () => (options.origin === undefined ? viewers[0] ?? null : options.origin),
@@ -2922,7 +2914,7 @@ describe('the host of a session', () => {
             threadId: () => 'thread-1',
             live: () => true,
             model: () => ({ id: 'session-model' }) as any,
-            openChat: options.openChat,
+            notifyInput: options.notifyInput,
             unrecorded: () => new UnrecordedResults(),
         });
     }
@@ -3004,40 +2996,19 @@ describe('the host of a session', () => {
         expect(host.actionChanges('action-1')).toEqual({ keep: 'ITEM0001' });
     });
 
-    it('notifies once however many windows show the run, for the window that shows it', () => {
-        const win = { closed: false } as unknown as Window;
-        const first = viewer({ hostWindow: () => win, sidebarVisible: () => true });
-        const second = viewer({ hostWindow: () => null });
-        const host = hostFor([first, second]);
+    it('announces a new approval once and refreshes every viewer even for a restored approval', () => {
+        const first = viewer();
+        const second = viewer();
+        const notifyInput = vi.fn();
+        const host = hostFor([first, second], { notifyInput });
         const event = { action_id: 'a1' } as any;
 
         host.approvalRequested(event, { silent: false });
         host.approvalRequested(event, { silent: true });
-        host.notifyRunComplete();
 
-        expect(notify.notifyApprovalRequest).toHaveBeenCalledOnce();
-        expect(notify.notifyRunComplete).toHaveBeenCalledOnce();
-        // Every window refreshes what the approval changes.
+        expect(notifyInput).toHaveBeenCalledExactlyOnceWith(event);
         expect(first.approvalRequested).toHaveBeenCalledTimes(2);
         expect(second.approvalRequested).toHaveBeenCalledTimes(2);
-        const [target] = notify.notifyApprovalRequest.mock.calls[0] as unknown as [{ hostWindow(): Window | null; sidebarVisible(): boolean }];
-        expect(target.hostWindow()).toBe(win);
-        expect(target.sidebarVisible()).toBe(true);
-    });
-
-    it('notifies for a run no window shows, opening its chat when clicked', () => {
-        const main = { closed: false } as unknown as Window;
-        (globalThis as any).Zotero.getMainWindow = () => main;
-        const openChat = vi.fn();
-        const host = hostFor([], { openChat });
-
-        host.notifyRunComplete();
-
-        expect(notify.notifyRunComplete).toHaveBeenCalledOnce();
-        const [target] = notify.notifyRunComplete.mock.calls[0] as unknown as [{ hostWindow(): Window | null; open(): void }];
-        expect(target.hostWindow()).toBe(main);
-        target.open();
-        expect(openChat).toHaveBeenCalledOnce();
     });
 
     it('loads a run\'s action items once, and opens its table only in the window that started it', async () => {

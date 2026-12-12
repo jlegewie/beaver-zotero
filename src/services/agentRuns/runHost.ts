@@ -118,7 +118,6 @@ export interface RunHost {
     addWarning(set: Setter, warning: RunWarningInput): void;
     /** Explain why items the backend asked for are unavailable. */
     reportMissingZoteroData(set: Setter, event: WSMissingZoteroDataEvent): void;
-    notifyRunComplete(): void;
     notifyCreditConfirmation(event: WSCreditConfirmationRequest): void;
     notifyBatchApproval(event: WSBatchApprovalRequest): void;
     notifyUserQuestion(event: WSAskUserQuestionRequest): void;

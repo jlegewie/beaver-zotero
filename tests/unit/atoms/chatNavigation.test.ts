@@ -69,6 +69,7 @@ vi.mock('../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
     return {
         isLibraryTabAtom: atom(true),
+        isSidebarVisibleAtom: atom(false),
         isWebSearchEnabledAtom: atom(false),
         removePopupMessagesByTypeAtom: atom(null, () => {}),
         userScrolledAtom: atom(false),

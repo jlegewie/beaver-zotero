@@ -7,9 +7,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatStore, shownSession } from '../../helpers/localRunSession';
 
-const { preloadPageLabelsForCitations, notifyRunComplete } = vi.hoisted(() => ({
+const { preloadPageLabelsForCitations } = vi.hoisted(() => ({
     preloadPageLabelsForCitations: vi.fn(),
-    notifyRunComplete: vi.fn(),
 }));
 
 vi.mock('../../../react/utils/pageLabels', () => ({ preloadPageLabelsForCitations }));
@@ -30,11 +29,6 @@ vi.mock('../../../src/utils/zoteroUtils', () => ({
 }));
 
 vi.mock('../../../src/services/agentDataProvider', () => ({}));
-
-vi.mock('../../../src/services/systemNotifications', () => ({
-    notifyRunComplete,
-    notifyUserQuestion: vi.fn(),
-}));
 
 import type { Setter } from 'jotai';
 import type { WSRunCitationsEvent, WSRunCompleteEvent } from '@beaver/agent-core/protocol/agentProtocol';
@@ -172,14 +166,6 @@ describe('citations of a stopped run', () => {
         await callbacks.onRunComplete(partialRunComplete());
 
         expect(store.get(citationsAtom)).toHaveLength(1);
-    });
-
-    it('does not announce the stopped run as complete', async () => {
-        const callbacks = stopStreamingRun();
-
-        await callbacks.onRunComplete(partialRunComplete());
-
-        expect(notifyRunComplete).not.toHaveBeenCalled();
     });
 });
 

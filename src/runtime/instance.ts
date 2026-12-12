@@ -11,6 +11,8 @@ export interface WindowRuntime {
      */
     readonly kind: "main" | "standalone" | "table";
     contextWindow: Window | null;
+    /** When this window last brought its Beaver chat to the front. */
+    lastChatUse?: number;
     readonly events: EventTarget;
     status: 'attaching' | 'ready' | 'closing';
 }

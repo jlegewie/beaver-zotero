@@ -473,7 +473,7 @@ describe('a run reattaching after its connection dropped', () => {
             let userId = 'user-a';
             setCredentialAdapter({ auth: {} as any, getGeneration: () => generation });
             const beaver = (globalThis as any).Zotero.Beaver;
-            beaver.account = { getSnapshot: () => ({ session: { user: { id: userId } } }) };
+            beaver.account = { getGeneration: () => generation, getSnapshot: () => ({ session: { user: { id: userId } } }) };
             const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockRejectedValue(new Error('offline'));
             try {
                 const callbacks = await startRun();
