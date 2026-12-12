@@ -109,6 +109,7 @@ type MockItem = Omit<
     isNote: ReturnType<typeof vi.fn>;
     isAttachment: ReturnType<typeof vi.fn>;
     isRegularItem: ReturnType<typeof vi.fn>;
+    isTopLevelItem?: ReturnType<typeof vi.fn>;
     isFileAttachment?: ReturnType<typeof vi.fn>;
     isAnnotation?: ReturnType<typeof vi.fn>;
     getField?: ReturnType<typeof vi.fn>;
@@ -137,6 +138,7 @@ function makeItem(overrides: Partial<MockItem> = {}): MockItem {
         isNote: vi.fn(() => isNote),
         isAttachment: vi.fn(() => isAttachment),
         isRegularItem: vi.fn(() => !isNote && !isAttachment && itemType !== 'annotation'),
+        isTopLevelItem: vi.fn(() => !overrides.parentItemID),
         ...overrides,
     };
 }
@@ -789,6 +791,17 @@ describe('handleListItemsRequest', () => {
             expect(searches).toHaveLength(1);
             expect(addedConditions()).toContainEqual(['collectionID', 'is', '10']);
             expect(addedConditions()).toContainEqual(['noChildren', 'true', '']);
+        });
+
+        it('leaves Beaver tables out of the attachment category', async () => {
+            itemsById.set(1, standalonePdf(1, 'LOOSE1'));
+            itemsById.set(2, standaloneHtml(2, 'TABLE1', 'beaver://table/TABLE1', 'Effects table'));
+            searchResults.push([1, 2]);
+
+            const response = await handleListItemsRequest({ ...standaloneRequest, item_category: 'attachment' });
+
+            expect(response.total_count).toBe(1);
+            expect(response.items).toEqual([expect.objectContaining({ attachment_id: '1-LOOSE1' })]);
         });
 
         it('keeps the attachment category\'s child attachments', async () => {

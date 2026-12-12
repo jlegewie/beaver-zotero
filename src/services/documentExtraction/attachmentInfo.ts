@@ -17,6 +17,7 @@ import { MAX_INTERACTIVE_PDF_TIMEOUT_SECONDS } from '../agentDataProvider/timeou
 import { missingFileStatus, readNeedsLocalFile, willDownloadOnRead } from './fileDownload';
 import { isMissingFileStatusCode } from '@beaver/agent-core/types/zotero';
 import { isRemoteAccessAvailable } from './attachmentSource';
+import { isTableAttachment } from '../artifacts/tableItemIdentity';
 
 export interface AttachmentInfoOptions {
     parentItemId?: string | null;
@@ -583,6 +584,8 @@ export async function getAttachmentInfo(
 
     const contentKind = getContentKind(item);
     const isPrimary = options.isPrimary ?? false;
+    // The item data loaded above holds the URL the table check reads.
+    const isTable = isTableAttachment(item);
     const base: AttachmentInfo = {
         attachment_id: attachmentId(item),
         library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
@@ -595,6 +598,7 @@ export async function getAttachmentInfo(
         page_count: null,
         line_count: null,
         is_primary: isPrimary,
+        ...(isTable ? { is_table: true } : {}),
     };
 
     if (options.includeAnnotationsCount) {
@@ -603,6 +607,11 @@ export async function getAttachmentInfo(
             await item.loadDataType?.('childItems');
         }
         base.annotations_count = isFileAttachment ? item.numAnnotations() : 0;
+    }
+
+    // A table is read with read_table, not as a document, so its file is not checked.
+    if (isTable) {
+        return { ...base, status_reason: 'This is a Beaver table, not a document. Read it with read_table.' };
     }
 
     // Linked URLs are web links, not files Beaver can read.

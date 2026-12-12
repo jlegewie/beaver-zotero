@@ -1417,6 +1417,7 @@ export type ViewImagesErrorCode =
     | AttachmentPageImagesErrorCode
     | AttachmentImageErrorCode
     | 'unsupported_type'   // Attachment is neither a PDF nor an image
+    | 'beaver_table'       // The item is a Beaver table; the backend redirects to read_table
     | 'view_failed'; // General dispatch-level failure
 
 /** A single rendered image returned by a zotero_view_images request. */
@@ -1629,7 +1630,8 @@ export type ZoteroItemCategory = 'regular' | 'attachment' | 'note' | 'annotation
 
 /**
  * `list_items` categories: the item categories, attachments with no parent
- * item (Beaver tables left out), and Beaver tables.
+ * item, and Beaver tables. Both attachment categories leave tables out; `all`
+ * keeps them, flagged `is_table`.
  */
 export type ListItemsCategory = ZoteroItemCategory | 'standalone_attachment' | 'table';
 

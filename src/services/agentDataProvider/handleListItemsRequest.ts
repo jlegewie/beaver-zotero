@@ -313,9 +313,10 @@ export async function handleListItemsRequest(
             .filter(item => !isAnnotationItem(item));
 
         // A Beaver table is a standalone snapshot: `table` lists only tables,
-        // `standalone_attachment` leaves them out. Only items with a table's
-        // shape need their `itemData` (the URL) to tell.
-        if (itemCategory === 'standalone_attachment' || itemCategory === 'table') {
+        // and the file categories (`attachment`, `standalone_attachment`)
+        // leave them out. Only items with a table's shape need their
+        // `itemData` (the URL) to tell.
+        if (itemCategory === 'attachment' || itemCategory === 'standalone_attachment' || itemCategory === 'table') {
             const shaped = validItems.filter(hasTableShape);
             if (shaped.length > 0) {
                 await Zotero.Items.loadDataTypes(shaped, ['itemData']);

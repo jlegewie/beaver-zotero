@@ -39,6 +39,11 @@ export interface AttachmentInfo extends AttachmentStub {
     line_count?: number | null;
     is_primary: boolean;
     annotations_count?: number | null;
+    /**
+     * The attachment is a Beaver table, which is read with `read_table`, not
+     * as a document. Absent for every other attachment.
+     */
+    is_table?: boolean;
 }
 
 export interface EpubSectionSummary {

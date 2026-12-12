@@ -679,6 +679,15 @@ function getMcpAttachmentId(attachment: any): string | null {
     return null;
 }
 
+/**
+ * An attachment's status reason for MCP clients. A Beaver table's reason names
+ * `read_table`, a Beaver agent tool this server does not expose.
+ */
+function getMcpStatusReason(attachment: any): string | null {
+    if (attachment.is_table) return 'This is a Beaver table, not a document. Open it in Beaver to see it.';
+    return attachment.status_reason ?? attachment.file_status?.status_reason ?? null;
+}
+
 function getMcpAttachmentStatus(attachment: any): string {
     const status = attachment.status ?? attachment.file_status?.status;
     if (status === 'readable') return 'available';
@@ -772,7 +781,7 @@ function formatSearchResultItem(entry: ItemSearchFrontendResultItem, includeSimi
             line_count: a.line_count ?? null,
             annotations_count: a.annotations_count ?? a.attachment?.annotations_count ?? null,
             status: getMcpAttachmentStatus(a),
-            status_reason: a.status_reason ?? a.file_status?.status_reason ?? null,
+            status_reason: getMcpStatusReason(a),
         }));
     }
 
@@ -1276,6 +1285,9 @@ async function handleGetItemDetails(args: any): Promise<any> {
             } catch { /* best-effort */ }
         }
 
+        // A directly requested Beaver table.
+        if ((item as any).is_table) (item as any).status_reason = getMcpStatusReason(item);
+
         if (item.attachments && Array.isArray(item.attachments)) {
             item.attachments = item.attachments.map((a: any) => {
                 return {
@@ -1495,11 +1507,13 @@ async function handleListItems(args: any): Promise<any> {
                     content_kind: attachment.content_kind,
                     content_type: (attachment as any).mime_type ?? (attachment as any).content_type ?? null,
                     status: getMcpAttachmentStatus(attachment),
-                    status_reason: attachment.status_reason ?? null,
+                    status_reason: getMcpStatusReason(attachment),
                     parent_item_id: attachment.parent_item_id ?? null,
                     parent_title: attachment.parent_title ?? null,
                     annotations_count: attachment.annotations_count ?? null,
                     date_modified: attachment.date_modified ?? null,
+                    // A Beaver table is not a document: read_attachment refuses it.
+                    ...(attachment.is_table ? { is_table: true } : {}),
                     ...uriField,
                 };
             }
