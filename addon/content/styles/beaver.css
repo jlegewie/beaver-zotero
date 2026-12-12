@@ -4802,6 +4802,11 @@
     animation: recent-chats-placeholder-pulse 1.4s ease-in-out infinite;
 }
 
+/* Empty rows that give the shorter footer view the height of the longer. */
+[id^="beaver-pane-"] .recent-rows-spacer {
+    visibility: hidden;
+}
+
 @keyframes recent-chats-placeholder-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.45; }
