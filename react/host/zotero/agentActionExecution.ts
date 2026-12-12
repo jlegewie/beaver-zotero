@@ -41,7 +41,9 @@ export { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chat
  * the click (`agentActionOperations.ts`): the window adds what only it knows
  * and leaves the rest to the session, which goes on with it if the window
  * shows another chat or closes meanwhile. `chat` names that session for an
- * operation that is one of several started by one click.
+ * operation that is one of several started by one click. Apply and undo
+ * accept `inputs` from `captureActionInputs` for those actions when the
+ * window no longer shows their chat.
  */
 
 const isNoteAction = (actionType: string) =>
@@ -125,10 +127,14 @@ export const applyAgentActionsAtom = atom(
  */
 export const undoAgentActionsAtom = atom(
     null,
-    async (get, _set, { actions, chat }: { actions: AgentAction[]; chat?: SessionPort }): Promise<UndoAgentActionsResult> => {
+    async (get, _set, { actions, chat, inputs: captured }: {
+        actions: AgentAction[];
+        chat?: SessionPort;
+        inputs?: ReturnType<typeof captureActionInputs>;
+    }): Promise<UndoAgentActionsResult> => {
         if (actions.length === 0) return { undone: [], failed: [] };
         const port = chat ?? getSessionPort();
-        const inputs = await windowInputs(get, actions, false);
+        const inputs = await windowInputs(get, actions, false, undefined, captured);
         return sessionStoreOf(port).set(sessionUndoAgentActionsAtom, { actions, ...inputs });
     },
 );
