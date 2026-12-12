@@ -34,7 +34,7 @@ import { getDeferredToolPreference } from '../agentDataProvider/utils';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
-import { RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, UNSEEN_CHATS_EVENT, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
+import { RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type ScanReadWithoutOcr, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
 import { UnseenChatRecords, type UnseenRecordStorage } from './unseenChatRecords';
 import { RunSession } from './runSession';
 import { createSessionPort, sessionBusy, sessionOwner, type SessionPort } from './sessionPort';
@@ -312,6 +312,7 @@ function capacityText(running: number, purpose: WriterPurpose): string {
     }
 }
 
+const MAX_RECORDED_READS = 50;
 let openSeq = 0;
 
 export class InstanceAgentRuns {
@@ -344,6 +345,9 @@ export class InstanceAgentRuns {
     private capacity = DEFAULT_RUN_CAPACITY;
     private unsubscribeAccount: (() => void) | null = null;
     private refreshScheduled = false;
+    // A scan may be read with no viewers, and the session can end before
+    // the chat reopens. Windows match these reads to their own chat by run id.
+    private scanReads: readonly ScanReadWithoutOcr[] = [];
     private publishedActivity = '';
     /** Chats whose response ended while no window showed them, kept on the device. */
     private readonly unseen: UnseenChatRecords;
@@ -546,6 +550,7 @@ export class InstanceAgentRuns {
 
     /** Stop every session's run (account change, library scope loss). Sessions stay while viewed. */
     closeAll(reason: string, cause: StopCause = 'scope'): void {
+        if (this.scanReads.length) this.setScanReads([]);
         for (const entry of [...this.sessions.values()]) {
             const { session } = entry;
             // Its messages the server has yet to admit go back to their chat.
@@ -823,6 +828,15 @@ export class InstanceAgentRuns {
         return this.unseen.forUser(Zotero.Beaver?.account?.getSnapshot().session?.user?.id);
     }
 
+    listScanReads(): readonly ScanReadWithoutOcr[] {
+        return this.scanReads;
+    }
+
+    private setScanReads(reads: readonly ScanReadWithoutOcr[]): void {
+        this.scanReads = reads;
+        Zotero.Beaver?.runtime?.publish(SCAN_READS_EVENT, reads);
+    }
+
     list(): RunSessionSummary[] {
         return [...this.sessions.values()].map((entry) => {
             const { session } = entry;
@@ -875,7 +889,12 @@ export class InstanceAgentRuns {
         const operationContext = () => this.operationContext(entry!);
         const transport = this.transport?.(operationContext) ?? new AgentService(undefined, createZoteroDataProvider({
             operationContext,
-            onScanReadWithoutOcr: (scan) => entry?.session.host.scanReadWithoutOcr(scan),
+            onScanReadWithoutOcr: (scan) => {
+                if (!scan.runId || !entry || entry.session.ended || entry.endCause || this.stopped) return;
+                if (this.scanReads.some(read => read.runId === scan.runId
+                    && read.libraryId === scan.libraryId && read.zoteroKey === scan.zoteroKey)) return;
+                this.setScanReads([...this.scanReads, scan].slice(-MAX_RECORDED_READS));
+            },
         }));
         const session = new RunSession(
             createStore(),

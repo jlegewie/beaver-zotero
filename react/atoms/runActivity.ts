@@ -6,7 +6,7 @@
  */
 
 import { atom, useAtomValue } from 'jotai';
-import type { RunActivity, UnseenChats, UnseenOutcome } from '../../src/services/agentRuns/runActivity';
+import type { ScanReadWithoutOcr, RunActivity, UnseenChats, UnseenOutcome } from '../../src/services/agentRuns/runActivity';
 import { awaitingInputLabel, type AwaitingInput } from '../../src/services/threads/awaitingInput';
 import { sortThreadsByUpdatedAt } from '../../src/services/threads/threadRepository';
 
@@ -14,6 +14,8 @@ export const runActivityAtom = atom<readonly RunActivity[]>([]);
 
 /** The instance's `atCapacity`. */
 export const runAtCapacityAtom = atom(false);
+
+export const scanReadsWithoutOcrAtom = atom<readonly ScanReadWithoutOcr[]>([]);
 
 export const unseenChatsAtom = atom<UnseenChats>({});
 

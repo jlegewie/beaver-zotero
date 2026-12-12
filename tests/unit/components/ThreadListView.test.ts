@@ -13,14 +13,17 @@ import { act } from 'react';
 const mocks = vi.hoisted(() => ({
     history: null as any,
     views: { views: true },
+    failure: null as { threadId: string } | null,
+    setListOpen: vi.fn(),
+    listOpen: {},
 }));
 
 vi.mock('jotai', () => ({
     useAtomValue: (atom: unknown) => (atom === mocks.views ? new Map() : null),
-    useSetAtom: () => vi.fn(),
-    useStore: () => ({ get: () => null }),
+    useSetAtom: (atom: unknown) => atom === mocks.listOpen ? mocks.setListOpen : vi.fn(),
+    useStore: () => ({ get: () => mocks.failure }),
 }));
-vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: {}, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
+vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.listOpen, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
 vi.mock('../../../react/atoms/threads', () => ({ shownThreadLoadFailureAtom: {} }));
 vi.mock('../../../react/atoms/threadList', () => ({ threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
@@ -90,6 +93,7 @@ let container: HTMLDivElement;
 const render = () => act(() => root.render(React.createElement(ThreadListView)));
 
 beforeEach(() => {
+    mocks.failure = null;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -97,6 +101,24 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMocks(); });
 
 describe('the sidebar chat list', () => {
+    it.each([
+        ['loaded', true, null, true],
+        ['showing a retry', false, thread.id, true],
+        ['declined', false, null, false],
+        ['another chat failed', false, 'other', false],
+    ] as const)('closes only for the selected chat or its retry screen (%s)', async (_, opened, failedId, closes) => {
+        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] });
+        mocks.history.selectThread.mockImplementation(async () => {
+            if (failedId) mocks.failure = { threadId: failedId };
+            return opened;
+        });
+        render();
+        await act(async () => container.querySelector<HTMLButtonElement>('.history-row-main')!.click());
+        expect(mocks.history.selectThread).toHaveBeenCalledWith(thread);
+        if (closes) expect(mocks.setListOpen).toHaveBeenCalledWith(false);
+        else expect(mocks.setListOpen).not.toHaveBeenCalled();
+    });
+
     it('says it has no chats only when no group lists one', () => {
         // A responding chat its pages have not returned still has a row.
         mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Older', threads: [thread] }] });

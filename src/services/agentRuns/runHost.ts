@@ -31,7 +31,6 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { FeatureCreditGrant } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
-import type { ScanReadWithoutOcr } from './runViewer';
 import type { RunScope } from './unrecordedResults';
 
 const runEffectAtom = atom(null, (_get, _set, effect: () => void) => {
@@ -118,7 +117,6 @@ export interface RunHost {
     notify(set: Setter, notice: RunNotice, windowId?: string): void;
     addWarning(set: Setter, warning: RunWarningInput): void;
     /** Explain why items the backend asked for are unavailable. */
-    scanReadWithoutOcr(scan: ScanReadWithoutOcr): void;
     reportMissingZoteroData(set: Setter, event: WSMissingZoteroDataEvent): void;
     notifyRunComplete(): void;
     notifyCreditConfirmation(event: WSCreditConfirmationRequest): void;

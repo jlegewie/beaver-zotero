@@ -44,7 +44,7 @@ import {
     pauseSyncForMutatingRun
 } from './syncPause';
 import type { AgentReadOptions } from './documentExtraction/fileDownload';
-import type { ScanReadWithoutOcr } from './agentRuns/runViewer';
+import type { ScanReadWithoutOcr } from './agentRuns/runActivity';
 import type { WSZoteroDocumentRequest } from '@beaver/agent-core/protocol/agentProtocol';
 import { isPreparedJsonMessage } from '@beaver/agent-core/transport/preparedJsonMessage';
 import { resolveObjectId, UNRESOLVED_LIBRARY_ID } from '../utils/libraryIdentity';

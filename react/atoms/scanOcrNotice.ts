@@ -5,14 +5,14 @@
  *
  * Scans come from two places: the files attached to the message being
  * written, and the reads of this chat's runs that found a scan without OCR
- * (reported by the run session, see `scanReadWithoutOcr`). The notice shows at
+ * (reported by the instance, see `scanReadsWithoutOcrAtom`). The notice shows at
  * most once per interval per kind (`SCAN_OCR_NOTICE_INTERVAL_MS`), timed from
  * when it was shown, and then stays in its chat until closed.
  */
 
 import { atom } from 'jotai';
 import { activeRunAtom, threadRunIdsAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
-import type { ScanReadWithoutOcr } from '../../src/services/agentRuns/runViewer';
+import { scanReadsWithoutOcrAtom } from './runActivity';
 import { getPref, setPref } from '../../src/utils/prefs';
 import { getDisplayNameFromItem } from '../utils/sourceUtils';
 import { hasCreditPlanAtom, ocrMaxPagesAtom, ocrOnReadStateAtom, type OcrOnReadState } from './profile';
@@ -83,20 +83,6 @@ export function pickScanOcrNotice(
 }
 
 // --- Scans the chat's runs read ---------------------------------------------
-
-const MAX_RECORDED_READS = 50;
-
-/** Scans this window's runs read without OCR, newest last. */
-export const scanReadsWithoutOcrAtom = atom<ScanReadWithoutOcr[]>([]);
-
-/** Record a scan a run read without OCR (once per run and attachment). */
-export const recordScanReadWithoutOcrAtom = atom(null, (get, set, scan: ScanReadWithoutOcr) => {
-    const reads = get(scanReadsWithoutOcrAtom);
-    const seen = reads.some((read) => read.runId === scan.runId
-        && read.libraryId === scan.libraryId && read.zoteroKey === scan.zoteroKey);
-    if (seen) return;
-    set(scanReadsWithoutOcrAtom, [...reads, scan].slice(-MAX_RECORDED_READS));
-});
 
 function itemName(libraryId: number, key: string): () => string | null {
     return () => {

@@ -15,6 +15,22 @@ export const UNSEEN_CHATS_EVENT = 'agent-runs:unseen';
 /** The event the registry publishes as a chat's response ends (`RunEnded`). */
 export const RUN_ENDED_EVENT = 'agent-runs:ended';
 
+/** Recent scan reads, including reads made while no window showed the chat. */
+export const SCAN_READS_EVENT = 'agent-runs:scan-reads';
+
+/**
+ * A scan a run read without OCR, for a reason the user can change: OCR is
+ * turned off (`off`) or not in the user's plan (`not_available`).
+ */
+export interface ScanReadWithoutOcr {
+    /** The run that read it; null for a read outside a run. */
+    runId: string | null;
+    libraryId: number;
+    zoteroKey: string;
+    reason: 'off' | 'not_available';
+    pageCount: number | null;
+}
+
 /** A chat with a run going. */
 export interface RunActivity {
     /** Null until the server assigns the new chat's id. */

@@ -84,6 +84,17 @@ describe('the row of a create_item card', () => {
         await row.unmount();
     });
 
+    it('offers removal when the import succeeded but the server did not record it', async () => {
+        const row = await render(createStore(), {
+            action: { ...action('error', MINE), error_details: { error_code: 'ack_not_recorded' } },
+            onUndo: vi.fn(),
+        });
+        expect(row.labels()).toContain('Remove from library');
+        expect(row.labels()).not.toContain('Undo failed, try again');
+        expect(row.labels()).not.toContain('Import');
+        await row.unmount();
+    });
+
     it('offers Undo, not a second import, for an item whose undo failed', async () => {
         const store = createStore();
         const row = await render(store, { action: { ...action('error', MINE), error_message: 'Undo failed' }, onUndo: vi.fn() });

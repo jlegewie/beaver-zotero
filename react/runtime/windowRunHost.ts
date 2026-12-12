@@ -38,7 +38,6 @@ import { preloadPageLabelsForCitations } from '../utils/pageLabels';
 import { markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
 import { writeAnnotationsInReader } from '../utils/annotationActions';
-import { recordScanReadWithoutOcrAtom } from '../atoms/scanOcrNotice';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import { clearDiffPreviewNoteKey, refreshNotePreviews, showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import { processToolReturnResults } from '../agents/toolResultProcessing';
@@ -574,7 +573,6 @@ export function createWindowRunViewer(view: Store): RunViewer {
                 logger(`${logPrefix}: Error cleaning up temporary annotations: ${error}`);
             }
         },
-        scanReadWithoutOcr: (scan) => view.set(recordScanReadWithoutOcrAtom, scan),
 
         enrichToolCall: (part) => {
             const itemReferences = extractZoteroReferencesFromToolCall(part);

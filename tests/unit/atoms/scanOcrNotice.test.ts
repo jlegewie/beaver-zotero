@@ -32,6 +32,7 @@ vi.mock('../../../react/atoms/featureCredits', () => ({ filesOf: (item: any) => 
 vi.mock('../../../react/utils/sourceUtils', () => ({ getDisplayNameFromItem: (item: any) => item.name }));
 
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { scanReadsWithoutOcrAtom } from '../../../react/atoms/runActivity';
 import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { preferencesRevisionAtom } from '../../../react/atoms/preferences';
 import { hasCreditPlanAtom, ocrOnReadStateAtom } from '../../../react/atoms/profile';
@@ -41,10 +42,8 @@ import {
     dismissScanOcrNoticeAtom,
     markScanOcrNoticeShownAtom,
     pickScanOcrNotice,
-    recordScanReadWithoutOcrAtom,
     scanOcrNoticeKind,
     scanOcrNoticeAtom,
-    scanReadsWithoutOcrAtom,
     type ScanSighting,
 } from '../../../react/atoms/scanOcrNotice';
 import { scanOcrNoticeText } from '../../../react/components/input/ScanOcrNotice';
@@ -104,13 +103,19 @@ describe('the notice in a chat', () => {
     const readIn = (runId: string) => {
         store.set(threadRunsAtom, [{ id: runId } as any]);
         store.set(threadNavigationSeqAtom, (n) => n + 1);
-        store.set(recordScanReadWithoutOcrAtom, { runId, libraryId: 1, zoteroKey: 'SCAN', reason: 'off', pageCount: 4 });
+        store.set(scanReadsWithoutOcrAtom, [{ runId, libraryId: 1, zoteroKey: 'SCAN', reason: 'off', pageCount: 4 }]);
     };
 
-    it("shows for the chat's own reads, and stays in it once shown", () => {
-        store.set(recordScanReadWithoutOcrAtom, { runId: 'other-run', libraryId: 1, zoteroKey: 'SCAN', reason: 'off', pageCount: 4 });
+    it('shows a background read only when the user returns to its chat', () => {
+        store.set(threadRunsAtom, [{ id: 'other-run' } as any]);
+        store.set(scanReadsWithoutOcrAtom, [{ runId: 'run-1', libraryId: 1, zoteroKey: 'SCAN', reason: 'off', pageCount: 4 }]);
         expect(store.get(scanOcrNoticeAtom)).toBeNull();
+        store.set(threadRunsAtom, [{ id: 'run-1' } as any]);
+        store.set(threadNavigationSeqAtom, (n) => n + 1);
+        expect(store.get(scanOcrNoticeAtom)?.name).toBe('Paper SCAN');
+    });
 
+    it("shows for the chat's own reads, and stays in it once shown", () => {
         readIn('run-1');
         expect(store.get(scanOcrNoticeAtom)).toEqual({ kind: 'turn_on', count: 1, name: 'Paper SCAN' });
         store.set(markScanOcrNoticeShownAtom, store.get(scanOcrNoticeAtom)!.kind, store.get(threadNavigationSeqAtom));
@@ -132,12 +137,6 @@ describe('the notice in a chat', () => {
         store.set(markScanOcrNoticeShownAtom, notice.kind, shownIn);
         expect(store.get(scanOcrNoticeAtom)).toBeNull();
         expect(prefs.values.scanOcrNoticeShownAt).toBeUndefined();
-    });
-
-    it('records a read once per run and attachment', () => {
-        readIn('run-1');
-        store.set(recordScanReadWithoutOcrAtom, { runId: 'run-1', libraryId: 1, zoteroKey: 'SCAN', reason: 'off', pageCount: 4 });
-        expect(store.get(scanReadsWithoutOcrAtom)).toHaveLength(1);
     });
 
     it('shows again only once its interval has passed, in another chat, and not after closing', () => {
@@ -165,7 +164,7 @@ describe('the notice in a chat', () => {
         store.set(ocrOnReadStateAtom as any, 'unavailable');
         store.set(hasCreditPlanAtom as any, false);
         store.set(threadRunsAtom, [{ id: 'run-1' } as any]);
-        store.set(recordScanReadWithoutOcrAtom, { runId: 'run-1', libraryId: 1, zoteroKey: 'SCAN', reason: 'not_available', pageCount: 4 });
+        store.set(scanReadsWithoutOcrAtom, [{ runId: 'run-1', libraryId: 1, zoteroKey: 'SCAN', reason: 'not_available', pageCount: 4 }]);
         expect(store.get(scanOcrNoticeAtom)?.kind).toBe('plans');
         store.set(markScanOcrNoticeShownAtom, store.get(scanOcrNoticeAtom)!.kind, store.get(threadNavigationSeqAtom));
         store.set(threadNavigationSeqAtom, (n) => n + 1);

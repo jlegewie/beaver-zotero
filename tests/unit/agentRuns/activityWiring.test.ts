@@ -15,13 +15,15 @@ import { Provider } from 'jotai';
 
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
-vi.mock('../../../src/services/zoteroDataProvider', () => ({ createZoteroDataProvider: () => ({}) }));
+const provider = vi.hoisted(() => ({ create: vi.fn((_options: ZoteroDataProviderOptions) => ({})) }));
+vi.mock('../../../src/services/zoteroDataProvider', () => ({ createZoteroDataProvider: provider.create }));
 vi.mock('../../../react/components/icons/icons', () => ({ Icon: () => null, AlertIcon: () => null }));
 
 import type { AgentRun } from '@beaver/agent-core/agents/types';
+import type { ZoteroDataProviderOptions } from '../../../src/services/zoteroDataProvider';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { attachRunActivityProjection } from '../../../react/runtime/runActivityProjection';
-import { deriveChatAttention, runActivityAtom, sendAtCapacityAtom, shownSessionIdAtom } from '../../../react/atoms/runActivity';
+import { scanReadsWithoutOcrAtom, deriveChatAttention, runActivityAtom, sendAtCapacityAtom, shownSessionIdAtom } from '../../../react/atoms/runActivity';
 import { store } from '../../../react/store';
 import CapacityBar from '../../../react/components/input/CapacityBar';
 
@@ -64,6 +66,20 @@ describe('the limit on chats working at once, from the instance to the composer'
         act(() => root.unmount());
         container.remove();
         delete (globalThis as any).Zotero.Beaver.agentRuns;
+    });
+
+    it('hydrates scans from background chats on attach and follows subsequent reads', () => {
+        runs.acquire('holder', 'background');
+        const report = provider.create.mock.calls.at(-1)![0].onScanReadWithoutOcr!;
+        const scan = { runId: 'run-1', libraryId: 1, zoteroKey: 'PDF', reason: 'off', pageCount: 2 } as const;
+        report(scan);
+        attachRunActivityProjection({ id: 'window-1' } as any);
+        expect(store.get(scanReadsWithoutOcrAtom)).toEqual([scan]);
+        const next = { ...scan, zoteroKey: 'NEXT' };
+        report(next);
+        expect(store.get(scanReadsWithoutOcrAtom)).toEqual([scan, next]);
+        runs.closeAll('Account changed', 'account');
+        expect(store.get(scanReadsWithoutOcrAtom)).toEqual([]);
     });
 
     it('holds Send with the notice in a chat that is not working, and lets go once a chat ends', async () => {

@@ -43,19 +43,6 @@ import { runEffect, type ReaderAnnotationWrite, type RunHost, type RunNotice, ty
 import { DETACHED, type Detached } from './windowLifetimes';
 import { logger } from '@beaver/agent-core/platform/logger';
 
-/**
- * A scan a run read without OCR, for a reason the user can change: OCR is
- * turned off (`off`) or not in the user's plan (`not_available`).
- */
-export interface ScanReadWithoutOcr {
-    /** The run that read it; null for a read outside a run. */
-    runId: string | null;
-    libraryId: number;
-    zoteroKey: string;
-    reason: 'off' | 'not_available';
-    pageCount: number | null;
-}
-
 /** Runs `effect` only while the run that asks still owns the chat. */
 export type RunGate = (effect: () => void) => void;
 
@@ -103,8 +90,6 @@ export interface RunViewer extends NotificationTarget {
     markExternalReferenceImported(gate: RunGate, externalId: string, ref: ZoteroItemReference): void;
     markExternalReferenceDeleted(gate: RunGate, externalId: string): void;
     cleanupTemporaryAnnotations(logPrefix: string): Promise<void>;
-    /** A read of the session found a scan OCR didn't read; the window may offer a fix. */
-    scanReadWithoutOcr(scan: ScanReadWithoutOcr): void;
 
     // --- Display enrichment and once-only window effects --------------------
     enrichToolCall(part: ToolCallPart): Promise<void> | undefined;
@@ -235,7 +220,6 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             windowId === undefined ? target.viewers() : [target.viewer(windowId)],
         ),
         addWarning: (set, warning) => each((viewer) => viewer.addWarning(gate(set), warning)),
-        scanReadWithoutOcr: (scan) => each((viewer) => viewer.scanReadWithoutOcr(scan)),
         reportMissingZoteroData: (set, event) => each((viewer) => viewer.reportMissingZoteroData(gate(set), event)),
         notifyRunComplete: () => notify((t) => notifyRunComplete(t)),
         notifyCreditConfirmation: (event) => notify((t) => notifyCreditConfirmation(t, event)),

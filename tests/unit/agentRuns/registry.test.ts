@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const { providerOptions, notify, loadThreadRunsMock } = vi.hoisted(() => ({
-    providerOptions: [] as Array<{ operationContext?: () => any; onScanReadWithoutOcr?: RunViewer['scanReadWithoutOcr'] }>,
+    providerOptions: [] as ZoteroDataProviderOptions[],
     loadThreadRunsMock: vi.fn(),
     notify: {
         notifyApprovalRequest: vi.fn(),
@@ -22,7 +22,7 @@ const { providerOptions, notify, loadThreadRunsMock } = vi.hoisted(() => ({
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/services/zoteroDataProvider', () => ({
-    createZoteroDataProvider: (options: { operationContext?: () => any }) => {
+    createZoteroDataProvider: (options: ZoteroDataProviderOptions) => {
         providerOptions.push(options);
         return {};
     },
@@ -39,6 +39,7 @@ vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
 
 import { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
+import type { ZoteroDataProviderOptions } from '../../../src/services/zoteroDataProvider';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { fakeViewer } from '../../helpers/runViewer';
 import { createViewerRunHost, type RunViewer } from '../../../src/services/agentRuns/runViewer';
@@ -245,23 +246,35 @@ describe('the instance\'s run sessions', () => {
         expect(chatSession(runs, 'thread-1')).toBe(first.sessionId);
     });
 
-    it('reports a scan without OCR only to windows still showing the chat that read it', () => {
-        const first = viewer();
-        const second = viewer();
-        runs.attachWindow('window-1', first);
-        runs.attachWindow('window-2', second);
-        runs.open('window-1', 'thread-1');
-        runs.open('window-2', 'thread-1');
+    it('keeps a scan once per run and attachment after the last viewer leaves and the session ends', async () => {
+        runs.attachWindow('window-1', viewer());
+        const port = runs.open('window-1', 'thread-1');
+        port.set('activeRun', streaming());
         const report = providerOptions[0].onScanReadWithoutOcr!;
+        runs.detachWindow('window-1');
         const scan = { runId: 'run-1', libraryId: 1, zoteroKey: 'PDF', reason: 'off', pageCount: 2 } as const;
         report(scan);
-        expect(first.scanReadWithoutOcr).toHaveBeenCalledWith(scan);
-        expect(second.scanReadWithoutOcr).toHaveBeenCalledWith(scan);
+        report(scan);
+        port.set('activeRun', { ...streaming(), status: 'completed' });
+        await flush();
+        expect(chatSession(runs, 'thread-1')).toBeNull();
+        expect(runs.listScanReads()).toEqual([scan]);
 
-        runs.open('window-1', 'thread-2');
-        report({ ...scan, zoteroKey: 'NEXT' });
-        expect(first.scanReadWithoutOcr).toHaveBeenCalledOnce();
-        expect(second.scanReadWithoutOcr).toHaveBeenCalledTimes(2);
+        runs.closeAll('Account changed', 'account');
+        report(scan);
+        expect(runs.listScanReads()).toEqual([]);
+    });
+
+    it('bounds the scan history and drops it when library access changes', () => {
+        runs.acquire('holder', 'thread-1');
+        const report = providerOptions[0].onScanReadWithoutOcr!;
+        for (let i = 0; i < 51; i++) {
+            report({ runId: 'run-1', libraryId: 1, zoteroKey: String(i), reason: 'off', pageCount: 2 });
+        }
+        expect(runs.listScanReads()).toHaveLength(50);
+        expect(runs.listScanReads()[0].zoteroKey).toBe('1');
+        runs.closeAll('Library access changed');
+        expect(runs.listScanReads()).toEqual([]);
     });
 
     it('keeps a session with a run going when its window opens another chat, and ends it once the run is over', async () => {

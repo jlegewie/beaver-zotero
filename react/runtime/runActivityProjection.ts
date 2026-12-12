@@ -1,6 +1,6 @@
-import { RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, UNSEEN_CHATS_EVENT, type RunActivitySnapshot, type RunEnded, type UnseenChats } from '../../src/services/agentRuns/runActivity';
+import { RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type RunActivitySnapshot, type RunEnded, type UnseenChats } from '../../src/services/agentRuns/runActivity';
 import type { WindowRuntime } from '../../src/runtime/instance';
-import { runActivityAtom, runAtCapacityAtom, unseenChatsAtom } from '../atoms/runActivity';
+import { runActivityAtom, runAtCapacityAtom, scanReadsWithoutOcrAtom, unseenChatsAtom } from '../atoms/runActivity';
 import { noteActivity, noteEnded, runStatusStackMemoryAtom } from '../atoms/runStatusStack';
 import { store } from '../store';
 
@@ -33,6 +33,8 @@ export function attachRunActivityProjection(runtime: WindowRuntime): void {
     Zotero.Beaver.runtime.subscribeWindow(runtime, RUN_ACTIVITY_EVENT, (snapshot) => applyActivity(snapshot, popup));
     Zotero.Beaver.runtime.subscribeWindow(runtime, UNSEEN_CHATS_EVENT, applyUnseen);
     if (popup) Zotero.Beaver.runtime.subscribeWindow(runtime, RUN_ENDED_EVENT, applyEnded);
+    Zotero.Beaver.runtime.subscribeWindow(runtime, SCAN_READS_EVENT, reads => store.set(scanReadsWithoutOcrAtom, reads));
+    store.set(scanReadsWithoutOcrAtom, registry.listScanReads());
     applyActivity(registry.activitySnapshot(), popup);
     applyUnseen(registry.listUnseen());
 }
