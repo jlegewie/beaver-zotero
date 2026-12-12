@@ -5,6 +5,7 @@ import { useOcrConsentUpdate } from '../../../hooks/useOcrConsentUpdate';
 import {
     CloudFeaturesHeader,
     OcrFeatureRow,
+    OcrHelpLink,
     OCR_CONSENT_DISCLOSURE,
 } from '../../cloudFeatures/cloudFeatures';
 import { ocrConsentRequestedAtom } from '../../../atoms/scanOcrNotice';
@@ -29,7 +30,10 @@ export default function OcrConsentContent(props: {
     return (
         <div className="display-flex flex-col gap-4 w-full">
             <CloudFeaturesHeader title={props.title} />
-            <div className="font-color-secondary text-base">{OCR_CONSENT_DISCLOSURE}</div>
+            <div className="display-flex flex-col gap-1">
+                <div className="font-color-secondary text-base">{OCR_CONSENT_DISCLOSURE}</div>
+                <OcrHelpLink />
+            </div>
             <OcrFeatureRow maxPages={props.maxPages} />
             {error && <div role="alert" className="font-color-red text-sm">{error}</div>}
             <div className="display-flex flex-row gap-2 justify-end flex-wrap pt-2">

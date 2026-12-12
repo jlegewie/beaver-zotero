@@ -46,12 +46,24 @@ export function ocrConsentCardTitle(creditPlan: string | null): string {
 }
 
 /**
- * What leaves the computer once the OCR upload consent is given. It covers any
- * scan Beaver reads; the page limit is stated beside it, as what OCR can do,
- * so the consent does not read as limited to it.
+ * What leaves the computer once the OCR upload consent is given, and how long
+ * it is kept. It covers any scan Beaver reads; the page limit is stated beside
+ * it, as what OCR can do, so the consent does not read as limited to it. The
+ * retention promises here are enforced by the backend's OCR storage rules and
+ * must change with them.
  */
 export const OCR_CONSENT_DISCLOSURE = 'When Beaver reads a scanned PDF, it uploads the file to Beaver\'s OCR service to recognize its text. '
-    + 'The text is stored on Beaver\'s servers, so the scan isn\'t uploaded again each time Beaver reads it.';
+    + 'Your PDF is deleted as soon as OCR finishes. A one-day automatic deletion policy provides an additional safeguard. '
+    + 'The text is stored on Beaver\'s servers, so the scan isn\'t uploaded again each time Beaver reads it. '
+    + 'It is deleted after 6 months without use, or when you turn OCR off.';
+
+/** The help page on scanned PDFs: what OCR does, what it doesn't, and what is stored. */
+export const OCR_HELP_URL = 'https://www.beaverapp.ai/docs/scanned-pdfs';
+
+/** "How Beaver handles scans", opening the help page in the browser. */
+export function OcrHelpLink(): React.ReactElement {
+    return <ExternalLink href={OCR_HELP_URL} className="text-sm">How Beaver handles scans</ExternalLink>;
+}
 
 const formatPages = (maxPages: number) => `${maxPages.toLocaleString()} pages`;
 
