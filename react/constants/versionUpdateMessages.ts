@@ -716,6 +716,23 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         inPanel: true,
         footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.30.0" target='_blank'>Full changelog</a>`,
     },
+    {
+        version: "0.31.0",
+        title: "Beaver now reads scanned PDFs",
+        featureList: [
+            {
+                title: "Read scanned PDFs",
+                badge: "Plus",
+                description: "Beaver can now recognize the text in scans of up to 50 pages, then cite and highlight them like any other paper. Nothing is uploaded until you turn it on.",
+            },
+            {
+                title: "Create items for loose PDFs",
+                description: "Beaver can create the Zotero item for a standalone PDF and move the PDF under it. Undo puts it back.",
+            },
+        ],
+        inPanel: false,
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.31.0" target='_blank'>Full changelog</a>`,
+    },
 ];
 
 versionUpdateMessageList.sort((a, b) => compareVersions(a.version, b.version));

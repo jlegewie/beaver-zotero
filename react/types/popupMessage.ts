@@ -10,6 +10,8 @@ export type PopupMessageType = 'info' | 'warning' | 'error' | 'version_update' |
 export interface PopupMessageFeature {
     title: string;
     description?: string;
+    /** A short label beside the title, such as the plan the feature needs. */
+    badge?: string;
 }
 
 export interface PopupMessageButton {
