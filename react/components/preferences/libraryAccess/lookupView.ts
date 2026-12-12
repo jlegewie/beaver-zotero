@@ -5,7 +5,7 @@
 
 import { isHttpUrl, webPageSiteName } from '@beaver/agent-core/identity/webPages';
 import {
-    LIBRARY_SERVICE_NAMES,
+    LIBRARY_LINK_KINDS,
     libraryLinkPlace,
     parseLibraryLink,
     samlLink,
@@ -64,12 +64,13 @@ export type LookupView =
     | { kind: 'choose'; options: LibraryInstitutionMatch[] };
 
 /**
- * A suggestion's second line: its country, and the kind of link a lookup of
- * it is known to return (`access`, from the backend), when Beaver can sign in
- * with that kind. Nothing is promised that a lookup wouldn't find.
+ * A suggestion's second line: its country, and that a library sign-in is
+ * available when a lookup of it is known to return one Beaver can use
+ * (`access`, from the backend). The kind isn't named: the lookup's result may
+ * offer another kind the institution also has, and users don't know the names.
  */
 export function suggestionDetail(institution: InstitutionEntry): string | null {
-    const access = institution.access && Object.hasOwn(LIBRARY_SERVICE_NAMES, institution.access) ? LIBRARY_SERVICE_NAMES[institution.access] : null;
+    const access = institution.access && LIBRARY_LINK_KINDS.has(institution.access) ? 'Library sign-in available' : null;
     return [institution.country, access].filter(Boolean).join(' · ') || null;
 }
 

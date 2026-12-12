@@ -846,6 +846,28 @@ describe('LibraryAccess', () => {
         expect(attempts).toHaveLength(LIBRARY_RUN_LIMIT + 2);
     });
 
+    it('keeps a publisher on its check list when the window never heard from it', async () => {
+        const { library, setRespond, attempts } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com', detail: 'check_not_cleared' }));
+        await library.fetch(ref('A'), fetchOptions());
+        const browse = vi.fn(async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: null, detail: 'load_stalled' as const }));
+        await library.exclusive(() => library.attemptHere(ref('B'), { doi: DOI, signal: new AbortController().signal }, browse));
+        expect(await library.fetch(ref('C'), fetchOptions())).toMatchObject({ detail: 'check_site' });
+        expect(attempts).toHaveLength(1);
+    });
+
+    it('lets unattended attempts try a publisher again once the window got past its check, PDF or not', async () => {
+        const { library, setRespond, attempts } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com', detail: 'check_not_cleared' }));
+        await library.fetch(ref('A'), fetchOptions());
+        expect(await library.fetch(ref('B'), fetchOptions())).toMatchObject({ detail: 'check_site' });
+        const browse = vi.fn(async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: 'www.publisher.com', detail: 'pdf_link_not_pdf' as const }));
+        await library.exclusive(() => library.attemptHere(ref('B'), { doi: DOI, signal: new AbortController().signal }, browse));
+        setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' }));
+        expect((await library.fetch(ref('C'), fetchOptions())).status).toBe('pdf');
+        expect(attempts).toHaveLength(2);
+    });
+
     it('sends a publisher\'s later papers to the window once its check stopped a hidden attempt, until the window gets one', async () => {
         const { library, setRespond, attempts } = setup();
         setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com', detail: 'check_not_cleared' }));
@@ -1506,6 +1528,12 @@ describe('university sign-in (SAML)', () => {
             expect(chain.reachedIdp).toBe(true);
         });
 
+        it('takes only a university press\'s own host as the publisher\'s, not the rest of its university\'s domain', () => {
+            const chain = new RedirectChain(libraryGateway('saml:shibboleth.uchicago.edu|urn:mace:incommon:uchicago.edu'));
+            expect(push(chain, ['https://www.journals.uchicago.edu/action/ssostart', 'https://login.uchicago.edu/cas'])).toEqual(['before', 'idp']);
+            expect(chain.blocksRequest('login.uchicago.edu', true)).toBe(true);
+        });
+
         it('takes an IdP on a publisher\'s domain as the sign-in, and only a redirect elsewhere after the return as the publisher\'s', () => {
             const chain = new RedirectChain(libraryGateway('saml:shibboleth.uchicago.edu|urn:mace:incommon:uchicago.edu'));
             expect(push(chain, [
@@ -1695,7 +1723,13 @@ describe('university sign-in (SAML)', () => {
             setConfig(null);
             const connecting = library.connect(LINK, 'HU Berlin');
             await flush();
+            // Three quiet seconds are not enough: a publisher's hand-off can take longer to reach the university.
+            let ended = false;
+            void connecting.then(() => { ended = true; });
             windows[0].visit(['https://fsso.springer.com/saml/login', 'https://wayf.springernature.com/error'], 3_000);
+            await flush();
+            expect(ended).toBe(false);
+            windows[0].state.quiet = 15_000;
             expect(await connecting).toBe('unconfirmed');
             expect(library.connected()).toBe(false);
         });

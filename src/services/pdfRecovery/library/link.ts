@@ -17,12 +17,8 @@ export const LIBRARY_TARGET_ID = 'library';
 
 export type LibraryLinkKind = 'openathens' | 'ezproxy' | 'saml';
 
-/** The sign-in services by name, for the user. */
-export const LIBRARY_SERVICE_NAMES: Record<LibraryLinkKind, string> = {
-    openathens: 'OpenAthens',
-    ezproxy: 'EZproxy',
-    saml: 'University sign-in',
-};
+/** The kinds of library link Beaver can sign in with. */
+export const LIBRARY_LINK_KINDS: ReadonlySet<string> = new Set<LibraryLinkKind>(['openathens', 'ezproxy', 'saml']);
 
 /** A university sign-in as saved: its identity provider's entityID and the hosts its sign-in starts on. */
 export interface SamlIdentityProvider {

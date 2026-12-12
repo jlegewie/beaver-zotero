@@ -224,7 +224,7 @@ export function ezproxyGateway(linkHost: string): LibraryGateway {
  */
 export function samlGateway(ssoHosts: readonly string[]): LibraryGateway {
     const sso = new Set(ssoHosts.map((host) => host.toLowerCase()));
-    const publisherSide = (host: string) => !sso.has(host) && SAML_PUBLISHER_BASES.has(baseDomain(host));
+    const publisherSide = (host: string) => !sso.has(host) && [...SAML_PUBLISHER_BASES].some((domain) => isUnder(host, domain));
     return {
         kind: 'saml',
         isServiceHost: (host) => sso.has(host),

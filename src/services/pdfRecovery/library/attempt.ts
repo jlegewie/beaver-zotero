@@ -459,7 +459,9 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         let sitePage = { url: page.location, doi: options.doi, html };
         // Back on the publisher's homepage after its sign-in: now the article. The
         // homepage is on the article's site, so only a page that names the paper is it.
-        if (next && !isArticlePage(sitePage, null, gateway)) {
+        // Only from the article's own site: an error or hand-off page elsewhere is the sign-in's outcome.
+        const siteOf = (url: string) => hostOf(url)?.replace(/^www\./, '') ?? null;
+        if (next && siteOf(page.location) === siteOf(next) && !isArticlePage(sitePage, null, gateway)) {
             if (!options.mayLoad()) return failed('no_pdf', page.location, signal.aborted ? 'timed_out' : 'not_article');
             const articleUrl = next;
             next = '';
@@ -485,7 +487,8 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         }
         // Before a university sign-in reached the university, a page on the publisher's site is its
         // institution picker or error page unless it names the paper.
-        const unsigned = gateway.kind === 'saml' && !chain.enteredService;
+        // Nor, while the article is still to be loaded after the sign-in, is a page of the publisher's sign-in.
+        const unsigned = gateway.kind === 'saml' && (!chain.enteredService || !!next);
         if (!isArticlePage(sitePage, unsigned ? null : options.targetBase, gateway)) {
             const pageHost = hostOf(page.location);
             // A page of the EZproxy server's own: it didn't pass the link on, as the library doesn't proxy the site.

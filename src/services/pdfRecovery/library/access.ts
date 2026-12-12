@@ -71,6 +71,8 @@ export const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 const SIGNED_IN_QUIET_MS = 1_000;
 /** How long a page the link reached without the sign-in service must stay put before a sign-in counts as unconfirmed. */
 const UNCONFIRMED_QUIET_MS = 3_000;
+/** The same for a university sign-in, whose publisher's hand-off can take many seconds to reach the university. */
+const SAML_UNCONFIRMED_QUIET_MS = 15_000;
 const POLL_MS = 500;
 
 /** What a library attempt in a browser found. */
@@ -219,6 +221,8 @@ export class LibraryAccess {
     /** What the library's window does now, and the paper it does it for. */
     private activity: LibraryActivity | null = null;
     private activityKey: string | null = null;
+    /** The step the window's last paper ended on: whether its time ran out during a sign-in. */
+    private lastStep: LibraryStep | null = null;
     /** The window's session: how each finished paper ended. */
     private sessionResults: readonly LibraryResult[] = [];
     private sessionSignedIn = false;
@@ -514,6 +518,15 @@ export class LibraryAccess {
         return this.window;
     }
 
+    /**
+     * Whether the library's window ran out of time while its last paper was at
+     * the university's sign-in: a university sign-in signs each paper in
+     * through its own link, in the window.
+     */
+    signInTimedOut(): boolean {
+        return this.lastStep === 'sign_in' && this.window?.window.endedBy() === 'timeout';
+    }
+
     /** Close the library's window, if one is open. */
     closeWindow(): void {
         this.window?.window.close();
@@ -661,6 +674,7 @@ export class LibraryAccess {
         const windowSession = this.windowSession;
         const result = await this.attemptIn(options, targetBase, browse, hidden, config.prefix, link, session);
         if (this.activityKey === key) {
+            this.lastStep = this.activity?.step ?? null;
             this.activity = null;
             this.activityKey = null;
         }
@@ -727,10 +741,17 @@ export class LibraryAccess {
             // Its session ended (or never covered the paper): no PDF, or the publisher's own sign-in going
             // round in a loop. Then the direct link, which stops at the university's sign-in. A site check
             // says nothing about the session: the window gets that paper.
+            /** Whether the result came from the direct link, which alone shows whether the publisher is set up for the sign-in. */
+            let direct = !viaSession;
             if (viaSession && result.status === 'failed' && result.reason !== 'needs_check') {
                 this.publisherSessions.delete(session_);
-                if ((result.reason === 'no_pdf' || result.reason === 'sign_in_failed') && mayLoad()) result = await attempt(link.url, link.next);
+                if ((result.reason === 'no_pdf' || result.reason === 'sign_in_failed') && mayLoad()) {
+                    result = await attempt(link.url, link.next);
+                    direct = true;
+                }
             }
+            // The article in the publisher's session never reached the sign-in: no verdict on the publisher.
+            if (!direct && result.status === 'failed' && result.detail === 'not_set_up') result = { ...result, detail: 'timed_out' };
             if (session !== this.session) {
                 // Its pages may have set cookies after the container was cleared.
                 this.deps.clearContainer();
@@ -757,6 +778,9 @@ export class LibraryAccess {
             }
             if (result.detail === 'not_set_up' && link.site) this.notSetUp.add(link.site);
             if (result.reason === 'needs_check' && hidden && targetBase) this.checkSites.add(targetBase);
+            // The window got past the publisher's check (it ended at the publisher for another reason): its
+            // clearance serves unattended attempts there too. Not when it never heard from the publisher.
+            if (!hidden && targetBase && result.host && result.reason !== 'needs_check') this.checkSites.delete(targetBase);
             // A check still up when time ran out is one the window can pass.
             return expired && result.reason !== 'needs_sign_in' && result.reason !== 'needs_check'
                 ? { ...result, reason: 'no_pdf', detail: 'timed_out' }
@@ -799,7 +823,8 @@ export class LibraryAccess {
             }
             const host = hostOf(window.location());
             // Only a page this sign-in loaded: a reused window may still show the previous one.
-            if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS
+            const unconfirmedAfter = chain.gateway.kind === 'saml' ? SAML_UNCONFIRMED_QUIET_MS : UNCONFIRMED_QUIET_MS;
+            if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= unconfirmedAfter
                 && !isCheckPage(window.lastResponse(), window.location(), window.title())) {
                 return 'unconfirmed';
             }

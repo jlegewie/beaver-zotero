@@ -846,6 +846,22 @@ describe('library attempt through a university sign-in (SAML)', () => {
         expect(result).not.toMatchObject({ detail: 'timed_out' });
     });
 
+    it('doesn\'t load the article after a two-step sign-in that settled off the article\'s site', async () => {
+        const browser = browserThrough([{
+            responses: [
+                page('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 302),
+                page(`https://${SSO}/idp/profile/SAML2/Redirect/SSO`),
+                page('https://shibboleth.cambridge.org/CJOShibb2/index'),
+            ],
+            html: '<h1>Authentication error</h1>',
+        }]);
+        const result = await runLibraryAttempt({ ...browser, attended: true } as any, saml('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', {
+            doi: '10.1017/S1', targetBase: 'cambridge.org', next: 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article',
+        }));
+        expect(browser.load).toHaveBeenCalledTimes(1);
+        expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'not_article' });
+    });
+
     it('ends a two-step link as not set up when the publisher\'s hand-off never reaches the university', async () => {
         const browser = browserThrough([{
             responses: [page('https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 500)],

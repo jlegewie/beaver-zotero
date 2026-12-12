@@ -474,15 +474,18 @@ export class InstancePdfRecovery {
         job.signInTimedOut = undefined;
         // Counted in the window's progress from the start, not as each one's turn comes.
         library.expect(papers);
+        // A university sign-in (SAML) signs each paper in through its own publisher's link in the
+        // window; a separate sign-in at another publisher first adds nothing and can fail on its own.
+        const signsInPerPaper = library.kind() === 'saml';
         // Held from now, so no import queues behind a sign-in already due.
-        if (library.state() !== 'live') library.holdForSignIn();
+        if (library.state() !== 'live' && !signsInPerPaper) library.holdForSignIn();
         try {
             await library.exclusive(async () => {
                 let window: PageWindow | null = null;
                 try {
                     if (!this.current(job)) return;
                     // At its turn: an import ahead of it may have found the sign-in expired, or got through.
-                    if (library.state() === 'live') library.releaseSignIn();
+                    if (library.state() === 'live' || signsInPerPaper) library.releaseSignIn();
                     else {
                         const url = library.signInLink();
                         if (!url) return;
@@ -526,6 +529,8 @@ export class InstancePdfRecovery {
                             // The user closed it, or its time ran out: the paper waits.
                             this.setItem(job, entry, 'waiting');
                             job.checkLeft = true;
+                            // Out of time at the university's sign-in, for a paper that signs in through its own link.
+                            if (library.signInTimedOut?.()) job.signInTimedOut = true;
                             return;
                         } else {
                             this.fail(job, entry);

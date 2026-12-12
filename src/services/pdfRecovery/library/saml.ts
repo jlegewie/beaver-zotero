@@ -25,7 +25,7 @@ export interface SamlDirectLink {
 interface Publisher {
     /** For the user. */
     name: string;
-    /** Base domains of every host the publisher's sign-in and article pages use. */
+    /** Domains (with their subdomains) of every host the publisher's sign-in and article pages use. */
     bases: readonly string[];
     /** Whether a DOI's registered target on `host` is the publisher's article page. */
     articleHost(host: string): boolean;
@@ -49,11 +49,12 @@ function atypon(
     target: 'path' | 'full',
     fromDoi: Record<string, (doi: string) => string>,
     articleHost: (host: string) => boolean = site(host),
+    domain = host.split('.').slice(-2).join('.'),
 ): Publisher {
     return {
         name,
         // Atypon's own account service (`<publisher>.scienceconnect.io`) sits between some sites' sign-on start and the IdP.
-        bases: [host.split('.').slice(-2).join('.'), 'atypon.com', 'scienceconnect.io'],
+        bases: [domain, 'atypon.com', 'scienceconnect.io'],
         articleHost,
         fromDoi,
         link: (idp, article) => ({
@@ -84,7 +85,11 @@ export const SAML_PUBLISHERS: Readonly<Record<string, Publisher>> = {
     tandf: atypon('Taylor & Francis', 'tandfonline.com', 'path', { '10.1080': doiPath('https://www.tandfonline.com', 'full/') }),
     sage: atypon('SAGE', 'journals.sagepub.com', 'full', { '10.1177': doiPath('https://journals.sagepub.com') }),
     science: atypon('Science', 'science.org', 'path', { '10.1126': doiPath('https://www.science.org') }),
-    uchicago: atypon('University of Chicago Press', 'journals.uchicago.edu', 'path', { '10.1086': doiPath('https://www.journals.uchicago.edu') }),
+    // On a university's own domain: only the press's host is the publisher's, never the university's sign-in.
+    uchicago: atypon(
+        'University of Chicago Press', 'journals.uchicago.edu', 'path', { '10.1086': doiPath('https://www.journals.uchicago.edu') },
+        undefined, 'journals.uchicago.edu',
+    ),
     acs: atypon('ACS', 'pubs.acs.org', 'full', { '10.1021': doiPath('https://pubs.acs.org') }),
     springer: {
         name: 'Springer Nature',
@@ -132,7 +137,7 @@ export const SAML_PUBLISHERS: Readonly<Record<string, Publisher>> = {
     },
 };
 
-/** Every base domain of the publishers' sign-in and article pages, and doi.org. */
+/** Every domain of the publishers' sign-in and article pages (subdomains included), and doi.org. */
 export const SAML_PUBLISHER_BASES: ReadonlySet<string> = new Set([
     'doi.org',
     ...Object.values(SAML_PUBLISHERS).flatMap((publisher) => publisher.bases),

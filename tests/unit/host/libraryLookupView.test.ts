@@ -153,10 +153,12 @@ describe('lookupView', () => {
         ]);
     });
 
-    it('names the link a lookup is known to find in a suggestion\'s second line, only when Beaver can use it', () => {
-        expect(suggestionDetail({ name: 'Harvard University', country: 'United States', access: 'openathens' })).toBe('United States · OpenAthens');
-        expect(suggestionDetail({ name: 'University of Michigan', country: 'United States', access: 'ezproxy' })).toBe('United States · EZproxy');
-        // A kind of link Beaver can't sign in with is not named.
+    it('says a library sign-in is available, without naming its kind, only when a lookup finds one Beaver can use', () => {
+        for (const access of ['openathens', 'ezproxy', 'saml'] as const) {
+            expect(suggestionDetail({ name: 'Harvard University', country: 'United States', access })).toBe('United States · Library sign-in available');
+        }
+        expect(suggestionDetail({ name: 'Somewhere', country: null, access: 'saml' })).toBe('Library sign-in available');
+        // A kind of link Beaver can't sign in with is not promised.
         expect(suggestionDetail({ name: 'Somewhere', country: 'Japan', access: 'shibboleth' as any })).toBe('Japan');
         expect(suggestionDetail({ name: 'Somewhere', country: 'Japan', access: 'toString' as any })).toBe('Japan');
         expect(suggestionDetail({ name: 'Humboldt-Universität zu Berlin', country: 'Germany' })).toBe('Germany');

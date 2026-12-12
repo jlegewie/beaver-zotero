@@ -10,7 +10,6 @@ import {
     Spinner,
 } from '@beaver/agent-ui/icons';
 import type { LibraryInstitutionMatch, LookupFailure } from '../../../../src/services/pdfRecovery/library/lookup';
-import { LIBRARY_SERVICE_NAMES } from '../../../../src/services/pdfRecovery/library/link';
 import { samlPublisherNames } from '../../../../src/services/pdfRecovery/library/saml';
 import type { InstitutionView, LookupView } from './lookupView';
 import { ExternalLink } from '../components/SettingsElements';
@@ -85,7 +84,7 @@ const FoundSignIn: React.FC<{
         <div className="library-access-found">
             <FoundRow
                 name={view.name}
-                detail={`${LIBRARY_SERVICE_NAMES.saml} · ${chosen.place}${view.country ? ` · ${view.country}` : ''}`}
+                detail={`Signs in at ${chosen.place}${view.country ? ` · ${view.country}` : ''}`}
                 title={chosen.place}
                 disabled={disabled}
                 // With several, the library is named after the sign-in the user picked.
@@ -111,7 +110,7 @@ const FoundSignIn: React.FC<{
             <div className="library-access-found-note text-sm">
                 <span className="display-flex flex-row items-center gap-1 font-color-primary text-base">
                     <Icon icon={CheckmarkCircleIcon} className="font-color-green" />
-                    University sign-in found.
+                    Library sign-in found.
                 </span>
                 <span className="font-color-secondary">
                     Connect opens a window where you sign in once with your university account. Beaver can use this
@@ -143,7 +142,7 @@ const FoundLibrary: React.FC<{
         <div className="library-access-found">
             <FoundRow
                 name={view.name}
-                detail={`${LIBRARY_SERVICE_NAMES[view.service]} · ${view.place}${view.country ? ` · ${view.country}` : ''}`}
+                detail={`Signs in at ${view.place}${view.country ? ` · ${view.country}` : ''}`}
                 title={view.place}
                 disabled={disabled || needsConfirmation}
                 connectTitle={needsConfirmation ? `First confirm that ${site} is your library's website` : undefined}
