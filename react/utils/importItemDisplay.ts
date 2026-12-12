@@ -14,6 +14,7 @@ import {
     importItemDisplayJson,
     itemJsonPmid,
     itemJsonDisplay,
+    type ImportFileRef,
     type ImportItemProposedData,
     type ZoteroItemJson,
 } from '@beaver/agent-core/types/itemImport';
@@ -87,6 +88,17 @@ export function importSourceBadge(data: ImportItemProposedData | undefined): Sou
     }
     if (source?.kind === 'url') return { label: 'From web page', caution: false, tooltip: translatorTip };
     return null;
+}
+
+/** Zotero's attachment icon for an import's file, by its type. */
+export function importFileIconName(file: ImportFileRef): string {
+    const type = (file.mime_type ?? '').toLowerCase();
+    const name = (file.filename ?? '').toLowerCase();
+    if (type === 'application/pdf' || name.endsWith('.pdf')) return 'attachmentPDF';
+    if (type === 'application/epub+zip' || name.endsWith('.epub')) return 'attachmentEPUB';
+    if (type.startsWith('image/')) return 'attachmentImage';
+    if (type === 'text/html') return 'attachmentSnapshot';
+    return 'attachmentFile';
 }
 
 /**

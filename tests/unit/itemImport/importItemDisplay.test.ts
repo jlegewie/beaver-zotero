@@ -6,6 +6,7 @@ import {
     importActionReference,
     importSourceBadge,
     importSourceDetail,
+    importFileIconName,
 } from '../../../react/utils/importItemDisplay';
 
 const data = (overrides: Partial<ImportItemProposedData> = {}): ImportItemProposedData => ({
@@ -246,5 +247,15 @@ describe('importActionReference', () => {
         const reference = importActionReference(data(), {});
         expect(reference).toMatchObject({ source_id: 'doi:10.1/x', authors: [], identifiers: {}, library_items: [] });
         expect(reference.title).toBeUndefined();
+    });
+});
+
+describe('importFileIconName', () => {
+    it("picks Zotero's attachment icon by the file's type, then its extension", () => {
+        expect(importFileIconName({ filename: 'a.pdf', mime_type: 'application/pdf' })).toBe('attachmentPDF');
+        expect(importFileIconName({ filename: 'Book.EPUB' })).toBe('attachmentEPUB');
+        expect(importFileIconName({ filename: 'scan.png', mime_type: 'image/png' })).toBe('attachmentImage');
+        expect(importFileIconName({ filename: 'page.html', mime_type: 'text/html' })).toBe('attachmentSnapshot');
+        expect(importFileIconName({ filename: 'notes.txt', mime_type: 'text/plain' })).toBe('attachmentFile');
     });
 });
