@@ -3465,6 +3465,13 @@ export const CLIENT_FEATURES = {
      */
     PDF_RECOVERY: 'pdf_recovery',
     /**
+     * The client can get paywalled PDFs through the user's library once they
+     * sign in from the import card. A failed fetch reports `needs_sign_in`
+     * when the library asked for a sign-in, and the `create_items` result
+     * tells the model the PDF may come after the user signs in there.
+     */
+    LIBRARY_ACCESS: 'library_access',
+    /**
      * `edit_item_tags` and `edit_item_collections` replace `organize_items`:
      * one card per job, a per-item plan, `item_edit_preview` on validation and
      * a view model on the approval request and the tool return. A client

@@ -7,6 +7,8 @@ import {
     type AgentAction,
     type ItemCreatingAgentAction,
 } from '@beaver/agent-core/agents/agentActionTypes';
+import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
+import { LIBRARY_FALLBACK_NAME } from '../../../../../src/services/pdfRecovery/library/types';
 import type { PaperPdfState, PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { ItemPdf } from './useImportedPdfs';
 
@@ -159,26 +161,27 @@ export interface ImportedPdfs {
 const items = (count: number) => `${count} ${count === 1 ? 'item' : 'items'}`;
 
 /** "All with PDFs", "4 of 6 with PDFs", "No PDFs", or the downloads still running. */
-function pdfSummary(pdfs: ImportedPdfs | undefined): string | undefined {
+function pdfSummary(pdfs: ImportedPdfs | undefined, imported: number): string | undefined {
     if (!pdfs || pdfs.items === 0) return undefined;
     if (pdfs.fetching) return 'Getting PDFs…';
-    if (pdfs.withPdf === pdfs.items) return pdfs.items === 1 ? 'With PDF' : 'All with PDFs';
-    if (pdfs.withPdf === 0) return pdfs.items === 1 ? 'No PDF' : 'No PDFs';
-    return `${pdfs.withPdf} of ${pdfs.items} with PDFs`;
+    // Out of every item the headline counts: one no longer in the library (trashed) has no PDF here.
+    const of = Math.max(imported, pdfs.items);
+    if (pdfs.withPdf === of) return of === 1 ? 'With PDF' : 'All with PDFs';
+    if (pdfs.withPdf === 0) return of === 1 ? 'No PDF' : 'No PDFs';
+    return `${pdfs.withPdf} of ${of} with PDFs`;
 }
 
 export interface ImportCardHeadingOptions {
     /** Items an import started from the card is writing now. */
     importing?: number;
-    /** Whether the imported items have PDFs; reported once nothing is left to decide. */
+    /** Whether the imported items have PDFs; reported once some are imported. */
     pdfs?: ImportedPdfs;
 }
 
 /**
  * The card's two lines. Line one says where the answer's imports stand. Line
- * two holds one plain clause (where the items came from, what is left to
- * review, or whether the imported items have PDFs) and at most one problem,
- * in the warning. Skipped items and items that were already in the library
+ * two holds one plain clause (where the items came from, or whether the
+ * imported items have PDFs) and at most one problem, in the warning. Skipped items and items that were already in the library
  * are shown on their rows only; an item already in the library counts as
  * imported, since it is there either way.
  */
@@ -215,14 +218,14 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }:
     if (toImport > 0 || unconfirmed > 0) {
         return {
             headline: `${done} of ${items(total)} imported`,
-            condition: pending > 0 ? `${pending} to review` : undefined,
+            condition: pdfSummary(pdfs, done),
             warning: failed > 0 ? `${failed} failed` : notConfirmed,
         };
     }
     if (imported === 0) {
         return { headline: 'Already in your library', condition: items(inLibrary) };
     }
-    return { headline: `${items(done)} imported`, condition: pdfSummary(pdfs) };
+    return { headline: `${items(done)} imported`, condition: pdfSummary(pdfs, done) };
 }
 
 /**
@@ -232,9 +235,11 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }:
 export type RowPdfView =
     | { kind: 'open'; attachmentId: number }
     | { kind: 'online'; url: string }
-    | { kind: 'get'; paper: PdfRecoveryPaper }
+    | { kind: 'get'; paper: PdfRecoveryPaper; tooltip?: string }
     | { kind: 'retry'; paper: PdfRecoveryPaper }
-    | { kind: 'status'; label: 'Waiting…' | 'Downloading…' | 'No PDF'; busy?: boolean };
+    /** The library gave no PDF: why, as the library's window says it, and the paper's article through the library. */
+    | { kind: 'article'; paper: PdfRecoveryPaper; label: string }
+    | { kind: 'status'; label: string; busy?: boolean };
 
 /**
  * Where a row's PDF stands. A paper a site's check blocked follows its
@@ -243,21 +248,30 @@ export type RowPdfView =
  * library, the work links to its open-access copy, if it has one; an item in
  * the library with neither says "No PDF". Null: nothing to show.
  */
-export function rowPdfView({ recovery, library, onlineUrl }: {
-    /** The paper's state in the PDF recovery, if a site's check stopped it. */
+export function rowPdfView({ recovery, library, onlineUrl, libraryName = LIBRARY_FALLBACK_NAME }: {
+    /** The paper's state in the PDF recovery, if a site's check stopped it or the library may have it. */
     recovery?: PaperPdfState;
     /** The item's PDF, when the item is in the library. */
     library?: ItemPdf;
     /** The work's open-access PDF online. */
     onlineUrl?: string | null;
+    /** The connected library's name. */
+    libraryName?: string;
 }): RowPdfView | null {
     switch (recovery?.state) {
         case 'waiting':
             return { kind: 'status', label: 'Waiting…' };
         case 'downloading':
-            return { kind: 'status', label: 'Downloading…', busy: true };
+            return { kind: 'status', label: 'Getting PDF…', busy: true };
+        case 'library_waiting':
+            return { kind: 'status', label: `Waiting for ${libraryName}` };
+        case 'library_ended':
+            return { kind: 'article', paper: recovery.paper, label: libraryEndedText(recovery.paper, libraryName) };
         case 'blocked':
-            if (recovery.actionable) return { kind: 'get', paper: recovery.paper };
+            if (recovery.actionable) {
+                const viaLibrary = recovery.paper.library ? { tooltip: `Get the PDF through ${libraryName}` } : {};
+                return { kind: 'get', paper: recovery.paper, ...viaLibrary };
+            }
             break;
         case 'failed':
             if (recovery.actionable) return { kind: 'retry', paper: recovery.paper };
@@ -265,8 +279,19 @@ export function rowPdfView({ recovery, library, onlineUrl }: {
     }
     if (library) {
         if (library.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId };
-        if (library.fetching) return { kind: 'status', label: 'Downloading…', busy: true };
+        if (library.fetching) return { kind: 'status', label: 'Getting PDF…', busy: true };
     }
     if (onlineUrl) return { kind: 'online', url: onlineUrl };
     return library ? { kind: 'status', label: 'No PDF' } : null;
+}
+
+/**
+ * Why the library gave a paper no PDF, in the words of the library's window,
+ * without the final period (the row's tooltip goes on). An attempt that
+ * doesn't say why names the library.
+ */
+function libraryEndedText(paper: PdfRecoveryPaper, libraryName: string): string {
+    const outcome = paper.library?.outcome;
+    if (!outcome || (outcome === 'no_pdf' && !paper.library?.detail)) return `Couldn't get the PDF through ${libraryName}`;
+    return lastText(outcome, paper.library?.detail, libraryName).replace(/\.$/, '');
 }

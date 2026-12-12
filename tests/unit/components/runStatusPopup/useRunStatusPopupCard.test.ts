@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     artifactRows: [] as any[],
     changesRows: [] as any[],
     importActions: [] as any[],
+    pdfCard: null as any,
     prefs: {} as Record<string, unknown>,
 }));
 
@@ -79,6 +80,10 @@ vi.mock('../../../../src/utils/zoteroUtils', () => ({ shortItemTitle: vi.fn(asyn
 vi.mock('../../../../react/host/zotero/components/reviewChanges/useRunActionRows', () => ({
     useArtifactRows: () => mocks.artifactRows,
     useChangesRows: () => mocks.changesRows,
+}));
+vi.mock('../../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard', () => ({
+    useRecoveryPapers: () => null,
+    usePdfRecoveryCard: () => mocks.pdfCard,
 }));
 vi.mock('../../../../react/host/zotero/components/importCard/useImportActions', () => ({
     useImportActions: () => mocks.importActions,
@@ -477,6 +482,36 @@ describe('when a run finishes', () => {
         act(() => { (latest as any).onReviewImports(); });
         expect(store.get(toolExpandedAtom('imports:run-1'))).toBe(true);
         expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
+        mocks.importActions = [];
+    });
+
+    it('opens Beaver on a collapsed import card when nothing waits for a decision, so its PDF tray stays in view', () => {
+        mocks.importActions = [
+            { id: 'i1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'import_item', status: 'applied', proposed_data: {} },
+        ];
+        mocks.pdfCard = { cardKey: 'run-1', model: { state: 'offer', text: 'Wiley blocked 1 PDF', button: 'get', rows: [] }, connectLibrary: 0 };
+        store.set(activeRunAtom, run());
+        mount();
+        set(activeRunAtom, run({ status: 'completed' }));
+
+        expect(latest).toMatchObject({ kind: 'completed', imports: '1 item imported' });
+        act(() => { (latest as any).onReviewImports(); });
+        expect(store.get(toolExpandedAtom('imports:run-1'))).toBeFalsy();
+        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
+        mocks.importActions = [];
+        mocks.pdfCard = null;
+    });
+
+    it('opens the import card on its rows when the collapsed card would have no line to show', () => {
+        mocks.importActions = [
+            { id: 'i1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'import_item', status: 'applied', proposed_data: {} },
+        ];
+        store.set(activeRunAtom, run());
+        mount();
+        set(activeRunAtom, run({ status: 'completed' }));
+
+        act(() => { (latest as any).onReviewImports(); });
+        expect(store.get(toolExpandedAtom('imports:run-1'))).toBe(true);
         mocks.importActions = [];
     });
 

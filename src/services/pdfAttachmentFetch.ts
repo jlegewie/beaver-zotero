@@ -40,7 +40,8 @@ export async function removeDirectory(directory: string | undefined): Promise<vo
  * Downloads go through `downloadFirstAvailableFile` with
  * `shouldDisplayCaptcha: false`, and CAPTCHA challenge URLs are refused
  * unless a download recently got through to that site (`admitChallengeUrl`),
- * so no window ever opens. The download is bounded by a budget and by `signal`; an
+ * so no window ever opens. A download the user asked for (`userAsked`) is not
+ * held back by that gate: it still opens no window, and a check it meets fails it. The download is bounded by a budget and by `signal`; an
  * abandoned download finishes only into its private directory, which is
  * removed once it settles. Returns null when no resolver produced a file. The
  * caller owns the returned directory: pass it to
@@ -53,6 +54,7 @@ export async function downloadAttachmentFile(
     signal: AbortSignal,
     assertAccess: () => void,
     diagnostics?: PdfFetchDiagnostics,
+    { userAsked = false }: { userAsked?: boolean } = {},
 ): Promise<DownloadedFile | null> {
     const attachments = Zotero.Attachments as any;
     let directory: string | undefined;
@@ -99,7 +101,7 @@ export async function downloadAttachmentFile(
                 // Record first so a refused URL still shows up as an attempt.
                 diagnostics?.onBeforeRequest(url);
                 assertCurrent();
-                await admitChallengeUrl(url, pacedHosts);
+                if (!userAsked) await admitChallengeUrl(url, pacedHosts);
                 assertCurrent();
             },
             onAccessMethodStart: (method: string) => {
@@ -218,8 +220,8 @@ export interface PdfSourceContext {
 export type PdfSource = (context: PdfSourceContext) => Promise<DownloadedFile | null>;
 
 /** Zotero's resolver cascade over `resolvers`, as a PDF source. */
-export function zoteroResolverSource(resolvers: Record<string, unknown>[]): PdfSource {
-    return ({ signal, assertAccess, diagnostics }) => downloadAttachmentFile(resolvers, signal, assertAccess, diagnostics);
+export function zoteroResolverSource(resolvers: Record<string, unknown>[], options?: { userAsked?: boolean }): PdfSource {
+    return ({ signal, assertAccess, diagnostics }) => downloadAttachmentFile(resolvers, signal, assertAccess, diagnostics, options);
 }
 
 /**

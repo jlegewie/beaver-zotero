@@ -44,7 +44,7 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
     // Keyed by the first run: a continued answer keeps its card and its PDF job.
     const cardKey = runs[0]?.id;
     const answerActions = React.useMemo(() => actionsByRun.flat(), [actionsByRun]);
-    const pdfRecovery = usePdfRecoveryCard(cardKey, useRecoveryPapers(answerActions));
+    const pdfRecovery = usePdfRecoveryCard(cardKey, useRecoveryPapers(answerActions, { libraryProspects: true }));
 
     // Don't show during streaming
     if (!lastRun || lastRun.status === 'in_progress') {

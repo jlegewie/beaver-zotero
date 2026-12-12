@@ -328,7 +328,7 @@ const ImportItemRow: React.FC<{
                             {attachmentTask.isLoading && (
                                 <div className={`${CHIP_CLASS} font-color-secondary`} style={CHIP_STYLE}>
                                     <Spinner size={10} />
-                                    <span>{attachmentTask.kind === 'snapshot' ? 'Saving snapshot…' : 'Fetching PDF…'}</span>
+                                    <span>{attachmentTask.kind === 'snapshot' ? 'Saving snapshot…' : 'Getting PDF…'}</span>
                                 </div>
                             )}
                             {badge && (

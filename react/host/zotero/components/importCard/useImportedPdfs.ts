@@ -16,8 +16,8 @@ export interface ItemPdf {
 }
 
 export interface ImportedPdfsRead {
-    /** The card's count, for its second line. */
-    summary: ImportedPdfs;
+    /** The card's count, for its second line. Absent while the items changed and are read again. */
+    summary?: ImportedPdfs;
     /** Each item found in the library, by `${libraryId}-${itemKey}`. */
     byItem: Map<string, ItemPdf>;
 }
@@ -58,7 +58,7 @@ export function useImportedPdfs(refs: ZoteroItemReference[]): ImportedPdfsRead |
     const stableRefs = useMemo(() => refs, [signature]);
     const keys = useMemo(() => stableRefs.map((ref) => ref.zotero_key), [stableRefs]);
     const revision = useItemsRevision(keys);
-    const [pdfs, setPdfs] = useState<ImportedPdfsRead | null>(null);
+    const [pdfs, setPdfs] = useState<{ read: ImportedPdfsRead; signature: string } | null>(null);
 
     useEffect(() => {
         if (stableRefs.length === 0) {
@@ -67,10 +67,14 @@ export function useImportedPdfs(refs: ZoteroItemReference[]): ImportedPdfsRead |
         }
         let cancelled = false;
         readImportedPdfs(stableRefs)
-            .then((read) => { if (!cancelled) setPdfs(read); })
+            .then((read) => { if (!cancelled) setPdfs({ read, signature }); })
             .catch((error) => logger(`useImportedPdfs: ${error}`, 2));
         return () => { cancelled = true; };
     }, [stableRefs, revision]);
 
-    return stableRefs.length === 0 ? null : pdfs;
+    return useMemo(() => {
+        if (stableRefs.length === 0 || !pdfs) return null;
+        // A read of other items still lets their rows show their PDFs, but its count is not this set's.
+        return pdfs.signature === signature ? pdfs.read : { byItem: pdfs.read.byItem };
+    }, [stableRefs, pdfs, signature]);
 }

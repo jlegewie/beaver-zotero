@@ -3,13 +3,14 @@ import Button from '@beaver/agent-ui/primitives/Button';
 import { DownloadIcon } from '@beaver/agent-ui/icons';
 import { RepeatIcon } from '../../../../components/icons/icons';
 import { RunArtifactOpenButton } from '../reviewChanges/RunArtifactCard';
-import { getPdfsLabel, type PdfRecoveryCardModel } from '../pdfRecovery/pdfRecoveryCardModel';
+import { getPdfsLabel, signInLabel, type PdfRecoveryCardModel } from '../pdfRecovery/pdfRecoveryCardModel';
 
 /**
- * The tray under a collapsed import card: the PDFs a site's check blocked,
- * one line and one button. Get PDF(s) starts the job keyed by the card; while
- * its check runs, ↗ brings the check window forward (closing that window ends
- * the check); downloads draw their progress along the bottom edge.
+ * The tray under a collapsed import card: the PDFs a site's check blocked, or
+ * that the user's university library may have, one line and one button. Get
+ * PDF(s) (or Sign in to get PDF(s)) starts the job keyed by the card; while its window is
+ * up, ↗ brings it forward (closing that window ends the check or the
+ * sign-in); downloads draw their progress along the bottom edge.
  */
 export const ImportPdfTray: React.FC<{ cardKey: string; model: PdfRecoveryCardModel }> = ({ cardKey, model }) => {
     if (!model.text) return null;
@@ -25,11 +26,11 @@ export const ImportPdfTray: React.FC<{ cardKey: string; model: PdfRecoveryCardMo
             {fetch.length > 0 && (
                 <Button
                     variant="outline"
-                    rightIcon={model.button === 'get' ? DownloadIcon : RepeatIcon}
+                    rightIcon={model.button === 'retry' ? RepeatIcon : DownloadIcon}
                     onClick={() => recovery()?.start(cardKey, fetch)}
                     className="flex-none whitespace-nowrap"
                 >
-                    {model.button === 'get' ? getPdfsLabel(fetch.length) : 'Try again'}
+                    {model.button === 'get' ? getPdfsLabel(fetch.length) : model.button === 'sign_in' ? signInLabel(fetch.length) : 'Try again'}
                 </Button>
             )}
             {progress !== null && (

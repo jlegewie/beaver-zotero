@@ -619,6 +619,7 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
                 pdfCandidates: candidates,
                 guardedOnly,
                 oaStatus: plan.oa_status,
+                libraryAccess: true,
                 actionId: options.actionId,
                 runId: options.runId,
                 threadId: options.threadId ?? undefined,

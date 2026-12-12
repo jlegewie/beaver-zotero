@@ -220,3 +220,15 @@ pref("tables.openAfterCreate", true);
 pref("tables.fillWaitSeconds", 480);
 
 pref("cloudPreparationConsent", "");
+
+// Library access for paywalled PDFs (OpenAthens or EZproxy). Local only: never part of
+// the profile, never sent to the backend, never logged.
+// How the saved library is reached: "openathens", "ezproxy" (from its link), or "vpn" (no link).
+pref("libraryAccessKind", "");
+pref("libraryAccessLink", "");
+pref("libraryAccessName", "");
+pref("libraryAccessConfirmed", false);
+// Today's library attempts, as JSON {"date":"YYYY-MM-DD","count":n}.
+pref("libraryAccessDaily", "");
+// The import card's "Connect your library" line was dismissed.
+pref("libraryAccessPromptDismissed", false);
