@@ -236,8 +236,8 @@ const ImportItemRow: React.FC<{
         ? (alreadyInLibrary ? 'Already in your library' : shortenActionError(action.error_message))
         : null;
     const notDone = status === 'error' || status === 'rejected' || status === 'undone';
-    // A library attachment is moved under the new item, not copied. Once moved,
-    // the file line under the item says it all.
+    // A library attachment is moved under the new item, not copied. Its status is
+    // only in the details: on the row, the file line under the item says enough.
     const fileStatus = !file
         ? null
         : file.attachment
@@ -309,10 +309,11 @@ const ImportItemRow: React.FC<{
                     {file && !failed && (
                         <Tooltip content={file.path ?? file.filename ?? ''} singleLine>
                             <span className="display-flex items-center gap-1 text-base font-color-secondary truncate" style={{ maxWidth: '100%' }}>
-                                <CSSItemTypeIcon itemType={importFileIconName(file)} className="scale-80" />
+                                {/* Kept whole: a long file name would otherwise squeeze the icon. */}
+                                <CSSItemTypeIcon itemType={importFileIconName(file)} className="flex-none" />
                                 <span className="truncate min-w-0">{file.filename ?? 'File'}</span>
                                 {/* The status stays whole; a long file name is what gets cut. */}
-                                {fileStatus && <span className="flex-none">· {fileStatus}</span>}
+                                {fileStatus && !file.attachment && <span className="flex-none">· {fileStatus}</span>}
                             </span>
                         </Tooltip>
                     )}
