@@ -341,6 +341,27 @@ describe('handleZoteroViewImagesRequest', () => {
         expect(response.error).toContain('neither a PDF nor an image');
     });
 
+    it('names a Beaver table so the backend can point to read_table', async () => {
+        const table = Object.assign(makeItem({
+            isAttachment: true,
+            key: 'PARENT01',
+            attachmentContentType: 'text/html',
+            attachmentLinkMode: 1,
+        }), {
+            isTopLevelItem: vi.fn(() => true),
+            getField: vi.fn((field: string) => (field === 'url' ? 'beaver://table/PARENT01' : '')),
+        });
+        setupZotero(table);
+        (globalThis as any).Zotero.Attachments.LINK_MODE_IMPORTED_URL = 1;
+        vi.mocked(getReadableContentKind).mockReturnValue('snapshot');
+
+        const response = await handleZoteroViewImagesRequest(baseRequest() as any);
+
+        expect(response.error_code).toBe('beaver_table');
+        expect(response.error).toBe("Attachment '1-PARENT01' is a Beaver table, not a document. Read it with read_table.");
+        expect(response.images).toEqual([]);
+    });
+
     it('passes through sub-handler errors with total_pages', async () => {
         const pdfItem = makeItem({ isAttachment: true, isPdf: true, key: 'PARENT01' });
         setupZotero(pdfItem);

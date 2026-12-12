@@ -20,7 +20,7 @@ import {
     ViewImagesErrorCode,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { ZoteroItemReference, ItemStub, AttachmentStub } from '@beaver/agent-core/types/zotero';
-import { libraryRefForLibraryID, modelObjectIdFromReference } from '../../utils/libraryIdentity';
+import { libraryRefForLibraryID, modelObjectId, modelObjectIdFromReference } from '../../utils/libraryIdentity';
 import {
     describeItemKind,
     getReadableContentKind,
@@ -28,6 +28,7 @@ import {
     resolveToPdfAttachment,
 } from '../documentExtraction/attachmentResolution';
 import { isLinkedUrlAttachment, isPdfDocument } from '../../utils/attachmentFiles';
+import { isTableAttachment } from '../artifacts/tableItemIdentity';
 import {
     preflightZoteroAttachmentRequest,
     validateZoteroItemReference,
@@ -122,6 +123,14 @@ async function resolveViewTarget(
                 resolved: false,
                 error: `Attachment ${requestKey} is a linked URL, not a stored file. Beaver cannot access linked URL attachments.`,
                 error_code: 'is_linked_url',
+            };
+        }
+        // The caller loaded the item's data, which the table check reads.
+        if (isTableAttachment(item)) {
+            return {
+                resolved: false,
+                error: `Attachment '${modelObjectId(item.libraryID, item.key)}' is a Beaver table, not a document. Read it with read_table.`,
+                error_code: 'beaver_table',
             };
         }
         const contentType = item.attachmentContentType || 'unknown';

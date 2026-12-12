@@ -233,6 +233,24 @@ describe('validateManageTagsAction', () => {
         expect(resp.current_value?.item_count).toBe(0);
     });
 
+    it.each(['delete', 'rename'])('refuses to %s the tag that marks Beaver tables', async (action) => {
+        okLibrary();
+        Zot.Tags.getID.mockReturnValue(42);
+        Zot.Tags.getTagItems.mockResolvedValue([100]);
+
+        const resp = await validateManageTagsAction({
+            event: 'agent_action_validate',
+            request_id: 'r-table',
+            action_type: 'manage_tags',
+            action_data: { action, name: 'beaver-table', ...(action === 'rename' ? { new_name: 'tables' } : {}) },
+        } as any);
+        expect(resp).toMatchObject({
+            valid: false,
+            error_code: 'protected_tag',
+            error: "'beaver-table' marks Beaver's research tables, so it cannot be renamed or deleted. Leave this tag as it is.",
+        });
+    });
+
     it('rejects rename with empty new_name', async () => {
         okLibrary();
         Zot.Tags.getID.mockReturnValue(42);
@@ -522,6 +540,21 @@ describe('executeManageTagsAction', () => {
         } as any, ctx);
         expect(resp.success).toBe(true);
         expect(resp.result_data?.is_merge).toBe(true);
+    });
+
+    it('refuses a saved proposal that deletes the tag marking Beaver tables', async () => {
+        Zot.Tags.getID.mockReturnValue(11);
+        Zot.Tags.getTagItems.mockResolvedValue([42]);
+
+        const resp = await executeManageTagsAction({
+            event: 'agent_action_execute',
+            request_id: 'e-table',
+            action_type: 'manage_tags',
+            action_data: { action: 'delete', name: 'beaver-table', library_id: 1 },
+        } as any, ctx);
+        expect(resp.success).toBe(false);
+        expect(resp.error_code).toBe('protected_tag');
+        expect(Zot.Tags.removeFromLibrary).not.toHaveBeenCalled();
     });
 
     it('calls Zotero.Tags.removeFromLibrary for delete and returns snapshot', async () => {

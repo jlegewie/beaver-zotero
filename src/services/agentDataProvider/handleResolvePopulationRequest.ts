@@ -41,6 +41,7 @@ import {
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { modelObjectId, parseItemReference, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { resolveStoredTagName, validateCollectionLibraryAccess } from './utils';
+import { tableAttachmentSql } from '../artifacts/tableItemIdentity';
 import { addSearchCondition, findVacuousNegation, vacuousNegationMessage } from './searchConditions';
 
 /** SQLite's bound-variable limit is well above this; 500 keeps a margin. */
@@ -143,28 +144,30 @@ async function attachmentIdsForItems(
 }
 
 /**
- * The given attachment ids minus linked-URL attachments, in input order.
- * Standalone attachments reach the population through the search rather than
- * through `attachmentIdsForItems`, so they need the same exclusion.
+ * The given standalone attachment ids minus linked-URL attachments and Beaver
+ * tables, in input order. Standalone attachments reach the population through
+ * the search rather than through `attachmentIdsForItems`, so they need the
+ * linked-URL exclusion too; a table is not a document and only fails a job.
  */
-async function withoutLinkedUrlAttachments(attachmentIds: number[]): Promise<number[]> {
-    const linkedUrl = new Set<number>();
+async function withoutLinksAndTables(attachmentIds: number[]): Promise<number[]> {
+    const dropped = new Set<number>();
 
     for (let i = 0; i < attachmentIds.length; i += SQL_CHUNK_SIZE) {
         const chunk = attachmentIds.slice(i, i + SQL_CHUNK_SIZE);
         const placeholders = chunk.map(() => '?').join(', ');
         await Zotero.DB.queryAsync(
-            `SELECT itemID FROM itemAttachments WHERE itemID IN (${placeholders}) AND linkMode = ?`,
+            `SELECT IA.itemID FROM itemAttachments IA WHERE IA.itemID IN (${placeholders})
+                AND (IA.linkMode = ? OR ${tableAttachmentSql('IA')})`,
             [...chunk, Zotero.Attachments.LINK_MODE_LINKED_URL],
             {
                 onRow: (row: any) => {
-                    linkedUrl.add(row.getResultByIndex(0));
+                    dropped.add(row.getResultByIndex(0));
                 },
             },
         );
     }
 
-    return attachmentIds.filter(id => !linkedUrl.has(id));
+    return attachmentIds.filter(id => !dropped.has(id));
 }
 
 /** Non-bibliographic types excluded unless standalone attachments are requested. */
@@ -828,7 +831,7 @@ export async function handleResolvePopulationRequest(
         const parentIds = itemIds.filter(id => !standaloneSet.has(id));
         const matchedItemCount = parentIds.length;
         if (standaloneIds.length > 0) {
-            standaloneIds = await withoutLinkedUrlAttachments(standaloneIds);
+            standaloneIds = await withoutLinksAndTables(standaloneIds);
         }
         let matchedIds = itemIds;
         let skippedSnapshots = 0;

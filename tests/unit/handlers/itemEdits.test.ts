@@ -189,6 +189,41 @@ describe('validate edit_item_tags', () => {
         expect(preview.collections).toBeUndefined();
     });
 
+    it('refuses to remove the tags that mark a Beaver table, but edits its other tags', async () => {
+        (Zotero as any).Attachments = { LINK_MODE_IMPORTED_URL: 1 };
+        const table = item(USER, 'TABLE123', { type: 'attachment', tags: ['beaver-table', '📊', 'project'] });
+        Object.assign(table, {
+            attachmentContentType: 'text/html',
+            attachmentLinkMode: 1,
+            loadDataType: vi.fn(async () => undefined),
+            getField: (field: string) => (field === 'url' ? 'beaver://table/TABLE123' : ''),
+        });
+        // A non-table item carrying the same tag by chance may lose it.
+        item(USER, 'AAAA1111', { tags: ['beaver-table'] });
+
+        const refused = await validateItemChangesAction('edit_item_tags', request({
+            items: [{ item_id: 'u-TABLE123', remove_tags: ['beaver-table', '📊'] }],
+        }));
+        expect(refused).toMatchObject({
+            valid: false,
+            error_code: 'protected_tag',
+            error: "Item 'u-TABLE123' is a Beaver table, and its tags 'beaver-table', '📊' mark it as one. Leave them out of the tags to remove.",
+        });
+
+        const organize = await validateItemChangesAction('organize_items', request({
+            item_ids: ['u-TABLE123'], tags: { add: [], remove: ['beaver-table'] }, collections: null,
+        }));
+        expect(organize).toMatchObject({ valid: false, error_code: 'protected_tag' });
+
+        const allowed = await validateItemChangesAction('edit_item_tags', request({
+            items: [
+                { item_id: 'u-TABLE123', remove_tags: ['project'] },
+                { item_id: 'u-AAAA1111', remove_tags: ['beaver-table'] },
+            ],
+        }));
+        expect(allowed.valid).toBe(true);
+    });
+
     it('rejects an annotation with a pointer to edit_annotations', async () => {
         item(USER, 'AAAA1111');
         item(USER, 'ANNO0001', { type: 'annotation', parentKey: 'AAAA1111' });
@@ -383,6 +418,24 @@ describe('apply edit_item_tags', () => {
             items: [{ item_id: 'u-AAAA1111', add_tags: ['to-read'] }],
         }, context()) as any;
         expect(result.tags_created).toEqual([]);
+    });
+
+    it('keeps a table\'s marks when a saved proposal asks to remove them, and applies the rest', async () => {
+        (Zotero as any).Attachments = { LINK_MODE_IMPORTED_URL: 1 };
+        const table = item(USER, 'TABLE123', { type: 'attachment', tags: ['beaver-table', '📊', 'project'] });
+        Object.assign(table, {
+            attachmentContentType: 'text/html',
+            attachmentLinkMode: 1,
+            loadDataType: vi.fn(async () => undefined),
+            getField: (field: string) => (field === 'url' ? 'beaver://table/TABLE123' : ''),
+        });
+
+        const result = await applyItemChanges('edit_item_tags', {
+            items: [{ item_id: 'u-TABLE123', remove_tags: ['beaver-table', '📊', 'project'] }],
+        }, context()) as any;
+
+        expect(table.state.tags).toEqual(['beaver-table', '📊']);
+        expect(result.tags_removed).toEqual(['project']);
     });
 
     it('rolls every item back when one save fails', async () => {
