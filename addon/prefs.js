@@ -209,7 +209,7 @@ pref("documentCacheMaxBytes", 1073741824);
 // for document extraction, page and image rendering, in-file search, and
 // attaching an external file. It also decides which attachments count as
 // readable at all, so raising it un-blocks oversized ones in the sidebar.
-pref("maxAttachmentFileSizeMB", 100);
+pref("maxAttachmentFileSizeMB", 200);
 
 // Library new comparison tables are filed in. 0 = no preference, which means
 // the user library. Never overrides a library the user excluded in Beaver

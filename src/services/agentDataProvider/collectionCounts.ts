@@ -13,12 +13,13 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
+import { tableAttachmentSql } from '../artifacts/tableItemIdentity';
 
 /** Direct-membership counts for a single collection. */
 export interface CollectionItemCounts {
     /** Top-level regular items (excludes attachments, notes and annotations). */
     itemCount: number;
-    /** Attachments that sit directly in the collection rather than under an item. */
+    /** Attachments that sit directly in the collection rather than under an item, Beaver tables left out. */
     standaloneAttachmentCount: number;
     /** Notes that sit directly in the collection rather than under an item. */
     standaloneNoteCount: number;
@@ -105,6 +106,7 @@ export async function getCollectionItemCounts(
                 WHERE CI.collectionID IN (${placeholders})
                 AND I.itemID NOT IN (SELECT itemID FROM deletedItems)
                 AND IA.parentItemID IS NULL
+                AND NOT ${tableAttachmentSql('IA')}
                 GROUP BY CI.collectionID
             `, ids, attachments);
 

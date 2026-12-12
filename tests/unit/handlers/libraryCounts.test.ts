@@ -132,6 +132,8 @@ describe('getLibrarySummaries', () => {
         for (const sql of attachmentCountSql) {
             expect(sql).toContain('IA.parentItemID IS NULL');
             expect(sql).toContain('NOT IN (SELECT itemID FROM deletedItems)');
+            // Beaver tables are left out (the condition is checked against SQLite in tableCounts.test.ts).
+            expect(sql).toContain("AND NOT (IA.parentItemID IS NULL AND IA.linkMode = 1");
         }
     });
 

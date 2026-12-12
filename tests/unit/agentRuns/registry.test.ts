@@ -263,4 +263,15 @@ describe('the host of a session that runs for a window', () => {
         expect(run.mock.calls[0][2]).toMatchObject({ owner: 'run:s1' });
         expect(run.mock.calls[1][1][1]).toMatchObject({ threadId: 'thread-1', externalRefs: { ext: { library_id: 1, zotero_key: 'KEY' } } });
     });
+
+    it('undoes an import that moved a library attachment through the import undo', async () => {
+        const shown = viewer();
+        const host = createViewerRunHost(() => 'window-1', () => shown, { owner: () => 'run:s1', threadId: () => 'thread-1' });
+        const moved = { id: 'a3', action_type: 'create_parent_item', status: 'applied', proposed_data: {}, result_data: { zotero_key: 'ABCD1234', library_id: 1 } } as any;
+
+        await host.undoAppliedActions([moved]);
+
+        const run = beaver().libraryOperations.run as ReturnType<typeof vi.fn>;
+        expect(run.mock.calls.map((call) => call[0])).toEqual(['undoImportItemAction']);
+    });
 });

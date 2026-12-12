@@ -6,6 +6,7 @@ import {
     importActionReference,
     importSourceBadge,
     importSourceDetail,
+    importFileIconName,
 } from '../../../react/utils/importItemDisplay';
 
 const data = (overrides: Partial<ImportItemProposedData> = {}): ImportItemProposedData => ({
@@ -116,6 +117,16 @@ describe('importSourceDetail', () => {
     it('names the search result for external sources', () => {
         expect(importSourceDetail(data({ source: { kind: 'external', input: 'W1', provider: 'openalex', external_id: 'W1' } })))
             .toBe('OpenAlex search result W1');
+    });
+
+    it('says a recognized item came from the attached file, or from a library file it moves', () => {
+        expect(importSourceDetail(data({ source: { kind: 'file', input: 'ext-K7Q2M9AB' }, resolution: { method: 'recognizer' } })))
+            .toBe('Identified from the attached file');
+        expect(importSourceDetail(data({
+            source: { kind: 'file', input: 'u-PDFATT01' },
+            resolution: { method: 'recognizer' },
+            file: { attachment: { library_id: 1, zotero_key: 'PDFATT01', library_ref: 'u' } },
+        }))).toBe('Identified from the file');
     });
 
     it('says nothing for model-written metadata', () => {
@@ -236,5 +247,15 @@ describe('importActionReference', () => {
         const reference = importActionReference(data(), {});
         expect(reference).toMatchObject({ source_id: 'doi:10.1/x', authors: [], identifiers: {}, library_items: [] });
         expect(reference.title).toBeUndefined();
+    });
+});
+
+describe('importFileIconName', () => {
+    it("picks Zotero's attachment icon by the file's type, then its extension", () => {
+        expect(importFileIconName({ filename: 'a.pdf', mime_type: 'application/pdf' })).toBe('attachmentPDF');
+        expect(importFileIconName({ filename: 'Book.EPUB' })).toBe('attachmentEPUB');
+        expect(importFileIconName({ filename: 'scan.png', mime_type: 'image/png' })).toBe('attachmentImage');
+        expect(importFileIconName({ filename: 'page.html', mime_type: 'text/html' })).toBe('attachmentSnapshot');
+        expect(importFileIconName({ filename: 'notes.txt', mime_type: 'text/plain' })).toBe('attachmentFile');
     });
 });

@@ -26,7 +26,7 @@ import type {
     WSReadNoteResponse,
     WSZoteroDocumentRequest,
     WSZoteroDocumentResponse,
-    ZoteroItemCategory,
+    ListItemsCategory,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import {
     handleAgentActionExecuteRequest,
@@ -619,9 +619,9 @@ const LIST_ITEMS_TOOL = {
             },
             item_category: {
                 type: 'string',
-                enum: ['regular', 'note', 'attachment', 'all'],
+                enum: ['regular', 'note', 'attachment', 'standalone_attachment', 'all'],
                 description:
-                    'Item type to return: "regular" (bibliographic items), "note", "attachment", or "all" (regular items, notes, and attachments). Default: "regular".',
+                    'Item type to return: "regular" (bibliographic items), "note", "attachment", "standalone_attachment" (attachments with no parent item, other than Beaver tables), or "all" (regular items, notes, and attachments). Default: "regular".',
                 default: 'regular',
             },
             recursive: {
@@ -693,6 +693,9 @@ function getMcpAttachmentStatus(attachment: any): string {
  * OCR reason, which Beaver chats get from the backend instead.
  */
 function getMcpAttachmentStatusReason(attachment: any): string | null {
+    // The default table reason names `read_table`, which this MCP server does not expose.
+    if (attachment.is_table) return 'This is a Beaver table, not a document. Open it in Beaver to see it.';
+
     const fileStatus = attachment.file_status;
     if ((attachment.status_code ?? fileStatus?.status_code) === 'pdf_needs_ocr') {
         return scanReasonForModel(
@@ -1295,6 +1298,9 @@ async function handleGetItemDetails(args: any): Promise<any> {
             } catch { /* best-effort */ }
         }
 
+        // A directly requested Beaver table.
+        if ((item as any).is_table) (item as any).status_reason = getMcpAttachmentStatusReason(item);
+
         if (item.attachments && Array.isArray(item.attachments)) {
             item.attachments = item.attachments.map((a: any) => {
                 return {
@@ -1447,9 +1453,9 @@ async function handleListItems(args: any): Promise<any> {
     const sortBy = validSortFields.includes(args.sort_by) ? args.sort_by : 'dateModified';
     const sortOrder = args.sort_order === 'asc' ? 'asc' : 'desc';
 
-    const validCategories: ZoteroItemCategory[] = ['regular', 'note', 'attachment', 'all'];
-    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, or all; use find_annotations for annotations.');
-    const itemCategory: ZoteroItemCategory = args.item_category ?? 'regular';
+    const validCategories: ListItemsCategory[] = ['regular', 'note', 'attachment', 'standalone_attachment', 'all'];
+    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, standalone_attachment, or all; use find_annotations for annotations.');
+    const itemCategory: ListItemsCategory = args.item_category ?? 'regular';
 
     const wsRequest: WSListItemsRequest = {
         event: 'list_items_request',
@@ -1519,6 +1525,8 @@ async function handleListItems(args: any): Promise<any> {
                     parent_title: attachment.parent_title ?? null,
                     annotations_count: attachment.annotations_count ?? null,
                     date_modified: attachment.date_modified ?? null,
+                    // A Beaver table is not a document: read_attachment refuses it.
+                    ...(attachment.is_table ? { is_table: true } : {}),
                     ...uriField,
                 };
             }

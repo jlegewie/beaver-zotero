@@ -1177,6 +1177,25 @@ export const DEFAULT_OCR_DETECTION_OPTIONS: Required<OCRDetectionOptions> = {
 };
 
 // ============================================================================
+// Worker document references
+// ============================================================================
+
+/**
+ * Stands in for a PDF's bytes in a MuPDF worker operation when the worker
+ * already holds the document open. `residentKey` is the content key the
+ * worker reported for those bytes (`residentKey` on its reply).
+ */
+export interface ResidentPdfRef {
+    residentKey: string;
+}
+
+/**
+ * Error name the worker replies with when a `ResidentPdfRef` names a
+ * document it no longer holds. The client then resends the bytes.
+ */
+export type DocumentNotResidentErrorName = "DocumentNotResidentError";
+
+// ============================================================================
 // Error Types
 // ============================================================================
 

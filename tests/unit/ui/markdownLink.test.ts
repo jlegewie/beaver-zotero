@@ -66,6 +66,7 @@ describe('MarkdownLink', () => {
             CCCC2222: { kind: 'note' },
             DDDD2222: { kind: 'annotation' },
             EEEE2222: { kind: 'collection' },
+            FFFF2222: { kind: 'table' },
         } as const;
         const resolveLinkedObject = vi.fn(async (ref: { zotero_key: string }) => kinds[ref.zotero_key as keyof typeof kinds]);
         setHost({ navigation: navigation as any, itemData: { resolveLinkedObject } as any });

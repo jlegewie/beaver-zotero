@@ -109,6 +109,7 @@ type MockItem = Omit<
     isNote: ReturnType<typeof vi.fn>;
     isAttachment: ReturnType<typeof vi.fn>;
     isRegularItem: ReturnType<typeof vi.fn>;
+    isTopLevelItem?: ReturnType<typeof vi.fn>;
     isFileAttachment?: ReturnType<typeof vi.fn>;
     isAnnotation?: ReturnType<typeof vi.fn>;
     getField?: ReturnType<typeof vi.fn>;
@@ -137,8 +138,24 @@ function makeItem(overrides: Partial<MockItem> = {}): MockItem {
         isNote: vi.fn(() => isNote),
         isAttachment: vi.fn(() => isAttachment),
         isRegularItem: vi.fn(() => !isNote && !isAttachment && itemType !== 'annotation'),
+        isTopLevelItem: vi.fn(() => !overrides.parentItemID),
         ...overrides,
     };
+}
+
+// A top-level stored web page; a `beaver://table/` URL makes it a Beaver table.
+function standaloneHtml(id: number, key: string, url: string, title: string): MockItem {
+    const item = makeItem({
+        id,
+        key,
+        itemType: 'attachment',
+        attachmentContentType: 'text/html',
+        getField: vi.fn((field: string) => (field === 'url' ? url : field === 'title' ? title : '')),
+    });
+    return Object.assign(item, {
+        attachmentLinkMode: (globalThis as any).Zotero.Attachments.LINK_MODE_IMPORTED_URL,
+        isTopLevelItem: vi.fn(() => true),
+    });
 }
 
 describe('handleListItemsRequest', () => {
@@ -723,6 +740,119 @@ describe('handleListItemsRequest', () => {
 
             expect(response.error_code).toBe('invalid_special_collection');
             expect(getCollectionByIdOrName).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('standalone_attachment', () => {
+        const standaloneRequest = {
+            event: 'list_items_request' as const,
+            request_id: 'req-standalone',
+            item_category: 'standalone_attachment' as const,
+            recursive: true,
+            sort_by: 'dateAdded',
+            sort_order: 'desc',
+            limit: 20,
+            offset: 0,
+        };
+
+        function standalonePdf(id: number, key: string): MockItem {
+            return makeItem({
+                id,
+                key,
+                itemType: 'attachment',
+                attachmentContentType: 'application/pdf',
+            });
+        }
+
+        it('searches top-level attachments only', async () => {
+            itemsById.set(1, standalonePdf(1, 'LOOSE1'));
+            searchResults.push([1]);
+
+            const response = await handleListItemsRequest(standaloneRequest);
+
+            expect(response.error).toBeUndefined();
+            expect(response.total_count).toBe(1);
+            expect(response.items[0]).toMatchObject({
+                result_type: 'attachment',
+                attachment_id: '1-LOOSE1',
+                parent_item_id: null,
+            });
+            expect(addedConditions()).toContainEqual(['itemType', 'is', 'attachment']);
+            expect(addedConditions()).toContainEqual(['noChildren', 'true', '']);
+        });
+
+        it('lists a collection\'s standalone attachments without walking its parents', async () => {
+            itemsById.set(1, standalonePdf(1, 'LOOSE1'));
+            searchResults.push([1]);
+
+            const response = await handleListItemsRequest({ ...standaloneRequest, collection_key: 'COLLECTION' });
+
+            expect(response.items).toHaveLength(1);
+            expect(searches).toHaveLength(1);
+            expect(addedConditions()).toContainEqual(['collectionID', 'is', '10']);
+            expect(addedConditions()).toContainEqual(['noChildren', 'true', '']);
+        });
+
+        it('leaves Beaver tables out of the attachment category', async () => {
+            itemsById.set(1, standalonePdf(1, 'LOOSE1'));
+            itemsById.set(2, standaloneHtml(2, 'TABLE1', 'beaver://table/TABLE1', 'Effects table'));
+            searchResults.push([1, 2]);
+
+            const response = await handleListItemsRequest({ ...standaloneRequest, item_category: 'attachment' });
+
+            expect(response.total_count).toBe(1);
+            expect(response.items).toEqual([expect.objectContaining({ attachment_id: '1-LOOSE1' })]);
+        });
+
+        it('keeps the attachment category\'s child attachments', async () => {
+            searchResults.push([]);
+
+            await handleListItemsRequest({ ...standaloneRequest, item_category: 'attachment' });
+
+            expect(addedConditions()).toContainEqual(['itemType', 'is', 'attachment']);
+            expect(addedConditions()).not.toContainEqual(['noChildren', 'true', '']);
+        });
+
+        it('leaves Beaver tables out', async () => {
+            itemsById.set(1, standalonePdf(1, 'LOOSE1'));
+            itemsById.set(2, standaloneHtml(2, 'TABLE1', 'beaver://table/TABLE1', 'Effects table'));
+            searchResults.push([1, 2]);
+
+            const response = await handleListItemsRequest(standaloneRequest);
+
+            expect(response.total_count).toBe(1);
+            expect(response.items).toHaveLength(1);
+            expect(response.items[0]).toMatchObject({ result_type: 'attachment', attachment_id: '1-LOOSE1' });
+        });
+    });
+
+    describe('table', () => {
+        const tableRequest = {
+            event: 'list_items_request' as const,
+            request_id: 'req-table',
+            item_category: 'table' as const,
+            recursive: true,
+            sort_by: 'dateAdded',
+            sort_order: 'desc',
+            limit: 20,
+            offset: 0,
+        };
+
+        it('lists only Beaver tables, as table rows', async () => {
+            itemsById.set(1, makeItem({ id: 1, key: 'LOOSE1', itemType: 'attachment', attachmentContentType: 'application/pdf' }));
+            itemsById.set(2, standaloneHtml(2, 'TABLE1', 'beaver://table/TABLE1', 'Effects table'));
+            itemsById.set(3, standaloneHtml(3, 'SNAP1', 'https://example.org/page', 'A web page'));
+            searchResults.push([1, 2, 3]);
+
+            const response = await handleListItemsRequest(tableRequest);
+
+            expect(response.error).toBeUndefined();
+            expect(response.total_count).toBe(1);
+            expect(response.items).toEqual([
+                expect.objectContaining({ result_type: 'table', item_id: 'u-TABLE1', title: 'Effects table' }),
+            ]);
+            expect(addedConditions()).toContainEqual(['itemType', 'is', 'attachment']);
+            expect(addedConditions()).toContainEqual(['noChildren', 'true', '']);
         });
     });
 

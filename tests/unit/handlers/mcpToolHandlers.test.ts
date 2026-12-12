@@ -275,6 +275,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 'regular',
                 'note',
                 'attachment',
+                'standalone_attachment',
                 'all',
             ]);
             expect(listItemsTool?.description).not.toContain('annotations');
@@ -1473,6 +1474,28 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(req.item_ids).toEqual(['1-KEY1', '1-KEY2']);
         });
 
+        it('gives a directly requested Beaver table a reason MCP clients can act on', async () => {
+            mockHandleGetMetadataRequest.mockResolvedValue({
+                type: 'get_metadata',
+                items: [{
+                    item_id: '1-TABLE1',
+                    itemType: 'attachment',
+                    status: 'unreadable',
+                    status_reason: 'This is a Beaver table, not a document. Read it with read_table.',
+                    is_table: true,
+                }],
+                not_found: [],
+            });
+
+            const result = await callTool(endpoint, 'get_item_details', { item_ids: ['1-TABLE1'] });
+            const data = JSON.parse(result.content[0].text);
+
+            expect(data.items[0]).toMatchObject({
+                is_table: true,
+                status_reason: 'This is a Beaver table, not a document. Open it in Beaver to see it.',
+            });
+        });
+
         it('defaults include_attachments to false', async () => {
             mockHandleGetMetadataRequest.mockResolvedValue({
                 type: 'get_metadata',
@@ -2225,7 +2248,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
         });
 
         it('passes valid item_category values', async () => {
-            for (const itemCategory of ['regular', 'note', 'attachment', 'all']) {
+            for (const itemCategory of ['regular', 'note', 'attachment', 'standalone_attachment', 'all']) {
                 vi.clearAllMocks();
                 zotero.Server = { Endpoints: {} };
     zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
@@ -2406,6 +2429,32 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 date_modified: '2026-06-05T11:00:00Z',
             });
             expect(data.items[0].zotero_uri).toContain('ATT1');
+            expect(data.items[0]).not.toHaveProperty('is_table');
+        });
+
+        it('flags a Beaver table among the rows', async () => {
+            mockHandleListItemsRequest.mockResolvedValue({
+                type: 'list_items',
+                items: [{
+                    item_id: '1-TABLE1',
+                    result_type: 'attachment',
+                    title: 'Effects of class size',
+                    content_kind: 'snapshot',
+                    status: 'unreadable',
+                    status_reason: 'This is a Beaver table, not a document. Read it with read_table.',
+                    is_table: true,
+                }],
+                total_count: 1,
+            });
+
+            const result = await callTool(endpoint, 'list_items', { item_category: 'all' });
+            const data = JSON.parse(result.content[0].text);
+
+            expect(data.items[0]).toMatchObject({
+                item_id: '1-TABLE1',
+                is_table: true,
+                status_reason: 'This is a Beaver table, not a document. Open it in Beaver to see it.',
+            });
         });
 
         it('calculates pagination', async () => {

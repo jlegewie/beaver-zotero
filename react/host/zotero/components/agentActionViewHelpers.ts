@@ -480,6 +480,7 @@ export function getActionLabel(
         }
         case 'create_item':
         case 'import_item':
+        case 'create_parent_item':
         case 'create_items':
             return completed ? 'Imported' : 'Import';
         case 'create_collection':
@@ -584,6 +585,7 @@ export function getActionTitle(
         }
         case 'create_item':
         case 'import_item':
+        case 'create_parent_item':
         case 'create_items': {
             if (!actions || actions.length === 0) {
                 // v2 approval: the actions carry the items; the request carries

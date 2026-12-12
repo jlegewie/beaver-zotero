@@ -11,6 +11,15 @@
  *       in chrome workers). If `crypto.subtle` is missing the cache disables
  *       itself and `acquireDoc` falls through to `openDocUncached`.
  *
+ * Resident references — the worker reports the key of a document it keeps
+ *       open (`residentKeyOf`, sent back as `residentKey` on the reply), and
+ *       the client may then send `{ residentKey }` in place of the bytes.
+ *       Each byte copy of a large PDF (the message clone, the digest input)
+ *       costs as much memory as the file, so later operations on the same
+ *       document skip both. A reference to a document that is no longer
+ *       cached throws `DocumentNotResidentError` and the client resends the
+ *       bytes.
+ *
  * Capacity — small bounded LRU. Idle-only eviction; the at-most-one currently
  *            borrowed entry is never evicted. Oversized PDFs bypass the cache
  *            entirely.
@@ -22,6 +31,10 @@
  *       destruction stays serialized with WASM heap operations.
  */
 
+import type {
+    DocumentNotResidentErrorName,
+    ResidentPdfRef,
+} from "@beaver/agent-core/extract/types";
 import { openDocUncached } from "./docHelpers";
 import type { DocumentLike } from "./mupdfApi";
 import { enqueue } from "./opQueue";
@@ -30,6 +43,17 @@ import { postLog } from "./errors";
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
+
+/** A PDF as an op receives it: its bytes, or a reference to a cached document. */
+export type PdfSource = Uint8Array | ArrayBuffer | ResidentPdfRef;
+
+/** Thrown when a `ResidentPdfRef` names a document the cache no longer holds. */
+export class DocumentNotResidentError extends Error {
+    readonly name: DocumentNotResidentErrorName = "DocumentNotResidentError";
+    constructor() {
+        super("The referenced PDF is no longer open in this worker");
+    }
+}
 
 const DEFAULTS = Object.freeze({
     maxEntries: 3,
@@ -85,6 +109,10 @@ let totalBytes = 0;
 
 const counters = { hits: 0, misses: 0, evictions: 0, discards: 0 };
 
+// Key computed for each received byte buffer, so the reply can report it.
+// Entries die with the message that carried the bytes.
+const keyOfBytes: WeakMap<object, string> = new WeakMap();
+
 // One-time feature-detect for `crypto.subtle.digest`.
 let cryptoChecked = false;
 let cryptoUsable = false;
@@ -94,45 +122,41 @@ let cryptoUsable = false;
 // ---------------------------------------------------------------------------
 
 /**
- * Acquire an opened `DocumentLike` for `pdfData`. On a cache hit the same
+ * Acquire an opened `DocumentLike` for `source`. On a cache hit the same
  * doc handle is returned without re-parsing; on a miss the bytes are parsed
  * via the existing `openDocUncached` path and (if size allows) inserted.
+ * A `ResidentPdfRef` resolves only to a live cached entry and throws
+ * `DocumentNotResidentError` otherwise.
  *
  * Callers MUST pair every successful `acquireDoc` with `releaseDoc(doc)`;
  * pass `discard=true` when the work threw so a potentially ballooned live
  * document is destroyed immediately instead of cached. Mixing `acquireDoc`
  * with raw `doc.destroy()` will corrupt the cache.
  */
-export async function acquireDoc(pdfData: Uint8Array | ArrayBuffer): Promise<DocumentLike> {
+export async function acquireDoc(source: PdfSource): Promise<DocumentLike> {
     sweepExpiredEntries();
+
+    if (isResidentPdfRef(source)) {
+        const entry = liveEntry(source.residentKey);
+        if (!entry) {
+            postLog("info", `[worker-cache] NOT RESIDENT key=${shortKey(source.residentKey)}`);
+            throw new DocumentNotResidentError();
+        }
+        return borrowEntry(entry);
+    }
+    const pdfData = source;
 
     const key = await fingerprintOf(pdfData);
     if (key !== null) {
+        keyOfBytes.set(pdfData, key);
         // Re-sweep AFTER the SHA-256 await: WebCrypto can take tens of ms
         // on large PDFs, long enough for an entry that was alive at the top
         // of acquireDoc to have crossed its absolute deadline. Without this
         // second sweep the hit path would extend the TTL of an already-
         // expired entry and quietly violate the deadline contract.
         sweepExpiredEntries();
-        const existing = cache.get(key);
-        if (existing && existing.expiresAt > Date.now()) {
-            // LRU bump: re-insert at the end of insertion order.
-            cache.delete(key);
-            cache.set(key, existing);
-            existing.inUse = true;
-            existing.lastAccessedAt = Date.now();
-            existing.expiresAt = Infinity;
-            if (existing.ttlTimerId !== undefined) {
-                clearTimeout(existing.ttlTimerId);
-                existing.ttlTimerId = undefined;
-            }
-            counters.hits++;
-            postLog(
-                "info",
-                `[worker-cache] HIT key=${shortKey(key)} bytes=${existing.byteLength} entries=${cache.size}`,
-            );
-            return existing.doc;
-        }
+        const existing = liveEntry(key);
+        if (existing) return borrowEntry(existing);
     }
 
     counters.misses++;
@@ -140,6 +164,13 @@ export async function acquireDoc(pdfData: Uint8Array | ArrayBuffer): Promise<Doc
         "info",
         `[worker-cache] MISS — parsing ${byteLengthOf(pdfData)} bytes${key ? ` key=${shortKey(key)}` : " (cache disabled)"}`,
     );
+    // Evict before parsing: WASM memory never shrinks, so parsing a large PDF
+    // while the documents it will displace are still open raises the heap's
+    // high-water mark by their size for the rest of the worker's life (and
+    // trips the client's heap-limit recycle, which drops the whole cache).
+    // An oversized PDF therefore clears every idle entry too, and entries
+    // stay evicted if the new PDF then fails to open.
+    if (key !== null) evictForInsert(byteLengthOf(pdfData));
     const doc = await openDocUncached(pdfData);
 
     // Insertion path. If anything below fails we still return the doc, and
@@ -185,6 +216,27 @@ export async function acquireDoc(pdfData: Uint8Array | ArrayBuffer): Promise<Doc
         `[worker-cache] INSERT key=${shortKey(key)} bytes=${byteLength} entries=${cache.size}, totalBytes=${totalBytes}`,
     );
     return doc;
+}
+
+/** The bytes of `source`; a resident reference cannot be opened outside the cache. */
+export function requirePdfBytes(source: PdfSource): Uint8Array | ArrayBuffer {
+    if (isResidentPdfRef(source)) throw new DocumentNotResidentError();
+    return source;
+}
+
+/**
+ * The cache key of the document `source` names, if that document is cached
+ * now. The dispatcher sends it back as `residentKey` so the client can refer
+ * to the document without resending its bytes.
+ */
+export function residentKeyOf(source: unknown): string | undefined {
+    let key: string | undefined;
+    if (isResidentPdfRef(source)) {
+        key = source.residentKey;
+    } else if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
+        key = keyOfBytes.get(source);
+    }
+    return key !== undefined && liveEntry(key) ? key : undefined;
 }
 
 /**
@@ -308,6 +360,40 @@ export function getCacheStats(): CacheStats {
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------
+
+function isResidentPdfRef(source: unknown): source is ResidentPdfRef {
+    return typeof source === "object"
+        && source !== null
+        && !(source instanceof Uint8Array)
+        && !(source instanceof ArrayBuffer)
+        && typeof (source as ResidentPdfRef).residentKey === "string";
+}
+
+/** The cached entry for `key`, unless it is past its deadline. */
+function liveEntry(key: string): CacheEntry | undefined {
+    const entry = cache.get(key);
+    return entry && entry.expiresAt > Date.now() ? entry : undefined;
+}
+
+/** Mark a live entry in use, bump it in LRU order and return its doc. */
+function borrowEntry(entry: CacheEntry): DocumentLike {
+    // LRU bump: re-insert at the end of insertion order.
+    cache.delete(entry.key);
+    cache.set(entry.key, entry);
+    entry.inUse = true;
+    entry.lastAccessedAt = Date.now();
+    entry.expiresAt = Infinity;
+    if (entry.ttlTimerId !== undefined) {
+        clearTimeout(entry.ttlTimerId);
+        entry.ttlTimerId = undefined;
+    }
+    counters.hits++;
+    postLog(
+        "info",
+        `[worker-cache] HIT key=${shortKey(entry.key)} bytes=${entry.byteLength} entries=${cache.size}`,
+    );
+    return entry.doc;
+}
 
 function evictEntry(entry: CacheEntry): void {
     teardownEntry(entry);

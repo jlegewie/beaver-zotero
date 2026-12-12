@@ -1,5 +1,6 @@
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 import { BeaverExtractor, ExtractionErrorCode, isTransientWorkerError } from '../../beaver-extract';
+import { markPdfBytesFixed } from '../../beaver-extract/MuPDFWorkerClient';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { effectiveMaxFileSizeMB } from '@beaver/agent-core/transport/attachmentLimits';
 import { isRemoteFilePath, makeRemoteFilePath } from '../documentFileIdentity';
@@ -17,6 +18,7 @@ import { scanAttachmentStatus } from '../ocr/ocrOnRead';
 import { missingFileStatus, readNeedsLocalFile, willDownloadOnRead } from './fileDownload';
 import { isMissingFileStatusCode } from '@beaver/agent-core/types/zotero';
 import { isRemoteAccessAvailable } from './attachmentSource';
+import { isTableAttachment } from '../artifacts/tableItemIdentity';
 
 export interface AttachmentInfoOptions {
     parentItemId?: string | null;
@@ -298,6 +300,7 @@ async function resolvePdfInfo(
         logger(`getAttachmentInfo: failed to load PDF data: ${error}`, 1);
         return { page_count: null, status: 'unreadable', status_reason: 'Failed to load attachment file.' };
     }
+    markPdfBytesFixed(pdfData);
 
     // Each worker call below runs under its own deadline so it can never hold
     // the shared hot MuPDF worker past its busy-age lease, and so an optional
@@ -583,6 +586,8 @@ export async function getAttachmentInfo(
 
     const contentKind = getContentKind(item);
     const isPrimary = options.isPrimary ?? false;
+    // The item data loaded above holds the URL the table check reads.
+    const isTable = isTableAttachment(item);
     const base: AttachmentInfo = {
         attachment_id: attachmentId(item),
         library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
@@ -595,6 +600,7 @@ export async function getAttachmentInfo(
         page_count: null,
         line_count: null,
         is_primary: isPrimary,
+        ...(isTable ? { is_table: true } : {}),
     };
 
     if (options.includeAnnotationsCount) {
@@ -603,6 +609,11 @@ export async function getAttachmentInfo(
             await item.loadDataType?.('childItems');
         }
         base.annotations_count = isFileAttachment ? item.numAnnotations() : 0;
+    }
+
+    // A table is read with read_table, not as a document, so its file is not checked.
+    if (isTable) {
+        return { ...base, status_reason: 'This is a Beaver table, not a document. Read it with read_table.' };
     }
 
     // Linked URLs are web links, not files Beaver can read.
