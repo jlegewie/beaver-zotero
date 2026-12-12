@@ -16,7 +16,6 @@ import { excludedLibraryMessage, getDeferredToolPreference } from '../utils';
 import { actionError, assertLibraryNotExcluded, toExecuteResponse } from './actionExecution';
 import { buildItemCollectionEditPreview, buildItemTagEditPreview, type PreviewItem } from './itemEditPreview';
 import { createdTags, similarExistingTags, snapshotAddedTags } from './similarTags';
-import { TABLE_EMOJI_TAG, TABLE_TAG, loadIsTableAttachment } from '../../artifacts/tableItemIdentity';
 
 /**
  * The action types that add or remove tags and collection memberships on items.
@@ -219,22 +218,6 @@ function itemTypeIssue(actionType: ItemChangeActionType, entry: PlannedItemChang
     return null;
 }
 
-/**
- * The tags that mark an item as a Beaver table. Without `beaver-table` a table
- * drops out of the Tables list; the emoji paints its row in the items list.
- */
-const TABLE_MARK_TAGS: readonly string[] = [TABLE_TAG, TABLE_EMOJI_TAG];
-
-/** A removal of a Beaver table's mark tags, or null when the change keeps them. */
-async function tableMarkIssue(itemId: string, item: Zotero.Item, removeTags: readonly string[]): Promise<ItemIssue | null> {
-    const marks = removeTags.filter((tag) => TABLE_MARK_TAGS.includes(tag));
-    if (marks.length === 0 || !(await loadIsTableAttachment(item))) return null;
-    return {
-        message: `Item '${itemId}' is a Beaver table, and its tag${marks.length > 1 ? 's' : ''} '${marks.join("', '")}' mark${marks.length > 1 ? '' : 's'} it as one. Leave ${marks.length > 1 ? 'them' : 'it'} out of the tags to remove`,
-        code: 'protected_tag',
-    };
-}
-
 /** A validated item: its normalized id, the item, and its plan entry. */
 interface ValidatedItem {
     normalizedId: string;
@@ -416,10 +399,6 @@ export async function validateItemChangesAction(
     }
     const items = [...validated.values()];
     await loadItemChangeData(items.map(({ item }) => item));
-    for (const { normalizedId, item, entry } of items) {
-        const issue = await tableMarkIssue(normalizedId, item, entry.removeTags);
-        if (issue) issues.push(issue);
-    }
 
     if (actionType === 'organize_items') {
         return validateOrganizeCollections(request, items, issues);
@@ -820,12 +799,7 @@ async function applyPlan(
                     tagsAddedByLibrary.set(item.libraryID, libraryTags);
                     added.push(tagName);
                 }
-                // Validation refuses this; a proposal saved before that check
-                // still never strips a table's marks.
-                const keepsTableMarks = entry.removeTags.some((tag) => TABLE_MARK_TAGS.includes(tag))
-                    && await loadIsTableAttachment(item);
                 for (const tagName of entry.removeTags) {
-                    if (keepsTableMarks && TABLE_MARK_TAGS.includes(tagName)) continue;
                     if (existingTags.has(tagName) && item.removeTag(tagName)) {
                         actualTagsRemoved.add(tagName);
                         removed.push(tagName);
