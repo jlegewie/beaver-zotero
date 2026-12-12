@@ -343,7 +343,7 @@ Browse items in the library, optionally filtered by collection or tag.
 | `limit` | `integer` | No | Max results per page (default 20, max 100). |
 | `offset` | `integer` | No | Results to skip for pagination (default 0). |
 
-**Response**: JSON with `total_count`, `has_more`, `next_offset`, and `items[]`. Item shape depends on `item_category`: regular items have `item_id`, `item_type`, `title`, `authors`, `year`, `date_added`, `date_modified` (no attachment IDs — use `get_item_details` to get those); notes have `parent_item_id`, `parent_title`, `date_modified`; attachments have `filename`, `content_type`, `parent_item_id`, `parent_title`, `annotations_count`, `date_modified`.
+**Response**: JSON with `total_count`, `has_more`, `next_offset`, and `items[]`. Item shape depends on `item_category`: regular items have `item_id`, `item_type`, `title`, `authors`, `year`, `date_added`, `date_modified` (no attachment IDs — use `get_item_details` to get those); notes have `parent_item_id`, `parent_title`, `date_modified`; attachments have `filename`, `content_type`, `parent_item_id`, `parent_title`, `annotations_count`, `date_modified`, and `is_table: true` for a Beaver research table, which is not a readable document. The `attachment` and `standalone_attachment` categories leave tables out.
 
 **Underlying handler**: `handleListItemsRequest` from `src/services/agentDataProvider/`.
 

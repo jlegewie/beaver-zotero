@@ -1630,7 +1630,8 @@ export type ZoteroItemCategory = 'regular' | 'attachment' | 'note' | 'annotation
 
 /**
  * `list_items` categories: the item categories, attachments with no parent
- * item (Beaver tables left out), and Beaver tables.
+ * item, and Beaver tables. Both attachment categories leave tables out; `all`
+ * keeps them, flagged `is_table`.
  */
 export type ListItemsCategory = ZoteroItemCategory | 'standalone_attachment' | 'table';
 

@@ -84,6 +84,7 @@ function makeAttachment(options: MockAttachmentOptions = {}): AttachmentItem {
         _loaded: { itemData: options.itemDataLoaded ?? true, childItems: options.childItemsLoaded ?? true },
         loadDataType: vi.fn(async () => {}),
         isAttachment: vi.fn(() => true),
+        isTopLevelItem: vi.fn(() => true),
         isPDFAttachment: vi.fn(() => contentType === 'application/pdf'),
         isFileAttachment: vi.fn(() => true),
         isStoredFileAttachment: vi.fn(() => (options.linkMode ?? 0) !== 2),
@@ -283,6 +284,29 @@ describe('getAttachmentInfo', () => {
             status: 'readable',
         });
         expect(info.status_code).toBeUndefined();
+    });
+
+    it('flags a Beaver table, and only a Beaver table, with is_table', async () => {
+        const snapshot = (url: string) => Object.assign(
+            makeAttachment({ contentType: 'text/html', linkMode: 1, filename: 'page.html', filePath: '/tmp/page.html' }),
+            {
+                isTopLevelItem: vi.fn(() => true),
+                getField: vi.fn((field: string) => (field === 'url' ? url : 'A title')),
+            },
+        );
+        (globalThis as any).Zotero.Attachments = { ...(globalThis as any).Zotero.Attachments, LINK_MODE_IMPORTED_URL: 1 };
+
+        const table = await getAttachmentInfo(snapshot('beaver://table/ATTACH1'));
+        const page = await getAttachmentInfo(snapshot('https://example.org/page'));
+
+        expect(table).toMatchObject({
+            is_table: true,
+            status: 'unreadable',
+            status_reason: 'This is a Beaver table, not a document. Read it with read_table.',
+        });
+        expect(page.is_table).toBeUndefined();
+        expect(page.status).toBe('readable');
+        expect((await getAttachmentInfo(makeAttachment())).is_table).toBeUndefined();
     });
 
     it('reports EPUB attachments as readable without nonPdfReadableEnabled', async () => {
