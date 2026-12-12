@@ -20,7 +20,7 @@ import {
 } from './access';
 import { runLibraryAttempt } from './attempt';
 import { baseDomain, displayHost, hostOf, libraryGateway, RedirectChain, type LibraryGateway } from './chain';
-import { parseLibraryLink, scienceDirectArticle } from './link';
+import { parseSavedLink, scienceDirectArticle } from './link';
 import { LibraryPanel } from './panel';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './types';
 
@@ -32,7 +32,7 @@ function readConfig(): LibraryConfig | null {
     if (!canOpenCheckWindow()) return null;
     const name = String(getPref('libraryAccessName') ?? '').trim();
     if (getPref('libraryAccessKind') === 'vpn') return name ? { kind: 'vpn', prefix: '', name, confirmed: false } : null;
-    const parsed = parseLibraryLink(String(getPref('libraryAccessLink') ?? ''));
+    const parsed = parseSavedLink(String(getPref('libraryAccessLink') ?? ''));
     if (!parsed.ok) return null;
     return { kind: parsed.kind, prefix: parsed.prefix, name: name || parsed.name, confirmed: getPref('libraryAccessConfirmed') === true };
 }
@@ -97,6 +97,7 @@ async function attempt(input: LibraryAttemptInput): Promise<LibraryAttemptResult
     try {
         return await runLibraryAttempt(browser, {
             url: input.url,
+            next: input.next,
             gateway: input.gateway,
             doi: input.doi,
             targetBase: input.targetBase,

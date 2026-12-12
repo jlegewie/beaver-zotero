@@ -82,6 +82,7 @@ async function fetchLibraryPdf(
         const result = await library.attemptHere(ref, { doi, title, signal, assertAccess }, async (input) => {
             const found = await runLibraryAttempt(browser, {
                 url: input.url,
+                next: input.next,
                 gateway: input.gateway,
                 doi: input.doi,
                 targetBase: input.targetBase,

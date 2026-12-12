@@ -10,7 +10,7 @@ import {
     Spinner,
 } from '@beaver/agent-ui/icons';
 import type { LibraryInstitutionMatch, LookupFailure } from '../../../../src/services/pdfRecovery/library/lookup';
-import { LIBRARY_SERVICE_NAMES } from '../../../../src/services/pdfRecovery/library/link';
+import { samlPublisherNames } from '../../../../src/services/pdfRecovery/library/saml';
 import type { InstitutionView, LookupView } from './lookupView';
 import { ExternalLink } from '../components/SettingsElements';
 
@@ -40,6 +40,88 @@ const Notice: React.FC<{ icon: React.ComponentType<React.SVGProps<SVGSVGElement>
 
 type FoundView = Extract<InstitutionView, { kind: 'found' }>;
 
+/** A found library's first row: its name, how it signs in, and Connect. */
+const FoundRow: React.FC<{
+    name: string;
+    detail: string;
+    title: string;
+    disabled: boolean;
+    connectTitle?: string;
+    onConnect(): void;
+}> = ({ name, detail, title, disabled, connectTitle, onConnect }) => (
+    <div className="library-access-found-row">
+        <div className="library-access-badge"><Icon icon={LibraryIcon} /></div>
+        <div className="display-flex flex-col gap-05 flex-1 min-w-0">
+            <div className="font-color-primary text-base font-medium truncate">{name}</div>
+            <div className="font-color-secondary text-sm truncate" title={title}>{detail}</div>
+        </div>
+        <Button variant="solid" onClick={onConnect} disabled={disabled} title={connectTitle}>Connect</Button>
+    </div>
+);
+
+/** The publishers a university sign-in works with, for the user: the first few by name. */
+function samlPublishersText(): string {
+    const names = samlPublisherNames();
+    const shown = names.slice(0, 6);
+    return `${shown.join(', ')} and ${names.length - shown.length} more`;
+}
+
+/**
+ * A university sign-in found for the institution. With several (a hospital's,
+ * a library service's), the user picks the one they use; the institution's
+ * own comes first and is picked.
+ */
+const FoundSignIn: React.FC<{
+    view: FoundView;
+    disabled: boolean;
+    onConnect(prefix: string, name: string): void;
+}> = ({ view, disabled, onConnect }) => {
+    const [picked, setPicked] = useState(0);
+    const choices = view.signIns;
+    const chosen = choices[Math.min(picked, choices.length - 1)];
+    const several = choices.length > 1;
+    return (
+        <div className="library-access-found">
+            <FoundRow
+                name={view.name}
+                detail={`Signs in at ${chosen.place}${view.country ? ` · ${view.country}` : ''}`}
+                title={chosen.place}
+                disabled={disabled}
+                // With several, the library is named after the sign-in the user picked.
+                onConnect={() => onConnect(chosen.prefix, several ? chosen.name : view.name)}
+            />
+            {several && (
+                <div className="display-flex flex-col gap-1 text-sm" role="radiogroup" aria-label="Your university sign-in">
+                    <span className="font-color-secondary">{view.name} has more than one sign-in. Which one do you use?</span>
+                    {choices.map((choice, index) => (
+                        <label key={choice.prefix} className="library-access-confirm font-color-primary">
+                            <input
+                                type="radio"
+                                name="library-access-sign-in"
+                                checked={chosen === choice}
+                                disabled={disabled}
+                                onChange={() => setPicked(index)}
+                            />
+                            <span>{choice.name} <span className="font-color-tertiary">· {choice.place}</span></span>
+                        </label>
+                    ))}
+                </div>
+            )}
+            <div className="library-access-found-note text-sm">
+                <span className="display-flex flex-row items-center gap-1 font-color-primary text-base">
+                    <Icon icon={CheckmarkCircleIcon} className="font-color-green" />
+                    Library sign-in found.
+                </span>
+                <span className="font-color-secondary">
+                    Connect opens a window where you sign in once with your university account. Beaver can use this
+                    sign-in at {samlPublishersText()} publishers. Each publisher may need one click in Beaver's
+                    window the first time.
+                </span>
+            </div>
+        </div>
+    );
+};
+
 /**
  * A library found for the institution, ready to connect.
  *
@@ -50,7 +132,7 @@ type FoundView = Extract<InstitutionView, { kind: 'found' }>;
 const FoundLibrary: React.FC<{
     view: FoundView;
     disabled: boolean;
-    onConnect(view: FoundView): void;
+    onConnect(prefix: string, name: string): void;
 }> = ({ view, disabled, onConnect }) => {
     // The result the user confirmed: any other result, even an equal one, asks again.
     const [confirmedView, setConfirmedView] = useState<FoundView | null>(null);
@@ -58,24 +140,14 @@ const FoundLibrary: React.FC<{
     const needsConfirmation = site !== null && confirmedView !== view;
     return (
         <div className="library-access-found">
-            <div className="library-access-found-row">
-                <div className="library-access-badge"><Icon icon={LibraryIcon} /></div>
-                <div className="display-flex flex-col gap-05 flex-1 min-w-0">
-                    <div className="font-color-primary text-base font-medium truncate">{view.name}</div>
-                    <div className="font-color-secondary text-sm truncate" title={view.place}>
-                        {LIBRARY_SERVICE_NAMES[view.service]} · {view.place}
-                        {view.country ? ` · ${view.country}` : ''}
-                    </div>
-                </div>
-                <Button
-                    variant="solid"
-                    onClick={() => { if (!needsConfirmation) onConnect(view); }}
-                    disabled={disabled || needsConfirmation}
-                    title={needsConfirmation ? `First confirm that ${site} is your library's website` : undefined}
-                >
-                    Connect
-                </Button>
-            </div>
+            <FoundRow
+                name={view.name}
+                detail={`Signs in at ${view.place}${view.country ? ` · ${view.country}` : ''}`}
+                title={view.place}
+                disabled={disabled || needsConfirmation}
+                connectTitle={needsConfirmation ? `First confirm that ${site} is your library's website` : undefined}
+                onConnect={() => { if (!needsConfirmation) onConnect(view.prefix, view.name); }}
+            />
             {site !== null ? (
                 // One box holds the warning and the confirmation Connect waits for.
                 // The sign-in host Connect opens is the subtitle above.
@@ -185,7 +257,7 @@ interface LookupResultProps {
     lookup: LookupState;
     /** A sign-in or another change is running: Connect waits. */
     disabled: boolean;
-    onConnect(view: FoundView): void;
+    onConnect(prefix: string, name: string): void;
     onChoose(option: LibraryInstitutionMatch): void;
     /** The user reaches their library through their university's VPN: save it under `name`. */
     onUseVpn(name: string): void;
@@ -219,7 +291,9 @@ const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect
     const view = lookup.view;
     switch (view.kind) {
         case 'found':
-            return <FoundLibrary view={view} disabled={disabled} onConnect={onConnect} />;
+            return view.service === 'saml'
+                ? <FoundSignIn view={view} disabled={disabled} onConnect={onConnect} />
+                : <FoundLibrary view={view} disabled={disabled} onConnect={onConnect} />;
         case 'choose':
             return <ChooseInstitution label={lookup.label} options={view.options} onChoose={onChoose} />;
         case 'not_found':

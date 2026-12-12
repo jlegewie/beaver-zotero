@@ -974,6 +974,32 @@ describe('InstancePdfRecovery: library papers', () => {
         expect(t.library.unexpect).toHaveBeenCalledWith(vi.mocked(t.library.expect).mock.calls[0][0]);
     });
 
+    it('signs a university sign-in\'s papers in through their own links, without a separate sign-in first', async () => {
+        const t = libraryJob('unknown');
+        vi.mocked(t.library.kind).mockReturnValue('saml');
+        t.service.start('answer-1', [lib('A'), lib('B')]);
+        await flush();
+        expect(t.library.holdForSignIn).not.toHaveBeenCalled();
+        expect(t.library.signInHere).not.toHaveBeenCalled();
+        expect(t.library.openWindow).toHaveBeenCalledWith('about:blank');
+        expect(t.libraryCalls()).toEqual(['A@window', 'B@window']);
+        expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
+    });
+
+    it('says the sign-in timed out when a university sign-in\'s paper ran out of time at the university', async () => {
+        const t = libraryJob('unknown');
+        vi.mocked(t.library.kind).mockReturnValue('saml');
+        t.library.signInTimedOut = vi.fn(() => true);
+        t.fetchLibrary.mockImplementationOnce(async (_ref, _signal, options) => {
+            (options!.window as any).close();
+            return { status: 'failed', challenged: false };
+        });
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        expect(t.last()).toMatchObject({ items: [{ itemKey: 'A', state: 'waiting' }] });
+        expect(t.service.job('answer-1')).toMatchObject({ signInTimedOut: true });
+    });
+
     it('signs in first when the library needs it, then downloads in the same window', async () => {
         const t = libraryJob('needs_sign_in');
         t.service.start('answer-1', [lib('A'), lib('B')]);

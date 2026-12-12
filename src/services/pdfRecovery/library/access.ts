@@ -15,6 +15,15 @@
  * sign-in ends every paper still waiting the same way. So a sign-in window,
  * which holds the queue for minutes, never has papers waiting behind it.
  *
+ * A university sign-in (SAML) has a session per publisher: an unattended
+ * attempt that reaches the university's sign-in leaves that publisher to the
+ * library's window for the session, while papers at other publishers still
+ * try their own sessions. A publisher's direct link always starts its sign-in
+ * at the university, so once a publisher gave a PDF this session, unattended
+ * attempts there open the article itself, in the publisher's own session, and
+ * start the sign-in only when that gives no PDF. A publisher that isn't set up for the sign-in, or
+ * one Beaver has no direct link for, ends its papers at once, untried.
+ *
  * The library link and the institution never leave the computer and are
  * never logged.
  */
@@ -24,7 +33,7 @@ import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
 import { isSignInForm } from './article';
 import { hostOf, isRedirectorRefusal, libraryGateway, type LibraryGateway, type RedirectChain } from './chain';
-import { libraryArticleLink, libraryLinkKind } from './link';
+import { libraryLinkKind, libraryPaperLink } from './link';
 import type { LibraryStepDetails } from './attempt';
 import {
     LIBRARY_DAILY_LIMIT,
@@ -62,6 +71,8 @@ export const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 const SIGNED_IN_QUIET_MS = 1_000;
 /** How long a page the link reached without the sign-in service must stay put before a sign-in counts as unconfirmed. */
 const UNCONFIRMED_QUIET_MS = 3_000;
+/** The same for a university sign-in, whose publisher's hand-off can take many seconds to reach the university. */
+const SAML_UNCONFIRMED_QUIET_MS = 15_000;
 const POLL_MS = 500;
 
 /** What a library attempt in a browser found. */
@@ -84,6 +95,8 @@ export interface LibraryWindow {
 export interface LibraryAttemptInput {
     /** The paper's link through the library. */
     url: string;
+    /** Where to go once a university sign-in returned to the publisher's homepage. */
+    next?: string;
     /** The link's sign-in service. */
     gateway: LibraryGateway;
     doi: string;
@@ -150,6 +163,16 @@ export interface LibraryFetchOptions {
     assertAccess?: () => void;
 }
 
+/** A paper's link through the library (`libraryPaperLink`). */
+type PaperLink = NonNullable<ReturnType<typeof libraryPaperLink>>;
+
+/**
+ * Which sign-in session a university sign-in's paper uses: its publisher's
+ * site on the article's host (Springer Link and nature.com keep separate
+ * sessions behind one sign-in). Pacing and "not set up" stay per publisher.
+ */
+const sessionKey = (link: PaperLink): string => `${link.site ?? ''}|${link.article ? hostOf(link.article) ?? '' : ''}`;
+
 interface Waiting {
     key: string;
     done: boolean;
@@ -178,6 +201,16 @@ export class LibraryAccess {
      * until a PDF from one gets through the window.
      */
     private checkSites = new Set<string>();
+    /**
+     * University sign-in: publishers whose unattended attempt reached the
+     * university's sign-in this session (their papers go to the library's
+     * window, untried, until one gets a PDF there), and publishers that
+     * aren't set up for the sign-in.
+     */
+    private signInSites = new Set<string>();
+    private notSetUp = new Set<string>();
+    /** University sign-in: publishers that gave a PDF this session, whose own session serves their articles. */
+    private publisherSessions = new Set<string>();
     /** The library's window, while one is open. */
     private window: LibraryWindow | null = null;
     private disposed = false;
@@ -188,6 +221,8 @@ export class LibraryAccess {
     /** What the library's window does now, and the paper it does it for. */
     private activity: LibraryActivity | null = null;
     private activityKey: string | null = null;
+    /** The step the window's last paper ended on: whether its time ran out during a sign-in. */
+    private lastStep: LibraryStep | null = null;
     /** The window's session: how each finished paper ended. */
     private sessionResults: readonly LibraryResult[] = [];
     private sessionSignedIn = false;
@@ -216,7 +251,7 @@ export class LibraryAccess {
 
     /**
      * The paper's link through the connected library, from the DOI's
-     * registered target (`libraryArticleLink`), looked up first if it isn't
+     * registered target (`libraryPaperLink`), looked up first if it isn't
      * known yet.
      */
     async articleLink(doi: string): Promise<string | null> {
@@ -224,13 +259,20 @@ export class LibraryAccess {
         if (!config?.confirmed) return null;
         if (!this.deps.targetUrl?.(doi)) await this.targetBase(doi);
         const current = this.deps.config();
-        return current?.confirmed ? libraryArticleLink(current.prefix, doi, this.deps.targetUrl?.(doi)) : null;
+        const link = current?.confirmed ? this.paperLink(current.prefix, doi) : null;
+        // A sign-in that returns to the publisher's homepage: the article itself.
+        return link ? link.next ?? link.url : null;
     }
 
     /** The test article's link through the library, where a sign-in window opens. */
     signInLink(): string | null {
         const config = this.deps.config();
-        return config?.confirmed ? libraryArticleLink(config.prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL) : null;
+        return config?.confirmed ? libraryPaperLink(config.prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL)?.url ?? null : null;
+    }
+
+    /** The paper's link through `prefix`, from its DOI's registered target once known; null when there is none. */
+    private paperLink(prefix: string, doi: string): PaperLink | null {
+        return libraryPaperLink(prefix, doi, this.deps.targetUrl?.(doi));
     }
 
     state(): LibraryState {
@@ -312,7 +354,8 @@ export class LibraryAccess {
         if (!this.allowed(options)) return { status: 'cancelled' };
         const targetBase = await this.targetBase(options.doi);
         if (options.signal.aborted) return { status: 'cancelled' };
-        const refusedLater = this.refusal(options, targetBase, true);
+        const config = this.deps.config();
+        const refusedLater = this.refusal(options, targetBase, true, config ? this.paperLink(config.prefix, options.doi) : undefined);
         if (refusedLater) return this.refuse(key, refusedLater);
 
         return new Promise<LibraryFetchResult>((resolve) => {
@@ -448,7 +491,9 @@ export class LibraryAccess {
         this.details.clear();
         this.connectOutcome = null;
         this.setState('unknown');
-        const outcome = await this.signIn(libraryArticleLink(prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL));
+        const link = libraryPaperLink(prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL);
+        if (!link) return 'unconfirmed';
+        const outcome = await this.signIn(link.url);
         const saved = this.deps.config();
         // Not after a disconnect or another Connect meanwhile, which have their own result.
         if (session === this.session && saved?.prefix === prefix) {
@@ -471,6 +516,15 @@ export class LibraryAccess {
         const prefix = this.deps.config()?.prefix;
         this.window = this.deps.openWindow(url, libraryGateway(prefix ?? url));
         return this.window;
+    }
+
+    /**
+     * Whether the library's window ran out of time while its last paper was at
+     * the university's sign-in: a university sign-in signs each paper in
+     * through its own link, in the window.
+     */
+    signInTimedOut(): boolean {
+        return this.lastStep === 'sign_in' && this.window?.window.endedBy() === 'timeout';
     }
 
     /** Close the library's window, if one is open. */
@@ -526,6 +580,9 @@ export class LibraryAccess {
     private endSession(): void {
         this.session += 1;
         this.checkSites.clear();
+        this.signInSites.clear();
+        this.notSetUp.clear();
+        this.publisherSessions.clear();
         this.active?.abort();
     }
 
@@ -548,10 +605,21 @@ export class LibraryAccess {
     /**
      * Why a paper can't have an attempt now, if it can't. Unattended (`hidden`),
      * once its publisher (`targetBase`) is known: that publisher's check
-     * stopped an unattended attempt this session.
+     * stopped an unattended attempt this session. Once its link is known
+     * (`link`; null when the library has none for it): a university sign-in
+     * has no direct link for its publisher, the publisher isn't set up for it,
+     * or (unattended) its attempt there reached the university's sign-in.
      */
-    private refusal(options: LibraryFetchOptions, targetBase: string | null, hidden: boolean): LibraryFetchResult | null {
+    private refusal(
+        options: LibraryFetchOptions,
+        targetBase: string | null,
+        hidden: boolean,
+        link?: PaperLink | null,
+    ): LibraryFetchResult | null {
         if (!this.connected()) return { status: 'cancelled' };
+        if (link === null) return { status: 'failed', reason: 'no_pdf', host: null, detail: 'no_direct_link' };
+        if (link?.site && this.notSetUp.has(link.site)) return { status: 'failed', reason: 'no_pdf', host: null, detail: 'not_set_up' };
+        if (hidden && link && this.signInSites.has(sessionKey(link))) return { status: 'failed', reason: 'needs_sign_in', host: null };
         if (this.libraryState === 'needs_sign_in' || this.signingIn) return { status: 'failed', reason: 'needs_sign_in', host: null };
         if (hidden && targetBase && this.checkSites.has(targetBase)) {
             return { status: 'failed', reason: 'needs_check', host: null, detail: 'check_site' };
@@ -577,7 +645,9 @@ export class LibraryAccess {
         if (options.signal.aborted) return { status: 'cancelled' };
         // Zotero's rich-text title markup (`<i>`, `<b>`) isn't the window's to show; a paper without a title goes by its DOI.
         const title = options.title?.replace(/<[^>]+>/g, '').trim() || options.doi;
-        const refused = this.refusal(options, targetBase, hidden);
+        const config = this.deps.config();
+        const link = config ? this.paperLink(config.prefix, options.doi) : undefined;
+        const refused = this.refusal(options, targetBase, hidden, link);
         if (refused) {
             // A paper the window counts on ends there too, saying why it wasn't tried.
             if (!hidden) {
@@ -587,24 +657,24 @@ export class LibraryAccess {
             }
             return refused;
         }
-        const config = this.deps.config();
-        if (!config?.confirmed) return { status: 'cancelled' };
+        if (!config?.confirmed || !link) return { status: 'cancelled' };
         const session = this.session;
         // Spaced per publisher, or it starts refusing them.
-        const pace = targetBase ?? '';
+        const pace = link.site ?? targetBase ?? '';
         const wait = (this.nextAt.get(pace) ?? 0) - this.deps.now();
         if (wait > 0) await this.deps.delay(wait);
         if (options.signal.aborted || session !== this.session || !this.allowed(options)) return { status: 'cancelled' };
         if (options.runId) this.runCounts.set(options.runId, (this.runCounts.get(options.runId) ?? 0) + 1);
         this.deps.writeDaily({ date: this.deps.today(), count: this.dailyCount() + 1 });
-        if (hidden) return this.attemptIn(options, targetBase, browse, hidden, config.prefix, session);
+        if (hidden) return this.attemptIn(options, targetBase, browse, hidden, config.prefix, link, session);
         this.activityKey = key;
         this.expected.delete(key);
         this.activity = { title, step: 'opening', since: this.deps.now(), host: null };
         this.publish();
         const windowSession = this.windowSession;
-        const result = await this.attemptIn(options, targetBase, browse, hidden, config.prefix, session);
+        const result = await this.attemptIn(options, targetBase, browse, hidden, config.prefix, link, session);
         if (this.activityKey === key) {
+            this.lastStep = this.activity?.step ?? null;
             this.activity = null;
             this.activityKey = null;
         }
@@ -632,9 +702,10 @@ export class LibraryAccess {
         browse: (input: LibraryAttemptInput) => Promise<LibraryAttemptResult>,
         hidden: boolean,
         prefix: string,
+        link: PaperLink,
         session: number,
     ): Promise<LibraryFetchResult> {
-        const pace = targetBase ?? '';
+        const pace = link.site ?? targetBase ?? '';
         const budget = new AbortController();
         this.active = budget;
         const stop = () => budget.abort();
@@ -653,10 +724,34 @@ export class LibraryAccess {
                 this.activity = { ...this.activity, step, since: this.deps.now(), host: details.host ?? this.activity.host, link: details.link };
                 this.publish();
             };
-            const url = libraryArticleLink(prefix, options.doi, this.deps.targetUrl?.(options.doi));
-            const result = await browse({
-                url, gateway: libraryGateway(prefix), doi: options.doi, targetBase, signal: budget.signal, mayLoad, onStep,
+            const attempt = (url: string, next?: string) => browse({
+                url,
+                ...(next ? { next } : {}),
+                gateway: libraryGateway(prefix),
+                doi: options.doi,
+                targetBase,
+                signal: budget.signal,
+                mayLoad,
+                onStep,
             });
+            // Unattended, a publisher signed in this session serves the article in its own session.
+            const session_ = sessionKey(link);
+            const viaSession = hidden && !!link.article && this.publisherSessions.has(session_);
+            let result = await attempt(viaSession ? link.article! : link.url, viaSession ? undefined : link.next);
+            // Its session ended (or never covered the paper): no PDF, or the publisher's own sign-in going
+            // round in a loop. Then the direct link, which stops at the university's sign-in. A site check
+            // says nothing about the session: the window gets that paper.
+            /** Whether the result came from the direct link, which alone shows whether the publisher is set up for the sign-in. */
+            let direct = !viaSession;
+            if (viaSession && result.status === 'failed' && result.reason !== 'needs_check') {
+                this.publisherSessions.delete(session_);
+                if ((result.reason === 'no_pdf' || result.reason === 'sign_in_failed') && mayLoad()) {
+                    result = await attempt(link.url, link.next);
+                    direct = true;
+                }
+            }
+            // The article in the publisher's session never reached the sign-in: no verdict on the publisher.
+            if (!direct && result.status === 'failed' && result.detail === 'not_set_up') result = { ...result, detail: 'timed_out' };
             if (session !== this.session) {
                 // Its pages may have set cookies after the container was cleared.
                 this.deps.clearContainer();
@@ -664,13 +759,28 @@ export class LibraryAccess {
             }
             if (options.signal.aborted || !this.allowed(options)) return { status: 'cancelled' };
             if (result.status === 'pdf') {
+                // Signed in at the publisher: its unattended attempts can use that session now.
+                if (link.site) {
+                    this.signInSites.delete(session_);
+                    this.publisherSessions.add(session_);
+                }
                 this.setState('live');
                 // Past the publisher's check: attempts that ask nothing of the user may get past it now too.
                 if (targetBase) this.checkSites.delete(targetBase);
                 return result;
             }
-            if (result.reason === 'needs_sign_in') this.setState('needs_sign_in');
+            // A university sign-in's session is the publisher's: only its papers need the window.
+            if (result.reason === 'needs_sign_in') {
+                if (link.site) {
+                    this.signInSites.add(session_);
+                    this.publish();
+                } else this.setState('needs_sign_in');
+            }
+            if (result.detail === 'not_set_up' && link.site) this.notSetUp.add(link.site);
             if (result.reason === 'needs_check' && hidden && targetBase) this.checkSites.add(targetBase);
+            // The window got past the publisher's check (it ended at the publisher for another reason): its
+            // clearance serves unattended attempts there too. Not when it never heard from the publisher.
+            if (!hidden && targetBase && result.host && result.reason !== 'needs_check') this.checkSites.delete(targetBase);
             // A check still up when time ran out is one the window can pass.
             return expired && result.reason !== 'needs_sign_in' && result.reason !== 'needs_check'
                 ? { ...result, reason: 'no_pdf', detail: 'timed_out' }
@@ -713,7 +823,8 @@ export class LibraryAccess {
             }
             const host = hostOf(window.location());
             // Only a page this sign-in loaded: a reused window may still show the previous one.
-            if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS
+            const unconfirmedAfter = chain.gateway.kind === 'saml' ? SAML_UNCONFIRMED_QUIET_MS : UNCONFIRMED_QUIET_MS;
+            if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= unconfirmedAfter
                 && !isCheckPage(window.lastResponse(), window.location(), window.title())) {
                 return 'unconfirmed';
             }

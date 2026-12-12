@@ -118,7 +118,7 @@ describe('LibraryAccessSection', () => {
         await act(async () => (options()[0] as HTMLElement).click());
         expect(mocks.lookupLibrary).toHaveBeenCalledWith('Harvard University', 'United States');
         expect(input().value).toBe('Harvard University');
-        expect(container.textContent).toContain('OpenAthens · harvard.edu · United States');
+        expect(container.textContent).toContain('Signs in at harvard.edu · United States');
         expect(container.textContent).toContain('Library link found and checked.');
 
         await act(async () => button('Connect').click());
@@ -173,7 +173,7 @@ describe('LibraryAccessSection', () => {
         expect(container.textContent).toContain('could mean more than one institution');
         const choice = (country: string) => Array.from(container.querySelectorAll('.library-access-choice')).find((b) => b.textContent?.includes(country)) as HTMLButtonElement;
         await act(async () => choice('United States').click());
-        expect(container.textContent).toContain('OpenAthens · trincoll.edu');
+        expect(container.textContent).toContain('Signs in at trincoll.edu');
         expect(mocks.lookupLibrary).toHaveBeenCalledTimes(1);
 
         // An option the lookup found no link for yet is looked up on its own.
@@ -198,9 +198,9 @@ describe('LibraryAccessSection', () => {
         mocks.lookupLibrary.mockResolvedValue(FOUND);
         await type('Harvard University');
         await act(async () => button('Look up').click());
-        expect(container.textContent).toContain('OpenAthens · harvard.edu');
+        expect(container.textContent).toContain('Signs in at harvard.edu');
         await type('Harvard Univ');
-        expect(container.textContent).not.toContain('OpenAthens · harvard.edu');
+        expect(container.textContent).not.toContain('Signs in at harvard.edu');
     });
 
     it("shows an EZproxy library's sign-in host before Connect, and connects with it", async () => {
@@ -212,7 +212,7 @@ describe('LibraryAccessSection', () => {
         });
         await type('Michigan');
         await act(async () => button('Look up').click());
-        expect(container.textContent).toContain('EZproxy · proxy.lib.umich.edu');
+        expect(container.textContent).toContain('Signs in at proxy.lib.umich.edu');
         expect(container.textContent).toContain("Connect opens your library's sign-in at proxy.lib.umich.edu.");
         expect(container.textContent).toContain('Library link found and checked.');
         // A confirmed link connects in one click.
@@ -220,6 +220,58 @@ describe('LibraryAccessSection', () => {
         expect(confirmBox()).toBeNull();
         await act(async () => button('Connect')!.click());
         expect(mocks.connect).toHaveBeenCalledWith('https://proxy.lib.umich.edu/login?url=', 'University of Michigan');
+    });
+
+    describe('a university sign-in', () => {
+        const idp = (entityId: string, host: string, name: string) => ({
+            kind: 'saml', prefix: '', verified: true, confirmed: true, entity_id: entityId, sso_hosts: [host], display_name: name,
+        });
+        const TUEBINGEN = {
+            status: 'found',
+            institution_name: 'University of Tübingen',
+            country: 'Germany',
+            candidates: [
+                idp('https://idp.uni-tuebingen.de/shibboleth', 'idp.uni-tuebingen.de', 'University of Tübingen'),
+                idp('https://auth.medizin.uni-tuebingen.de', 'auth.medizin.uni-tuebingen.de', 'University Hospital Tuebingen'),
+            ],
+            options: [],
+        };
+
+        it('connects with the only sign-in, named after the institution, saying what it works with', async () => {
+            mocks.lookupLibrary.mockResolvedValue({ ...TUEBINGEN, candidates: [TUEBINGEN.candidates[0]] });
+            await type('Tübingen');
+            await act(async () => button('Look up').click());
+            expect(container.textContent).toContain('Signs in at idp.uni-tuebingen.de · Germany');
+            expect(container.textContent).toContain('Library sign-in found.');
+            expect(container.textContent).toContain('Beaver can use this sign-in at Elsevier, Springer Nature, Wiley');
+            expect(container.querySelector('input[type="radio"]')).toBeNull();
+            await act(async () => button('Connect').click());
+            expect(mocks.connect).toHaveBeenCalledWith('saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth', 'University of Tübingen');
+        });
+
+        it('lets the user pick among several, the institution\'s own picked first', async () => {
+            mocks.lookupLibrary.mockResolvedValue(TUEBINGEN);
+            await type('Tübingen');
+            await act(async () => button('Look up').click());
+            const radios = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+            expect(radios.map((radio) => radio.checked)).toEqual([true, false]);
+            await act(async () => radios[1].click());
+            expect(container.textContent).toContain('Signs in at auth.medizin.uni-tuebingen.de');
+            await act(async () => button('Connect').click());
+            expect(mocks.connect).toHaveBeenCalledWith(
+                'saml:auth.medizin.uni-tuebingen.de|https://auth.medizin.uni-tuebingen.de', 'University Hospital Tuebingen',
+            );
+        });
+
+        it('says when Springer Nature did not send the window on to the university', async () => {
+            mocks.prefs.libraryAccessLink = 'saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth';
+            mocks.snapshot = { connected: false, name: 'University of Tübingen', activity: null, connectOutcome: 'unconfirmed' };
+            mocks.connect.mockResolvedValue('unconfirmed');
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(container.textContent).toContain('Not connected · idp.uni-tuebingen.de');
+            await act(async () => button('Connect').click());
+            expect(container.textContent).toContain("Springer Nature didn't send Beaver on to this university sign-in.");
+        });
     });
 
     describe('an EZproxy link Beaver could not confirm', () => {
@@ -256,7 +308,7 @@ describe('LibraryAccessSection', () => {
             // The confirmation sits in the warning; the proxy Connect opens is the subtitle.
             expect(warning.contains(confirmBox())).toBe(true);
             expect(warning.textContent).toContain("salempl.org is my library's website");
-            expect(container.textContent).toContain('EZproxy · proxy7.noblenet.org');
+            expect(container.textContent).toContain('Signs in at proxy7.noblenet.org');
             expect(container.textContent).not.toContain('Library link found and checked.');
             expect(container.textContent).not.toContain('Connect opens');
 
@@ -340,7 +392,7 @@ describe('LibraryAccessSection', () => {
             setter.call(link, 'https://ezproxy.lib.example.edu:2443/login?qurl=https%3A%2F%2Fdoi.org%2F10.1');
             link.dispatchEvent(new Event('input', { bubbles: true }));
         });
-        expect(container.textContent).toContain('EZproxy · signs in at ezproxy.lib.example.edu:2443');
+        expect(container.textContent).toContain('Signs in at ezproxy.lib.example.edu:2443');
         const connect = [...container.querySelectorAll('button')].filter((node) => node.textContent === 'Connect').pop()!;
         await act(async () => connect.click());
         expect(mocks.connect).toHaveBeenCalledWith('https://ezproxy.lib.example.edu:2443/login?qurl=', 'Example Library');
@@ -436,7 +488,7 @@ describe('LibraryAccessSection with a library set up', () => {
             mocks.lookupLibrary.mockResolvedValue(FOUND);
             await type('Harvard University');
             await key('Enter');
-            expect(container.textContent).toContain('OpenAthens · harvard.edu');
+            expect(container.textContent).toContain('Signs in at harvard.edu');
             expect(button('My university uses a VPN')).toBeUndefined();
 
             mocks.lookupLibrary.mockResolvedValue({ status: 'not_found', candidates: [], options: [] });
@@ -479,7 +531,7 @@ describe('LibraryAccessSection with a library set up', () => {
                 setter.call(link, '');
                 link.dispatchEvent(new Event('input', { bubbles: true }));
             });
-            expect(container.textContent).toContain('OpenAthens · harvard.edu');
+            expect(container.textContent).toContain('Signs in at harvard.edu');
             expect(button('My university uses a VPN')).toBeUndefined();
         });
 

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import {
-    LIBRARY_SERVICE_NAMES,
     libraryLinkPlace,
     parseLibraryLink,
     type ParsedLibraryLink,
@@ -57,7 +56,7 @@ const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onC
             {problem && <div className="font-color-red text-sm" role="alert">{problem}</div>}
             {parsed.ok && (
                 <div className="font-color-secondary text-sm" role="status">
-                    {LIBRARY_SERVICE_NAMES[parsed.kind]} · signs in at {libraryLinkPlace(parsed.prefix)}
+                    Signs in at {libraryLinkPlace(parsed.prefix)}
                 </div>
             )}
             <input
