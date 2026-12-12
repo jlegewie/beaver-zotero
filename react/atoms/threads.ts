@@ -386,7 +386,7 @@ export const loadThreadAtom = atom(
     async (
         get,
         set,
-        { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit }: {
+        { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit, onIdentityError }: {
             window?: Window;
             user_id: string;
             threadId: string;
@@ -402,6 +402,8 @@ export const loadThreadAtom = atom(
             /** Skip the instance-mismatch confirm (headless test drivers). */
             skipInstanceMismatchConfirm?: boolean;
             preserveDraft?: boolean;
+            /** A failed identity lookup leaves the current chat in place. */
+            onIdentityError?: () => void;
             /** Stage all state until loading succeeds (opening a chat from another window). */
             canCommit?: () => boolean;
         },
@@ -497,6 +499,7 @@ export const loadThreadAtom = atom(
                 // An unknown identity must abort rather than degrade to
                 // "matching": without it we cannot decide whether applied
                 // actions are safe to validate against this library.
+                onIdentityError?.();
                 logger(`loadThreadAtom: Failed to fetch thread ${threadId}: ${error}`, 1);
                 set(pendingScrollToRunAtom, null);
                 if (!canCommit) liveSet(isLoadingThreadAtom, false);

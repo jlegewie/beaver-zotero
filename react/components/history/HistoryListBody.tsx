@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { useStore } from 'jotai';
-import { shownThreadLoadFailureAtom, type ThreadData } from '../../atoms/threads';
+import { currentThreadIdAtom, type ThreadData } from '../../atoms/threads';
 import type { ThreadHistory } from '../../hooks/useThreadHistory';
 import type { TableListEntry } from '../../../src/services/artifacts/tableLibrary';
 import { groupByDate } from '../../utils/threadDateGroups';
@@ -127,10 +127,10 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
             renameField={renameField}
             renaming={editingThreadId === thread.id}
             onSelect={t => {
-                // A declined load leaves the list open. A chat showing its
-                // load failure needs the overlay out of the way for Retry.
+                // Even if history failed, the session may now show its
+                // existing runs or a retry prompt. A declined load stays here.
                 void history.selectThread(t).then(opened => {
-                    if (opened || store.get(shownThreadLoadFailureAtom)?.threadId === t.id) onChatOpened?.();
+                    if (opened || store.get(currentThreadIdAtom) === t.id) onChatOpened?.();
                 });
             }}
             onTogglePin={history.togglePin}

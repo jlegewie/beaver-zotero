@@ -21,6 +21,7 @@ import {
     SessionRefreshError,
 } from '@beaver/agent-core/types/apiErrors';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
+import { AgentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { ApiService } from '@beaver/agent-core/transport/apiService';
 import { getRuntimeAdapter, setRuntimeAdapter, type RuntimeAdapter } from '@beaver/agent-core/platform/runtime';
 
@@ -120,6 +121,26 @@ describe('ApiService authentication recovery', () => {
             .rejects.toThrow('no longer allowed');
         expect(assertDispatch).toHaveBeenCalledTimes(2);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a revoked action after authentication without losing unrelated updates in the batch', async () => {
+        const actions = new AgentActionsService('https://api.example.com');
+        let allowed = true;
+        mockSupabase.auth.getSession.mockImplementationOnce(async () => {
+            allowed = false;
+            return { data: { session: { access_token: 'token' } }, error: null };
+        });
+        fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true, updated: 1, errors: [] })));
+        const guarded = actions.updateAction('private', { result_data: { zotero_key: 'PRIVATE' } }, {
+            assertDispatch: () => { if (!allowed) throw new Error('revoked'); },
+        });
+        const merged = actions.updateAction('private', { status: 'error' });
+        const other = actions.updateAction('other', { status: 'undone' });
+        const results = await Promise.allSettled([guarded, merged, other]);
+        expect(results.map(r => r.status)).toEqual(['rejected', 'rejected', 'fulfilled']);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ updates: [{ action_id: 'other', status: 'undone' }] });
+        actions.dispose();
     });
 
     it('refreshes and retries once when the backend returns 401', async () => {

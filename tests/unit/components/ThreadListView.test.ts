@@ -13,7 +13,7 @@ import { act } from 'react';
 const mocks = vi.hoisted(() => ({
     history: null as any,
     views: { views: true },
-    failure: null as { threadId: string } | null,
+    current: null as string | null,
     setListOpen: vi.fn(),
     listOpen: {},
 }));
@@ -21,10 +21,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('jotai', () => ({
     useAtomValue: (atom: unknown) => (atom === mocks.views ? new Map() : null),
     useSetAtom: (atom: unknown) => atom === mocks.listOpen ? mocks.setListOpen : vi.fn(),
-    useStore: () => ({ get: () => mocks.failure }),
+    useStore: () => ({ get: () => mocks.current }),
 }));
 vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.listOpen, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
-vi.mock('../../../react/atoms/threads', () => ({ shownThreadLoadFailureAtom: {} }));
+vi.mock('../../../react/atoms/threads', () => ({ currentThreadIdAtom: {} }));
 vi.mock('../../../react/atoms/threadList', () => ({ threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: {} }));
@@ -93,7 +93,7 @@ let container: HTMLDivElement;
 const render = () => act(() => root.render(React.createElement(ThreadListView)));
 
 beforeEach(() => {
-    mocks.failure = null;
+    mocks.current = null;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -103,13 +103,13 @@ afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMock
 describe('the sidebar chat list', () => {
     it.each([
         ['loaded', true, null, true],
-        ['showing a retry', false, thread.id, true],
+        ['switched to existing runs or retry', false, thread.id, true],
         ['declined', false, null, false],
         ['another chat failed', false, 'other', false],
-    ] as const)('closes only for the selected chat or its retry screen (%s)', async (_, opened, failedId, closes) => {
+    ] as const)('closes only for the selected chat or its retry screen (%s)', async (_, opened, shownId, closes) => {
         mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] });
         mocks.history.selectThread.mockImplementation(async () => {
-            if (failedId) mocks.failure = { threadId: failedId };
+            mocks.current = shownId;
             return opened;
         });
         render();

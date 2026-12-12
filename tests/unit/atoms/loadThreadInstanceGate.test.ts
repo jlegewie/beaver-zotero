@@ -452,8 +452,10 @@ describe('loadThreadAtom instance-mismatch gate', () => {
     it('an identity-fetch failure aborts with false instead of degrading to matching', async () => {
         const threadId = nextThreadId();
         getThreadMock.mockRejectedValue(new Error('network down'));
+        const onIdentityError = vi.fn();
 
-        const loaded = await store.set(loadThreadAtom, { user_id: 'u1', threadId });
+        const loaded = await store.set(loadThreadAtom, { user_id: 'u1', threadId, onIdentityError });
+        expect(onIdentityError).toHaveBeenCalledOnce();
 
         expect(loaded).toBe(false);
         expect(getThreadRunsMock).not.toHaveBeenCalled();

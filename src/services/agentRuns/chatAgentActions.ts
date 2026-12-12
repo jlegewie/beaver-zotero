@@ -266,24 +266,24 @@ export const ACK_NOT_RECORDED = 'ack_not_recorded';
 
 /**
  * Show applied actions the server did not record as failed, keeping their
- * results, so they offer Undo and never a second Apply. With `send`, the
+ * results, so they offer Undo and never a second Apply. With a dispatch check, the
  * result is sent with the error, so the server's record guards a later apply
  * from any device. Resolves once the server answered.
  */
-export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[], send = true): Promise<unknown> {
+export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[], assertDispatch: (() => void) | undefined): Promise<unknown> {
     const message = 'Added to your library, but Beaver could not record it';
     const details = { error_code: ACK_NOT_RECORDED };
     const results = new Map(links.map((link) => [link.action_id, link.result_data]));
     changeEach(get, set, (action) => results.has(action.id)
         ? { ...action, status: 'error' as ActionStatus, result_data: results.get(action.id), error_message: message, error_details: details }
         : action);
-    if (!send) return Promise.resolve();
+    if (!assertDispatch) return Promise.resolve();
     return Promise.all(links.map((link) => sendChange(set, [link.action_id], () => agentActionsService.updateAction(link.action_id, {
         status: 'error',
         error_message: message,
         error_details: details,
         result_data: link.result_data,
-    })).catch((error) => {
+    }, { assertDispatch })).catch((error) => {
         logger(`showNotRecorded: failed to persist the result of action ${link.action_id}: ${error}`, 1);
     })));
 }
@@ -325,7 +325,7 @@ export const ackAgentActionsAtom = atom(null,
 
 /** Show actions failed, in the session and on the server; resolves once the server answered. */
 export const setAgentActionsToErrorAtom = atom(null,
-    (get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>): Promise<unknown> => {
+    (get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>, assertDispatch?: () => void): Promise<unknown> => {
         changeEach(get, set, (action) => actionIds.includes(action.id)
             ? {
                 ...action,
@@ -344,7 +344,7 @@ export const setAgentActionsToErrorAtom = atom(null,
                 status: 'error',
                 error_message: errorMessage,
                 error_details: errorDetails,
-            })).catch((error) => {
+            }, { assertDispatch })).catch((error) => {
                 logger(`setAgentActionsToError: failed to persist error status for action ${actionId}: ${error}`, 1);
             })));
     });

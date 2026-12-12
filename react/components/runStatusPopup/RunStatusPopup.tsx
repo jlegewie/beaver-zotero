@@ -33,6 +33,7 @@ const StatusLine: React.FC<{ text: string }> = ({ text }) => {
 };
 import { useAtomValue } from 'jotai';
 import { isQuickPromptOpenAtom, isSidebarVisibleAtom, isThreadListViewAtom } from '../../atoms/ui';
+import { historyKindAtom } from '../../atoms/historyKind';
 import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
 import { runStatusPopupForceVisibleAtom } from '../../atoms/runStatusPopup';
 import { eventManager } from '../../events/eventManager';
@@ -678,6 +679,7 @@ function useFrozenOrder(cards: StackCard[], visible: boolean, composing: boolean
 /** Opens the sidebar's chat history, where every chat is listed. */
 function openChatHistory(): void {
     eventManager.dispatch('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+    store.set(historyKindAtom, 'chats');
     store.set(isThreadListViewAtom, true);
 }
 

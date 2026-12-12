@@ -396,7 +396,7 @@ describe('refreshing a stale merge proposal', () => {
         const failed = store.get(threadAgentActionsAtom)[0];
         expect(failed.status).toBe('error');
         expect(failed.error_details).toMatchObject({ error_code: 'item_unavailable' });
-        expect(agentActionsService.updateAction).toHaveBeenCalledWith(stale.id, expect.objectContaining({ status: 'error' }));
+        expect(agentActionsService.updateAction).toHaveBeenCalledWith(stale.id, expect.objectContaining({ status: 'error' }), expect.anything());
     });
 
     it('leaves merges that are not stale alone', async () => {
@@ -726,7 +726,7 @@ describe('an apply whose acknowledgement gets no answer from the server', () => 
         expect(shown).toMatchObject({ status: 'error', result_data: result });
         expect(isUndoable(shown)).toBe(true);
         // The server's record keeps the result, so a reload offers Undo, not Apply.
-        expect(agentActionsService.updateAction).toHaveBeenCalledWith(decided.id, expect.objectContaining({ status: 'error', result_data: result }));
+        expect(agentActionsService.updateAction).toHaveBeenCalledWith(decided.id, expect.objectContaining({ status: 'error', result_data: result }), expect.objectContaining({ assertDispatch: expect.any(Function) }));
         expect(kept.get(decided.id)).toBeUndefined();
 
         // A second press of Apply writes nothing.
@@ -735,17 +735,34 @@ describe('an apply whose acknowledgement gets no answer from the server', () => 
         expect(operations.executeEditNoteAction).not.toHaveBeenCalled();
     });
 
-    it('fails as before when a library left the scope since the apply started', async () => {
+    it('keeps the write local when access is revoked while the acknowledgement authenticates', async () => {
+        const pending = action();
+        const store = chatWith([pending]);
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        const dispatched = vi.fn();
+        vi.mocked(agentActionsService.acknowledgeActions).mockImplementationOnce(async (_runId, _links, options) => {
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
+            options!.assertDispatch!();
+            dispatched();
+            return { success: true, run_id: 'run-1', updated: 1, errors: [] };
+        });
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+        expect(dispatched).not.toHaveBeenCalled();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: result });
+        expect(kept.get(pending.id)).toBeUndefined();
+    });
+
+    it('withholds the acknowledgement when a library left the scope during the write', async () => {
         const pending = action();
         const store = chatWith([pending]);
         operations.executeEditNoteAction.mockImplementationOnce(async () => {
             (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
             return result;
         });
-        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(networkError());
-
         const applied = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
 
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
         expect(applied.applied).toEqual([]);
         expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: result });
         expect(kept.get(pending.id)).toBeUndefined();
@@ -1047,7 +1064,7 @@ describe('an acknowledgement the server answers without recording', () => {
         expect(kept.get(undone.id)).toBeUndefined();
         // In the library: undone from here, never applied a second time.
         expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: result, error_details: { error_code: 'ack_not_recorded' } });
-        expect(agentActionsService.updateAction).toHaveBeenCalledWith(undone.id, expect.objectContaining({ status: 'error', result_data: result }));
+        expect(agentActionsService.updateAction).toHaveBeenCalledWith(undone.id, expect.objectContaining({ status: 'error', result_data: result }), expect.objectContaining({ assertDispatch: expect.any(Function) }));
     });
 
     it('does not report as applied an action of a batch the server reports an error for', async () => {
@@ -1071,6 +1088,25 @@ describe('an acknowledgement the server answers without recording', () => {
         const shown = store.get(threadAgentActionsAtom);
         expect(shown[0].status).toBe('applied');
         expect(shown[1]).toMatchObject({ status: 'error', result_data: { zotero_key: 'KEY-b' }, error_details: { error_code: 'ack_not_recorded' } });
+    });
+
+    it('rechecks scope before sending duplicate details and unrecorded results', async () => {
+        const first = createItemAction('a', { status: 'pending', result_data: undefined });
+        const second = createItemAction('b', { status: 'pending', result_data: undefined });
+        const store = chatWith([first, second]);
+        operations.executeCreateItemActions.mockResolvedValueOnce({
+            successes: [{ action: first, result }],
+            failures: [{ action: second, error: 'Duplicate', errorDetails: { existing_item: result } }],
+        } as any);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValueOnce({
+            success: true, run_id: 'run-1', updated: 0, errors: [{ action_id: 'a', code: 'not_found', detail: 'gone' }],
+        });
+        await store.set(applyAgentActionsAtom, { actions: [first, second], runId: 'run-1' });
+        const updates = vi.mocked(agentActionsService.updateAction).mock.calls;
+        expect(updates.map(([id]) => id)).toEqual(['a', 'b']);
+        for (const [, , options] of updates) expect(options!.assertDispatch!).not.toThrow();
+        (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
+        for (const [, , options] of updates) expect(options!.assertDispatch!).toThrow('library was excluded');
     });
 
     it('does not create an item a second time for an action whose item is in the library but not recorded', async () => {

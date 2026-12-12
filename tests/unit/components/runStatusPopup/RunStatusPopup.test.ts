@@ -57,7 +57,8 @@ vi.mock('../../../../react/components/input/BatchProgressPanel', () => ({
 }));
 vi.mock('../../../../react/components/runStatusPopup/RunPulse', () => ({ default: () => null }));
 
-import { isQuickPromptOpenAtom, isSidebarVisibleAtom } from '../../../../react/atoms/ui';
+import { isQuickPromptOpenAtom, isSidebarVisibleAtom, isThreadListViewAtom } from '../../../../react/atoms/ui';
+import { historyKindAtom } from '../../../../react/atoms/historyKind';
 import { runStatusPopupForceVisibleAtom } from '../../../../react/atoms/runStatusPopup';
 import RunStatusPopup from '../../../../react/components/runStatusPopup/RunStatusPopup';
 
@@ -74,7 +75,7 @@ beforeEach(() => {
     mocks.stack = null;
     mocks.otherCards = {};
     mocks.dispatch.mockClear();
-    mocks.storeSet.mockClear();
+    mocks.storeSet.mockReset();
     mocks.card = {
         kind: 'approval', runId: 'run-1', threadName: 'Test', label: 'Create collection',
         approveLabel: 'Approve', rejectLabel: 'Reject', decideDisabled: false,
@@ -618,13 +619,16 @@ describe('RunStatusPopup stack', () => {
         expect(cards()[0]).toBe(front);
     });
 
-    it('opens the chat history from a chip', () => {
+    it('opens chats from a chip even when the last history tab was tables', () => {
+        mocks.storeSet.mockImplementation(store.set);
+        store.set(historyKindAtom, 'tables');
         mocks.others = [other('a'), other('b'), other('c'), other('d', 'needs-input')];
         render();
         act(() => toggle()!.click());
         act(() => button('more needs input')!.click());
         expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
-        expect(mocks.storeSet).toHaveBeenCalledWith(expect.anything(), true);
+        expect(store.get(isThreadListViewAtom)).toBe(true);
+        expect(store.get(historyKindAtom)).toBe('chats');
     });
 
     it('draws another chat with its state and the button that opens it, in front or fanned out behind', () => {

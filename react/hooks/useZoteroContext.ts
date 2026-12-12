@@ -27,8 +27,6 @@ import { MAX_SELECTED_ROWS } from '../constants/selectionLimits';
 
 import { registerWindowNotifierObserver } from '../utils/windowNotifierObserver';
 
-const MAX_SELECTED_ITEMS = 10;
-
 /**
  * Check if a tab type represents a note tab (loaded, unloaded, or loading).
  * Zotero uses 'note-unloaded' for session-restored tabs not yet loaded,

@@ -129,6 +129,7 @@ interface OperationScope {
     noteContext(threadId?: string): OperationContext;
     /** Whether the account the operation started under is still signed in. */
     sameAccount(): boolean;
+    assertDispatch(): void;
     /** The account and searchable libraries the operation's writes were gated by. */
     runScope: RunScope;
     run<K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>): ReturnType<LibraryOperationMap[K]>;
@@ -144,6 +145,7 @@ function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): O
     const windowId = session.hooks?.commandWindow() ?? null;
     const generation = Zotero.Beaver?.account?.getGeneration();
     const current = () => generation === Zotero.Beaver?.account?.getGeneration();
+    const runScope = currentRunScope();
     const mutation: MutationOptions = {
         owner: windowId ?? undefined,
         assertCurrent: () => {
@@ -163,7 +165,13 @@ function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): O
         }),
         run: (name, args) => Zotero.Beaver.libraryOperations.run(name, args, mutation),
         sameAccount: current,
-        runScope: currentRunScope(),
+        runScope,
+        assertDispatch: () => {
+            if (!current()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
+            if (!mayLeaveComputer(runScope, currentRunScope())) {
+                throw Object.assign(new Error('A library was excluded'), { code: 'library_excluded' });
+            }
+        },
     };
 }
 
@@ -235,7 +243,8 @@ async function acknowledgeApply(
     links: AckActionLink[],
     notRecorded: (links: AckActionLink[]) => void = (unrecorded) => {
         // The result leaves this computer only for the account and libraries the write was gated by.
-        void showNotRecorded(scope.get, scope.set, unrecorded, scope.sameAccount() && mayLeaveComputer(scope.runScope, currentRunScope()));
+        const allowed = scope.sameAccount() && mayLeaveComputer(scope.runScope, currentRunScope());
+        void showNotRecorded(scope.get, scope.set, unrecorded, allowed ? scope.assertDispatch : undefined);
     },
     mayDispatch: () => boolean = () => true,
 ): Promise<string[]> {
@@ -243,14 +252,14 @@ async function acknowledgeApply(
     const ids = links.map((link) => link.action_id);
     const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
     const awaiting = ids.every((id) => !!shown.get(id) && awaitsRecord(shown.get(id)!));
-    // Never send under another account: checked now and again at dispatch.
-    const assertSameAccount = () => {
-        if (!scope.sameAccount()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
+    // Check before preparing the request and again after authentication.
+    const assertDispatch = () => {
+        scope.assertDispatch();
         if (!mayDispatch()) throw Object.assign(new Error('A library was excluded'), { code: 'library_excluded' });
     };
     try {
-        assertSameAccount();
-        const answer = await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch: assertSameAccount });
+        assertDispatch();
+        const answer = await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch });
         if (answer.notRecorded.length > 0) notRecorded(answer.notRecorded);
         return answer.recorded;
     } catch (error: any) {
@@ -491,7 +500,7 @@ async function applyClaimed(
             }
 
             for (const failure of batchResult.failures) {
-                persist(set(setAgentActionsToErrorAtom, [failure.action.id], failure.error, failure.errorDetails));
+                persist(set(setAgentActionsToErrorAtom, [failure.action.id], failure.error, failure.errorDetails, scope.assertDispatch));
                 failed.push({ actionId: failure.action.id, error: failure.error, errorDetails: failure.errorDetails });
                 // An import that found the item already in the library marks it imported.
                 const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
@@ -526,7 +535,7 @@ async function applyClaimed(
             error_name: error?.name,
             ...(error?.code ? { error_code: error.code } : {}),
         };
-        persist(set(setAgentActionsToErrorAtom, attempted.map((candidate) => candidate.id), errorMessage, errorDetails));
+        persist(set(setAgentActionsToErrorAtom, attempted.map((candidate) => candidate.id), errorMessage, errorDetails, scope.assertDispatch));
         return { applied: [], failed: toFailures(attempted, errorMessage, errorDetails), fatalError: errorMessage };
     }
 
@@ -567,7 +576,9 @@ async function applyBatch(
         : run('executeCreateItemActions', [actions, {
             ...options,
             onAttachmentResolved: (payload: Parameters<typeof emitAttachmentResolved>[1]) => {
-                if (!session.ended && scope.sameAccount()) emitAttachmentResolved(session.agentService, payload);
+                if (!session.ended && scope.sameAccount() && !checkLibraryExcluded(payload.libraryId)) {
+                    emitAttachmentResolved(session.agentService, payload);
+                }
             },
         }]);
 }
@@ -747,7 +758,7 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
                 if (externalId && !kept) session.host.markExternalReferenceDeleted(set, externalId);
             }
             for (const failure of batchResult.failures) {
-                persist(set(setAgentActionsToErrorAtom, [failure.actionId], failure.error, failure.errorDetails));
+                persist(set(setAgentActionsToErrorAtom, [failure.actionId], failure.error, failure.errorDetails, scope.assertDispatch));
                 failed.push({ actionId: failure.actionId, error: failure.error, errorDetails: failure.errorDetails });
             }
             logger(`agentActionOperations: Undone ${batchResult.successes.length} ${actionType} actions`, 1);
@@ -791,7 +802,7 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
         };
         const undoableActions = actions.filter(isUndoable);
         if (undoableActions.length > 0) {
-            persist(set(setAgentActionsToErrorAtom, undoableActions.map((candidate) => candidate.id), errorMessage, errorDetails));
+            persist(set(setAgentActionsToErrorAtom, undoableActions.map((candidate) => candidate.id), errorMessage, errorDetails, scope.assertDispatch));
         }
         return { undone: [], failed: toFailures(actions, errorMessage, errorDetails) };
     }
@@ -825,6 +836,7 @@ export const sessionRefreshMergeProposalsAtom = sessionAction('refreshMergePropo
         const refreshed: string[] = [];
         const failed: AgentActionFailure[] = [];
         if (actions.length === 0) return { refreshed, failed };
+        const scope = operationScope(get, set, {});
         return withClaimed<RefreshMergeProposalsResult>(get, set, actions, () => ({ refreshed, failed }), async (claimed, persist) => {
             for (const action of claimed) {
                 try {
@@ -845,7 +857,7 @@ export const sessionRefreshMergeProposalsAtom = sessionAction('refreshMergePropo
                         ...(error?.code ? { error_code: error.code } : {}),
                     };
                     logger(`agentActionOperations: Failed to refresh merge ${action.id}: ${message}`, 1);
-                    persist(set(setAgentActionsToErrorAtom, [action.id], message, errorDetails));
+                    persist(set(setAgentActionsToErrorAtom, [action.id], message, errorDetails, scope.assertDispatch));
                     failed.push({ actionId: action.id, error: message, errorDetails });
                 }
             }

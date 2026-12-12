@@ -56,30 +56,37 @@ const isItemAction = (actionType: string) =>
     isImportActionType(actionType) || actionType === 'create_item' || actionType === 'create_items';
 
 /**
- * What this window adds to an operation on `actions`: to an apply, the
- * reviewed merge choices and an item's target; to both, a note's citation
- * mappings. The session closes the note previews of the actions it takes,
- * in every window.
+ * The choices and citation mappings of this chat at the click, before a
+ * bulk apply can move on to another row in a different window state.
  */
-async function windowInputs(
-    get: Getter,
-    actions: AgentAction[],
-    apply: boolean,
-    importTarget?: ImportTarget | null,
-): Promise<ActionWindowInputs> {
-    const actionType = actions[0]?.action_type ?? '';
-    const target = apply && isItemAction(actionType)
-        ? (importTarget === undefined ? await captureImportTarget() : importTarget)
-        : null;
+export function captureActionInputs(get: Getter, actions: AgentAction[]): Pick<ActionWindowInputs, 'mergeChoices' | 'references'> {
     return {
-        ...(apply ? { mergeChoices: mergeChoicesOf(get(mergeItemsChoicesAtom), actions) } : {}),
-        ...(target ? { importTarget: target } : {}),
-        ...(isNoteAction(actionType) ? {
+        mergeChoices: mergeChoicesOf(get(mergeItemsChoicesAtom), actions),
+        ...(actions.some(action => isNoteAction(action.action_type)) ? {
             references: {
                 externalRefs: get(externalReferenceMappingAtom),
                 externalItemMapping: get(externalReferenceItemMappingAtom),
             },
         } : {}),
+    };
+}
+
+async function windowInputs(
+    get: Getter,
+    actions: AgentAction[],
+    apply: boolean,
+    importTarget?: ImportTarget | null,
+    captured?: ReturnType<typeof captureActionInputs>,
+): Promise<ActionWindowInputs> {
+    const actionType = actions[0]?.action_type ?? '';
+    const inputs = captured ?? captureActionInputs(get, actions);
+    const target = apply && isItemAction(actionType)
+        ? (importTarget === undefined ? await captureImportTarget() : importTarget)
+        : null;
+    return {
+        ...(apply ? { mergeChoices: inputs.mergeChoices } : {}),
+        ...(target ? { importTarget: target } : {}),
+        ...(isNoteAction(actionType) ? { references: inputs.references } : {}),
     };
 }
 
@@ -96,17 +103,18 @@ export const applyAgentActionsAtom = atom(
     async (
         get,
         _set,
-        { actions, runId, skipStaleCheck = false, chat, importTarget }: {
+        { actions, runId, skipStaleCheck = false, chat, importTarget, inputs: captured }: {
             actions: AgentAction[];
             runId: string;
             skipStaleCheck?: boolean;
+            inputs?: ReturnType<typeof captureActionInputs>;
             chat?: SessionPort;
             importTarget?: ImportTarget | null;
         },
     ): Promise<ApplyAgentActionsResult> => {
         if (actions.length === 0) return { applied: [], failed: [] };
         const port = chat ?? getSessionPort();
-        const inputs = await windowInputs(get, actions, true, importTarget);
+        const inputs = await windowInputs(get, actions, true, importTarget, captured);
         return sessionStoreOf(port).set(sessionApplyAgentActionsAtom, { actions, runId, skipStaleCheck, ...inputs });
     },
 );
