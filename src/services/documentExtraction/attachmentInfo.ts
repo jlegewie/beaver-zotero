@@ -1,5 +1,6 @@
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 import { BeaverExtractor, ExtractionErrorCode, isTransientWorkerError } from '../../beaver-extract';
+import { markPdfBytesFixed } from '../../beaver-extract/MuPDFWorkerClient';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { effectiveMaxFileSizeMB } from '@beaver/agent-core/transport/attachmentLimits';
 import { isRemoteFilePath, makeRemoteFilePath } from '../documentFileIdentity';
@@ -296,6 +297,7 @@ async function resolvePdfInfo(
         logger(`getAttachmentInfo: failed to load PDF data: ${error}`, 1);
         return { page_count: null, status: 'unreadable', status_reason: 'Failed to load attachment file.' };
     }
+    markPdfBytesFixed(pdfData);
 
     // Each worker call below runs under its own deadline so it can never hold
     // the shared hot MuPDF worker past its busy-age lease, and so an optional

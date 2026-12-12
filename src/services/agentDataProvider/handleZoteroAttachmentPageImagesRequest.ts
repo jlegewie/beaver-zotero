@@ -14,7 +14,7 @@ import {
     type AgentReadOptions,
     type FileDownloadSlot,
 } from '../documentExtraction/fileDownload';
-import { isWorkerAbortError } from '../../beaver-extract/MuPDFWorkerClient';
+import { isWorkerAbortError, markPdfBytesFixed } from '../../beaver-extract/MuPDFWorkerClient';
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -282,7 +282,7 @@ async function handleZoteroAttachmentPageImagesRequestImpl(
         if (needsUpfrontPageCount) {
             if (!pdfData) {
                 try {
-                    pdfData = await classifyFileAccess(loadPdfData(pdfItem, effectiveFilePath, isRemoteOnly));
+                    pdfData = markPdfBytesFixed(await classifyFileAccess(loadPdfData(pdfItem, effectiveFilePath, isRemoteOnly)));
                     throwIfTimedOut('pdf_data_load_for_page_count');
                 } catch (error) {
                     if (!isRemoteOnly) throw error;

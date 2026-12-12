@@ -25,7 +25,9 @@
 
 import {
     clearAllCachedDocs,
+    DocumentNotResidentError,
     getCacheStats,
+    residentKeyOf,
     sweepExpiredEntries,
 } from "./docCache";
 import { enqueue } from "./opQueue";
@@ -208,10 +210,13 @@ workerSelf.onmessage = (event: MessageEvent) => {
         const startedAtEpoch = Date.now();
         const startedAt = performance.now();
         const timing = () => ({ startedAt: startedAtEpoch, opMs: performance.now() - startedAt });
+        // Reported on every reply so the client knows whether it may refer to
+        // this op's PDF by key next time (see `residentKeyOf`).
+        const resident = () => ({ residentKey: residentKeyOf(args?.pdfData) });
         try {
             const { result, transfer } = await dispatch(op, args);
             workerSelf.postMessage(
-                { id, ok: true, result, heapBytes: currentHeapBytes(), ...timing() },
+                { id, ok: true, result, heapBytes: currentHeapBytes(), ...timing(), ...resident() },
                 transfer || [],
             );
         } catch (e: unknown) {
@@ -224,6 +229,8 @@ workerSelf.onmessage = (event: MessageEvent) => {
                     message: err.message,
                     payload: err.payload,
                 };
+            } else if (e instanceof DocumentNotResidentError) {
+                error = { name: e.name, message: e.message };
             } else {
                 const message = e instanceof Error ? e.message : String(e);
                 error = { name: "Error", message };
@@ -251,6 +258,7 @@ workerSelf.onmessage = (event: MessageEvent) => {
                 error,
                 heapBytes: currentHeapBytes(),
                 ...timing(),
+                ...resident(),
             });
         }
     });
