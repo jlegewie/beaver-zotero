@@ -13,24 +13,30 @@ import { act } from 'react';
 const mocks = vi.hoisted(() => ({
     history: null as any,
     views: { views: true },
-    activity: { activity: true },
-    unseen: { unseen: true },
 }));
 
 vi.mock('jotai', () => ({
-    useAtomValue: (atom: unknown) => (atom === mocks.views || atom === mocks.activity ? new Map() : atom === mocks.unseen ? {} : null),
+    useAtomValue: (atom: unknown) => (atom === mocks.views ? new Map() : null),
     useSetAtom: () => vi.fn(),
     useStore: () => ({ get: () => null }),
 }));
-vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: {}, threadListFilterAtom: {}, showAllThreadInstancesAtom: {} }));
+vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: {}, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
 vi.mock('../../../react/atoms/threads', () => ({ shownThreadLoadFailureAtom: {} }));
 vi.mock('../../../react/atoms/threadList', () => ({ threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: {} }));
 vi.mock('../../../react/atoms/runActivity', () => ({
-    runActivityByThreadAtom: mocks.activity,
-    unseenChatsAtom: mocks.unseen,
-    threadRowMarks: () => ({ status: null, unseen: undefined, words: [] }),
+    useThreadRowMarks: () => ({ status: null, unseen: undefined, words: [] }),
+}));
+vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
+vi.mock('../../../src/ui/ui', () => ({ BeaverUIFactory: {} }));
+vi.mock('../../../react/utils/clipboard', () => ({ copyToClipboard: vi.fn() }));
+vi.mock('../../../react/components/history/TableHistoryRow', () => ({ default: () => null }));
+vi.mock('../../../react/hooks/useTableList', () => ({
+    useHistoryKind: () => ({ kind: 'chats' }),
+    useHistoryListMode: () => ({ showChats: true, showTables: false, hasTables: false }),
+    useTablesForItem: () => null,
+    filterTablesByTitle: () => [],
 }));
 vi.mock('../../../react/utils/formatTimeAgo', () => ({ formatTimeAgo: () => 'now' }));
 vi.mock('../../../react/utils/threadItemFilter', () => ({ buildThreadItemFilter: vi.fn() }));
@@ -45,7 +51,7 @@ vi.mock('../../../react/components/icons/zotero', () => ({ CSSIcon: () => null, 
 vi.mock('../../../react/components/ThreadRowMark', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
-    return { SearchIcon: NullIcon, EditIcon: NullIcon, DeleteIcon: NullIcon, TickIcon: NullIcon, CancelIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
+    return { Icon: NullIcon, MoreHorizontalIcon: NullIcon, SearchIcon: NullIcon, EditIcon: NullIcon, DeleteIcon: NullIcon, TickIcon: NullIcon, CancelIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({ default: ({ children }: any) => children }));
@@ -65,7 +71,9 @@ const makeHistory = (listed: { pinned: unknown[]; groups: unknown[] }, visibleRo
     instanceRef: null,
     rows: visibleRows,
     currentThreadId: null,
-    listed,
+    visibleRows,
+    pinnedThreads: listed.pinned,
+    groups: listed.groups,
     searchQuery: '',
     setSearchQuery: vi.fn(),
     submitSearch: vi.fn(),
@@ -100,11 +108,19 @@ describe('the sidebar chat list', () => {
         expect(container.textContent).toContain('No chats yet');
     });
 
+    it('offers the other profiles when only a locally active chat is listed', () => {
+        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] });
+        mocks.history.view.otherInstanceCount = 1;
+        render();
+
+        expect(container.querySelector('.thread-filter-footer-note')?.textContent).toContain('Show all');
+    });
+
     it('keeps what was typed when the row being renamed moves to another group', () => {
         mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Yesterday', threads: [thread] }] }, [thread]);
         render();
-        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename thread"]')!.click());
-        const typed = container.querySelector<HTMLInputElement>('.thread-rename-input')!;
+        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename chat"]')!.click());
+        const typed = container.querySelector<HTMLInputElement>('.history-row-rename')!;
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
         act(() => {
             setter.call(typed, 'Reading list, drafts');
@@ -118,7 +134,7 @@ describe('the sidebar chat list', () => {
         mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
         render();
 
-        const input = container.querySelector<HTMLInputElement>('.thread-rename-input')!;
+        const input = container.querySelector<HTMLInputElement>('.history-row-rename')!;
         expect(input.value).toBe('Reading list, drafts');
         expect(input.ownerDocument.activeElement).toBe(input);
         expect([input.selectionStart, input.selectionEnd]).toEqual([7, 7]);
@@ -127,13 +143,13 @@ describe('the sidebar chat list', () => {
     it('leaves Enter and Escape to an input method composing text', () => {
         mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] }, [thread]);
         render();
-        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename thread"]')!.click());
-        const input = container.querySelector<HTMLInputElement>('.thread-rename-input')!;
+        act(() => container.querySelector<HTMLButtonElement>('[aria-label="Rename chat"]')!.click());
+        const input = container.querySelector<HTMLInputElement>('.history-row-rename')!;
 
         act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })); });
         act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true })); });
 
         expect(mocks.history.renameThread).not.toHaveBeenCalled();
-        expect(container.querySelector('.thread-rename-input')).not.toBeNull();
+        expect(container.querySelector('.history-row-rename')).not.toBeNull();
     });
 });

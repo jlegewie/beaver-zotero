@@ -1271,11 +1271,17 @@ export function collectDocumentInfo(doc: DocumentLike): {
     return info;
 }
 
-/** Collect every page's label into a record keyed by 0-based page index. */
-export function collectPageLabels(doc: DocumentLike): Record<number, string> {
-    const count = doc.countPages();
+/**
+ * Collect page labels into a record keyed by 0-based page index: every page's,
+ * or only those of `pageIndices` (each label costs a page load).
+ */
+export function collectPageLabels(
+    doc: DocumentLike,
+    pageIndices?: readonly number[],
+): Record<number, string> {
+    const indices = pageIndices ?? Array.from({ length: doc.countPages() }, (_, i) => i);
     const labels: Record<number, string> = {};
-    for (let i = 0; i < count; i++) {
+    for (const i of indices) {
         let page;
         try {
             page = doc.loadPage(i);

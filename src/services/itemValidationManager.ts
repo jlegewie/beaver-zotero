@@ -6,7 +6,9 @@ import {
 } from './documentExtraction/attachmentInfoBatch';
 import type { AttachmentInfo, ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import { effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
+import { isMissingFileStatusCode } from '@beaver/agent-core/types/zotero';
 import { parseItemReference } from '../utils/libraryIdentity';
+import { scanReasonText } from './ocr/ocrOnRead';
 import { getParentItemAsync, isInTrashAsync } from '../utils/zoteroDataLoading';
 
 export type ItemValidationResultState = 'readable' | 'unreadable' | 'blocked';
@@ -22,6 +24,13 @@ export interface ItemValidationResult {
     statusCode?: string | null;
     contentKind?: ContentKind;
     pageCount?: number | null;
+    /**
+     * Blocked because the document has more pages than the page limit.
+     * `statusCode` still carries the file's own code (e.g. `pdf_needs_ocr`).
+     */
+    pageLimitExceeded?: boolean;
+    /** The account's OCR page limit, on results for scans (`pdf_needs_ocr`). */
+    ocrMaxPages?: number | null;
     attachmentInfo?: AttachmentInfo;
 }
 
@@ -102,7 +111,9 @@ function reasonFromAttachmentInfo(info: AttachmentInfo): string | undefined {
         return 'PDF file is invalid or corrupted';
     }
     if (info.status_code === 'pdf_needs_ocr') {
-        return 'PDF requires OCR (no text layer). Select a model with vision support or enabled Plus Tools.';
+        return info.ocr_reason
+            ? scanReasonText(info.ocr_reason, info.page_count ?? null)
+            : 'PDF requires OCR (no text layer). Select a model with vision support or enabled Plus Tools.';
     }
     if (info.status_code === 'pdf_parser_crash') {
         return 'PDF crashes the local PDF parser';
@@ -134,7 +145,7 @@ export function formatValidationOcrLogSuffix(
     if (result.statusCode !== 'pdf_needs_ocr') {
         return '';
     }
-    if (result.state === 'readable' && options.canHandleOCRLocally) {
+    if (result.state !== 'blocked' && options.canHandleOCRLocally) {
         const via = options.supportsVision ? 'vision' : 'plus-tools';
         return `, ocr=required, admitted via ${via}`;
     }
@@ -177,28 +188,23 @@ export function resultFromAttachmentInfo(
             const label = info.content_kind === 'epub' ? 'EPUB' : 'PDF';
             return blockedResult(
                 `${label} has ${info.page_count} pages, which exceeds the ${maxPageCount}-page limit.`,
-                base,
+                { ...base, pageLimitExceeded: true },
             );
         }
     }
-    if (
-        info.status_code === 'file_not_local'
-        || info.status_code === 'file_not_local_remote'
-        || info.status_code === 'file_too_large'
-    ) {
+    if (isMissingFileStatusCode(info.status_code) || info.status_code === 'file_too_large') {
         return blockedResult(reasonFromAttachmentInfo(info) || 'Attachment is not available to Beaver', base);
     }
     if (info.content_kind === 'image' && !options.supportsVision) {
         return blockedResult('Images require a model with vision support.', base);
     }
-    if (info.status_code === 'pdf_needs_ocr' && options.canHandleOCRLocally) {
-        return readableResult({
-            ...base,
-            reason: reasonFromAttachmentInfo(info),
-        });
-    }
     if (info.status_code === 'pdf_needs_ocr') {
-        return blockedResult(reasonFromAttachmentInfo(info) || 'PDF requires OCR (no text layer). Select a model with vision support or enabled Plus Tools.', base);
+        // A scan OCR can't read here. A model that sees page images (or image
+        // extraction) can still view its pages, so it stays attachable.
+        const scan = { ...base, ocrMaxPages: Zotero.Beaver?.ocrMaxPages ?? null };
+        return options.canHandleOCRLocally
+            ? unreadableResult(reasonFromAttachmentInfo(info), scan, 'info')
+            : blockedResult('This PDF is a scan without a text layer. Select a model with vision support to view its pages.', scan);
     }
     if (info.status_code === 'epub_no_text') {
         return blockedResult(reasonFromAttachmentInfo(info) || 'EPUB contains no extractable text', base);

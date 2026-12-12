@@ -14,7 +14,7 @@ import { getTransportConfigurationError, setTransportConfig } from '@beaver/agen
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 import { setSupabaseClientProvider } from '@beaver/agent-core/transport/supabaseClient';
 import { setThreadAgentName } from '@beaver/agent-core/transport/threadService';
-import type { ActionCategoryFilter } from '@beaver/agent-core/types/actions';
+import type { ActionsListFilter } from '@beaver/agent-core/types/actions';
 import { setActionClient } from '@beaver/agent-core/types/actions';
 import React from 'react';
 import type { WindowRuntime } from '../src/runtime/instance';
@@ -54,6 +54,7 @@ import { eventManager } from './events/eventManager';
 import { useAuth } from './hooks/useAuth';
 import { useBackgroundProcessingStatus } from './hooks/useBackgroundProcessingStatus';
 import { useBackgroundProcessingWelcome } from './hooks/useBackgroundProcessingWelcome';
+import { useOcrConsentPrompt } from './hooks/useOcrConsentPrompt';
 import { useBackgroundWorkerStatus } from './hooks/useBackgroundWorkerStatus';
 import { useContextMenuActionHandler } from './hooks/useContextMenuActionHandler';
 import { useEmbeddingIndex } from './hooks/useEmbeddingIndex';
@@ -61,6 +62,7 @@ import { registerWindowTestCommands } from './hooks/useHttpEndpoints';
 import { useInterruptedThreadPopup } from './hooks/useInterruptedThreadPopup';
 import { useOnboardingPopups } from './hooks/useOnboardingPopups';
 import { useProfileSync } from './hooks/useProfileSync';
+import { useRevalidateOnOcrChange } from './hooks/useRevalidateOnOcrChange';
 import { useReaderAnnotationActionHandler } from './hooks/useReaderAnnotationActionHandler';
 import { useReaderSelectionActionHandler } from './hooks/useReaderSelectionActionHandler';
 import { useReaderTabSelection } from './hooks/useReaderTabSelection';
@@ -78,6 +80,7 @@ import { attachAccountProjection } from './runtime/accountProjection';
 import { openNote, openReader } from './runtime/navigation';
 import { captureOperationContext } from './runtime/operationContext';
 import { getContextWindow, getWindowRuntime, initializeWindowRuntime } from './runtime/windowRuntime';
+import { seedHistoryKind } from './atoms/historyKind';
 import { store } from './store';
 import { renderSidebar } from './ui/sidebarMount';
 import { uiManager } from './ui/UIManager';
@@ -161,6 +164,9 @@ const GlobalContextInitializer = () => {
     // Realtime listener for user profile
     useProfileSync();
 
+    // Re-check staged scans when OCR is turned on or off
+    useRevalidateOnOcrChange();
+
     // Control visibility of the sidebar (e.g., setup global listeners/state)
     useToggleSidebar();
 
@@ -198,6 +204,7 @@ const GlobalContextInitializer = () => {
     useBackgroundWorkerStatus();
 
     useBackgroundProcessingWelcome();
+    useOcrConsentPrompt();
 
     // The fills of chat runs, for their progress and the composer's Stop.
     React.useEffect(() => watchChatFills(), []);
@@ -352,11 +359,11 @@ export function renderFloatingPopup(domElement: HTMLElement) {
  * Renders the PreferencesWindow into the separate preferences window.
  * Uses the shared Jotai store for consistent state.
  */
-export function renderPreferencesWindow(domElement: HTMLElement, initialTab?: PreferencePageTab | null, initialActionsCategoryFilter?: ActionCategoryFilter | null, initialActionId?: string | null) {
+export function renderPreferencesWindow(domElement: HTMLElement, initialTab?: PreferencePageTab | null, initialActionsFilter?: ActionsListFilter | null, initialActionId?: string | null) {
     return mountSurface(domElement, (
         <PreferencesWindow
             initialTab={initialTab ?? undefined}
-            initialActionsCategoryFilter={initialActionsCategoryFilter ?? undefined}
+            initialActionsFilter={initialActionsFilter ?? undefined}
             initialActionId={initialActionId ?? undefined}
         />
     ));
@@ -387,6 +394,7 @@ export function initializeRuntime(runtime: WindowRuntime) {
     });
     // A table window shows one table: it has no chat, so it follows no thread.
     if (runtime.kind === "table") return;
+    seedHistoryKind(store);
     attachThreadProjection(runtime);
     attachRunActivityProjection(runtime);
     attachUnsentNoticeProjection(runtime);

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CSSItemTypeIcon } from '../../icons/icons';
+import { CSSItemTypeIcon, Icon, TableIcon } from '../../icons/icons';
 import { truncateText } from '@beaver/agent-ui/utils/stringUtils';
 import { itemTypeToIconName, ContentKind } from '@beaver/agent-core/types/citations';
 import {
@@ -28,17 +28,32 @@ import { WebPageRowLayout } from '../../externalReferences/WebPageListItem';
 /** Right-aligned labels are capped so they never crowd out the primary text. */
 const LABEL_MAX_LENGTH = 24;
 
+/** A Beaver table row (`item_type: "table"`): opened in its table view, not revealed. */
+function isTableRow(row: ItemRowView): boolean {
+    return row.item_type === 'table';
+}
+
+/** Whether a click opens the row's table; otherwise it reveals the item like any other row. */
+function opensTable(row: ItemRowView): boolean {
+    return isTableRow(row) && !!row.library_ref && !!getHost().navigation?.openTable;
+}
+
 /**
  * Activate an item row through the host. External-file rows (`library_id ===
  * EXTERNAL_LIBRARY_ID`, `zotero_key` holding the ext key) open the local copy in
- * the OS viewer; every other row reveals the item in the library pane. Both host
- * methods surface a warning popup when the target is gone — a missing local copy
- * or a deleted library item — so the render layer only routes by the row's
- * hydrated library identity.
+ * the OS viewer; table rows open the table beside the clicked surface; every
+ * other row reveals the item in the library pane. The host methods surface a
+ * warning popup when the target is gone — a missing local copy or a deleted
+ * library item — so the render layer only routes by the row's hydrated library
+ * identity.
  */
-function activateRow(row: ItemRowView): void {
+function activateRow(row: ItemRowView, origin: Window | null): void {
     if (row.library_id === EXTERNAL_LIBRARY_ID) {
         getHost().navigation?.launchExternalFile(row.zotero_key);
+        return;
+    }
+    if (opensTable(row)) {
+        void getHost().navigation!.openTable!(`${row.library_ref}-${row.zotero_key}`, origin).catch(() => {});
         return;
     }
     getHost().navigation?.revealInLibrary({
@@ -76,6 +91,7 @@ interface RowSubtitle {
  * carry an `attachment_label`) renders `subtitle` as-is.
  */
 function rowSubtitle(row: ItemRowView): RowSubtitle | null {
+    if (isTableRow(row)) return { prefix: null, text: 'Table', italic: false };
     const isAttachmentHeadline = row.item_type === 'attachment' && !row.attachment_label;
     const isNote = row.item_type === 'note';
     if (!isAttachmentHeadline && !isNote) {
@@ -100,14 +116,23 @@ interface RowEventProps {
  */
 export type ItemRowAction = (row: ItemRowView) => React.ReactNode;
 
-const ItemRow: React.FC<{
+/**
+ * One item row: type icon, `display_name`, then the subtitle. Also used by
+ * cards that list items with more to say about each (`details` under the
+ * subtitle, `label` in place of the location label at the right of line 1).
+ */
+export const ItemRow: React.FC<{
     row: ItemRowView;
     action?: ItemRowAction;
     onContextMenu?: (event: React.MouseEvent) => void;
+    details?: React.ReactNode;
+    label?: React.ReactNode;
 } & RowEventProps> = ({
     row,
     action,
     onContextMenu,
+    details,
+    label,
     isHovered,
     onMouseEnter,
     onMouseLeave,
@@ -120,27 +145,38 @@ const ItemRow: React.FC<{
     const subtitle = rowSubtitle(row);
     const hasSecondLine = Boolean(subtitle) || Boolean(row.attachment_label);
     const isExternal = row.library_id === EXTERNAL_LIBRARY_ID;
+    const isTable = isTableRow(row);
+    const opensTableOnClick = opensTable(row);
 
     return (
         <div
             className={`display-flex flex-row items-start gap-25 p-2 cursor-pointer transition-colors ${isHovered ? 'bg-quinary' : ''} ${faded ? 'opacity-50' : ''}`}
-            onClick={() => activateRow(row)}
+            onClick={(event) => activateRow(row, event.currentTarget.ownerDocument?.defaultView ?? null)}
             onContextMenu={onContextMenu}
             onMouseEnter={onMouseEnter}
             onMouseLeave={onMouseLeave}
-            title={isExternal ? 'Click to open the file' : 'Click to reveal in Zotero'}
+            title={isExternal ? 'Click to open the file' : opensTableOnClick ? 'Click to open the table' : 'Click to reveal in Zotero'}
         >
             <div
                 className="display-flex items-center justify-center flex-shrink-0 rounded-md ml-05 mt-010"
             >
-                <CSSItemTypeIcon itemType={iconType} className="scale-90" />
+                {isTable
+                    ? <Icon icon={TableIcon} size={14} className="font-color-secondary" />
+                    : <CSSItemTypeIcon itemType={iconType} className="scale-90" />}
             </div>
             <div className="display-flex flex-col flex-1 gap-05 min-w-0 font-color-primary">
                 <div className="display-flex flex-row items-center gap-2 min-w-0">
                     <div className="truncate font-color-primary" style={{ fontSize: '0.925rem' }}>
                         {row.display_name}
                     </div>
-                    {row.location_label && row.content_kind !== 'snapshot' && (
+                    {label ? (
+                        <>
+                            <div className="flex-1" />
+                            <div className="text-sm font-color-secondary" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+                                {label}
+                            </div>
+                        </>
+                    ) : row.location_label && row.content_kind !== 'snapshot' && (
                         <>
                             <div className="flex-1" />
                             <div className="text-sm font-color-tertiary" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
@@ -171,6 +207,7 @@ const ItemRow: React.FC<{
                         )} */}
                     </div>
                 )}
+                {details}
             </div>
             {action && (
                 <div className="flex-shrink-0 display-flex items-center" style={{ alignSelf: 'center' }}>

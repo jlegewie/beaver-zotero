@@ -104,20 +104,22 @@ describe('ThreadService instance scoping', () => {
     describe('getPaginatedThreads', () => {
         it('sends no identity params when unscoped', async () => {
             await service.getPaginatedThreads(15);
-            expect(getSpy).toHaveBeenCalledWith('/api/v1/threads/paginated?limit=15');
+            expect(getSpy).toHaveBeenCalledWith('/api/v1/threads/paginated?limit=15', { etagCache: true });
         });
 
         it('sends both identity params and the count flag when scoped', async () => {
             await service.getPaginatedThreads(15, null, { zoteroUserId: '123', zoteroLocalId: 'LOCALKEY' }, true);
             expect(getSpy).toHaveBeenCalledWith(
-                '/api/v1/threads/paginated?limit=15&zotero_user_id=123&zotero_local_id=LOCALKEY&include_other_count=true'
+                '/api/v1/threads/paginated?limit=15&zotero_user_id=123&zotero_local_id=LOCALKEY&include_other_count=true',
+                { etagCache: true }
             );
         });
 
         it('omits a null user id (unsynced install) and the count flag by default', async () => {
             await service.getPaginatedThreads(15, 'cursor-1', { zoteroUserId: null, zoteroLocalId: 'LOCALKEY' });
             expect(getSpy).toHaveBeenCalledWith(
-                '/api/v1/threads/paginated?limit=15&after=cursor-1&zotero_local_id=LOCALKEY'
+                '/api/v1/threads/paginated?limit=15&after=cursor-1&zotero_local_id=LOCALKEY',
+                { etagCache: true }
             );
         });
     });

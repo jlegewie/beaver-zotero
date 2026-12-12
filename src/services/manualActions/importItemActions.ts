@@ -7,7 +7,7 @@
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ImportItemProposedData, ImportItemResultData } from '@beaver/agent-core/types/itemImport';
-import type { AttachmentResolvedPayload } from '../attachmentResolved';
+import { reportAttachmentResolved, type AttachmentResolvedPayload } from '../attachmentResolved';
 import { undoImportItem, writeImportItem } from '../itemImport/write';
 import { runWithConcurrency } from './createItemActions';
 
@@ -16,6 +16,10 @@ const BATCH_CONCURRENCY_LIMIT = 3;
 export interface ExecuteImportItemActionOptions {
     runId?: string;
     threadId?: string;
+    /**
+     * Where the PDF fetch's outcome goes. An action's own defaults to its
+     * stored result (`reportAttachmentResolved`): no run is there to take it.
+     */
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
     /** Target library from the UI context, for actions that name none (citation imports). */
     libraryId?: number;
@@ -47,7 +51,7 @@ export async function executeImportItemAction(action: AgentAction, opts: Execute
         actionId: action.id,
         runId: opts.runId ?? action.run_id,
         threadId: opts.threadId,
-        onAttachmentResolved: opts.onAttachmentResolved,
+        onAttachmentResolved: opts.onAttachmentResolved ?? ((payload) => { void reportAttachmentResolved(payload); }),
     });
 }
 
@@ -72,9 +76,11 @@ export async function importExternalReference(
     );
 }
 
-/** Erase the item an applied `import_item` action created. */
+/** Erase the item an applied import created, first making an attachment it moved standalone again. */
 export async function undoImportItemAction(action: AgentAction): Promise<void> {
-    await undoImportItem(action.result_data as ImportItemResultData | undefined);
+    await undoImportItem(action.result_data as ImportItemResultData | undefined, {
+        movedAttachment: action.action_type === 'create_parent_item',
+    });
 }
 
 function errorDetails(error: any): Record<string, any> {

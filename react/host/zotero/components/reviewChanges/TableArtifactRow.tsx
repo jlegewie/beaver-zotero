@@ -24,14 +24,14 @@ const UNDONE_MESSAGE = 'Undone. The table is back to the version before this edi
  * Two lines (see `tableReceiptModel`): the table, or what the answer changed
  * about it, then its condition as it is now, including what is left to fill.
  * Filling happens in the table itself, whose Fill shows the plan and its
- * cost. The card offers Undo on an edit, Stop while a fill runs, and, like a
- * note's card, Export and Open as icons; a click anywhere on it opens the
- * table.
+ * cost, and so does taking in its updates, which line two names. The card
+ * offers Undo on an edit, Stop while a fill runs, and, like a note's card,
+ * Export and Open as icons; a click anywhere on it opens the table.
  */
 export const TableArtifactRow: React.FC<TableArtifactRowProps> = ({ row }) => {
     const { record } = row;
     const key = record.reference.key;
-    const { ref, live, job } = useTableReceiptState(key);
+    const { ref, live, job, updates } = useTableReceiptState(key);
     const surfaceWindow = useSurfaceWindow();
     const [message, setMessage] = useState('');
     const [busy, setBusy] = useState<'export' | 'undo' | null>(null);
@@ -44,6 +44,7 @@ export const TableArtifactRow: React.FC<TableArtifactRowProps> = ({ row }) => {
         live,
         job,
         undoAvailable: !undone && !!host.navigation?.undoTableEdit,
+        updates,
     });
 
     // The table opens beside the surface that was clicked.

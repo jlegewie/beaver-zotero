@@ -139,9 +139,9 @@ const PermissionsSection: React.FC = () => {
             <SettingsGroup>
                 <SettingsRow
                     title="Access Remote Files"
-                    description="Download PDF files from the Zotero server when not available locally"
+                    description="Download files from Zotero storage or WebDAV when they are not on this computer. Snapshots, EPUBs, and files Zotero has not marked for download are saved to your Zotero storage, as when you open them in Zotero."
                     onClick={handleAccessRemoteFilesToggle}
-                    tooltip="When enabled, Beaver will attempt to download PDFs from the Zotero server or WebDAV if the file is not on your local machine. Disable this if you experience slow responses or don't want remote file downloads."
+                    tooltip="When enabled, Beaver downloads files it needs to read from Zotero storage or WebDAV. PDFs are read without saving them. Snapshots, EPUBs, and files Zotero has not marked for download are saved to your Zotero storage, as when you open them in Zotero, if file syncing is on for their library. Disable this if you experience slow responses or don't want remote file downloads."
                     control={
                         <input
                             type="checkbox"

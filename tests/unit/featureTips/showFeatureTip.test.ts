@@ -14,6 +14,7 @@ vi.mock('../../../src/utils/prefs', () => ({
 vi.mock('../../../react/constants/featureTips', () => ({
     FEATURE_TIPS: {
         'run-status-popup': { id: 'run-status-popup', title: 'T', text: 't', icon: () => null, inPanel: true },
+        'preferred-language': { id: 'preferred-language', title: 'T', text: 't', icon: () => null, inPanel: true, skipsWelcomeGap: true },
     },
 }));
 
@@ -100,6 +101,21 @@ describe('showFeatureTipAtom', () => {
         mocks.prefs.versionUpdatePopupShownAt = '';
         mocks.prefs.featureTips = JSON.stringify({ shown: { other: 'x' }, lastShownAt: new Date(Date.now() - 60_000).toISOString() });
         expect(store.set(showFeatureTipAtom, 'run-status-popup')).toBe(false);
+    });
+
+    it('keeps its distance from the welcome card unless the tip skips that gap', () => {
+        mocks.prefs.onboardingWelcomeShownAt = new Date(Date.now() - 60_000).toISOString();
+        expect(store.set(showFeatureTipAtom, 'run-status-popup')).toBe(false);
+        expect(store.set(showFeatureTipAtom, 'preferred-language')).toBe(true);
+    });
+
+    it('keeps a tip that skips the welcome gap away from the release notes and other tips', () => {
+        mocks.prefs.versionUpdatePopupShownAt = new Date(Date.now() - 60_000).toISOString();
+        expect(store.set(showFeatureTipAtom, 'preferred-language')).toBe(false);
+
+        mocks.prefs.versionUpdatePopupShownAt = '';
+        mocks.prefs.featureTips = JSON.stringify({ shown: { other: 'x' }, lastShownAt: new Date(Date.now() - 60_000).toISOString() });
+        expect(store.set(showFeatureTipAtom, 'preferred-language')).toBe(false);
     });
 
     it('can be forced anywhere for a preview without being recorded', () => {

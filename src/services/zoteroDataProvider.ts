@@ -2,6 +2,7 @@ import { handleDuplicatesRequest } from './duplicates/discovery';
 import { handleArtifactRequest, artifactFailure } from './artifacts/artifactProvider';
 import type { OperationContext } from './agentDataProvider/operationContext';
 import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
+import { handleOcrWaitRequest, ocrWaitResponse } from './agentDataProvider/handleOcrWaitRequest';
 /**
  * Zotero implementation of the agent data-provider map.
  *
@@ -12,7 +13,7 @@ import { handleJobWaitRequest, jobWaitFailure } from './jobCalls/handlers';
  * actually imported (see `registerZoteroDataProvider` below).
  */
 
-import { AgentDataProviderMap, setDefaultAgentDataProvider } from '@beaver/agent-core/transport/agentDataDispatch';
+import { AgentDataProviderMap, setDefaultAgentDataProvider, type AgentDataRequestContext } from '@beaver/agent-core/transport/agentDataDispatch';
 import {
     handleAgentActionExecuteRequest,
     handleAgentActionValidateRequest,
@@ -42,10 +43,39 @@ import {
 import {
     pauseSyncForMutatingRun
 } from './syncPause';
+import type { AgentReadOptions } from './documentExtraction/fileDownload';
+import type { ScanReadWithoutOcr } from './agentRuns/runViewer';
+import type { WSZoteroDocumentRequest } from '@beaver/agent-core/protocol/agentProtocol';
+import { isPreparedJsonMessage } from '@beaver/agent-core/transport/preparedJsonMessage';
+import { resolveObjectId, UNRESOLVED_LIBRARY_ID } from '../utils/libraryIdentity';
 
 export interface ZoteroDataProviderOptions {
     source?: "local" | "provider";
     operationContext?: () => OperationContext;
+    /** A document read found a scan OCR didn't read, for a reason the user can change. */
+    onScanReadWithoutOcr?: (scan: ScanReadWithoutOcr) => void;
+}
+
+/** The scan a document response reports OCR didn't read, when the user can change why. */
+function scanReadWithoutOcr(
+    request: WSZoteroDocumentRequest,
+    response: Awaited<ReturnType<typeof handleZoteroDocumentRequest>>,
+    runId: string | null,
+): ScanReadWithoutOcr | null {
+    if (isPreparedJsonMessage(response) || !request.attachment) return null;
+    const reason = response.ocr_reason;
+    if (reason !== 'off' && reason !== 'not_available') return null;
+    // The PDF itself, not the paper a read may name, so it matches the
+    // composer's attached file.
+    const served = response.served_attachment ? resolveObjectId(response.served_attachment.attachment_id) : null;
+    const file = served && served.library_id !== UNRESOLVED_LIBRARY_ID ? served : request.attachment;
+    return {
+        runId,
+        libraryId: file.library_id,
+        zoteroKey: file.zotero_key,
+        reason,
+        pageCount: response.total_pages ?? null,
+    };
 }
 
 /**
@@ -54,6 +84,15 @@ export interface ZoteroDataProviderOptions {
  * per-request error fallbacks the plugin has always sent.
  */
 export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}): AgentDataProviderMap {
+    // Reads may download a missing file into Zotero's storage, counted against
+    // the run that asked for it. A read without a run (the provider socket)
+    // counts against a ten-minute window instead, so the cap never sticks.
+    const runIdOf = (context?: AgentDataRequestContext): string | null =>
+        context?.run?.runId ?? options.operationContext?.()?.runId ?? null;
+    const readOptions = (context?: AgentDataRequestContext, runId = runIdOf(context)): AgentReadOptions => ({
+        fileDownloadRunId: runId ?? `no-run-${Math.floor(Date.now() / 600_000)}`,
+        runStopped: context?.runStopped,
+    });
 
     return {
         artifact_request: {
@@ -70,8 +109,22 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             handle: (event, context) => handleJobWaitRequest(event, context),
             errorResponse: (event) => jobWaitFailure(event),
         },
+        ocr_wait_request: {
+            handle: (event, context) => handleOcrWaitRequest(event, context),
+            errorResponse: (event) => ocrWaitResponse(event, 'running'),
+        },
         zotero_document_request: {
-            handle: (event) => handleZoteroDocumentRequest(event, { responseMode: 'websocket' }),
+            handle: async (event, context) => {
+                const runId = runIdOf(context);
+                const response = await handleZoteroDocumentRequest(event, {
+                    ...readOptions(context, runId),
+                    responseMode: 'websocket',
+                    waitSignals: [context?.signal, context?.runStopped],
+                });
+                const scan = options.onScanReadWithoutOcr ? scanReadWithoutOcr(event, response, runId) : null;
+                if (scan) options.onScanReadWithoutOcr?.(scan);
+                return response;
+            },
             errorResponse: (event, err) => ({
                 type: 'zotero_document',
                 request_id: event.request_id,
@@ -83,7 +136,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_attachment_page_images_request: {
-            handle: handleZoteroAttachmentPageImagesRequest,
+            handle: (event, context) => handleZoteroAttachmentPageImagesRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_attachment_page_images',
                 request_id: event.request_id,
@@ -95,7 +148,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_attachment_image_request: {
-            handle: handleZoteroAttachmentImageRequest,
+            handle: (event, context) => handleZoteroAttachmentImageRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_attachment_image',
                 request_id: event.request_id,
@@ -107,7 +160,7 @@ export function createZoteroDataProvider(options: ZoteroDataProviderOptions = {}
             }),
         },
         zotero_view_images_request: {
-            handle: handleZoteroViewImagesRequest,
+            handle: (event, context) => handleZoteroViewImagesRequest(event, readOptions(context)),
             errorResponse: (event, err) => ({
                 type: 'zotero_view_images',
                 request_id: event.request_id,

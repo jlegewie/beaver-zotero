@@ -29,6 +29,8 @@ import { sendAtCapacityAtom } from '../../atoms/runActivity';
 import BatchProgressPanel from './BatchProgressPanel';
 import HighTokenUsageWarningBar from './HighTokenUsageWarningBar';
 import TablePlusToolsNotice from './TablePlusToolsNotice';
+import ScanOcrNotice from './ScanOcrNotice';
+import { scanOcrNoticeAtom } from '../../atoms/scanOcrNotice';
 import { tablePlusToolsNoticeAtom } from '../../atoms/chatAccess';
 import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
@@ -49,8 +51,11 @@ import { useComposerPasteHandlers } from '../../hooks/useComposerPasteHandlers';
 import { useActionPopupResolver } from '../../hooks/useActionPopupResolver';
 import { useStopRun } from '../../hooks/useStopRun';
 import { sendComposedMessageAtom } from '../../atoms/actions';
-import { composerSendBlockAtom } from '../../atoms/featureCredits';
 import { answerApprovalsAtClick } from '../../agents/approvalVerdict';
+import { featureTaskSendBlockAtom } from '../../atoms/featureCredits';
+import { withRequest } from '../../utils/featureCredits';
+import { useEventSubscription } from '../../hooks/useEventSubscription';
+import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
 
 const HIGH_INPUT_TOKEN_WARNING_THRESHOLD = 100_000;
 
@@ -69,6 +74,9 @@ interface InputAreaProps {
      *  responding at once: the quick prompt cannot open the history without
      *  starting its message over. */
     hideShowChatsLink?: boolean;
+    /** Leave out the notice for scanned PDFs OCR didn't read: home and the
+     *  quick prompt have no chat for it to belong to. */
+    hideScanOcrNotice?: boolean;
 }
 
 const InputArea: React.FC<InputAreaProps> = ({
@@ -79,6 +87,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     hideAttachmentMenu = false,
     hideTablePlusToolsNotice = false,
     hideShowChatsLink = false,
+    hideScanOcrNotice = false,
 }) => {
     const surfaceWindow = useSurfaceWindow();
     // This window cannot write to the chat: another window is responding in
@@ -111,17 +120,12 @@ const InputArea: React.FC<InputAreaProps> = ({
     const pendingPillInsert = useAtomValue(pendingPillInsertsAtom)[0] ?? null;
     const composerResetToken = useAtomValue(composerResetTokenAtom);
     // Send is held, and its tooltip says what is missing, while a feature
-    // task's setup card has a required step open or a /command pill's action
-    // needs text after it that the message lacks.
-    const sendBlock = useAtomValue(composerSendBlockAtom);
-    // As many other chats respond as the limit allows: a message sent here
-    // would be refused, so Send waits and a band says why. Never while this
-    // chat responds (Stop shows) or a decision is pending (answering one is
-    // never refused).
+    // task's setup card has a required step open.
+    const sendBlock = useAtomValue(featureTaskSendBlockAtom);
     const sendAtCapacity = useAtomValue(sendAtCapacityAtom);
     const store = useStore();
     const webSearchDescriptionId = useId();
-    const requirementHintId = useId();
+    const sendBlockHintId = useId();
 
     // Turns a paste carrying files or image bytes into message attachments.
     const pasteHandlers = useComposerPasteHandlers();
@@ -135,6 +139,16 @@ const InputArea: React.FC<InputAreaProps> = ({
     const focusEditor = useCallback(() => {
         editorHandleRef.current?.focus();
     }, []);
+    // A request another surface offers (e.g. a reward card's "Add more
+    // papers"). Text an input method just committed may not have reached the
+    // atom yet; publishing it first keeps it from being overwritten.
+    useEventSubscription('composeRequest', (request) => {
+        request.handled = true;
+        const { text } = request;
+        const content = editorHandleRef.current?.flushPendingText() ?? store.get(currentMessageContentAtom);
+        setMessageContent(withRequest(content, text));
+        focusEditor();
+    });
     // The open Add Sources menu, for stepping back out of one of its submenus.
     const addSourcesMenuRef = useRef<AddSourcesMenuHandle | null>(null);
     const deleteTrailingQuery = useCallback((length: number, keepAfter: number) => {
@@ -251,6 +265,9 @@ const InputArea: React.FC<InputAreaProps> = ({
 
     // The message carries a research table Beaver can only read here.
     const showTableNotice = useAtomValue(tablePlusToolsNoticeAtom) !== null && !hideTablePlusToolsNotice;
+    // A scanned PDF in this chat that OCR didn't read, for a reason the user can change.
+    const scanOcrNotice = useAtomValue(scanOcrNoticeAtom);
+    const showScanOcrNotice = scanOcrNotice !== null && !hideScanOcrNotice;
 
     const lastRunUsage = lastRun?.totalUsage;
     const lastRequestInputTokens = lastRunUsage ? getLastRequestInputTokens(lastRunUsage) : null;
@@ -327,13 +344,13 @@ const InputArea: React.FC<InputAreaProps> = ({
     // grant that stops decisions being asked for at all, then the offer to
     // finish an unfinished response (its Continue says at the click if the
     // limit refuses it), then the limit holding Send, then what the message
-    // being written cannot do (a table Beaver can only read), then first-run
-    // guidance, then the cost warning.
+    // being written cannot do (a table Beaver can only read), then the OCR notice,
+    // first-run guidance and the cost warning.
     // One ordered list (not a suppression clause in each predicate) so a new
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
     const atCapacity = !!sendAtCapacity && !isPending && !isAwaitingApproval;
-    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
+    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'scan-ocr' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
         threadReadOnly || stoppingPreviousRun
             ? 'thread-presence'
             : hasPendingApprovals
@@ -346,13 +363,15 @@ const InputArea: React.FC<InputAreaProps> = ({
                             ? 'capacity'
                         : showTableNotice
                             ? 'table-plus-tools'
-                            : canShowNextSteps
-                                ? 'next-steps'
-                                : canShowBackToSuggestions
-                                    ? 'back-to-suggestions'
-                                    : canShowHighTokenWarning
-                                        ? 'high-token'
-                                        : null;
+                            : showScanOcrNotice
+                                ? 'scan-ocr'
+                                : canShowNextSteps
+                                    ? 'next-steps'
+                                    : canShowBackToSuggestions
+                                        ? 'back-to-suggestions'
+                                        : canShowHighTokenWarning
+                                            ? 'high-token'
+                                            : null;
 
     const {
         isSlashMenuOpen,
@@ -457,17 +476,20 @@ const InputArea: React.FC<InputAreaProps> = ({
             store.set(pendingPillInsertsAtom, queue.slice(1));
             const editor = editorHandleRef.current;
             if (!editor) return;
-            const { argumentText, selectText, replaceActionIds } = pendingPillInsert;
+            const { argumentText, replaceActionIds, swapActionIds } = pendingPillInsert;
             // Pills this one takes the place of go first, every one of them,
             // with their text.
             for (const actionId of replaceActionIds ?? []) editor.removeCommandsWithArguments(actionId);
+            // Or it takes the place of one, keeping the text the user wrote
+            // (it focuses the editor itself).
+            if (swapActionIds?.length && editor.replaceCommands(swapActionIds, descriptor)) return;
             // Staged with text for after the command (an example the user
             // picked): reuse a pill of the same action rather than adding a
             // second one, and replace whatever follows it.
-            if (argumentText !== undefined && editor.setCommandArgument(descriptor.actionId, argumentText, selectText)) return;
+            if (argumentText !== undefined && editor.setCommandArgument(descriptor.actionId, argumentText)) return;
             editor.insertSlashCommand(descriptor, null);
             if (argumentText !== undefined) {
-                editor.setCommandArgument(descriptor.actionId, argumentText, selectText);
+                editor.setCommandArgument(descriptor.actionId, argumentText);
                 return;
             }
             focusEditor();
@@ -582,9 +604,8 @@ const InputArea: React.FC<InputAreaProps> = ({
         // state before it (see flushPendingText).
         const message = editorHandleRef.current?.flushPendingText() ?? composedMessage;
         if (isPending || message.length === 0) return;
-        // Read from the store, not the render: the flush above may have just
-        // published the text that satisfies the requirement.
-        if (store.get(composerSendBlockAtom)) return;
+        // Read from the store, not the render, which may be a step behind.
+        if (store.get(featureTaskSendBlockAtom)) return;
         // If the message contains /command pills, resolve each back to its
         // action's prompt (and attach its items/collection) before sending.
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
@@ -748,6 +769,9 @@ const InputArea: React.FC<InputAreaProps> = ({
                 </div>
             )}
 
+            {/* A scanned PDF OCR didn't read: turn OCR on, or see the plans. */}
+            {composerBand === 'scan-ocr' && scanOcrNotice && <ScanOcrNotice notice={scanOcrNotice} />}
+
             {/* The attached research table can only be read: filling and
                 editing it need Plus Tools. */}
             {composerBand === 'table-plus-tools' && <TablePlusToolsNotice placement="band" />}
@@ -905,7 +929,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                         {webSearchDescription}
                     </span>
                     {sendBlock && (
-                        <span id={requirementHintId} className="sr-only">
+                        <span id={sendBlockHintId} className="sr-only">
                             {sendBlock.hint}
                         </span>
                     )}
@@ -1003,7 +1027,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 variant="solid"
                                 className="composer-send"
                                 ariaLabel="Send message"
-                                ariaDescribedBy={sendBlock ? requirementHintId : undefined}
+                                ariaDescribedBy={sendBlock ? sendBlockHintId : undefined}
                                 onClick={handleSubmit}
                                 disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null || atCapacity}
                             />

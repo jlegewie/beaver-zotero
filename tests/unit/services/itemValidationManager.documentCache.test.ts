@@ -120,10 +120,10 @@ describe('ItemValidationManager unified attachment-info validation', () => {
             contentKind: 'pdf',
             pageCount: 8,
         });
-        expect(result.reason).toContain('PDF requires OCR');
+        expect(result.reason).toContain('Select a model with vision support');
     });
 
-    it('admits OCR-only PDFs when the selected setup can handle OCR locally', async () => {
+    it('keeps a scan OCR cannot read attachable, as pages only, when the setup can view pages', async () => {
         getAttachmentInfoMock.mockResolvedValueOnce(attachmentInfo({
             status: 'unreadable',
             status_code: 'pdf_needs_ocr',
@@ -136,11 +136,28 @@ describe('ItemValidationManager unified attachment-info validation', () => {
         });
 
         expect(result).toMatchObject({
-            state: 'readable',
+            state: 'unreadable',
+            severity: 'info',
             statusCode: 'pdf_needs_ocr',
             contentKind: 'pdf',
             pageCount: 8,
         });
+    });
+
+    it('blocks a scan OCR cannot read when the setup cannot view pages either', async () => {
+        getAttachmentInfoMock.mockResolvedValueOnce(attachmentInfo({
+            status: 'unreadable',
+            status_code: 'pdf_needs_ocr',
+            ocr_reason: 'off',
+            page_count: 8,
+        }));
+
+        const result = await itemValidationManager.validateItem(makeAttachment(), {
+            searchableLibraryIds: [1],
+            canHandleOCRLocally: false,
+        });
+
+        expect(result).toMatchObject({ state: 'blocked', statusCode: 'pdf_needs_ocr' });
     });
 
     it('blocks image attachments when the selected model lacks vision support', async () => {
@@ -203,6 +220,7 @@ describe('ItemValidationManager unified attachment-info validation', () => {
             severity: 'error',
             contentKind: 'pdf',
             pageCount: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+            pageLimitExceeded: true,
         });
         expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
     });
@@ -283,6 +301,7 @@ describe('resultFromAttachmentInfo', () => {
             statusCode: undefined,
             contentKind: 'pdf',
             pageCount: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+            pageLimitExceeded: true,
         });
         expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
     });
@@ -300,8 +319,24 @@ describe('resultFromAttachmentInfo', () => {
             statusCode: undefined,
             contentKind: 'epub',
             pageCount: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+            pageLimitExceeded: true,
         });
         expect(result.reason).toContain('EPUB has');
+        expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
+    });
+
+    it('blocks over-page-limit scanned PDFs for length and keeps their status code', () => {
+        const result = resultFromAttachmentInfo(attachmentInfo({
+            status: 'unreadable',
+            status_code: 'pdf_needs_ocr',
+            page_count: HARD_ATTACHMENT_LIMITS.maxPageCount + 1,
+        }), { canHandleOCRLocally: true });
+
+        expect(result).toMatchObject({
+            state: 'blocked',
+            statusCode: 'pdf_needs_ocr',
+            pageLimitExceeded: true,
+        });
         expect(result.reason).toContain(`exceeds the ${HARD_ATTACHMENT_LIMITS.maxPageCount}-page limit`);
     });
 
@@ -327,10 +362,22 @@ describe('resultFromAttachmentInfo', () => {
             severity: 'error',
             statusCode: 'pdf_needs_ocr',
         });
-        expect(result.reason).toContain('PDF requires OCR');
+        expect(result.reason).toContain('Select a model with vision support');
     });
 
-    it('promotes scanned PDFs to readable when local OCR is available', () => {
+    it.each([
+        ['off', 'This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.'],
+        ['not_available', 'This PDF is a scan without a text layer, and OCR is not available for it.'],
+        ['too_many_pages', 'This PDF is a scan without a text layer, and OCR is not available for it: it has 8 pages, more than the 5 pages OCR accepts.'],
+        ['failed', 'This PDF is a scan without a text layer, and OCR could not provide its text.'],
+    ] as const)('labels a scan by its OCR reason (%s)', (ocrReason, reason) => {
+        (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, ocrMaxPages: 5 };
+        const info = attachmentInfo({ status: 'unreadable', status_code: 'pdf_needs_ocr', ocr_reason: ocrReason, page_count: 8 });
+        expect(resultFromAttachmentInfo(info)).toMatchObject({ state: 'blocked', reason: 'This PDF is a scan without a text layer. Select a model with vision support to view its pages.' });
+        expect(resultFromAttachmentInfo(info, { canHandleOCRLocally: true })).toMatchObject({ state: 'unreadable', severity: 'info', reason, ocrMaxPages: 5 });
+    });
+
+    it('keeps scanned PDFs attachable, as pages only, when the setup can view pages', () => {
         const result = resultFromAttachmentInfo(attachmentInfo({
             status: 'unreadable',
             status_code: 'pdf_needs_ocr',
@@ -340,7 +387,8 @@ describe('resultFromAttachmentInfo', () => {
         });
 
         expect(result).toMatchObject({
-            state: 'readable',
+            state: 'unreadable',
+            severity: 'info',
             statusCode: 'pdf_needs_ocr',
         });
     });

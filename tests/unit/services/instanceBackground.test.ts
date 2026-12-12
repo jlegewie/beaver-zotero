@@ -119,9 +119,10 @@ describe("InstanceBackground", () => {
         service.reindex();
         expect(mocks.fulltext).toHaveBeenCalledTimes(lanesStarted);
         expect(mocks.cleanup).toHaveBeenCalledTimes(lanesStarted);
+        // The OCR lane outlives scope changes; its per-ticket gates follow them.
         expect(
             owner.backgroundExtractor.registerExecutor,
-        ).toHaveBeenCalledTimes(lanesStarted);
+        ).toHaveBeenCalledTimes(1);
         expect(mocks.stop).toHaveBeenCalledTimes(stopped + 1);
         expect(mocks.embedding).toHaveBeenLastCalledWith(
             [],
@@ -148,9 +149,27 @@ describe("InstanceBackground", () => {
         notify(snapshot);
         expect(mocks.embedding).toHaveBeenCalledTimes(1);
         expect(mocks.embedding.mock.calls[0][1]).toBe(true);
-        owner.hasOcrAccess = false;
+        owner.hasSearchIndexAccess = false;
         notify(snapshot);
         expect(mocks.embedding.mock.calls[1][1]).toBe(false);
+        await service.dispose();
+    });
+
+    it("keeps the OCR lane when cloud consent changes", async () => {
+        const service = new InstanceBackground();
+        service.start(owner.account);
+        notify(snapshot);
+        const registrations = owner.backgroundExtractor.registerExecutor.mock.calls.length;
+        expect(registrations).toBeGreaterThan(0);
+        // Consent covers both cloud features, so withdrawing it flips both.
+        owner.hasOcrAccess = false;
+        owner.hasSearchIndexAccess = false;
+        notify(snapshot);
+        const ocrRegistrations = (calls: any[][]) => calls.filter(([executor]) => executor.jobType === 'document_ocr').length;
+        expect(ocrRegistrations(owner.backgroundExtractor.registerExecutor.mock.calls)).toBe(1);
+        expect(owner.backgroundExtractor.unregisterExecutor.mock.calls
+            .filter(([jobType]: [string]) => jobType === 'document_ocr')).toHaveLength(0);
+        expect(registrations).toBeGreaterThan(0);
         await service.dispose();
     });
 

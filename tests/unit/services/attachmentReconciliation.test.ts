@@ -16,7 +16,7 @@ vi.mock('../../../src/services/documentExtraction/attachmentResolution', () => (
     getReadableContentKind: (item: any) => item.isRegularItem?.() ? null : mocks.kind, liveAttachmentContentKind: () => mocks.kind,
 }));
 vi.mock('../../../src/services/documentExtraction/attachmentSource', () => ({
-    resolveAttachmentFileSource: mocks.resolve, loadAttachmentData: vi.fn(),
+    resolveAttachmentFileSource: mocks.resolve, loadAttachmentData: vi.fn(), forgetRemoteFileMissing: vi.fn(),
 }));
 vi.mock('../../../src/services/documentExtractionCore', () => ({
     extractAndCacheDocument: mocks.extract, extractAndCacheEpubDocument: mocks.extract,
@@ -65,7 +65,7 @@ describe('attachment change reconciliation', () => {
         vi.stubGlobal('Zotero', { ...Zotero,
             __beaverShuttingDown: false,
             DB: { queryAsync: connection.queryAsync.bind(connection) },
-            Items: { getAsync: vi.fn(async () => item), getByLibraryAndKeyAsync: vi.fn(async () => item) },
+            Items: { getAsync: vi.fn(async () => item), getByLibraryAndKeyAsync: vi.fn(async () => item), loadDataTypes: vi.fn(async () => {}) },
             Libraries: { getAll: () => [] },
             Notifier: { registerObserver: vi.fn((value) => { observer = value; return 'watch'; }), unregisterObserver: vi.fn() },
             Beaver: { db, processingReconciler: reconciler, libraryScopeInitialized: true,
@@ -784,6 +784,51 @@ describe('attachment change reconciliation', () => {
         expect(mocks.invalidate).not.toHaveBeenCalled();
     });
 
+    describe('files skipped as too large', () => {
+        const MB = 1024 * 1024;
+
+        async function seedTooLarge(kind: 'pdf' | 'snapshot', sizeBytes: number) {
+            mocks.kind = kind;
+            mocks.stat.mockResolvedValue({ lastModified: 10, size: sizeBytes });
+            await db.ensureAttachmentProcessingState({ libraryId: 1, zoteroKey: item.key, itemId: 7, contentKind: kind });
+            await db.markAttachmentExtractFailure({ libraryId: 1, zoteroKey: item.key, status: 'skipped',
+                error: 'file_too_large', attemptedAt: 100,
+                extractionSource: (await observeAttachmentSource(item, kind))!.identity });
+        }
+
+        it('queues a file skipped under a lower ceiling once a deep check finds it fits, but not on item activity', async () => {
+            await seedTooLarge('pdf', 150 * MB);
+            await notify();
+            expect(await db.peekBackgroundJobs()).toEqual([]);
+            expect(await db.getAttachmentProcessingState(1, item.key))
+                .toMatchObject({ extractStatus: 'skipped', lastError: 'file_too_large' });
+
+            await deepCheck();
+            expect(await db.peekBackgroundJobs()).toHaveLength(1);
+            expect(await db.getAttachmentProcessingState(1, item.key))
+                .toMatchObject({ extractStatus: null, lastError: 'source_recheck' });
+            expect(mocks.invalidate).toHaveBeenCalledWith(1, item.key);
+        });
+
+        it('leaves a file that still exceeds the ceiling skipped without resetting it', async () => {
+            await seedTooLarge('pdf', 250 * MB);
+            mocks.resolve.mockResolvedValue({ kind: 'error', code: 'file_too_large', sizeMB: 250, maxMB: 200 });
+            const before = await db.getAttachmentProcessingState(1, item.key);
+            await deepCheck();
+            expect(await db.peekBackgroundJobs()).toEqual([]);
+            expect(await db.getAttachmentProcessingState(1, item.key)).toEqual(before);
+            expect(mocks.invalidate).not.toHaveBeenCalled();
+        });
+
+        it('keeps a snapshot over the snapshot ceiling skipped although it fits the file ceiling', async () => {
+            await seedTooLarge('snapshot', 60 * MB);
+            const before = await db.getAttachmentProcessingState(1, item.key);
+            await deepCheck();
+            expect(await db.peekBackgroundJobs()).toEqual([]);
+            expect(await db.getAttachmentProcessingState(1, item.key)).toEqual(before);
+        });
+    });
+
     it('retries a missing file when it becomes available, but not on repeated reads while missing', async () => {
         mocks.resolve.mockResolvedValue({ kind: 'error', code: 'file_missing' });
         await notify('add');
@@ -979,7 +1024,6 @@ describe('attachment change reconciliation', () => {
                 isTopLevelItem: () => true,
                 attachmentLinkMode: Zotero.Attachments.LINK_MODE_IMPORTED_URL,
                 getField: (field: string) => (field === 'url' ? 'beaver://table/my-table' : ''),
-                loadDataType: vi.fn(async () => {}),
             });
         }
 
@@ -987,7 +1031,7 @@ describe('attachment change reconciliation', () => {
             await seed(false);
             makeTable();
             await notify('modify');
-            expect(item.loadDataType).toHaveBeenCalledWith('itemData');
+            expect(Zotero.Items.loadDataTypes).toHaveBeenCalledWith([item], ['itemData']);
             expect(await db.getAttachmentProcessingState(1, item.key)).toBeNull();
             expect(mocks.invalidate).toHaveBeenCalledWith(1, item.key);
             // The only job is the cleanup of the table's earlier index membership.

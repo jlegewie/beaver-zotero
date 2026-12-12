@@ -349,12 +349,12 @@ export class InstanceAgentRuns {
     private readonly unseen: UnseenChatRecords;
 
     /** Creates each session's transport; its data provider runs the session's operations in `operationContext`. */
-    private readonly transport: (operationContext: () => OperationContext) => AgentService;
+    private readonly transport?: (operationContext: () => OperationContext) => AgentService;
 
     /** Optional overrides: where the unseen marks are stored (default: a preference) and how each session's transport is created. */
     constructor(options: { unseenStorage?: UnseenRecordStorage; transport?: (operationContext: () => OperationContext) => AgentService } = {}) {
         this.unseen = new UnseenChatRecords(options.unseenStorage);
-        this.transport = options.transport ?? ((operationContext) => new AgentService(undefined, createZoteroDataProvider({ operationContext })));
+        this.transport = options.transport;
     }
 
     /** Follow the account: runs end when it changes or a library leaves the searchable scope. */
@@ -872,9 +872,14 @@ export class InstanceAgentRuns {
         let entry: SessionEntry | null = null;
         const viewerOf = (windowId: string | null) =>
             windowId && entry?.holders.has(windowId) ? this.viewers.get(windowId) ?? null : null;
+        const operationContext = () => this.operationContext(entry!);
+        const transport = this.transport?.(operationContext) ?? new AgentService(undefined, createZoteroDataProvider({
+            operationContext,
+            onScanReadWithoutOcr: (scan) => entry?.session.host.scanReadWithoutOcr(scan),
+        }));
         const session = new RunSession(
             createStore(),
-            this.transport(() => this.operationContext(entry!)),
+            transport,
             createViewerRunHost({
                 viewers: () => (entry ? [...entry.holders].flatMap((holder) => this.viewers.get(holder) ?? []) : []),
                 origin: () => viewerOf(entry?.originWindowId ?? null),

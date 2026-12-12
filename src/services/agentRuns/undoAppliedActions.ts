@@ -23,7 +23,7 @@ import {
     isImportItemAgentAction,
     isManageCollectionsAgentAction,
     isManageTagsAgentAction,
-    isOrganizeItemsAgentAction,
+    isItemChangeAgentAction,
     isUndoable,
 } from '@beaver/agent-core/agents/agentActionTypes';
 import type { OperationContext } from '../agentDataProvider/operationContext';
@@ -48,7 +48,7 @@ export async function undoByOneOperation(action: AgentAction, run: RunOperation,
     else if (isEditNoteAgentAction(action)) await run('undoEditNoteAction', [action, noteContext()]);
     else if (isEditNoteBatchAgentAction(action)) await run('undoEditNoteBatchAction', [action]);
     else if (isCreateCollectionAgentAction(action)) await run('undoCreateCollectionAction', [action]);
-    else if (isOrganizeItemsAgentAction(action)) await run('undoOrganizeItemsAction', [action]);
+    else if (isItemChangeAgentAction(action)) await run('undoOrganizeItemsAction', [action]);
     else if (isManageTagsAgentAction(action)) await run('undoManageTagsAction', [action]);
     else if (isManageCollectionsAgentAction(action)) await run('undoManageCollectionsAction', [action]);
     else if (isCreateNoteAgentAction(action)) await run('undoCreateNoteAction', [action]);

@@ -53,6 +53,8 @@ export interface ShareableActionPayloadV1 {
     name?: string;
     id_model?: string;
     targets: ActionTargetType[];
+    /** Offered for item selections only when it acts on two or more items. */
+    multipleItems?: boolean;
     /** Clients this action supports, in the file format's own spelling (see
      *  CLIENT_ID_TO_FILE) — `string`, not `ActionClient`, because a file may
      *  legitimately name a client this build has never heard of. Absent → any
@@ -99,6 +101,7 @@ export const toShareableActionFile = (action: Action): ShareableActionFile => {
     if (action.id_model !== undefined) payload.id_model = action.id_model;
     if (action.category !== undefined) payload.category = action.category;
     if (action.argumentHint !== undefined) payload.argumentHint = action.argumentHint;
+    if (action.multipleItems) payload.multipleItems = true;
 
     return {
         kind: SHAREABLE_ACTION_KIND,
@@ -118,7 +121,7 @@ export const serializeAction = (action: Action): string =>
 // ---------------------------------------------------------------------------
 
 const VALID_TARGET_TYPES: ReadonlySet<string> = new Set([
-    'items', 'attachment', 'note', 'collection', 'global',
+    'items', 'attachment', 'note', 'table', 'collection', 'global',
 ]);
 
 /**
@@ -213,7 +216,8 @@ const parseV1: VersionParser = (envelope, currentClient) => {
         !isOptionalString(a.description) ||
         !isOptionalString(a.name) ||
         !isOptionalString(a.id_model) ||
-        !isOptionalString(a.argumentHint)
+        !isOptionalString(a.argumentHint) ||
+        (a.multipleItems !== undefined && typeof a.multipleItems !== 'boolean')
     ) {
         return { ok: false, error: 'The action has malformed fields.' };
     }
@@ -235,6 +239,7 @@ const parseV1: VersionParser = (envelope, currentClient) => {
     if (clients !== undefined) action.client = clients as ActionClient[];
     if (a.category !== undefined) action.category = a.category as ActionCategory;
     if (a.argumentHint !== undefined) action.argumentHint = a.argumentHint as string;
+    if (a.multipleItems === true) action.multipleItems = true;
 
     return { ok: true, action };
 };

@@ -9,6 +9,7 @@ import { TABLE_FILL_CHANGED_EVENT } from '@beaver/agent-core/protocol/tableFillP
 import { readTable } from '../artifacts/tableItemIdentity';
 import { tableFilesEditable } from '../artifacts/tableItemIdentity';
 import { readBackendDocument } from '../agentDataProvider/handleZoteroDocumentRequest';
+import type { FileDownloadBounds } from '../documentExtraction/fileDownload';
 import { checkLibraryExcluded, isLibrarySearchable } from '../agentDataProvider/utils';
 import { visitLibraryReferences } from '../artifacts/artifactProvider';
 import { MAX_PDF_TIMEOUT_SECONDS } from '../agentDataProvider/timeout';
@@ -23,6 +24,17 @@ import { tableFillApiClient } from './tableFillApi';
 const FILL_MAX_PAGES = 1500;
 /** The largest serialized document a fill sends, under the endpoint's body bound. */
 const FILL_MAX_PAYLOAD_BYTES = 60 * 1024 * 1024;
+
+/**
+ * How a fill downloads files that are not on this computer. A fill reads each
+ * planned row's document once, so its plan bounds the downloads; and since
+ * only the fill waits on its reads, a download may use a third of the read's
+ * deadline.
+ */
+const FILL_DOWNLOAD_BOUNDS: FileDownloadBounds = {
+    uncapped: true,
+    waitMs: 60_000,
+};
 
 /** The document request a fill extracts a row's document with. */
 export function fillDocumentRequest(documentId: string): WSZoteroDocumentRequest | null {
@@ -84,13 +96,27 @@ const deps: TableFillDeps = {
         });
         return sendable;
     },
-    readDocument: async (documentId) => {
+    readDocument: async (documentId, { compact, jobId, signal }) => {
         const request = fillDocumentRequest(documentId);
         if (!request) return { ok: false, code: 'library_unavailable' };
-        const read = await readBackendDocument(request);
+        // A read downloads a missing file the way an agent read does, from
+        // the job's own download budget. A stopped job starts no new rows, so
+        // no new downloads; a row in flight finishes, its download included.
+        // The stop does end a wait for a scan's OCR.
+        const read = await readBackendDocument(request, {
+            compact,
+            fileDownloadRunId: `table-fill-${jobId}`,
+            fileDownloadBounds: FILL_DOWNLOAD_BOUNDS,
+            waitSignals: [signal],
+        });
         return read.ok
             ? { ok: true, json: read.json, contentKind: read.contentKind }
-            : { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
+            : {
+                ok: false,
+                code: read.code,
+                ...(read.contentKind ? { contentKind: read.contentKind } : {}),
+                ...(read.ocrReason ? { ocrReason: read.ocrReason } : {}),
+            };
     },
     pricing: () => tableFillApiClient.pricing(),
     fill: (body, assertDispatch) => tableFillApiClient.fill(body, assertDispatch),

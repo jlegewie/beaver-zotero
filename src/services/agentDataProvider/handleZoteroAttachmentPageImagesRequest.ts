@@ -7,7 +7,14 @@
  * The Beaver agent is the primary agent that handles chat completions and tool execution.
  */
 
-import { isWorkerAbortError } from '../../beaver-extract/MuPDFWorkerClient';
+import {
+    prepareFileForRead,
+    readDownloadOptions,
+    withFileDownloadReport,
+    type AgentReadOptions,
+    type FileDownloadSlot,
+} from '../documentExtraction/fileDownload';
+import { isWorkerAbortError, markPdfBytesFixed } from '../../beaver-extract/MuPDFWorkerClient';
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -39,6 +46,8 @@ import {
     FileAccessDeniedError,
     classifyFileAccess,
     fileAccessDeniedMessage,
+    isRemoteFileMissingError,
+    remoteFileMissingMessage,
 } from '../documentExtraction/attachmentSource';
 import { ensurePageLabelsForResolution, resolvePageValue, InvalidPageValueError } from './pageLabelResolution';
 import { declaredPageLabelsFromMetadata, loadPageLabelsForMetadata } from '../documentExtraction/pageLabels';
@@ -49,16 +58,25 @@ import {
     createTimeoutController,
 } from './timeout';
 import { effectiveMaxFileSizeMB, effectiveMaxPageCount } from '@beaver/agent-core/transport/attachmentLimits';
-import { MAX_PAGE_IMAGE_DIMENSION, uint8ToBase64 } from '../images/imageProcessing';
+import { clampPageMaxDimension, uint8ToBase64 } from '../images/imageProcessing';
 
 /**
  * Handle zotero_attachment_page_images_request event.
  * Renders PDF attachment pages as images using the PDF extraction service.
  */
-export async function handleZoteroAttachmentPageImagesRequest(
-    request: WSZoteroAttachmentPageImagesRequest
+export function handleZoteroAttachmentPageImagesRequest(
+    request: WSZoteroAttachmentPageImagesRequest,
+    options: AgentReadOptions = {},
 ): Promise<WSZoteroAttachmentPageImagesResponse> {
-    const { attachment, pages, scale, dpi, format, jpeg_quality, prefer_page_labels, request_id, timeout_seconds } = request;
+    return withFileDownloadReport((slot) => handleZoteroAttachmentPageImagesRequestImpl(request, options, slot));
+}
+
+async function handleZoteroAttachmentPageImagesRequestImpl(
+    request: WSZoteroAttachmentPageImagesRequest,
+    options: AgentReadOptions,
+    downloadSlot: FileDownloadSlot,
+): Promise<WSZoteroAttachmentPageImagesResponse> {
+    const { attachment, pages, scale, dpi, format, jpeg_quality, max_width, max_height, prefer_page_labels, request_id, timeout_seconds } = request;
     const preflight = preflightZoteroAttachmentRequest(attachment, validateZoteroItemReference);
     const { responseAttachment, requestKey } = preflight;
     let errorKey = requestKey;
@@ -125,6 +143,20 @@ export async function handleZoteroAttachmentPageImagesRequest(
         }
         const { item: pdfItem, key: pdfKey } = resolveResult;
         errorKey = pdfKey;
+
+        // A file that is not on this computer may be downloaded into Zotero's
+        // storage for the read; otherwise the read reports why it is missing.
+        const preparation = await prepareFileForRead(pdfItem, {
+            contentKind: 'pdf',
+            fileLabel: 'PDF',
+            requestKey: pdfKey,
+            download: readDownloadOptions(options, signal),
+        });
+        throwIfTimedOut('file_download');
+        downloadSlot.report = preparation.fileDownload;
+        if (preparation.kind === 'error') {
+            return errorResponse(preparation.message, preparation.code);
+        }
 
         // 3. Get the file path — returns false if missing or nonexistent
         const rawFilePath = await pdfItem.getFilePathAsync();
@@ -250,12 +282,15 @@ export async function handleZoteroAttachmentPageImagesRequest(
         if (needsUpfrontPageCount) {
             if (!pdfData) {
                 try {
-                    pdfData = await classifyFileAccess(loadPdfData(pdfItem, effectiveFilePath, isRemoteOnly));
+                    pdfData = markPdfBytesFixed(await classifyFileAccess(loadPdfData(pdfItem, effectiveFilePath, isRemoteOnly)));
                     throwIfTimedOut('pdf_data_load_for_page_count');
                 } catch (error) {
                     if (!isRemoteOnly) throw error;
                     logger(`handleZoteroAttachmentPageImagesRequest: Remote download failed: ${error}`, 1);
                     throwIfTimedOut('remote_download_failed_response');
+                    if (isRemoteFileMissingError(error)) {
+                        return errorResponse(remoteFileMissingMessage('PDF', pdfKey), 'file_missing');
+                    }
                     return errorResponse(
                         `Failed to download PDF for ${pdfKey} from remote storage: ${error instanceof Error ? error.message : String(error)}`,
                         'download_failed'
@@ -352,6 +387,9 @@ export async function handleZoteroAttachmentPageImagesRequest(
                 if (!isRemoteOnly) throw error;
                 logger(`handleZoteroAttachmentPageImagesRequest: Remote download failed: ${error}`, 1);
                 throwIfTimedOut('remote_download_failed_response');
+                if (isRemoteFileMissingError(error)) {
+                    return errorResponse(remoteFileMissingMessage('PDF', pdfKey), 'file_missing');
+                }
                 return errorResponse(
                     `Failed to download PDF for ${pdfKey} from remote storage: ${error instanceof Error ? error.message : String(error)}`,
                     'download_failed'
@@ -375,7 +413,7 @@ export async function handleZoteroAttachmentPageImagesRequest(
             dpi: dpi ?? 0,
             format: format ?? 'png' as const,
             jpegQuality: jpeg_quality ?? 85,
-            maxDimension: MAX_PAGE_IMAGE_DIMENSION,
+            maxDimension: clampPageMaxDimension(max_width, max_height),
         };
 
         // 10. Render — fused metadata + render in one round-trip.

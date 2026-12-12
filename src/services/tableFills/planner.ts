@@ -15,15 +15,22 @@
 import {
     REFERENCE_COLUMN_ID,
     YEAR_COLUMN_ID,
-    isTitleAbstractOnly,
     questionHash,
     type Column,
     type Row,
     type TableSpec,
 } from '@beaver/agent-core/layouts/table';
 import { applyMutations, type UpdateRowMutation } from '@beaver/agent-core/layouts/tableMutations';
-import { NO_SOURCE, cellsToFill, selectedColumns, type FillSelection } from '@beaver/agent-core/layouts/tableFill';
+import {
+    NO_SOURCE,
+    cellsToFill,
+    filledWithoutDocument,
+    selectedColumns,
+    type FillSelection,
+} from '@beaver/agent-core/layouts/tableFill';
 import type { TableFillColumn, TableFillDocumentKind, TableFillRequest } from '@beaver/agent-core/protocol/tableFillProtocol';
+import type { NewRowDocument } from '@beaver/agent-core/layouts/tableUpdates';
+import type { OcrReason } from '@beaver/agent-core/types/zotero';
 
 /** The kinds the document rule picks, in order of preference. */
 export const DOCUMENT_KINDS = ['pdf', 'epub', 'snapshot'] as const;
@@ -45,9 +52,12 @@ export interface DocumentCandidate {
     kind: RowDocumentKind;
     /** Zotero's primary attachment of the item. */
     primary: boolean;
-    /** Its file is not on this computer, and Zotero cannot download it. */
+    /** Its file is not on this computer, and a read could neither read it remotely nor download it. */
     missing?: boolean;
 }
+
+/** What a lookup reads of a row: its id, and its item. */
+export type LookupRow = Pick<Row, 'id' | 'ref'>;
 
 /** What Zotero says about an item row, from metadata only. */
 export interface RowLookup {
@@ -84,6 +94,11 @@ export interface RowPlan {
     error?: string;
     reference: TableFillRequest['row']['reference'];
     abstract?: string;
+    /**
+     * Set by the service for the plan's summary: a row filled without a
+     * document that is read from one now, or a new item never filled.
+     */
+    update?: 'document_found' | 'new_item';
 }
 
 /** A column as the plan answers it. */
@@ -113,6 +128,11 @@ export interface PlannedFill {
  * attachment order wins a tie.
  */
 export function bestDocument(candidates: readonly DocumentCandidate[]): string | undefined {
+    return bestCandidate(candidates)?.id;
+}
+
+/** The candidate {@link bestDocument} picks. */
+function bestCandidate(candidates: readonly DocumentCandidate[]): DocumentCandidate | undefined {
     let best: DocumentCandidate | undefined;
     const rank = (c: DocumentCandidate): [number, number] => [c.primary ? 1 : 0, -DOCUMENT_KINDS.indexOf(c.kind as (typeof DOCUMENT_KINDS)[number])];
     for (const candidate of candidates) {
@@ -125,7 +145,7 @@ export function bestDocument(candidates: readonly DocumentCandidate[]): string |
         const [bp, bk] = rank(best);
         if (p > bp || (p === bp && k > bk)) best = candidate;
     }
-    return best?.id;
+    return best;
 }
 
 /**
@@ -144,7 +164,7 @@ export function rowsToLookUp(spec: TableSpec, selection: FillSelection, columns:
         return (
             initial.has(row.id) ||
             row.failure != null ||
-            (!row.documents?.length && columns.some((column) => isTitleAbstractOnly(row.cells[column.id])))
+            filledWithoutDocument(row, columns)
         );
     });
 }
@@ -169,6 +189,23 @@ export function documentChanges(rows: readonly Row[], lookups: ReadonlyMap<strin
         if (replacement !== undefined) changes.set(row.id, [replacement]);
     }
     return changes;
+}
+
+
+/**
+ * Of rows filled without a document (`filledWithoutDocument` selects them),
+ * those whose item now has one a fill would read: the document rule's pick,
+ * with its file here or downloadable. A row whose pick would fail to read is
+ * left out, since a fill would only record that failure.
+ */
+export function foundDocuments(rows: readonly LookupRow[], lookups: ReadonlyMap<string, RowLookup>): NewRowDocument[] {
+    const found: NewRowDocument[] = [];
+    for (const row of rows) {
+        const lookup = lookups.get(row.id);
+        const document = lookup && !lookup.error ? bestCandidate(lookup.documents) : undefined;
+        if (document && !document.missing) found.push({ row: row.id, document: document.id, kind: document.kind });
+    }
+    return found;
 }
 
 function text(value: unknown, max: number): string | undefined {
@@ -339,13 +376,24 @@ export function requestDocumentKind(kind: string | undefined): TableFillDocument
     return kind === 'pdf' || kind === 'epub' || kind === 'snapshot' || kind === 'text' ? kind : undefined;
 }
 
+/** The row failure for a scan, by why OCR gave no text. */
+const OCR_ROW_FAILURE_CODES: Record<OcrReason, string> = {
+    off: 'ocr_off',
+    not_available: 'ocr_unavailable',
+    too_many_pages: 'ocr_unavailable',
+    failed: 'ocr_failed',
+};
+
 /**
  * The row failure code for a document that could not be read. A missing text
- * layer is a PDF's failure; an EPUB or snapshot without text reads as having
- * no text.
+ * layer is a PDF's failure, named by why OCR gave no text when the read says;
+ * an EPUB or snapshot without text reads as having no text.
  */
-export function readFailureCode(code: string, contentKind: string | undefined): string {
-    if (code === 'no_text_layer') return contentKind === 'pdf' || contentKind === undefined ? code : 'no_text';
+export function readFailureCode(code: string, contentKind: string | undefined, ocrReason?: OcrReason): string {
+    if (code === 'no_text_layer') {
+        if (contentKind !== 'pdf' && contentKind !== undefined) return 'no_text';
+        return ocrReason ? OCR_ROW_FAILURE_CODES[ocrReason] : code;
+    }
     if (code === 'repeated_timeout') return 'timeout';
     return code;
 }

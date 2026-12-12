@@ -24,10 +24,11 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { questionHash, type Cell, type TableSpec } from '@beaver/agent-core/layouts/table';
+import { isFillableColumn, questionHash, type Cell, type TableSpec } from '@beaver/agent-core/layouts/table';
 import { applyMutations, type CellWrite, type SkippedCell, type TableMutation } from '@beaver/agent-core/layouts/tableMutations';
 import {
     cellsToFill,
+    filledWithoutDocument,
     pendingWork,
     rereadRows,
     retryableFailedRows,
@@ -55,12 +56,14 @@ import {
     type TableFillWriteRefusal,
 } from '@beaver/agent-core/protocol/tableFillProtocol';
 import type { Row } from '@beaver/agent-core/layouts/table';
+import type { OcrReason } from '@beaver/agent-core/types/zotero';
 import {
     buildPlan,
     readFailureCode,
     requestDocumentKind,
     rowsToLookUp,
     type DocumentUpdate,
+    type LookupRow,
     type PlannedColumn,
     type PlannedFill,
     type RowLookup,
@@ -68,6 +71,7 @@ import {
 } from './planner';
 import { classifyFillError, fillRequestBody, type SerializedFillDocument } from './tableFillApi';
 import { AgentTableFills } from './agentFill';
+import { createAbortController } from '../../utils/abortController';
 
 /** A table as the store returns it. */
 export interface TableFillTableRead {
@@ -83,14 +87,23 @@ export type TableFillCommitResult =
 /** A document read for the endpoint, or why it could not be read. */
 export type TableFillDocumentRead =
     | { ok: true; json: string; contentKind: string }
-    | { ok: false; code: string; contentKind?: string };
+    | { ok: false; code: string; contentKind?: string; ocrReason?: OcrReason };
+
+/** How a job reads a row's document. */
+export interface TableFillReadOptions {
+    compact?: boolean;
+    /** The job reading: its reads share one budget for downloading missing files. */
+    jobId: string;
+    /** Aborts when the job stops; it ends a wait for the document's OCR. */
+    signal?: AbortSignal;
+}
 
 /** Everything the service needs from Zotero, the store, the account and the network. */
 export interface TableFillDeps {
     readTable(target: TableFillTarget): Promise<TableFillTableRead>;
     /** Why the table cannot be written, or null. */
     writeRefusal(target: TableFillTarget): TableFillWriteRefusal | null;
-    lookupRows(rows: readonly Row[]): Promise<Map<string, RowLookup>>;
+    lookupRows(rows: readonly LookupRow[]): Promise<Map<string, RowLookup>>;
     /** Whether the row may be sent off the device (library exclusions). */
     rowSendable(row: Pick<Row, 'ref'>): boolean;
     /** Whether the document may be sent off the device (its library's exclusion). */
@@ -100,7 +113,7 @@ export interface TableFillDeps {
      * library Beaver may not read (item ids, citation tags, library refs).
      */
     contextSendable(value: unknown): boolean;
-    readDocument(documentId: string): Promise<TableFillDocumentRead>;
+    readDocument(documentId: string, options: TableFillReadOptions): Promise<TableFillDocumentRead>;
     pricing(): Promise<TableFillPricing>;
     fill(body: string, assertDispatch: () => void): Promise<TableFillResponse>;
     commit(
@@ -255,6 +268,8 @@ class FillJob {
     private unreported = 0;
     private balanceAtStart: number | null;
     private stopReason?: TableFillNotStartedReason;
+    /** Aborted by `stop()`, so a row's document read stops waiting for OCR. */
+    private readonly stopped = createAbortController();
     /**
      * Plugin shutdown abandoned the job. From then on it has no effect
      * outside itself: its shutdown flush saves the answers already queued,
@@ -528,8 +543,21 @@ class FillJob {
         // Reading the document is local and free; whether the row is still
         // wanted is decided after it, at the last moment before paying.
         const read =
-            planned.mode === 'document' && planned.document ? await this.deps.readDocument(planned.document.id) : null;
+            planned.mode === 'document' && planned.document
+                ? await this.deps.readDocument(planned.document.id, {
+                    compact: this.plan.summary.prices.supports_compact_payload === true,
+                    jobId: this.id,
+                    signal: this.stopped.signal,
+                })
+                : null;
         this.assertMaySend(planned);
+        // A stop cut the document's OCR wait short: the row stays not started
+        // rather than failing on a scan whose text is still being prepared.
+        if (read && !read.ok && read.code === 'no_text_layer' && read.contentKind === 'pdf'
+            && this.stopped.signal.aborted) {
+            this.addNotStarted(this.stopReason ?? 'stopped', 1);
+            return;
+        }
         const row = await this.stillWanted(planned);
         if (!row) {
             this.addNotStarted('changed', 1);
@@ -539,7 +567,7 @@ class FillJob {
         let document: SerializedFillDocument | undefined;
         if (read && row.document) {
             if (!read.ok) {
-                this.queueRowFailure(row, readFailureCode(read.code, read.contentKind ?? row.document.kind));
+                this.queueRowFailure(row, readFailureCode(read.code, read.contentKind ?? row.document.kind, read.ocrReason));
                 return;
             }
             const kind = requestDocumentKind(read.contentKind);
@@ -864,6 +892,7 @@ class FillJob {
     stop(reason: TableFillNotStartedReason = 'stopped'): void {
         if (this.state === 'done') return;
         if (!this.stopReason) this.stopReason = reason;
+        this.stopped.abort();
         if (this.state === 'running') this.state = 'stopping';
         this.addNotStarted(reason, this.queue.length);
         this.queue = [];
@@ -1020,7 +1049,9 @@ export class InstanceTableFills {
                 message: 'This table refers to items in a library Beaver cannot access, so it cannot be filled.',
             };
         // A row from an excluded library is never sent: it gets the failure.
+        // Each row read is then marked with what it takes in, for the summary.
         const byId = new Map(spec.rows.map((row) => [row.id, row]));
+        const fillable = spec.columns.filter(isFillableColumn);
         for (const row of planned.rows) {
             const tableRow = byId.get(row.row);
             const documentExcluded = row.mode === 'document' && row.document && !this.deps.documentSendable(row.document.id);
@@ -1030,6 +1061,12 @@ export class InstanceTableFills {
                 row.error = 'library_excluded';
                 delete row.document;
             }
+            // What the plan takes in, for its summary: a document found for a
+            // row filled without one, else a new item (never filled, no
+            // failure), whether or not it can be read.
+            if (tableRow && row.mode === 'document' && filledWithoutDocument(tableRow, fillable)) row.update = 'document_found';
+            else if (tableRow && !tableRow.failure && !fillable.some((column) => tableRow.cells[column.id] !== undefined))
+                row.update = 'new_item';
         }
         return {
             ok: true,
@@ -1097,6 +1134,8 @@ export class InstanceTableFills {
             cells: parts.cells,
             documents: count('document'),
             document_kinds: documentKinds(rows),
+            documents_found: rows.filter((row) => row.update === 'document_found').length,
+            new_rows: rows.filter((row) => row.update === 'new_item').length,
             title_abstract: count('metadata'),
             no_input: count('no_input'),
             unavailable: count('unavailable'),

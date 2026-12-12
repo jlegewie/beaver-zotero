@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
     counts: { responding: 0, needsInput: 0, newResponses: 0 },
     atCapacity: null as { working: number } | null,
     standalone: false,
+    dispatch: vi.fn(),
+    historyKindAtom: { name: 'historyKind' },
     setters: new Map<unknown, ReturnType<typeof vi.fn>>(),
     sendAtCapacityAtom: { name: 'sendAtCapacity' },
     isThreadListViewAtom: { name: 'isThreadListView' },
@@ -36,6 +38,8 @@ vi.mock('../../../react/atoms/runActivity', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     sendAtCapacityAtom: mocks.sendAtCapacityAtom,
 }));
+vi.mock('../../../react/atoms/historyKind', () => ({ historyKindAtom: mocks.historyKindAtom }));
+vi.mock('../../../react/events/eventManager', () => ({ eventManager: { dispatch: mocks.dispatch } }));
 vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.isThreadListViewAtom }));
 vi.mock('../../../react/atoms/windowLayout', () => ({ windowNavCollapsedAtom: mocks.windowNavCollapsedAtom }));
 vi.mock('../../../react/runtime/windowRuntime', () => ({
@@ -69,6 +73,7 @@ beforeEach(() => {
     mocks.atCapacity = null;
     mocks.standalone = false;
     mocks.setters.clear();
+    mocks.dispatch.mockClear();
 });
 afterEach(() => { act(() => root?.unmount()); container?.remove(); });
 
@@ -119,6 +124,7 @@ describe('the composer at the limit', () => {
         render(React.createElement(CapacityBar));
         expect(container.textContent).toContain('4 other chats are responding. Send once one finishes.');
         act(() => container.querySelector('button')!.click());
+        expect(mocks.setters.get(mocks.historyKindAtom)).toHaveBeenCalledWith('chats');
         expect(mocks.setters.get(mocks.isThreadListViewAtom)).toHaveBeenCalledWith(true);
     });
 
@@ -135,6 +141,8 @@ describe('the composer at the limit', () => {
         render(React.createElement(CapacityBar));
         expect(container.textContent).toContain('1 other chat is responding.');
         act(() => container.querySelector('button')!.click());
+        expect(mocks.setters.get(mocks.historyKindAtom)).toHaveBeenCalledWith('chats');
+        expect(mocks.dispatch).toHaveBeenCalledWith('showAllChats', {});
         expect(mocks.setters.get(mocks.windowNavCollapsedAtom)).toHaveBeenCalledWith(false);
     });
 });

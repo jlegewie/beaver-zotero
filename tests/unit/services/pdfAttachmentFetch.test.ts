@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchPdfAttachment, zoteroResolverSource } from '../../../src/services/pdfAttachmentFetch';
 import { LibraryMutations } from '../../../src/services/libraryMutations';
 import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
+import { CHALLENGE_COOLDOWN_MS, InstancePdfRecovery } from '../../../src/services/pdfRecovery/service';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/utils/systemTimers', () => ({ getSystemTimers: () => ({ setTimeout, clearTimeout }) }));
@@ -182,6 +183,80 @@ describe('failure diagnostics', () => {
             .resolves.toEqual({ attachment: null });
         expect(diagnostics.attempts()).toEqual([{ accessMethod: 'url', host: 'captcha.example', outcome: 'captcha_skipped' }]);
         expect(diagnostics.failureReason({ resolverCount: 1, threw: false })).toBe('captcha_skipped');
+    });
+
+    describe('a host that challenged a download', () => {
+        /** The recovery service, with a clock the test sets. */
+        const recovery = () => {
+            let now = 0;
+            const service = new InstancePdfRecovery({
+                generation: () => 1,
+                checkUrl: async () => null,
+                openCheck: () => { throw new Error('no window in this test'); },
+                fetch: async () => ({ status: 'failed', challenged: false }),
+                publish: () => {},
+                now: () => now,
+                delay: async () => {},
+            });
+            (Zotero as any).Beaver.pdfRecovery = service;
+            return { service, setNow: (value: number) => { now = value; } };
+        };
+        const challenge = { ...cloudflare403, xmlhttp: { ...cloudflare403.xmlhttp, responseURL: 'https://publisher.example/article/1' } };
+
+        it("is skipped by the next download's requests to it, and asked again after a while", async () => {
+            const { setNow } = recovery();
+            download.mockImplementation(driveEntries([
+                { method: 'url', url: 'https://publisher.example/article/1', error: challenge },
+            ]));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
+
+            const sent: string[] = [];
+            const steps = [
+                { method: 'url', url: 'https://publisher.example/article/2' },
+                { method: 'oa', url: 'https://repository.example/2.pdf', wins: true },
+            ];
+            download.mockImplementation(async (resolvers: unknown, path: string, options: any) => driveEntries(steps)(resolvers, path, {
+                ...options,
+                onBeforeRequest: async (url: string) => { await options.onBeforeRequest(url); sent.push(url); },
+            }));
+            const diagnostics = createPdfFetchDiagnostics();
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, diagnostics);
+            expect(sent).toEqual(['https://repository.example/2.pdf']);
+            expect(diagnostics.attempts()).toEqual([
+                { accessMethod: 'url', host: 'publisher.example', outcome: 'captcha_skipped' },
+                { accessMethod: 'oa', host: 'repository.example', outcome: 'ok' },
+            ]);
+            expect(diagnostics.challengedHosts()).toEqual(new Set(['publisher.example']));
+
+            sent.length = 0;
+            setNow(CHALLENGE_COOLDOWN_MS + 1);
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
+            expect(sent).toEqual(['https://publisher.example/article/2', 'https://repository.example/2.pdf']);
+        });
+
+        it('is told by the host the challenge came from, or else the URL that was asked for', async () => {
+            const { service } = recovery();
+            download.mockImplementation(driveEntries([
+                // Zotero's own word for a challenge its hidden browser met: no response.
+                { method: 'doi', url: 'https://checks.example/x', error: new Error('BrowserRequest: challenge page') },
+                { method: 'url', url: 'https://doi.org/10.1/x', error: challenge },
+            ]));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
+            expect(service.recentlyChallenged('https://checks.example/y')).toBe(true);
+            expect(service.recentlyChallenged('https://publisher.example/z')).toBe(true);
+            expect(service.recentlyChallenged('https://doi.org/10.1/y')).toBe(false);
+        });
+
+        it('is not marked by a refusal that is not a check', async () => {
+            const { service } = recovery();
+            download.mockImplementation(driveEntries([
+                { method: 'url', url: 'https://publisher.example/a', error: { message: 'HTTP 403', status: 403, xmlhttp: { getResponseHeader: () => null } } },
+                { method: 'url', url: 'https://other.example/a', error: { message: 'HTTP 429', status: 429, xmlhttp: { getResponseHeader: () => null } } },
+            ]));
+            await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics());
+            expect(service.recentlyChallenged('https://publisher.example/a')).toBe(false);
+            expect(service.recentlyChallenged('https://other.example/a')).toBe(false);
+        });
     });
 
     it('reports no_pdf_found when a page yields no file and Zotero moves on silently', async () => {

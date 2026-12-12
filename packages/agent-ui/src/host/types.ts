@@ -256,7 +256,8 @@ export interface ResolvedItemDisplay {
  * type icon.
  */
 export interface LinkedObject {
-    kind: 'item' | 'attachment' | 'note' | 'annotation' | 'collection';
+    /** `table` is a research table, which a client may store as an attachment. */
+    kind: 'item' | 'attachment' | 'note' | 'annotation' | 'collection' | 'table';
     /** Attachments only: the broad content kind ("pdf", "epub", "snapshot", …), when the client can say. */
     contentKind?: string;
 }

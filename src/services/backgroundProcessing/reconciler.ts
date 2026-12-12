@@ -7,12 +7,21 @@ import type { QueueDB } from '../backgroundQueue/jobExecutor';
 import { expectedExtractionSchemaVersion } from '../documentExtraction/shared/extractionSchemaVersions';
 import { getReadableContentKind } from '../documentExtraction/attachmentResolution';
 import { recordReadingOutcome } from '../documentExtraction/readingOutcome';
-import { loadAttachmentData, resolveAttachmentFileSource } from '../documentExtraction/attachmentSource';
+import {
+    forgetRemoteFileMissing,
+    loadAttachmentData,
+    resolveAttachmentFileSource,
+} from '../documentExtraction/attachmentSource';
 import {
     isLegacyRemoteIdentity,
     observeAttachmentSource,
     relocatedLocalIdentity,
+    type SourceObservation,
 } from '../documentExtraction/sourceObservation';
+import {
+    effectiveMaxFileSizeMB,
+    effectiveMaxSnapshotFileSizeMB,
+} from '@beaver/agent-core/transport/attachmentLimits';
 import {
     OCR_ENGINE_VERSION,
     OCR_PRIORITY_BACKFILL,
@@ -92,6 +101,27 @@ function hasRecoverableAvailabilityFailure(
         row.lastError === code || row.lastError!.startsWith(`${code}:`)
         // The OCR lane wraps its own load failures before recording them.
         || row.lastError!.includes(`: ${code}`));
+}
+
+/**
+ * True when a row was skipped because its local file exceeded the file-size
+ * ceiling, and the file now fits. The ceiling is a preference whose default can
+ * rise between versions, so a skip recorded under a lower one is retried by a
+ * deep pass. The file's own size is compared, as the reconciler and the
+ * background executor do; a reader that also counts other files in the
+ * attachment folder can still skip it, and the next deep pass tries again.
+ */
+function fitsRaisedSizeCeiling(
+    row: AttachmentProcessingStateRecord,
+    kind: ProcessableKind,
+    observation: SourceObservation | null,
+): boolean {
+    if (row.extractStatus !== 'skipped' || !row.lastError) return false;
+    if (row.lastError !== 'file_too_large' && !row.lastError.startsWith('file_too_large:')) return false;
+    const sizeBytes = observation?.signature?.size_bytes;
+    if (sizeBytes == null) return false;
+    const maxMB = kind === 'snapshot' ? effectiveMaxSnapshotFileSizeMB() : effectiveMaxFileSizeMB();
+    return sizeBytes / 1024 / 1024 <= maxMB;
 }
 
 
@@ -327,6 +357,7 @@ export class ReconcilerService {
                 const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.zoteroKey);
                 if (item && item.parentID) await Zotero.Items.getAsync(item.parentID);
                 if (!item || safeIsInTrash(item) !== false || !isBackgroundProcessingLibraryEnabled(ref.libraryId)) continue;
+                forgetRemoteFileMissing(ref.libraryId, ref.zoteroKey);
                 const kind = getReadableContentKind(item);
                 if (kind === 'text') {
                     const attemptedAt = Date.now();
@@ -734,7 +765,9 @@ export class ReconcilerService {
             }
             const unknown = observation && row.extractionSource == null && row.extractStatus !== null;
             const availabilityRetry = deepCheck && hasRecoverableAvailabilityFailure(row);
-            if (kindChanged || changed || legacyChanged || (deepCheck && unknown) || availabilityRetry) {
+            const sizeCeilingRetry = deepCheck && fitsRaisedSizeCeiling(row, kind, observation);
+            if (kindChanged || changed || legacyChanged || (deepCheck && unknown) || availabilityRetry
+                || sizeCeilingRetry) {
                 await Zotero.Beaver?.documentCache?.invalidate(item.libraryID, item.key);
                 await db.resetAttachmentExtraction(item.libraryID, item.key, 'source_recheck');
                 if (kindChanged || changed || legacyChanged) {

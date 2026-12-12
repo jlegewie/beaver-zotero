@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const { providerOptions, notify, loadThreadRunsMock } = vi.hoisted(() => ({
-    providerOptions: [] as Array<{ operationContext?: () => any }>,
+    providerOptions: [] as Array<{ operationContext?: () => any; onScanReadWithoutOcr?: RunViewer['scanReadWithoutOcr'] }>,
     loadThreadRunsMock: vi.fn(),
     notify: {
         notifyApprovalRequest: vi.fn(),
@@ -243,6 +243,25 @@ describe('the instance\'s run sessions', () => {
         expect(fresh.sessionId).not.toBe(first.sessionId);
         expect(runs.list().find((entry) => entry.sessionId === first.sessionId)?.viewers).toEqual(['window-2']);
         expect(chatSession(runs, 'thread-1')).toBe(first.sessionId);
+    });
+
+    it('reports a scan without OCR only to windows still showing the chat that read it', () => {
+        const first = viewer();
+        const second = viewer();
+        runs.attachWindow('window-1', first);
+        runs.attachWindow('window-2', second);
+        runs.open('window-1', 'thread-1');
+        runs.open('window-2', 'thread-1');
+        const report = providerOptions[0].onScanReadWithoutOcr!;
+        const scan = { runId: 'run-1', libraryId: 1, zoteroKey: 'PDF', reason: 'off', pageCount: 2 } as const;
+        report(scan);
+        expect(first.scanReadWithoutOcr).toHaveBeenCalledWith(scan);
+        expect(second.scanReadWithoutOcr).toHaveBeenCalledWith(scan);
+
+        runs.open('window-1', 'thread-2');
+        report({ ...scan, zoteroKey: 'NEXT' });
+        expect(first.scanReadWithoutOcr).toHaveBeenCalledOnce();
+        expect(second.scanReadWithoutOcr).toHaveBeenCalledTimes(2);
     });
 
     it('keeps a session with a run going when its window opens another chat, and ends it once the run is over', async () => {
@@ -3069,5 +3088,15 @@ describe('the host of a session', () => {
         expect(run.mock.calls.map((call) => call[0])).toEqual(['undoCreateNoteAction', 'undoEditNoteAction']);
         expect(run.mock.calls[0][2]).toMatchObject({ owner: 'run:s1' });
         expect(run.mock.calls[1][1][1]).toMatchObject({ threadId: 'thread-1', externalRefs: { ext: { library_id: 1, zotero_key: 'KEY' } } });
+    });
+
+    it('undoes an import that moved a library attachment through the import undo', async () => {
+        const host = hostFor([viewer()]);
+        const moved = { id: 'a3', action_type: 'create_parent_item', status: 'applied', proposed_data: {}, result_data: { zotero_key: 'ABCD1234', library_id: 1 } } as any;
+
+        await host.undoAppliedActions([moved]);
+
+        const run = beaver().libraryOperations.run as ReturnType<typeof vi.fn>;
+        expect(run.mock.calls.map((call) => call[0])).toEqual(['undoImportItemAction']);
     });
 });

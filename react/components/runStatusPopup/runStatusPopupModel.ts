@@ -132,6 +132,10 @@ export interface CompletedCard extends RunStatusCardBase {
     changes: string | null;
     /** Opens Beaver with the answer's changes card expanded. */
     onReviewChanges: () => void;
+    /** The import card's headline ("5 items imported"), or null when the answer imports nothing. */
+    imports: string | null;
+    /** Opens Beaver with the answer's import card expanded. */
+    onReviewImports: () => void;
 }
 
 /** What another chat's card says about it (`BackgroundCard`). */

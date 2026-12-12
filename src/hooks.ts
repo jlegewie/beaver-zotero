@@ -29,6 +29,7 @@ import { BeaverDB } from "./services/database";
 import { DocumentCache } from "./services/documentCache";
 import { createInstanceAccount } from './services/instanceAccount';
 import { createInstanceTableFills } from './services/tableFills';
+import { createInstancePdfRecovery } from './services/pdfRecovery';
 import { InstancePreferences } from './services/instancePreferences';
 import { registerBeaverProtocolHandler, unregisterBeaverProtocolHandler } from "./services/protocolHandler";
 import { BeaverUIFactory } from "./ui/ui";
@@ -55,6 +56,7 @@ import { initLocale } from "./utils/locale";
 import { clearPref, getPref, setPref } from "./utils/prefs";
 import { addPendingVersionNotification } from "./utils/versionNotificationPrefs";
 import { createZToolkit } from "./utils/ztoolkit";
+import { disposeBackendSockets } from "./runtime/realm";
 
 /** Timeout for individual async shutdown operations to prevent hangs. */
 const SHUTDOWN_TIMEOUT_MS = 3000;
@@ -84,6 +86,13 @@ function withShutdownTimeout<T>(
 function ensureDocumentRuntime(): void {
     addon.documents ??= new InstanceDocuments();
     configurePDFForBeaver({ onWorkerStartFailure: info => addon.runtime.publish('document-worker:failure', info) });
+}
+
+/** Close any check window and stop the PDF recovery jobs. */
+function disposePdfRecovery(): void {
+    const recovery = addon.pdfRecovery;
+    addon.pdfRecovery = undefined;
+    try { recovery?.dispose(); } catch (error) { ztoolkit.log(`disposePdfRecovery: ${error}`); }
 }
 
 function stopLocalIngress(): void {
@@ -177,11 +186,13 @@ function disposeAgentRuns(reason: string): void {
 
 /**
  * Let the writes in flight settle before runs end at a quit or shutdown:
- * the fill jobs stop and flush their last commits, which need the mutation
+ * PDF recovery stops, the fill jobs stop and flush their last commits, which need the mutation
  * queue, before the queue closes. Never throws. `endRuns` waits on this only
  * up to its deadline, so the runs may end while it is still settling.
  */
 async function settleWritesForShutdown(label: string): Promise<void> {
+    // No new PDF recovery download starts; its check windows close.
+    disposePdfRecovery();
     const fills = addon.tableFills;
     addon.tableFills = undefined;
     try {
@@ -513,6 +524,7 @@ async function onStartup() {
     addon.agentRuns ??= new InstanceAgentRuns();
     addon.agentRuns.start(addon.account);
     addon.tableFills ??= createInstanceTableFills();
+    addon.pdfRecovery ??= createInstancePdfRecovery();
     ztoolkit.log(`Plugin version: ${version}`);
 
     // -------- Initialize database --------
@@ -1259,6 +1271,10 @@ async function disposePlugin(): Promise<void> {
 
         addon.documentCache = undefined;
         await disposeAccountServices();
+        // Only here, after every run session has ended: closing the socket
+        // document ends any socket still open in it with "going away". A quit
+        // leaves them to end with the process.
+        disposeBackendSockets();
 
         await closePluginDatabase();
 

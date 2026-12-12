@@ -135,16 +135,17 @@ function $deleteTrailingQuery(length: number): void {
     }
 }
 
+/** Every pill whose action is in `actionIds`, in document order. Must be
+ *  called inside a read or update context. */
+function $findSlashCommands(actionIds: Set<string>): SlashCommandNode[] {
+    return $getRoot().getAllTextNodes()
+        .filter((node): node is SlashCommandNode => $isSlashCommandNode(node) && actionIds.has(node.getActionId()));
+}
+
 /** The first pill of `actionId` in document order, or null. Must be called
  *  inside a read or update context. */
 function $findSlashCommand(actionId: string): SlashCommandNode | null {
-    const pending: LexicalNode[] = [...$getRoot().getChildren()].reverse();
-    while (pending.length > 0) {
-        const node = pending.pop()!;
-        if ($isSlashCommandNode(node) && node.getActionId() === actionId) return node;
-        if ($isElementNode(node)) pending.push(...[...node.getChildren()].reverse());
-    }
-    return null;
+    return $findSlashCommands(new Set([actionId]))[0] ?? null;
 }
 
 /** Remove `node` unless it is or holds a pill; inside an element that holds
@@ -183,11 +184,10 @@ function $removeArgumentAfter(pill: SlashCommandNode): SlashCommandNode | null {
 
 /** Replace the argument of the first pill of `actionId` (see
  *  `$removeArgumentAfter`) with a space and `text` (whitespace collapsed to
- *  single spaces), caret after it, or `select` selected when `text` holds it.
- *  Returns null when no such pill exists, else whether the new text ends the
- *  content and whether `select` was selected. Must be called inside an
+ *  single spaces), caret after it. Returns null when no such pill exists,
+ *  else whether the new text ends the content. Must be called inside an
  *  update context. */
-function $setCommandArgument(actionId: string, text: string, select?: string): { atEnd: boolean; selected: boolean } | null {
+function $setCommandArgument(actionId: string, text: string): boolean | null {
     const pill = $findSlashCommand(actionId);
     if (!pill) return null;
     const next = $removeArgumentAfter(pill);
@@ -196,10 +196,8 @@ function $setCommandArgument(actionId: string, text: string, select?: string): {
     pill.insertAfter(tail);
     // A command right after on the same line keeps a space before it.
     if (next && next.is(tail.getNextSibling())) next.insertBefore($createTextNode(' '));
-    const start = select ? tail.getTextContent().indexOf(select) : -1;
-    if (select && start > 0) tail.select(start, start + select.length);
-    else tail.selectEnd();
-    return { atEnd: next === null, selected: start > 0 };
+    tail.selectEnd();
+    return next === null;
 }
 
 /** Remove every pill of `actionId` together with its argument (see
@@ -222,6 +220,63 @@ function $removeCommandsWithArguments(actionId: string): number {
     }
     if (removed > 0) $getRoot().selectEnd();
     return removed;
+}
+
+/** A pill node for `descriptor`. Two different actions whose titles collapse
+ *  to the same token get a numeric suffix, so the visible token (and the wire
+ *  `command` derived from it) stays unambiguous; repeated pills of the same
+ *  action keep the same token (deduped at send). Pills of `ignoreActionIds`
+ *  are about to be removed and do not count. Must be called inside an update
+ *  context. */
+function $createUniqueSlashCommandNode(descriptor: SlashCommandDescriptor, ignoreActionIds?: Set<string>): SlashCommandNode {
+    const existingPills = $collectSlashCommandDescriptors()
+        .filter(p => p.actionId !== descriptor.actionId && !ignoreActionIds?.has(p.actionId));
+    let commandName = descriptor.commandName;
+    let suffix = 2;
+    while (existingPills.some(p => p.commandName === commandName)) {
+        commandName = `${descriptor.commandName}-${suffix++}`;
+    }
+    return $createSlashCommandNode(
+        commandName,
+        descriptor.actionId,
+        descriptor.targetType,
+        descriptor.title,
+        descriptor.argumentHint,
+        descriptor.missing,
+        descriptor.persisted,
+    );
+}
+
+/** Remove a pill but not the text around it. The space that separated it from
+ *  the text after it goes too when nothing but whitespace (or the start of the
+ *  line) precedes it, so no double or leading space is left behind. Must be
+ *  called inside an update context. */
+function $removeSlashCommandKeepingText(pill: SlashCommandNode): void {
+    const previous = pill.getPreviousSibling();
+    const next = pill.getNextSibling();
+    pill.remove();
+    if (!$isTextNode(next) || $isSlashCommandNode(next)) return;
+    const separated = previous === null
+        || $isLineBreakNode(previous)
+        || ($isTextNode(previous) && !$isSlashCommandNode(previous) && /\s$/.test(previous.getTextContent()));
+    if (!separated) return;
+    const text = next.getTextContent();
+    if (!text.startsWith(' ')) return;
+    if (text.length > 1) next.setTextContent(text.slice(1));
+    else next.remove();
+}
+
+/** Put a pill of `descriptor` where the first pill of `actionIds` is, and
+ *  remove the other pills of those actions; the text around every one of them
+ *  stays. Returns false, changing nothing, when there is no such pill. Must
+ *  be called inside an update context. */
+function $replaceCommands(actionIds: Set<string>, descriptor: SlashCommandDescriptor): boolean {
+    const [first, ...rest] = $findSlashCommands(actionIds);
+    if (!first) return false;
+    first.replace($createUniqueSlashCommandNode(descriptor, actionIds));
+    for (const pill of rest) $removeSlashCommandKeepingText(pill);
+    $getRoot().selectEnd();
+    return true;
 }
 
 /** Build editor nodes for `text`, materializing known `/command` tokens as
@@ -396,17 +451,26 @@ export type LexicalEditorInputHandle = {
     /**
      * Sets the text after the first pill of `actionId`: its argument (what
      * follows it up to the next pill, or to the end) is replaced by a space
-     * and `text`, and the caret is left after it, or `select` (a part of
-     * `text`) is selected. Later commands and their text stay. Returns false,
-     * changing nothing, when the editor holds no pill for that action.
+     * and `text`, and the caret is left after it. Later commands and their
+     * text stay. Returns false, changing nothing, when the editor holds no
+     * pill for that action.
      */
-    setCommandArgument: (actionId: string, text: string, select?: string) => boolean;
+    setCommandArgument: (actionId: string, text: string) => boolean;
     /**
      * Removes every pill of `actionId`, each with its argument (what follows
      * it up to the next pill, or to the end). Other commands and their text
      * stay. Returns how many pills were removed; with none, nothing changes.
      */
     removeCommandsWithArguments: (actionId: string) => number;
+    /**
+     * Puts a pill of `descriptor` where the first pill of any of `actionIds`
+     * is, and removes the other pills of those actions. Unlike
+     * `removeCommandsWithArguments`, the text around them stays, so what the
+     * user typed for the old command now goes with the new one. Caret at the
+     * end. Returns false, changing nothing, when the editor holds no pill of
+     * those actions.
+     */
+    replaceCommands: (actionIds: string[], descriptor: SlashCommandDescriptor) => boolean;
     /** Returns the command pills currently in the editor, in document order. */
     getSlashCommands: () => SlashCommandDescriptor[];
     /**
@@ -628,21 +692,6 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
                             $deleteTrailingQuery(queryLength + 1); // +1 for the leading '/'
                         }
 
-                        // Resolve token collisions against pills already in the
-                        // editor: two different actions whose titles collapse to
-                        // the same token get a numeric suffix, so the visible
-                        // token (and the wire `command` derived from it) stays
-                        // unambiguous. Repeated pills of the SAME action keep
-                        // the same token (deduped at send).
-                        const existingPills = $collectSlashCommandDescriptors();
-                        let commandName = descriptor.commandName;
-                        let suffix = 2;
-                        while (existingPills.some(p =>
-                            p.commandName === commandName && p.actionId !== descriptor.actionId
-                        )) {
-                            commandName = `${descriptor.commandName}-${suffix++}`;
-                        }
-
                         // Separate the pill from preceding text when appending
                         // programmatically (the slash-menu flow already ends at
                         // the typed-`/` position, which follows whitespace).
@@ -652,15 +701,7 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
 
                         // Append the pill + a trailing space so the caret can
                         // continue typing after it.
-                        const slashNode = $createSlashCommandNode(
-                            commandName,
-                            descriptor.actionId,
-                            descriptor.targetType,
-                            descriptor.title,
-                            descriptor.argumentHint,
-                            descriptor.missing,
-                            descriptor.persisted,
-                        );
+                        const slashNode = $createUniqueSlashCommandNode(descriptor);
                         const spaceNode = $createTextNode(' ');
                         if (inPlace) {
                             const text = root.getTextContent();
@@ -711,22 +752,22 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
                     // PinnedCaretPlugin.
                     pinnedCaretRef.current = 'end';
                 },
-                setCommandArgument: (actionId, text, select) => {
+                setCommandArgument: (actionId, text) => {
                     // Null when the editor holds no pill for the action.
                     let pin: PinnedCaret | undefined;
                     // Discrete, so the edit is committed (and published to the
                     // parent's value and pills) before this returns.
                     editor.update(() => {
-                        const placed = $setCommandArgument(actionId, text, select);
-                        if (!placed) return;
-                        pin = placed.selected ? $getFlatSelectionOffsets() : placed.atEnd ? 'end' : null;
+                        const atEnd = $setCommandArgument(actionId, text);
+                        if (atEnd === null) return;
+                        pin = atEnd ? 'end' : null;
                     }, { discrete: true });
                     if (pin === undefined) return false;
                     selectionRepairGenerationRef.current++;
                     blurSelectionRef.current = null;
                     editor.focus(() => { /* noop */ }, { defaultSelection: 'rootEnd' });
                     // Pinned like a staged pill insert: the caret belongs after
-                    // the new text (or on the part selected in it), and the UI
+                    // the new text, and the UI
                     // churn around a programmatic edit can drop it elsewhere
                     // (see PinnedCaretPlugin). When a later command follows the
                     // text, the end of the content is not after it: clear any
@@ -743,6 +784,21 @@ const EditorApi = forwardRef<LexicalEditorInputHandle, {
                         removed = $removeCommandsWithArguments(actionId);
                     }, { discrete: true });
                     return removed;
+                },
+                replaceCommands: (actionIds, descriptor) => {
+                    let replaced = false;
+                    // Discrete, so the swap is committed (and published to the
+                    // parent's value and pills) before this returns.
+                    editor.update(() => {
+                        replaced = $replaceCommands(new Set(actionIds), descriptor);
+                    }, { discrete: true });
+                    if (!replaced) return false;
+                    selectionRepairGenerationRef.current++;
+                    blurSelectionRef.current = null;
+                    editor.focus(() => { /* noop */ }, { defaultSelection: 'rootEnd' });
+                    // Pinned like a staged pill insert (see insertSlashCommand).
+                    pinnedCaretRef.current = 'end';
+                    return true;
                 },
                 getSlashCommands: () => {
                     let result: SlashCommandDescriptor[] = [];
@@ -847,15 +903,17 @@ const PlainTextSync: React.FC<{
             text = $getRoot().getTextContent();
             currentPills = $collectSlashCommandDescriptors();
         });
-        // Pills can only change together with the text (they ARE text), so a
-        // single text-echo guard covers both emissions.
-        if (text === lastEmitted.current) return;
-        lastEmitted.current = text;
-        onChange(text);
-        if (onPillsChange && (
-            lastEmittedPills.current === null ||
-            !slashDescriptorsEqual(currentPills, lastEmittedPills.current)
-        )) {
+        // Pills usually change together with the text (they ARE text), but
+        // `replaceCommands` can swap a pill for another action's with the same
+        // token, which changes the pills alone.
+        const pillsChanged = lastEmittedPills.current !== null
+            && !slashDescriptorsEqual(currentPills, lastEmittedPills.current);
+        if (text === lastEmitted.current && !pillsChanged) return;
+        if (text !== lastEmitted.current) {
+            lastEmitted.current = text;
+            onChange(text);
+        }
+        if (onPillsChange && (lastEmittedPills.current === null || pillsChanged)) {
             lastEmittedPills.current = currentPills;
             onPillsChange(currentPills);
         }
@@ -2140,14 +2198,13 @@ const BlurSelectionSnapshotPlugin: React.FC<{
     return null;
 };
 
-/** Where PinnedCaretPlugin holds the caret: the end of the content, a
- *  selection, or nowhere (not pinned). */
-type PinnedCaret = 'end' | LexicalSelectionOffsets | null;
+/** Where PinnedCaretPlugin holds the caret: the end of the content, or
+ *  nowhere (not pinned). */
+type PinnedCaret = 'end' | null;
 
 /**
- * Keeps the caret pinned after a programmatic /command pill insert, until the
- * user interacts with the editor: at the end of the content, or on the part of
- * the text `setCommandArgument` selected.
+ * Keeps the caret pinned at the end of the content after a programmatic
+ * /command pill insert, until the user interacts with the editor.
  *
  * A staged pill always ends as "pill + space" with the caret at the very end
  * (`/action |`). But the insert is followed by heavy UI churn — the sidebar
@@ -2200,7 +2257,7 @@ const PinnedCaretPlugin: React.FC<{
                 let target = { anchor: 0, focus: 0 };
                 editor.getEditorState().read(() => {
                     const textLength = $getRoot().getTextContent().length;
-                    target = pinned === 'end' ? { anchor: textLength, focus: textLength } : pinned;
+                    target = { anchor: textLength, focus: textLength };
                 });
                 const live = getDomFlatSelectionOffsets(root, sel);
                 if (live && live.anchor === target.anchor && live.focus === target.focus) return;
@@ -2373,9 +2430,8 @@ export const LexicalEditorInput = forwardRef<LexicalEditorInputHandle, LexicalEd
 
         // Set after a programmatic /command pill insert, until the first user
         // interaction: while set, PinnedCaretPlugin holds the caret at the
-        // end of the content ("/action |"), or on the text an example selected,
-        // against chrome-document selection resets. Written by EditorApi, read
-        // by PinnedCaretPlugin.
+        // end of the content ("/action |") against chrome-document selection
+        // resets. Written by EditorApi, read by PinnedCaretPlugin.
         const pinnedCaretRef = useRef<PinnedCaret>(null);
 
         // The editor state's selection offsets captured at the last element

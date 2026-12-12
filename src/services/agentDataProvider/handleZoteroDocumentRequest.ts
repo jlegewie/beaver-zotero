@@ -13,22 +13,26 @@ import {
     WSZoteroDocumentRequest,
     WSZoteroDocumentResponse,
 } from '@beaver/agent-core/protocol/agentProtocol';
-import type { ServedAttachmentDiagnostics, WSDocumentTimings, ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
+import type { ServedAttachmentDiagnostics, WSDocumentTimings, WSFileDownloadReport, ZoteroDocumentErrorCode } from '@beaver/agent-core/protocol/agentProtocol';
 import type { AttachmentStub, ItemStub } from '@beaver/agent-core/types/zotero';
 import {
     extractAndCacheEpubDocument,
     extractAndCacheResolvedPdfDocument,
     extractAndCacheSnapshotDocument,
+    readCachedRemoteDocument,
+    type ExtractAndCacheResult,
     type PdfDocumentTimings,
 } from '../documentExtractionCore';
+import { ocrReadWaitMs, prepareScanForRead } from '../ocr/ocrOnRead';
 import {
     extractTextDocument,
     fileAccessDeniedMessage,
     loadAttachmentData,
+    remoteFileMissingMessage,
     resolveToReadableAttachment,
     resolveAttachmentFileSource,
 } from '../documentExtraction';
-import { readableToExtractKind, type ExtractContentKind, type ReadableContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
+import { readableToExtractKind, type ExtractContentKind, type ReadableContentKind, type OcrReason } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import type { DocumentExtractResult } from '@beaver/agent-core/extract/document/shared/documentExtractResult';
 import { toBackendDocumentPayload } from '../documentExtraction/backendDocumentPayload';
 import {
@@ -57,6 +61,13 @@ import { EXTERNAL_LIBRARY_ID, resolveExternalFile } from '../externalFiles';
 // stored-table subsystem (see its module comment); `tableItem`/`tableStore`
 // must never be imported from here.
 import { isTableAttachment } from '../artifacts/tableItemIdentity';
+import {
+    fileLabelForKind,
+    prepareFileForRead,
+    readDownloadOptions,
+    type AgentReadOptions,
+    type FileReadPreparation,
+} from '../documentExtraction/fileDownload';
 import { effectiveMaxFileSizeMB } from '@beaver/agent-core/transport/attachmentLimits';
 import { withWorkerDiagnostics } from './workerDiagnostics';
 import type { ExternalFileRecord } from '../database';
@@ -70,8 +81,15 @@ import {
     type PreparedJsonMessage,
 } from '@beaver/agent-core/transport/preparedJsonMessage';
 
-export interface ZoteroDocumentRequestOptions {
+export interface ZoteroDocumentRequestOptions extends AgentReadOptions {
     responseMode?: 'object' | 'websocket';
+    /** Strip backend-derivable fields from structured documents (when backend advertises support). */
+    compact?: boolean;
+    /**
+     * Signals that end a wait for OCR of a scan (the request's cancellation,
+     * a stopped run). They stop the wait, not the OCR job.
+     */
+    waitSignals?: (AbortSignal | undefined)[];
 }
 
 type DocumentErrorResponse = (
@@ -80,6 +98,13 @@ type DocumentErrorResponse = (
     total_pages?: number | null,
     content_kind?: ExtractContentKind,
 ) => WSZoteroDocumentResponse;
+
+/** A PDF read that found a scan without a text layer. */
+function isScanResult(result: ExtractAndCacheResult): result is Extract<ExtractAndCacheResult, { kind: 'cached_error' | 'response_error' }> {
+    return (result.kind === 'cached_error' || result.kind === 'response_error')
+        && result.code === 'no_text_layer'
+        && result.resolvedAttachment !== null;
+}
 
 const PDF_CONTENT_KIND_INSERT = '"content_kind":"pdf",';
 
@@ -182,7 +207,7 @@ function buildDocumentSuccessResponse(
     if (options.responseMode !== 'websocket') {
         return guardPayloadSize(request, { ...envelope, result: document }, totalPages, contentKind, errorResponse);
     }
-    const resultJson = JSON.stringify(toBackendDocumentPayload(document));
+    const resultJson = JSON.stringify(toBackendDocumentPayload(document, { compact: options.compact === true }));
     const oversized = guardSerializedPayloadSize(
         request,
         new TextEncoder().encode(resultJson).byteLength,
@@ -378,6 +403,7 @@ async function settleWithinBudget<T>(pending: Promise<T | null>, budgetMs: numbe
  */
 export function handleZoteroDocumentRequest(
     request: WSZoteroDocumentRequest,
+    options?: ZoteroDocumentRequestOptions & { responseMode?: 'object' },
 ): Promise<WSZoteroDocumentResponse>;
 export function handleZoteroDocumentRequest(
     request: WSZoteroDocumentRequest,
@@ -410,6 +436,11 @@ export async function handleZoteroDocumentRequest(
         return diagnostics ? { attachment_diagnostics: diagnostics } : {};
     };
 
+    // Set when the read downloaded (or tried to download) a missing file.
+    let fileDownload: WSFileDownloadReport | undefined;
+    const fileDownloadField = (): { file_download?: WSFileDownloadReport } =>
+        (fileDownload ? { file_download: fileDownload } : {});
+
     const errorResponse = (
         error: string,
         error_code: ZoteroDocumentErrorCode,
@@ -422,6 +453,7 @@ export async function handleZoteroDocumentRequest(
         ...(content_kind ? { content_kind } : {}),
         ...(parentItem ? { parent_item: parentItem } : {}),
         ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+        ...fileDownloadField(),
         total_pages,
         error,
         error_code,
@@ -530,6 +562,47 @@ export async function handleZoteroDocumentRequest(
             logger(`handleZoteroDocumentRequest: parent stub failed for ${resolvedKey}: ${error}`, 1);
         }
 
+        // An EPUB that is not on this computer is served from the extraction
+        // cached for its remote copy, without downloading the file. Snapshots
+        // are not: remote storage keeps a snapshot as a ZIP archive, which the
+        // in-memory download does not unpack, so that extraction is not the page.
+        const cachedRemote = contentKind === 'epub'
+            ? await withRequestDeadline(
+                readCachedRemoteDocument({
+                    source: { kind: 'zotero', item: resolvedItem },
+                    contentKind,
+                    resolvedKey,
+                    contentType,
+                    maxPages: max_pages ?? null,
+                    externalAbortSignal: timeout.signal,
+                }),
+                'remote_cache_lookup',
+            )
+            : null;
+
+        // Otherwise a file that is not on this computer is downloaded into
+        // Zotero's storage when the read needs it there and may download it;
+        // failing that, the read reports why the file is missing.
+        const extractKind = readableToExtractKind(contentKind);
+        const preparation: FileReadPreparation = !extractKind || cachedRemote ? { kind: 'ready' } : await withRequestDeadline(
+            prepareFileForRead(resolvedItem, {
+                contentKind,
+                fileLabel: fileLabelForKind(contentKind),
+                requestKey: resolvedKey,
+                download: readDownloadOptions(options, timeout.signal),
+            }),
+            'file_download',
+        );
+        fileDownload = preparation.fileDownload;
+        if (preparation.kind === 'error') {
+            // A download still running or refused by the run's cap says nothing about the file.
+            const outcome = preparation.fileDownload?.outcome;
+            if (outcome !== 'timed_out' && outcome !== 'limit_reached') {
+                await recordReadingOutcome(resolvedItem, contentKind, { kind: 'response_error', code: preparation.code }, Date.now());
+            }
+            return errorResponse(preparation.message, preparation.code, null, extractKind);
+        }
+
         if (contentKind === 'text') {
             const attemptedAt = Date.now();
             const source = await resolveAttachmentFileSource({
@@ -584,6 +657,14 @@ export async function handleZoteroDocumentRequest(
                         'text',
                     );
                 }
+                if (data.code === 'download_failed' && data.permanent) {
+                    return errorResponse(
+                        remoteFileMissingMessage('text', resolvedKey),
+                        'file_missing',
+                        null,
+                        'text',
+                    );
+                }
                 if (data.code === 'download_failed') {
                     return errorResponse(
                         `Failed to download attachment ${resolvedKey} from remote storage.`,
@@ -628,12 +709,13 @@ export async function handleZoteroDocumentRequest(
                 result,
                 ...(parentItem ? { parent_item: parentItem } : {}),
                 ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                ...fileDownloadField(),
                 ...(await diagnosticsField()),
             }, null, 'text', errorResponse);
         }
 
         if (contentKind === 'epub') {
-            const result = await withRequestDeadline(
+            const result = cachedRemote?.contentKind === 'epub' ? cachedRemote.result : await withRequestDeadline(
                 extractAndCacheEpubDocument({
                     source: { kind: 'zotero', item: resolvedItem },
                     resolvedKey,
@@ -662,6 +744,7 @@ export async function handleZoteroDocumentRequest(
                     content_kind: 'epub',
                     ...(parentItem ? { parent_item: parentItem } : {}),
                     ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                    ...fileDownloadField(),
                     ...(await diagnosticsField()),
                 }, result.document, null, 'epub', errorResponse);
             }
@@ -699,6 +782,7 @@ export async function handleZoteroDocumentRequest(
                     content_kind: 'snapshot',
                     ...(parentItem ? { parent_item: parentItem } : {}),
                     ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                    ...fileDownloadField(),
                     ...(await diagnosticsField()),
                 }, result.document, null, 'snapshot', errorResponse);
             }
@@ -716,7 +800,7 @@ export async function handleZoteroDocumentRequest(
             );
         }
 
-        const result = await extractAndCacheResolvedPdfDocument({
+        const extractPdf = () => extractAndCacheResolvedPdfDocument({
             source: { kind: 'zotero', item: resolvedItem },
             resolvedKey,
             contentType,
@@ -726,9 +810,40 @@ export async function handleZoteroDocumentRequest(
             workerName: 'hot',
             externalAbortSignal: timeout.signal,
             onRemoteDownloadFailure: notifyRemoteDownloadFailure,
-            serializedResult: options.responseMode === 'websocket',
+            serializedResult: options.responseMode === 'websocket' && !(options.compact && mode === 'structured'),
             schemaVersion: request.schema_version,
         });
+        let result = await extractPdf();
+
+        // A scan: start OCR and wait for it, holding no worker while waiting,
+        // then serve the prepared text. With `ocr_wait: 'handoff'` the backend
+        // waits outside this request instead; with `none` nobody waits; an
+        // older backend (no `ocr_wait`) waits here, within the deadline.
+        let ocrReason: OcrReason | null = null;
+        if (isScanResult(result)) {
+            // The OCR text is cached at the current schema version only.
+            const currentVersion = isCurrentExtractionSchemaVersion('pdf', request.schema_version);
+            const handoff = request.ocr_wait === 'handoff' && currentVersion;
+            const preparation = await prepareScanForRead({
+                item: resolvedItem,
+                pageCount: result.pageCount,
+                // In-request wait, or the bound on confirming a hand-off.
+                waitMs: currentVersion && (!request.ocr_wait || handoff)
+                    ? ocrReadWaitMs({ startedAt: requestStartedAt, timeoutSeconds: timeout.timeoutSeconds })
+                    : 0,
+                signals: [timeout.signal, ...(options.waitSignals ?? [])],
+                handoff,
+                afterHandoff: request.ocr_wait === 'none',
+            });
+            if (preparation.pendingJobId) {
+                return {
+                    ...errorResponse(result.message, 'ocr_pending', result.pageCount, 'pdf'),
+                    ocr_job_id: preparation.pendingJobId,
+                };
+            }
+            ocrReason = preparation.ocrReason;
+            if (preparation.reread) result = await extractPdf();
+        }
 
         if (result.kind === 'ok') {
             if (result.cached) {
@@ -748,6 +863,7 @@ export async function handleZoteroDocumentRequest(
                 content_kind: 'pdf',
                 ...(parentItem ? { parent_item: parentItem } : {}),
                 ...(servedAttachment ? { served_attachment: servedAttachment } : {}),
+                ...fileDownloadField(),
                 ...diagnostics,
                 ...documentTimingsField(result.timings, requestStartedAt, diagnosticsWaitMs),
             };
@@ -822,7 +938,19 @@ export async function handleZoteroDocumentRequest(
 
         const contentKindOnError = result.contentKind
             ?? (result.resolvedAttachment && result.code !== 'unsupported_type' ? 'pdf' : undefined);
-        return errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
+        if (result.code === 'download_failed' && result.permanent) {
+            // The extraction core keeps `download_failed` for background
+            // processing; for the agent, a 404 means the file is missing.
+            return errorResponse(
+                remoteFileMissingMessage('PDF', resolvedKey),
+                'file_missing',
+                result.pageCount,
+                contentKindOnError,
+            );
+        }
+        const response = errorResponse(result.message, result.code, result.pageCount, contentKindOnError);
+        // The backend renders why a scan has no text from its reason.
+        return ocrReason && isScanResult(result) ? { ...response, ocr_reason: ocrReason } : response;
     } catch (error) {
         // No worker snapshot here: this catch also covers non-PDF document
         // paths (EPUB, snapshot, text) and pre-dispatch phases, where worker
@@ -855,19 +983,24 @@ export type BackendDocumentRead =
           code: ZoteroDocumentErrorCode;
           message: string;
           contentKind?: ExtractContentKind;
+          /** Why a scan has no text (`no_text_layer`). */
+          ocrReason?: OcrReason;
       };
 
 /**
- * Extracts a document for the backend: the payload the chat socket sends for
- * `zotero_document_request`, with the same resolution, cache, citation level,
- * page and size limits, returned as serialized JSON rather than wrapped in a
- * socket message. Callers that post a document over HTTP (a table fill) use
- * it so the backend reads exactly what the chat path would have sent.
+ * Extracts a document for the backend using the same resolution, cache,
+ * citation level, page and size limits as `zotero_document_request`, returned
+ * as serialized JSON rather than wrapped in a socket message. Callers that
+ * post a document over HTTP (such as table fills) use this shared extraction
+ * path and may opt into compact structured encoding when the backend
+ * advertises support. A read downloads a missing file only with
+ * `fileDownloadRunId`, as an agent read does.
  */
 export async function readBackendDocument(
     request: WSZoteroDocumentRequest,
+    options: Omit<ZoteroDocumentRequestOptions, 'responseMode'> = {},
 ): Promise<BackendDocumentRead> {
-    const response = await handleZoteroDocumentRequest(request, { responseMode: 'websocket' });
+    const response = await handleZoteroDocumentRequest(request, { ...options, responseMode: 'websocket' });
     if (isPreparedJsonMessage(response)) {
         const envelope = preparedJsonEnvelope(response) as Omit<WSZoteroDocumentResponse, 'result'>;
         const json = response.rawFields.result;
@@ -882,6 +1015,7 @@ export async function readBackendDocument(
             code: response.error_code ?? 'extraction_failed',
             message: response.error ?? 'The document response carried no result.',
             ...(response.content_kind ? { contentKind: response.content_kind } : {}),
+            ...(response.ocr_reason ? { ocrReason: response.ocr_reason } : {}),
         };
     }
     return {
@@ -1050,7 +1184,7 @@ async function handleExternalFileDocumentRequest(
             timeoutSeconds: timeout_seconds ?? 0,
             workerName: 'hot',
             externalAbortSignal: timeout.signal,
-            serializedResult: options.responseMode === 'websocket',
+            serializedResult: options.responseMode === 'websocket' && !(options.compact && mode === 'structured'),
             schemaVersion: request.schema_version,
         });
 

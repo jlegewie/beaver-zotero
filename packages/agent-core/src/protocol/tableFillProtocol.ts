@@ -24,6 +24,8 @@ export interface TableFillPricing {
     document: number;
     /** A row answered from its title and abstract. */
     title_abstract: number;
+    /** Backend accepts compact structured document payloads. */
+    supports_compact_payload?: boolean;
 }
 
 /** The kinds of document a row is read from. */
@@ -134,6 +136,13 @@ export interface TableFillPlanSummary {
     documents: number;
     /** Of those, by the document's kind where the plan knows it. */
     document_kinds: Partial<Record<"pdf" | "epub" | "snapshot" | "text" | "other", number>>;
+    /**
+     * Of those, rows filled without a document before, whose item has one
+     * now: the plan reads them from it. Absent ⇒ none.
+     */
+    documents_found?: number;
+    /** Rows the plan reads that were never filled: new items. Absent ⇒ none. */
+    new_rows?: number;
     /** Rows answered from title and abstract. */
     title_abstract: number;
     /** Rows with neither: they get a row failure and cost nothing. */

@@ -19,6 +19,7 @@ import { ItemImportService } from './services/itemImport/service';
 import { InstanceExport } from './services/export/instanceExport';
 import { InstanceImages } from './services/images/instanceImages';
 import { NotePreviews } from './services/notePreviews';
+import { OcrCompletionSignals } from './services/ocr/ocrCompletion';
 import { AIProvider } from "./services/OpenAIProvider";
 import { createSyncPauseService } from './services/syncPause';
 import { createZToolkit } from "./utils/ztoolkit";
@@ -35,6 +36,7 @@ class Addon {
     public preferences?: import("./services/instancePreferences").InstancePreferences;
     public account?: import("./services/instanceAccount").InstanceAccount;
     public tableFills?: import("./services/tableFills/service").InstanceTableFills;
+    public pdfRecovery?: import("./services/pdfRecovery/service").InstancePdfRecovery;
     public agentRuns?: import("./services/agentRuns/registry").InstanceAgentRuns;
     public notePreviews = new NotePreviews();
     public syncPause = createSyncPauseService();
@@ -56,6 +58,8 @@ class Addon {
     public exporter = new InstanceExport();
     public images = new InstanceImages();
     public runtime = new BeaverInstance();
+    /** Remote attachment files recently reported missing (404); see attachmentSource.ts. */
+    public remoteMissingFiles = new Map<string, number>();
     public data: {
         alive: boolean;
         config: typeof config;
@@ -80,8 +84,16 @@ class Addon {
     public processingReconciler?: ReconcilerService;
     public newItemWatcher?: NewItemWatcher;
     public pluginVersion?: typeof version;
-    /** Instance-owned OCR entitlement */
+    /** Gates background OCR, which is off: always false. */
     public hasOcrAccess: boolean = false;
+    /** Backend OCR entitlement. */
+    public hasOcrEntitlement: boolean = false;
+    /** The user accepted the OCR upload consent (stored on the backend). */
+    public ocrConsented: boolean = false;
+    /** Most pages a scan may have for OCR, with or without the entitlement; null while OCR isn't offered. */
+    public ocrMaxPages: number | null = null;
+    /** Completion signals for attachments' OCR jobs, which reads wait on. */
+    public readonly ocrCompletions = new OcrCompletionSignals();
     /** Instance-owned cloud search-index entitlement */
     public hasSearchIndexAccess: boolean = false;
     public searchableLibraryIds: number[] = [];

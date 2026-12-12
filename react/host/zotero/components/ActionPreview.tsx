@@ -2,9 +2,11 @@ import { MergeItemsPreview } from './MergeItemsPreview';
 import React, { useEffect, useState } from 'react';
 import type { AgentAction } from '../../../agents/agentActions';
 import type { OrganizeItemsResultData } from '@beaver/agent-core/types/agentActions/base';
+import { isImportActionType } from '@beaver/agent-core/agents/agentActionTypes';
 import { EditMetadataPreview } from './EditMetadataPreview';
 import { CreateCollectionPreview } from './CreateCollectionPreview';
 import { OrganizeItemsPreview } from './OrganizeItemsPreview';
+import { ItemEditsActionPreview } from './ItemEditsActionPreview';
 import { CreateItemsPreview } from './CreateItemsPreview';
 import { ImportItemsPreview } from './ImportItemsPreview';
 import { ConfirmExtractionPreview } from './ConfirmExtractionPreview';
@@ -17,7 +19,7 @@ import { CreateAnnotationsPreview } from './CreateAnnotationsPreview';
 import { EditAnnotationsPreview } from './EditAnnotationsPreview';
 import { DeleteAnnotationsPreview } from './DeleteAnnotationsPreview';
 import { resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
-import { isStaleProposal, type ActionStatus, type PreviewData } from './agentActionViewHelpers';
+import { isStaleProposal, type ActionStatus, type PdfRecoveryRowState, type PreviewData } from './agentActionViewHelpers';
 import {
     getBatchRewriteOldContent,
     getEditNotePreviewKind,
@@ -87,7 +89,10 @@ export const ActionPreview: React.FC<{
     isCallOpen?: boolean;
     /** `create_items` only: each created item's full text, from the call's return. */
     fullTextByKey?: ReadonlyMap<string, string | null>;
-}> = ({ toolName, previewData, status, actions, isStreaming, compact = false, disabled = false, isCallOpen, fullTextByKey }) => {
+    /** Created items the PDF recovery card offers right now. */
+    /** The PDF recovery card's progress with created items, by item key. */
+    recoveryByKey?: ReadonlyMap<string, PdfRecoveryRowState>;
+}> = ({ toolName, previewData, status, actions, isStreaming, compact = false, disabled = false, isCallOpen, fullTextByKey, recoveryByKey }) => {
     if (toolName === 'merge_items') {
         // A failed undo leaves the merge in place, and the action keeps its
         // result: show it as merged, not as the proposal.
@@ -217,6 +222,18 @@ export const ActionPreview: React.FC<{
         );
     }
 
+    if (toolName === 'edit_item_tags' || toolName === 'edit_item_collections'
+        || previewData.actionType === 'edit_item_tags' || previewData.actionType === 'edit_item_collections') {
+        return (
+            <ItemEditsActionPreview
+                view={previewData.view}
+                actionData={previewData.actionData}
+                status={status}
+                isStreaming={isStreaming}
+            />
+        );
+    }
+
     if (toolName === 'manage_tags' || previewData.actionType === 'manage_tags') {
         return (
             <ManageTagsPreview
@@ -312,9 +329,9 @@ export const ActionPreview: React.FC<{
         );
     }
 
-    if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || previewData.actionType === 'import_item') {
-        if (actions && actions.length > 0 && actions[0].action_type === 'import_item') {
-            return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} />;
+    if (toolName === 'create_items' || toolName === 'create_item' || previewData.actionType === 'create_item' || isImportActionType(previewData.actionType)) {
+        if (actions && actions.length > 0 && isImportActionType(actions[0].action_type)) {
+            return <ImportItemsPreview actions={actions} status={status} isCallOpen={isCallOpen} fullTextByKey={fullTextByKey} recoveryByKey={recoveryByKey} />;
         }
         // If no actions array provided, return fallback
         if (!actions || actions.length === 0) {

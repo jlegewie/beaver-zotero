@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import Button from '@beaver/agent-ui/primitives/Button';
-import { hasOcrAccessAtom, hasSearchIndexAccessAtom } from '../../atoms/profile';
+import { hasSearchIndexAccessAtom } from '../../atoms/profile';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -42,7 +42,6 @@ function describeCache(cache: DocumentCacheStats): string {
 const LocalDocumentCacheRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = false }) => {
     const surfaceWindow = useSurfaceWindow();
     const visible = useDocumentVisible(surfaceWindow.document);
-    const hasOcrAccess = useAtomValue(hasOcrAccessAtom);
     const hasSearchAccess = useAtomValue(hasSearchIndexAccessAtom);
     const [cache, setCache] = useState<DocumentCacheStats | null | undefined>(undefined);
     const [clearing, setClearing] = useState(false);
@@ -107,7 +106,7 @@ const LocalDocumentCacheRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = 
             await refresh();
             setClearing(false);
         }
-    }, [cache, hasOcrAccess, hasSearchAccess, refresh, surfaceWindow]);
+    }, [cache, hasSearchAccess, refresh, surfaceWindow]);
 
     return (
         <SettingsRow

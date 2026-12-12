@@ -12,7 +12,6 @@ import {
     ArrowDownIcon,
     ArrowRightIcon,
     ArrowUpRightIcon,
-    AttachmentIcon,
     CancelCircleIcon,
     CSSIcon,
     CSSItemTypeIcon,
@@ -26,8 +25,8 @@ import { useItemContextMenu } from '@beaver/agent-ui/chat/useItemContextMenu';
 import { revealSource } from '../../../utils/sourceUtils';
 import { selectCollection, selectLibrary } from '../../../utils/selectItem';
 import { usePdfFetchStatus } from '../../../hooks/useBackgroundTasks';
-import { enrichmentNote, importSourceBadge, importSourceDetail } from '../../../utils/importItemDisplay';
-import { fullTextRowLabel, shortenActionError } from './agentActionViewHelpers';
+import { enrichmentNote, importFileIconName, importSourceBadge, importSourceDetail } from '../../../utils/importItemDisplay';
+import { fullTextRowLabel, shortenActionError, type PdfRecoveryRowState } from './agentActionViewHelpers';
 import { resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
 
 type ActionStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'error' | 'awaiting';
@@ -52,6 +51,8 @@ interface ImportItemsPreviewProps {
     isCallOpen?: boolean;
     /** Full text of each created item by Zotero key, from the call's return. */
     fullTextByKey?: ReadonlyMap<string, string | null>;
+    /** The PDF recovery card's progress with created items the return left without full text, by item key. */
+    recoveryByKey?: ReadonlyMap<string, PdfRecoveryRowState>;
 }
 
 /** Shared frame for the status chips in an import row so they line up in height, padding and type size. */
@@ -209,7 +210,9 @@ const ImportItemRow: React.FC<{
     isCallOpen: boolean;
     /** The item's full text from the call's return; undefined when it does not say. */
     fullText: string | null | undefined;
-}> = ({ action, cardStatus, isCallOpen, fullText }) => {
+    /** Where the PDF recovery card stands with this item's PDF, if it covers it. */
+    recovery?: PdfRecoveryRowState;
+}> = ({ action, cardStatus, isCallOpen, fullText, recovery }) => {
     const data = action.proposed_data as ImportItemProposedData;
     const result = action.result_data as ImportItemResultData | undefined;
     const status = action.status as ActionStatus;
@@ -232,13 +235,18 @@ const ImportItemRow: React.FC<{
     const errorText = status === 'error' && action.error_message
         ? (alreadyInLibrary ? 'Already in your library' : shortenActionError(action.error_message))
         : null;
+    const notDone = status === 'error' || status === 'rejected' || status === 'undone';
+    // A library attachment is moved under the new item, not copied. Its status is
+    // only in the details: on the row, the file line under the item says enough.
     const fileStatus = !file
         ? null
-        : status === 'applied'
-            ? (file.mode === 'link' ? 'linked' : 'attached')
-            : status === 'error' || status === 'rejected' || status === 'undone'
-                ? 'not attached'
-                : (file.mode === 'link' ? 'will be linked' : 'will be attached');
+        : file.attachment
+            ? (status === 'applied' ? null : notDone ? 'stays standalone' : 'moves under the new item')
+            : status === 'applied'
+                ? (file.mode === 'link' ? 'linked' : 'attached')
+                : notDone
+                    ? 'not attached'
+                    : (file.mode === 'link' ? 'will be linked' : 'will be attached');
 
     const meta = display
         ? isWeb
@@ -300,9 +308,12 @@ const ImportItemRow: React.FC<{
                     )}
                     {file && !failed && (
                         <Tooltip content={file.path ?? file.filename ?? ''} singleLine>
-                            <span className="display-flex items-center gap-05 text-xs font-color-secondary truncate" style={{ maxWidth: '100%' }}>
-                                <Icon icon={AttachmentIcon} className="scale-80" />
-                                <span className="truncate">{file.filename ?? 'File'} · {fileStatus}</span>
+                            <span className="display-flex items-center gap-1 text-base font-color-secondary truncate" style={{ maxWidth: '100%' }}>
+                                {/* Kept whole: a long file name would otherwise squeeze the icon. */}
+                                <CSSItemTypeIcon itemType={importFileIconName(file)} className="flex-none" />
+                                <span className="truncate min-w-0">{file.filename ?? 'File'}</span>
+                                {/* The status stays whole; a long file name is what gets cut. */}
+                                {fileStatus && !file.attachment && <span className="flex-none">· {fileStatus}</span>}
                             </span>
                         </Tooltip>
                     )}
@@ -311,7 +322,7 @@ const ImportItemRow: React.FC<{
                         <div className="display-flex flex-row flex-wrap items-center gap-1 min-w-0">
                             {showFullText && (
                                 <span className={`${CHIP_CLASS} bg-chip font-color-secondary`} style={CHIP_STYLE}>
-                                    {fullTextRowLabel(fullText)}
+                                    {fullTextRowLabel(fullText, recovery)}
                                 </span>
                             )}
                             {attachmentTask.isLoading && (
@@ -348,7 +359,7 @@ const ImportItemRow: React.FC<{
     );
 };
 
-interface Destination {
+export interface Destination {
     library: Zotero.Library | null;
     libraryName: string;
     /** The target collections; a single one comes with its parent path. */
@@ -358,7 +369,7 @@ interface Destination {
 }
 
 /** Where the items go: library, collections (looked up locally) and tags. */
-function destinationOf(data: ImportItemProposedData | undefined): Destination | null {
+export function destinationOf(data: ImportItemProposedData | undefined): Destination | null {
     if (!data) return null;
     const libraryId = resolveLibraryRef({ library_ref: data.library_ref, library_id: data.library_id });
     const library = libraryId ? ((Zotero.Libraries.get(libraryId) as Zotero.Library | false) || null) : null;
@@ -390,6 +401,11 @@ function destinationOf(data: ImportItemProposedData | undefined): Destination | 
     return { library, libraryName: libraryName ?? 'Library', path, others, tags };
 }
 
+/** "Group › Collection › Subcollection", for a place too small for the bar. */
+export function destinationLabel({ libraryName, path, others }: Destination): string {
+    return [libraryName, ...[...path, ...others].map((collection) => collection.name)].join(' › ');
+}
+
 const Crumb: React.FC<{ icon: string; label: string; title?: string; onClick?: () => void }> = ({ icon, label, title, onClick }) => (
     <button type="button" className="import-crumb" title={title ?? label} onClick={onClick} disabled={!onClick}>
         <CSSIcon name={icon} className="icon-16 import-crumb-icon" />
@@ -402,7 +418,7 @@ const CrumbSeparator: React.FC = () => (
 );
 
 /** Library › collection breadcrumb, with the tags the items get beside it. */
-const DestinationBar: React.FC<{ destination: Destination }> = ({ destination }) => {
+export const DestinationBar: React.FC<{ destination: Destination }> = ({ destination }) => {
     const { library, libraryName, path, others, tags } = destination;
     const isGroup = (library as any)?.libraryType === 'group';
     return (
@@ -443,7 +459,7 @@ const DestinationBar: React.FC<{ destination: Destination }> = ({ destination })
  * Approval card and run view for `import_item` actions (create_items v2).
  * Rows render the item JSON the user is approving: what gets written.
  */
-export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions, status, isCallOpen = false, fullTextByKey }) => {
+export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions, status, isCallOpen = false, fullTextByKey, recoveryByKey }) => {
     // Citation imports name no destination: they go wherever the user is when clicking.
     const destination = destinationOf(actions[0]?.proposed_data as ImportItemProposedData | undefined);
     return (
@@ -457,6 +473,7 @@ export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions,
                         cardStatus={status}
                         isCallOpen={isCallOpen}
                         fullText={action.result_data?.zotero_key ? fullTextByKey?.get(action.result_data.zotero_key) : undefined}
+                        recovery={action.result_data?.zotero_key ? recoveryByKey?.get(action.result_data.zotero_key) : undefined}
                     />
                 ))}
             </div>

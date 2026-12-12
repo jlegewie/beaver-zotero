@@ -33,6 +33,7 @@ import { checkExternalReferencesAtom, markExternalReferenceImportedAtom } from "
 import { clearExternalReferenceCacheAtom, addExternalReferencesToMappingAtom, externalReferenceMappingAtom } from "@beaver/agent-core/citations/externalReferences";
 import { importActionReference } from "../utils/importItemDisplay";
 import { ExternalReference } from "@beaver/agent-core/types/externalReferences";
+import type { TargetTypeContext } from "../utils/promptVariables";
 import { threadRunsAtom, activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, isLoadingThreadAtom, resetRunSelectorCaches } from "@beaver/agent-core/run-state/atoms";
 import { loadThreadRuns } from "@beaver/agent-core/run-state/loadThreadRuns";
 import { clearParkedAnswersAtom, syncParkedCardsAtom } from "../../src/services/agentRuns/parkedRuns";
@@ -261,6 +262,12 @@ export const newThreadAtom = atom(
             preserveDraft?: boolean;
             /** Don't take a message kept for a new chat; the caller takes it. */
             leaveUnsent?: boolean;
+            /**
+             * Attachments the new thread starts with, set in the same update
+             * that clears the old ones so the composer never renders empty in
+             * between. Load item data before passing items.
+             */
+            attachments?: TargetTypeContext;
         },
     ): Promise<number | undefined> => {
         // A run in the chat being left continues in its session.
@@ -295,10 +302,10 @@ export const newThreadAtom = atom(
 
             set(isWebSearchEnabledAtom, false);
 
-            set(currentMessageItemsAtom, []);
+            set(currentMessageItemsAtom, options?.attachments?.items ?? []);
             set(readerActionContextAtom, null);
-            set(currentMessageCollectionsAtom, []);
-            set(currentMessageViewsAtom, []);
+            set(currentMessageCollectionsAtom, options?.attachments?.collections ?? []);
+            set(currentMessageViewsAtom, options?.attachments?.views ?? []);
             set(currentMessageExternalFilesAtom, []);
             set(removePopupMessagesByTypeAtom, ['items_summary']);
             chat.set(citationsAtom, []);

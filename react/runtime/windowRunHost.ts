@@ -38,6 +38,7 @@ import { preloadPageLabelsForCitations } from '../utils/pageLabels';
 import { markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
 import { writeAnnotationsInReader } from '../utils/annotationActions';
+import { recordScanReadWithoutOcrAtom } from '../atoms/scanOcrNotice';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
 import { clearDiffPreviewNoteKey, refreshNotePreviews, showDiffPreviewsOfShownChat } from '../utils/diffPreviewCoordinator';
 import { processToolReturnResults } from '../agents/toolResultProcessing';
@@ -49,6 +50,7 @@ import { loadFullItemDataWithAllTypes, safeIsInTrash } from '../../src/utils/zot
 import { resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { agentItemFilterAsync } from '../../src/utils/agentItemSupport';
 import { isAttachmentOnServer } from '../../src/utils/webAPI';
+import { willDownloadOnRead } from '../../src/services/documentExtraction/fileDownload';
 import { wasItemAddedBeforeLastSync } from '../utils/sourceUtils';
 import { getAppliedPdfAnnotationCount } from '../agents/agentActionCounts';
 import {
@@ -61,7 +63,7 @@ import {
     isAnyEditNoteAgentAction,
     isImportItemAgentAction,
     isCreateCollectionAgentAction,
-    isOrganizeItemsAgentAction,
+    isItemChangeAgentAction,
     isManageTagsAgentAction,
     isManageCollectionsAgentAction,
     isEditNoteAgentAction,
@@ -97,7 +99,7 @@ function appliedActionsByKind(actions: AgentAction[]): ActionsToUndo {
         noteEdits: applied(isAnyEditNoteAgentAction),
         createItems: applied(isItemCreatingAgentAction),
         createCollections: applied(isCreateCollectionAgentAction),
-        organizeItems: applied(isOrganizeItemsAgentAction),
+        organizeItems: applied(isItemChangeAgentAction),
         manageTags: applied(isManageTagsAgentAction),
         manageCollections: applied(isManageCollectionsAgentAction),
         createNotes: applied(isCreateNoteAgentAction),
@@ -159,7 +161,7 @@ function confirmUndoAppliedActions(actionsInRemovedRuns: AgentAction[], tablesCh
         changeLines.push(`• ${createCollections.length} created collection${createCollections.length === 1 ? '' : 's'}`);
     }
     if (organizeItems.length > 0) {
-        changeLines.push(`• ${organizeItems.length} organize action${organizeItems.length === 1 ? '' : 's'}`);
+        changeLines.push(`• ${organizeItems.length} tag or collection edit${organizeItems.length === 1 ? '' : 's'}`);
     }
     if (manageTags.length > 0) {
         changeLines.push(`• ${manageTags.length} tag change${manageTags.length === 1 ? '' : 's'}`);
@@ -287,7 +289,10 @@ async function determineMissingReason(view: Store, ref: ZoteroItemReference, use
         }
 
         // Check if available locally or on server
-        const availableLocallyOrOnServer = !item.isAttachment() || (await item.fileExists()) || isAttachmentOnServer(item);
+        const availableLocallyOrOnServer = !item.isAttachment()
+            || (await item.fileExists())
+            || isAttachmentOnServer(item)
+            || willDownloadOnRead(item);
         if (!availableLocallyOrOnServer) {
             return 'file_unavailable_locally_and_on_server';
         }
@@ -569,6 +574,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
                 logger(`${logPrefix}: Error cleaning up temporary annotations: ${error}`);
             }
         },
+        scanReadWithoutOcr: (scan) => view.set(recordScanReadWithoutOcrAtom, scan),
 
         enrichToolCall: (part) => {
             const itemReferences = extractZoteroReferencesFromToolCall(part);

@@ -48,6 +48,15 @@ const GATING_ACTION_TYPES = new Set<string>(['confirm_extraction', 'confirm_exte
 const CITATIONS_TOOLCALL_ID = 'citations';
 
 /**
+ * Whether this action imports an item, from a citation or a `create_items`
+ * call. Imports are neither changes nor artifacts: the answer's import card
+ * lists them all, with the PDFs they still lack.
+ */
+export function isImportAction(action: AgentAction): boolean {
+    return changeTypeKey(action) === 'create_item';
+}
+
+/**
  * Types whose result is a thing the user opens rather than a change to record.
  *
  * Deliberately narrow: a note has content worth reading, so at the bottom of a
@@ -305,7 +314,8 @@ export function isBulkApplicable(action: AgentAction): boolean {
  * Every change the run proposed belongs here whatever became of it, so the card
  * is the run's durable record and a row does not vanish out from under the click
  * that resolved it. The only actions held back are the ones another surface
- * owns: a live approval, a citation import, and the types with no apply path.
+ * owns: a live approval, an import (the import card's), and the types with no
+ * apply path.
  */
 export function buildReviewRows(
     actions: AgentAction[],
@@ -331,6 +341,7 @@ export function buildReviewRows(
         if (UNAPPLIABLE_ACTION_TYPES.has(action.action_type)) continue;
         if (liveApprovalActionIds?.has(action.id)) continue;
 
+        if (isImportAction(action)) continue;
         if (isArtifactAction(action) !== (include === 'artifacts')) continue;
 
         const toolcallId = action.toolcall_id;
@@ -410,6 +421,25 @@ export function countEditAnnotationTargets(actionData?: Record<string, any>): nu
 }
 
 /**
+ * Items an item edit changes, before or without a write result: the plan's
+ * items minus those whose validate-time snapshot already holds every change.
+ */
+function countItemsToChange(data: Record<string, any> | undefined, tags: boolean): number {
+    const items: Array<Record<string, any>> = Array.isArray(data?.items) ? data!.items : [];
+    const snapshot: Record<string, Record<string, string[]>> = data?.current_state ?? {};
+    const [add, remove, field] = tags
+        ? ['add_tags', 'remove_tags', 'tags']
+        : ['add_to_collections', 'remove_from_collections', 'collections'];
+    return items.filter((item) => {
+        const held = snapshot[item.item_id]?.[field];
+        if (!Array.isArray(held)) return true;
+        const current = new Set(held);
+        return (item[add] ?? []).some((value: string) => !current.has(value))
+            || (item[remove] ?? []).some((value: string) => current.has(value));
+    }).length;
+}
+
+/**
  * How many things one completed action changed. Most tools store one action per
  * change, but the batch tools carry all of their targets inside a single action,
  * and what an apply reports having done is preferred over what it proposed —
@@ -420,6 +450,9 @@ function countChangedUnits(action: AgentAction): number {
     switch (changeTypeKey(action)) {
         case 'organize_items':
             return action.result_data?.items_modified ?? data?.item_ids?.length ?? 0;
+        case 'edit_item_tags':
+        case 'edit_item_collections':
+            return action.result_data?.items_modified ?? countItemsToChange(data, changeTypeKey(action) === 'edit_item_tags');
         case 'create_highlight_annotations':
         case 'create_underline_annotations':
         case 'create_note_annotations':
@@ -462,7 +495,7 @@ function changeTypeKey(action: AgentAction): string {
     // Widened: callers may hold either the stored type or the tool name it came
     // from, and two tool names differ from the type they store.
     const actionType: string = action.action_type;
-    if (actionType === 'create_items' || actionType === 'import_item') return 'create_item';
+    if (actionType === 'create_items' || actionType === 'import_item' || actionType === 'create_parent_item') return 'create_item';
     if (actionType === 'edit_item') return 'edit_metadata';
     // One kind of change for the heading: both tools edit a note.
     if (actionType === 'edit_note_batch') return 'edit_note';
@@ -484,6 +517,8 @@ const CHANGE_KINDS: Record<string, { verb: string; noun: string }> = {
     edit_metadata: { verb: 'edited', noun: 'item' },
     edit_note: { verb: 'edited', noun: 'note' },
     organize_items: { verb: 'organized', noun: 'item' },
+    edit_item_tags: { verb: 'tagged', noun: 'item' },
+    edit_item_collections: { verb: 'filed', noun: 'item' },
     merge_items: { verb: 'merged', noun: 'group' },
     manage_tags: { verb: 'updated', noun: 'tag' },
     manage_collections: { verb: 'updated', noun: 'collection' },

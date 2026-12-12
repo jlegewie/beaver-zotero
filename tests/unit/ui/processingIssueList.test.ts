@@ -25,6 +25,7 @@ async function render(props: Partial<React.ComponentProps<typeof ProcessingIssue
         await act(async () => root.render(React.createElement(Provider, { store: createStore() }, React.createElement(ProcessingIssueGroupRow, {
             group: { reason: 'scanned', count: 3 },
             hasOcrAccess: false,
+            ocrOnRead: 'unavailable',
             hasSearchAccess: false,
             issuesUpdatedAt: Date.now(),
             ...props,
@@ -46,10 +47,35 @@ it('marks scans without OCR access with a passive badge rather than a disabled a
     });
 });
 
-it('drops the badge once the account has OCR access', async () => {
-    await render({ hasOcrAccess: true }, (container) => {
-        expect(container.textContent).toContain('These files contain only images of text.');
+it('points a user without a plan to the plans, without the badge, once OCR is offered', async () => {
+    await render({ ocrOnRead: 'unavailable', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('Beaver plans include OCR, which reads scans of up to 50 pages.');
         expect(container.textContent).not.toContain('Coming soon');
+    });
+});
+
+it('drops the badge once the account may read scans with OCR', async () => {
+    await render({ ocrOnRead: 'on' }, (container) => {
+        expect(container.textContent).toContain('Beaver recognizes their text with OCR when it reads them.');
+        expect(container.textContent).not.toContain('Coming soon');
+    });
+    await render({ ocrOnRead: 'needs_consent' }, (container) => {
+        expect(container.textContent).toContain('Turn on "Read scanned PDFs"');
+        expect(container.textContent).not.toContain('Coming soon');
+    });
+});
+
+it('states the OCR page limit for scans, since scans over it stay unread', async () => {
+    await render({ ocrOnRead: 'on', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('Scans of up to 50 pages are read with OCR. Longer scans can only be viewed.');
+    });
+    await render({ ocrOnRead: 'needs_consent', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('Turn on "Read scanned PDFs" to read scans of up to 50 pages.');
+    });
+    // A recorded rejection may predate the current limit, so that copy names no number.
+    await render({ group: { reason: 'ocr_page_cap', count: 1 }, ocrOnRead: 'on', ocrMaxPages: 50 }, (container) => {
+        expect(container.textContent).toContain('These scans exceeded the OCR page limit');
+        expect(container.textContent).not.toContain('50-page');
     });
 });
 
@@ -93,6 +119,7 @@ it('keeps the current page visible while an issue refresh is in flight', async (
     const props: React.ComponentProps<typeof ProcessingIssueGroupRow> = {
         group: { reason: 'no_text', count: 1 },
         hasOcrAccess: false,
+        ocrOnRead: 'unavailable',
         hasSearchAccess: false,
         issuesUpdatedAt: 1,
     };

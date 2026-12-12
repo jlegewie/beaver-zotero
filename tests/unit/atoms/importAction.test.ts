@@ -44,7 +44,7 @@ vi.mock('../../../react/utils/promptVariables', () => ({
 }));
 
 vi.mock('../../../react/utils/actionVisibility', () => ({
-    isActionVisible: vi.fn(() => true),
+    computeActionGroups: vi.fn(() => []),
 }));
 
 vi.mock('../../../react/types/attachments/converters', () => ({
@@ -81,6 +81,7 @@ import { actionsAtom, hideActionAtom, importActionAtom, reloadActionsAtom, reset
 import { getMergedActions } from '../../../react/types/actionStorage';
 import { getActionCommand } from '@beaver/agent-ui/composer/slashCommands';
 import { BUILTIN_ACTIONS } from '../../../react/types/builtinActions';
+import { ARCHIVED_ACTIONS } from '../../../react/types/archivedActions';
 import type { Action } from '@beaver/agent-core/types/actions';
 
 const existing: Action = {
@@ -130,20 +131,41 @@ describe('locked action mutation guards', () => {
     });
 });
 
+describe('deleting a built-in', () => {
+    it('hides an active built-in, and removes the edit that keeps a retired one', () => {
+        const active = BUILTIN_ACTIONS.find(a => !a.locked)!;
+        const retired = ARCHIVED_ACTIONS.find(a => !a.locked)!;
+        getActionCustomizationsMock.mockReturnValue({
+            version: 1,
+            overrides: { [active.id]: { title: 'Mine' }, [retired.id]: { text: 'My prompt' } },
+            custom: [],
+        });
+        const store = makeStore([active]);
+
+        store.set(hideActionAtom, active.id);
+        store.set(hideActionAtom, retired.id);
+
+        const saved = saveActionCustomizationsMock.mock.calls.at(-1)![0];
+        expect(saved.overrides[active.id]).toEqual({ title: 'Mine', hidden: true });
+        expect(saved.overrides[retired.id]).toBeUndefined();
+    });
+});
+
 describe('built-in-only fields on duplicated actions', () => {
-    it('drops argumentRequired when a built-in is duplicated into a custom action', () => {
-        const annotate = BUILTIN_ACTIONS.find(a => a.id === 'builtin-annotate')!;
-        const store = makeStore([annotate]);
+    it('drops the built-in-only fields when a built-in is duplicated into a custom action', () => {
+        const table = BUILTIN_ACTIONS.find(a => a.id === 'builtin-research-table')!;
+        const store = makeStore([table]);
 
-        const result = store.set(importActionAtom, { ...annotate, title: `${annotate.title} (copy)` });
+        const result = store.set(importActionAtom, { ...table, title: `${table.title} (copy)` });
 
-        expect(result.action.argumentRequired).toBeUndefined();
-        expect(result.action.argumentRequiredHint).toBeUndefined();
         const saved = saveActionCustomizationsMock.mock.calls[0][0];
         const copy = saved.custom.find((a: Action) => a.id === result.action.id);
-        expect(copy.argumentRequired).toBeUndefined();
-        // The built-in itself keeps it: it is not an override field.
-        expect(saved.overrides[annotate.id]).toBeUndefined();
+        for (const field of ['locked', 'shortTitle', 'requiresPlusTools'] as const) {
+            expect(result.action[field], field).toBeUndefined();
+            expect(copy[field], field).toBeUndefined();
+        }
+        // The built-in itself keeps them: they are not override fields.
+        expect(saved.overrides[table.id]).toBeUndefined();
     });
 });
 

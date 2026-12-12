@@ -23,35 +23,33 @@ interface ExecuteCreateItemActionOptions {
     runId?: string;
     threadId?: string;
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
-    /** Target library from the UI context, for actions that name none (citation imports). */
+    /** Target library from the UI context, for actions that name none (legacy citation imports). */
     libraryId?: number;
     /** Selected collection from the UI context, with `libraryId`. */
     collectionId?: number | null;
 }
 
 function namesLibrary(data: CreateItemProposedData): boolean {
-    return !!data.library_ref || (typeof data.library_id === 'number' && data.library_id > 0) || !!data.library_name;
+    return !!data.library_ref || !!data.library_name || (typeof data.library_id === 'number' && data.library_id > 0);
 }
 
 /**
  * Apply a stored create_item action through the shared executor
  * (`applyCreateItem`). There is no drift check: a new item overwrites nothing.
- * The action's own library wins; the UI context applies only when it names none.
+ * The action's own library wins; `libraryId` applies only when it names none.
  */
 export async function executeCreateItemAction(
     action: AgentAction,
     opts?: ExecuteCreateItemActionOptions,
 ): Promise<CreateItemResultData> {
-    const data = action.proposed_data as CreateItemProposedData;
-    const target = !namesLibrary(data) && opts?.libraryId !== undefined
-        ? { libraryId: opts.libraryId, collectionId: opts.collectionId ?? null }
-        : undefined;
-    return applyCreateItem(data, unboundedExecutionContext(), {
+    const proposed = action.proposed_data as CreateItemProposedData;
+    const useTarget = opts?.libraryId !== undefined && !namesLibrary(proposed);
+    return applyCreateItem(useTarget ? { ...proposed, library_id: opts!.libraryId } : proposed, unboundedExecutionContext(), {
+        collectionId: useTarget ? opts?.collectionId ?? undefined : undefined,
         actionId: action.id,
         onAttachmentResolved: opts?.onAttachmentResolved,
         runId: opts?.runId,
         threadId: opts?.threadId,
-        target,
     });
 }
 

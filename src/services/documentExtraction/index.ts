@@ -21,6 +21,7 @@ export {
     isFileAccessDeniedError,
     isLocalFileReadDenied,
     loadAttachmentData,
+    remoteFileMissingMessage,
     resolveAttachmentFileSource,
 } from './attachmentSource';
 export type {

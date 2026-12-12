@@ -141,41 +141,6 @@ describe('LexicalEditorInputHandle.setCommandArgument', () => {
         expect(handle.current!.getSelectionOffset()).toBe('/annotate the methods'.length);
     });
 
-    it('selects the part of the text it was asked to, so typing replaces it', async () => {
-        const { handle } = await mount();
-        await act(async () => handle.current!.insertSlashCommand(annotate, null));
-        await act(async () => {
-            handle.current!.setCommandArgument('builtin-annotate', 'Background on CRISPR for a grant', 'CRISPR');
-        });
-        const start = '/annotate Background on '.length;
-        expect(published.value).toBe('/annotate Background on CRISPR for a grant');
-        expect(handle.current!.getSelectionOffset()).toBe(start);
-        expect(document.getSelection()?.toString()).toBe('CRISPR');
-    });
-
-    it('holds that selection against a selection reset until the user acts', async () => {
-        const { handle, editable } = await mount();
-        await act(async () => handle.current!.insertSlashCommand(annotate, null));
-        await act(async () => {
-            handle.current!.setCommandArgument('builtin-annotate', 'Background on CRISPR for a grant', 'CRISPR');
-        });
-        // The chrome document resets the selection to the start of the input.
-        await act(async () => {
-            document.getSelection()!.collapse(editable.firstChild!, 0);
-            document.dispatchEvent(new Event('selectionchange'));
-        });
-        expect(handle.current!.getSelectionOffset()).toBe('/annotate Background on '.length);
-        expect(document.getSelection()?.toString()).toBe('CRISPR');
-    });
-
-    it('leaves the caret at the end when the text does not hold the part to select', async () => {
-        const { handle } = await mount();
-        await act(async () => handle.current!.insertSlashCommand(annotate, null));
-        await act(async () => { handle.current!.setCommandArgument('builtin-annotate', 'the methods', 'CRISPR'); });
-        expect(handle.current!.getSelectionOffset()).toBe('/annotate the methods'.length);
-        expect(document.getSelection()?.toString()).toBe('');
-    });
-
     it('collapses line breaks in the text to spaces', async () => {
         const { handle } = await mount();
         await act(async () => handle.current!.insertSlashCommand(annotate, null));
@@ -262,6 +227,75 @@ describe('LexicalEditorInputHandle.setCommandArgument', () => {
             await act(async () => { removed = handle.current!.removeCommandsWithArguments('builtin-annotate'); });
             expect(removed).toBe(0);
             expect(published.value).toBe('hello');
+        });
+    });
+
+    describe('replaceCommands', () => {
+        const skim: SlashCommandDescriptor = { actionId: 'builtin-skim', commandName: 'skim', title: 'Skim', targetType: 'attachment' };
+
+        it('puts the new pill where the old one was, keeping the text around it', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.setText('please'));
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => { handle.current!.setCommandArgument('builtin-annotate', 'the methods'); });
+            let replaced = false;
+            await act(async () => { replaced = handle.current!.replaceCommands(['builtin-annotate'], summarize); });
+
+            expect(replaced).toBe(true);
+            expect(published.value).toBe('please /summarize the methods');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-summarize']);
+            expect(handle.current!.getSelectionOffset()).toBe(published.value.length);
+        });
+
+        it('replaces the first of the pills and removes the others, keeping all text', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => handle.current!.insertSlashCommand(summarize, null));
+            await act(async () => { handle.current!.setCommandArgument('builtin-summarize', 'briefly'); });
+            await act(async () => { handle.current!.replaceCommands(['builtin-annotate', 'builtin-summarize'], skim); });
+
+            expect(published.value).toBe('/skim briefly');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-skim']);
+        });
+
+        it('leaves pills of other actions alone', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => handle.current!.insertSlashCommand(summarize, null));
+            await act(async () => { handle.current!.replaceCommands(['builtin-annotate'], skim); });
+
+            expect(published.value.trim()).toBe('/skim /summarize');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-skim', 'builtin-summarize']);
+        });
+
+        it('replaces a pill with one of the same action', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.insertSlashCommand(annotate, null));
+            await act(async () => { handle.current!.setCommandArgument('builtin-annotate', 'the methods'); });
+            await act(async () => { handle.current!.replaceCommands(['builtin-annotate'], annotate); });
+
+            expect(published.value).toBe('/annotate the methods');
+            expect(published.pills.map(p => p.actionId)).toEqual(['builtin-annotate']);
+        });
+
+        it('keeps the token of the new pill when only a replaced pill shared it', async () => {
+            const { handle } = await mount();
+            const otherSummarize: SlashCommandDescriptor = { actionId: 'custom-summarize', commandName: 'summarize', title: 'Summarize' };
+            await act(async () => handle.current!.insertSlashCommand(summarize, null));
+            await act(async () => { handle.current!.replaceCommands(['builtin-summarize'], otherSummarize); });
+
+            expect(published.value.trim()).toBe('/summarize');
+            expect(published.pills).toMatchObject([{ actionId: 'custom-summarize', commandName: 'summarize' }]);
+        });
+
+        it('changes nothing and returns false when none of the actions has a pill', async () => {
+            const { handle } = await mount();
+            await act(async () => handle.current!.setText('hello'));
+            let replaced = true;
+            await act(async () => { replaced = handle.current!.replaceCommands(['builtin-annotate'], summarize); });
+            expect(replaced).toBe(false);
+            expect(published.value).toBe('hello');
+            expect(published.pills).toEqual([]);
         });
     });
 

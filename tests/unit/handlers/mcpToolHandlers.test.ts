@@ -275,6 +275,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 'regular',
                 'note',
                 'attachment',
+                'standalone_attachment',
                 'all',
             ]);
             expect(listItemsTool?.description).not.toContain('annotations');
@@ -522,6 +523,31 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(att.filename).toBe('paper.pdf');
             expect(att.page_count).toBe(25);
             expect(att.status).toBe('available');
+        });
+
+        it('explains a scan from its OCR reason, at either nesting', async () => {
+            (globalThis as any).Zotero.Beaver = { ...(globalThis as any).Zotero.Beaver, ocrMaxPages: 50 };
+            mockHandleItemSearchByTopicRequest.mockResolvedValue({
+                type: 'item_search_by_topic',
+                items: [makeSearchResultItem({
+                    attachments: [
+                        {
+                            attachment_id: '1-SCAN0001', status: 'unreadable', status_code: 'pdf_needs_ocr',
+                            ocr_reason: 'off', page_count: 4,
+                        },
+                        {
+                            attachment: { library_id: 1, zotero_key: 'SCAN0002' },
+                            file_status: { status: 'unreadable', status_code: 'pdf_needs_ocr', ocr_reason: 'too_many_pages', page_count: 80 },
+                        },
+                    ],
+                })],
+            });
+
+            const result = await callTool(endpoint, 'search_by_topic', { topic_query: 'test' });
+            const [off, long] = JSON.parse(result.content[0].text).results[0].attachments;
+
+            expect(off.status_reason).toBe('This PDF is a scan without a text layer. Reading scanned PDFs with OCR is turned off; it can be turned on in Beaver Settings → Search & Files.');
+            expect(long.status_reason).toBe('This PDF is a scan without a text layer, and OCR is not available for it: it has 80 pages, more than the 50 pages OCR accepts. To let Beaver read its full text, the user can add a text layer to the PDF with an OCR app.');
         });
 
         it('includes tags in results', async () => {
@@ -989,6 +1015,21 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
             expect(text).toContain('</page2>');
         });
 
+        it('explains a scan read from its OCR reason', async () => {
+            mockHandleZoteroDocumentRequest.mockResolvedValue({
+                ...mockDocumentResponse([], 4, 'The PDF file for 1-KEY is a scan without a text layer'),
+                error_code: 'no_text_layer',
+                ocr_reason: 'failed',
+            });
+
+            const result = await callTool(endpoint, 'read_attachment', { attachment_id: '1-KEY' });
+
+            expect(result.isError).toBe(true);
+            expect(result.content[0].text).toContain(
+                'Cannot read "1-KEY". This PDF is a scan without a text layer, and OCR could not provide its text. To let Beaver read its full text, the user can add a text layer to the PDF with an OCR app.',
+            );
+        });
+
         it('returns error on backend failure', async () => {
             mockHandleZoteroDocumentRequest.mockResolvedValue(mockDocumentResponse([], null, 'File not found'));
 
@@ -1431,6 +1472,28 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
 
             const req = mockHandleGetMetadataRequest.mock.calls[0][0];
             expect(req.item_ids).toEqual(['1-KEY1', '1-KEY2']);
+        });
+
+        it('gives a directly requested Beaver table a reason MCP clients can act on', async () => {
+            mockHandleGetMetadataRequest.mockResolvedValue({
+                type: 'get_metadata',
+                items: [{
+                    item_id: '1-TABLE1',
+                    itemType: 'attachment',
+                    status: 'unreadable',
+                    status_reason: 'This is a Beaver table, not a document. Read it with read_table.',
+                    is_table: true,
+                }],
+                not_found: [],
+            });
+
+            const result = await callTool(endpoint, 'get_item_details', { item_ids: ['1-TABLE1'] });
+            const data = JSON.parse(result.content[0].text);
+
+            expect(data.items[0]).toMatchObject({
+                is_table: true,
+                status_reason: 'This is a Beaver table, not a document. Open it in Beaver to see it.',
+            });
         });
 
         it('defaults include_attachments to false', async () => {
@@ -2185,7 +2248,7 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
         });
 
         it('passes valid item_category values', async () => {
-            for (const itemCategory of ['regular', 'note', 'attachment', 'all']) {
+            for (const itemCategory of ['regular', 'note', 'attachment', 'standalone_attachment', 'all']) {
                 vi.clearAllMocks();
                 zotero.Server = { Endpoints: {} };
     zotero.Beaver = { account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: "user" } } }) } };
@@ -2366,6 +2429,32 @@ describe('MCP Tool Handlers (via useMcpServer)', () => {
                 date_modified: '2026-06-05T11:00:00Z',
             });
             expect(data.items[0].zotero_uri).toContain('ATT1');
+            expect(data.items[0]).not.toHaveProperty('is_table');
+        });
+
+        it('flags a Beaver table among the rows', async () => {
+            mockHandleListItemsRequest.mockResolvedValue({
+                type: 'list_items',
+                items: [{
+                    item_id: '1-TABLE1',
+                    result_type: 'attachment',
+                    title: 'Effects of class size',
+                    content_kind: 'snapshot',
+                    status: 'unreadable',
+                    status_reason: 'This is a Beaver table, not a document. Read it with read_table.',
+                    is_table: true,
+                }],
+                total_count: 1,
+            });
+
+            const result = await callTool(endpoint, 'list_items', { item_category: 'all' });
+            const data = JSON.parse(result.content[0].text);
+
+            expect(data.items[0]).toMatchObject({
+                item_id: '1-TABLE1',
+                is_table: true,
+                status_reason: 'This is a Beaver table, not a document. Open it in Beaver to see it.',
+            });
         });
 
         it('calculates pagination', async () => {
@@ -2890,7 +2979,10 @@ describe('MCP libraries and annotations', () => {
             { index: 1, label: 'iii', items: [{ kind: 'text', text: 'Source.', bbox: [10, 20, 80, 30], sentences: [{ text: 'Source.', bboxes: [[10, 20, 80, 30]] }] }] },
         ] } } });
         const result = JSON.parse((await callTool(endpoint, 'read_attachment', { attachment_id: 'u-ATT00001', start_page: 2, include_annotation_locations: true })).content[0].text);
-        expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledWith(expect.objectContaining({ mode: 'structured' }));
+        expect(mockHandleZoteroDocumentRequest).toHaveBeenCalledWith(
+            expect.objectContaining({ mode: 'structured' }),
+            { fileDownloadRunId: expect.stringMatching(/^mcp-/) },
+        );
         expect(result.pages).toHaveLength(1);
         expect(result.pages[0].passages[0]).toEqual({ text: 'Source.', page_label: 'iii', page_locations: [{ page_idx: 1, page_label: 'iii', boxes: [box] }], note_position: { ...note.note_position, page_index: 1 } });
     });

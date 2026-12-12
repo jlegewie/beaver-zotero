@@ -21,6 +21,7 @@ import {
 import { markBeaverAnnotationWrite } from "./beaverAnnotationRegistry";
 import { isPdfDocument } from "../../utils/attachmentFiles";
 import { ensureReaderContentType } from "../attachmentContentType";
+import type { NotifierBatch } from "../../utils/zoteroNotifier";
 import {
     displayBoxToZoteroRect,
     sourceBboxesToZoteroRects,
@@ -43,9 +44,21 @@ import {
 const NOTE_RECT_SIZE = 18;
 const NOTE_SIDE_MARGIN = 12;
 
+/** How an annotation Beaver creates is saved. */
+export interface AnnotationSaveOptions {
+    /** Tags applied to the created annotation. */
+    tags?: string[];
+    /**
+     * Holds the save's notifications for the caller's whole batch (see
+     * `withNotifierBatch`). Without it, observers run inside this save.
+     */
+    notifications?: NotifierBatch;
+}
+
 /**
  * Persist an annotation Beaver is creating: stamp the configured author, apply
- * tags, and record the write before `saveTx()` (observers run inside it).
+ * tags, and record the write before `saveTx()` (observers run inside it, or
+ * when the caller's `notifications` batch settles).
  *
  * Zotero only saves annotations on attachments with a canonical PDF, EPUB or
  * snapshot content type, so a mislabelled parent is corrected first (see
@@ -55,7 +68,7 @@ const NOTE_SIDE_MARGIN = 12;
 async function saveBeaverAnnotation(
     attachment: Zotero.Item,
     item: Zotero.Item,
-    tags?: string[],
+    { tags, notifications }: AnnotationSaveOptions,
 ): Promise<void> {
     if (!await ensureReaderContentType(attachment)) {
         throw new Error(
@@ -69,7 +82,8 @@ async function saveBeaverAnnotation(
         for (const tag of tags) item.addTag(tag);
     }
     markBeaverAnnotationWrite(item);
-    await item.saveTx();
+    const save = (notifierQueue?: _ZoteroTypes.Notifier.Queue) => item.saveTx({ notifierQueue });
+    await (notifications ? notifications.write(save) : save());
 }
 
 function createdAnnotationReference(attachment: Zotero.Item, item: Zotero.Item): ZoteroItemReference {
@@ -108,7 +122,7 @@ export class MissingPageGeometryError extends Error {
     }
 }
 
-export interface CreateHighlightInput {
+export interface CreateHighlightInput extends AnnotationSaveOptions {
     pageIndex: number;
     boxes: BoundingBox[];
     text: string;
@@ -124,21 +138,17 @@ export interface CreateHighlightInput {
      * continuation, which must convert to at least one rect.
      */
     nextPageBoxes?: BoundingBox[] | null;
-    /** Tags applied to the created annotation. */
-    tags?: string[];
     /** Zotero annotation type to write. Defaults to highlight. */
     style?: TextAnnotationStyle;
 }
 
-export interface CreateNoteInput {
+export interface CreateNoteInput extends AnnotationSaveOptions {
     notePosition: NotePosition;
     comment: string;
     color?: string | null;
     pageLabel?: string | null;
     /** See CreateHighlightInput.readingOrderOffset. */
     readingOrderOffset?: number | null;
-    /** Tags applied to the created annotation. */
-    tags?: string[];
 }
 
 /**
@@ -601,7 +611,7 @@ export async function createHighlightAnnotation(
     item.annotationComment = input.comment ?? "";
     item.annotationColor = resolveBeaverAnnotationColor(input.color);
     applyAnnotationPlacement(item, buildHighlightPlacement(input, geometry, nextPageGeometry));
-    await saveBeaverAnnotation(attachment, item, input.tags);
+    await saveBeaverAnnotation(attachment, item, input);
 
     return createdAnnotationReference(attachment, item);
 }
@@ -620,8 +630,7 @@ export async function createPdfHighlightForItem(
         HighlightAnnotationItem,
         "client_item_id" | "index" | "loc_raw" | "text" | "color" | "comment" | "page_locations" | "page_label"
     >,
-    tags?: string[],
-    style?: TextAnnotationStyle,
+    options: Pick<CreateHighlightInput, "tags" | "style" | "notifications"> = {},
 ): Promise<CreatedAnnotationResult> {
     const { first, next } = highlightPageSpan(item.page_locations ?? []);
     // The item-level label, when present, is the first page's label, which is
@@ -636,8 +645,7 @@ export async function createPdfHighlightForItem(
         comment: item.comment ?? "",
         pageLabel,
         readingOrderOffset: first.reading_order_offset ?? null,
-        tags,
-        style,
+        ...options,
     });
     return {
         client_item_id: item.client_item_id,
@@ -681,7 +689,7 @@ export async function createNoteAnnotation(
     const pageLabel = firstNonBlankPageLabel(input.pageLabel)
         ?? metadata?.pageLabels?.[input.notePosition.page_index];
     applyAnnotationPlacement(item, buildNotePlacement({ ...input, pageLabel }, geometry));
-    await saveBeaverAnnotation(attachment, item, input.tags);
+    await saveBeaverAnnotation(attachment, item, input);
 
     return createdAnnotationReference(attachment, item);
 }
@@ -701,7 +709,7 @@ export class EpubAnnotationError extends Error {
     }
 }
 
-interface EpubLocatorInput {
+interface EpubLocatorInput extends AnnotationSaveOptions {
     /** Section href within the EPUB (matched by basename). */
     sectionHref?: string;
     /** 1-based extractor (compacted) section ordinal; href fallback. */
@@ -712,8 +720,6 @@ interface EpubLocatorInput {
     text?: string;
     color?: string | null;
     pageLabel?: string | null;
-    /** Tags applied to the created annotation. */
-    tags?: string[];
 }
 
 export interface CreateEpubHighlightInput extends EpubLocatorInput {
@@ -802,7 +808,7 @@ export async function createEpubHighlightAnnotation(
             pageLabel: input.pageLabel,
         }),
     );
-    await saveBeaverAnnotation(attachment, item, input.tags);
+    await saveBeaverAnnotation(attachment, item, input);
 
     return createdAnnotationReference(attachment, item);
 }
@@ -838,7 +844,7 @@ export async function createEpubNoteAnnotation(
             pageLabel: input.pageLabel,
         }),
     );
-    await saveBeaverAnnotation(attachment, item, input.tags);
+    await saveBeaverAnnotation(attachment, item, input);
 
     return createdAnnotationReference(attachment, item);
 }
@@ -858,14 +864,12 @@ export class SnapshotAnnotationError extends Error {
     }
 }
 
-interface SnapshotLocatorInput {
+interface SnapshotLocatorInput extends AnnotationSaveOptions {
     /** DOM id of the cited element, when known. */
     anchorId?: string;
     /** Cited passage text used to anchor the range. */
     text?: string;
     color?: string | null;
-    /** Tags applied to the created annotation. */
-    tags?: string[];
 }
 
 export interface CreateSnapshotHighlightInput extends SnapshotLocatorInput {
@@ -979,7 +983,7 @@ export async function createSnapshotHighlightAnnotation(
         item,
         buildDomPlacement(resolved, { isHighlight: true }),
     );
-    await saveBeaverAnnotation(attachment, item, input.tags);
+    await saveBeaverAnnotation(attachment, item, input);
 
     return createdAnnotationReference(attachment, item);
 }
@@ -1010,7 +1014,7 @@ export async function createSnapshotNoteAnnotation(
         item,
         buildDomPlacement(resolved, { isHighlight: false }),
     );
-    await saveBeaverAnnotation(attachment, item, input.tags);
+    await saveBeaverAnnotation(attachment, item, input);
 
     return createdAnnotationReference(attachment, item);
 }

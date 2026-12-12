@@ -18,7 +18,7 @@ vi.mock('../../../src/services/systemNotifications', () => ({
 
 import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
-import { attachWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import { attachWindowRunSession, holdShownSession, showChatSession } from '../../../react/runtime/windowRunSession';
 import { messagesOnTheirWayAtom, withMessageOnItsWay } from '../../../react/atoms/messagesOnTheirWay';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 
@@ -64,5 +64,44 @@ describe('a new chat in a window', () => {
         const shown = getSessionPort().sessionId;
         store.set(messagesOnTheirWayAtom, withMessageOnItsWay(shown, { port: { cancelSend: () => {} } }));
         expect(showChatSession(null)!.sessionId).not.toBe(shown);
+    });
+});
+
+describe('holding the chat a window shows', () => {
+    beforeEach(() => {
+        (globalThis as any).Zotero.Beaver = {
+            ...((globalThis as any).Zotero.Beaver ?? {}),
+            account: { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: 'user-1' } } }) },
+            mutations: { cancelOwner: vi.fn() },
+            syncPause: { releaseOwnerRuns: vi.fn(), scheduleResumeAfterRun: vi.fn(), cancelScheduledResume: vi.fn() },
+            presence: undefined,
+            agentRuns: new InstanceAgentRuns({ unseenStorage: { read: () => '', write: () => {} } }),
+            runtime: { publish: vi.fn(), subscribe: () => () => {}, addWindowCleanup: vi.fn() },
+        };
+        attachWindowRunSession({ id: 'window-1', status: 'ready', hostWindow: {} } as any);
+    });
+
+    /** Whether the registry still has session `sessionId`. */
+    const exists = (sessionId: string) => !!(globalThis as any).Zotero.Beaver.agentRuns.commandPort('window-1', sessionId);
+
+    it('keeps an idle chat the window moved away from until released', async () => {
+        const first = showChatSession('thread-1')!.sessionId;
+        const { port, release } = holdShownSession();
+        expect(port.sessionId).toBe(first);
+
+        showChatSession('thread-2');
+        await Promise.resolve();
+        expect(exists(first)).toBe(true);
+
+        release();
+        await Promise.resolve();
+        expect(exists(first)).toBe(false);
+    });
+
+    it('lets an idle chat end once the window moves away, when nothing holds it', async () => {
+        const first = showChatSession('thread-1')!.sessionId;
+        showChatSession('thread-2');
+        await Promise.resolve();
+        expect(exists(first)).toBe(false);
     });
 });

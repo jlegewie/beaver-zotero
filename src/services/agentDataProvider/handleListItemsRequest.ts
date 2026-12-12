@@ -19,11 +19,13 @@ import {
     RegularListResultItem,
     AttachmentRowResult,
     NoteResultItem,
+    TableListResultItem,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { ItemStub } from '@beaver/agent-core/types/zotero';
 import { serializeNote, serializeItemStub } from '../../utils/zoteroSerializers';
 import { readWithDataReload } from '../../utils/zoteroDataLoading';
 import { libraryRefForLibraryID, modelObjectId } from '../../utils/libraryIdentity';
+import { hasTableShape, isTableAttachment } from '../artifacts/tableItemIdentity';
 import {
     getCollectionByIdOrName,
     validateLibraryAccess,
@@ -285,7 +287,7 @@ export async function handleListItemsRequest(
             search.addCondition('itemType', 'isNot', 'attachment');
             search.addCondition('itemType', 'isNot', 'note');
             search.addCondition('itemType', 'isNot', 'annotation');
-        } else if (itemCategory === 'attachment') {
+        } else if (itemCategory === 'attachment' || itemCategory === 'standalone_attachment' || itemCategory === 'table') {
             search.addCondition('itemType', 'is', 'attachment');
         } else if (itemCategory === 'note') {
             search.addCondition('itemType', 'is', 'note');
@@ -293,9 +295,9 @@ export async function handleListItemsRequest(
             search.addCondition('itemType', 'is', 'annotation');
         }
         
-        // Exclude child items only for regular category.
-        // Notes and attachments are typically child items, so noChildren would hide them.
-        if (itemCategory === 'regular') {
+        // Exclude child items for the regular, standalone attachment and table categories.
+        // Other notes and attachments are typically child items, so noChildren would hide them.
+        if (itemCategory === 'regular' || itemCategory === 'standalone_attachment' || itemCategory === 'table') {
             search.addCondition('noChildren', 'true', '');
         }
         
@@ -309,6 +311,19 @@ export async function handleListItemsRequest(
             // Annotation results are not supported by the list_items response
             // schema yet
             .filter(item => !isAnnotationItem(item));
+
+        // A Beaver table is a standalone snapshot: `table` lists only tables,
+        // and the file categories (`attachment`, `standalone_attachment`)
+        // leave them out. Only items with a table's shape need their
+        // `itemData` (the URL) to tell.
+        if (itemCategory === 'attachment' || itemCategory === 'standalone_attachment' || itemCategory === 'table') {
+            const shaped = validItems.filter(hasTableShape);
+            if (shaped.length > 0) {
+                await Zotero.Items.loadDataTypes(shaped, ['itemData']);
+            }
+            const wantTables = itemCategory === 'table';
+            validItems = validItems.filter(item => isTableAttachment(item) === wantTables);
+        }
 
         // Zotero's `collectionID is X` only matches items directly in the collection.
         // Child items (notes/attachments) are linked to a collection
@@ -522,7 +537,17 @@ export async function handleListItemsRequest(
         // Single-library request; the portable ref is constant across results.
         const libraryRef = libraryRefForLibraryID(library.libraryID) ?? undefined;
         for (const { item } of paginatedItems) {
-            if (item.isNote()) {
+            if (itemCategory === 'table') {
+                const row: TableListResultItem = {
+                    result_type: 'table',
+                    item_id: modelObjectId(library.libraryID, item.key),
+                    library_ref: libraryRef,
+                    title: (item.getField('title') as string) || '',
+                    date_added: item.dateAdded,
+                    date_modified: item.dateModified,
+                };
+                items.push(row);
+            } else if (item.isNote()) {
                 const parentInfo = item.parentItemID ? parentMap.get(item.parentItemID) : null;
                 try {
                     items.push(await readWithDataReload(item, ROW_DATA_TYPES, () => serializeNote(item, parentInfo)));

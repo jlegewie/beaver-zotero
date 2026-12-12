@@ -29,12 +29,38 @@ export const DEFAULT_MAX_IMAGE_DIMENSION = 1568;
 export const HARD_MAX_IMAGE_DIMENSION = 4096;
 
 /**
- * Longest edge, in pixels, of a PDF page rendered for a model. The render size
- * is page size times DPI, so a large-format page (an A0 poster at 150 DPI is
- * ~5000×7000) would exceed vision-API input limits; such pages render at a
- * reduced DPI instead.
+ * Default longest edge, in pixels, for rendered PDF pages when the caller does
+ * not specify `max_width` / `max_height`. Caps oversized scans and posters
+ * before base64 WebSocket transfer while keeping standard pages crisp.
+ */
+export const DEFAULT_MAX_PAGE_IMAGE_DIMENSION = 2000;
+
+/**
+ * Hard cap for the longest edge, in pixels, of a rendered PDF page when a
+ * caller requests explicit `max_width` / `max_height` bounds.
  */
 export const MAX_PAGE_IMAGE_DIMENSION = HARD_MAX_IMAGE_DIMENSION;
+
+/**
+ * Resolve PDF page render bounds: defaults to `DEFAULT_MAX_PAGE_IMAGE_DIMENSION`
+ * when omitted, and clamps explicit bounds to `MAX_PAGE_IMAGE_DIMENSION`.
+ */
+export function clampPageMaxDimension(
+    maxWidth?: number | null,
+    maxHeight?: number | null,
+): number {
+    const requested = [maxWidth, maxHeight].filter(
+        (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    );
+    return requested.length > 0
+        ? Math.min(MAX_PAGE_IMAGE_DIMENSION, ...requested.map((v) => Math.floor(v)))
+        : DEFAULT_MAX_PAGE_IMAGE_DIMENSION;
+}
+
+/** Map a view-image format option to the PDF page renderer's `'jpeg' | 'png'`. */
+export function resolvePdfPageImageFormat(format?: string | null): 'jpeg' | 'png' {
+    return format === 'jpeg' || format === 'auto' ? 'jpeg' : 'png';
+}
 
 /**
  * Maximum decoded image size in pixels (width × height). Enforced from

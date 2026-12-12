@@ -101,6 +101,8 @@ export type RunStatusPopupPreviewCard =
         artifacts?: string[];
         /** The changes-card trail, e.g. "2 applied, 1 pending". */
         changes?: string;
+        /** The import card's headline, e.g. "3 of 5 items imported". */
+        imports?: string;
     }
     /** Another chat's card in front. */
     | { kind: 'background'; state?: BackgroundState; threadName?: string; label?: string; awaiting?: Record<string, number> };

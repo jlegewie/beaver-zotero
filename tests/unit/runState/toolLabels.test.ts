@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { getToolCallLabel, toolCallSearchText } from '@beaver/agent-core/run-state/toolLabels';
 import type { ToolCallPart } from '@beaver/agent-core/agents/types';
+import type { ItemListView } from '@beaver/agent-core/run-state/toolResultViews';
 
 function toolCall(overrides: Partial<ToolCallPart> = {}): ToolCallPart {
     return {
@@ -44,6 +45,31 @@ describe('getToolCallLabel', () => {
         expect(getToolCallLabel(part, 'completed')).toBe('Find patent families');
         expect(getToolCallLabel({ ...part, progress: 'Querying the registry' }, 'in_progress'))
             .toBe('Find patent families: Querying the registry');
+    });
+
+    it('names find_highlight_passages by its label, else by how many documents it reads', () => {
+        const call = (args: Record<string, unknown>) => toolCall({ tool_name: 'find_highlight_passages', args });
+
+        expect(getToolCallLabel(call({ attachment_ids: ['u-AAAA1111'], request: 'r', label: 'Selecting book highlights' }), 'completed'))
+            .toBe('Finding passages: Selecting book highlights');
+        expect(getToolCallLabel(call({ attachment_ids: ['u-AAAA1111', 'u-BBBB2222'], request: 'r' }), 'completed'))
+            .toBe('Finding passages: 2 papers');
+        expect(getToolCallLabel({ ...call({ attachment_ids: ['u-AAAA1111'] }), progress: 'Processed 1/2 papers' }, 'in_progress'))
+            .toBe('Finding passages: Processed 1/2 papers');
+    });
+
+    it('counts only the documents find_highlight_passages read', () => {
+        const part = toolCall({ tool_name: 'find_highlight_passages', args: { attachment_ids: ['u-A', 'u-B', 'u-C'], request: 'r' } });
+        const view = (statuses: Array<'ok' | 'error'>): ItemListView => ({
+            view_type: 'item_list',
+            tool_name: 'find_highlight_passages',
+            items: statuses.map((status, i) => ({ kind: 'item' as const, library_id: 1, zotero_key: `K${i}`, display_name: `Item ${i}`, status })),
+        });
+
+        expect(getToolCallLabel(part, 'completed', { view: view(['ok', 'ok', 'error']) }))
+            .toBe('Finding passages: 3 papers (2 documents)');
+        expect(getToolCallLabel(part, 'completed', { view: view(['error', 'error', 'error']) }))
+            .toBe('Finding passages: 3 papers (no documents read)');
     });
 
     it('names find_book_chapters', () => {

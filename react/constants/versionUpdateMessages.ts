@@ -672,10 +672,66 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         title: "Find the sources your library is missing",
         text: "External search just got a major upgrade: better results across 240M+ papers, plus dedicated PubMed (38M+), clinical trials (500K+), and web search. Imported straight to Zotero with available PDFs.",
         showcase: 'find-sources',
-        primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-start-project', requiresPlusTools: true, featureTask: 'start_project' },
+        primaryAction: { type: 'stage-action', label: 'Try it', actionId: 'builtin-find-papers', requiresPlusTools: true, featureTask: 'start_project' },
         inPanel: false,
         learnMoreUrl: "https://www.beaverapp.ai/docs/find-sources",
         learnMoreLabel: "Learn more",
+    },
+    {
+        version: "0.29.0",
+        title: "Version 0.29: A new home screen and simpler actions",
+        featureList: [
+            {
+                title: "Start tasks from the home screen",
+                description: "One-click buttons for common tasks. Select papers in Zotero to see what Beaver can do with them.",
+            },
+            {
+                title: "Selected items are no longer attached automatically",
+                description: "Beaver still sees your selection when you ask about \"this paper\". To attach selected items again, <a href='beaver://settings/general'>turn it on in settings</a>.",
+            },
+            {
+                title: "Fewer built-in actions",
+                description: "We combined or removed rarely used actions. If you edited one, your version is kept. <a href='beaver://settings/actions'>Create your own action</a>",
+            },
+        ],
+        inPanel: true,
+    },
+    {
+        version: "0.30.0",
+        title: "Version 0.30: Better highlights and research tables",
+        featureList: [
+            {
+                title: "Improved highlighting",
+                description: "Guided by clear guidelines and new evals, Beaver's highlights are now closer to what you would mark yourself.",
+            },
+            {
+                title: "Your tables next to your chats",
+                description: "Switch between chats and tables on the home screen and in chat history. Actions now work on tables too.",
+            },
+            {
+                title: "Keep research tables up to date",
+                description: "Click Update to fill in papers added to the collection and PDFs found since the last fill. Your own edits are kept.",
+            },
+        ],
+        inPanel: true,
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.30.0" target='_blank'>Full changelog</a>`,
+    },
+    {
+        version: "0.31.0",
+        title: "Beaver now reads scanned PDFs",
+        featureList: [
+            {
+                title: "Read scanned PDFs",
+                badge: "Plus",
+                description: "Beaver can now recognize the text in scans of up to 50 pages, then cite and highlight them like any other paper. Nothing is uploaded until you turn it on.",
+            },
+            {
+                title: "Create items for loose PDFs",
+                description: "Beaver can create the Zotero item for a standalone PDF and move the PDF under it. Undo puts it back.",
+            },
+        ],
+        inPanel: false,
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.31.0" target='_blank'>Full changelog</a>`,
     },
 ];
 

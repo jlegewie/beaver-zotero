@@ -60,11 +60,11 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // drops the unknown event silently, so the backend refuses the op up front
 // rather than letting the caller wait out the request timeout.
 // list_items_nested_children, list_items_special_collections,
-// list_collections_recursive, list_tags_name_query and list_tags_types are
-// declaration-only for the same reason as list_items_include_children: they
-// gate request fields a client only honors if its handler implements them, and
-// a build that predates them drops the field and answers a narrower question
-// without saying so.
+// list_items_standalone_attachments, list_items_tables, list_collections_recursive,
+// list_tags_name_query and list_tags_types are declaration-only for the same
+// reason as list_items_include_children: they gate request fields a client
+// only honors if its handler implements them, and a build that predates them
+// drops the field and answers a narrower question without saying so.
 // credit_confirmation is declaration-only because it gates an inbound event a
 // client only answers if it has the handler: a build that predates it drops the
 // event and stalls the run for the whole confirmation timeout, so the backend
@@ -132,6 +132,11 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // answers.
 // stop_closes_parked_run is declaration-only because an older client keeps the
 // parked cards of a resume stopped before it ran, and would answer a closed run.
+// pdf_recovery is declaration-only because only a client that renders the
+// recovery card can be named in the create_items result.
+// item_change_maps is declaration-only because only a client that validates,
+// executes, renders and undoes edit_item_tags / edit_item_collections may be
+// offered them in place of organize_items.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -141,6 +146,8 @@ const DECLARATION_ONLY_FEATURES = [
     'list_items_include_children',
     'list_items_nested_children',
     'list_items_special_collections',
+    'list_items_standalone_attachments',
+    'list_items_tables',
     'create_note_tags_collections',
     'edit_note_batch',
     'edit_annotations',
@@ -154,6 +161,7 @@ const DECLARATION_ONLY_FEATURES = [
     'batch_jobs',
     'citation_graph',
     'population_any_conditions',
+    'population_newest',
     'batch_item_display',
     'item_links',
     'continuation_new_run',
@@ -171,6 +179,10 @@ const DECLARATION_ONLY_FEATURES = [
     'background_jobs',
     'table_fill_trial',
     'stop_closes_parked_run',
+    'pdf_recovery',
+    'item_change_maps',
+    'streaming_deltas',
+    'import_standalone_attachments',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every
@@ -254,10 +266,27 @@ describe('client feature declaration (Lane C)', () => {
         vi.stubEnv('NODE_ENV', 'production');
         vi.stubEnv('BUILD_ENV', '');
 
+        // A Zotero that can show the PDF recovery check (Zotero 9 and later).
+        const zotero = (globalThis as any).Zotero;
+        const saved = { VersionHeader: zotero.VersionHeader, openInViewer: zotero.openInViewer };
+        zotero.VersionHeader = { getPlainFirefoxUA: () => 'Mozilla/5.0' };
+        zotero.openInViewer = () => null;
+        onTestFinished(() => Object.assign(zotero, saved));
+
         const { registerZoteroClientIdentity } = await import('../../../src/services/zoteroClientIdentity');
         registerZoteroClientIdentity();
 
         expect(resolveClientIdentity().clientFeatures.slice().sort()).toEqual(EXPECTED_DECLARED_FEATURES);
+    });
+
+    it('leaves out pdf_recovery on a Zotero that cannot show the check window', async () => {
+        const zotero = (globalThis as any).Zotero;
+        expect(zotero.VersionHeader?.getPlainFirefoxUA).toBeUndefined();
+        const { registerZoteroClientIdentity } = await import('../../../src/services/zoteroClientIdentity');
+        registerZoteroClientIdentity();
+        const declared = resolveClientIdentity().clientFeatures;
+        expect(declared).not.toContain('pdf_recovery');
+        expect(declared).toContain('item_import_v2');
     });
 
     it('declares citation_v2 so streaming run_complete events serialize as v2', () => {

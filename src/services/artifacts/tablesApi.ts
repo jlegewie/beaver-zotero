@@ -50,6 +50,7 @@ import type { TableUserEditOptions, TableUserEditResult } from './tableUserEdits
 import type { TableCellEdit, TableUserEdit } from '@beaver/agent-core/layouts/tableEdit';
 import type { OpenTableOptions, OpenTableOutcome } from '../../ui/openTable';
 import type { TableTabRenderReport } from '../../ui/tableTabTypes';
+import type { TableLibraryApi } from './tableLibrary';
 
 /** The table tabs, owned by `src/ui/tableTab.ts`. */
 export interface TablesTabsApi {
@@ -115,6 +116,8 @@ export interface TablesApi {
     };
     shadow: TablesShadowApi;
     tabs: TablesTabsApi;
+    /** The user's tables as a list, and which tables a paper is a row in. */
+    library: TableLibraryApi;
 }
 
 /** The plugin-owned recovery operation. */
@@ -186,6 +189,12 @@ export function tableWriteLocks(): Map<string, Promise<unknown>> {
 export function clearTableWriteLocks(): void {
     Zotero.__beaverTableWriteLocks = undefined;
 }
+
+/**
+ * Published on `Zotero.Beaver.runtime` (with no detail) when the table list
+ * may have changed: a table was created, written, renamed, trashed or synced.
+ */
+export const TABLE_LIST_CHANGED_EVENT = 'beaverTableListChanged';
 
 /**
  * The message a caller shows when the esbuild half is not up. Named here so

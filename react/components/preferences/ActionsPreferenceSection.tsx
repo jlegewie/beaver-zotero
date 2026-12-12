@@ -5,22 +5,24 @@ import { Icon, TickIcon, ArrowDownIcon, UploadCircleIcon, ImportIcon } from '../
 import PlusSignIcon from '@beaver/agent-ui/icons/PlusSignIcon';
 import Button from "@beaver/agent-ui/primitives/Button";
 import { useSetAtom } from 'jotai';
-import { Action, ActionCategory, ActionCategoryFilter, ActionTargetType, generateActionId, TARGET_TYPE_LABELS, UNCATEGORIZED_FILTER, categoryLabel } from "@beaver/agent-core/types/actions";
-import { actionsAtom, saveActionsAtom, hideActionAtom, restoreActionAtom, resetActionToDefaultAtom, importActionAtom, reloadActionsAtom } from "../../atoms/actions";
-import { pendingActionsCategoryFilterAtom, pendingActionEditRequestAtom } from "../../atoms/ui";
+import { Action, ActionCategory, ActionCategoryFilter, APPLIES_TO_FILTER_LABELS, AppliesToFilter, generateActionId, matchesAppliesToFilter, targetsForAppliesToFilter, UNCATEGORIZED_FILTER, categoryLabel } from "@beaver/agent-core/types/actions";
+import { actionsAtom, saveActionsAtom, hideActionAtom, restoreActionAtom, resetActionToDefaultAtom, importActionAtom, reloadActionsAtom, showActionsTrayAtom } from "../../atoms/actions";
+import { pendingActionsFilterAtom, pendingActionEditRequestAtom } from "../../atoms/ui";
 import { importActionFromFile } from "../../utils/actionShareFile";
 import { addPopupMessageAtom } from "../../utils/popupMessageUtils";
 import { getActionCommand } from "@beaver/agent-ui/composer/slashCommands";
 import { isBuiltinAction, getActionCustomizations, getHiddenBuiltinActions, hasOldCustomPrompts } from "../../types/actionStorage";
 import ActionCard from "./ActionCard";
+import HomeActionsSetting from "./HomeActionsSetting";
+import PreferredLanguageSetting from "./PreferredLanguageSetting";
 import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
 import { MenuItem } from "@beaver/agent-ui/primitives/ContextMenu";
-import {DocLink, PageHeader} from "./components/SettingsElements";
+import {DocLink, PageHeader, SectionLabel, SettingsGroup, SettingsRow} from "./components/SettingsElements";
 
-// Filter dimensions. `targets` is what an action binds to (the filter matches
-// any action accepting the kind); `category` is the kind of work it is (both
-// are shown on each action card).
-const TARGET_FILTER_OPTIONS: ActionTargetType[] = ["items", "attachment", "note", "collection", "global"];
+// Filter dimensions. "Applies to" decides where an action appears (Items
+// covers both papers and their files); `category` only sets its icon. Both are
+// shown on each action card.
+const APPLIES_TO_FILTER_OPTIONS: AppliesToFilter[] = ["items", "note", "table", "collection", "global"];
 const CATEGORY_FILTER_OPTIONS: ActionCategory[] = ["research", "write", "organize", "annotate"];
 
 /** A radio-style filter menu row with a leading check column for the active option. */
@@ -50,10 +52,11 @@ const ActionsPreferenceSection: React.FC = () => {
     const resetActionToDefault = useSetAtom(resetActionToDefaultAtom);
     const importAction = useSetAtom(importActionAtom);
     const reloadActions = useSetAtom(reloadActionsAtom);
+    const [showActionsTray, setShowActionsTray] = useAtom(showActionsTrayAtom);
     const addPopupMessage = useSetAtom(addPopupMessageAtom);
 
     // --- Filter state (null = show all for that dimension) ---
-    const [targetFilter, setTargetFilter] = useState<ActionTargetType | null>(null);
+    const [targetFilter, setTargetFilter] = useState<AppliesToFilter | null>(null);
     const [categoryFilter, setCategoryFilter] = useState<ActionCategoryFilter | null>(null);
     const isFiltering = targetFilter !== null || categoryFilter !== null;
 
@@ -62,15 +65,16 @@ const ActionsPreferenceSection: React.FC = () => {
         setCategoryFilter(null);
     }, []);
 
-    // --- Incoming category-filter request (e.g. from the homepage "Edit Actions"
-    // button) — apply it once, then clear it so it doesn't reapply on remount ---
-    const [pendingCategoryFilter, setPendingCategoryFilter] = useAtom(pendingActionsCategoryFilterAtom);
+    // --- Incoming filter request (e.g. "Add Custom Action" on the homepage or
+    // in a right-click menu) — apply it once, then clear it so it doesn't
+    // reapply on remount ---
+    const [pendingFilter, setPendingFilter] = useAtom(pendingActionsFilterAtom);
     useEffect(() => {
-        if (!pendingCategoryFilter) return;
-        setTargetFilter(null);
-        setCategoryFilter(pendingCategoryFilter.filter);
-        setPendingCategoryFilter(null);
-    }, [pendingCategoryFilter, setPendingCategoryFilter]);
+        if (!pendingFilter) return;
+        setTargetFilter(pendingFilter.filter?.appliesTo ?? null);
+        setCategoryFilter(pendingFilter.filter?.category ?? null);
+        setPendingFilter(null);
+    }, [pendingFilter, setPendingFilter]);
 
     // --- Incoming action-edit request (e.g. clicking an action pill in the
     // chat input). This effect only clears the filters so the target card is
@@ -101,12 +105,12 @@ const ActionsPreferenceSection: React.FC = () => {
     }, [actions, saveActions]);
 
     // --- Add Action Handler ---
-    // New action inherits the currently active target/category filters (falling back to
-    // global target / no category when a dimension is unfiltered). Since it always matches
+    // New action inherits the currently active "Applies to"/category filters (falling
+    // back to general / no category when a dimension is unfiltered). Since it always matches
     // the active filter by construction, filters are left as-is and the new card appears
     // right in the filtered list.
     const handleAddAction = useCallback(() => {
-        const targets: ActionTargetType[] = [targetFilter ?? 'global'];
+        const targets = targetsForAppliesToFilter(targetFilter ?? 'global');
         const category = categoryFilter && categoryFilter !== UNCATEGORIZED_FILTER ? categoryFilter : undefined;
         const newAction: Action = {
             id: generateActionId(),
@@ -166,17 +170,17 @@ const ActionsPreferenceSection: React.FC = () => {
 
     // --- Filtered actions (AND across the two dimensions) ---
     const filteredActions = useMemo(() => actions.filter(a =>
-        (targetFilter === null || a.targets.includes(targetFilter)) &&
+        (targetFilter === null || matchesAppliesToFilter(a.targets, targetFilter)) &&
         (categoryFilter === null
             || (categoryFilter === UNCATEGORIZED_FILTER ? !a.category : a.category === categoryFilter))
     ), [actions, targetFilter, categoryFilter]);
 
     // --- Filter menu items ---
     const targetFilterItems: MenuItem[] = useMemo(() => [
-        filterMenuItem('All targets', targetFilter === null, () => setTargetFilter(null)),
+        filterMenuItem('All', targetFilter === null, () => setTargetFilter(null)),
         { label: '', isDivider: true, onClick: () => {} },
-        ...TARGET_FILTER_OPTIONS.map(tt =>
-            filterMenuItem(TARGET_TYPE_LABELS[tt], targetFilter === tt, () => setTargetFilter(tt))
+        ...APPLIES_TO_FILTER_OPTIONS.map(option =>
+            filterMenuItem(APPLIES_TO_FILTER_LABELS[option], targetFilter === option, () => setTargetFilter(option))
         ),
     ], [targetFilter]);
 
@@ -189,7 +193,7 @@ const ActionsPreferenceSection: React.FC = () => {
         filterMenuItem('Uncategorized', categoryFilter === UNCATEGORIZED_FILTER, () => setCategoryFilter(UNCATEGORIZED_FILTER)),
     ], [categoryFilter]);
 
-    const targetButtonLabel = targetFilter ? TARGET_TYPE_LABELS[targetFilter] : 'All targets';
+    const targetButtonLabel = targetFilter ? `Applies to: ${APPLIES_TO_FILTER_LABELS[targetFilter]}` : 'Applies to: All';
     const categoryButtonLabel = categoryFilter === null
         ? 'All categories'
         : categoryFilter === UNCATEGORIZED_FILTER
@@ -218,37 +222,61 @@ const ActionsPreferenceSection: React.FC = () => {
 
     return (
         <>
-            <PageHeader
-                title="Actions"
-                actions={
-                <div className="display-flex flex-row items-center gap-3">
-                    <Button
-                        variant="outline"
-                        className="text-base"
-                        icon={ImportIcon}
-                        style={{ padding: '4px 6px' }}
-                        onClick={handleImportAction}
-                        title="Import an action from a .beaveraction file"
-                    >
-                        Import
-                    </Button>
-                    <Button
-                        variant="solid"
-                        className="text-base"
-                        icon={PlusSignIcon}
-                        style={{ padding: '4px 6px' }}
-                        onClick={handleAddAction}
-                    >
-                        Add Action
-                    </Button>
-                </div>
-                }
-            >
-                Actions are reusable prompts for common research tasks.
-                They appear based on what you're doing in Zotero: on the Beaver homepage, in the slash menu, and Zotero's right-click menu.
-                Each action targets items, collections, or your whole library, and Beaver shows the relevant ones automatically.
+            <PageHeader title="Actions">
+                <strong>Actions</strong> are ready-made prompts for research tasks you repeat: finding papers, writing a literature review, annotating a PDF with colors.
+                Start one from the buttons on the home screen, from the bar under the message box when something is selected or open, by typing <strong>/</strong> in the message box, or from Zotero's right-click menu.
+                Edit the ones below or create your own.
                 {' '}<DocLink path="actions">Learn more</DocLink>.
             </PageHeader>
+
+            <SectionLabel>Home screen</SectionLabel>
+            <HomeActionsSetting />
+            <SettingsGroup className="mt-4">
+                <SettingsRow
+                    title="Actions for your selection"
+                    description="When you select an item or collection, or open a file, a bar under the message box lists the actions you can run on it."
+                    onClick={() => setShowActionsTray(!showActionsTray)}
+                    control={
+                        <input
+                            type="checkbox"
+                            checked={showActionsTray}
+                            onChange={() => setShowActionsTray(!showActionsTray)}
+                            onClick={(e) => e.stopPropagation()}
+                            style={{ cursor: 'pointer', margin: 0 }}
+                        />
+                    }
+                />
+            </SettingsGroup>
+
+            <PreferredLanguageSetting />
+
+            <SectionLabel
+                actions={
+                    <div className="display-flex flex-row items-center gap-3">
+                        <Button
+                            variant="outline"
+                            className="text-base"
+                            icon={ImportIcon}
+                            style={{ padding: '4px 6px' }}
+                            onClick={handleImportAction}
+                            title="Import an action from a .beaveraction file"
+                        >
+                            Import
+                        </Button>
+                        <Button
+                            variant="solid"
+                            className="text-base"
+                            icon={PlusSignIcon}
+                            style={{ padding: '4px 6px' }}
+                            onClick={handleAddAction}
+                        >
+                            New Action
+                        </Button>
+                    </div>
+                }
+            >
+                All actions
+            </SectionLabel>
 
             {/* Filter toolbar — narrow the list by target and/or category */}
             <div className="display-flex flex-row flex-1 items-center gap-3 flex-wrap mb-15 mt-4" style={{ paddingLeft: '2px' }}>
@@ -261,7 +289,7 @@ const ActionsPreferenceSection: React.FC = () => {
                     buttonLabel={targetButtonLabel}
                     variant={targetButtonVariant}
                     rightIcon={ArrowDownIcon}
-                    ariaLabel="Filter by target"
+                    ariaLabel="Filter by what actions apply to"
                     className="text-sm"
                     style={{ padding: '3px 8px' }}
                     maxWidth="200px"
@@ -302,6 +330,7 @@ const ActionsPreferenceSection: React.FC = () => {
                     {filteredActions.map((action: Action) => {
                         const builtin = isBuiltinAction(action.id);
                         const overridden = overriddenBuiltinIds.has(action.id);
+                        // A retired built-in has no default to reset to.
                         return (
                             <ActionCard
                                 key={action.id}
@@ -309,7 +338,7 @@ const ActionsPreferenceSection: React.FC = () => {
                                 onChange={handleActionChange}
                                 onRemove={() => handleRemoveAction(action.id)}
                                 onHide={builtin ? () => hideAction(action.id) : undefined}
-                                onResetToDefault={builtin && overridden ? () => resetActionToDefault(action.id) : undefined}
+                                onResetToDefault={builtin && overridden && !action.deprecated ? () => resetActionToDefault(action.id) : undefined}
                                 onDuplicate={() => handleDuplicateAction(action)}
                                 isBuiltin={builtin}
                                 isOverridden={overridden}

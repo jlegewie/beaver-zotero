@@ -60,13 +60,13 @@ afterEach(() => {
 });
 
 describe('the row of a create_item card', () => {
-    it.each(['undone', 'rejected'])('shows a work the library has as in the library once the action is %s, never "Add to library"', async (status) => {
+    it.each(['undone', 'rejected'])('shows a work the library has as in the library once the action is %s, never "Import"', async (status) => {
         const store = createStore();
         store.set(externalReferenceItemMappingAtom, { W123: MINE });
         const onExistingMatch = vi.fn();
         const row = await render(store, { action: action(status), onExistingMatch });
 
-        expect(row.labels()).not.toContain('Add to library');
+        expect(row.labels()).not.toContain('Import');
         expect(row.text()).toContain('In Library');
         // Only a pending action is recorded as the existing item.
         expect(onExistingMatch).not.toHaveBeenCalled();
@@ -79,8 +79,18 @@ describe('the row of a create_item card', () => {
         store.set(externalReferenceItemMappingAtom, { W123: null });
         const row = await render(store, { action: action('undone') });
 
-        expect(row.labels()).toContain('Add to library');
+        expect(row.labels()).toContain('Import');
         expect(row.text()).not.toContain('In Library');
+        await row.unmount();
+    });
+
+    it('offers Undo, not a second import, for an item whose undo failed', async () => {
+        const store = createStore();
+        const row = await render(store, { action: { ...action('error', MINE), error_message: 'Undo failed' }, onUndo: vi.fn() });
+
+        expect(row.labels()).toContain('Undo failed, try again');
+        expect(row.labels()).not.toContain('Import');
+        expect(row.text()).toContain('Reveal');
         await row.unmount();
     });
 
@@ -91,7 +101,7 @@ describe('the row of a create_item card', () => {
         const row = await render(store, { action: action('pending'), onExistingMatch });
 
         expect(onExistingMatch).toHaveBeenCalledWith(MINE);
-        expect(row.labels()).not.toContain('Add to library');
+        expect(row.labels()).not.toContain('Import');
         await row.unmount();
     });
 });

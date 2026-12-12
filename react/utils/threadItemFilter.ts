@@ -13,6 +13,9 @@ import { getDisplayNameFromItem } from './sourceUtils';
  * Attachments and notes expand to their own key plus their parent's key.
  * Any other item type (e.g. an annotation) is not a valid filter target.
  *
+ * A file is labeled with its paper's name: its own title is often just
+ * "Full Text" or "PDF", and the filter covers chats about the paper too.
+ *
  * `searchableLibraryIds` is a plain parameter rather than read from the
  * store so this stays pure and testable: items in an excluded library are
  * never offered as filter targets (privacy boundary).
@@ -37,12 +40,16 @@ export async function buildThreadItemFilter(
         return null;
     }
 
+    // Loading the item above also loaded its parent.
+    const paper = item.isFileAttachment() ? item.parentItem : undefined;
+    const named = paper && paper.isRegularItem() ? paper : item;
+
     return {
         libraryId: item.libraryID,
         libraryRef: libraryRefForLibraryID(item.libraryID) ?? undefined,
         itemKey: item.key,
         keys,
         itemType: item.getItemTypeIconName(),
-        label: getDisplayNameFromItem(item),
+        label: getDisplayNameFromItem(named),
     };
 }

@@ -113,6 +113,18 @@ export interface DocumentCacheItemRef {
     key: string;
 }
 
+export interface SourceLookupOptions {
+    /**
+     * Miss without discarding an entry cached from another path, such as the
+     * local file a remote-identity lookup does not match.
+     */
+    keepOtherSource?: boolean;
+}
+
+export interface DomResultLookupOptions extends SourceLookupOptions {
+    maxSourceSizeBytes?: number;
+}
+
 export interface DocumentCacheSourceIdentity {
     filePath: string;
     fileSignature: FileSignature;
@@ -286,14 +298,19 @@ export class DocumentCache {
         this.payloadCacheDir = cacheDir.path;
     }
 
-    /** Get fresh metadata for the current effective file path. */
+    /**
+     * Get fresh metadata for the current effective file path. An entry cached
+     * from another path is discarded, unless `keepOtherSource` is set.
+     */
     async getMetadata(
         ref: DocumentRef,
         filePath: string,
+        options?: SourceLookupOptions,
     ): Promise<DocumentCacheMetadata | null> {
         try {
             let record = await this.db.getDocumentCacheMetadataByKey(ref.libraryId, ref.zoteroKey);
             if (!record) return null;
+            if (options?.keepOtherSource && record.filePath !== filePath) return null;
 
             if (await this.isMetadataStale(record, filePath)) {
                 const retained = await this.retainProtectedSource(ref, record, filePath);
@@ -320,27 +337,12 @@ export class DocumentCache {
     }
 
     /**
-     * Whether a document's cached text was prepared by OCR: its PDF is a scan
-     * with no text layer of its own, so nothing in it can be highlighted.
-     * False for a document that is not cached.
-     */
-    async hasOcrText(ref: DocumentRef): Promise<boolean> {
-        try {
-            const record = await this.db.getDocumentCacheMetadataByKey(ref.libraryId, ref.zoteroKey);
-            if (!record || record.contentKind !== 'pdf') return false;
-            return (await this.db.getDocumentCachePayloadsForMetadata(record.id)).some(p => p.extractionSource === 'ocr');
-        } catch (error) {
-            logger(`DocumentCache.hasOcrText error: ${error}`, 1);
-            return false;
-        }
-    }
-
-    /**
      * Describe a retained OCR preparation of the current source that can no
-     * longer be served because a metadata, payload or extraction version moved
-     * on. Its bytes stay on disk until a compatible OCR preparation replaces
+     * longer be served: a metadata, payload or extraction version moved on, or
+     * a payload file is gone (a deleted cache folder, or a profile copied to
+     * another path). Its rows stay until a compatible OCR preparation replaces
      * them, and the retained record is evidence that this exact source is a
-     * scan. Returns `null` for compatible, native, or replaced sources.
+     * scan. Returns `null` for servable, native, or replaced sources.
      */
     async getProtectedRepreparation(
         ref: DocumentRef,
@@ -352,13 +354,17 @@ export class DocumentCache {
             const payloads = (await this.db.getDocumentCachePayloadsForMetadata(record.id))
                 .filter(p => p.extractionSource === 'ocr');
             if (payloads.length === 0) return null;
-            // Mirrors the incompatible count reported by getStats().
+            // The version test mirrors the incompatible count reported by getStats().
             const schemaVersion = expectedExtractionSchemaVersion('pdf');
             const compatible = record.metadataFormatVersion === DOCUMENT_METADATA_FORMAT_VERSION
                 && record.extractionSchemaVersion === schemaVersion
                 && payloads.every(p => p.cacheFormatVersion === DOCUMENT_PAYLOAD_FORMAT_VERSION
                     && p.extractionSchemaVersion === schemaVersion);
-            if (compatible) return null;
+            // Detection cannot replace these rows with a no-text verdict
+            // (putErrorMetadata keeps them), so a missing file must count here.
+            if (compatible && (await Promise.all(payloads.map(p => IOUtils.exists(p.payloadPath)))).every(Boolean)) {
+                return null;
+            }
             const source = await this.getSourceIdentity(filePath, record.sourceSizeBytes);
             if (!this.sourceIdentityMatches(source, {
                 filePath: record.filePath, fileSignature: record.fileSignature, sourceSizeBytes: record.sourceSizeBytes,
@@ -547,11 +553,11 @@ export class DocumentCache {
         filePath: string,
         kind: 'epub' | 'snapshot',
         validate: (parsed: unknown) => T,
-        options?: { maxSourceSizeBytes?: number },
+        options?: DomResultLookupOptions,
     ): Promise<T | null> {
         try {
             const payloadKind: PayloadKind = 'structured';
-            const metadata = await this.getMetadata(ref, filePath);
+            const metadata = await this.getMetadata(ref, filePath, options);
             if (!metadata) return null;
             if (options?.maxSourceSizeBytes != null && metadata.sourceSizeBytes > options.maxSourceSizeBytes) {
                 return null;
@@ -575,6 +581,8 @@ export class DocumentCache {
 
             const payload = await this.db.getDocumentCachePayload(ref.libraryId, ref.zoteroKey, payloadKind);
             if (!payload) return null;
+            // A concurrent read may have replaced the entry since its metadata was read.
+            if (options?.keepOtherSource && payload.sourceFilePath !== filePath) return null;
 
             if (!this.isPayloadRowFresh(payload, metadata, payloadKind)) {
                 await this.deletePayload(payload);
@@ -638,7 +646,7 @@ export class DocumentCache {
     getEpubResult(
         ref: DocumentRef,
         filePath: string,
-        options?: { maxSourceSizeBytes?: number },
+        options?: DomResultLookupOptions,
     ): Promise<EpubDocument | null> {
         return this.getDomDocumentResult(ref, filePath, 'epub', validateEpubDocument, options);
     }
@@ -647,7 +655,7 @@ export class DocumentCache {
     getSnapshotResult(
         ref: DocumentRef,
         filePath: string,
-        options?: { maxSourceSizeBytes?: number },
+        options?: DomResultLookupOptions,
     ): Promise<SnapshotDocument | null> {
         return this.getDomDocumentResult(ref, filePath, 'snapshot', validateSnapshotDocument, options);
     }

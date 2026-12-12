@@ -3,7 +3,8 @@
  * real mutation engine, a scripted endpoint, a fake account.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Cell, Row, TableSpec } from "@beaver/agent-core/layouts/table";
+import { isFillableColumn, type Cell, type Row, type TableSpec } from "@beaver/agent-core/layouts/table";
+import { filledWithoutDocument, rowBlocked, rowFailure } from "@beaver/agent-core/layouts/tableFill";
 import { applyMutations, type TableMutation } from "@beaver/agent-core/layouts/tableMutations";
 import { ApiError, SessionRefreshError } from "@beaver/agent-core/types/apiErrors";
 import type {
@@ -16,8 +17,9 @@ import {
     InstanceTableFills,
     type TableFillDeps,
     type TableFillDocumentRead,
+    type TableFillReadOptions,
 } from "../../../src/services/tableFills/service";
-import type { RowLookup } from "../../../src/services/tableFills/planner";
+import { foundDocuments, type RowLookup } from "../../../src/services/tableFills/planner";
 import type { ArtifactRequest } from "@beaver/agent-core/protocol/artifactProtocol";
 import type { AgentDataRequestContext } from "@beaver/agent-core/transport/agentDataDispatch";
 
@@ -221,6 +223,63 @@ describe("planning", () => {
     });
 });
 
+describe("documents found for rows filled without one", () => {
+    const fromAbstract: Cell = { outcome: "answered", provenance: "model", value: { kind: "text", text: "From the abstract" } };
+    const userCell: Cell = { outcome: "answered", provenance: "user", value: { kind: "text", text: "Mine" } };
+
+    it("finds them, and refilling them reads each from its document and keeps the user's cells", async () => {
+        const { state, deps, fills } = harness(
+            [
+                itemRow("a", { cells: { method: fromAbstract, design: userCell } }),
+                itemRow("b", { cells: { method: fromAbstract } }),
+                itemRow("c", { documents: ["u-PDFc"], cells: { method: { ...fromAbstract, documents: ["u-PDFc"] } } }),
+            ],
+            { lookups: { b: { documents: [], abstract: "Still only an abstract." } } },
+        );
+        const candidates = () => state.table.rows.filter((row) => filledWithoutDocument(row, state.table.columns.filter(isFillableColumn)));
+        expect(candidates().map((row) => row.id)).toEqual(["a", "b"]);
+        expect(foundDocuments(candidates(), await deps.lookupRows(candidates()))).toEqual([{ row: "a", document: "u-PDFa", kind: "pdf" }]);
+
+        const planned = await fills.plan(TARGET, { kind: "cells", rows: ["a"] });
+        expect(planned.ok && planned.plan).toMatchObject({ rows: 1, documents: 1, documents_found: 1, new_rows: 0, credits: 0.2 });
+        if (!planned.ok) return;
+        const started = await fills.start(planned.plan.plan_id);
+        if (!started.ok) throw new Error(started.message);
+        await fills.wait(started.job.job_id);
+        expect(state.requests.map((request) => [request.row_id, request.document?.id, request.columns.map((c) => c.id)])).toEqual([
+            ["a", "u-PDFa", ["method"]],
+        ]);
+        const row = state.table.rows[0];
+        expect(row.documents).toEqual(["u-PDFa"]);
+        expect(row.cells.method).toMatchObject({ provenance: "model", documents: ["u-PDFa"] });
+        expect(row.cells.design).toEqual(userCell);
+        // Filled from it now: it is no longer a row filled without a document.
+        expect(candidates().map((row) => row.id)).toEqual(["b"]);
+    });
+
+    it("counts them in a default plan, which already reads them from it", async () => {
+        const { fills } = harness([itemRow("a", { cells: { method: fromAbstract, design: fromAbstract } })]);
+        const planned = await fills.plan(TARGET);
+        expect(planned.ok && planned.plan).toMatchObject({ rows: 1, documents_found: 1 });
+    });
+
+    it("counts a row never filled as a new item, not as a document found", async () => {
+        const { fills } = harness(
+            [
+                itemRow("a"),
+                itemRow("b", { cells: { method: fromAbstract } }),
+                // Failed for having nothing to read: a document found, not a new item.
+                itemRow("c", { failure: rowFailure("no_source") }),
+                // New, with nothing to read: still a new item, marked and not charged.
+                itemRow("d"),
+            ],
+            { lookups: { d: { documents: [], abstract: "" } } },
+        );
+        const planned = await fills.plan(TARGET, { kind: "cells", rows: ["a", "b", "c", "d"] });
+        expect(planned.ok && planned.plan).toMatchObject({ rows: 4, documents: 3, no_input: 1, documents_found: 2, new_rows: 2 });
+    });
+});
+
 describe("the Fill menu's scopes", () => {
     const userCell: Cell = { outcome: "answered", provenance: "user", value: { kind: "text", text: "Mine" } };
     const modelCell: Cell = { outcome: "answered", provenance: "model", value: { kind: "text", text: "Beaver's" }, documents: ["u-PDFa"] };
@@ -375,6 +434,67 @@ describe("a fill", () => {
         expect(done?.result).toMatchObject({ row_failures: { encrypted: 1 }, credits_charged: 0.2, failed_row_ids: ["a"] });
     });
 
+    it.each([
+        ["off", "ocr_off", "Reading scanned PDFs is turned off. Turn it on in Beaver Settings → Search & Files."],
+        ["not_available", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
+        ["too_many_pages", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
+        ["failed", "ocr_failed", "OCR could not read this scanned PDF. Try again later."],
+    ] as const)("fails a scan row by why OCR gave no text (%s), retryable", async (ocrReason, code, message) => {
+        const { state, fills } = harness([itemRow("a")]);
+        state.documents["u-PDFa"] = { ok: false, code: "no_text_layer", contentKind: "pdf", ocrReason };
+        const { job } = await planAndStart(fills);
+        await fills.wait(job.job_id);
+        expect(state.requests).toHaveLength(0);
+        expect(state.table.rows[0].failure).toEqual({ code, message });
+        expect(rowBlocked(state.table.rows[0])).toBe(false);
+    });
+
+    it("leaves a row whose document was waiting for OCR not started when the job stops, without paying", async () => {
+        const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
+        let waitSignal: AbortSignal | undefined;
+        deps.readDocument = (_id, { signal }) => new Promise((resolve) => {
+            waitSignal = signal;
+            signal?.addEventListener("abort", () => resolve({ ok: false, code: "no_text_layer", contentKind: "pdf" }));
+        });
+        const { job } = await planAndStart(fills);
+        await until(() => waitSignal !== undefined, "document read waiting for OCR");
+        expect(fills.stop(job.job_id)).toBe(true);
+        const done = await fills.wait(job.job_id);
+        expect(waitSignal?.aborted).toBe(true);
+        expect(state.requests).toHaveLength(0);
+        expect(state.table.rows[0].failure).toBeUndefined();
+        expect(done?.result).toMatchObject({ credits_charged: 0, stopped_by: "stopped", not_started: { stopped: 1 } });
+    });
+
+    it("still fails an empty EPUB read when the job stops meanwhile", async () => {
+        const { state, fills, deps } = harness([itemRow("a", { documents: ["u-EPUBa"] })]);
+        let finish!: () => void;
+        deps.readDocument = () => new Promise((resolve) => {
+            finish = () => resolve({ ok: false, code: "no_text_layer", contentKind: "epub" });
+        });
+        const { job } = await planAndStart(fills);
+        await until(() => finish !== undefined, "document read started");
+        fills.stop(job.job_id);
+        finish();
+        const done = await fills.wait(job.job_id);
+        expect(state.requests).toHaveLength(0);
+        expect(state.table.rows[0].failure?.code).toBe("no_text");
+        expect(done?.result?.not_started.stopped).toBeUndefined();
+    });
+
+    it("reads with the job's download budget", async () => {
+        const { fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
+        const seen: TableFillReadOptions[] = [];
+        const read = deps.readDocument;
+        deps.readDocument = async (id, options) => {
+            seen.push(options);
+            return read(id, options);
+        };
+        const { job } = await planAndStart(fills);
+        await fills.wait(job.job_id);
+        expect(seen).toEqual([{ compact: false, jobId: job.job_id, signal: expect.any(AbortSignal) }]);
+    });
+
     it("fails a row whose document read throws, so it is reported and retried", async () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
         deps.readDocument = async () => {
@@ -453,9 +573,9 @@ describe("exclusions", () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
         const key = (state.table.rows[0].ref as { zotero_key: string }).zotero_key;
         const read = deps.readDocument;
-        deps.readDocument = async (id) => {
+        deps.readDocument = async (id, options) => {
             state.excluded.add(key);
-            return read(id);
+            return read(id, options);
         };
         const { job } = await planAndStart(fills);
         const done = await fills.wait(job.job_id);
@@ -469,9 +589,9 @@ describe("exclusions of a document", () => {
     it("never sends a document whose library was excluded, even when the row's is not", async () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
         const read = deps.readDocument;
-        deps.readDocument = async (id) => {
+        deps.readDocument = async (id, options) => {
             state.excluded.add("u-PDFa");
-            return read(id);
+            return read(id, options);
         };
         const { job } = await planAndStart(fills);
         await fills.wait(job.job_id);
@@ -734,13 +854,13 @@ describe("edits during a fill", () => {
     it("sends nothing for a row removed while its document was being read", async () => {
         const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] }), itemRow("b", { documents: ["u-PDFb"] })]);
         const read = deps.readDocument;
-        deps.readDocument = async (id) => {
+        deps.readDocument = async (id, options) => {
             if (id === "u-PDFa") {
                 const edited = applyMutations(state.table, [{ op: "remove_rows", rows: ["a"] }]);
                 if (!edited.ok) throw new Error(edited.error.message);
                 state.table = edited.spec;
             }
-            return read(id);
+            return read(id, options);
         };
         const { job } = await planAndStart(fills);
         const done = await fills.wait(job.job_id);
@@ -995,12 +1115,12 @@ describe("failed requests", () => {
         let excluded = false;
         deps.writeRefusal = () => (excluded ? "library_excluded" : null);
         const read = deps.readDocument;
-        deps.readDocument = async (documentId) => {
+        deps.readDocument = async (documentId, options) => {
             if (documentId === "u-PDFr1") {
                 excluded = true;
                 throw new Error("DocumentAccessRevokedError: Document access was revoked");
             }
-            return read(documentId);
+            return read(documentId, options);
         };
         const { job } = await planAndStart(fills);
         const done = await fills.wait(job.job_id);

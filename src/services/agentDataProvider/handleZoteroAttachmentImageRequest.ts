@@ -7,6 +7,13 @@
  * is not already PNG/JPEG.
  */
 
+import {
+    prepareFileForRead,
+    readDownloadOptions,
+    withFileDownloadReport,
+    type AgentReadOptions,
+    type FileDownloadSlot,
+} from '../documentExtraction/fileDownload';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { isAttachmentAvailableRemotely } from '../../utils/webAPI';
 import {
@@ -29,6 +36,8 @@ import {
     FileAccessDeniedError,
     classifyFileAccess,
     fileAccessDeniedMessage,
+    isRemoteFileMissingError,
+    remoteFileMissingMessage,
 } from '../documentExtraction/attachmentSource';
 import {
     DEFAULT_ATTACHMENT_IMAGE_TIMEOUT_SECONDS,
@@ -59,8 +68,17 @@ function effectiveMaxDimension(requested: number | undefined): number {
  * Handle zotero_attachment_image_request event.
  * Reads an image attachment, downscales/converts it, and returns base64 data.
  */
-export async function handleZoteroAttachmentImageRequest(
-    request: WSZoteroAttachmentImageRequest
+export function handleZoteroAttachmentImageRequest(
+    request: WSZoteroAttachmentImageRequest,
+    options: AgentReadOptions = {},
+): Promise<WSZoteroAttachmentImageResponse> {
+    return withFileDownloadReport((slot) => handleZoteroAttachmentImageRequestImpl(request, options, slot));
+}
+
+async function handleZoteroAttachmentImageRequestImpl(
+    request: WSZoteroAttachmentImageRequest,
+    options: AgentReadOptions,
+    downloadSlot: FileDownloadSlot,
 ): Promise<WSZoteroAttachmentImageResponse> {
     const { attachment, max_width, max_height, format, jpeg_quality, request_id, timeout_seconds } = request;
     const preflight = preflightZoteroAttachmentRequest(attachment, validateZoteroItemReference);
@@ -136,6 +154,20 @@ export async function handleZoteroAttachmentImageRequest(
             library_ref: libraryRefForLibraryID(imageItem.libraryID) ?? undefined,
         };
 
+        // A file that is not on this computer may be downloaded into Zotero's
+        // storage for the read; otherwise the read reports why it is missing.
+        const preparation = await prepareFileForRead(imageItem, {
+            contentKind: 'image',
+            fileLabel: 'image',
+            requestKey: imageKey,
+            download: readDownloadOptions(options, signal),
+        });
+        throwIfTimedOut('file_download');
+        downloadSlot.report = preparation.fileDownload;
+        if (preparation.kind === 'error') {
+            return errorResponse(preparation.message, preparation.code);
+        }
+
         // 3. Get the file path — returns false if missing or nonexistent
         const rawFilePath = await imageItem.getFilePathAsync();
         throwIfTimedOut('file_path_lookup');
@@ -180,6 +212,9 @@ export async function handleZoteroAttachmentImageRequest(
             if (!isRemoteOnly) throw error;
             logger(`handleZoteroAttachmentImageRequest: Remote download failed: ${error}`, 1);
             throwIfTimedOut('remote_download_failed_response');
+            if (isRemoteFileMissingError(error)) {
+                return errorResponse(remoteFileMissingMessage('image', imageKey), 'file_missing');
+            }
             return errorResponse(
                 `Failed to download image for ${imageKey} from remote storage: ${error instanceof Error ? error.message : String(error)}`,
                 'download_failed'

@@ -56,14 +56,18 @@ import { EmptyTableGuide } from "./EmptyTableGuide";
 import { ResearchGrid, type CellAddress } from "./ResearchGrid";
 import { AnchoredPopover, InlineText } from "./TableEditing";
 
-/** "3 new in 'Cash transfers'": a source whose items the table lacks. */
-export interface NewPapersNotice {
-    /** Papers the sources hold that the table does not. */
-    count: number;
-    /** The source's name, when one source has them. */
-    sourceName?: string;
-    /** How many sources have new papers. */
-    sources: number;
+/**
+ * The table's updates, beside the sources chip: what changed in the library
+ * that the table could take in ("3 new items · 2 new PDFs"), and its Update.
+ */
+export interface TableUpdatesNotice {
+    text: string;
+    /** The longer account, as a tooltip. */
+    title?: string;
+    /** Takes the updates in; absent ⇒ no Update button. */
+    onUpdate?: () => void;
+    /** An Update is under way. */
+    busy?: boolean;
 }
 
 /** The column types a user may change a question column to. */
@@ -100,8 +104,6 @@ export interface ResearchTableEditing {
     onMoveColumn?(column: Column, after: string | null): void;
     /** The sources popover's content, opened from the sources chip. */
     renderSources?(close: () => void): React.ReactNode;
-    /** The new-papers notice's Add. */
-    onAddNewPapers?(): void;
     /** The + Items menu: in the toolbar after the notice, and in the empty table's guide. */
     addItems?: React.ReactNode;
 }
@@ -205,8 +207,8 @@ export interface ResearchTableProps {
     renderText?: TextRenderer;
     /** The table's documents as the host looked them up (names and kinds). */
     documents?: TableDocuments;
-    /** The new-papers notice beside the sources chip; null for none. */
-    newPapers?: NewPapersNotice | null;
+    /** The updates notice beside the sources chip; null for none. */
+    updates?: TableUpdatesNotice | null;
     /**
      * Controls at the header's right, after More actions (the Fill button);
      * a function receives the selected rows' ids, in view order.
@@ -282,6 +284,38 @@ const DENSITY_OPTIONS: Array<{ density: TableDensity; label: string; lines: numb
 ];
 
 /**
+ * Whether the toolbar's groups fit side by side in one row: the sum of their
+ * visible items' widths and the gaps between them, the spacer's included.
+ */
+function toolbarFitsOneRow(toolbar: HTMLElement, win: Window): boolean {
+    const number = (value: string | undefined) => parseFloat(value ?? "") || 0;
+    const style = win.getComputedStyle(toolbar);
+    const gap = number(style?.columnGap);
+    const available = toolbar.clientWidth - number(style?.paddingLeft) - number(style?.paddingRight);
+    let needed = 0;
+    let groups = 0;
+    for (const group of toolbarGroups(toolbar)) {
+        const widths = Array.from(group.children)
+            .map((item) => item.getBoundingClientRect().width)
+            .filter((width) => width > 0);
+        if (!widths.length) continue;
+        const inner = number(win.getComputedStyle(group)?.columnGap);
+        needed += widths.reduce((sum, width) => sum + width, 0) + inner * (widths.length - 1);
+        groups += 1;
+    }
+    // One gap between groups, and one more around the spacer.
+    needed += gap * groups;
+    return needed <= available + 0.5;
+}
+
+/** The toolbar's groups: main or the selection bar, changes, view. */
+function toolbarGroups(toolbar: HTMLElement): HTMLElement[] {
+    return Array.from(toolbar.children).filter(
+        (child): child is HTMLElement => (child as HTMLElement).dataset?.rtGroup !== undefined,
+    );
+}
+
+/**
  * The research table tab: identity and actions, the toolbar, the grid and the
  * cell inspector.
  *
@@ -293,7 +327,7 @@ export function ResearchTable({
     table,
     renderText = renderPlainText,
     documents,
-    newPapers,
+    updates,
     headerEnd,
     notice,
     banner,
@@ -885,6 +919,41 @@ export function ResearchTable({
     const sortItems = buildSortMenu(menuTable, state);
     const sortColumn = state.sort ? menuTable.columns.find((column) => column.id === state.sort!.column_id) : undefined;
 
+    // The toolbar is one row while everything fits in one; otherwise the
+    // changes group (updates, add actions, the view's notices) takes a row of
+    // its own and the rest keeps the first. Measured from the groups' items,
+    // whose widths do not depend on where the group sits, again on a resize
+    // and whenever what the toolbar shows changes.
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const [stackedToolbar, setStackedToolbar] = useState(false);
+    useLayoutEffect(() => {
+        const toolbar = toolbarRef.current;
+        const win = toolbar?.ownerDocument.defaultView as
+            | (Window & { ResizeObserver?: typeof ResizeObserver; MutationObserver: typeof MutationObserver })
+            | null
+            | undefined;
+        if (!toolbar || !win) return;
+        const resized = win.ResizeObserver ? new win.ResizeObserver(() => measure()) : null;
+        const observeItems = () => {
+            resized?.disconnect();
+            resized?.observe(toolbar);
+            for (const group of toolbarGroups(toolbar)) for (const item of Array.from(group.children)) resized?.observe(item);
+        };
+        const measure = () => setStackedToolbar(!toolbarFitsOneRow(toolbar, win));
+        // Items come and go (a notice, a filter chip): observe the new set.
+        const changed = new win.MutationObserver(() => {
+            observeItems();
+            measure();
+        });
+        changed.observe(toolbar, { childList: true, subtree: true, characterData: true });
+        observeItems();
+        measure();
+        return () => {
+            changed.disconnect();
+            resized?.disconnect();
+        };
+    }, []);
+
     const surface = (
         <div ref={copyScopeRef} className="rt-copy-scope" onContextMenu={selectionCopy.onContextMenu}>
             <HoverLayerProvider>
@@ -935,9 +1004,9 @@ export function ResearchTable({
                         </div>
                     </header>
 
-                    <div className="rt-toolbar">
+                    <div className={`rt-toolbar${stackedToolbar ? " rt-toolbar-stacked" : ""}`} ref={toolbarRef}>
                         {selectedIds.length > 0 ? (
-                            <div className="rt-selectionbar">
+                            <div className="rt-selectionbar" data-rt-group="">
                                 <span className="rt-selection-count" role="status">
                                     {selectedIds.length} selected
                                 </span>
@@ -966,7 +1035,7 @@ export function ResearchTable({
                                 </button>
                             </div>
                         ) : (
-                            <div className="rt-toolbar-left">
+                            <div className="rt-toolbar-main" data-rt-group="">
                                 {editing?.renderSources ? (
                                     <AnchoredPopover
                                         open={sourcesOpen}
@@ -995,79 +1064,83 @@ export function ResearchTable({
                                         {sourcesLabel}
                                     </span>
                                 )}
-                                {newPapers && newPapers.count > 0 ? (
-                                    <span className="rt-new-papers" role="status">
-                                        <span className="rt-dot" aria-hidden="true" />
-                                        {newPapers.sources === 1 && newPapers.sourceName
-                                            ? `${newPapers.count} new in “${newPapers.sourceName}”`
-                                            : `${newPapers.count} new in ${newPapers.sources} sources`}
-                                        {editing?.onAddNewPapers ? (
-                                            <button
-                                                type="button"
-                                                className="rt-new-papers-add"
-                                                disabled={!!editDisabled}
-                                                title={editDisabled ?? "Add them to the table"}
-                                                onClick={editing.onAddNewPapers}
-                                            >
-                                                Add
-                                            </button>
-                                        ) : null}
-                                    </span>
-                                ) : null}
-                                {editing?.addItems || editing?.onAddColumn ? (
-                                    // The add actions wrap to the next line together.
-                                    <span className="rt-toolbar-adds">
-                                        {editing.addItems}
-                                        {editing.onAddColumn ? (
-                                            // A disabled button shows no tooltip of its own.
-                                            <span title={addColumnDisabled}>
-                                                <button
-                                                    type="button"
-                                                    className="rt-add-column-action"
-                                                    aria-label="Add column"
-                                                    disabled={!!addColumnDisabled}
-                                                    onClick={editing.onAddColumn}
-                                                >
-                                                    <Icon icon={PlusSignIcon} size={13} />
-                                                    <span>Column</span>
-                                                </button>
-                                            </span>
-                                        ) : null}
-                                    </span>
-                                ) : null}
                             </div>
                         )}
-                        <FilterChips table={menuTable} state={state} />
-                        {hiddenQuestions.length > 0 ? (
-                            <button
-                                type="button"
-                                className="rt-hidden-columns"
-                                title={hiddenQuestions.map((column) => column.header).join("\n")}
-                                onClick={() => hiddenQuestions.forEach((column) => state.toggleColumn(column.id))}
-                            >
-                                {hiddenQuestions.length === 1
-                                    ? "1 hidden column · Show"
-                                    : `${hiddenQuestions.length} hidden columns · Show`}
-                            </button>
-                        ) : null}
-                        {hiddenAdded.size > 0 ? (
-                            <button
-                                type="button"
-                                className="rt-hidden-columns rt-hidden-added"
-                                title="The search or filters hide them"
-                                onClick={() => {
-                                    state.clearFilters();
-                                    setShowingAdded(true);
-                                }}
-                            >
-                                {hiddenAdded.size === 1
-                                    ? "1 added item hidden · Show"
-                                    : `${hiddenAdded.size} added items hidden · Show`}
-                            </button>
-                        ) : null}
+                        {/* The add actions, what the table could take in, and the
+                            view's own notices: a row of their own when the
+                            toolbar is too narrow for one (`stackedToolbar`). */}
+                        <div className="rt-toolbar-changes" data-rt-group="">
+                            {selectedIds.length === 0 && (editing?.addItems || editing?.onAddColumn) ? (
+                                // The add actions stay together.
+                                <span className="rt-toolbar-adds">
+                                    {editing.addItems}
+                                    {editing.onAddColumn ? (
+                                        // A disabled button shows no tooltip of its own.
+                                        <span title={addColumnDisabled}>
+                                            <button
+                                                type="button"
+                                                className="rt-add-column-action"
+                                                aria-label="Add column"
+                                                disabled={!!addColumnDisabled}
+                                                onClick={editing.onAddColumn}
+                                            >
+                                                <Icon icon={PlusSignIcon} size={13} />
+                                                <span>Column</span>
+                                            </button>
+                                        </span>
+                                    ) : null}
+                                </span>
+                            ) : null}
+                            {/* After the add actions, which keep their place when it comes and goes. */}
+                            {updates && selectedIds.length === 0 ? (
+                                <span className="rt-updates" role="status" title={updates.title}>
+                                    <span className="rt-dot" aria-hidden="true" />
+                                    {updates.text}
+                                    {updates.onUpdate ? (
+                                        <button
+                                            type="button"
+                                            className="rt-updates-action"
+                                            disabled={!!editDisabled || !!updates.busy}
+                                            title={editDisabled ?? updates.title}
+                                            onClick={updates.onUpdate}
+                                        >
+                                            {updates.busy ? "Updating…" : "Update"}
+                                        </button>
+                                    ) : null}
+                                </span>
+                            ) : null}
+                            <FilterChips table={menuTable} state={state} />
+                            {hiddenQuestions.length > 0 ? (
+                                <button
+                                    type="button"
+                                    className="rt-hidden-columns"
+                                    title={hiddenQuestions.map((column) => column.header).join("\n")}
+                                    onClick={() => hiddenQuestions.forEach((column) => state.toggleColumn(column.id))}
+                                >
+                                    {hiddenQuestions.length === 1
+                                        ? "1 hidden column · Show"
+                                        : `${hiddenQuestions.length} hidden columns · Show`}
+                                </button>
+                            ) : null}
+                            {hiddenAdded.size > 0 ? (
+                                <button
+                                    type="button"
+                                    className="rt-hidden-columns rt-hidden-added"
+                                    title="The search or filters hide them"
+                                    onClick={() => {
+                                        state.clearFilters();
+                                        setShowingAdded(true);
+                                    }}
+                                >
+                                    {hiddenAdded.size === 1
+                                        ? "1 added item hidden · Show"
+                                        : `${hiddenAdded.size} added items hidden · Show`}
+                                </button>
+                            ) : null}
+                        </div>
                         <span className="rt-spacer" />
                         {items > 0 ? (
-                            <>
+                            <div className="rt-toolbar-view" data-rt-group="">
                                 <label className="rt-search">
                                     <Icon icon={SearchIcon} size={14} />
                                     <input
@@ -1123,7 +1196,7 @@ export function ResearchTable({
                                         </button>
                                     ))}
                                 </div>
-                            </>
+                            </div>
                         ) : null}
                     </div>
 

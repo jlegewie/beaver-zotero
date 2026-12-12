@@ -37,7 +37,7 @@ vi.mock('../../../src/services/syncPause', () => ({
 }));
 
 import { createZoteroDataProvider } from '../../../src/services/zoteroDataProvider';
-import { handleAgentActionExecuteRequest } from '../../../src/services/agentDataProvider';
+import { handleAgentActionExecuteRequest, handleZoteroDocumentRequest } from '../../../src/services/agentDataProvider';
 import { pauseSyncForMutatingRun } from '../../../src/services/syncPause';
 
 // The full set of backend data-request events the Zotero plugin answers. If the
@@ -69,6 +69,7 @@ const EXPECTED_EVENTS = [
     'list_libraries_request',
     'read_note_request',
     'job_wait_request',
+    'ocr_wait_request',
     'agent_action_validate',
     'agent_action_execute',
 ];
@@ -124,5 +125,43 @@ describe('createZoteroDataProvider dispatch map', () => {
         await map.agent_action_execute.handle({ request_id: 'req-1' });
 
         expect(pause).not.toHaveBeenCalled();
+    });
+
+    it('reports a scan read without OCR when the user can change why, with its run', async () => {
+        const read = vi.mocked(handleZoteroDocumentRequest);
+        const onScanReadWithoutOcr = vi.fn();
+        const map = createZoteroDataProvider({
+            operationContext: () => ({ owner: 'window-A', runId: 'run-A' }),
+            onScanReadWithoutOcr,
+        });
+        const request = { request_id: 'r', attachment: { library_id: 1, zotero_key: 'SCAN' } } as any;
+        const scan = { type: 'zotero_document', request_id: 'r', error: 'scan', error_code: 'no_text_layer', total_pages: 12 };
+
+        for (const ocr_reason of ['off', 'not_available'] as const) {
+            read.mockResolvedValueOnce({ ...scan, ocr_reason } as any);
+            await map.zotero_document_request.handle(request);
+        }
+        // Reasons the user can't change, and readable documents, are not reported.
+        for (const ocr_reason of ['too_many_pages', 'failed', undefined]) {
+            read.mockResolvedValueOnce({ ...scan, ocr_reason } as any);
+            await map.zotero_document_request.handle(request);
+        }
+
+        expect(onScanReadWithoutOcr.mock.calls).toEqual([
+            [{ runId: 'run-A', libraryId: 1, zoteroKey: 'SCAN', reason: 'off', pageCount: 12 }],
+            [{ runId: 'run-A', libraryId: 1, zoteroKey: 'SCAN', reason: 'not_available', pageCount: 12 }],
+        ]);
+    });
+
+    it('records the PDF a read of a paper served, so it matches the attached file', async () => {
+        const read = vi.mocked(handleZoteroDocumentRequest);
+        const onScanReadWithoutOcr = vi.fn();
+        const map = createZoteroDataProvider({ operationContext: () => ({ owner: 'w', runId: 'run-A' }), onScanReadWithoutOcr });
+        read.mockResolvedValueOnce({
+            type: 'zotero_document', request_id: 'r', error: 'scan', error_code: 'no_text_layer', total_pages: 3,
+            ocr_reason: 'off', served_attachment: { attachment_id: '1-PDF', content_kind: 'pdf' },
+        } as any);
+        await map.zotero_document_request.handle({ request_id: 'r', attachment: { library_id: 1, zotero_key: 'PAPER' } } as any);
+        expect(onScanReadWithoutOcr).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 1, zoteroKey: 'PDF' }));
     });
 });

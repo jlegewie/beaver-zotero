@@ -243,6 +243,80 @@ export interface OrganizeItemsResultData {
 }
 
 // =============================================================================
+// Item Tag / Collection Edit Types (edit_item_tags, edit_item_collections)
+// =============================================================================
+
+/**
+ * One item's tag changes in an `edit_item_tags` plan. The backend merges the
+ * model's entries per item, so each item appears once; empty lists are omitted.
+ */
+export interface ItemTagEditEntry {
+    /** Portable item id ("u-KEY", "g<groupID>-KEY"); legacy "<libraryID>-KEY" also parses. */
+    item_id: string;
+    add_tags?: string[];
+    remove_tags?: string[];
+}
+
+/**
+ * One item's collection changes in an `edit_item_collections` plan. Collection
+ * refs are library-qualified and must be in the item's own library.
+ */
+export interface ItemCollectionEditEntry {
+    item_id: string;
+    add_to_collections?: string[];
+    remove_from_collections?: string[];
+}
+
+/** Persisted `edit_item_tags` proposal: the per-item plan and the validate-time snapshot. */
+export interface EditItemTagsProposedData {
+    items: ItemTagEditEntry[];
+    current_state?: Record<string, { tags: string[] }> | null;
+}
+
+/** Persisted `edit_item_collections` proposal; snapshot collections are portable collection ids. */
+export interface EditItemCollectionsProposedData {
+    items: ItemCollectionEditEntry[];
+    current_state?: Record<string, { collections: string[] }> | null;
+}
+
+/** What an item-edit apply actually changed on one item: tag names, or portable collection ids. */
+export interface ItemChange {
+    added?: string[];
+    removed?: string[];
+}
+
+/** Result fields shared by `edit_item_tags` and `edit_item_collections`. */
+interface ItemEditsResultBase {
+    items_modified: number;
+    /** Actual changes per item, only for items that changed. */
+    item_changes?: Record<string, ItemChange>;
+    /** Items already in the requested state. */
+    unchanged_items?: string[];
+    /** Items Zotero refused (item id → message). */
+    failed_items?: Record<string, string>;
+    /** Items not found, or whose library is unavailable, at apply time. */
+    skipped_items?: string[];
+}
+
+export interface EditItemTagsResultData extends ItemEditsResultBase {
+    tags_added?: string[];
+    tags_removed?: string[];
+    /** Added tags new to their library; [] when every added tag existed; absent when none was added or the lookup failed. */
+    tags_created?: Array<{ tag: string; library_ref: string | null }>;
+    similar_existing_tags?: Array<{ tag: string; library_ref: string | null; existing: string[] }>;
+    /** Execute-time tags of every touched item: the undo source. */
+    current_state?: Record<string, { tags: string[] }>;
+}
+
+export interface EditItemCollectionsResultData extends ItemEditsResultBase {
+    /** Portable collection ids. */
+    collections_added?: string[];
+    collections_removed?: string[];
+    /** Execute-time memberships (portable collection ids) of every touched item: the undo source. */
+    current_state?: Record<string, { collections: string[] }>;
+}
+
+// =============================================================================
 // Manage Tags Types
 // =============================================================================
 
@@ -429,7 +503,7 @@ export interface ConfirmExternalSearchProposedData {
 /**
  * Types of actions that can be proposed by the AI
  */
-export type ActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
+export type ActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'create_parent_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'edit_item_tags' | 'edit_item_collections' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
 
 /**
  * Union type for all proposed data types
@@ -442,6 +516,8 @@ export type ProposedData =
     EditMetadataProposedData |
     CreateCollectionProposedData |
     OrganizeItemsProposedData |
+    EditItemTagsProposedData |
+    EditItemCollectionsProposedData |
     ConfirmExtractionProposedData |
     ConfirmExternalSearchProposedData |
     EditNoteProposedData |
@@ -460,6 +536,8 @@ export type ActionResultDataType =
     ImportItemResultData |
     CreateCollectionResultData |
     OrganizeItemsResultData |
+    EditItemTagsResultData |
+    EditItemCollectionsResultData |
     ManageTagsResultData |
     ManageCollectionsResultData |
     EditMetadataResultData |

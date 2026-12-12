@@ -282,7 +282,7 @@ const QuickPromptPopup: React.FC = () => {
                             <PopupOverlayContainer />
                             {/* No table notice here: its dismiss button would sit under the
                                 card's close button. */}
-                            <InputArea inputRef={inputRef} verticalPosition="above" placeholder="Ask Beaver" hideTablePlusToolsNotice hideShowChatsLink />
+                            <InputArea inputRef={inputRef} verticalPosition="above" placeholder="Ask Beaver" hideTablePlusToolsNotice hideShowChatsLink hideScanOcrNotice />
                         </div>
                     </DragDropWrapper>
                 </div>

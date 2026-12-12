@@ -80,6 +80,7 @@ import {
     actionCardProgressMessage,
     createdItemsFullText,
     createItemsFullTextSummary,
+    type PdfRecoveryRowState,
     getStatusConfig,
     STALE_APPLY_ANYWAY_TOOLTIP,
     staleProposalDetail,
@@ -89,6 +90,8 @@ import {
 import { StaleProposalNote } from './StaleProposalNote';
 import { isStaleMergeProposal } from './mergeItemsErrors';
 import { ActionPreview } from './ActionPreview';
+import { useItemEditsView } from './ItemEditsActionPreview';
+import { ITEM_EDIT_TOOL_NAMES, itemEditsHeadline } from '@beaver/agent-core/run-state/toolResultViews';
 import { useApprovalRecovery } from './useApprovalRecovery';
 import {
     isCoveredByFullAccess,
@@ -98,6 +101,7 @@ import {
 import { setPermissionModeAtClick } from '../../../agents/approvalVerdict';
 import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
+import { useRecoveryPapers } from './pdfRecovery/usePdfRecoveryCard';
 
 export { STATUS_CONFIGS, getOverallStatus } from './agentActionViewHelpers';
 export type { ActionStatus } from './agentActionViewHelpers';
@@ -119,6 +123,9 @@ type HeaderLinkAction = {
     tooltip: string;
     onClick: () => void | Promise<void>;
 };
+
+/** Stable empty input for `useRecoveryPapers` on cards that are not imports. */
+const NO_ACTIONS: AgentAction[] = [];
 
 export const AgentActionView: React.FC<AgentActionViewProps> = ({
     toolcallId,
@@ -419,14 +426,23 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     });
 
     // `create_items`: what full text each created item got, as the call's
-    // return reports it. Fixed once returned; a PDF that lands later is not
-    // followed.
+    // return reports it. Fixed once returned, except for the items the PDF
+    // recovery card covers (below).
     const toolResult = useAtomValue(useMemo(() => toolResultAtom(toolcallId), [toolcallId]));
     const createdFullText = useMemo(
         () => (toolName === 'create_items' && hasToolReturn ? createdItemsFullText(toolResult) : null),
         [toolName, hasToolReturn, toolResult],
     );
-    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1);
+    // Items the PDF recovery card covers: one it offers has no PDF yet, one it
+    // got has its PDF. Live, unlike the return: follows the library and the downloads.
+    const recovery = useRecoveryPapers(toolName === 'create_items' ? actions : NO_ACTIONS);
+    const recoveryByKey = useMemo(
+        () => new Map((recovery ?? []).flatMap((paper): Array<[string, PdfRecoveryRowState]> => (
+            paper.hasPdf ? [[paper.itemKey, 'added']] : paper.needsPdf ? [[paper.itemKey, 'pending']] : []
+        ))),
+        [recovery],
+    );
+    const fullTextSummary = createItemsFullTextSummary(createdFullText, actions.length === 1, recoveryByKey);
     const fullTextByKey = useMemo(() => {
         const byKey = new Map<string, string | null>();
         for (const item of createdFullText ?? []) {
@@ -596,7 +612,9 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
     // A refused stale proposal awaits the same decision; its ✓ applies anyway.
     const isStaleDecision = !isDecisionState && config.showApplyAnyway === true;
     const showDecisionButtons = (isDecisionState || isStaleDecision) && !isExpanded && !isProcessing && !isConfirmAction && !hasNoActionData;
-    const previewData = buildPreviewData(toolName, pendingApproval, action);
+    const itemEditsView = useItemEditsView(ITEM_EDIT_TOOL_NAMES.has(toolName) ? toolcallId : null, pendingApproval?.view, action?.result_data);
+    const basePreviewData = buildPreviewData(toolName, pendingApproval, action);
+    const previewData = basePreviewData && itemEditsView ? { ...basePreviewData, view: itemEditsView } : basePreviewData;
     const runPermissionMode: RunPermissionMode =
         isFullAccessGrantedForRun(runApprovalPolicy, runId) ? 'full_access' : 'ask';
 
@@ -617,7 +635,9 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
         return config.icon !== null || !isAwaitingApproval;
     };
 
-    const actionTitle = getActionTitle(toolName, action?.proposed_data, itemTitle, actions);
+    const actionTitle = itemEditsView
+        ? itemEditsHeadline(itemEditsView)
+        : getActionTitle(toolName, action?.proposed_data, itemTitle, actions);
     const mergedItemReference = action ? getMergedItemReference(action) : null;
     const annotationKind = toolName === 'create_highlight_annotations'
         ? 'highlight'
@@ -859,6 +879,7 @@ export const AgentActionView: React.FC<AgentActionViewProps> = ({
                             actions={actions}
                             isCallOpen={runStatus === 'in_progress' && !hasToolReturn}
                             fullTextByKey={fullTextByKey}
+                            recoveryByKey={recoveryByKey}
                         />
                     ) : (
                         <div className="text-sm font-color-secondary">

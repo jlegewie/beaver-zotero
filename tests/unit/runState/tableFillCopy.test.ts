@@ -16,6 +16,8 @@ import {
     hasNoCredits,
     noCreditsText,
     pendingLines,
+    updatesText,
+    updatesTitle,
     planSourcesLine,
     planTitle,
     planRowLine,
@@ -512,5 +514,71 @@ describe("the refill alert", () => {
         expect(showsRefillNotice({ scope: { kind: "pending" }, rereads: 0 })).toBe(false);
         expect(showsRefillNotice({ scope: { kind: "retry_failed" }, rereads: 3 })).toBe(false);
         expect(showsRefillNotice({ scope: { kind: "pending", limit: 5 }, rereads: 5 })).toBe(false);
+    });
+});
+
+describe("table updates", () => {
+    const pdf = (row: string) => ({ row, document: `u-${row}`, kind: "pdf" as const });
+    const source = (name: string | undefined, ids: string[]) => ({ source: `s-${name}`, ...(name ? { name } : {}), ids });
+
+    it("says what a table could take in, in a few words", () => {
+        const updates = { new_items: [source("Heat stress", ["u-A", "u-B", "u-C"])], new_documents: [pdf("r1"), pdf("r2")] };
+        expect(updatesText(updates)).toBe("3 new items · 2 new PDFs");
+        // An item new in two sources counts once.
+        expect(updatesText({ new_items: [source("A", ["u-A", "u-B"]), source("B", ["u-B"])], new_documents: [] })).toBe("2 new items");
+        expect(updatesText({ new_items: [], new_documents: [{ row: "r1", document: "u-E", kind: "epub" }] })).toBe("1 new EPUB");
+        expect(updatesText({ new_items: [], new_documents: [{ row: "r1", document: "u-S", kind: "snapshot" }] })).toBe("1 new web snapshot");
+        expect(
+            updatesText({ new_items: [], new_documents: [pdf("r1"), { row: "r2", document: "u-E", kind: "epub" }] }),
+        ).toBe("2 new documents");
+    });
+
+    it("names the source of new items when it is the only update", () => {
+        const one = { new_items: [source("Heat stress", ["u-A", "u-B", "u-C"])], new_documents: [] };
+        expect(updatesText(one, { sourceName: true })).toBe("3 new in “Heat stress”");
+        expect(updatesText({ ...one, new_documents: [pdf("r1")] }, { sourceName: true })).toBe("3 new items · 1 new PDF");
+        expect(updatesText({ new_items: [source(undefined, ["u-A"])], new_documents: [] }, { sourceName: true })).toBe("1 new item");
+    });
+
+    it("names the document with its article, and says a table without questions only gains the items", () => {
+        const epub = { new_items: [], new_documents: [{ row: "r1", document: "u-E", kind: "epub" as const }] };
+        expect(updatesTitle(epub)).toBe(
+            "1 item filled without a document now has an EPUB. Update shows what filling them costs before anything is filled.",
+        );
+        expect(updatesTitle({ new_items: [source("Heat stress", ["u-A"])], new_documents: [] }, { fills: false })).toBe(
+            "New items: 1 in “Heat stress”. Update adds the new items to the table.",
+        );
+    });
+
+    it("explains the updates and what Update does in the tooltip", () => {
+        const title = updatesTitle({ new_items: [source("Heat stress", ["u-A", "u-B"])], new_documents: [pdf("r1")] });
+        expect(title).toBe(
+            "New items: 2 in “Heat stress”. 1 item filled without a document now has a PDF. Update adds the new items and shows what filling costs before anything is filled.",
+        );
+    });
+
+    it("names the new items and the rows read from a document found since in a plan of chosen rows", () => {
+        const pending = { rows: 0, cells: 0, new_rows: 0, columns: [], retry_rows: 0, blocked_rows: 0 };
+        const base = { pending, rows: 5 };
+        expect(pendingLines({ ...base, scope: { kind: "cells", rows: ["a"] }, documents_found: 2, new_rows: 3 })).toEqual([
+            { label: "New items", value: "3" },
+            { label: "Documents found", value: "2" },
+        ]);
+        expect(pendingLines({ ...base, scope: { kind: "cells", rows: ["a"] }, documents_found: 1 })).toEqual([
+            { label: "Document found", value: "1" },
+        ]);
+        // An Update of new items alone names them too.
+        expect(pendingLines({ ...base, scope: { kind: "cells", rows: ["a"] }, new_rows: 3 })).toEqual([{ label: "New items", value: "3" }]);
+        // In a pending plan, new items beside found documents are named even when they are all its pending rows.
+        expect(
+            pendingLines({ ...base, scope: { kind: "pending" }, documents_found: 1, pending: { ...pending, rows: 2, new_rows: 2 } }),
+        ).toEqual([
+            { label: "New items", value: "2" },
+            { label: "Document found", value: "1" },
+        ]);
+        // A trial says only that it is one.
+        expect(pendingLines({ ...base, scope: { kind: "pending", limit: 5 }, documents_found: 3 })).toEqual([
+            { value: "Trial run on the first 5 rows with work to do" },
+        ]);
     });
 });

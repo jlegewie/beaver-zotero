@@ -13,6 +13,7 @@ import { captureReaderActionLocation } from '../runtime/readerActionLocation';
 import { resolveChatWindow } from '../runtime/navigation';
 
 import { getMergedActions } from './zoteroContextMenu';
+import { resolveItemTargets } from '../services/actions/actionItemTargets';
 import {
     activeAgentPageViewSchema,
     disposeAllAgentPageViews,
@@ -48,7 +49,7 @@ const AGENT_PAGE_VIEW_SCHEMAS = ['5', '4'];
 const DROPMARKER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" fill="none"><path fill="currentColor" d="m0 2.707 4 4 4-4L7.293 2 4 5.293.707 2z"/></svg>`;
 
 // ---------------------------------------------------------------------------
-// Category icons — match the React UI (homepage launcher, Actions preferences,
+// Category icons — match the React UI (actions tray, Actions preferences,
 // slash menu). Inline data-URI SVGs because native XUL menuitems can't render
 // React icons. Zap for missing/unknown categories.
 // ---------------------------------------------------------------------------
@@ -65,11 +66,12 @@ const CATEGORY_ICON_PATHS = new Map<string, string>(Object.entries(CATEGORY_ICON
 
 const FALLBACK_ICON_PATH = '<path d="M8.62814 12.6736H8.16918C6.68545 12.6736 5.94358 12.6736 5.62736 12.1844C5.31114 11.6953 5.61244 11.0138 6.21504 9.65083L8.02668 5.55323C8.57457 4.314 8.84852 3.69438 9.37997 3.34719C9.91142 3 10.5859 3 11.935 3H14.0244C15.6632 3 16.4826 3 16.7916 3.53535C17.1007 4.0707 16.6942 4.78588 15.8811 6.21623L14.8092 8.10188C14.405 8.81295 14.2029 9.16849 14.2057 9.45952C14.2094 9.83775 14.4105 10.1862 14.7354 10.377C14.9854 10.5239 15.3927 10.5239 16.2074 10.5239C17.2373 10.5239 17.7523 10.5239 18.0205 10.7022C18.3689 10.9338 18.5513 11.3482 18.4874 11.7632C18.4382 12.0826 18.0918 12.4656 17.399 13.2317L11.8639 19.3523C10.7767 20.5545 10.2331 21.1556 9.86807 20.9654C9.50303 20.7751 9.67833 19.9822 10.0289 18.3962L10.7157 15.2896C10.9826 14.082 11.1161 13.4782 10.7951 13.0759C10.4741 12.6736 9.85877 12.6736 8.62814 12.6736Z"/>';
 
-/** Build a themed data-URI SVG icon for an action's skill category (Zap for uncategorized). */
-function categoryIconDataUri(category: ActionCategory | undefined, win: Window): string {
+/** Build a themed data-URI SVG icon for an action from its skill category
+ *  (Zap for uncategorized). */
+function actionIconDataUri(action: { category?: ActionCategory }, win: Window): string {
     const isDark = win.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? false;
     const stroke = isDark ? '%23ffffff8c' : '%230000008c';
-    const paths = (category && CATEGORY_ICON_PATHS.get(category)) || FALLBACK_ICON_PATH;
+    const paths = (action.category && CATEGORY_ICON_PATHS.get(action.category)) || FALLBACK_ICON_PATH;
     return `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 }
 
@@ -239,13 +241,22 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
     });
     popup.appendChild(askItem);
 
-    // ---- Actions section (attachment actions, PDF and EPUB readers) ----
+    // ---- Actions section (PDF and EPUB readers) ----
+    // The open file follows the shared rule: file actions run on it, and item
+    // actions run on its parent paper (with the file attached too, as when an
+    // action is launched in the reader from the Beaver sidebar).
     const isPdf = reader.type === 'pdf';
     const isEpub = reader.type === 'epub';
-    const readerItemID: number | undefined = reader.itemID;
+    const readerItem = typeof reader.itemID === 'number'
+        ? Zotero.Items.get(reader.itemID) as Zotero.Item | false
+        : false;
 
-    if (isPdf || isEpub) {
-        const actions = getMergedActions().filter(a => a.targets.includes('attachment'));
+    if ((isPdf || isEpub) && readerItem) {
+        // An action for several items never applies to the one open file.
+        const actions = getMergedActions()
+            .filter(action => !action.multipleItems)
+            .map(action => ({ action, resolved: resolveItemTargets(action.targets, [readerItem]) }))
+            .filter(({ resolved }) => resolved.items.length > 0);
 
         if (actions.length > 0) {
             appendSeparator();
@@ -260,11 +271,14 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
             header.setAttribute('disabled', 'true');
             popup.appendChild(header);
 
-            for (const action of actions) {
+            for (const { action, resolved } of actions) {
+                const itemIds = resolved.targetType === 'items'
+                    ? [...resolved.items.map(item => item.id), readerItem.id]
+                    : resolved.items.map(item => item.id);
                 const menuitem = xulDoc.createXULElement('menuitem');
                 menuitem.setAttribute('label', action.title);
                 menuitem.classList.add('menuitem-iconic');
-                setMenuItemIcon(menuitem, categoryIconDataUri(action.category, win));
+                setMenuItemIcon(menuitem, actionIconDataUri(action, win));
                 menuitem.addEventListener('command', async () => {
                     const mainWin = await resolveChatWindow(win);
                     const eventBus = mainWin?.__beaverEventBus;
@@ -273,8 +287,8 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
                         detail: {
                             actionId: action.id,
                             actionTitle: action.title,
-                            targetType: 'attachment',
-                            itemIds: readerItemID ? [readerItemID] : [],
+                            targetType: resolved.targetType ?? 'attachment',
+                            itemIds,
                             collections: [],
                             views: [],
                         },
@@ -292,7 +306,7 @@ function openBeaverMenu(reader: any, anchorButton: HTMLElement): void {
     addItem.setAttribute('label', 'Add custom action\u2026');
     addItem.addEventListener('command', () => {
         void resolveChatWindow(reader._window).then(mainWin =>
-            openPreferencesWindow('actions', undefined, undefined, mainWin)).catch((error) => Zotero.logError(error));
+            openPreferencesWindow('actions', { appliesTo: 'items' }, undefined, mainWin)).catch((error) => Zotero.logError(error));
     });
     popup.appendChild(addItem);
 

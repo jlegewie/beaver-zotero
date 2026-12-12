@@ -30,6 +30,14 @@ import { findLibraryTag, removeTagFromLibrary } from '../../../utils/zoteroTags'
 import { checkAborted, TimeoutContext } from '../timeout';
 import { getDeferredToolPreference, validateLibraryAccess } from '../utils';
 import { actionError, resolveActionWriteLibrary, toExecuteResponse } from './actionExecution';
+import { TABLE_TAG } from '../../artifacts/tableItemIdentity';
+
+/**
+ * Every Beaver table carries this tag; without it a table drops out of the
+ * Tables list. Refused at validation and again at apply, for saved proposals.
+ */
+const PROTECTED_TABLE_TAG_MESSAGE =
+    `'${TABLE_TAG}' marks Beaver's research tables, so it cannot be renamed or deleted. Leave this tag as it is.`;
 
 // Safety cap: if a tag is on more than this many items, refuse to snapshot the
 // set so we don't balloon proposed_data. The agent can still perform the op
@@ -325,6 +333,16 @@ export async function validateManageTagsAction(
     }
     const tagID = resolution.tagID;
     const resolvedName = resolution.resolvedName;
+    if (resolvedName === TABLE_TAG) {
+        return {
+            type: 'agent_action_validate_response',
+            request_id: request.request_id,
+            valid: false,
+            error: PROTECTED_TABLE_TAG_MESSAGE,
+            error_code: 'protected_tag',
+            preference: 'always_ask',
+        };
+    }
     if (resolution.source === 'cache_rebuilt') {
         logger(`manage_tags: cache desync repaired for '${name}' in library ${libraryID} (Zotero.Tags.init rebuilt, tagID=${tagID})`, 1);
     } else if (resolution.source === 'normalized') {
@@ -491,6 +509,9 @@ export async function applyManageTags(
         logger(`applyManageTags: cache desync repaired for '${name}' in library ${resolvedLibraryId} (Zotero.Tags.init rebuilt, tagID=${tagID})`, 1);
     } else if (resolution.tagID !== null && resolution.source === 'normalized') {
         logger(`applyManageTags: auto-resolved tag '${name}' → '${resolvedName}' in library ${resolvedLibraryId} (tagID=${tagID})`, 1);
+    }
+    if (tagID !== null && resolvedName === TABLE_TAG) {
+        throw actionError('protected_tag', PROTECTED_TABLE_TAG_MESSAGE);
     }
     await hooks.assertUnchanged?.(resolvedLibraryId, tagID);
 

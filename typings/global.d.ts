@@ -109,6 +109,8 @@ declare namespace Zotero {
         const account: import("../src/services/instanceAccount").InstanceAccount | undefined;
         /** Table fill plans and jobs; plugin realm, reached from renderers through this slot. */
         const tableFills: import("../src/services/tableFills/service").InstanceTableFills | undefined;
+        /** PDF recovery jobs (a site's human check, then the papers' PDFs); plugin realm, reached from renderers through this slot. */
+        const pdfRecovery: import("../src/services/pdfRecovery/service").InstancePdfRecovery | undefined;
         /** Chat run sessions, one per chat window; plugin realm, reached from renderers through this slot. */
         const agentRuns: import("../src/services/agentRuns/registry").InstanceAgentRuns | undefined;
         const runtime: import("../src/runtime/instance").BeaverInstance;
@@ -119,6 +121,9 @@ declare namespace Zotero {
         };
 
         const documentCache: import("../src/services/documentCache").DocumentCache | undefined;
+
+        /** Remote attachment files recently reported missing (404), shared across bundles; see attachmentSource.ts. */
+        const remoteMissingFiles: Map<string, number> | undefined;
 
         const db: {
             /**
@@ -364,6 +369,7 @@ declare namespace Zotero {
                 visibilityTimeoutMs: number,
                 maxPriority?: number,
                 jobTypes?: import("../src/services/database").BackgroundJobType[],
+                options?: { onReadOnly?: boolean },
             ): Promise<import("../src/services/database").BackgroundJobRecord | null>;
 
             peekBackgroundJobs(
@@ -562,11 +568,22 @@ declare namespace Zotero {
             | import("../src/services/backgroundProcessing/newItemWatcher").NewItemWatcher
             | undefined;
 
-        /**
-         * OCR entitlement mirror, synced from the webpack profile hook so the
-         * esbuild OCR enqueue gate can read it.
-         */
+        /** Gates background OCR, which is off: always false. */
         let hasOcrAccess: boolean | undefined;
+
+        /** Backend OCR entitlement, published by the instance account. */
+        let hasOcrEntitlement: boolean | undefined;
+
+        /** The user accepted the OCR upload consent (stored on the backend). */
+        let ocrConsented: boolean | undefined;
+
+        /** Most pages a scan may have for OCR, with or without the entitlement; null while OCR isn't offered. */
+        let ocrMaxPages: number | null | undefined;
+
+        /** Completion signals for attachments' OCR jobs, which reads wait on. */
+        const ocrCompletions:
+            | import("../src/services/ocr/ocrCompletion").OcrCompletionSignals
+            | undefined;
 
         /**
          * Cloud search-index entitlement mirror, synced from the webpack profile
@@ -769,9 +786,26 @@ declare namespace Zotero {
     namespace FullText {
         function queueItem(item: Zotero.Item): Promise<void>;
     }
+
+    /** `notifierQueue` is missing from zotero-types. */
+    namespace DataObject {
+        interface SaveOptions {
+            /** Hold this write's notifications in the queue until it is committed. */
+            notifierQueue?: _ZoteroTypes.Notifier.Queue;
+        }
+        interface EraseOptions {
+            /** Hold this erase's notifications in the queue until it is committed. */
+            notifierQueue?: _ZoteroTypes.Notifier.Queue;
+        }
+    }
 }
 
 declare namespace _ZoteroTypes {
+    /** The queue constructor is missing from zotero-types. */
+    interface Notifier {
+        Queue: new (options?: object) => Notifier.Queue;
+    }
+
     interface HTTP {
         UnexpectedStatusException: new (...args: any[]) => Error;
         BrowserOfflineException: new (...args: any[]) => Error;

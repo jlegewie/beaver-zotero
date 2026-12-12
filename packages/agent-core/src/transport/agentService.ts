@@ -8,7 +8,7 @@
  */
 
 import { credentials, getCredentialGeneration, assertCredentialGeneration } from './credentials';
-import { getApiBaseUrl } from './config';
+import { getApiBaseUrl, openBackendSocket } from './config';
 import { logger } from '../platform/logger';
 import { AgentRun, type ParkedCardAnswer } from '../agents/types';
 import type { AgentAction } from '../agents/agentActionTypes';
@@ -777,7 +777,7 @@ export class AgentService {
             this.callbacks = wrappedCallbacks;
             let wsInstance: WebSocket;
             try {
-                wsInstance = new WebSocket(wsUrl);
+                wsInstance = openBackendSocket(wsUrl);
                 this.ws = wsInstance;
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
@@ -1677,6 +1677,10 @@ export class AgentService {
                     await this.callbacks.onPart(event);
                     break;
 
+                case 'part_delta':
+                    this.callbacks.onPartDelta?.(event);
+                    break;
+
                 case 'tool_return':
                     await this.callbacks.onToolReturn(event);
                     break;
@@ -1687,6 +1691,10 @@ export class AgentService {
 
                 case 'tool_call_args_stream':
                     this.callbacks.onToolCallArgsStream(event);
+                    break;
+
+                case 'tool_call_args_delta':
+                    this.callbacks.onToolCallArgsDelta?.(event);
                     break;
 
                 case 'run_complete':
@@ -2340,23 +2348,27 @@ export class AgentRunService extends ApiService {
      */
     async getThreadRuns(
         threadId: string,
-        includeActions: boolean = false
+        includeActions: boolean = false,
     ): Promise<ThreadRunsResponse> {
-        let endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs`;
+        const params = new URLSearchParams();
         if (includeActions) {
-            endpoint += '?include_actions=true';
+            params.set('include_actions', 'true');
         }
+        params.set('slim', 'true');
+        const endpoint = `/api/v1/agents/beaver/threads/${threadId}/runs?${params.toString()}`;
 
-        const response = await this.get<{ runs: AgentRun[]; agent_actions?: Record<string, any>[] | null
+        const response = await this.get<{
+            runs: AgentRun[];
+            agent_actions?: Record<string, any>[] | null;
             tail_run_id?: string | null;
             activity?: ThreadActivity;
-        }>(endpoint, { timeoutMs: 15000 });
+        }>(endpoint, { timeoutMs: 15000, etagCache: true });
 
         return {
             runs: response.runs,
             tail_run_id: response.tail_run_id,
             activity: response.activity,
-            agent_actions: response.agent_actions?.map(toAgentAction) ?? null
+            agent_actions: response.agent_actions?.map(toAgentAction) ?? null,
         };
     }
 

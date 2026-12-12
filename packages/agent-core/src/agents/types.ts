@@ -104,7 +104,14 @@ export type PromptOrigin =
         action_id: string;
         requires_topic?: boolean;
         topic_label?: string | null;
+    }
+    | {
+        /** The reader's "Explain" command, sent with its built-in prompt. */
+        kind: 'reader_explain';
     };
+
+/** Origins whose `content` the client wrote, not the user. */
+export const CLIENT_AUTHORED_ORIGIN_KINDS: ReadonlySet<string> = new Set(['first_run_card', 'first_run_followup', 'reader_explain']);
 
 /** True for any run launched from a first-run onboarding surface */
 export function isFirstRunOrigin(origin: PromptOrigin | undefined | null): boolean {
@@ -174,6 +181,11 @@ export interface BeaverAgentPrompt {
     continuation?: ContinuationRef;
     /** Custom system instructions for this request */
     custom_instructions?: string;
+    /**
+     * Language for replies, notes and annotation comments when the user typed
+     * no message of their own, as a BCP 47 tag (e.g. 'de', 'zh-CN').
+     */
+    action_language?: string;
     /** Where this prompt came from */
     origin?: PromptOrigin;
     /** Saved actions invoked as /command tokens in `content` */
@@ -277,6 +289,11 @@ export function isEmptyWriteReturn(
     if (part.tool_name === 'manage_tags') {
         return part.content.status === 'unchanged' || part.content.status === 'not_found';
     }
+    // Every item already held the requested tags or collections.
+    if (part.tool_name === 'edit_item_tags' || part.tool_name === 'edit_item_collections') {
+        return part.content.status === 'applied' && part.content.item_count === 0
+            && !part.content.failed_items && !part.content.skipped_items;
+    }
     if (part.tool_name !== 'create_items') return false;
     // v2 result: one outcome per input. Nothing to do only when every input was
     // already in the library (or repeated another input); a failure is news.
@@ -319,6 +336,8 @@ export interface ToolCallPart {
     provider_details?: Record<string, any>;
     /** Optional progress message during tool execution (e.g., "Searching OpenAlex...") */
     progress?: string;
+    /** Live only: attachments (`libraryId-key`) whose OCR the running call waits on. */
+    ocr_scans?: string[];
     /** Partially-parsed tool call arguments for live streaming preview (set by WSToolCallArgsStreamEvent) */
     streaming_args?: Record<string, any>;
 }

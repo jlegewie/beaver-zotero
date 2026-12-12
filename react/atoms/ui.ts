@@ -4,7 +4,7 @@ import { PopupMessage, PopupMessageType } from '../types/popupMessage';
 import { ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { getPref } from '../../src/utils/prefs';
 import { isUsingBeaverCreditsAtom } from './models';
-import type { ActionCategoryFilter } from '@beaver/agent-core/types/actions';
+import type { ActionsListFilter } from '@beaver/agent-core/types/actions';
 
 const isSidebarVisibleBaseAtom = atom(false);
 
@@ -72,16 +72,17 @@ export const activePreferencePageTabAtom = atom<PreferencePageTab>('general');
 export const isPreferencePageVisibleAtom = atom(false);
 
 /**
- * A one-shot request to set the Actions preferences category filter. A null
- * filter explicitly clears category filtering. `requestId` makes every request
- * distinct so re-requesting the same category still re-triggers the consumer's
- * effect. `ActionsPreferenceSection` applies it once, then resets this to null.
+ * A one-shot request to set the Actions preferences list filters. A null
+ * filter (or a missing dimension) explicitly clears that filtering. `requestId`
+ * makes every request distinct so re-requesting the same filter still
+ * re-triggers the consumer's effect. `ActionsPreferenceSection` applies it
+ * once, then resets this to null.
  */
-export interface ActionsCategoryFilterRequest {
-    filter: ActionCategoryFilter | null;
+export interface ActionsFilterRequest {
+    filter: ActionsListFilter | null;
     requestId: number;
 }
-export const pendingActionsCategoryFilterAtom = atom<ActionsCategoryFilterRequest | null>(null);
+export const pendingActionsFilterAtom = atom<ActionsFilterRequest | null>(null);
 
 /**
  * A one-shot request to reveal a specific action in the Actions preferences
@@ -122,6 +123,13 @@ export type { ThreadItemFilter } from '../../src/services/threads/types';
 export const threadListFilterAtom = atom<ThreadItemFilter | null>(null);
 
 /**
+ * The kind the thread list's first results are narrowed to when it opens, or
+ * null for both: the home footer's "View All" for a paper's tables opens on
+ * its tables. Cleared whenever the thread list view closes.
+ */
+export const threadListResultKindAtom = atom<'chats' | 'tables' | null>(null);
+
+/**
  * Whether the thread list shows chats from every Zotero account/profile
  * instead of only those created with the current one. Deliberately global and
  * not reset when the thread list view closes: a user who opted out of instance
@@ -140,15 +148,12 @@ export const isThreadListViewAtom = atom(
     (get) => get(isThreadListViewBaseAtom),
     (get, set, value: boolean) => {
         set(isThreadListViewBaseAtom, value);
-        if (!value) set(threadListFilterAtom, null);
+        if (!value) {
+            set(threadListFilterAtom, null);
+            set(threadListResultKindAtom, null);
+        }
     }
 );
-
-/**
- * HomeLauncher — selected category for the current UI session (`null` = collapsed)
- */
-export type HomeLauncherCategoryId = 'research' | 'write' | 'organize' | 'annotate';
-export const homeLauncherCategoryAtom = atom<HomeLauncherCategoryId | null>(null);
 
 // Error Report Dialog
 export const isErrorReportDialogVisibleAtom = atom(false);

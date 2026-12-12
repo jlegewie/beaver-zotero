@@ -122,6 +122,31 @@ export function prepareChatSession(threadId: string): PendingChatSession {
 }
 
 /**
+ * Keep the session this window shows in the registry until `release`, even
+ * if the window shows another chat meanwhile: for a click that starts several
+ * operations one after another, since an idle session nothing holds ends
+ * between two of them. The operations still go through `port`, the window's
+ * own. A chat the server has not named yet is not held; its first run keeps it.
+ */
+export function holdShownSession(): { port: SessionPort; release(): void } {
+    const port = getSessionPort();
+    const runs = registry;
+    const runtime = attached;
+    const threadId = port.get('currentThreadId') as string | null;
+    if (!runs || !runtime || runs.isShutDown() || !threadId) return { port, release: () => {} };
+    const token = `${runtime.id}:hold:${++openSeq}`;
+    const held = runs.acquire(token, threadId);
+    let released = false;
+    const release = () => {
+        if (released) return;
+        released = true;
+        runs.release(token, held.sessionId);
+    };
+    if (held.sessionId !== port.sessionId) release();
+    return { port, release };
+}
+
+/**
  * Apply the session's state to the window now, streamed text included. For
  * reads that must see everything that has arrived, not only what has been
  * rendered.

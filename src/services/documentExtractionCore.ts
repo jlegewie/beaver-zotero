@@ -21,6 +21,7 @@ import type {
     BeaverExtractResult,
     SerializedBeaverExtractResult,
 } from '../beaver-extract/schema';
+import { markPdfBytesFixed } from '../beaver-extract/MuPDFWorkerClient';
 import type { PageGeometry } from '@beaver/agent-core/extract/types';
 import { derivedPageLabelsForCache } from '../beaver-extract/pipeline/output';
 import {
@@ -58,6 +59,7 @@ import {
     fileAccessDeniedMessage,
     isFileAccessDeniedError,
     isLocalFileReadDenied,
+    isRemoteAccessAvailable,
     loadAttachmentData,
     resolveAttachmentFileSource,
     resolveToReadableAttachment,
@@ -71,6 +73,7 @@ import {
     unsupportedSchemaVersionMessage,
 } from './documentExtraction/shared/extractionSchemaVersions';
 import { recordReadingOutcome } from './documentExtraction/readingOutcome';
+import { getSyncedServerFileVersion, makeRemoteFilePath } from './documentFileIdentity';
 import { PdfRequestWorker } from './documentExtraction/pdfRequestWorker';
 import type { OverflowSkipReason } from './backgroundQueue/interactiveOverflow';
 import {
@@ -640,12 +643,93 @@ async function extractAndCacheEpubDocumentOwned(
 ): Promise<ExtractAndCacheEpubResult> {
     const attemptedAt = Date.now();
     const result = await extractAndCacheEpubDocumentImpl(args);
+    await recordDomReadingOutcome(args, 'epub', result, attemptedAt);
+    return result;
+}
+
+/**
+ * Record what a Zotero EPUB or snapshot read found. A read that was aborted, or
+ * that asked for fewer pages than Beaver allows, says nothing about the file.
+ */
+async function recordDomReadingOutcome(
+    args: Pick<ExtractAndCacheEpubArgs, 'source' | 'externalAbortSignal' | 'maxPages'>,
+    kind: 'epub' | 'snapshot',
+    result: ExtractAndCacheEpubResult | ExtractAndCacheSnapshotResult,
+    attemptedAt: number,
+): Promise<void> {
     if (args.source.kind === 'zotero' && !args.externalAbortSignal?.aborted
         && !(result.kind === 'response_error' && result.code === 'too_many_pages'
             && args.maxPages != null && args.maxPages < effectiveMaxPageCount())) {
-        await recordReadingOutcome(args.source.item, 'epub', result, attemptedAt);
+        await recordReadingOutcome(args.source.item, kind, result, attemptedAt);
     }
-    return result;
+}
+
+interface DomReadContext {
+    requestKey: string;
+    resolvedAttachment: ResolvedAttachment;
+    contentType: string;
+    /** Effective page limit. */
+    maxPages: number;
+}
+
+/** The read result for an extracted EPUB: empty or oversized documents are errors. */
+function epubReadResult(
+    document: EpubDocument,
+    cached: boolean,
+    { requestKey, resolvedAttachment, contentType, maxPages }: DomReadContext,
+): ExtractAndCacheEpubResult {
+    if (document.diagnostics.extractedTextChars === 0) {
+        return {
+            kind: 'response_error',
+            code: 'no_text_layer',
+            message: `The EPUB file for ${requestKey} contains no extractable text.`,
+            resolvedAttachment,
+            contentKind: 'epub',
+        };
+    }
+    // Match the PDF path and the backend's document_fetch_max_pages: reject
+    // oversized documents before serializing the (potentially large) payload.
+    // EPUB page counts are the extractor's per-item page coordinate.
+    if (document.pageCount != null && document.pageCount > maxPages) {
+        return {
+            kind: 'response_error',
+            code: 'too_many_pages',
+            message: `The EPUB file for ${requestKey} has ${document.pageCount} pages, which exceeds the ${maxPages}-page limit.`,
+            pageCount: document.pageCount,
+            resolvedAttachment,
+            contentKind: 'epub',
+        };
+    }
+    return { kind: 'ok', cached, document, resolvedAttachment, contentType };
+}
+
+/** The read result for an extracted snapshot: empty or oversized documents are errors. */
+function snapshotReadResult(
+    document: SnapshotDocument,
+    cached: boolean,
+    { requestKey, resolvedAttachment, contentType, maxPages }: DomReadContext,
+): ExtractAndCacheSnapshotResult {
+    if (document.diagnostics.extractedTextChars === 0) {
+        return {
+            kind: 'response_error',
+            code: 'no_text_layer',
+            message: `The snapshot file for ${requestKey} contains no extractable text: the saved page is empty, likely a placeholder (such as a browser PDF viewer or a loading page) rather than the article.`,
+            resolvedAttachment,
+            contentKind: 'snapshot',
+        };
+    }
+    // Reject oversized extracted content before serializing the payload.
+    if (document.pageCount != null && document.pageCount > maxPages) {
+        return {
+            kind: 'response_error',
+            code: 'too_many_pages',
+            message: `The snapshot for ${requestKey} is too long for Beaver to process — its extracted content exceeds the supported size.`,
+            pageCount: document.pageCount,
+            resolvedAttachment,
+            contentKind: 'snapshot',
+        };
+    }
+    return { kind: 'ok', cached, document, resolvedAttachment, contentType };
 }
 
 async function extractAndCacheEpubDocumentImpl(
@@ -705,40 +789,8 @@ async function extractAndCacheEpubDocumentImpl(
     const maxSourceSizeBytes = maxFileSizeMB * 1024 * 1024;
     const maxPages = effectiveMaxPageCount(args.maxPages);
 
-    const okOrNoText = (
-        document: EpubDocument,
-        cached: boolean,
-    ): ExtractAndCacheEpubResult => {
-        if (document.diagnostics.extractedTextChars === 0) {
-            return {
-                kind: 'response_error',
-                code: 'no_text_layer',
-                message: `The EPUB file for ${requestKey} contains no extractable text.`,
-                resolvedAttachment,
-                contentKind: 'epub',
-            };
-        }
-        // Match the PDF path and the backend's document_fetch_max_pages: reject
-        // oversized documents before serializing the (potentially large) payload.
-        // EPUB page counts are the extractor's per-item page coordinate.
-        if (document.pageCount != null && document.pageCount > maxPages) {
-            return {
-                kind: 'response_error',
-                code: 'too_many_pages',
-                message: `The EPUB file for ${requestKey} has ${document.pageCount} pages, which exceeds the ${maxPages}-page limit.`,
-                pageCount: document.pageCount,
-                resolvedAttachment,
-                contentKind: 'epub',
-            };
-        }
-        return {
-            kind: 'ok',
-            cached,
-            document,
-            resolvedAttachment,
-            contentType: args.contentType,
-        };
-    };
+    const okOrNoText = (document: EpubDocument, cached: boolean): ExtractAndCacheEpubResult =>
+        epubReadResult(document, cached, { requestKey, resolvedAttachment, contentType: args.contentType, maxPages });
 
     try {
         const cache = Zotero.Beaver?.documentCache;
@@ -850,11 +902,7 @@ async function extractAndCacheSnapshotDocumentOwned(
 ): Promise<ExtractAndCacheSnapshotResult> {
     const attemptedAt = Date.now();
     const result = await extractAndCacheSnapshotDocumentImpl(args);
-    if (args.source.kind === 'zotero' && !args.externalAbortSignal?.aborted
-        && !(result.kind === 'response_error' && result.code === 'too_many_pages'
-            && args.maxPages != null && args.maxPages < effectiveMaxPageCount())) {
-        await recordReadingOutcome(args.source.item, 'snapshot', result, attemptedAt);
-    }
+    await recordDomReadingOutcome(args, 'snapshot', result, attemptedAt);
     return result;
 }
 
@@ -924,38 +972,8 @@ async function extractAndCacheSnapshotDocumentImpl(
     const maxSourceSizeBytes = maxFileSizeMB * 1024 * 1024;
     const maxPages = effectiveMaxPageCount(args.maxPages);
 
-    const okOrNoText = (
-        document: SnapshotDocument,
-        cached: boolean,
-    ): ExtractAndCacheSnapshotResult => {
-        if (document.diagnostics.extractedTextChars === 0) {
-            return {
-                kind: 'response_error',
-                code: 'no_text_layer',
-                message: `The snapshot file for ${requestKey} contains no extractable text: the saved page is empty, likely a placeholder (such as a browser PDF viewer or a loading page) rather than the article.`,
-                resolvedAttachment,
-                contentKind: 'snapshot',
-            };
-        }
-        // Reject oversized extracted content before serializing the payload.
-        if (document.pageCount != null && document.pageCount > maxPages) {
-            return {
-                kind: 'response_error',
-                code: 'too_many_pages',
-                message: `The snapshot for ${requestKey} is too long for Beaver to process — its extracted content exceeds the supported size.`,
-                pageCount: document.pageCount,
-                resolvedAttachment,
-                contentKind: 'snapshot',
-            };
-        }
-        return {
-            kind: 'ok',
-            cached,
-            document,
-            resolvedAttachment,
-            contentType: args.contentType,
-        };
-    };
+    const okOrNoText = (document: SnapshotDocument, cached: boolean): ExtractAndCacheSnapshotResult =>
+        snapshotReadResult(document, cached, { requestKey, resolvedAttachment, contentType: args.contentType, maxPages });
 
     try {
         const cache = Zotero.Beaver?.documentCache;
@@ -1049,6 +1067,79 @@ async function extractAndCacheSnapshotDocumentImpl(
             contentKind: 'snapshot',
         };
     }
+}
+
+export interface CachedRemoteDocumentArgs {
+    source: Extract<ExtractionSource, { kind: 'zotero' }>;
+    contentKind: 'epub' | 'snapshot';
+    resolvedKey: string;
+    contentType: string;
+    /** Reject threshold for total document page count; `null` uses Beaver's cap. */
+    maxPages: number | null;
+    externalAbortSignal?: AbortSignal;
+}
+
+export type CachedRemoteDocumentRead =
+    | { contentKind: 'epub'; result: ExtractAndCacheEpubResult }
+    | { contentKind: 'snapshot'; result: ExtractAndCacheSnapshotResult };
+
+/**
+ * The cache identity of a file that is not on this computer and can be read
+ * from remote storage, or `null` when that identity may not name the server's
+ * current file.
+ */
+async function currentRemoteCacheFilePath(item: Zotero.Item): Promise<string | null> {
+    if (await item.getFilePathAsync()) return null;
+    if (!isRemoteAccessAvailable(item)) return null;
+    // A synced hash is the file this computer last downloaded or uploaded.
+    // Another computer may have replaced the server's file since, and only the
+    // latest synced item data has the server's hash; without it the hash
+    // cannot be confirmed.
+    const syncedHash = item.attachmentSyncedHash;
+    const filePath = makeRemoteFilePath(item);
+    if (syncedHash && (await getSyncedServerFileVersion(item))?.md5 !== syncedHash) return null;
+    return filePath;
+}
+
+/**
+ * Serve a read of an EPUB or snapshot that is not on this computer from the
+ * extraction cached for its remote copy, as the background queue caches it.
+ * `null` when the file is on this computer, its remote copy cannot be read,
+ * or no current extraction of it is cached; the caller then makes the file
+ * local and extracts it. A miss never discards an entry cached from the local
+ * file, which serves the read again once a download restores that file.
+ */
+async function readCachedRemoteDocumentOwned(
+    args: CachedRemoteDocumentArgs,
+): Promise<CachedRemoteDocumentRead | null> {
+    const cache = Zotero.Beaver?.documentCache;
+    const { item } = args.source;
+    if (!cache) return null;
+    const filePath = await currentRemoteCacheFilePath(item);
+    if (!filePath) return null;
+
+    const attemptedAt = Date.now();
+    const ref = { libraryId: item.libraryID, zoteroKey: item.key };
+    const context: DomReadContext = {
+        requestKey: args.resolvedKey,
+        resolvedAttachment: { libraryId: item.libraryID, zoteroKey: item.key },
+        contentType: args.contentType,
+        maxPages: effectiveMaxPageCount(args.maxPages),
+    };
+    let read: CachedRemoteDocumentRead;
+    if (args.contentKind === 'epub') {
+        const maxSourceSizeBytes = effectiveMaxFileSizeMB() * 1024 * 1024;
+        const document = await cache.getEpubResult(ref, filePath, { maxSourceSizeBytes, keepOtherSource: true });
+        if (!document) return null;
+        read = { contentKind: 'epub', result: epubReadResult(document, true, context) };
+    } else {
+        const maxSourceSizeBytes = effectiveMaxSnapshotFileSizeMB() * 1024 * 1024;
+        const document = await cache.getSnapshotResult(ref, filePath, { maxSourceSizeBytes, keepOtherSource: true });
+        if (!document) return null;
+        read = { contentKind: 'snapshot', result: snapshotReadResult(document, true, context) };
+    }
+    await recordDomReadingOutcome(args, args.contentKind, read.result, attemptedAt);
+    return read;
 }
 
 /**
@@ -1331,7 +1422,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     return {
                         kind: 'cached_error',
                         code: 'no_text_layer',
-                        message: `The PDF file for ${resolvedKeyStr} is not prepared (no text layer). Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR`,
+                        message: `The PDF file for ${resolvedKeyStr} is a scan without a text layer`,
                         pageCount: preflight.pageCount,
                         resolvedAttachment,
                     };
@@ -1455,7 +1546,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     resolvedAttachment,
                 };
             }
-            pdfData = loaded.data;
+            pdfData = markPdfBytesFixed(loaded.data);
             throwIfTimedOut('pdf_data_load_for_page_count');
             loadedPdfData = pdfData;
             workerDispatched = true;
@@ -1764,8 +1855,8 @@ async function extractAndCacheResolvedPdfDocumentImpl(
 
         const extractionError = asExtractionError(error);
         if (extractionError) {
-            // A retained OCR preparation of this source is unservable after an
-            // extraction update; background processing prepares it again.
+            // A retained OCR preparation of this source is unservable (an
+            // extraction update or missing payload files); OCR prepares it again.
             const repreparing = extractionError.code === ExtractionErrorCode.NO_TEXT_LAYER
                 && resolvedCacheRef !== null && resolvedFilePath !== null
                 && await Zotero.Beaver?.documentCache?.getProtectedRepreparation(
@@ -1773,8 +1864,8 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     resolvedFilePath,
                 ) != null;
             const noTextLayerMessage = repreparing
-                ? `The PDF file for ${errorKey} is a prepared scan that must be prepared again after an extraction update. Its text is unavailable until background preparation finishes`
-                : `The PDF file for ${errorKey} is not prepared (no text layer). Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR`;
+                ? `The PDF file for ${errorKey} is a prepared scan whose text must be prepared again`
+                : `The PDF file for ${errorKey} is a scan without a text layer`;
             if (
                 resolvedCacheRef
                 && resolvedFilePath
@@ -1982,10 +2073,18 @@ export async function extractAndCacheSnapshotDocument(
     return owner ? owner.extractAndCacheSnapshotDocument(args) : extractAndCacheSnapshotDocumentOwned(args);
 }
 
+export async function readCachedRemoteDocument(
+    args: CachedRemoteDocumentArgs,
+): Promise<CachedRemoteDocumentRead | null> {
+    const owner = Zotero.Beaver?.documents;
+    return owner ? owner.readCachedRemoteDocument(args) : readCachedRemoteDocumentOwned(args);
+}
+
 /** Plugin-realm implementations; callers use the public instance-routed functions. */
 export const documentImplementations = {
     extractAndCacheDocument: extractAndCacheDocumentOwned,
     extractAndCacheResolvedPdfDocument: extractAndCacheResolvedPdfDocumentOwned,
     extractAndCacheEpubDocument: extractAndCacheEpubDocumentOwned,
     extractAndCacheSnapshotDocument: extractAndCacheSnapshotDocumentOwned,
+    readCachedRemoteDocument: readCachedRemoteDocumentOwned,
 };

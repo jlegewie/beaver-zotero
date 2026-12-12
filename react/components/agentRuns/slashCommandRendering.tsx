@@ -50,6 +50,7 @@ export function renderContentWithSlashPills(
             return <React.Fragment key={i}>{highlightText(segment.text, findQuery, `find-${i}`)}</React.Fragment>;
         }
         const popup = buildActionPopup({
+            id: action.action_id,
             title: action.title,
             command: action.command,
             description: action.description,

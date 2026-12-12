@@ -43,6 +43,7 @@ import {
     ArrowRightIcon,
     CancelIcon,
     ArrowDownIcon,
+    DocumentValidationIcon,
     DollarCircleIcon,
     HelpCircleIcon,
     Icon,
@@ -397,12 +398,12 @@ const ENDED_MARK: Record<Exclude<CompletedCard['outcome'], 'completed'>, { icon:
 
 /**
  * The chat's finished response: how it ended, what it made (its artifact
- * rows and changes, in front only), and the button that opens it. A clean
- * finish wears the attention dot, as every response the user has not seen
- * does in the popup.
+ * rows, imports and changes, in front only), and the button that opens it. A
+ * clean finish wears the attention dot, as every response the user has not
+ * seen does in the popup.
  */
 const CompletedView: React.FC<{ card: CompletedCard; compact: boolean }> = ({ card, compact }) => {
-    const hasRows = !compact && (card.artifacts.length > 0 || card.changes !== null);
+    const hasRows = !compact && (card.artifacts.length > 0 || card.imports !== null || card.changes !== null);
     return (
         <>
             <Header
@@ -440,6 +441,15 @@ const CompletedView: React.FC<{ card: CompletedCard; compact: boolean }> = ({ ca
                         <button type="button" className="beaver-run-status-popup__row" onClick={card.onOpen}>
                             <span className="beaver-run-status-popup__row-text font-color-secondary">
                                 {`+${card.hiddenArtifactCount} more`}
+                            </span>
+                        </button>
+                    )}
+                    {card.imports !== null && (
+                        <button type="button" className="beaver-run-status-popup__row" onClick={card.onReviewImports}>
+                            <Icon icon={DocumentValidationIcon} className="font-color-secondary" />
+                            <span className="beaver-run-status-popup__row-text beaver-run-status-popup__row-text--fixed font-color-primary">Review imports</span>
+                            <span className="beaver-run-status-popup__row-trail font-color-tertiary" title={card.imports}>
+                                {card.imports}
                             </span>
                         </button>
                     )}

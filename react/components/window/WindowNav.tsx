@@ -1,257 +1,28 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { newThreadAtom, ThreadData } from '../../atoms/threads';
+import { newThreadAtom } from '../../atoms/threads';
 import { userAtom } from '../../atoms/auth';
 import { creditPlanAtom, hasCreditPlanAtom } from '../../atoms/profile';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
+import { useEventSubscription } from '../../hooks/useEventSubscription';
 import { useThreadHistory } from '../../hooks/useThreadHistory';
 import { useThreadHistoryScroll } from '../../hooks/useThreadHistoryScroll';
-import { useRenameField, type RenameField } from '../../hooks/useRenameField';
 import { useAccountMenuItems } from '../ui/buttons/UserAccountMenuButton';
 import { formatPlanName } from '../preferences/BillingSection';
-import { highlightMatch } from '../../utils/highlightMatch';
-import ChatLoadFailure from '../ChatLoadFailure';
-import ThreadRowMark from '../ThreadRowMark';
-import { useThreadRowMarks } from '../../atoms/runActivity';
-import { Icon, MoreHorizontalIcon, PlusSignIcon, SearchIcon, UserIcon, CancelIcon, DeleteIcon, EditIcon, PinIcon, PinOffIcon } from '../icons/icons';
+import { Icon, PlusSignIcon, SearchIcon, UserIcon, CancelIcon } from '../icons/icons';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import ContextMenu, { MenuItem, MenuPosition } from '@beaver/agent-ui/primitives/ContextMenu';
 import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
-
-const UNNAMED_CHAT = 'Unnamed conversation';
-
-/**
- * A rename in progress, kept by the list rather than by its field: a row that
- * moves to another group while it is renamed (a response in it started or
- * ended, dating it today) is mounted again in its new group, and keeps what
- * was typed.
- */
-interface RenameState {
-    threadId: string;
-    draft: string;
-}
-
-interface RenameInputProps {
-    name: string;
-    rename: RenameState;
-    field: RenameField;
-    onChange: (rename: RenameState) => void;
-    onCommit: (name: string) => void;
-    onCancel: () => void;
-}
-
-/** The inline rename field. Mounted only while a row is being renamed. */
-const RenameInput: React.FC<RenameInputProps> = ({ name, rename, field, onChange, onCommit, onCancel }) => {
-    const commit = () => {
-        const next = rename.draft.trim();
-        if (next && next !== name) onCommit(next);
-        else onCancel();
-    };
-
-    return (
-        <div className="beaver-window-nav-row beaver-window-nav-row-editing">
-            <input
-                ref={field.ref}
-                type="text"
-                className="beaver-window-nav-rename"
-                value={rename.draft}
-                aria-label="Chat name"
-                onChange={e => {
-                    field.track(e.currentTarget);
-                    onChange({ threadId: rename.threadId, draft: e.currentTarget.value });
-                }}
-                onSelect={e => field.track(e.currentTarget)}
-                onBlur={e => {
-                    // A field removed because its row moved to another group
-                    // is not a blur: the field mounted there keeps renaming.
-                    const input = e.currentTarget;
-                    input.ownerDocument.defaultView?.setTimeout(() => {
-                        if (input.isConnected) commit();
-                    }, 0);
-                }}
-                onKeyDown={e => {
-                    e.stopPropagation();
-                    if (isImeKeyEvent(e.nativeEvent)) return;
-                    if (e.key === 'Enter') { e.preventDefault(); commit(); }
-                    if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
-                }}
-            />
-        </div>
-    );
-};
-
-interface ThreadRowProps {
-    thread: ThreadData;
-    isCurrent: boolean;
-    query: string;
-    pinPending: boolean;
-    onSelect: (thread: ThreadData) => void;
-    onTogglePin: (thread: ThreadData) => void;
-    onStartRename: (thread: ThreadData) => void;
-    onDelete: (thread: ThreadData) => void;
-}
-
-/**
- * One chat in the history. The row itself opens the chat; rename, pin and
- * delete live in a menu opened from the trailing button or by right-clicking
- * anywhere on the row.
- */
-const ThreadRow: React.FC<ThreadRowProps> = ({
-    thread,
-    isCurrent,
-    query,
-    pinPending,
-    onSelect,
-    onTogglePin,
-    onStartRename,
-    onDelete,
-}) => {
-    const name = thread.name || UNNAMED_CHAT;
-    const { status, unseen, words, attention } = useThreadRowMarks(thread);
-    const label = [name, ...words].join(', ');
-    // Menus render inline, so the row must stay "hovered" while its menu is
-    // open even when the pointer travels into the menu.
-    const [menuOpen, setMenuOpen] = useState(false);
-    const [menuPosition, setMenuPosition] = useState<MenuPosition>({ x: 0, y: 0 });
-    const menuButtonRef = useRef<HTMLButtonElement | null>(null);
-
-    // While a pin toggle is in flight the button gives way to a spinner, and
-    // the menu is unavailable from either opener.
-    const menuAvailable = !pinPending;
-
-    /** Opens the menu hanging under the trailing button, as a click on it does. */
-    const openMenuAtButton = () => {
-        const rect = menuButtonRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        // Under the pointer, which is on the button's right half.
-        setMenuPosition({ x: rect.left - 6, y: rect.bottom + 5 });
-        setMenuOpen(true);
-    };
-
-    const handleMenuButtonClick = (e: React.MouseEvent) => {
-        e.stopPropagation();
-        openMenuAtButton();
-        // The menu takes focus; the button must not keep its focus ring.
-        menuButtonRef.current?.blur();
-    };
-
-    /**
-     * Right-click anywhere on the row opens the same menu at the pointer, in
-     * place of the native context menu. A keyboard-invoked context menu
-     * (Shift+F10, the Menu key) reports no pointer position, so it falls back
-     * to the button anchor.
-     */
-    const handleContextMenu = (e: React.MouseEvent) => {
-        if (!menuAvailable) return;
-        e.preventDefault();
-        e.stopPropagation();
-        // The open menu is a child of the row; a right-click on it must not
-        // drag the menu under the pointer.
-        if ((e.target as Element).closest('[role="menu"]')) return;
-        if (e.clientX === 0 && e.clientY === 0) {
-            openMenuAtButton();
-            return;
-        }
-        setMenuPosition({ x: e.clientX, y: e.clientY });
-        setMenuOpen(true);
-    };
-
-    // A truncated name scrolls slowly to its end while the row is hovered, so
-    // the whole name can be read without opening the chat. The distance is
-    // measured on enter and handed to CSS, which animates it at a fixed pace.
-    const nameRef = useRef<HTMLSpanElement | null>(null);
-    const handleRowEnter = () => {
-        const el = nameRef.current;
-        if (!el) return;
-        const overflow = el.scrollWidth - el.clientWidth;
-        if (overflow <= 0) return;
-        // Past the hover fade under the row's menu button, so the end is legible.
-        const distance = overflow + 36;
-        el.style.setProperty('--beaver-nav-name-overflow', `${distance}px`);
-        el.style.setProperty('--beaver-nav-name-scroll-duration', `${Math.max(1.5, distance / 30)}s`);
-        el.classList.add('beaver-window-nav-row-name-scrolling');
-    };
-    const handleRowLeave = () => {
-        nameRef.current?.classList.remove('beaver-window-nav-row-name-scrolling');
-    };
-
-    const menuItems: MenuItem[] = [
-        {
-            label: 'Rename chat',
-            icon: EditIcon,
-            onClick: () => onStartRename(thread),
-        },
-        {
-            label: thread.isPinned ? 'Unpin chat' : 'Pin chat',
-            icon: thread.isPinned ? PinOffIcon : PinIcon,
-            onClick: () => onTogglePin(thread),
-            disabled: pinPending,
-        },
-        {
-            label: 'row-divider',
-            onClick: () => {},
-            isDivider: true,
-        },
-        {
-            label: 'Delete chat…',
-            icon: DeleteIcon,
-            onClick: () => onDelete(thread),
-        },
-    ];
-
-    return (
-        <div
-            className={`beaver-window-nav-row ${isCurrent ? 'beaver-window-nav-row-current' : ''} ${menuOpen ? 'beaver-window-nav-row-menu-open' : ''}`}
-            data-thread-id={thread.id}
-            onMouseEnter={handleRowEnter}
-            onMouseLeave={handleRowLeave}
-            onContextMenu={handleContextMenu}
-        >
-            <button
-                type="button"
-                className="beaver-window-nav-button beaver-window-nav-row-button"
-                aria-current={isCurrent ? 'page' : undefined}
-                aria-label={label !== name ? label : undefined}
-                title={name}
-                onClick={() => onSelect(thread)}
-                onDoubleClick={() => onStartRename(thread)}
-            >
-                <span className={`beaver-window-nav-row-name${attention ? ' thread-name-attention' : ''}`} ref={nameRef}>
-                    <span className="beaver-window-nav-row-name-text">{highlightMatch(name, query)}</span>
-                </span>
-            </button>
-            <ThreadRowMark status={status} unseen={unseen} />
-            <div className="beaver-window-nav-row-actions">
-                {menuAvailable ? (
-                    <button
-                        type="button"
-                        ref={menuButtonRef}
-                        className="variant-ghost-secondary icon-only beaver-window-nav-row-menu"
-                        aria-label={`Actions for ${name}`}
-                        aria-haspopup="menu"
-                        aria-expanded={menuOpen}
-                        onClick={handleMenuButtonClick}
-                    >
-                        <Icon icon={MoreHorizontalIcon} />
-                    </button>
-                ) : (
-                    <span className="beaver-window-nav-row-spinner"><Spinner size={12} /></span>
-                )}
-            </div>
-            {/* Outside the actions container, whose hover-only opacity and
-                pointer events must not apply to the menu. */}
-            <ContextMenu
-                menuItems={menuItems}
-                isOpen={menuOpen}
-                onClose={() => setMenuOpen(false)}
-                position={menuPosition}
-                useFixedPosition={true}
-            />
-        </div>
-    );
-};
+import { filterTablesByTitle, useHistoryKind, useHistoryListMode, useTablesForItem } from '../../hooks/useTableList';
+import HistoryKindToggle from '../tableList/HistoryKindToggle';
+import HistoryListBody from '../history/HistoryListBody';
+import ThreadFilterMenu from '../ui/menus/ThreadFilterMenu';
+import { ChipButton } from '../agentRuns/requestChips/ChipButton';
+import { CSSIcon, CSSItemTypeIcon } from '../icons/zotero';
+import { searchableLibraryIdsAtom } from '../../atoms/profile';
+import type { ThreadItemFilter } from '../../atoms/ui';
+import { buildThreadItemFilter } from '../../utils/threadItemFilter';
 
 interface WindowNavProps {
     /** Whether the sidebar is collapsed; its content is made inert while it is. */
@@ -265,16 +36,50 @@ interface WindowNavProps {
 const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
     const surfaceWindow = useSurfaceWindow();
     const newThread = useSetAtom(newThreadAtom);
-    const history = useThreadHistory();
-    const { scrollRef, sentinelRef } = useThreadHistoryScroll(history, !collapsed);
-    const [rename, setRename] = useState<RenameState | null>(null);
-    const renameField = useRenameField();
+    const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
+    const historyKind = useHistoryKind();
+    // The window's own item filter (only offered with tables), apart from the
+    // chat list overlay's, which closing that overlay clears.
+    const [filter, setFilter] = useState<ThreadItemFilter | null>(null);
+    const clearFilter = useCallback(() => setFilter(null), []);
+    // Browsing tables loads no chats; a search or filter lists both kinds.
+    const history = useThreadHistory({
+        filter,
+        onFilterUnavailable: clearFilter,
+        enabled: historyKind.kind === 'chats' ? true : 'narrowed',
+    });
+    const { searchQuery, setSearchQuery } = history;
+    useEventSubscription('showAllChats', () => {
+        setSearchQuery('');
+        setFilter(null);
+    }, [setSearchQuery]);
+    const { hasTables, tables, combined, tabKind, selectTab, showChats, showTables } =
+        useHistoryListMode(!!searchQuery.trim() || !!filter, historyKind);
+    // Paging follows the chats list.
+    const { scrollRef, sentinelRef } = useThreadHistoryScroll(history, !collapsed && showChats);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const navRef = useRef<HTMLElement | null>(null);
+    // Tables: every listed one, or those with a row about the filtered item;
+    // matched by title, locally and at once.
+    const relatedTables = useTablesForItem(hasTables && filter ? { libraryId: filter.libraryId, keys: filter.keys } : null);
+    const tableSource = filter ? relatedTables : tables;
+    const tableMatches = useMemo(() => filterTablesByTitle(tableSource ?? [], searchQuery), [tableSource, searchQuery]);
+    // The filter is offered only with tables: once the last one is gone, it
+    // goes too, so no hidden filter keeps narrowing the chats.
+    useEffect(() => {
+        if (tables && !hasTables) setFilter(null);
+    }, [tables, hasTables]);
+
+    const handleSelectFilterItem = async (item: Zotero.Item) => {
+        const next = await buildThreadItemFilter(item, searchableLibraryIds);
+        if (next) setFilter(next);
+    };
 
     const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (isImeKeyEvent(e.nativeEvent)) return;
         if (e.key === 'Escape') {
             e.preventDefault();
-            history.setSearchQuery('');
+            setSearchQuery('');
             e.currentTarget.blur();
         } else if (e.key === 'Enter') {
             e.preventDefault();
@@ -284,43 +89,11 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
 
     const newChatShortcut = Zotero.isMac ? '⌘N' : 'Ctrl+N';
 
-    const renderRow = (thread: ThreadData) => (
-        rename?.threadId === thread.id ? (
-            <RenameInput
-                key={thread.id}
-                name={thread.name || UNNAMED_CHAT}
-                rename={rename}
-                field={renameField}
-                onChange={setRename}
-                onCommit={name => { setRename(null); void history.renameThread(thread.id, name); }}
-                onCancel={() => setRename(null)}
-            />
-        ) : (
-            <ThreadRow
-                key={thread.id}
-                thread={thread}
-                isCurrent={thread.id === history.currentThreadId}
-                query={history.activeQuery}
-                pinPending={history.isPinPending(thread.id)}
-                onSelect={t => { void history.selectThread(t); }}
-                onTogglePin={history.togglePin}
-                onStartRename={t => {
-                    renameField.begin();
-                    setRename({ threadId: t.id, draft: t.name || UNNAMED_CHAT });
-                }}
-                onDelete={t => { void history.deleteThread(t.id); }}
-            />
-        )
-    );
-
-    const { pinned, groups } = history.listed;
-    const hasRows = pinned.length > 0 || groups.length > 0;
-    const showEmpty = !history.isLoading && !hasRows && !history.view.error;
-
     return (
         <nav
+            ref={navRef}
             className="beaver-window-nav-content"
-            aria-label="Chat history"
+            aria-label={hasTables ? 'History' : 'Chat history'}
             aria-hidden={collapsed}
             // @ts-expect-error `inert` is not in React's attribute typings for this React version.
             inert={collapsed ? '' : undefined}
@@ -346,66 +119,72 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
                     ref={searchInputRef}
                     type="text"
                     className="beaver-window-nav-search-input"
-                    placeholder="Search chats"
-                    aria-label="Search chats"
-                    value={history.searchQuery}
-                    onChange={e => history.setSearchQuery(e.target.value)}
+                    placeholder={hasTables ? 'Search chats and tables' : 'Search chats'}
+                    aria-label={hasTables ? 'Search chats and tables' : 'Search chats'}
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
                     onKeyDown={handleSearchKeyDown}
                 />
-                {history.isLoading ? (
+                {showChats && history.isLoading ? (
                     <span className="beaver-window-nav-search-trailing"><Spinner size={12} /></span>
-                ) : history.searchQuery ? (
+                ) : searchQuery ? (
                     <button
                         type="button"
                         className="beaver-window-nav-search-trailing beaver-window-nav-search-clear"
                         aria-label="Clear search"
-                        onClick={() => { history.setSearchQuery(''); searchInputRef.current?.focus(); }}
+                        onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
                     >
                         <CancelIcon width={12} height={12} />
                     </button>
                 ) : null}
             </div>
 
+            {/* With tables: the Chats | Tables tabs and, at the right, the
+                item filter; its chip goes on a line of its own. */}
+            {hasTables && (
+                <div className="beaver-window-nav-kind">
+                    <HistoryKindToggle kind={tabKind} onChange={selectTab} icons />
+                    <div className="beaver-window-nav-kind-end">
+                        <ThreadFilterMenu
+                            disabled={showChats && history.isLoading}
+                            noun="chats and tables"
+                            iconOnly
+                            activeFilter={filter}
+                            onSelect={item => void handleSelectFilterItem(item)}
+                            menuPortalContainer={navRef.current?.closest('#beaver-pane-window') as HTMLElement | null}
+                        />
+                    </div>
+                </div>
+            )}
+            {hasTables && filter && (
+                <div className="beaver-window-nav-filter">
+                    <ChipButton className="thread-filter-chip" onClick={() => {}} aria-label={`Filtered by ${filter.label}`}>
+                        <CSSItemTypeIcon itemType={filter.itemType} className="scale-80" />
+                        <span className="truncate">{filter.label}</span>
+                        <span
+                            role="button"
+                            aria-label="Remove filter"
+                            className="thread-filter-chip-remove"
+                            onClick={(e) => { e.stopPropagation(); setFilter(null); }}
+                        >
+                            <CSSIcon name="x-8" className="icon-16 scale-80" />
+                        </span>
+                    </ChipButton>
+                </div>
+            )}
+
             {/* History */}
             <div className="beaver-window-nav-scroll scrollbar" ref={scrollRef}>
-                {pinned.length > 0 && (
-                    <section className="beaver-window-nav-group" aria-label="Pinned chats">
-                        <div className="beaver-window-nav-group-label">Pinned</div>
-                        {pinned.map(renderRow)}
-                    </section>
-                )}
-                {groups.map((group, index) => (
-                    <section key={group.label} className="beaver-window-nav-group" aria-label={`${group.label} chats`}>
-                        <div className="beaver-window-nav-group-label">
-                            {history.activeQuery && index === 0 ? 'Results' : group.label}
-                        </div>
-                        {group.threads.map(renderRow)}
-                    </section>
-                ))}
-
-                {history.view.error && !history.isLoading && (
-                    <div className="px-2">
-                        <ChatLoadFailure error={history.view.error} retry={history.reload} />
-                    </div>
-                )}
-
-                {showEmpty && (
-                    <div className="beaver-window-nav-empty">
-                        {history.activeQuery ? 'No matching chats' : 'No chats yet'}
-                    </div>
-                )}
-
-                {history.isLoading && !hasRows && (
-                    <div className="beaver-window-nav-empty"><Spinner size={16} /></div>
-                )}
-
-                <div ref={sentinelRef} style={{ minHeight: history.view.hasMore ? 32 : 1 }}>
-                    {history.isLoading && hasRows && (
-                        <div className="display-flex items-center justify-center py-2" role="status" aria-label="Loading more chats">
-                            <Spinner size={16} />
-                        </div>
-                    )}
-                </div>
+                <HistoryListBody
+                    variant="nav"
+                    history={history}
+                    mode={{ combined, showChats, showTables }}
+                    tableSource={tableSource}
+                    tableMatches={tableMatches}
+                    filterLabel={filter?.label ?? null}
+                    sentinelRef={sentinelRef}
+                    inWindow
+                />
             </div>
 
             <WindowAccountFooter />

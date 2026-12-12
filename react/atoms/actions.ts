@@ -6,6 +6,7 @@
 
 import { atom } from 'jotai';
 import { Action, ActionOverride, ActionTargetType, generateActionId, sameTargets, stripBuiltinOnlyFields } from '@beaver/agent-core/types/actions';
+import { neededTargetsText, sendTargetType } from '../utils/sendTargets';
 import { ALL_BUILTIN_ACTIONS } from '../types/builtinActions';
 import {
     getMergedActions,
@@ -16,7 +17,9 @@ import {
     isLockedBuiltinAction,
 } from '../types/actionStorage';
 import { zoteroContextAtom } from './zoteroContext';
-import { isActionVisible, ActionContext } from '../utils/actionVisibility';
+import { preferencesRevisionAtom } from './preferences';
+import { getPref, setPref } from '../../src/utils/prefs';
+import { computeActionGroups, ActionContext, ActionGroup } from '../utils/actionVisibility';
 import {
     resolvePromptVariables,
     resolveTargetContext,
@@ -30,12 +33,11 @@ import {
     addCollectionsToCurrentMessageAtom,
     currentMessageCollectionsAtom,
     pendingPillInsertsAtom,
-    addItemsToCurrentMessageItemsAtom,
     messageItemDataRevisionAtom,
     currentMessageViewsAtom,
-    addViewsToCurrentMessageAtom,
-    currentMessageContentAtom,
+    attachCommandTargetsAtom,
     currentMessagePillsAtom,
+    stagedCommandAttachmentsAtom,
 } from './messageComposition';
 import { CollectionReference, collectionReferenceKey } from '@beaver/agent-core/types/zotero';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
@@ -45,10 +47,10 @@ import { getActionCommand, toSlashToken, type SlashCommandDescriptor } from '@be
 import type { PromptAction } from '@beaver/agent-core/agents/types';
 import { MessageAttachment, ViewAttachment, isViewAttachment, messageAttachmentIdentityKeys, messageAttachmentKey, messageAttachmentLookupKeys } from '@beaver/agent-core/types/attachments/apiTypes';
 import { toValidatedMessageAttachment } from '../types/attachments/converters';
-import { resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
-import { getActionRequirementBlock, type ActionRequirementBlock } from '../utils/actionRequirements';
 import { activeFeatureTaskAtom, featureTaskForMessage } from './featureCreditRuns';
+import { getFeatureCreditTask } from '../constants/featureCreditTasks';
+import { DEFAULT_HOME_ACTION_IDS, parseHomeActionIds, resolveHomeActions, serializeHomeActionIds } from '../utils/homeActions';
 
 // ---------------------------------------------------------------------------
 // Base atom — initialised once from prefs + built-ins
@@ -104,6 +106,8 @@ export const saveActionsAtom = atom(
                 if ((action.name ?? undefined) !== (base.name ?? undefined)) { override.name = action.name; hasChange = true; }
                 if ((action.id_model ?? undefined) !== (base.id_model ?? undefined)) { override.id_model = action.id_model; hasChange = true; }
                 if (!sameTargets(action.targets, base.targets)) { override.targets = action.targets; hasChange = true; }
+                // Persist false (not undefined) when the user turns off a shipped true.
+                if (!!action.multipleItems !== !!base.multipleItems) { override.multipleItems = !!action.multipleItems; hasChange = true; }
                 // Persist null (not undefined): JSON drops undefined, which would restore the shipped category.
                 if ((action.category ?? undefined) !== (base.category ?? undefined)) { override.category = action.category ?? null; hasChange = true; }
                 if ((action.argumentHint ?? undefined) !== (base.argumentHint ?? undefined)) { override.argumentHint = action.argumentHint; hasChange = true; }
@@ -120,7 +124,7 @@ export const saveActionsAtom = atom(
                 }
             } else {
                 // Custom action — strip runtime-only `lastUsed` and the
-                // built-in-only fields (`locked`, `argumentRequired`: code-defined,
+                // built-in-only fields (`locked` and the like: code-defined,
                 // they must never live in user data) before persisting.
                 const { lastUsed: _lastUsed, ...rest } = stripBuiltinOnlyFields(action);
                 newCustom.push(rest);
@@ -194,8 +198,9 @@ export const importActionAtom = atom(
         const name = commandRenamed ? command : incoming.name;
 
         // Strip local/runtime and built-in-only fields the importer owns.
-        // `locked` and `argumentRequired` never ride along: a duplicated or
-        // imported action is the user's, and its editor cannot show them.
+        // `locked` and the other built-in-only fields never ride along: a
+        // duplicated or imported action is the user's, and its editor cannot
+        // show them.
         const { lastUsed: _lastUsed, deprecated: _deprecated, ...rest } = stripBuiltinOnlyFields(incoming);
         const newAction: Action = {
             ...rest,
@@ -218,7 +223,10 @@ export const hideActionAtom = atom(
     (_get, set, id: string) => {
         if (isLockedBuiltinAction(id)) return;
         const c = getActionCustomizations();
-        c.overrides[id] = { ...c.overrides[id], hidden: true };
+        // A retired built-in shows only while the user's edit of it remains:
+        // deleting it removes that edit, and nothing is left to restore.
+        if (ALL_BUILTIN_ACTIONS.find(a => a.id === id)?.deprecated) delete c.overrides[id];
+        else c.overrides[id] = { ...c.overrides[id], hidden: true };
         saveActionCustomizations(c);
         set(actionsAtom, getMergedActions());
     },
@@ -278,8 +286,23 @@ export const markActionUsedAtom = atom(
 // Derived: action context (Zotero state + manually attached items)
 // ---------------------------------------------------------------------------
 
+/**
+ * Attached items a /command still in the input (or waiting to be inserted)
+ * added. A command the user deleted leaves its record behind, so only the
+ * commands still staged count.
+ */
+const commandItemKeysAtom = atom<ReadonlySet<string>>((get) => {
+    const staged = get(stagedCommandAttachmentsAtom);
+    const actionIds = new Set([
+        ...get(currentMessagePillsAtom).map(pill => pill.actionId),
+        ...get(pendingPillInsertsAtom).map(insert => insert.descriptor.actionId),
+    ]);
+    return new Set([...actionIds].flatMap(id => staged[id]?.items ?? []));
+});
+
 export const actionContextAtom = atom<ActionContext>((get) => {
     const zotero = get(zoteroContextAtom);
+    const commandItemKeys = get(commandItemKeysAtom);
     const searchableLibraryIds = get(searchableLibraryIdsAtom);
     // Recompute once attached items load their data, so labels derived from
     // this context replace their placeholders.
@@ -312,13 +335,16 @@ export const actionContextAtom = atom<ActionContext>((get) => {
         || selectedLibraryIds.length !== libraryView.selectedLibraryIds.length;
 
     if (!itemsChanged && !libraryViewChanged) {
-        return { zotero, manualItems: get(currentMessageItemsAtom) };
+        return { zotero, manualItems: get(currentMessageItemsAtom), commandItemKeys };
     }
 
     return {
         zotero: {
             ...zotero,
             selectedItems,
+            // Count what was dropped out of the selection too, so the rest
+            // reads as left out by the cap on items kept in context.
+            selectedItemCount: zotero.selectedItemCount - (zotero.selectedItems.length - selectedItems.length),
             libraryView: libraryViewChanged
                 ? {
                     ...libraryView,
@@ -330,25 +356,50 @@ export const actionContextAtom = atom<ActionContext>((get) => {
                 : libraryView,
         },
         manualItems: get(currentMessageItemsAtom),
+        commandItemKeys,
     };
 });
 
 // ---------------------------------------------------------------------------
-// Derived: context-filtered actions
+// Derived: the actions that apply right now, grouped by what they act on
 // ---------------------------------------------------------------------------
 
-export const actionsForContextAtom = atom<Action[]>((get) => {
-    const actions = get(actionsAtom);
-    const ctx = get(actionContextAtom);
-    return actions.filter(a => isActionVisible(a, ctx));
-});
+export const actionGroupsAtom = atom<ActionGroup[]>((get) =>
+    computeActionGroups(get(actionsAtom), get(actionContextAtom)));
+
+/** Whether the homepage shows the actions for the current selection under the
+ *  message box. On unless turned off in Preferences › Actions. */
+export const showActionsTrayAtom = atom(
+    (get) => {
+        get(preferencesRevisionAtom);
+        return getPref('showActionsTray') !== false;
+    },
+    (_get, _set, show: boolean) => {
+        setPref('showActionsTray', show);
+    },
+);
+
+/** Ids of the actions on the homepage buttons, in order: the user's list from
+ *  Preferences › Actions, or the default set. */
+export const homeActionIdsAtom = atom(
+    (get): string[] => {
+        get(preferencesRevisionAtom);
+        return parseHomeActionIds(getPref('homeActions')) ?? [...DEFAULT_HOME_ACTION_IDS];
+    },
+    (_get, _set, ids: string[]) => {
+        setPref('homeActions', serializeHomeActionIds(ids));
+    },
+);
+
+/** The actions on the homepage buttons, in order. */
+export const homeActionsAtom = atom((get) => resolveHomeActions(get(homeActionIdsAtom), get(actionsAtom)));
 
 // ---------------------------------------------------------------------------
 // Bind an action to its targets the moment the user picks it.
 //
-// Shared by every surface that launches an action: the slash menu, the home
-// launcher, action suggestions, the library context menu, and the reader
-// toolbar. Picking an action attaches the items, collections, saved searches
+// Shared by every surface that launches an action: the slash menu, the
+// homepage actions tray and buttons, the library context menu, and the
+// reader toolbar. Picking an action attaches the items, collections, saved searches
 // or views its target type binds to, so what it will run on is visible in the
 // composer and can be edited — or removed — before sending. Nothing is
 // re-bound at send time.
@@ -375,6 +426,14 @@ export const resolveActionForStagingAtom = atom(
          *  overlay passes false: it carries its own attachment list, which the
          *  regenerate path extends on submit. */
         attachToComposer?: boolean;
+        /** Actions whose commands this one takes the place of: what they
+         *  attached and this one does not bind is removed (see
+         *  `attachCommandTargetsAtom`). */
+        replaces?: string[];
+        /** The selection was larger than what the binding kept
+         *  (`ActionBinding.selectionCap`); a popup tells the user once the
+         *  action is staged. */
+        selectionCap?: { kept: number; total: number };
     }): SlashCommandDescriptor | null => {
         const { actionId, targetType, contextOverride, attachToComposer = true } = payload;
         const action = get(actionsAtom).find(a => a.id === actionId);
@@ -407,29 +466,63 @@ export const resolveActionForStagingAtom = atom(
             return null;
         }
 
+        // Items Beaver cannot use are left out; the action is skipped only
+        // when nothing is left.
         const validationResults = get(itemValidationResultsAtom);
-        const rejected = items.find(item =>
-            isRejectedItemValidation(item, validationResults.get(`${item.libraryID}-${item.key}`)));
-        if (rejected) {
-            const validation = validationResults.get(`${rejected.libraryID}-${rejected.key}`);
+        const rejectionReason = (item: Zotero.Item) => {
+            const validation = validationResults.get(`${item.libraryID}-${item.key}`);
+            return isRejectedItemValidation(item, validation) ? validation?.reason || 'It failed validation.' : null;
+        };
+        const rejected = items.filter(item => rejectionReason(item) !== null);
+        if (rejected.length > 0 && rejected.length === items.length) {
             set(addPopupMessageAtom, {
                 type: 'error',
                 title: 'Action skipped',
-                text: validation?.reason || 'One or more items failed validation.',
+                text: rejectionReason(rejected[0]) ?? 'One or more items failed validation.',
                 expire: true,
                 duration: 4000,
             });
             return null;
         }
+        const usableItems = rejected.length > 0 ? items.filter(item => !rejected.includes(item)) : items;
+        if (rejected.length > 0) {
+            const more = rejected.length > 1 ? ` (and ${rejected.length - 1} more)` : '';
+            set(addPopupMessageAtom, {
+                type: 'warning',
+                title: rejected.length === 1 ? '1 item left out' : `${rejected.length} items left out`,
+                text: `${rejectionReason(rejected[0])}${more}`,
+                expire: true,
+                duration: 6000,
+            });
+        }
 
         if (attachToComposer) {
-            // Goes through the shared add path, so the targets are validated in
-            // the background like any other attachment the user adds.
-            if (items.length > 0) void set(addItemsToCurrentMessageItemsAtom, items);
-            // Merged rather than replaced: the composer may already carry
-            // collections the user attached.
-            if (collections.length > 0) set(addCollectionsToCurrentMessageAtom, collections);
-            if (views.length > 0) set(addViewsToCurrentMessageAtom, views);
+            set(attachCommandTargetsAtom, {
+                actionId: action.id,
+                items: usableItems,
+                collections,
+                views,
+                // Bound without a target type, the action runs on items the
+                // input already carries: nothing is attached, but they stay.
+                using: targetType ? undefined : contextOverride?.items,
+                replaces: payload.replaces,
+            });
+        }
+
+        if (payload.selectionCap) {
+            // What is attached once the items Beaver cannot use are left out.
+            const kept = Math.min(payload.selectionCap.kept, usableItems.length);
+            const { total } = payload.selectionCap;
+            const collectionTip = action.targets.includes('collection')
+                ? ' To cover all of them, put them in a collection and run it on the collection.'
+                : '';
+            set(addPopupMessageAtom, {
+                type: 'info',
+                title: `Only ${kept} of ${total.toLocaleString()} selected items attached`,
+                text: `${action.shortTitle ?? action.title} runs on at most ${kept} of the ${total.toLocaleString()} selected items.${collectionTip}`,
+                expire: true,
+                duration: 8000,
+            });
         }
 
         set(markActionUsedAtom, action.id);
@@ -446,8 +539,8 @@ export const resolveActionForStagingAtom = atom(
 // ---------------------------------------------------------------------------
 // Stage an action as a /command pill in the chat input.
 //
-// Used by the surfaces that do not own an editor handle (home launcher, action
-// suggestions, library context menu, reader toolbar): the pill is handed to
+// Used by the surfaces that do not own an editor handle (homepage actions tray
+// and buttons, library context menu, reader toolbar): the pill is handed to
 // InputArea via `pendingPillInsertsAtom`, which inserts it. The user submits
 // the message themselves. The slash menu owns its editor, so it calls
 // `resolveActionForStagingAtom` and inserts the pill itself.
@@ -466,52 +559,50 @@ export const stageActionPillAtom = atom(
          *  When the editor already holds a pill for this action, no second pill
          *  is inserted: only the text after the existing one is replaced. */
         argumentText?: string;
-        /** A part of `argumentText` to select (see `PendingPillInsert`). */
-        selectText?: string;
         /** Actions whose pills this one replaces (see `PendingPillInsert`). */
         replaceActionIds?: string[];
+        /** Take the place of every /command in the chat input, keeping the text
+         *  the user wrote around them, and of those still waiting to be
+         *  inserted, which are dropped. What they attached and this one does
+         *  not bind is removed. */
+        replaceStaged?: boolean;
+        /** The selection was larger than what the binding kept (see `ActionBinding`). */
+        selectionCap?: { kept: number; total: number };
     }): boolean => {
+        const queued = get(pendingPillInsertsAtom);
+        const swapActionIds = payload.replaceStaged
+            ? [...new Set([
+                ...get(currentMessagePillsAtom).map(pill => pill.actionId),
+                ...queued.map(insert => insert.descriptor.actionId),
+            ])]
+            : [];
         const descriptor = set(resolveActionForStagingAtom, {
             actionId: payload.actionId,
             targetType: payload.targetType,
             fallbackTitle: payload.fallbackTitle,
             contextOverride: payload.contextOverride,
+            replaces: swapActionIds,
+            selectionCap: payload.selectionCap,
         });
         if (!descriptor) return false;
         // Queue rather than replace: an editor claims a pill on a timer, so one
         // staged moments ago may still be waiting, and dropping it would lose an
         // action the user launched whose targets are already attached.
         set(pendingPillInsertsAtom, [
-            ...get(pendingPillInsertsAtom),
+            // Commands still queued that this pick takes the place of never
+            // reach the editor.
+            ...(payload.replaceStaged ? [] : queued),
             {
                 descriptor,
                 targetWindow: payload.targetWindow,
                 argumentText: payload.argumentText,
-                selectText: payload.selectText,
                 replaceActionIds: payload.replaceActionIds,
+                ...(swapActionIds.length > 0 ? { swapActionIds } : {}),
             },
         ]);
         return true;
     },
 );
-
-// ---------------------------------------------------------------------------
-// Required input for the composer's /command pills.
-//
-// While a pill's action requires text after its /command and the message
-// holds none, the composer disables Send and its tooltip shows the hint. See
-// `getActionRequirementBlock`.
-// ---------------------------------------------------------------------------
-
-export const actionRequirementBlockAtom = atom<ActionRequirementBlock | null>((get) => {
-    const pills = get(currentMessagePillsAtom);
-    if (pills.length === 0) return null;
-    return getActionRequirementBlock({
-        content: get(currentMessageContentAtom),
-        pills,
-        actions: get(actionsAtom),
-    });
-});
 
 // ---------------------------------------------------------------------------
 // Build the structured wire actions for the /command pills in a message.
@@ -558,9 +649,11 @@ export const resolvePillsToPromptActionsAtom = atom(
             /** The message already carries a collection, saved search or
              *  built-in view for a collection action to run on. */
             hasCollectionTarget?: boolean;
+            /** The message already carries items (papers, files or notes). */
+            hasItemTarget?: boolean;
         },
     ): Promise<ResolvedPillActions | null> => {
-        const { pills, persistedActions, bindTargets, hasCollectionTarget } = payload;
+        const { pills, persistedActions, bindTargets, hasCollectionTarget, hasItemTarget } = payload;
         const actions = get(actionsAtom);
         const validationResults = get(itemValidationResultsAtom);
         const searchableLibraryIds = get(searchableLibraryIdsAtom);
@@ -622,25 +715,6 @@ export const resolvePillsToPromptActionsAtom = atom(
                 return null;
             }
 
-            // A collection action binds its target when it is picked. Without
-            // one (the user removed it) the model would be told to act on
-            // "the attached items" with nothing attached.
-            if (
-                pill.targetType === 'collection'
-                && !hasCollectionTarget
-                && collections.length === 0
-                && views.length === 0
-            ) {
-                set(addPopupMessageAtom, {
-                    type: 'warning',
-                    title: 'Action skipped',
-                    text: `/${pill.commandName} runs on a collection, but none is attached. Select a collection, a saved search, or a view such as Unfiled Items, then pick the action again.`,
-                    expire: true,
-                    duration: 5000,
-                });
-                return null;
-            }
-
             if (emptyItemVariables.length > 0) {
                 const hint = EMPTY_VARIABLE_HINTS[emptyItemVariables[0]] ?? 'No items found for this prompt.';
                 set(addPopupMessageAtom, {
@@ -653,6 +727,24 @@ export const resolvePillsToPromptActionsAtom = atom(
                 return null;
             }
 
+            // The user can change what is attached after picking the action,
+            // so its target is picked again from what the message carries.
+            const targetType = sendTargetType(pill.targetType, action.targets, {
+                collection: hasCollectionTarget || collections.length > 0 || views.length > 0,
+                items: hasItemTarget || items.length > 0,
+            });
+            if (targetType === null) {
+                set(addPopupMessageAtom, {
+                    type: 'warning',
+                    title: 'Action skipped',
+                    text: `Nothing to run /${pill.commandName} on. Attach ${neededTargetsText(action.targets)}, then send again.`,
+                    expire: true,
+                    duration: 5000,
+                });
+                return null;
+            }
+
+            const rejectedReasons: string[] = [];
             for (const item of items) {
                 const key = `${item.libraryID}-${item.key}`;
                 // Enforce library exclusion directly
@@ -668,19 +760,29 @@ export const resolvePillsToPromptActionsAtom = atom(
                 }
                 const cached = validationResults.get(key);
                 if (isRejectedItemValidation(item, cached)) {
-                    set(addPopupMessageAtom, {
-                        type: 'error',
-                        title: 'Action skipped',
-                        text: cached?.reason || 'One or more items failed validation.',
-                        expire: true,
-                        duration: 4000,
-                    });
-                    return null;
+                    rejectedReasons.push(cached?.reason || 'It failed validation.');
+                    continue;
                 }
                 if (!seenItemKeys.has(key)) {
                     seenItemKeys.add(key);
                     accumulatedItems.push(item);
                 }
+            }
+            // Items Beaver cannot use are left out; the action is skipped only
+            // when the items it resolved to are all left out.
+            if (rejectedReasons.length > 0) {
+                const allLeftOut = rejectedReasons.length === items.length;
+                const more = rejectedReasons.length > 1 ? ` (and ${rejectedReasons.length - 1} more)` : '';
+                set(addPopupMessageAtom, allLeftOut
+                    ? { type: 'error', title: 'Action skipped', text: rejectedReasons[0], expire: true, duration: 4000 }
+                    : {
+                        type: 'warning',
+                        title: rejectedReasons.length === 1 ? '1 item left out' : `${rejectedReasons.length} items left out`,
+                        text: `${rejectedReasons[0]}${more}`,
+                        expire: true,
+                        duration: 6000,
+                    });
+                if (allLeftOut) return null;
             }
 
             for (const collection of collections) {
@@ -721,7 +823,7 @@ export const resolvePillsToPromptActionsAtom = atom(
                 // the visible /token.
                 title: pill.title ?? action.title,
                 prompt: resolvedText,
-                target_type: pill.targetType,
+                target_type: targetType,
                 category: action.category,
                 description: action.description,
             });
@@ -771,11 +873,16 @@ export const sendComposedMessageAtom = atom(
             // Resolved at once, from the context the user sent the message in.
             // Only targets the send path keeps count: a library excluded since
             // the action was picked is dropped from the message.
-            const { searchableLibraryIds } = ticket.inputs;
+            const { searchableLibraryIds, readerAttachment, externalFiles, items, validationResults } = ticket.inputs;
+            const readerForSetup = !!readerAttachment && searchableLibraryIds.includes(readerAttachment.libraryID)
+                && !!setupTask && getFeatureCreditTask(setupTask)?.attach === 'pdf';
             const resolved = await set(resolvePillsToPromptActionsAtom, {
                 pills,
                 hasCollectionTarget: [...ticket.inputs.collections, ...ticket.inputs.views]
                     .some(target => isTargetInLibraries(target, searchableLibraryIds)),
+                hasItemTarget: readerForSetup || externalFiles.length > 0 || items.some(item =>
+                    searchableLibraryIds.includes(item.libraryID)
+                    && !isRejectedItemValidation(item, validationResults.get(`${item.libraryID}-${item.key}`))),
             });
             if (!resolved) return;
             assertSendGoesOn(ticket);
@@ -841,11 +948,10 @@ export const buildEditedPromptActionsAtom = atom(
             bindTargets: true,
             // History from another device can carry that device's library_id,
             // so resolve the portable library_ref first.
-            hasCollectionTarget: (existingAttachments ?? []).some(a => {
-                if (a.type !== 'collection' && !isViewAttachment(a)) return false;
-                const libraryId = resolveLibraryRef(a);
-                return libraryId !== null && searchableLibraryIds.includes(libraryId);
-            }),
+            hasCollectionTarget: (existingAttachments ?? []).some(a =>
+                (a.type === 'collection' || isViewAttachment(a)) && isTargetInLibraries(a, searchableLibraryIds)),
+            hasItemTarget: (existingAttachments ?? []).some(a => a.type === 'external_file'
+                || ((a.type === 'item' || a.type === 'source' || a.type === 'note') && isTargetInLibraries(a, searchableLibraryIds))),
         });
         if (!resolved) return null;
 

@@ -237,6 +237,25 @@ describe('create_item undo retry', () => {
         expect(store.get(threadAgentActionsAtom).find((item) => item.id === 'c')?.status).toBe('undone');
     });
 
+    it('keeps the item busy until the server has the undo', async () => {
+        const applied = createItemAction('a');
+        const store = chatWith([applied]);
+        operations.undoCreateItemActions.mockResolvedValue({ successes: ['a'], failures: [] });
+        let persist!: () => void;
+        vi.mocked(agentActionsService.updateAction).mockImplementationOnce(
+            () => new Promise((resolve) => { persist = () => resolve({ success: true, errors: [] } as any); }),
+        );
+
+        const undo = store.set(undoAgentActionsAtom, { actions: [applied] });
+        await vi.waitFor(() => expect(agentActionsService.updateAction).toHaveBeenCalled());
+
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('undone');
+        expect(store.get(agentActionsInProgressAtom).has('a')).toBe(true);
+        persist();
+        await undo;
+        expect(store.get(agentActionsInProgressAtom).has('a')).toBe(false);
+    });
+
     it('leaves a failed apply alone, since it created nothing to undo', async () => {
         const failedApply = createItemAction('a', { status: 'error', result_data: undefined });
         const store = chatWith([failedApply]);
@@ -839,6 +858,44 @@ describe('item imports apply in the thread that owns the run', () => {
         expect(operations.executeCreateItemActions.mock.calls[0][1]).toMatchObject({ runId: 'run-1', threadId: 'thread-of-run' });
     });
 
+    it('passes the destination captured at the click to the import', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1', importTarget: { libraryId: 7, collectionId: null } });
+
+        expect(captureImportTarget).not.toHaveBeenCalled();
+        expect(operations.executeCreateItemActions.mock.calls[0][1]).toMatchObject({ libraryId: 7, collectionId: null });
+    });
+
+    it('passes no destination when the caller says the import takes none', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+
+        await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1', importTarget: null });
+
+        expect(captureImportTarget).not.toHaveBeenCalled();
+        expect(operations.executeCreateItemActions.mock.calls[0][1]).not.toHaveProperty('libraryId');
+    });
+
+    it('writes nothing when the account changes while the server is read', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+        // The library operations refuse a write once the account changed, as the real ones do.
+        const run = (globalThis as any).Zotero.Beaver.libraryOperations.run;
+        (globalThis as any).Zotero.Beaver.libraryOperations.run = vi.fn((name: string, args: unknown[], mutation?: { assertCurrent?: () => void }) => {
+            mutation?.assertCurrent?.();
+            return run(name, args);
+        });
+        vi.mocked(agentActionsService.getActionsForRun).mockImplementationOnce(async () => { accountGeneration = 2; return []; });
+
+        const result = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
+
+        expect(result.applied).toEqual([]);
+        expect(operations.executeCreateItemActions).not.toHaveBeenCalled();
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+    });
+
     it('uses the open thread for a streaming run that has no thread id yet', async () => {
         const pending = createItemAction('a', { status: 'pending', result_data: undefined });
         const store = chatWith([pending]);
@@ -1036,10 +1093,10 @@ describe('items a window imports', () => {
         vi.mocked(captureImportTarget).mockResolvedValue({ libraryId: 1, collectionId: 7 });
     });
 
-    it.each(['create_item', 'import_item'])('go to the library and collection the window shows when a %s names none', async (actionType) => {
+    it.each(['create_item', 'import_item', 'create_parent_item'])('go to the library and collection the window shows when a %s names none', async (actionType) => {
         const pending = createItemAction('a', { action_type: actionType, status: 'pending', result_data: undefined });
         const store = chatWith([pending]);
-        const execute = actionType === 'import_item' ? operations.executeImportItemActions : operations.executeCreateItemActions;
+        const execute = actionType === 'create_item' ? operations.executeCreateItemActions : operations.executeImportItemActions;
         execute.mockResolvedValueOnce({ successes: [], failures: [] });
 
         await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
@@ -1149,6 +1206,44 @@ describe('a proposed item the library has already', () => {
         await store.set(undoAgentActionsAtom, { actions: [created] });
 
         expect(store.get(externalReferenceItemMappingAtom).W5).toBeNull();
+    });
+
+    it('tells the server nothing of a match in a library excluded from Beaver', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+        const libraries = (globalThis as any).Zotero.Libraries;
+        (globalThis as any).Zotero.Libraries = { ...libraries, get: (id: number) => ({ libraryID: id, name: `Library ${id}` }) };
+        try {
+            const excluded = { library_id: 5, zotero_key: 'THEIRS12', library_ref: 'g5' };
+            expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: excluded })).toBe(false);
+        } finally {
+            (globalThis as any).Zotero.Libraries = libraries;
+        }
+
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('pending');
+    });
+
+    it('sends nothing for a match whose library is excluded while the acknowledgement waits to be sent', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+        const libraries = (globalThis as any).Zotero.Libraries;
+        (globalThis as any).Zotero.Libraries = { ...libraries, get: (id: number) => ({ libraryID: id, name: `Library ${id}` }) };
+        let sent = false;
+        vi.mocked(agentActionsService.acknowledgeActions).mockImplementationOnce(async (_runId, _links, options) => {
+            // Excluded while the request waited for authentication.
+            (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
+            options?.assertDispatch?.();
+            sent = true;
+            return { success: true, run_id: 'run-1', updated: 1, errors: [], skipped: [] } as any;
+        });
+        try {
+            expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(false);
+        } finally {
+            (globalThis as any).Zotero.Libraries = libraries;
+        }
+
+        expect(sent).toBe(false);
     });
 
     it('never adopts it for an import_item, whose undo would erase the user\'s own item', async () => {

@@ -180,6 +180,27 @@ describe('zoteroItemData.resolveLinkedObject', () => {
         expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual({ kind: 'attachment', contentKind: 'pdf' });
     });
 
+    it('names a research table rather than its snapshot attachment', async () => {
+        (Zotero as any).Attachments = { LINK_MODE_IMPORTED_URL: 1 };
+        const loadDataTypes = vi.fn().mockResolvedValue(undefined);
+        (Zotero as any).Items.loadDataTypes = loadDataTypes;
+        const snapshot = (url: string) => itemOf('attachment', {
+            attachmentContentType: 'text/html',
+            attachmentFilename: 'table.html',
+            attachmentLinkMode: 1,
+            isTopLevelItem: () => true,
+            getField: (field: string) => (field === 'url' ? url : ''),
+        });
+        getByLibraryAndKeyAsync.mockResolvedValueOnce(snapshot('beaver://table/ANVV522N'));
+        expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual({ kind: 'table' });
+        // Never item.loadDataType: it would drop the snapshot's unsaved field changes.
+        expect(loadDataTypes).toHaveBeenCalledWith([expect.anything()], ['itemData']);
+        getByLibraryAndKeyAsync.mockResolvedValueOnce(snapshot('https://example.org/page'));
+        expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual(
+            expect.objectContaining({ kind: 'attachment' }),
+        );
+    });
+
     it('falls back to a collection when the key names no item', async () => {
         getByLibraryAndKey.mockReturnValue({ key: 'ANVV522N' });
         expect(await zoteroItemData.resolveLinkedObject!(ref)).toEqual({ kind: 'collection' });

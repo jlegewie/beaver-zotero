@@ -61,6 +61,7 @@ import {
     OCR_TERMINAL_GEOMETRY,
     OCR_TERMINAL_NO_TEXT,
 } from '../ocr/constants';
+import { hasOcrAccessFor } from '../ocr/enqueueOcr';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { UNRESOLVED_LIBRARY_ID } from '../../utils/libraryIdentity';
 import { safeIsInTrash } from '../../utils/zoteroItemUtils';
@@ -131,6 +132,12 @@ export class OcrExecutor implements JobExecutor {
      */
     private readonly tracks = new Map<string, { promise: Promise<void>; abort: AbortController }>();
 
+    /**
+     * Jobs a read waits on, by their execution context. They need the OCR
+     * entitlement only; every other job also needs the cloud-preparation consent.
+     */
+    private readonly onReadJobs = new WeakSet<JobExecutionContext>();
+
     /** The poller is injectable so callers can provide scoped instances. */
     constructor(private readonly poller: OcrStatusPoller = ocrStatusPoller) {}
 
@@ -173,6 +180,7 @@ export class OcrExecutor implements JobExecutor {
         record: BackgroundJobRecord,
         ctx: JobExecutionContext,
     ): Promise<JobOutcome> {
+        if (record.payload?.on_read === true) this.onReadJobs.add(ctx);
         try {
             return await this.run(record, ctx);
         } catch (error) {
@@ -337,7 +345,9 @@ export class OcrExecutor implements JobExecutor {
         }
 
         logger(`OcrExecutor: ${job.sourceKey} requesting OCR (pages=${job.pageCount})`, 3);
-        const requestResult = await ocrApiClient.requestOcr(job.fileHash, job.pageCount, requestContext);
+        const requestResult = await ocrApiClient.requestOcr(
+            job.fileHash, job.pageCount, requestContext, this.onReadJobs.has(ctx),
+        );
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         return this.resolveToReadyGetUrl(requestResult, job, ctx, recordId);
     }
@@ -1009,7 +1019,7 @@ export class OcrExecutor implements JobExecutor {
     private throwIfLibraryUnavailable(libraryId: number, ctx: JobExecutionContext): void {
         this.throwIfAborted(ctx);
         if (
-            Zotero.Beaver.hasOcrAccess !== true
+            !hasOcrAccessFor(this.onReadJobs.has(ctx))
             || !Zotero.Beaver.libraryScopeInitialized
             || !(Zotero.Beaver.searchableLibraryIds ?? []).includes(libraryId)
         ) {

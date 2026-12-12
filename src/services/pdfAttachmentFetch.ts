@@ -1,5 +1,5 @@
 import { logger } from '@beaver/agent-core/platform/logger';
-import { refuseCaptchaChallengeUrls } from '../utils/pdfChallengeUrls';
+import { admitChallengeUrl, noteRefusedRequest } from '../utils/pdfChallengeUrls';
 import { getSystemTimers } from '../utils/systemTimers';
 import { isPdfDocument } from '../utils/attachmentFiles';
 import { coordinateLibraryMutation } from './libraryMutations';
@@ -38,8 +38,9 @@ export async function removeDirectory(directory: string | undefined): Promise<vo
  * temporary directory, without holding the library queue.
  *
  * Downloads go through `downloadFirstAvailableFile` with
- * `shouldDisplayCaptcha: false`, and CAPTCHA challenge URLs are refused, so no
- * window ever opens. The download is bounded by a budget and by `signal`; an
+ * `shouldDisplayCaptcha: false`, and CAPTCHA challenge URLs are refused
+ * unless a download recently got through to that site (`admitChallengeUrl`),
+ * so no window ever opens. The download is bounded by a budget and by `signal`; an
  * abandoned download finishes only into its private directory, which is
  * removed once it settles. Returns null when no resolver produced a file. The
  * caller owns the returned directory: pass it to
@@ -58,6 +59,10 @@ export async function downloadAttachmentFile(
     let abandoned = false;
     let accessMethod: string | undefined;
     let keep = false;
+    // A download waits for a site's turn once, not on each of its redirects.
+    const pacedHosts = new Set<string>();
+    /** The URL of the request in flight: the host an error without a response belongs to. */
+    let requestedUrl = '';
     const assertCurrent = () => {
         if (signal.aborted || abandoned) throw new Error(PDF_FETCH_CANCELLED_MESSAGE);
         assertAccess();
@@ -89,17 +94,22 @@ export async function downloadAttachmentFile(
         const result = await attachments.downloadFirstAvailableFile(resolvers, path, {
             enforceFileType: true,
             shouldDisplayCaptcha: false,
-            onBeforeRequest: (url: string) => {
+            onBeforeRequest: async (url: string) => {
+                requestedUrl = url;
                 // Record first so a refused URL still shows up as an attempt.
                 diagnostics?.onBeforeRequest(url);
                 assertCurrent();
-                refuseCaptchaChallengeUrls(url);
+                await admitChallengeUrl(url, pacedHosts);
+                assertCurrent();
             },
             onAccessMethodStart: (method: string) => {
                 accessMethod = method;
                 diagnostics?.onAccessMethodStart(method);
             },
-            onRequestError: diagnostics?.onRequestError,
+            onRequestError: (error: unknown) => {
+                noteRefusedRequest(error, requestedUrl);
+                return diagnostics?.onRequestError(error) ?? false;
+            },
         });
         return { result, path };
     })();

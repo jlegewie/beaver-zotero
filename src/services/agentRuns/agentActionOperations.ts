@@ -17,7 +17,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isImportActionType, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -107,6 +107,7 @@ export interface UndoAgentActionsInput extends ActionWindowInputs {
 
 /** Map a tool name to the action type it stores; callers may hold either. */
 function normalizeActionType(actionType: string): string {
+    if (isImportActionType(actionType)) return 'import_item';
     if (actionType === 'create_items') return 'create_item';
     if (actionType === 'edit_item') return 'edit_metadata';
     // A deletion is an edit_annotations action with operation 'delete'.
@@ -224,7 +225,8 @@ function hasLiveResult(action: AgentAction | ActionState): boolean {
  * result as not recorded (`showNotRecorded`): an error that keeps its result,
  * on the server too, to undo rather than apply again. Only an account change
  * records nothing. `notRecorded` replaces that for a caller that wrote
- * nothing.
+ * nothing. `mayDispatch`, checked with the account right before each send,
+ * holds back results that may no longer leave this computer.
  */
 async function acknowledgeApply(
     scope: OperationScope,
@@ -235,6 +237,7 @@ async function acknowledgeApply(
         // The result leaves this computer only for the account and libraries the write was gated by.
         void showNotRecorded(scope.get, scope.set, unrecorded, scope.sameAccount() && mayLeaveComputer(scope.runScope, currentRunScope()));
     },
+    mayDispatch: () => boolean = () => true,
 ): Promise<string[]> {
     const { get, set } = scope;
     const ids = links.map((link) => link.action_id);
@@ -243,6 +246,7 @@ async function acknowledgeApply(
     // Never send under another account: checked now and again at dispatch.
     const assertSameAccount = () => {
         if (!scope.sameAccount()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
+        if (!mayDispatch()) throw Object.assign(new Error('A library was excluded'), { code: 'library_excluded' });
     };
     try {
         assertSameAccount();
@@ -554,17 +558,18 @@ async function applyBatch(
 ): Promise<BatchApplyResult> {
     const { session, run, inputs } = scope;
     if (isReaderAnnotationType(actionType)) return writeInReader(scope, actions);
-    const options = {
-        runId,
-        threadId,
-        ...inputs.importTarget,
-        onAttachmentResolved: (payload: Parameters<typeof emitAttachmentResolved>[1]) => {
-            if (!session.ended && scope.sameAccount()) emitAttachmentResolved(session.agentService, payload);
-        },
-    };
+    const options = { runId, threadId, ...inputs.importTarget };
+    // An import's PDF outcome is stored on its action (the executor's default,
+    // `reportAttachmentResolved`), so the PDF recovery card finds it after the
+    // run is over; a create_item's goes to the run, while it is connected.
     return actionType === 'import_item'
         ? run('executeImportItemActions', [actions, options])
-        : run('executeCreateItemActions', [actions, options]);
+        : run('executeCreateItemActions', [actions, {
+            ...options,
+            onAttachmentResolved: (payload: Parameters<typeof emitAttachmentResolved>[1]) => {
+                if (!session.ended && scope.sameAccount()) emitAttachmentResolved(session.agentService, payload);
+            },
+        }]);
 }
 
 /**
@@ -610,6 +615,8 @@ async function applyOne(
         case 'edit_note': return run('executeEditNoteAction', [action, scope.noteContext(threadId), { skipStaleCheck }]);
         case 'edit_note_batch': return run('executeEditNoteBatchAction', [action, scope.noteContext(threadId), { skipStaleCheck }]);
         case 'create_collection': return run('executeCreateCollectionAction', [action]);
+        case 'edit_item_tags':
+        case 'edit_item_collections':
         case 'organize_items': return run('executeOrganizeItemsAction', [action]);
         case 'merge_items': return run('executeMergeItemsAction', [action]);
         case 'manage_tags': return run('executeManageTagsAction', [action, { skipStaleCheck }]);
@@ -644,6 +651,11 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
             if (current.length === 0) return false;
             const externalId = itemActionExternalId(action);
             if (externalId) scope.session.host.markExternalReferenceImported(set, externalId, item);
+            // The card still reveals an item in an excluded library; only the
+            // server is not told about it, also when it is excluded while the
+            // acknowledgement waits to be sent.
+            const inScope = () => !checkLibraryExcluded(item.library_id);
+            if (!inScope()) return false;
             // No PDF fetch is scheduled for an existing item, and its undo
             // erases nothing (`linked`).
             const result: CreateItemResultData = {
@@ -656,7 +668,7 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
             try {
                 // A link the server did not record stays applied here: it
                 // points at the user's own item, so nothing needs undoing.
-                const recorded = await acknowledgeApply(scope, runId, threadId, [{ action_id: action.id, result_data: result }], () => {});
+                const recorded = await acknowledgeApply(scope, runId, threadId, [{ action_id: action.id, result_data: result }], () => {}, inScope);
                 return recorded.length > 0;
             } catch (error) {
                 logger(`agentActionOperations: recording action ${action.id} as the existing item ${item.library_id}-${item.zotero_key} failed: ${error}`, 1);

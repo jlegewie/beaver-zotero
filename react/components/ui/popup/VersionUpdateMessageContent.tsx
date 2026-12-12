@@ -1,9 +1,10 @@
 import React, { useMemo } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { plusToolsAccessAtom } from '../../../atoms/chatAccess';
 import { openQuickPromptAtom } from '../../../atoms/quickPrompt';
-import { actionsAtom } from '../../../atoms/actions';
-import { featureCreditEntriesAtom, featureTaskUnavailableAtom } from '../../../atoms/featureCredits';
+import { actionGroupsAtom, actionsAtom } from '../../../atoms/actions';
+import { bindingForAction } from '../../../utils/actionVisibility';
+import { openFeatureCreditTasksAtom } from '../../../atoms/featureCredits';
 import { useStartFeatureTaskInNewChat } from '../../../hooks/useStartFeatureTaskInNewChat';
 import { requestPlusToolsAtom } from '../../../atoms/ui';
 import { useActionRunner } from '../../../hooks/useActionRunner';
@@ -67,12 +68,27 @@ const AlsoNewRow: React.FC<{ item: VersionAlsoNew }> = ({ item }) => {
     );
 };
 
+/** A feature's title, with its badge (e.g. the plan it needs) as a small outlined label. */
+const FeatureTitle: React.FC<{ feature: PopupMessageFeature; className: string }> = ({ feature, className }) => (
+    <span className="display-flex flex-row items-center gap-2 flex-wrap">
+        <span className={className}>{feature.title}</span>
+        {feature.badge && (
+            <span
+                className="text-sm font-color-secondary flex-shrink-0"
+                style={{ padding: '0 5px', border: '1px solid var(--fill-quarternary)', borderRadius: '4px', lineHeight: 1.5 }}
+            >
+                {feature.badge}
+            </span>
+        )}
+    </span>
+);
+
 /**
  * Legacy list-based content for older version messages
  */
 const LegacyVersionContent: React.FC<{
     text?: string;
-    featureList?: { title: string; description?: string }[];
+    featureList?: PopupMessageFeature[];
     learnMoreUrl?: string;
     learnMoreLabel?: string;
     footer?: string;
@@ -102,9 +118,7 @@ const LegacyVersionContent: React.FC<{
                                 <Icon icon={TickIcon} className="scale-12 mt-020 font-color-secondary" />
                             </div>
                             <div className="display-flex flex-col gap-1">
-                                <span className="font-color-primary text-base">
-                                    {feature.title}
-                                </span>
+                                <FeatureTitle feature={feature} className="font-color-primary text-base" />
                                 {feature.description && (
                                     <span className="font-color-secondary text-md">
                                         {parseTextWithLinksAndNewlines(feature.description)}
@@ -152,20 +166,16 @@ const FloatingVersionCard: React.FC<{
     onDismiss: () => void;
 }> = ({ version, title, text, subtitle, features, footer, learnMoreUrl, learnMoreLabel, Showcase, alsoNew, primaryAction, onDismiss }) => {
     const access = useAtomValue(plusToolsAccessAtom);
-    const featureCreditEntries = useAtomValue(featureCreditEntriesAtom);
-    const featureTaskUnavailable = useAtomValue(featureTaskUnavailableAtom);
-    // Tasks the account can still earn and start now, as the task list shows
-    // them, with what each earns.
+    const openFeatureTasks = useAtomValue(openFeatureCreditTasksAtom);
+    // Tasks the account can still earn and start now, with what each earns.
     const earnableFeatureTasks = useMemo(
-        () => new Map((featureCreditEntries ?? [])
-            .filter(({ task, definition }) => !task.completed_at && !featureTaskUnavailable(definition))
-            .map(({ task }) => [task.key, task.credits] as const)),
-        [featureCreditEntries, featureTaskUnavailable],
+        () => new Map(openFeatureTasks.filter(({ locked }) => !locked).map(({ task }) => [task.key, task.credits] as const)),
+        [openFeatureTasks],
     );
     const action = resolveVersionUpdateAction(primaryAction, access, earnableFeatureTasks);
     const startFeatureTask = useStartFeatureTaskInNewChat();
     const openQuickPrompt = useSetAtom(openQuickPromptAtom);
-    const actions = useAtomValue(actionsAtom);
+    const store = useStore();
     const setRequestPlusTools = useSetAtom(requestPlusToolsAtom);
     const { runAction } = useActionRunner();
     const surfaceWindow = useSurfaceWindow();
@@ -194,10 +204,11 @@ const FloatingVersionCard: React.FC<{
                 // selected collection or items), so skip the open-time
                 // auto-populate of the selection.
                 eventManager.dispatch('toggleChat', { forceOpen: true, skipAutoPopulate: true });
-                // No-op while a response is running in this window: Beaver
-                // just opens.
-                const definition = actions.find((a) => a.id === action.actionId);
-                if (definition) runAction(definition, surfaceWindow);
+                // Bind after opening, which can clear items left in the
+                // composer. No-op while a response is running in this window:
+                // Beaver just opens.
+                const definition = store.get(actionsAtom).find((a) => a.id === action.actionId);
+                if (definition) runAction(definition, bindingForAction(definition, store.get(actionGroupsAtom)), surfaceWindow);
                 return;
             }
             default:
@@ -280,9 +291,7 @@ const FloatingVersionCard: React.FC<{
                                 <Icon icon={TickIcon} className="scale-12 mt-020 font-color-primary" />
                             </div>
                             <div className="display-flex flex-col gap-1">
-                                <span className="font-color-primary text-base font-semibold">
-                                    {feature.title}
-                                </span>
+                                <FeatureTitle feature={feature} className="font-color-primary text-base font-semibold" />
                                 {feature.description && (
                                     <span className="font-color-secondary text-md">
                                         {parseTextWithLinksAndNewlines(feature.description)}

@@ -116,10 +116,19 @@ export const isCreateItemAgentAction = (action: AgentAction): action is CreateIt
 };
 
 /**
- * Type guard for import item actions (create_items v2)
+ * Whether an action type is a `create_items` v2 import. `create_parent_item`
+ * is an import that moved a standalone library attachment under the new item:
+ * its own type, so a client that predates it never undoes it by erasing the
+ * item, which would delete the attachment with it.
+ */
+export const isImportActionType = (actionType: string | undefined): boolean =>
+    actionType === 'import_item' || actionType === 'create_parent_item';
+
+/**
+ * Type guard for import item actions (create_items v2), including `create_parent_item`.
  */
 export const isImportItemAgentAction = (action: AgentAction): action is ImportItemAgentAction => {
-    return action.action_type === 'import_item';
+    return isImportActionType(action.action_type);
 };
 
 /** Actions whose apply creates one new top-level library item: `create_item` and `import_item`. */
@@ -180,11 +189,16 @@ export const isCreateCollectionAgentAction = (action: AgentAction): boolean => {
     return action.action_type === 'create_collection';
 };
 
+/** The action types that add or remove tags and collection memberships on items. */
+export const ITEM_CHANGE_ACTION_TYPES: ReadonlySet<string> = new Set(['organize_items', 'edit_item_tags', 'edit_item_collections']);
+
 /**
- * Type guard for organize items actions
+ * Type guard for the item tag / collection change actions: `organize_items`
+ * and its successors `edit_item_tags` and `edit_item_collections`, which share
+ * one executor and one undo.
  */
-export const isOrganizeItemsAgentAction = (action: AgentAction): boolean => {
-    return action.action_type === 'organize_items';
+export const isItemChangeAgentAction = (action: AgentAction): boolean => {
+    return ITEM_CHANGE_ACTION_TYPES.has(action.action_type);
 };
 
 /**
@@ -237,7 +251,7 @@ export const isConfirmExternalSearchAgentAction = (action: AgentAction): boolean
  * Typed agent action for import_item actions (create_items v2)
  */
 export type ImportItemAgentAction = AgentAction & {
-    action_type: 'import_item';
+    action_type: 'import_item' | 'create_parent_item';
     proposed_data: ImportItemProposedData;
     result_data?: ImportItemResultData;
 };
@@ -650,7 +664,7 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
             collection_keys: proposedData.collection_keys ?? proposedData.collectionKeys,
             suggested_tags: proposedData.suggested_tags ?? proposedData.suggestedTags,
         } as CreateItemProposedData;
-    } else if (actionType === 'import_item') {
+    } else if (isImportActionType(actionType)) {
         const libraryIdRaw = proposedData.library_id ?? proposedData.libraryId;
         const parsedLibraryId = libraryIdRaw == null || libraryIdRaw === ''
             ? undefined
@@ -712,6 +726,11 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
             tags: proposedData.tags ?? null,
             collections: proposedData.collections ?? null,
             collection_ids: proposedData.collection_ids,
+            current_state: proposedData.current_state ?? proposedData.currentState ?? null,
+        };
+    } else if (actionType === 'edit_item_tags' || actionType === 'edit_item_collections') {
+        proposedData = {
+            items: Array.isArray(proposedData.items) ? proposedData.items : [],
             current_state: proposedData.current_state ?? proposedData.currentState ?? null,
         };
     } else if (actionType === 'confirm_extraction') {
@@ -800,7 +819,7 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
             ...(skipped?.length ? { skipped } : {}),
             ...(relocated?.length ? { relocated } : {}),
         } as EditAnnotationsResultData;
-    } else if (resultData && actionType === 'import_item') {
+    } else if (resultData && isImportActionType(actionType)) {
         const zoteroKey = resultData.zotero_key ?? resultData.zoteroKey;
         const libraryId = resultData.library_id ?? resultData.libraryId;
         const libraryRef = resultData.library_ref ?? resultData.libraryRef;
@@ -815,6 +834,16 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
                 attachment_key: resultData.attachment_key ?? resultData.attachmentKey,
                 attachment_resolved_at: resultData.attachment_resolved_at ?? resultData.attachmentResolvedAt,
                 file_attachment_key: resultData.file_attachment_key ?? resultData.fileAttachmentKey,
+                // Undo needs it to make the moved attachment standalone again instead of erasing it.
+                ...(typeof resultData.moved_attachment?.zotero_key === 'string'
+                    ? { moved_attachment: resultData.moved_attachment }
+                    : {}),
+                ...(typeof resultData.blocked_host === 'string' && resultData.blocked_host
+                    ? { blocked_host: resultData.blocked_host }
+                    : {}),
+                ...(typeof resultData.oa_status === 'string' && resultData.oa_status
+                    ? { oa_status: resultData.oa_status }
+                    : {}),
             } as ImportItemResultData;
         }
     } else if (resultData && actionType === 'create_item') {

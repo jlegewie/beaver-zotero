@@ -5,6 +5,7 @@ import { SubscriptionStatus, ProcessingMode, ChargeType } from '../types/profile
 import { TextPart, ThinkingPart, ToolCallPart, ToolReturnPart, RetryPromptPart, RunUsage } from '../agents/types';
 import { ZoteroItemReference } from '../types/zotero';
 import { ItemDataWithStatus, AttachmentDataWithStatus, ItemStub, ItemSummary, AttachmentInfo, AttachmentStub } from '../types/zotero';
+import type { OcrReason } from '../types/zotero';
 import { ReaderState, NoteState, TableState } from '../types/attachments/apiTypes';
 import { BeaverAgentPrompt } from '../agents/types';
 import type { RetryTrigger } from '../agents/types';
@@ -14,6 +15,7 @@ import type { BeaverExtractResult } from '../extract/schema';
 import type { ExtractContentKind } from '../extract/document/shared/contentKinds';
 import type { DocumentExtractResult } from '../extract/document/shared/documentExtractResult';
 import type { ConnectionFailureEvidence } from '../transport/connectionFailure';
+import type { ItemEditsView } from '../run-state/toolResultViews';
 
 export { isRenderableMessage } from '../agents/messageVisibility';
 
@@ -184,6 +186,20 @@ export interface WSPartEvent extends WSBaseEvent {
     part: TextPart | ThinkingPart | ToolCallPart;
 }
 
+/**
+ * Incremental delta for a streaming text or thinking part.
+ * Emitted instead of full accumulated `WSPartEvent` snapshots when the client
+ * declares `CLIENT_FEATURES.STREAMING_DELTAS`.
+ */
+export interface WSPartDeltaEvent extends WSBaseEvent {
+    event: 'part_delta';
+    run_id: string;
+    message_index: number;
+    part_index: number;
+    part_kind: 'text' | 'thinking';
+    content_delta: string;
+}
+
 /** Tool return event for tool execution results */
 export interface WSToolReturnEvent extends WSBaseEvent {
     event: 'tool_return';
@@ -197,7 +213,15 @@ export interface WSToolCallProgressEvent extends WSBaseEvent {
     event: 'tool_call_progress';
     run_id: string;
     tool_call_id: string;
+    /** The tool's message and, on older backends only, the OCR note appended to it. */
     progress: string;
+    /** The tool's own message, without the OCR note. Sent with `ocr_scans`. */
+    message?: string | null;
+    /**
+     * Attachments (`libraryId-key`) whose OCR this call is waiting on; empty
+     * when none. Absent from older backends, which put the OCR note in `progress`.
+     */
+    ocr_scans?: string[];
 }
 
 /** Streaming tool call arguments for live preview (e.g., create_note content) */
@@ -207,6 +231,19 @@ export interface WSToolCallArgsStreamEvent extends WSBaseEvent {
     tool_call_id: string;
     tool_name: string;
     args: Record<string, any>;
+}
+
+/**
+ * Incremental delta for streaming tool call arguments.
+ * `set` replaces keys; `append` appends string suffixes to existing string keys.
+ */
+export interface WSToolCallArgsDeltaEvent extends WSBaseEvent {
+    event: 'tool_call_args_delta';
+    run_id: string;
+    tool_call_id: string;
+    tool_name: string;
+    set?: Record<string, any>;
+    append?: Record<string, string>;
 }
 
 /**
@@ -471,6 +508,38 @@ export interface WSZoteroDocumentRequest extends WSBaseEvent {
      * mode only); any other version fails with `unsupported_schema_version`.
      */
     schema_version?: string | null;
+    /**
+     * How a read of a scan that needs OCR waits. `handoff`: answer at once
+     * with `ocr_pending` and its `ocr_job_id`; the backend then waits outside
+     * this request with `ocr_wait_request` and fetches again. `none`: start
+     * OCR if needed but never wait. Absent (older backends): wait inside this
+     * request, within its deadline.
+     */
+    ocr_wait?: 'handoff' | 'none' | null;
+}
+
+/**
+ * Request from backend to wait for the OCR of a scan that a document read
+ * answered with `ocr_pending`. The plugin answers `running` at its deadline.
+ */
+export interface WSOcrWaitRequest extends WSBaseEvent {
+    event: 'ocr_wait_request';
+    request_id: string;
+    /** The `ocr_job_id` of the `ocr_pending` document response. */
+    ocr_job_id: string;
+    timeout_seconds: number;
+}
+
+export interface WSOcrWaitResponse {
+    type: 'ocr_wait';
+    request_id: string;
+    ocr_job_id: string;
+    /**
+     * `done`: the OCR job ended (text prepared, failed, or stopped), so the
+     * document can be fetched again. `running`: still going at the deadline.
+     * `not_found`: the id names no OCR job this plugin can wait on.
+     */
+    status: 'done' | 'running' | 'not_found';
 }
 
 /** Request from backend to render attachment pages as images */
@@ -492,6 +561,10 @@ export interface WSZoteroAttachmentPageImagesRequest extends WSBaseEvent {
     format?: 'png' | 'jpeg';
     /** JPEG quality (1-100), only used for format="jpeg". Default: 85 */
     jpeg_quality?: number;
+    /** Optional max width in pixels for rendered pages (clamped to hard cap). */
+    max_width?: number;
+    /** Optional max height in pixels for rendered pages (clamped to hard cap). */
+    max_height?: number;
     /** Skip caller-specific soft limits. Beaver's hard caps still apply. Default: false */
     skip_local_limits?: boolean;
     /**
@@ -1090,6 +1163,7 @@ export type ZoteroDocumentErrorCode =
     | 'file_permission_denied' // The OS refused Zotero access to the local file (folder permissions, file lock)
     | 'encrypted'           // PDF is password-protected
     | 'no_text_layer'       // PDF needs OCR
+    | 'ocr_pending'         // OCR started for a scan; wait with `ocr_wait_request` (only for `ocr_wait: 'handoff'`)
     | 'invalid_pdf'         // Invalid/corrupted PDF
     | 'empty_document'      // PDF opened but has no readable pages
     | 'pdf_too_complex'     // PDF exhausted the parser's memory
@@ -1228,6 +1302,28 @@ export interface WSDocumentTimings {
     diagnostics_wait_ms?: number;
 }
 
+/**
+ * How a read fetched a file that was not on this computer by downloading it
+ * into Zotero's storage first (Zotero's own on-demand download). Sent on the
+ * read response, success or error, only when a download was attempted.
+ */
+export interface WSFileDownloadReport {
+    /**
+     * `downloaded`: the file is now on this computer. `not_on_server`: remote
+     * storage has no copy. `failed`: the download failed. `timed_out`: still
+     * downloading when the read stopped waiting. `unavailable`: Zotero could
+     * not start a download (offline, not signed in, WebDAV not verified).
+     * `limit_reached`: the run already downloaded its share of files.
+     */
+    outcome: 'downloaded' | 'not_on_server' | 'failed' | 'timed_out' | 'unavailable' | 'limit_reached';
+    /** Zotero had marked the file as available in remote storage before the attempt. */
+    flagged: boolean;
+    library_type: 'user' | 'group' | 'publications' | 'feed';
+    storage_mode: 'zfs' | 'webdav';
+    /** Time the read waited for the download. */
+    duration_ms?: number;
+}
+
 export interface WSZoteroDocumentResponse {
     type: 'zotero_document';
     request_id: string;
@@ -1253,10 +1349,15 @@ export interface WSZoteroDocumentResponse {
     total_pages?: number | null;
     error?: string | null;
     error_code?: ZoteroDocumentErrorCode | null;
+    /** The OCR job to wait for, on an `ocr_pending` response. */
+    ocr_job_id?: string | null;
+    /** Why a scan has no text, on a PDF's `no_text_layer` response; the backend renders the text. */
+    ocr_reason?: OcrReason | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
     /** Where the request spent its time in the plugin (PDF success responses). */
     timings?: WSDocumentTimings | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment page image rendering failures */
@@ -1298,6 +1399,7 @@ export interface WSZoteroAttachmentPageImagesResponse {
     error_code?: AttachmentPageImagesErrorCode | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment image failures */
@@ -1353,6 +1455,7 @@ export interface WSZoteroAttachmentImageResponse {
     error?: string | null;
     /** Error code for programmatic handling */
     error_code?: AttachmentImageErrorCode | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for unified view-images failures */
@@ -1360,6 +1463,7 @@ export type ViewImagesErrorCode =
     | AttachmentPageImagesErrorCode
     | AttachmentImageErrorCode
     | 'unsupported_type'   // Attachment is neither a PDF nor an image
+    | 'beaver_table'       // The item is a Beaver table; the backend redirects to read_table
     | 'view_failed'; // General dispatch-level failure
 
 /** A single rendered image returned by a zotero_view_images request. */
@@ -1412,6 +1516,7 @@ export interface WSZoteroViewImagesResponse {
     error_code?: ViewImagesErrorCode | null;
     /** Worker health snapshot, attached to timeout error responses. */
     worker_diagnostics?: WSWorkerDiagnostics | null;
+    file_download?: WSFileDownloadReport | null;
 }
 
 /** Error codes for attachment search failures */
@@ -1569,6 +1674,13 @@ export interface ZoteroSearchCondition {
 /** Zotero item category */
 export type ZoteroItemCategory = 'regular' | 'attachment' | 'note' | 'annotation' | 'all';
 
+/**
+ * `list_items` categories: the item categories, attachments with no parent
+ * item, and Beaver tables. Both attachment categories leave tables out; `all`
+ * keeps them, flagged `is_table`.
+ */
+export type ListItemsCategory = ZoteroItemCategory | 'standalone_attachment' | 'table';
+
 /** Request from backend for zotero_search */
 export interface WSZoteroSearchRequest extends WSBaseEvent {
     event: 'zotero_search_request';
@@ -1686,8 +1798,20 @@ export interface AnnotationResultItem {
 /** Result item from zotero_search (regular, note, or attachment) */
 export type ZoteroSearchResultItem = RegularSearchResultItem | NoteResultItem | AttachmentRowResult;
 
-/** Result item from list_items (regular, note, or attachment) */
-export type ListItemsResultItem = RegularListResultItem | NoteResultItem | AttachmentRowResult;
+/** A Beaver table, from list_items with `item_category: 'table'`. */
+export interface TableListResultItem {
+    result_type: 'table';
+    /** The table's item id, e.g. `u-KEY`. */
+    item_id: string;
+    /** Device-portable library identity ("u" | "g<groupID>") of the table. */
+    library_ref?: string;
+    title: string;
+    date_added?: string | null;
+    date_modified?: string | null;
+}
+
+/** Result item from list_items (regular, note, attachment, or table) */
+export type ListItemsResultItem = RegularListResultItem | NoteResultItem | AttachmentRowResult | TableListResultItem;
 
 /** Brief library info for error responses */
 export interface AvailableLibraryInfo {
@@ -1724,7 +1848,12 @@ export interface WSListItemsRequest extends WSBaseEvent {
      */
     special_collection?: string | null;
     tag?: string | null;
-    item_category: ZoteroItemCategory;
+    /**
+     * `standalone_attachment` is sent only to clients that declare
+     * `list_items_standalone_attachments`, `table` only to clients that
+     * declare `list_items_tables`.
+     */
+    item_category: ListItemsCategory;
     include_children?: boolean;
     /**
      * With `include_children`: sort and page top-level items only and nest each
@@ -1883,6 +2012,12 @@ export interface WSResolvePopulationRequest extends WSBaseEvent {
      * ignored it.
      */
     exclude_item_ids?: string[] | null;
+    /**
+     * 'newest_first' sorts matches by date added, most recent first, before
+     * truncation to `max_items`. Omitted = oldest first. A handler that
+     * applies it MUST echo it in `order_applied`.
+     */
+    order?: 'newest_first' | null;
 }
 
 /** Response to resolve_population request */
@@ -1980,6 +2115,8 @@ export interface WSResolvePopulationResponse {
      * resolution of a request that asked for it; absent otherwise.
      */
     sibling_snapshots_skipped?: number | null;
+    /** Echoes the request's `order` when it was applied; absent otherwise. */
+    order_applied?: 'newest_first' | null;
     error?: string | null;
     error_code?: string | null;
     /** Available libraries (only included when error_code is 'library_not_found' or 'library_unavailable') */
@@ -2386,7 +2523,7 @@ export interface WSListLibrariesResponse {
 export type DeferredToolPreference = 'always_ask' | 'always_apply' | 'continue_without_applying';
 
 /** Agent action type for deferred tools */
-export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
+export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'create_parent_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'edit_item_tags' | 'edit_item_collections' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
 
 /** Request from backend to validate an agent action */
 export interface WSAgentActionValidateRequest extends WSBaseEvent {
@@ -2472,6 +2609,11 @@ export interface WSAgentActionValidateResponse {
     normalized_action_data?: Record<string, any>;
     /** Display names of the collections the action touches */
     collection_names?: Record<string, string>;
+    /**
+     * `edit_item_tags` / `edit_item_collections` only: the display data the
+     * backend builds the approval card's view from.
+     */
+    item_edit_preview?: ItemEditPreview;
     preference: DeferredToolPreference;
     /** Optional warnings surfaced during validation */
     warnings?: string[];
@@ -2480,6 +2622,47 @@ export interface WSAgentActionValidateResponse {
      * scoped to action_type. Backend logs as-is — do not interpret.
      */
     timing?: Record<string, number>;
+}
+
+/** Bibliographic display of one item in an {@link ItemEditPreview}. Missing fields are omitted. */
+export interface ItemEditPreviewDisplay {
+    title?: string;
+    /** Compact last names: "Smith", "Smith & Jones", "Smith et al." */
+    creators?: string;
+    year?: number;
+}
+
+/** One item of an {@link ItemEditPreview}; attachments and notes carry their parent. */
+export interface ItemEditPreviewItem extends ItemEditPreviewDisplay {
+    item_type?: string;
+    parent?: ItemEditPreviewDisplay;
+}
+
+/** A tag an item-edit action adds to a library that does not have it yet. */
+export interface ItemEditPreviewNewTag {
+    tag: string;
+    library_ref: string | null;
+}
+
+/** A new tag that differs from an existing tag of its library only in form. */
+export interface ItemEditPreviewSimilarTag extends ItemEditPreviewNewTag {
+    existing: string[];
+}
+
+/**
+ * Validate-time display data for `edit_item_tags` / `edit_item_collections`.
+ * The backend builds the approval card's view from it; the plugin never
+ * renders it directly.
+ */
+export interface ItemEditPreview {
+    /** Keyed by the normalized portable item id; every validated item. */
+    items: Record<string, ItemEditPreviewItem>;
+    /** `edit_item_collections` only, keyed by portable collection id. `path` includes the name; absent for top-level collections. */
+    collections?: Record<string, { name: string; path?: string }>;
+    /** `edit_item_tags` only: added tags that do not exist yet in an item's library. */
+    new_tags?: ItemEditPreviewNewTag[];
+    /** `edit_item_tags` only: new tags next to existing spellings of nearly the same name. */
+    similar_tags?: ItemEditPreviewSimilarTag[];
 }
 
 /** Request from backend to execute an agent action */
@@ -2529,6 +2712,12 @@ export interface WSDeferredApprovalRequest extends WSBaseEvent {
     action_data: Record<string, any>;
     /** Current value before the change. Shape depends on action_type. */
     current_value?: any;
+    /**
+     * The card's view model (`edit_item_tags` / `edit_item_collections` only).
+     * The approval card renders from it alone; it is persisted with a parked
+     * card and sent again on resume and reattach.
+     */
+    view?: ItemEditsView;
 }
 
 /** Response to deferred approval request (user's decision) */
@@ -2907,9 +3096,11 @@ export type WSEvent =
     | WSReadyEvent
     | WSRequestAckEvent
     | WSPartEvent
+    | WSPartDeltaEvent
     | WSToolReturnEvent
     | WSToolCallProgressEvent
     | WSToolCallArgsStreamEvent
+    | WSToolCallArgsDeltaEvent
     | WSRunCompleteEvent
     | WSRunCitationsEvent
     | WSStreamingDoneEvent
@@ -3104,6 +3295,20 @@ export const CLIENT_FEATURES = {
      * library, so the backend only sends it to declaring clients.
      */
     LIST_ITEMS_SPECIAL_COLLECTIONS: 'list_items_special_collections',
+    /**
+     * `list_items` honors `item_category: 'standalone_attachment'`, listing
+     * only attachments with no parent item, Beaver tables left out. A client
+     * without it does not know
+     * the category and lists the whole library, so the backend only sends it
+     * to declaring clients.
+     */
+    LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
+    /**
+     * `list_items` honors `item_category: 'table'`, listing Beaver tables as
+     * table rows. A client without it does not know the category and lists
+     * the whole library, so the backend only sends it to declaring clients.
+     */
+    LIST_ITEMS_TABLES: 'list_items_tables',
     CREATE_NOTE_TAGS_COLLECTIONS: 'create_note_tags_collections',
     /** Batch multi-edit note editing (edit_note_batch action type). */
     EDIT_NOTE_BATCH: 'edit_note_batch',
@@ -3195,6 +3400,12 @@ export const CLIENT_FEATURES = {
      * resolves a population WIDER than the one the batch described.
      */
     POPULATION_ANY_CONDITIONS: 'population_any_conditions',
+    /**
+     * `resolve_population` honors `order: 'newest_first'` and echoes it in
+     * `order_applied`, so a batch can take the most recently added N items of
+     * a larger population.
+     */
+    POPULATION_NEWEST: 'population_newest',
     /**
      * This client answers `item_display_request`: the display fields of a
      * batch population, asked once when the batch starts so the receipt can
@@ -3294,6 +3505,33 @@ export const CLIENT_FEATURES = {
      * leaves the parked run open when the resume is stopped before it runs.
      */
     STOP_CLOSES_PARKED_RUN: 'stop_closes_parked_run',
+    /**
+     * The client offers to recover the PDFs of open-access imports a site's
+     * human check stopped (`publisher_host`, `oa_status` on `import_item`),
+     * in a card under the answer. With it, the `create_items` result tells the
+     * model about that card instead of leaving the PDFs unexplained.
+     */
+    PDF_RECOVERY: 'pdf_recovery',
+    /**
+     * `edit_item_tags` and `edit_item_collections` replace `organize_items`:
+     * one card per job, a per-item plan, `item_edit_preview` on validation and
+     * a view model on the approval request and the tool return. A client
+     * without it keeps `organize_items`.
+     */
+    ITEM_CHANGE_MAPS: 'item_change_maps',
+    /**
+     * Client handles `part_delta` and `tool_call_args_delta` incremental
+     * WebSocket events instead of cumulative `part` / `tool_call_args_stream`
+     * snapshots on every token.
+     */
+    STREAMING_DELTAS: 'streaming_deltas',
+    /**
+     * `create_items` takes a standalone attachment id (`u-KEY`) as an item's
+     * `file` (`ImportFileRef.attachment`): the client recognizes the file or
+     * uses the given id or metadata, moves the attachment under the new item,
+     * and makes it standalone again on undo (`moved_attachment`).
+     */
+    IMPORT_STANDALONE_ATTACHMENTS: 'import_standalone_attachments',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */
@@ -3770,6 +4008,12 @@ export interface WSCallbacks {
     onPart: (event: WSPartEvent) => void | Promise<void>;
 
     /**
+     * Called when an incremental text or thinking part delta is received.
+     * Optional for clients that do not declare `CLIENT_FEATURES.STREAMING_DELTAS`.
+     */
+    onPartDelta?: (event: WSPartDeltaEvent) => void;
+
+    /**
      * Called when a tool return event is received.
      * May be async to process tool return results.
      * @param event The tool return event with run_id, message_index, and part data
@@ -3787,6 +4031,12 @@ export interface WSCallbacks {
      * @param event The tool call args stream event with partially-parsed arguments
      */
     onToolCallArgsStream: (event: WSToolCallArgsStreamEvent) => void;
+
+    /**
+     * Called when incremental streaming tool call argument deltas are received.
+     * Optional for clients that do not declare `CLIENT_FEATURES.STREAMING_DELTAS`.
+     */
+    onToolCallArgsDelta?: (event: WSToolCallArgsDeltaEvent) => void;
 
     /**
      * Called when the agent run completes.

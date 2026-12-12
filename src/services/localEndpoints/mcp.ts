@@ -26,7 +26,7 @@ import type {
     WSReadNoteResponse,
     WSZoteroDocumentRequest,
     WSZoteroDocumentResponse,
-    ZoteroItemCategory,
+    ListItemsCategory,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import {
     handleAgentActionExecuteRequest,
@@ -58,6 +58,7 @@ import {
     LIST_LIBRARIES_TOOL,
 } from './mcp/libraryAnnotationTools';
 import { generateRequestId, mcpError } from './mcp/utils';
+import { scanReasonForModel } from '../ocr/ocrOnRead';
 
 // =============================================================================
 // MCP stdio bridge script
@@ -618,9 +619,9 @@ const LIST_ITEMS_TOOL = {
             },
             item_category: {
                 type: 'string',
-                enum: ['regular', 'note', 'attachment', 'all'],
+                enum: ['regular', 'note', 'attachment', 'standalone_attachment', 'all'],
                 description:
-                    'Item type to return: "regular" (bibliographic items), "note", "attachment", or "all" (regular items, notes, and attachments). Default: "regular".',
+                    'Item type to return: "regular" (bibliographic items), "note", "attachment", "standalone_attachment" (attachments with no parent item, other than Beaver tables), or "all" (regular items, notes, and attachments). Default: "regular".',
                 default: 'regular',
             },
             recursive: {
@@ -685,6 +686,24 @@ function getMcpAttachmentStatus(attachment: any): string {
     if (status === 'unreadable') return 'unavailable';
     if (status) return status;
     return attachment.path ? 'available' : 'unavailable';
+}
+
+/**
+ * Why an attachment is unreadable. For a scan it is written from the scan's
+ * OCR reason, which Beaver chats get from the backend instead.
+ */
+function getMcpAttachmentStatusReason(attachment: any): string | null {
+    // The default table reason names `read_table`, which this MCP server does not expose.
+    if (attachment.is_table) return 'This is a Beaver table, not a document. Open it in Beaver to see it.';
+
+    const fileStatus = attachment.file_status;
+    if ((attachment.status_code ?? fileStatus?.status_code) === 'pdf_needs_ocr') {
+        return scanReasonForModel(
+            attachment.ocr_reason ?? fileStatus?.ocr_reason,
+            attachment.page_count ?? fileStatus?.page_count ?? null,
+        );
+    }
+    return attachment.status_reason ?? fileStatus?.status_reason ?? null;
 }
 
 type McpToolRegistration = {
@@ -772,7 +791,7 @@ function formatSearchResultItem(entry: ItemSearchFrontendResultItem, includeSimi
             line_count: a.line_count ?? null,
             annotations_count: a.annotations_count ?? a.attachment?.annotations_count ?? null,
             status: getMcpAttachmentStatus(a),
-            status_reason: a.status_reason ?? a.file_status?.status_reason ?? null,
+            status_reason: getMcpAttachmentStatusReason(a),
         }));
     }
 
@@ -914,9 +933,16 @@ export async function handleReadAttachment(args: any): Promise<any> {
         mode: args.include_annotation_locations ? 'structured' : 'markdown',
     };
 
-    const response: WSZoteroDocumentResponse = await handleZoteroDocumentRequest(wsRequest);
+    // MCP reads may download a missing file like agent reads; they share a
+    // ten-minute download cap, since MCP calls carry no run.
+    const response: WSZoteroDocumentResponse = await handleZoteroDocumentRequest(wsRequest, {
+        fileDownloadRunId: `mcp-${Math.floor(Date.now() / 600_000)}`,
+    });
 
     if (response.error || !response.result) {
+        if (response.error_code === 'no_text_layer' && response.ocr_reason) {
+            return mcpError(`Cannot read "${args.attachment_id}". ${scanReasonForModel(response.ocr_reason, response.total_pages ?? null)}`);
+        }
         return mcpError(response.error ?? 'Failed to read attachment');
     }
     const result = response.result;
@@ -1272,6 +1298,9 @@ async function handleGetItemDetails(args: any): Promise<any> {
             } catch { /* best-effort */ }
         }
 
+        // A directly requested Beaver table.
+        if ((item as any).is_table) (item as any).status_reason = getMcpAttachmentStatusReason(item);
+
         if (item.attachments && Array.isArray(item.attachments)) {
             item.attachments = item.attachments.map((a: any) => {
                 return {
@@ -1424,9 +1453,9 @@ async function handleListItems(args: any): Promise<any> {
     const sortBy = validSortFields.includes(args.sort_by) ? args.sort_by : 'dateModified';
     const sortOrder = args.sort_order === 'asc' ? 'asc' : 'desc';
 
-    const validCategories: ZoteroItemCategory[] = ['regular', 'note', 'attachment', 'all'];
-    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, or all; use find_annotations for annotations.');
-    const itemCategory: ZoteroItemCategory = args.item_category ?? 'regular';
+    const validCategories: ListItemsCategory[] = ['regular', 'note', 'attachment', 'standalone_attachment', 'all'];
+    if (args.item_category !== undefined && !validCategories.includes(args.item_category)) return mcpError('Invalid item_category. Use regular, note, attachment, standalone_attachment, or all; use find_annotations for annotations.');
+    const itemCategory: ListItemsCategory = args.item_category ?? 'regular';
 
     const wsRequest: WSListItemsRequest = {
         event: 'list_items_request',
@@ -1491,11 +1520,13 @@ async function handleListItems(args: any): Promise<any> {
                     content_kind: attachment.content_kind,
                     content_type: (attachment as any).mime_type ?? (attachment as any).content_type ?? null,
                     status: getMcpAttachmentStatus(attachment),
-                    status_reason: attachment.status_reason ?? null,
+                    status_reason: getMcpAttachmentStatusReason(attachment),
                     parent_item_id: attachment.parent_item_id ?? null,
                     parent_title: attachment.parent_title ?? null,
                     annotations_count: attachment.annotations_count ?? null,
                     date_modified: attachment.date_modified ?? null,
+                    // A Beaver table is not a document: read_attachment refuses it.
+                    ...(attachment.is_table ? { is_table: true } : {}),
                     ...uriField,
                 };
             }

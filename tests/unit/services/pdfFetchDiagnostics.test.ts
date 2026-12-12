@@ -3,6 +3,7 @@ import {
     MAX_PDF_FETCH_ATTEMPTS,
     PDF_FAILURE_PRIORITY,
     PDF_FETCH_CANCELLED_MESSAGE,
+    PdfFetchFailure,
     classifyRequestError,
     createPdfFetchDiagnostics,
 } from '../../../src/services/pdfFetchDiagnostics';
@@ -36,8 +37,8 @@ describe('classifyRequestError', () => {
         ['an XHR response with cf-mitigated: challenge', xhrStatusError(403, { 'cf-mitigated': 'challenge' }), 'bot_challenge', 403],
         ['a fetch response with cf-mitigated: challenge', responseStatusError(403, { 'cf-mitigated': 'challenge' }), 'bot_challenge', 403],
         ['a 503 with cf-mitigated: challenge', xhrStatusError(503, { 'cf-mitigated': 'challenge' }), 'bot_challenge', 503],
-        ['a 403 served by cloudflare', xhrStatusError(403, { server: 'cloudflare' }), 'bot_challenge', 403],
-        ['a 503 served by cloudflare', responseStatusError(503, { server: 'cloudflare' }), 'bot_challenge', 503],
+        ['a 403 cloudflare serves without the challenge mark, such as a paywall', xhrStatusError(403, { server: 'cloudflare' }), 'forbidden', 403],
+        ['a 503 cloudflare serves without the challenge mark', responseStatusError(503, { server: 'cloudflare' }), 'server_error', 503],
         ['a plain 403', xhrStatusError(403, { server: 'nginx' }), 'forbidden', 403],
         ['a 401', xhrStatusError(401), 'forbidden', 401],
         ['a 404', xhrStatusError(404), 'not_found', 404],
@@ -48,6 +49,11 @@ describe('classifyRequestError', () => {
         ['a 418', xhrStatusError(418), 'http_error', 418],
     ])('classifies %s', (_label, error, outcome, status) => {
         expect(classifyRequestError(error)).toEqual({ outcome, status });
+    });
+
+    it('takes the outcome a source outside the cascade named for its own failure', () => {
+        expect(classifyRequestError(new PdfFetchFailure('bot_challenge', 'kept its check up'))).toEqual({ outcome: 'bot_challenge' });
+        expect(classifyRequestError(new PdfFetchFailure('no_pdf_found', 'no link'))).toEqual({ outcome: 'no_pdf_found' });
     });
 
     it('classifies an error without a response object by status alone', () => {
@@ -104,6 +110,17 @@ describe('classifyRequestError for failed connections', () => {
 });
 
 describe('attempt tracking', () => {
+    it('lists every host a request was challenged on, not only each entry\'s most informative error', () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        diagnostics.onAccessMethodStart('oa');
+        diagnostics.onBeforeRequest('https://repository.example.org/paper.pdf');
+        diagnostics.onRequestError(xhrStatusError(403, { 'cf-mitigated': 'challenge' }));
+        diagnostics.onBeforeRequest('https://www.sciencedirect.com/science/article/pii/S1');
+        diagnostics.onRequestError(new ChallengeUrlSkipped('https://www.sciencedirect.com/science/article/pii/S1'));
+        expect(diagnostics.attempts().map((attempt) => attempt.host)).toEqual(['repository.example.org']);
+        expect([...diagnostics.challengedHosts()].sort()).toEqual(['repository.example.org', 'www.sciencedirect.com']);
+    });
+
     it('reports a page that loads without yielding a file as no_pdf_found', () => {
         const diagnostics = createPdfFetchDiagnostics();
         diagnostics.onAccessMethodStart('doi');

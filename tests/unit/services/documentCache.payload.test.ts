@@ -219,6 +219,28 @@ describe('DocumentCache payloads', () => {
             expect(await cache.getProtectedRepreparationKeys(1)).toEqual(['ABCD1234']);
         });
 
+        it('is reported for the same source when a payload file is gone', async () => {
+            await putStructured(structuredResult, 'ocr');
+            for (const path of [...files.keys()]) if (path !== sourcePath) files.delete(path);
+
+            expect(await cache.getResult(ref, 'structured', sourcePath)).toBeNull();
+            expect(await cache.getProtectedRepreparation(ref, sourcePath)).toEqual({ pageCount: 1, sourceSizeBytes: 3 });
+            // Detection cannot record a no-text verdict over the retained rows.
+            await cache.putErrorMetadata({
+                item: createCacheAttachment(), filePath: sourcePath, sourceSizeBytes: 3,
+                contentType: 'application/pdf', errorCode: 'no_text_layer', pageCount: 1, pageLabels: null, pages: null,
+            });
+            expect((await cache.getMetadata(ref, sourcePath))?.errorCode).toBeNull();
+        });
+
+        it('is not reported for a missing payload file once the source file changed', async () => {
+            await putStructured(structuredResult, 'ocr');
+            for (const path of [...files.keys()]) if (path !== sourcePath) files.delete(path);
+            mockIOUtils.stat.mockResolvedValue({ lastModified: 11, size: 3 } as any);
+
+            expect(await cache.getProtectedRepreparation(ref, sourcePath)).toBeNull();
+        });
+
         it('is not reported once the source file changed', async () => {
             await putStructured(structuredResult, 'ocr');
             await conn.queryAsync('UPDATE document_cache_payloads SET cache_format_version = 0');
@@ -660,6 +682,33 @@ describe('DocumentCache payloads', () => {
             { libraryId: 1, zoteroKey: 'ABCD1234' },
             sourcePath,
         )).resolves.toEqual(epubDocument);
+    });
+
+    it('a lookup that keeps other sources misses an entry cached from another path without discarding it', async () => {
+        const ref = { libraryId: 1, zoteroKey: 'ABCD1234' };
+        await cache.putResult<EpubDocument>({
+            item: createCacheAttachment(),
+            filePath: sourcePath,
+            mode: 'structured',
+            sourceSizeBytes: 3,
+            contentType: 'application/epub+zip',
+            result: epubDocument,
+            metadata: {
+                contentKind: 'epub',
+                pageCount: null,
+                pageLabels: null,
+                pages: null,
+                epubSections: [{ index: 0, rawHref: 'EPUB/chapter.xhtml', itemCount: 1 }],
+            },
+        });
+
+        await expect(cache.getEpubResult(ref, 'remote:k:1-ABCD1234-v3', { keepOtherSource: true }))
+            .resolves.toBeNull();
+        await expect(cache.getEpubResult(ref, sourcePath)).resolves.toEqual(epubDocument);
+
+        // A plain lookup by another path treats the entry as stale.
+        await expect(cache.getEpubResult(ref, 'remote:k:1-ABCD1234-v3')).resolves.toBeNull();
+        expect(await db.getDocumentCacheMetadataByKey(1, 'ABCD1234')).toBeNull();
     });
 
     it.each(['text', 'snapshot'] as const)(

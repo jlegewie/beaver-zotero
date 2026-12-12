@@ -19,6 +19,7 @@ import { preloadNotePageLabels } from '../../../utils/noteCitationExpand';
 import { getLatestNoteHtml } from '../../../utils/noteEditorIO';
 import { getOrSimplify } from '../../../utils/noteHtmlSimplifier';
 import { getBeaverNoteFooterHTML } from '../../../utils/noteProvenance';
+import { escapeHtml } from '../../../utils/html';
 import { TimingAccumulator } from '../../../utils/timing';
 import { lookupZoteroReferences, LookupZoteroReferencesResult } from '../lookupZoteroReferences';
 import type { ActionExecuteRequest, ActionValidateRequest, OperationContext } from '../operationContext';
@@ -556,12 +557,15 @@ export interface CreateNoteApplyOptions {
     runId?: string;
     /** Filled with per-phase durations for the execute response. */
     timing?: Record<string, number>;
+    /** Read the saved note and its cited items back into the result (default true). */
+    readBack?: boolean;
 }
 
 /**
  * Create the note of a create_note action and return its `result_data`: the
- * new note's identity, the collections and tags it got, its content read back
- * as read_note shows it, and the lookups of the items it cites.
+ * new note's identity, the collections and tags it got and, unless
+ * `readBack` is false, its content as read_note shows it and the lookups of
+ * the items it cites.
  *
  * Collections deleted since validation and tags Zotero refuses are skipped;
  * the note is still created.
@@ -575,7 +579,7 @@ export async function applyCreateNote(
     const start = Date.now();
     const ta = new TimingAccumulator();
     try {
-        return await createNote(actionData, ctx, operationContext, options.runId, ta);
+        return await createNote(actionData, ctx, operationContext, options.runId, options.readBack ?? true, ta);
     } finally {
         if (options.timing) Object.assign(options.timing, { total_ms: Date.now() - start, ...ta.getAll() });
     }
@@ -586,6 +590,7 @@ async function createNote(
     ctx: TimeoutContext,
     operationContext: OperationContext | undefined,
     runId: string | undefined,
+    readBack: boolean,
     ta: TimingAccumulator,
 ): Promise<CreateNoteResultData> {
     const {
@@ -621,7 +626,8 @@ async function createNote(
     assertLibraryNotExcluded(targetLibraryId);
 
     try {
-        const markdownContent = `<h1>${title}</h1>\n\n${content}`;
+        // The title is plain text: escape it so `&` or `<` in it can't break the heading.
+        const markdownContent = `<h1>${escapeHtml(title)}</h1>\n\n${content}`;
         const renderStart = Date.now();
         const rendered = await renderNoteMarkdown(markdownContent.trim(), operationContext);
         let htmlContent = rendered.html;
@@ -733,42 +739,46 @@ async function createNote(
 
         // Read back the saved note as simplified HTML (same format as read_note)
         let noteContent: string | undefined;
-        try {
-            const noteId = `${zoteroNote.libraryID}-${zoteroNote.key}`;
-            const rawHtml = getLatestNoteHtml(zoteroNote);
-            if (rawHtml) {
-                const simplifyStart = Date.now();
-                const pageLabelsByItemId = await preloadNotePageLabels(rawHtml, zoteroNote.libraryID, { extractOnCacheMiss: true });
-                const { simplified } = getOrSimplify(noteId, rawHtml, zoteroNote.libraryID, pageLabelsByItemId);
-                ta.record('simplify_ms', Date.now() - simplifyStart);
-                noteContent = simplified;
+        if (readBack) {
+            try {
+                const noteId = `${zoteroNote.libraryID}-${zoteroNote.key}`;
+                const rawHtml = getLatestNoteHtml(zoteroNote);
+                if (rawHtml) {
+                    const simplifyStart = Date.now();
+                    const pageLabelsByItemId = await preloadNotePageLabels(rawHtml, zoteroNote.libraryID, { extractOnCacheMiss: true });
+                    const { simplified } = getOrSimplify(noteId, rawHtml, zoteroNote.libraryID, pageLabelsByItemId);
+                    ta.record('simplify_ms', Date.now() - simplifyStart);
+                    noteContent = simplified;
+                }
+            } catch (simplifyError: any) {
+                logger(`applyCreateNote: Failed to simplify note content (non-fatal): ${simplifyError.message}`, 1);
             }
-        } catch (simplifyError: any) {
-            logger(`applyCreateNote: Failed to simplify note content (non-fatal): ${simplifyError.message}`, 1);
         }
 
         // Resolve citation references for backend validation
         let citedItemsData: LookupZoteroReferencesResult | null = null;
         let invalidCitationKeys: string[] = [];
-        try {
-            const { references: citationRefs, invalidKeys } = extractCitationReferences(content);
-            invalidCitationKeys = invalidKeys;
-            if (citationRefs.length > 0) {
-                logger(`applyCreateNote: Resolving ${citationRefs.length} citation reference(s)`, 1);
-                citedItemsData = await ta.track('lookup_references_ms', () =>
-                    lookupZoteroReferences(citationRefs, {
-                        include_attachments: true,
-                        include_parents: true,
-                        file_status_level: 'none',  // metadata only
-                    })
-                );
+        if (readBack) {
+            try {
+                const { references: citationRefs, invalidKeys } = extractCitationReferences(content);
+                invalidCitationKeys = invalidKeys;
+                if (citationRefs.length > 0) {
+                    logger(`applyCreateNote: Resolving ${citationRefs.length} citation reference(s)`, 1);
+                    citedItemsData = await ta.track('lookup_references_ms', () =>
+                        lookupZoteroReferences(citationRefs, {
+                            include_attachments: true,
+                            include_parents: true,
+                            file_status_level: 'none',  // metadata only
+                        })
+                    );
+                }
+                if (invalidKeys.length > 0) {
+                    logger(`applyCreateNote: Found ${invalidKeys.length} invalid citation key(s): ${invalidKeys.join(', ')}`, 1);
+                }
+            } catch (citationError: any) {
+                logger(`applyCreateNote: Citation resolution failed (non-fatal): ${citationError.message}`, 1);
+                // Citation resolution failure is non-fatal — note was created successfully
             }
-            if (invalidKeys.length > 0) {
-                logger(`applyCreateNote: Found ${invalidKeys.length} invalid citation key(s): ${invalidKeys.join(', ')}`, 1);
-            }
-        } catch (citationError: any) {
-            logger(`applyCreateNote: Citation resolution failed (non-fatal): ${citationError.message}`, 1);
-            // Citation resolution failure is non-fatal — note was created successfully
         }
 
         // Build typed result_data
@@ -812,10 +822,12 @@ async function executeCreateNoteAction(
     ctx: TimeoutContext,
 ): Promise<WSAgentActionExecuteResponse> {
     const timing: Record<string, number> = {};
+    // Backends that do not use the read-back send read_back: false.
+    const readBack = (request.action_data as { read_back?: boolean | null } | undefined)?.read_back !== false;
     // Only the execute request can authoritatively associate this mutation
     // with a run. MCP/HTTP executions intentionally omit run_id.
     return toExecuteResponse(request.request_id, 'executeCreateNoteAction',
-        () => applyCreateNote(request.action_data as CreateNoteApplyData, ctx, request.operation, { runId: request.run_id, timing }),
+        () => applyCreateNote(request.action_data as CreateNoteApplyData, ctx, request.operation, { runId: request.run_id, timing, readBack }),
         () => timing);
 }
 

@@ -119,6 +119,7 @@ describe('executeOrganizeItemsAction similar_existing_tags', () => {
             },
             Collections: { get: vi.fn(() => null), getByLibraryAndKey: vi.fn(() => null) },
             Items: {
+                loadDataTypes: vi.fn(async () => undefined),
                 getByLibraryAndKeyAsync: vi.fn((_lib: number, key: string) => items[key] ?? null),
             },
             DB: {
@@ -247,6 +248,7 @@ describe('executeOrganizeItemsAction tags_created', () => {
             },
             Collections: { get: vi.fn(() => null), getByLibraryAndKey: vi.fn(() => null) },
             Items: {
+                loadDataTypes: vi.fn(async () => undefined),
                 getByLibraryAndKeyAsync: vi.fn((_lib: number, key: string) => items[key] ?? null),
             },
             DB: {

@@ -7,7 +7,7 @@ import { isHttpUrl, parseWebLinkHref } from '@beaver/agent-core/identity/webPage
 import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { getHost } from '../host';
 import type { LinkedObject } from '../host/types';
-import { AttachmentIcon, FileIcon, FolderIcon, GlobeIcon, HighlighterIcon, Icon, NoteIcon, PdfIcon } from '../icons';
+import { AttachmentIcon, FileIcon, FolderIcon, GlobeIcon, HighlighterIcon, Icon, NoteIcon, PdfIcon, TableIcon } from '../icons';
 
 type IconComponent = React.ComponentType<React.SVGProps<SVGSVGElement>>;
 
@@ -95,6 +95,8 @@ function objectIcon(object: LinkedObject | null | undefined): IconComponent | nu
             return HighlighterIcon;
         case 'collection':
             return FolderIcon;
+        case 'table':
+            return TableIcon;
         default:
             return null;
     }
@@ -134,7 +136,7 @@ export interface MarkdownLinkProps extends React.AnchorHTMLAttributes<HTMLAnchor
  * away (a task pane). Every link opens through the host instead.
  *
  * - An object id (`[Smith 2004](u-KEY)`, see `itemLinks.ts`) reveals the item,
- *   attachment, note, annotation or collection in the host. Its icon says
+ *   attachment, note, annotation, research table or collection in the host. Its icon says
  *   which, as the host resolves the key (`itemData.resolveLinkedObject`).
  * - A web page id (`[WHO fact sheet](web-KEY)`) opens the page's URL, from the
  *   conversation's record of the page.

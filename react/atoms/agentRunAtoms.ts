@@ -49,6 +49,7 @@ import {
     currentMessageFiltersAtom,
     clearComposerAtom,
 } from './messageComposition';
+import { keepFeatureTaskModelAtom } from './featureCreditRuns';
 import { isWebSearchEnabledAtom, removePopupMessagesByTypeAtom, isWebSearchAllowedAtom } from './ui';
 import { currentNoteItemAtom } from './zoteroContext';
 import { getApplicationStateProvider } from './applicationState';
@@ -249,6 +250,8 @@ function sendGoesOn(ticket: SendTicket): boolean {
 
 /** Empty the message box once its message is on its way. */
 function emptyMessageBox(set: Setter): void {
+    // Keep the model selected for this send when clearing a feature task's setup.
+    set(keepFeatureTaskModelAtom);
     set(clearComposerAtom);
     set(removePopupMessagesByTypeAtom, ['items_summary']);
     set(currentMessageItemsAtom, []);

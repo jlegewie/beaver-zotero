@@ -7,6 +7,7 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { getContentKind } from '../../../src/services/documentExtraction/attachmentResolution';
+import { loadIsTableAttachment } from '../../../src/services/artifacts/tableItemIdentity';
 import type { ItemDataHost, LinkedObject, ResolvedItemDisplay } from '@beaver/agent-ui/host/types';
 
 /**
@@ -179,7 +180,11 @@ export const zoteroItemData: ItemDataHost = {
             if (item) {
                 if (item.isAnnotation()) return { kind: 'annotation' };
                 if (item.isNote()) return { kind: 'note' };
-                if (item.isAttachment()) return { kind: 'attachment', contentKind: contentKindOf(item) };
+                if (item.isAttachment()) {
+                    // A research table is stored as an HTML snapshot attachment.
+                    if (await loadIsTableAttachment(item)) return { kind: 'table' };
+                    return { kind: 'attachment', contentKind: contentKindOf(item) };
+                }
                 return { kind: 'item' };
             }
             // Items and collections have separate key spaces, as in revealObject.

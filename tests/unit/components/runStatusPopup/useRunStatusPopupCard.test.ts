@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     openNoteByKey: vi.fn(),
     artifactRows: [] as any[],
     changesRows: [] as any[],
+    importActions: [] as any[],
     prefs: {} as Record<string, unknown>,
 }));
 
@@ -104,6 +105,9 @@ vi.mock('../../../../react/host/zotero/components/reviewChanges/useRunActionRows
     useArtifactRows: () => mocks.artifactRows,
     useChangesRows: () => mocks.changesRows,
 }));
+vi.mock('../../../../react/host/zotero/components/importCard/useImportActions', () => ({
+    useImportActions: () => mocks.importActions,
+}));
 
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import {
@@ -121,7 +125,7 @@ import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuesti
 import { pendingApprovalsAtom } from '../../../../react/agents/agentActions';
 import { autoReplacementPendingRunIdsAtom, isRunReconnectingAtom } from '../../../../react/atoms/agentRunAtoms';
 import { isSidebarVisibleAtom, isThreadListViewAtom } from '../../../../react/atoms/ui';
-import { annotationPanelStateAtom } from '../../../../react/atoms/messageUIState';
+import { annotationPanelStateAtom, toolExpandedAtom } from '../../../../react/atoms/messageUIState';
 import { runStatusPopupCompletionAtom, runStatusPopupPreviewAtom } from '../../../../react/atoms/runStatusPopup';
 import { useRunStatusPopupCard } from '../../../../react/components/runStatusPopup/useRunStatusPopupCard';
 import type { RunStatusPopupCard } from '../../../../react/components/runStatusPopup/runStatusPopupModel';
@@ -482,7 +486,7 @@ describe('when a run finishes', () => {
         expect(latest?.kind).toBe('running');
 
         set(activeRunAtom, run({ status: 'completed' }));
-        expect(latest).toMatchObject({ kind: 'completed', outcome: 'completed', detail: 'New response', artifacts: [], changes: null });
+        expect(latest).toMatchObject({ kind: 'completed', outcome: 'completed', detail: 'New response', artifacts: [], changes: null, imports: null });
 
         set(isSidebarVisibleAtom, true);
         expect(store.get(runStatusPopupCompletionAtom)).toBeNull();
@@ -513,6 +517,23 @@ describe('when a run finishes', () => {
         act(() => { (latest as any).onReviewChanges(); });
         expect(store.get(annotationPanelStateAtom)['run-1:changes']).toMatchObject({ resultsVisible: true });
         expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+    });
+
+    it('lists what the run imports, and opens its import card', () => {
+        mocks.importActions = [
+            { id: 'i1', run_id: 'run-1', toolcall_id: 'call-1', action_type: 'import_item', status: 'applied', proposed_data: {} },
+            { id: 'i2', run_id: 'run-1', toolcall_id: 'citations', action_type: 'import_item', status: 'pending', proposed_data: {} },
+        ];
+        store.set(activeRunAtom, run());
+        mount();
+        set(activeRunAtom, run({ status: 'completed' }));
+
+        expect(latest).toMatchObject({ kind: 'completed', imports: '1 of 2 items imported' });
+        act(() => { (latest as any).onReviewImports(); });
+        expect(store.get(toolExpandedAtom('imports:run-1'))).toBe(true);
+        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+        expect(mocks.storeSet).toHaveBeenCalledWith(isThreadListViewAtom, false);
+        mocks.importActions = [];
     });
 
     it('does not report a run that finished in front of the user', () => {

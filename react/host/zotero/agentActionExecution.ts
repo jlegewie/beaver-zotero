@@ -1,3 +1,4 @@
+import { isImportActionType } from '@beaver/agent-core/agents/agentActionTypes';
 import { atom, type Getter } from 'jotai';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
@@ -20,7 +21,7 @@ import {
 } from '../../../src/services/agentRuns/agentActionOperations';
 import { sessionStoreOf } from '../../runtime/runSessionStore';
 import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
-import { captureImportTarget } from '../../utils/importItemActions';
+import { captureImportTarget, type ImportTarget } from '../../utils/importItemActions';
 import { isStaleMergeProposal } from './components/mergeItemsErrors';
 
 export type {
@@ -52,7 +53,7 @@ function mergeChoicesOf(choices: Record<string, MergeItemsChoices>, actions: Age
 }
 
 const isItemAction = (actionType: string) =>
-    actionType === 'import_item' || actionType === 'create_item' || actionType === 'create_items';
+    isImportActionType(actionType) || actionType === 'create_item' || actionType === 'create_items';
 
 /**
  * What this window adds to an operation on `actions`: to an apply, the
@@ -60,11 +61,19 @@ const isItemAction = (actionType: string) =>
  * mappings. The session closes the note previews of the actions it takes,
  * in every window.
  */
-async function windowInputs(get: Getter, actions: AgentAction[], apply: boolean): Promise<ActionWindowInputs> {
+async function windowInputs(
+    get: Getter,
+    actions: AgentAction[],
+    apply: boolean,
+    importTarget?: ImportTarget | null,
+): Promise<ActionWindowInputs> {
     const actionType = actions[0]?.action_type ?? '';
+    const target = apply && isItemAction(actionType)
+        ? (importTarget === undefined ? await captureImportTarget() : importTarget)
+        : null;
     return {
         ...(apply ? { mergeChoices: mergeChoicesOf(get(mergeItemsChoicesAtom), actions) } : {}),
-        ...(apply && isItemAction(actionType) ? { importTarget: await captureImportTarget() } : {}),
+        ...(target ? { importTarget: target } : {}),
         ...(isNoteAction(actionType) ? {
             references: {
                 externalRefs: get(externalReferenceMappingAtom),
@@ -78,17 +87,26 @@ async function windowInputs(get: Getter, actions: AgentAction[], apply: boolean)
  * Apply a tool call's actions. Single-action types apply `actions[0]`; only
  * create_item and import_item are batches. `skipStaleCheck` is the user's
  * "Apply anyway" for a proposal the library has moved away from.
+ * `importTarget` is where item imports that name no library go, for a caller
+ * that captured it at the click (`null`: none, they go where they name or to
+ * the user's library); left out, it is taken from this window now.
  */
 export const applyAgentActionsAtom = atom(
     null,
     async (
         get,
         _set,
-        { actions, runId, skipStaleCheck = false, chat }: { actions: AgentAction[]; runId: string; skipStaleCheck?: boolean; chat?: SessionPort },
+        { actions, runId, skipStaleCheck = false, chat, importTarget }: {
+            actions: AgentAction[];
+            runId: string;
+            skipStaleCheck?: boolean;
+            chat?: SessionPort;
+            importTarget?: ImportTarget | null;
+        },
     ): Promise<ApplyAgentActionsResult> => {
         if (actions.length === 0) return { applied: [], failed: [] };
         const port = chat ?? getSessionPort();
-        const inputs = await windowInputs(get, actions, true);
+        const inputs = await windowInputs(get, actions, true, importTarget);
         return sessionStoreOf(port).set(sessionApplyAgentActionsAtom, { actions, runId, skipStaleCheck, ...inputs });
     },
 );

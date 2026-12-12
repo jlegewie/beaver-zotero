@@ -47,6 +47,7 @@ import {
     WSReadyData,
     WSRequestAckData,
     WSPartEvent,
+    WSPartDeltaEvent,
     WSToolReturnEvent,
     WSRunCompleteEvent,
     WSRunCitationsEvent,
@@ -56,6 +57,7 @@ import {
     WSAgentActionsEvent,
     WSToolCallProgressEvent,
     WSToolCallArgsStreamEvent,
+    WSToolCallArgsDeltaEvent,
     WSMissingZoteroDataEvent,
     WSDeferredApprovalRequest,
     WSDeferredApprovalStale,
@@ -81,6 +83,7 @@ import { threadService } from '@beaver/agent-core/transport/threadService';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { getPref } from '../../utils/prefs';
+import { getPreferredLanguage } from '../../utils/preferredLanguage';
 import { saveInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { AgentRun, BeaverAgentPrompt, ParkedCardAnswer, ResumeTrigger, RetryTrigger, isContinuationPrompt, isRunActive, isRunFinished } from '@beaver/agent-core/agents/types';
 import {
@@ -90,10 +93,12 @@ import {
     currentThreadIdAtom,
     currentThreadNameAtom,
     updateRunWithPart,
+    updateRunWithPartDelta,
     updateRunWithToolReturn,
     updateRunComplete,
     updateRunWithToolCallProgress,
     updateRunWithToolCallArgsStream,
+    updateRunWithToolCallArgsDelta,
     resetRunMessages,
     wsReconnectingAtom,
     wsRetryAtom,
@@ -535,6 +540,9 @@ function createAgentRunShell(
     const usesUserKey = !!modelSelectionOptions.api_key || !!customModel;
     const requestPlusTools = getPref('requestPlusTools') && usesUserKey;
 
+    // A resume continues an earlier turn, so it carries no reply language.
+    const actionLanguage = isContinuationPrompt(userPrompt) ? undefined : getPreferredLanguage();
+
     // Create the request that will be sent to the backend
     // thread_id is null for new threads - backend generates the ID
     // Model selection is included in the request (model_id/api_key for backend models, custom_model for custom)
@@ -545,6 +553,7 @@ function createAgentRunShell(
         user_prompt: {
             ...userPrompt,
             ...(customInstructions ? { custom_instructions: customInstructions } : {}),
+            ...(actionLanguage ? { action_language: actionLanguage } : {}),
         },
         permissions: permissions,
         ...(requestPlusTools ? { request_plus_tools: true } : {}),
@@ -1454,6 +1463,11 @@ export function createWSCallbacks(
             set(activeRunAtom, (prev) => prev ? updateRunWithPart(prev, event) : prev);
         },
 
+        onPartDelta: (event: WSPartDeltaEvent) => {
+            session.streamActivity.noteActivity(event.run_id);
+            set(activeRunAtom, (prev) => prev ? updateRunWithPartDelta(prev, event) : prev);
+        },
+
         onToolReturn: async (event: WSToolReturnEvent) => {
             session.streamActivity.noteActivity(event.run_id);
             logger('WS onToolReturn:', {
@@ -1547,6 +1561,11 @@ export function createWSCallbacks(
         onToolCallArgsStream: (event: WSToolCallArgsStreamEvent) => {
             session.streamActivity.noteActivity(event.run_id);
             set(activeRunAtom, (prev) => prev ? updateRunWithToolCallArgsStream(prev, event) : prev);
+        },
+
+        onToolCallArgsDelta: (event: WSToolCallArgsDeltaEvent) => {
+            session.streamActivity.noteActivity(event.run_id);
+            set(activeRunAtom, (prev) => prev ? updateRunWithToolCallArgsDelta(prev, event) : prev);
         },
 
         onStreamingDone: (event: WSStreamingDoneEvent) => {
@@ -2247,6 +2266,10 @@ async function executeWSRequest(
         set(abandonActiveRunLocallyAtom);
         return;
     }
+    // The model often reads several documents at once. The hot worker takes
+    // the first; warming the background worker now lets it take another
+    // instead of waiting for its warm-up.
+    Zotero.Beaver?.backgroundExtractor?.interactiveOverflow.prewarmBackground();
 
     const requestWriter = currentWriter(session);
     /** Whether this run is still the chat's live run, under the writer it started with. */
