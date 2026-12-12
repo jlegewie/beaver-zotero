@@ -98,7 +98,7 @@ export async function executeRequest(
             result = await executeItemChangesAction(request.action_type, request, ctx);
         } else if (request.action_type === 'create_item') {
             result = await executeCreateItemAction(request, ctx);
-        } else if (request.action_type === 'import_item') {
+        } else if (request.action_type === 'import_item' || request.action_type === 'create_parent_item') {
             result = await executeImportItemAction(request, ctx);
         } else if (request.action_type === 'edit_note') {
             result = await executeEditNoteAction(request, ctx);

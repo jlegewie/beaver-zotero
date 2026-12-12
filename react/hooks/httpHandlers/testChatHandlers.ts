@@ -887,7 +887,8 @@ export async function handleTestUndoActionHttpRequest(request: any) {
                 }
                 break;
             }
-            case 'import_item': {
+            case 'import_item':
+            case 'create_parent_item': {
                 const batch = await undoImportItemActions([action]);
                 if (batch.failures.length > 0) {
                     return { ok: false, actionId, error: batch.failures[0].error };

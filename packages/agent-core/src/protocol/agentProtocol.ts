@@ -1627,6 +1627,12 @@ export interface ZoteroSearchCondition {
 /** Zotero item category */
 export type ZoteroItemCategory = 'regular' | 'attachment' | 'note' | 'annotation' | 'all';
 
+/**
+ * `list_items` categories: the item categories, attachments with no parent
+ * item (Beaver tables left out), and Beaver tables.
+ */
+export type ListItemsCategory = ZoteroItemCategory | 'standalone_attachment' | 'table';
+
 /** Request from backend for zotero_search */
 export interface WSZoteroSearchRequest extends WSBaseEvent {
     event: 'zotero_search_request';
@@ -1744,8 +1750,20 @@ export interface AnnotationResultItem {
 /** Result item from zotero_search (regular, note, or attachment) */
 export type ZoteroSearchResultItem = RegularSearchResultItem | NoteResultItem | AttachmentRowResult;
 
-/** Result item from list_items (regular, note, or attachment) */
-export type ListItemsResultItem = RegularListResultItem | NoteResultItem | AttachmentRowResult;
+/** A Beaver table, from list_items with `item_category: 'table'`. */
+export interface TableListResultItem {
+    result_type: 'table';
+    /** The table's item id, e.g. `u-KEY`. */
+    item_id: string;
+    /** Device-portable library identity ("u" | "g<groupID>") of the table. */
+    library_ref?: string;
+    title: string;
+    date_added?: string | null;
+    date_modified?: string | null;
+}
+
+/** Result item from list_items (regular, note, attachment, or table) */
+export type ListItemsResultItem = RegularListResultItem | NoteResultItem | AttachmentRowResult | TableListResultItem;
 
 /** Brief library info for error responses */
 export interface AvailableLibraryInfo {
@@ -1782,7 +1800,12 @@ export interface WSListItemsRequest extends WSBaseEvent {
      */
     special_collection?: string | null;
     tag?: string | null;
-    item_category: ZoteroItemCategory;
+    /**
+     * `standalone_attachment` is sent only to clients that declare
+     * `list_items_standalone_attachments`, `table` only to clients that
+     * declare `list_items_tables`.
+     */
+    item_category: ListItemsCategory;
     include_children?: boolean;
     /**
      * With `include_children`: sort and page top-level items only and nest each
@@ -2452,7 +2475,7 @@ export interface WSListLibrariesResponse {
 export type DeferredToolPreference = 'always_ask' | 'always_apply' | 'continue_without_applying';
 
 /** Agent action type for deferred tools */
-export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'edit_item_tags' | 'edit_item_collections' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
+export type AgentActionType = 'highlight_annotation' | 'note_annotation' | 'create_highlight_annotations' | 'create_note_annotations' | 'edit_annotations' | 'create_item' | 'import_item' | 'create_parent_item' | 'edit_metadata' | 'create_collection' | 'organize_items' | 'edit_item_tags' | 'edit_item_collections' | 'manage_tags' | 'merge_items' | 'manage_collections' | 'confirm_extraction' | 'confirm_external_search' | 'edit_note' | 'edit_note_batch' | 'create_note';
 
 /** Request from backend to validate an agent action */
 export interface WSAgentActionValidateRequest extends WSBaseEvent {
@@ -3224,6 +3247,20 @@ export const CLIENT_FEATURES = {
      * library, so the backend only sends it to declaring clients.
      */
     LIST_ITEMS_SPECIAL_COLLECTIONS: 'list_items_special_collections',
+    /**
+     * `list_items` honors `item_category: 'standalone_attachment'`, listing
+     * only attachments with no parent item, Beaver tables left out. A client
+     * without it does not know
+     * the category and lists the whole library, so the backend only sends it
+     * to declaring clients.
+     */
+    LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
+    /**
+     * `list_items` honors `item_category: 'table'`, listing Beaver tables as
+     * table rows. A client without it does not know the category and lists
+     * the whole library, so the backend only sends it to declaring clients.
+     */
+    LIST_ITEMS_TABLES: 'list_items_tables',
     CREATE_NOTE_TAGS_COLLECTIONS: 'create_note_tags_collections',
     /** Batch multi-edit note editing (edit_note_batch action type). */
     EDIT_NOTE_BATCH: 'edit_note_batch',
@@ -3440,6 +3477,13 @@ export const CLIENT_FEATURES = {
      * snapshots on every token.
      */
     STREAMING_DELTAS: 'streaming_deltas',
+    /**
+     * `create_items` takes a standalone attachment id (`u-KEY`) as an item's
+     * `file` (`ImportFileRef.attachment`): the client recognizes the file or
+     * uses the given id or metadata, moves the attachment under the new item,
+     * and makes it standalone again on undo (`moved_attachment`).
+     */
+    IMPORT_STANDALONE_ATTACHMENTS: 'import_standalone_attachments',
 } as const;
 
 /** Client type identifier for the Zotero plugin. */
