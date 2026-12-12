@@ -65,7 +65,7 @@ describe('attachment change reconciliation', () => {
         vi.stubGlobal('Zotero', { ...Zotero,
             __beaverShuttingDown: false,
             DB: { queryAsync: connection.queryAsync.bind(connection) },
-            Items: { getAsync: vi.fn(async () => item), getByLibraryAndKeyAsync: vi.fn(async () => item) },
+            Items: { getAsync: vi.fn(async () => item), getByLibraryAndKeyAsync: vi.fn(async () => item), loadDataTypes: vi.fn(async () => {}) },
             Libraries: { getAll: () => [] },
             Notifier: { registerObserver: vi.fn((value) => { observer = value; return 'watch'; }), unregisterObserver: vi.fn() },
             Beaver: { db, processingReconciler: reconciler, libraryScopeInitialized: true,
@@ -1024,7 +1024,6 @@ describe('attachment change reconciliation', () => {
                 isTopLevelItem: () => true,
                 attachmentLinkMode: Zotero.Attachments.LINK_MODE_IMPORTED_URL,
                 getField: (field: string) => (field === 'url' ? 'beaver://table/my-table' : ''),
-                loadDataType: vi.fn(async () => {}),
             });
         }
 
@@ -1032,7 +1031,7 @@ describe('attachment change reconciliation', () => {
             await seed(false);
             makeTable();
             await notify('modify');
-            expect(item.loadDataType).toHaveBeenCalledWith('itemData');
+            expect(Zotero.Items.loadDataTypes).toHaveBeenCalledWith([item], ['itemData']);
             expect(await db.getAttachmentProcessingState(1, item.key)).toBeNull();
             expect(mocks.invalidate).toHaveBeenCalledWith(1, item.key);
             // The only job is the cleanup of the table's earlier index membership.
