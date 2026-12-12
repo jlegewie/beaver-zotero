@@ -285,7 +285,7 @@ export async function handleListItemsRequest(
             search.addCondition('itemType', 'isNot', 'attachment');
             search.addCondition('itemType', 'isNot', 'note');
             search.addCondition('itemType', 'isNot', 'annotation');
-        } else if (itemCategory === 'attachment') {
+        } else if (itemCategory === 'attachment' || itemCategory === 'standalone_attachment') {
             search.addCondition('itemType', 'is', 'attachment');
         } else if (itemCategory === 'note') {
             search.addCondition('itemType', 'is', 'note');
@@ -293,9 +293,9 @@ export async function handleListItemsRequest(
             search.addCondition('itemType', 'is', 'annotation');
         }
         
-        // Exclude child items only for regular category.
-        // Notes and attachments are typically child items, so noChildren would hide them.
-        if (itemCategory === 'regular') {
+        // Exclude child items for the regular and standalone attachment categories.
+        // Other notes and attachments are typically child items, so noChildren would hide them.
+        if (itemCategory === 'regular' || itemCategory === 'standalone_attachment') {
             search.addCondition('noChildren', 'true', '');
         }
         

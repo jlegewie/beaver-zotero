@@ -1627,6 +1627,9 @@ export interface ZoteroSearchCondition {
 /** Zotero item category */
 export type ZoteroItemCategory = 'regular' | 'attachment' | 'note' | 'annotation' | 'all';
 
+/** `list_items` categories: the item categories plus attachments with no parent item. */
+export type ListItemsCategory = ZoteroItemCategory | 'standalone_attachment';
+
 /** Request from backend for zotero_search */
 export interface WSZoteroSearchRequest extends WSBaseEvent {
     event: 'zotero_search_request';
@@ -1782,7 +1785,11 @@ export interface WSListItemsRequest extends WSBaseEvent {
      */
     special_collection?: string | null;
     tag?: string | null;
-    item_category: ZoteroItemCategory;
+    /**
+     * `standalone_attachment` is sent only to clients that declare
+     * `list_items_standalone_attachments`.
+     */
+    item_category: ListItemsCategory;
     include_children?: boolean;
     /**
      * With `include_children`: sort and page top-level items only and nest each
@@ -3224,6 +3231,13 @@ export const CLIENT_FEATURES = {
      * library, so the backend only sends it to declaring clients.
      */
     LIST_ITEMS_SPECIAL_COLLECTIONS: 'list_items_special_collections',
+    /**
+     * `list_items` honors `item_category: 'standalone_attachment'`, listing
+     * only attachments with no parent item. A client without it does not know
+     * the category and lists the whole library, so the backend only sends it
+     * to declaring clients.
+     */
+    LIST_ITEMS_STANDALONE_ATTACHMENTS: 'list_items_standalone_attachments',
     CREATE_NOTE_TAGS_COLLECTIONS: 'create_note_tags_collections',
     /** Batch multi-edit note editing (edit_note_batch action type). */
     EDIT_NOTE_BATCH: 'edit_note_batch',
