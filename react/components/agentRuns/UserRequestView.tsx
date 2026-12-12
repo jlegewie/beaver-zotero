@@ -26,6 +26,8 @@ import SearchMenu from '@beaver/agent-ui/primitives/SearchMenu';
 import { regenerateWithEditedPromptAtom, isWSChatPendingAtom, retryPendingRunIdAtom, isRunReconnectingAtom } from '../../atoms/agentRunAtoms';
 import { RECONNECT_UNAVAILABLE_TOOLTIP } from '@beaver/agent-core/transport/connectionFailure';
 import { selectedModelAtom } from '../../atoms/models';
+import { addPopupMessageAtom } from '../../utils/popupMessageUtils';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { isStreamingAtom } from '@beaver/agent-core/run-state/atoms';
 import { actionsAtom, buildEditedPromptActionsAtom } from '../../atoms/actions';
 import { clearPromptEditDraftAtom, promptEditDraftsAtom, setPromptEditDraftAtom } from '../../atoms/promptEdits';
@@ -161,6 +163,7 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
 
     // Atoms
     const regenerateWithEditedPrompt = useSetAtom(regenerateWithEditedPromptAtom);
+    const addPopupMessage = useSetAtom(addPopupMessageAtom);
     const buildEditedPromptActions = useSetAtom(buildEditedPromptActionsAtom);
     const isPending = useAtomValue(isWSChatPendingAtom);
     const isRunReconnecting = useAtomValue(isRunReconnectingAtom);
@@ -548,6 +551,19 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         // compose (possibly pulling in attachments), and pills whose token
         // the user deleted drop out.
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
+        // The chat the edit was sent in, and the model it was sent with: it is
+        // retried there or not at all.
+        const port = getSessionPort();
+        const chat = port.sessionId;
+        const model = selectedModel;
+        // The instance follows the edit from the click, as it follows a send:
+        // should this window close before it goes, the edit is kept for its chat.
+        const editToken = port.beginEdit({ content, attachments: editedAttachments });
+        // It did not go and stays in this window's message (in the editor, or
+        // stashed). Returns false once the instance has it instead: the
+        // session took it, or its chat is gone or being deleted and the
+        // instance keeps it for a new chat.
+        const keptHere = () => port.sendNotInstalled(editToken, true, { silent: true }).inMessageBox;
         const result = await buildEditedPromptActions({
             pills,
             persistedActions: userPrompt.actions,
@@ -555,7 +571,20 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
             // a kept chip is not duplicated and a removed chip is not restored.
             existingAttachments: editedAttachments,
         });
-        if (!result) return; // Cannot run right now — a popup explains why
+        // The instance has the edit: nothing of it stays here.
+        if (!result) { if (!keptHere()) clearPromptEditDraft(runId); return; } // Cannot run right now — a popup explains why
+        if (getSessionPort().sessionId !== chat) {
+            if (!keptHere()) { clearPromptEditDraft(runId); return; }
+            // The window opened another chat while the edit was prepared.
+            stashEdits(content, pills);
+            addPopupMessage({
+                type: 'warning',
+                title: 'Edited message not sent',
+                text: 'You opened another chat before it was sent. Your edit is kept in its message.',
+                expire: true,
+            });
+            return;
+        }
 
         const attachments = mergeMessageAttachments(editedAttachments, result.addedAttachments);
 
@@ -577,10 +606,23 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         closeEditSession();
         setSubmittedPrompt(editedPrompt);
         setIsEditing(false);
-        await regenerateWithEditedPrompt({ runId, editedPrompt, window: surfaceWindow });
+        const outcome = await regenerateWithEditedPrompt({ runId, editedPrompt, window: surfaceWindow, model, editToken });
+        // Unless the chat's session took it: the instance follows it from
+        // there. One the instance has holds no stash here either.
+        const stays = keptHere();
+        if (!stays) clearPromptEditDraft(runId);
         // Regeneration bailed out and this message is still the thread's. On
         // the committed path this component is already gone.
         setSubmittedPrompt(null);
+        // Refused or canceled before anything changed (the chat is busy, too
+        // many chats are working, or the user canceled the undo
+        // confirmation): the edit goes back in the editor.
+        if ((outcome === 'refused' || outcome === 'canceled') && stays) {
+            setEditedContent(content);
+            setEditedPills(pills);
+            openEditSession();
+            setIsEditing(true);
+        }
     }, [
         isPending,
         isStagingSources,
@@ -592,7 +634,12 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         regenerateWithEditedPrompt,
         buildEditedPromptActions,
         stashEdits,
+        clearPromptEditDraft,
         closeEditSession,
+        openEditSession,
+        addPopupMessage,
+        selectedModel,
+        surfaceWindow,
     ]);
 
     /** Cancel is the one close that discards the stash — and with it any pick

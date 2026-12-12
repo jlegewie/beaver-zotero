@@ -57,7 +57,7 @@ vi.mock('../../../src/services/agentDataProvider', () => ({
     handleReadNoteRequest: vi.fn(),
 }));
 
-import { createStore } from 'jotai';
+import { pendingApprovalsAtom } from '@beaver/agent-core/run-state/pendingApprovals';
 import { AgentConnectionError, AgentService, agentService } from '@beaver/agent-core/transport/agentService';
 import { isRetryablePreReadyConnectFailure } from '@beaver/agent-core/transport/connectionFailure';
 import type {
@@ -73,7 +73,7 @@ import {
     staleApprovalActionIdsAtom,
 } from '../../../react/atoms/agentRunAtoms';
 import { shouldRecoverApproval } from '../../../react/host/zotero/components/useApprovalRecovery';
-import { installWindowStoreRunSession } from '../../helpers/windowRunSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 
 class MockWebSocket {
     static CONNECTING = 0;
@@ -393,9 +393,10 @@ describe('sendApprovalResponseAtom delivery handling', () => {
     it('marks the approval stale when the decision never left the client', () => {
         // The backend cannot answer a message it never received, so the card
         // has to be told to recover rather than wait for a reply.
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         vi.spyOn(agentService, 'sendApprovalResponse').mockReturnValue(false);
+        // The card waits for its answer.
+        store.set(pendingApprovalsAtom, new Map([['action-1', { actionId: 'action-1' } as any]]));
 
         store.set(sendApprovalResponseAtom, { actionId: 'action-1', approved: true });
 
@@ -403,9 +404,10 @@ describe('sendApprovalResponseAtom delivery handling', () => {
     });
 
     it('leaves a delivered approval alone so the run can resolve it', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         vi.spyOn(agentService, 'sendApprovalResponse').mockReturnValue(true);
+        // The card waits for its answer.
+        store.set(pendingApprovalsAtom, new Map([['action-1', { actionId: 'action-1' } as any]]));
 
         store.set(sendApprovalResponseAtom, { actionId: 'action-1', approved: true });
 
@@ -416,8 +418,7 @@ describe('sendApprovalResponseAtom delivery handling', () => {
 
 describe('stale approval state', () => {
     it('accumulates stale action ids', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
 
         store.set(markApprovalStaleAtom, 'action-1');
         store.set(markApprovalStaleAtom, 'action-2');
@@ -428,8 +429,7 @@ describe('stale approval state', () => {
     });
 
     it('keeps the same set when re-marking an id, so views do not re-render', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         store.set(markApprovalStaleAtom, 'action-1');
         const before = store.get(staleApprovalActionIdsAtom);
 
@@ -439,8 +439,7 @@ describe('stale approval state', () => {
     });
 
     it('clears the set when a new run starts', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         store.set(markApprovalStaleAtom, 'action-1');
 
         store.set(clearStaleApprovalsAtom);

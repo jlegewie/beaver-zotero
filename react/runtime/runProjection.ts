@@ -47,8 +47,8 @@ function isStreamingChange(shown: AgentRun | null, next: AgentRun | null): boole
 }
 
 /**
- * Report a window write of session state. Unit tests make it throw (see
- * `tests/setup.ts`) so a window writer that bypasses the session fails there.
+ * Report a window write of session state. In strict mode
+ * (`__beaverStrictRunProjection`) it throws, so the writer fails at once.
  */
 function reportStrayWrite(name: string): void {
     const message = `runProjection: the window wrote session state "${name}" directly; reverted to the session's value`;

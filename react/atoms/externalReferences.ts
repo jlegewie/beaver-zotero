@@ -143,11 +143,12 @@ export const checkExternalReferenceAtom = atom(
                 await loadFullItemDataWithAllTypes([foundItem]);
             }
             
-            // Update cache (even on error, cache null to prevent repeated failed attempts)
-            set(externalReferenceItemMappingAtom, {
-                ...get(externalReferenceItemMappingAtom),
-                [refId]: result
-            });
+            // Update cache (even on error, cache null to prevent repeated failed attempts),
+            // unless an import or deletion marked the reference while the check ran:
+            // that mark is newer than what the check found.
+            const latest = get(externalReferenceItemMappingAtom);
+            if (latest[refId] !== cache[refId]) return latest[refId] ?? null;
+            set(externalReferenceItemMappingAtom, { ...latest, [refId]: result });
             
             return result;
         } finally {
@@ -276,16 +277,15 @@ export const checkExternalReferencesAtom = atom(
                 await loadFullItemDataWithAllTypes(foundItems);
             }
             
-            // Update cache with all results (including failed ones as null). A
-            // search that found nothing never replaces an item recorded while it
-            // ran (an import, or the item an applied import names).
-            const current = get(externalReferenceItemMappingAtom);
+            // Update cache with all results (including failed ones as null),
+            // except for a reference an import or deletion marked while the
+            // check ran: that mark is newer than what the check found. So a
+            // search that found nothing never replaces an item recorded while
+            // it ran (an import, or the item an applied import names).
+            const latest = get(externalReferenceItemMappingAtom);
             const updates = Object.fromEntries(results.filter((r): r is [string, ZoteroItemReference | null] =>
-                r !== null && (r[1] !== null || !current[r[0]])));
-            set(externalReferenceItemMappingAtom, {
-                ...current,
-                ...updates
-            });
+                r !== null && latest[r[0]] === cache[r[0]]));
+            set(externalReferenceItemMappingAtom, { ...latest, ...updates });
             
         } finally {
             // Remove all from checking set

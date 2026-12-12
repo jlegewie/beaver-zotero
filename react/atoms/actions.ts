@@ -26,16 +26,15 @@ import {
     EMPTY_VARIABLE_HINTS,
     type TargetTypeContext,
 } from '../utils/promptVariables';
-import { messageParksResume, parkResumeForMessageAtom, sendWSMessageAtom, withThreadWriter } from './agentRunAtoms';
+import { assertSendGoesOn, captureSend, parkResumeForMessage, sendFromTicket, sendWSMessageAtom } from './agentRunAtoms';
+import { threadNavigationSeqAtom } from './threadNavigation';
 import {
     currentMessageItemsAtom,
-    currentMessageExternalFilesAtom,
     addCollectionsToCurrentMessageAtom,
     currentMessageCollectionsAtom,
     pendingPillInsertsAtom,
     messageItemDataRevisionAtom,
     currentMessageViewsAtom,
-    currentReaderAttachmentAtom,
     attachCommandTargetsAtom,
     currentMessagePillsAtom,
     stagedCommandAttachmentsAtom,
@@ -860,54 +859,55 @@ export const sendComposedMessageAtom = atom(
         payload: {
             baseText: string;
             pills: SlashCommandDescriptor[];
+            /** The message is the message box's text (`captureSend`). */
+            fromComposer?: boolean;
         },
     ): Promise<boolean> => {
         // Read while the feature task's setup card is still open: sending
         // resets the chat input, which ends it.
         const setupTask = get(activeFeatureTaskAtom);
-        if (messageParksResume() && !(await set(parkResumeForMessageAtom))) return false;
-        return (await withThreadWriter(set, async set => {
         const { baseText, pills } = payload;
-
-        // Only targets the send path keeps count: a library excluded since
-        // the action was picked is dropped from the message.
-        const searchableLibraryIds = get(searchableLibraryIdsAtom);
-        // A feature task's setup card that asks for a PDF takes the one open
-        // in the reader, so the action runs on it.
-        const reader = get(currentReaderAttachmentAtom);
-        const readerForSetup = !!reader && searchableLibraryIds.includes(reader.libraryID)
-            && !!setupTask && getFeatureCreditTask(setupTask)?.attach === 'pdf';
-        const resolved = await set(resolvePillsToPromptActionsAtom, {
-            pills,
-            hasCollectionTarget: [...get(currentMessageCollectionsAtom), ...get(currentMessageViewsAtom)]
-                .some(target => isTargetInLibraries(target, searchableLibraryIds)),
-            // The items the send gate keeps (see `sendWSMessageAtom`).
-            hasItemTarget: readerForSetup || get(currentMessageExternalFilesAtom).length > 0
-                || get(currentMessageItemsAtom).some(item =>
+        // Bound to the chat the message was typed in, as any send is.
+        const ticket = captureSend(get, baseText.trim(), payload.fromComposer);
+        return sendFromTicket(get, set, ticket, async () => {
+            // Resolved at once, from the context the user sent the message in.
+            // Only targets the send path keeps count: a library excluded since
+            // the action was picked is dropped from the message.
+            const { searchableLibraryIds, readerAttachment, externalFiles, items, validationResults } = ticket.inputs;
+            const readerForSetup = !!readerAttachment && searchableLibraryIds.includes(readerAttachment.libraryID)
+                && !!setupTask && getFeatureCreditTask(setupTask)?.attach === 'pdf';
+            const resolved = await set(resolvePillsToPromptActionsAtom, {
+                pills,
+                hasCollectionTarget: [...ticket.inputs.collections, ...ticket.inputs.views]
+                    .some(target => isTargetInLibraries(target, searchableLibraryIds)),
+                hasItemTarget: readerForSetup || externalFiles.length > 0 || items.some(item =>
                     searchableLibraryIds.includes(item.libraryID)
-                    && !isRejectedItemValidation(item, get(itemValidationResultsAtom).get(`${item.libraryID}-${item.key}`))),
-        });
-        if (!resolved) return false;
-        const { actions: promptActions, items: variableItems, collections: variableCollections } = resolved;
+                    && !isRejectedItemValidation(item, validationResults.get(`${item.libraryID}-${item.key}`))),
+            });
+            if (!resolved) return;
+            assertSendGoesOn(ticket);
+            const { actions: promptActions, items: variableItems, collections: variableCollections } = resolved;
 
-        if (variableItems.length > 0) {
-            const currentItems = get(currentMessageItemsAtom);
-            const existingKeys = new Set(currentItems.map(i => `${i.libraryID}-${i.key}`));
+            // The items and collections the actions' variables name go with
+            // the message, not into the message box: a refused message leaves
+            // the box as it was.
+            const existingKeys = new Set(ticket.inputs.items.map(i => `${i.libraryID}-${i.key}`));
             const newItems = variableItems.filter(i => !existingKeys.has(`${i.libraryID}-${i.key}`));
-            if (newItems.length > 0) {
-                set(currentMessageItemsAtom, [...currentItems, ...newItems]);
+            if (newItems.length > 0) ticket.inputs.items = [...ticket.inputs.items, ...newItems];
+            if (variableCollections.length > 0) {
+                const existing = new Set(ticket.inputs.collections.map(collectionReferenceKey));
+                const added = variableCollections.filter(collection => !existing.has(collectionReferenceKey(collection)));
+                if (added.length > 0) ticket.inputs.collections = [...ticket.inputs.collections, ...added];
             }
-        }
 
-        if (variableCollections.length > 0) set(addCollectionsToCurrentMessageAtom, variableCollections);
-
-        const featureTask = featureTaskForMessage(setupTask, promptActions);
-        await set(sendWSMessageAtom, baseText.trim(), {
-            actions: promptActions,
-            ...(featureTask ? { featureTask } : {}),
+            if (!(await parkResumeForMessage(ticket))) return;
+            const featureTask = featureTaskForMessage(setupTask, promptActions);
+            await set(sendWSMessageAtom, baseText.trim(), {
+                actions: promptActions,
+                ...(featureTask ? { featureTask } : {}),
+                ticket,
+            });
         });
-        return true;
-        })) ?? false;
     },
 );
 

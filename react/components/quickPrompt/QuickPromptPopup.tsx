@@ -1,7 +1,7 @@
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useCallback, useEffect, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { activeRunAtom, currentThreadNameAtom } from '@beaver/agent-core/run-state/atoms';
+import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import Button from '@beaver/agent-ui/primitives/Button';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
@@ -11,13 +11,12 @@ import { isWSChatPendingAtom } from '../../atoms/agentRunAtoms';
 import { chatAccessGateAtom, type ChatAccessGate } from '../../atoms/chatAccess';
 import {
     closeQuickPromptAtom,
-    hasActiveWorkAtom,
     openQuickPromptAtom,
     quickPromptStateAtom,
     toggleQuickPromptAtom,
 } from '../../atoms/quickPrompt';
 import { runStatusPopupEnabledAtom } from '../../atoms/runStatusPopup';
-import { threadNavigationSeqAtom } from '../../atoms/threads';
+import { threadNavigationSeqAtom } from '../../atoms/threadNavigation';
 import { useRunFocusHandoff } from './useRunFocusHandoff';
 import { isSidebarVisibleAtom, selectedZoteroTabIdAtom } from '../../atoms/ui';
 import { eventManager } from '../../events/eventManager';
@@ -26,8 +25,6 @@ import { uiManager } from '../../ui/UIManager';
 import InputArea from '../input/InputArea';
 import DragDropWrapper from '../input/DragDropWrapper';
 import PopupOverlayContainer from '../PopupOverlayContainer';
-import RunPulse from '../runStatusPopup/RunPulse';
-import { threadDisplayName } from '../runStatusPopup/runStatusPopupModel';
 
 /** The compact control sizing shared with the run status popup's footer. */
 const FOOTER_BUTTON_STYLE: React.CSSProperties = { padding: '2px 10px', fontSize: '0.875rem', whiteSpace: 'nowrap' };
@@ -63,7 +60,7 @@ const NoticeCard: React.FC<{
     detail: string;
     onClose: () => void;
 }> = ({ mark, title, detail, onClose }) => (
-    <div className="beaver-quick-prompt__card beaver-quick-prompt__card--busy">
+    <div className="beaver-quick-prompt__card beaver-quick-prompt__card--notice">
         <CloseButton onClose={onClose} />
         <div className="beaver-quick-prompt__notice">
             <div className="beaver-quick-prompt__notice-mark">{mark}</div>
@@ -82,25 +79,6 @@ const NoticeCard: React.FC<{
         </div>
     </div>
 );
-
-/**
- * Shown instead of the composer while the open thread's run is live: one chat
- * runs at a time, so a message typed now would either join that chat or have
- * to stop it. The run status popup below reports the run itself.
- */
-const BusyNotice: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-    const threadName = useAtomValue(currentThreadNameAtom);
-    const activeRun = useAtomValue(activeRunAtom);
-    const name = threadDisplayName(threadName, activeRun);
-    return (
-        <NoticeCard
-            mark={<RunPulse />}
-            title="Beaver is still working"
-            detail={`Wait for “${name}” to finish, or open Beaver to start another chat.`}
-            onClose={onClose}
-        />
-    );
-};
 
 /**
  * What each account state says. Beaver itself shows the screen that resolves
@@ -156,10 +134,12 @@ const BlockedNotice: React.FC<{ reason: ChatAccessGate; onClose: () => void }> =
 /**
  * A composer in the corner of the main window while the sidebar is closed,
  * opened by its keyboard shortcut — pressed with the sidebar open, the
- * shortcut closes it and the popup takes its place. It sends into a fresh
- * thread the way the sidebar's composer would, so the run it starts is picked
- * up by the run status popup in the same corner; the popup closes as soon as
- * the run starts. Escape closes it and keeps the draft.
+ * shortcut closes it and the popup takes its place. It is the front card of
+ * the run status stack (`RunStatusPopup` draws it), with every chat's card
+ * folded behind it. It sends into a fresh thread the way the sidebar's
+ * composer would; a chat the window showed goes on in its session, behind.
+ * The popup closes as soon as the run starts, whose card then comes to the
+ * front. Escape closes it and keeps the draft.
  *
  * Always mounted: the shortcut's event needs a subscriber whether or not the
  * popup is showing.
@@ -169,7 +149,6 @@ const QuickPromptPopup: React.FC = () => {
     const state = useAtomValue(quickPromptStateAtom);
     const isSidebarVisible = useAtomValue(isSidebarVisibleAtom);
     const isPending = useAtomValue(isWSChatPendingAtom);
-    const hasActiveWork = useAtomValue(hasActiveWorkAtom);
     const chatAccessGate = useAtomValue(chatAccessGateAtom);
     const selectedTabId = useAtomValue(selectedZoteroTabIdAtom);
     const toggle = useSetAtom(toggleQuickPromptAtom);
@@ -207,14 +186,6 @@ const QuickPromptPopup: React.FC = () => {
 
     useEventSubscription('toggleQuickPrompt', () => {
         const doc = surfaceWindow.document;
-        const runCard = !isSidebarVisible && hasActiveWork
-            ? doc.querySelector<HTMLElement>('#beaver-pane-floating-popup .beaver-run-status-popup__card')
-            : null;
-        if (runCard) {
-            close();
-            (runCard.querySelector<HTMLElement>('[data-run-status-approve]:not(:disabled)') ?? runCard).focus();
-            return;
-        }
         const active = doc.activeElement as HTMLElement | null;
         // The document itself is not a place to send focus back to.
         const focused = active && active !== doc.body && active !== doc.documentElement ? active : null;
@@ -235,13 +206,11 @@ const QuickPromptPopup: React.FC = () => {
                     break;
             }
         });
-    }, [toggle, dismiss, open, isSidebarVisible, hasActiveWork, close, surfaceWindow]);
+    }, [toggle, dismiss, open, surfaceWindow]);
 
     // The popup steps aside on its own: when the sidebar opens (it now shows
-    // the same draft and thread), when the message it composed has been sent
-    // (the run status popup takes over), and when the run it was waiting on
-    // has finished (that popup reports the outcome; the shortcut reopens a
-    // composer). A notice about the account moves on to what the user asked
+    // the same draft and thread), and when the message it composed has been
+    // sent (the run's card takes the front of the stack). A notice about the account moves on to what the user asked
     // for, the composer, once the account can chat — Beaver finished loading,
     // or the screen the notice pointed to has been completed.
     useEffect(() => {
@@ -249,11 +218,13 @@ const QuickPromptPopup: React.FC = () => {
         if (isSidebarVisible) {
             close();
         } else if (state.mode === 'compose' && isPending) {
-            // Keep keyboard control with the run this composer started.
-            // Restoring focus to the toolbar makes Enter reopen Beaver.
+            // Sent: focus goes back where it was when the shortcut fired (the
+            // items tree, a reader), so the user carries on there. With no
+            // such place it goes to the run's card: restoring focus to the
+            // toolbar would make Enter reopen Beaver.
             const root = rootRef.current;
             const ownsFocus = root?.ownerDocument.hasFocus() && root.contains(root.ownerDocument.activeElement);
-            if (!runPopupEnabled) {
+            if (!runPopupEnabled || restoreFocusRef.current?.isConnected) {
                 if (ownsFocus) dismiss();
                 else close();
                 return;
@@ -261,12 +232,10 @@ const QuickPromptPopup: React.FC = () => {
             const host = root?.closest<HTMLElement>('#beaver-pane-floating-popup');
             if (ownsFocus && host) requestRunFocus(host, dismiss);
             close();
-        } else if (state.mode === 'busy' && !hasActiveWork) {
-            dismiss();
         } else if (state.mode === 'blocked' && chatAccessGate === null) {
             void open();
         }
-    }, [state, isSidebarVisible, isPending, hasActiveWork, chatAccessGate, close, dismiss, open, requestRunFocus, runPopupEnabled]);
+    }, [state, isSidebarVisible, isPending, chatAccessGate, close, dismiss, open, requestRunFocus, runPopupEnabled]);
 
     // Switching tabs closes the popup without touching focus: Zotero has just
     // moved it into the new tab, and the draft is kept for the next open.
@@ -300,12 +269,10 @@ const QuickPromptPopup: React.FC = () => {
             ref={rootRef}
             className="beaver-quick-prompt"
             role="dialog"
-            aria-label={state.mode === 'compose' ? 'New chat with Beaver' : state.mode === 'busy' ? 'Beaver is still working' : BLOCKED_COPY[state.reason].title}
+            aria-label={state.mode === 'compose' ? 'New chat with Beaver' : BLOCKED_COPY[state.reason].title}
             onKeyDown={handleKeyDown}
         >
-            {state.mode === 'busy' ? (
-                <BusyNotice onClose={dismiss} />
-            ) : state.mode === 'blocked' ? (
+            {state.mode === 'blocked' ? (
                 <BlockedNotice reason={state.reason} onClose={dismiss} />
             ) : (
                 <div className="beaver-quick-prompt__card">
@@ -315,7 +282,7 @@ const QuickPromptPopup: React.FC = () => {
                             <PopupOverlayContainer />
                             {/* No table notice here: its dismiss button would sit under the
                                 card's close button. */}
-                            <InputArea inputRef={inputRef} verticalPosition="above" placeholder="Ask Beaver" hideTablePlusToolsNotice hideScanOcrNotice />
+                            <InputArea inputRef={inputRef} verticalPosition="above" placeholder="Ask Beaver" hideTablePlusToolsNotice hideShowChatsLink hideScanOcrNotice />
                         </div>
                     </DragDropWrapper>
                 </div>

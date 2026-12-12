@@ -22,10 +22,11 @@ import {
     isPinPending,
     EMPTY_THREAD_VIEW,
 } from '../atoms/threadList';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { groupThreadsByDate, type ThreadDateGroupRows } from '../utils/threadDateGroups';
 import { confirmAndDeleteThread, renameThread as renameThreadAction } from '../utils/threadActions';
+import { withActiveChats } from '../atoms/runActivity';
+import { useChatAttention, useZoteroInstanceRef } from './useChatAttention';
 import type { ThreadItemFilter, ThreadListViewState } from '../../src/services/threads/types';
 
 /** Stable identity for "no rows", so the memos below are not invalidated per render. */
@@ -108,23 +109,13 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
     const loadMoreThreads = useSetAtom(loadMoreThreadsAtom);
     const loadPinned = useSetAtom(loadPinnedThreadsAtom);
     const loadByItem = useSetAtom(loadThreadsByItemAtom);
+    const attention = useChatAttention();
 
     const [searchQuery, setSearchQuery] = useState('');
     const [activeQuery, setActiveQuery] = useState('');
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // Read live — the Zotero account id can appear or disappear when the user
-    // logs in or out without this hook's host remounting. Memoized on its
-    // values because the helper returns a fresh object each call.
-    const liveInstance = currentZoteroInstanceRef();
-    const instanceUserId = liveInstance?.zoteroUserId ?? null;
-    const instanceLocalId = liveInstance?.zoteroLocalId ?? null;
-    const instanceRef = useMemo<ThreadInstanceRef | null>(
-        () => (instanceUserId === null && instanceLocalId === null
-            ? null
-            : { zoteroUserId: instanceUserId, zoteroLocalId: instanceLocalId }),
-        [instanceUserId, instanceLocalId]
-    );
+    const instanceRef: ThreadInstanceRef | null = useZoteroInstanceRef();
     const scope = showAllInstances ? undefined : (instanceRef ?? undefined);
 
     // Which view this render is showing. Search, item filter and instance scope
@@ -237,10 +228,14 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
         () => (showPinnedGroup ? selectPinnedThreads(entities, scope) : EMPTY_THREADS),
         [showPinnedGroup, entities, scope]
     );
-    const groups = useMemo(
-        () => groupThreadsByDate(showPinnedGroup ? visibleRows.filter(t => !t.isPinned) : visibleRows),
-        [showPinnedGroup, visibleRows]
-    );
+    // The unfiltered list also takes the chats responding or waiting on the
+    // user that this view's pages have not returned (e.g. an older chat opened
+    // from a search), so every active chat has a row.
+    const groups = useMemo(() => {
+        if (!showPinnedGroup) return groupThreadsByDate(visibleRows);
+        const rows = withActiveChats(visibleRows, [...attention.needsInput, ...attention.responding]);
+        return groupThreadsByDate(rows.filter(t => !t.isPinned));
+    }, [showPinnedGroup, visibleRows, attention]);
 
     const { selectThread, togglePin, deleteThread, isPinPending: isPinPendingFor } = useChatRowActions(viewKey);
 

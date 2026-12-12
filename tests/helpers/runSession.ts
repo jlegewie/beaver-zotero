@@ -1,22 +1,19 @@
 /**
  * Run-session helpers for unit tests.
  *
- * The chat state a run session owns lives in its private store, and a
- * window's copies of it follow by projection (synchronously in tests, which
- * have no animation frames). Tests set that state up through the session's
- * store, as window code does, and read it from either store.
+ * Sessions are created by a registry (`InstanceAgentRuns`), as in Zotero, and
+ * window code reaches the one its window shows through that window's port
+ * (`getSessionPort`): see `localRunSession.ts` and `windowRunSession.ts`.
  */
 import { vi } from 'vitest';
-import { createStore } from 'jotai';
-import type { AgentService } from '@beaver/agent-core/transport/agentService';
-import { RunSession, getRunSession, installRunSession } from '../../src/services/agentRuns/runSession';
-import { createSessionPort } from '../../src/services/agentRuns/sessionPort';
+import type { InstanceAgentRuns } from '../../src/services/agentRuns/registry';
+import type { RunSession } from '../../src/services/agentRuns/runSession';
 import type { RunHost } from '../../src/services/agentRuns/runHost';
-import { attachRunProjection } from '../../react/runtime/runProjection';
-import { sessionStateAtoms } from '../../src/services/agentRuns/sessionState';
-import { store as windowStore } from '../../react/store';
 
-type Store = ReturnType<typeof createStore>;
+/** The session `runs` holds under `sessionId`, or null. */
+export function sessionIn(runs: InstanceAgentRuns, sessionId: string): RunSession | null {
+    return (runs as unknown as { sessions: Map<string, { session: RunSession }> }).sessions.get(sessionId)?.session ?? null;
+}
 
 /**
  * A host whose methods are `vi.fn()`s, except those given. `upgradeToolReturn`
@@ -30,37 +27,4 @@ export function fakeRunHost(overrides: Partial<RunHost> = {}): RunHost {
     return new Proxy({} as RunHost, {
         get: (_target, name: string) => (methods[name] ??= vi.fn()),
     });
-}
-
-/**
- * The store of the installed run session: where chat state is written. A
- * test that loads no renderer session gets one projected onto the window
- * store, as a renderer's is.
- */
-export function chatStore(): Store {
-    try {
-        return getRunSession().store;
-    } catch {
-        const session = new RunSession(createStore(), { close: vi.fn() } as unknown as AgentService, fakeRunHost());
-        installRunSession(session);
-        attachRunProjection(createSessionPort(session), windowStore, sessionStateAtoms(), () => null);
-        return getRunSession().store;
-    }
-}
-
-/**
- * Install a run session whose store is `store` itself, with no projection:
- * for tests that drive the engine or admission on a store of their own.
- */
-export function installStoreRunSession(
-    store: Store,
-    options: { host?: Partial<RunHost>; agentService?: AgentService } = {},
-): RunSession {
-    const session = new RunSession(
-        store,
-        options.agentService ?? ({ close: vi.fn() } as unknown as AgentService),
-        fakeRunHost(options.host),
-    );
-    installRunSession(session);
-    return session;
 }

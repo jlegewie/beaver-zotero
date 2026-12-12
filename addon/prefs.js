@@ -47,7 +47,6 @@ pref("accessRemoteFiles", true);
 pref("dataProviderEnabled", false);
 
 // Agent actions
-pref("autoApplyAnnotations", true);
 pref("autoImportItems", false);
 pref("confirmExtractionCosts", true);
 pref("confirmExternalSearchCosts", true);
@@ -158,6 +157,17 @@ pref("tableNoCreditsNoticeDismissed", false);
 // account, so a record is never offered to a different one). Consumed and
 // cleared by the "chat interrupted" popup on the next start.
 pref("interruptedThread", "");
+
+// Chats whose response ended while no window showed them, marked in the chat
+// lists until opened (JSON: threadId/userId/outcome/endedAt; bounded). Records
+// of another Beaver account are dropped once a different account signs in.
+pref("unseenChats", "");
+
+// Results of library writes Zotero applied whose record the server had not
+// confirmed (JSON: [actionId, {runId, resultData, userId, libraries, keptAt,
+// ...}]; bounded in number, age and size). Sent once their Beaver account is
+// signed in; those of another account are dropped once a different one signs in.
+pref("unrecordedResults", "");
 
 // Beaver tabs open when Beaver last closed them for a restart, a plugin
 // reload or the last main window closing (JSON). Reopened and cleared when a

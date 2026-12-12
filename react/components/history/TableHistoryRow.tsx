@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import HistoryRow, { type HistoryRowAction, type HistoryRowDensity } from '@beaver/agent-ui/primitives/HistoryRow';
 import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
@@ -100,6 +100,7 @@ async function confirmAndTrashTable(ref: TableRef, title: string, win: Window): 
  */
 const TableHistoryRow: React.FC<TableHistoryRowProps> = ({ entry, density, actions = 'menu', query = '', onDone }) => {
     const surfaceWindow = useSurfaceWindow();
+    const store = useStore();
     const user = useAtomValue(userAtom);
     const loadThread = useSetAtom(loadThreadAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
@@ -127,19 +128,24 @@ const TableHistoryRow: React.FC<TableHistoryRowProps> = ({ entry, density, actio
 
     const openChat = async () => {
         if (!user || !threadId) return;
-        // Already open: loading it again would ask to stop its response.
+        // Already open: reveal the chat without reloading its history.
         if (threadId === currentThreadId) {
             onDone?.();
             return;
         }
         try {
-            const loaded = await loadThread({ window: surfaceWindow, user_id: user.id, threadId });
-            if (loaded) onDone?.();
-            // Not loaded because it is gone (deleted here or on another
-            // device); other refusals, such as declining to stop a response,
-            // say so themselves.
+            let identityFailed = false;
+            const loaded = await loadThread({
+                window: surfaceWindow, user_id: user.id, threadId,
+                onIdentityError: () => { identityFailed = true; },
+            });
+            // Even if history failed, the session can show existing runs or Retry.
+            if (loaded || store.get(currentThreadIdAtom) === threadId) onDone?.();
             else if (Zotero.Beaver.presence.getSnapshot().deleted.includes(threadId)) {
                 notifyTableChatUnavailable();
+                onDone?.();
+            } else if (identityFailed) {
+                notifyTableChatUnavailable('load');
                 onDone?.();
             }
         } catch (error) {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatStore } from '../../helpers/localRunSession';
 
 // agentRunAtoms.ts transitively imports the WS transport layer. Mock it wholesale
 // (rather than pulling in agentDataProvider's handler graph) since this test only
@@ -19,7 +20,7 @@ const { connectMock, resolveClientIdentityMock } = vi.hoisted(() => ({
     resolveClientIdentityMock: vi.fn(),
 }));
 vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentService: { connect: connectMock, close: vi.fn(), cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
+    agentService: { connect: connectMock, close: vi.fn(), cancelHandoff: () => null, isReattaching: () => false },
     AgentConnectionError: class AgentConnectionError extends Error {},
 }));
 vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
@@ -72,7 +73,6 @@ import { isWSChatPendingAtom, sendWSMessageAtom } from '../../../react/atoms/age
 import { sessionAtom } from '../../../react/atoms/auth';
 import { pendingFeatureCreditsAtom } from '../../../react/atoms/featureCreditRuns';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
-import { chatStore } from '../../helpers/runSession';
 
 describe('feature credits on the chat request', () => {
     beforeEach(() => {

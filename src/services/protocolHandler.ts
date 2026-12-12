@@ -47,13 +47,13 @@ function doAction(uri: any): void {
 
     // --- Sidebar route ---
     if (stripped === "sidebar") {
-        void Zotero.Beaver.runtime.openChat().catch(Zotero.logError);
+        void Zotero.Beaver.runtime.openChat().catch((error) => Zotero.logError(error));
         return;
     }
 
     // --- Preferences route ---
     if (stripped === "preferences" || stripped.startsWith("preferences/")) {
-        void handlePreferences(params.tab).catch(Zotero.logError);
+        void handlePreferences(params.tab).catch((error) => Zotero.logError(error));
         return;
     }
 
@@ -64,7 +64,7 @@ function doAction(uri: any): void {
         return;
     }
 
-    void handleThread(threadId, runId).catch(Zotero.logError);
+    void handleThread(threadId, runId).catch((error) => Zotero.logError(error));
 }
 
 async function handlePreferences(tab?: string): Promise<void> {

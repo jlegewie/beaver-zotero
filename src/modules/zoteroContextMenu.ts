@@ -532,7 +532,7 @@ function buildItemMenuItems(itemActions: Action[]): any[] {
                 filterItemAction(action, context);
             }),
             onCommand: (_event: any, context: any) => {
-                void dispatchAction(action, context, 'item', _event?.target?.ownerDocument?.defaultView).catch(Zotero.logError);
+                void dispatchAction(action, context, 'item', _event?.target?.ownerDocument?.defaultView).catch((error) => Zotero.logError(error));
             },
         });
     }
@@ -565,7 +565,7 @@ function buildCollectionMenuItems(collectionActions: Action[]): any[] {
             filterCollectionAction(action, context);
         }),
         onCommand: (_event: any, context: any) => {
-            void dispatchAction(action, context, 'collection', _event?.target?.ownerDocument?.defaultView).catch(Zotero.logError);
+            void dispatchAction(action, context, 'collection', _event?.target?.ownerDocument?.defaultView).catch((error) => Zotero.logError(error));
         },
     }));
 

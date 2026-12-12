@@ -907,6 +907,11 @@ export interface SyncPauseResponse {
         syncInProgress: boolean | null;
     };
     paused: boolean;
+    hold: {
+        paused: boolean;
+        owners: string[];
+        zoteroHoldTaken: boolean;
+    } | null;
     releaseDebounceMs: number;
     safetyIdleMs: number;
     instanceServiceRegistered: boolean;
@@ -914,7 +919,6 @@ export interface SyncPauseResponse {
         delayIndefiniteAvailable: boolean;
         resolveType: string | null;
         roundTripOk: boolean;
-        suppressionApisOk: boolean;
         error?: string;
     };
 }

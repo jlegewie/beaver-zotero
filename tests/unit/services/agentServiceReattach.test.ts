@@ -679,6 +679,45 @@ describe('AgentService run reattach', () => {
         expect(second.close).toHaveBeenCalledWith(1000, 'User cancelled');
     });
 
+    it('waits for the run to end, as the Stop asked, when it delivers a held cancel', async () => {
+        const service = new AgentService('https://api.example.com', {});
+        const callbacks = createCallbacks();
+        const first = await startRun(service, callbacks);
+        first.emitClose(1006);
+
+        await service.cancel(2_000, { closeOnEnd: true });
+        let done = false;
+        void service.heldCancelDone(RUN_ID)!.then(() => { done = true; });
+        const { socket: second } = await reattach(service);
+        second.emitMessage({ event: 'reattached', run_id: RUN_ID, last_seq: 1, replayed: 0 });
+        await flush();
+        expect(second.sentOfType('cancel')).toHaveLength(1);
+
+        // Past the default flush wait, the socket stays open for what the run still sends.
+        await vi.advanceTimersByTimeAsync(250);
+        expect(second.close).not.toHaveBeenCalled();
+        expect(done).toBe(false);
+        second.emitMessage({ event: 'error', type: 'canceled', message: 'Stopped', seq: 2 });
+        await flush();
+        expect(second.close).toHaveBeenCalledWith(1000, 'User cancelled');
+        expect(done).toBe(true);
+    });
+
+    it('settles a cancel held for a run whose reattach gives up', async () => {
+        const service = new AgentService('https://api.example.com', {});
+        const callbacks = createCallbacks();
+        const first = await startRun(service, callbacks);
+        first.emitClose(1006);
+        await service.cancel(2_000, { closeOnEnd: true });
+        let done = false;
+        void service.heldCancelDone(RUN_ID)!.then(() => { done = true; });
+
+        await vi.advanceTimersByTimeAsync(120_000);
+
+        expect(service.isReattaching(RUN_ID)).toBe(false);
+        expect(done).toBe(true);
+    });
+
     function serializedExecute() {
         const finishes: Array<(value: Record<string, unknown>) => void> = [];
         const execute = vi.fn(() => new Promise<Record<string, unknown>>((resolve) => { finishes.push(resolve); }));
@@ -757,26 +796,6 @@ describe('AgentService run reattach', () => {
             });
         });
 
-        it('reports an applied action of a run the user left while it reconnected', async () => {
-            const { finishes, provider } = serializedExecute();
-            const service = new AgentService('https://api.example.com', provider);
-            const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
-            const first = await startRun(service, callbacks);
-            first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
-            await flush();
-            first.emitClose(1006);
-            finishes[0](applied('req-1'));
-            await flush();
-
-            expect(service.leaveRun(RUN_ID)).toBe(true);
-            await flush();
-
-            expect(callbacks.onUndeliveredActions).toHaveBeenCalledWith({
-                runId: RUN_ID,
-                actions: [{ actionId: 'a1', resultData: {}, executed: expect.objectContaining({ actionId: 'a1' }) }],
-            });
-        });
-
         it('reports the applied action without waiting on one queued behind it that never ran', async () => {
             const { execute, finishes, provider } = serializedExecute();
             const service = new AgentService('https://api.example.com', provider);
@@ -797,6 +816,35 @@ describe('AgentService run reattach', () => {
             expect(callbacks.onUndeliveredActions).toHaveBeenCalledWith({
                 runId: RUN_ID,
                 actions: [{ actionId: 'a1', resultData: {}, executed: expect.objectContaining({ actionId: 'a1' }) }],
+            });
+        });
+
+        it('reports an applied action at once though the action after it never settles, and that one once it does', async () => {
+            const { execute, finishes, provider } = serializedExecute();
+            const service = new AgentService('https://api.example.com', provider);
+            const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
+            const first = await startRun(service, callbacks);
+            first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
+            first.emitMessage({ event: 'agent_action_execute', request_id: 'req-2', action_id: 'a2' });
+            await flush();
+            finishes[0](applied('req-1'));
+            await flush();
+            expect(execute).toHaveBeenCalledTimes(2);
+            first.emitClose(1006);
+            const { socket: second } = await reattach(service);
+            second.emitMessage({ event: 'reattach_unavailable', run_id: RUN_ID, reason: 'bad_token' });
+            await flush();
+
+            expect(callbacks.onUndeliveredActions).toHaveBeenCalledExactlyOnceWith({
+                runId: RUN_ID,
+                actions: [{ actionId: 'a1', resultData: {}, executed: expect.objectContaining({ actionId: 'a1' }) }],
+            });
+
+            finishes[1](applied('req-2'));
+            await flush();
+            expect(callbacks.onUndeliveredActions).toHaveBeenLastCalledWith({
+                runId: RUN_ID,
+                actions: [{ actionId: 'a2', resultData: {}, executed: expect.objectContaining({ actionId: 'a2' }) }],
             });
         });
 
@@ -821,22 +869,26 @@ describe('AgentService run reattach', () => {
             });
         });
 
-        it('does not report an applied action when the client closes on purpose', async () => {
+        it.each([
+            ['while the run reconnects', true],
+            ['while the run is connected', false],
+        ])('reports an applied action whose result the server never confirmed when the client closes on purpose %s', async (_name, dropFirst) => {
             const { finishes, provider } = serializedExecute();
             const service = new AgentService('https://api.example.com', provider);
             const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
             const first = await startRun(service, callbacks);
             first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
             await flush();
-            first.emitClose(1006);
+            if (dropFirst) first.emitClose(1006);
+            // E.g. Stop, sign-out or a library exclusion, while the write is still being applied.
+            service.close();
             finishes[0](applied('req-1'));
             await flush();
 
-            // E.g. sign-out or a library exclusion.
-            service.close();
-            await flush();
-
-            expect(callbacks.onUndeliveredActions).not.toHaveBeenCalled();
+            expect(callbacks.onUndeliveredActions).toHaveBeenCalledExactlyOnceWith({
+                runId: RUN_ID,
+                actions: [expect.objectContaining({ actionId: 'a1' })],
+            });
         });
 
         it('does not report an action whose result the server confirmed', async () => {
@@ -863,7 +915,21 @@ describe('AgentService run reattach', () => {
             expect(callbacks.onUndeliveredActions).not.toHaveBeenCalled();
         });
 
-        it('does not report an action that failed or a run that finished', async () => {
+        /** How a run can end, as the transport sees it. */
+        const endings: Array<[string, (service: AgentService, socket: any) => void]> = [
+            ['done', (service, socket) => { socket.emitMessage({ event: 'done', seq: 3 }); service.close(); }],
+            ['an error, then done (a Stop)', (service, socket) => {
+                socket.emitMessage({ event: 'error', type: 'canceled', message: 'Stopped', seq: 3 });
+                socket.emitMessage({ event: 'done', seq: 4 });
+                service.close();
+            }],
+            ['a deliberate close (Stop, sign-out, a library exclusion, the session ending)', (service) => service.close()],
+        ];
+
+        it.each(endings.flatMap(([name, end]) => [
+            [name, 'before', end] as const,
+            [name, 'after', end] as const,
+        ]))('reports an applied write whose result the server never confirmed when the run ends with %s, the write settling %s', async (_name, settles, end) => {
             const { finishes, provider } = serializedExecute();
             const service = new AgentService('https://api.example.com', provider);
             const callbacks = createCallbacks({ onUndeliveredActions: vi.fn() });
@@ -871,17 +937,19 @@ describe('AgentService run reattach', () => {
             first.emitMessage({ event: 'agent_action_execute', request_id: 'req-1', action_id: 'a1' });
             first.emitMessage({ event: 'agent_action_execute', request_id: 'req-2', action_id: 'a2' });
             await flush();
+            // One write fails; it changed nothing, so it is never reported.
             finishes[0]({ type: 'agent_action_execute_response', request_id: 'req-1', success: false });
             await flush();
-            finishes[1](applied('req-2'));
-            first.emitMessage({ event: 'done', seq: 2 });
+            if (settles === 'before') finishes[1](applied('req-2'));
+            await flush();
+            end(service, first);
+            if (settles === 'after') finishes[1](applied('req-2'));
             await flush();
 
-            service.close();
-            await flush();
-
-            expect(callbacks.onDone).toHaveBeenCalled();
-            expect(callbacks.onUndeliveredActions).not.toHaveBeenCalled();
+            expect(callbacks.onUndeliveredActions).toHaveBeenCalledExactlyOnceWith({
+                runId: RUN_ID,
+                actions: [expect.objectContaining({ actionId: 'a2' })],
+            });
         });
     });
 
@@ -1040,64 +1108,6 @@ describe('AgentService run reattach', () => {
         expect(service.isConnected()).toBe(false);
     });
 
-    it('leaves a reconnecting run to the server without cancelling it', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        expect(service.canLeaveRun(RUN_ID)).toBe(true);
-
-        // A reattach socket is already open when the user leaves the chat.
-        const loop = reattachWithRetry({
-            service,
-            runId: RUN_ID,
-            isStillWanted: () => true,
-            sleep: () => Promise.resolve(),
-        });
-        const second = await acceptNextSocket(READY_WITH_REATTACH);
-
-        expect(service.leaveRun(RUN_ID)).toBe(true);
-        await loop;
-
-        // Closed as a lost connection, so the server holds the run instead of
-        // ending it, and no cancel is sent.
-        expect(second.close).toHaveBeenCalledWith(4000, expect.any(String));
-        expect(second.sentOfType('cancel')).toHaveLength(0);
-        expect(service.isReattaching(RUN_ID)).toBe(false);
-        expect(callbacks.onReattachFailed).not.toHaveBeenCalled();
-        // Nothing is waited for by the next chat.
-        expect(service.cancelHandoff()).toBeNull();
-        await vi.advanceTimersByTimeAsync(120_000);
-        expect(callbacks.onReattachFailed).not.toHaveBeenCalled();
-    });
-
-    it('does not leave a run the user stopped while it reconnects', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        await service.cancel();
-
-        expect(service.canLeaveRun(RUN_ID)).toBe(false);
-        expect(service.leaveRun(RUN_ID)).toBe(false);
-        expect(service.isReattaching(RUN_ID)).toBe(true);
-    });
-
-    it('lets go of a run reattached after the user chose to leave it', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        const { socket: second } = await reattach(service);
-        second.emitMessage({ event: 'reattached', run_id: RUN_ID, last_seq: 1, replayed: 0 });
-        await flush();
-        expect(service.canLeaveRun(RUN_ID)).toBe(false);
-
-        expect(service.leaveRun(RUN_ID)).toBe(true);
-        expect(second.close).toHaveBeenCalledWith(4000, expect.any(String));
-        expect(second.sentOfType('cancel')).toHaveLength(0);
-    });
-
     it('waits a bounded time for a stopped run, then warns the run that replaced it', async () => {
         const service = new AgentService('https://api.example.com', {});
         const callbacks = createCallbacks();
@@ -1184,18 +1194,6 @@ describe('AgentService run reattach', () => {
         await next;
         expect(nextCallbacks.onPreviousRunNotStopped).not.toHaveBeenCalled();
         // The stopped run is still being reached to deliver its cancel.
-        expect(service.isReattaching(RUN_ID)).toBe(true);
-    });
-
-    it('does not leave a run holding an answer the user gave while it reconnects', async () => {
-        const service = new AgentService('https://api.example.com', {});
-        const callbacks = createCallbacks();
-        const first = await startRun(service, callbacks);
-        first.emitClose(1006);
-        expect(service.sendApprovalResponse('action-1', true)).toBe(true);
-
-        expect(service.canLeaveRun(RUN_ID)).toBe(false);
-        expect(service.leaveRun(RUN_ID)).toBe(false);
         expect(service.isReattaching(RUN_ID)).toBe(true);
     });
 

@@ -1,13 +1,14 @@
 import React from 'react';
 import HistoryRow, { type HistoryRowAction, type HistoryRowDensity } from '@beaver/agent-ui/primitives/HistoryRow';
 import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
+import type { RenameField } from '../../hooks/useRenameField';
 import type { ThreadData } from '../../atoms/threads';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
-import { awaitingInputLabel } from '../../../src/services/threads/awaitingInput';
+import { useThreadRowMarks } from '../../atoms/runActivity';
 import { formatCompactTime } from '../../utils/formatCompactTime';
 import { formatTimeAgo } from '../../utils/formatTimeAgo';
 import { highlightMatch } from '../../utils/highlightMatch';
-import AwaitingInputDot from '../AwaitingInputDot';
+import ThreadRowMark from '../ThreadRowMark';
 import { DeleteIcon, EditIcon, PinIcon, PinOffIcon } from '../icons/icons';
 import {
     copyChatLinkMenuItem,
@@ -42,6 +43,7 @@ export interface ChatHistoryRowProps {
     /** Created in another Zotero profile (only listed while showing all profiles). */
     isForeign?: boolean;
     /** This row's title is being renamed. */
+    renameField?: RenameField;
     renaming: boolean;
     onSelect: (thread: ThreadData) => void;
     onTogglePin: (thread: ThreadData) => void;
@@ -61,6 +63,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
     pinPending,
     inWindow = false,
     isForeign = false,
+    renameField,
     renaming,
     onSelect,
     onTogglePin,
@@ -71,7 +74,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
 }) => {
     const surfaceWindow = useSurfaceWindow();
     const name = thread.name || UNNAMED_CHAT;
-    const awaiting = thread.awaitingInput ? awaitingInputLabel(thread.awaitingInput).toLowerCase() : null;
+    const { status, unseen, words, attention } = useThreadRowMarks(thread);
 
     // The nav density has no age on the row: its date headings carry it.
     const age = density === 'compact' ? formatCompactTime(thread.updatedAt)
@@ -81,12 +84,16 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
         name,
         age,
         thread.isPinned && density !== 'nav' ? 'pinned' : null,
-        awaiting,
+        ...words,
         isForeign ? FOREIGN_THREAD_TITLE : null,
     ].filter(Boolean).join(', ');
 
+    const beginRename = () => {
+        renameField?.begin(name);
+        onStartRename(thread);
+    };
     const menuItems = (): MenuItem[] => [
-        renameChatMenuItem(() => onStartRename(thread)),
+        renameChatMenuItem(beginRename),
         pinChatMenuItem(thread.isPinned, () => onTogglePin(thread), pinPending),
         menuDivider('chat-row-open-divider'),
         ...(!inWindow ? [openChatInWindowMenuItem(() => openChatInBeaverWindow(thread.id, surfaceWindow))] : []),
@@ -97,7 +104,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
 
     const quickActions: HistoryRowAction[] | undefined = actions === 'inline' ? [
         { label: thread.isPinned ? 'Unpin chat' : 'Pin chat', icon: thread.isPinned ? PinOffIcon : PinIcon, onClick: () => onTogglePin(thread), loading: pinPending },
-        { label: 'Rename chat', icon: EditIcon, onClick: () => onStartRename(thread) },
+        { label: 'Rename chat', icon: EditIcon, onClick: beginRename },
         { label: 'Delete chat', icon: DeleteIcon, onClick: () => onDelete(thread), danger: true },
     ] : undefined;
 
@@ -107,7 +114,8 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
             name={name}
             nameContent={query ? highlightMatch(name, query) : undefined}
             ariaLabel={ariaLabel}
-            markers={thread.awaitingInput ? <AwaitingInputDot awaiting={thread.awaitingInput} /> : undefined}
+            className={attention ? 'thread-name-attention' : undefined}
+            markers={status || unseen ? <ThreadRowMark status={status} unseen={unseen} /> : undefined}
             meta={density === 'compact' ? age : undefined}
             secondary={density === 'detailed' ? (
                 <>
@@ -119,8 +127,8 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
             onOpen={() => onSelect(thread)}
             // Only where a click leaves the row in place: elsewhere it opens the
             // chat and the list goes away.
-            onStartRename={density === 'nav' ? () => onStartRename(thread) : undefined}
-            rename={renaming ? { onCommit: next => onRename(thread, next), onCancel: onCancelRename } : null}
+            onStartRename={density === 'nav' ? beginRename : undefined}
+            rename={renaming ? { field: renameField, onCommit: next => onRename(thread, next), onCancel: onCancelRename } : null}
             menuItems={menuItems}
             menuLabel={`Actions for ${name}`}
             quickActions={quickActions}

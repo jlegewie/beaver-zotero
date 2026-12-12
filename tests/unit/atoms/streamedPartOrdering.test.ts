@@ -11,6 +11,7 @@ import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
  * because an urgent change applied it, not because time passed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
 const { mockSupabase, processToolReturnResults } = vi.hoisted(() => ({
     processToolReturnResults: vi.fn(),
@@ -76,7 +77,6 @@ import { isWSReadyAtom } from '../../../src/services/agentRuns/runEngine';
 import { abandonActiveRunLocallyAtom, createWSCallbacks } from '../../../react/atoms/agentRunAtoms';
 import { store } from '../../../react/store';
 import { flushRunProjection } from '../../../react/runtime/windowRunSession';
-import { chatStore } from '../../helpers/runSession';
 
 /** A window whose animation frames never run. */
 const frozenWindow = {
@@ -117,7 +117,7 @@ describe('streamed parts and the other WebSocket callbacks', () => {
     let callbacks: ReturnType<typeof createWSCallbacks>;
 
     beforeEach(() => {
-        callbacks = createWSCallbacks(chatStore().set);
+        callbacks = createWSCallbacks(chatStore().set, shownSession());
         vi.mocked(Zotero.getMainWindow).mockReturnValue(frozenWindow as unknown as Window);
         chatStore().set(threadRunsAtom, []);
         chatStore().set(activeRunAtom, streamingRun());
@@ -223,20 +223,22 @@ describe('WebSocket account lifetime', () => {
             set(activeRunAtom, null);
         });
         const set = vi.fn();
-        const callbacks = createWSCallbacks(set as any);
+        const callbacks = createWSCallbacks(set as any, shownSession());
         const pending = callbacks.onToolReturn({run_id: 'run-1', part: {part_kind: 'tool-return'}} as any);
         generation++;
         resume();
         await expect(pending).rejects.toMatchObject({code: 'ACCOUNT_CHANGED'});
         expect(set).not.toHaveBeenCalled();
     });
-    it('rejects every stale callback even if the run never emitted an error', async () => {
+    it('rejects every stale callback even if the run never emitted an error, except the report of writes Zotero applied', async () => {
         let generation = 1;
         setCredentialAdapter({auth: mockSupabase.auth as any, getGeneration: () => generation});
         const set = vi.fn();
-        const callbacks = createWSCallbacks(set as any);
+        const callbacks = createWSCallbacks(set as any, shownSession());
         generation++;
-        for (const callback of Object.values(callbacks)) {
+        for (const [name, callback] of Object.entries(callbacks)) {
+            // Filed under the user who ran them, whoever is signed in now.
+            if (name === 'onUndeliveredActions') continue;
             if (typeof callback === 'function') await callback({});
         }
         expect(set).not.toHaveBeenCalled();

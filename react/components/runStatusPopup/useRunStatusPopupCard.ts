@@ -4,61 +4,22 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import type { AgentRun, ToolCallPart } from '@beaver/agent-core/agents/types';
+import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { isRunActive } from '@beaver/agent-core/agents/types';
 import {
     activeRunAtom,
-    allRunsAtom,
     currentThreadNameAtom,
     lastRunSummaryAtom,
     resumeChainAtom,
-    toolResultsMapAtom,
-    wsRetryAtom,
 } from '@beaver/agent-core/run-state/atoms';
-import { getToolCallLabel, type ToolCallLabelEnrich } from '@beaver/agent-core/run-state/toolLabels';
-import { runStatusText } from '@beaver/agent-core/run-state/runStatusCopy';
 import { getRunErrorTitle, stripRunErrorTypePrefix } from '@beaver/agent-core/run-state/runErrorCopy';
-import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
-import { pendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
-import {
-    pendingCreditConfirmationsAtom,
-    type PendingCreditConfirmation,
-} from '@beaver/agent-core/run-state/pendingCreditConfirmations';
-import { pendingQuestionsAtom, type PendingQuestion } from '@beaver/agent-core/run-state/pendingQuestions';
-import type { AskUserQuestionAnswer } from '@beaver/agent-core/protocol/agentProtocol';
-import type { PendingApproval } from '@beaver/agent-ui/host';
-import { pendingApprovalsAtom } from '../../agents/agentActions';
-import { useStopRun } from '../../hooks/useStopRun';
-import { useVisibleReconnect } from '../../hooks/useVisibleReconnect';
+import { isUndoable } from '@beaver/agent-core/agents/agentActionTypes';
 import { useReattachResolutionView } from '../agentRuns/RunResolutionNotices';
 import { REATTACH_CHECKING_SHORT, REATTACH_STILL_RUNNING_SHORT } from '@beaver/agent-core/transport/connectionFailure';
-import {
-    answerPendingApprovalsAtom,
-    approvalVerdictInFlightAtom,
-    autoReplacementPendingRunIdsAtom,
-    beginApprovalVerdictAtom,
-    findToolCallName,
-    isRunReconnectingAtom,
-    releaseApprovalVerdictAtom,
-    sendAskUserQuestionResponseAtom,
-    sendCreditConfirmationResponseAtom,
-    setRunPermissionModeAtom,
-} from '../../atoms/agentRunAtoms';
-import {
-    getPendingApprovalIdsCoveredByFullAccess,
-    isFullAccessGrantedForRun,
-    runApprovalPolicyAtom,
-} from '../../../src/services/agentRuns/runApprovalPolicy';
-import { isSidebarVisibleAtom } from '../../atoms/ui';
-import { jobWaitAtom, type JobWait } from '../../../src/services/agentRuns/jobWait';
-import { chatFillsAtom } from '@beaver/agent-core/run-state/tableChatFills';
-import {
-    fillStateFromSnapshot,
-    jobCallFillState,
-    openJobCallsAtom,
-    tableCallLine,
-    tableCallText,
-} from '@beaver/agent-core/run-state/jobCalls';
+import { useStopRun } from '../../hooks/useStopRun';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
+import { isSidebarVisibleAtom, isThreadListViewAtom } from '../../atoms/ui';
+import { store } from '../../store';
 import { setAnnotationPanelStateAtom, setToolExpandedAtom } from '../../atoms/messageUIState';
 import {
     dismissRunStatusPopupCardAtom,
@@ -67,14 +28,11 @@ import {
     runStatusPopupEnabledAtom,
     runStatusPopupPreviewAtom,
     type RunStatusPopupPreview,
+    type RunStatusPopupPreviewCard,
 } from '../../atoms/runStatusPopup';
 import { eventManager } from '../../events/eventManager';
-import { useBatchApprovalSubmit } from '../input/BatchApprovalPanel';
-import { resolveToolCallLabelEnrich } from '../../utils/toolCallLabelEnrich';
 import { openNoteByKey } from '../../utils/sourceUtils';
-import { resolveItemReference, resolveLibraryRef } from '../../../src/utils/libraryIdentity';
-import { shortItemTitle } from '../../../src/utils/zoteroUtils';
-import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
+import { resolveLibraryRef } from '../../../src/utils/libraryIdentity';
 import { getActionLabel, getActionTitle } from '../../host/zotero/components/agentActionViewHelpers';
 import {
     getChangesCardHeading,
@@ -86,33 +44,40 @@ import { useArtifactRows, useChangesRows } from '../../host/zotero/components/re
 import { useImportActions } from '../../host/zotero/components/importCard/useImportActions';
 import { countImports, importCardHeading } from '../../host/zotero/components/importCard/importCardRows';
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
+import { previewBackgroundCard } from './runStatusStack';
+import { unseenLabel } from '../../atoms/runActivity';
+import { useLiveRunCard, type ChatCardSource } from './useLiveRunCard';
 import {
-    deriveRunActivity,
-    describePendingApprovals,
     MAX_COMPLETED_ARTIFACTS,
-    MAX_STACK_DEPTH,
+    tableReviewLabel,
     threadDisplayName,
+    type CompletedCard,
     type RunStatusArtifact,
     type RunStatusPopupCard,
 } from './runStatusPopupModel';
 
 const EMPTY_RUN_IDS: string[] = [];
 
-/** Opens Beaver on the thread the card describes — today always the open one. */
-function openBeaver(): void {
-    eventManager.dispatch('toggleChat', { forceOpen: true });
+/**
+ * Opens Beaver on the thread the card describes, the one the sidebar shows:
+ * on the chat itself, not its history, with the message box as the user left
+ * it, as another chat's card opens that chat.
+ */
+export function openShownChat(): void {
+    eventManager.dispatch('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+    store.set(isThreadListViewAtom, false);
 }
 
 /**
  * Records a run that finished while the sidebar was closed, so the completed
  * card can report it, and forgets it as soon as the sidebar is open or
- * another run has taken the thread over. A run that parked while this window
- * waits on its fill has not finished: the resume that continues it does.
+ * another run has taken the thread over. A run that parked has not finished:
+ * it waits on the user (the stack's waiting card says so) or on a fill, and
+ * the resume that continues it finishes the response.
  */
 function useCompletionTracking(): void {
     const summary = useAtomValue(lastRunSummaryAtom);
     const isSidebarVisible = useAtomValue(isSidebarVisibleAtom);
-    const waitedRunId = useAtomValue(jobWaitAtom)?.runId ?? null;
     const setCompletion = useSetAtom(runStatusPopupCompletionAtom);
     const previousRef = useRef(summary);
 
@@ -129,204 +94,22 @@ function useCompletionTracking(): void {
             setCompletion(null);
         }
         const wasLive = previous?.id === summary.id && isRunActive(previous);
-        // A run that parked on the fill this window waits on has not finished;
-        // one whose fill returned within the live wait has.
-        const parkedOnFill = waitedRunId === summary.id && summary.status === 'parked';
-        if (wasLive && !isRunActive(summary) && !isSidebarVisible && !parkedOnFill) {
+        // A run whose fill returned within the live wait has finished.
+        const ended = !isRunActive(summary) && summary.status !== 'parked';
+        if (wasLive && ended && !isSidebarVisible) {
             setCompletion({ runId: summary.id, completedAt: Date.now() });
         }
-    }, [summary, isSidebarVisible, setCompletion, waitedRunId]);
+    }, [summary, isSidebarVisible, setCompletion]);
 
     useEffect(() => {
         if (isSidebarVisible) setCompletion(null);
     }, [isSidebarVisible, setCompletion]);
 }
 
-/**
- * Host-resolved names for the running tool call's label, resolved the way the
- * in-stream tool-call row resolves them. Null until they arrive, or for a call
- * whose label needs none.
- */
-function useToolCallLabelEnrich(part: ToolCallPart | null): ToolCallLabelEnrich | null {
-    const [resolved, setResolved] = useState<{ id: string; enrich: ToolCallLabelEnrich | null }>({ id: '', enrich: null });
-    const toolCallId = part?.tool_call_id ?? null;
-    useEffect(() => {
-        if (!part || !toolCallId) return;
-        let cancelled = false;
-        void resolveToolCallLabelEnrich(part, null).then((enrich) => {
-            if (!cancelled) setResolved({ id: toolCallId, enrich });
-        });
-        return () => { cancelled = true; };
-        // The args are settled once the call has been issued, so its id is
-        // the whole identity.
-    }, [toolCallId]);
-    return toolCallId && resolved.id === toolCallId ? resolved.enrich : null;
-}
-
-/** The running card's second line: what the run is doing, or the wait it is in. */
-function useRunStatusLine(run: AgentRun | null): string {
-    const toolResults = useAtomValue(toolResultsMapAtom);
-    const retry = useAtomValue(wsRetryAtom);
-    const reconnect = useVisibleReconnect();
-    const activity = run ? deriveRunActivity(run, toolResults) : null;
-    const toolPart = activity?.kind === 'tool' ? activity.part : null;
-    const enrich = useToolCallLabelEnrich(toolPart);
-
-    let idleLabel = 'Thinking';
-    if (activity?.kind === 'generating') idleLabel = 'Generating';
-    if (toolPart) idleLabel = getToolCallLabel(toolPart, 'in_progress', { enrich });
-    // Live, but holding for a decision made on a card the popup does not draw.
-    if (run?.status === 'awaiting_deferred') idleLabel = 'Waiting for your review';
-
-    return runStatusText({
-        reconnect,
-        backendRetry: retry && run && retry.runId === run.id ? retry : null,
-        idleLabel,
-        compact: true,
-    });
-}
-
-const ITEM_TITLE_ACTION_TYPES = new Set([
-    'edit_metadata',
-    'edit_item',
-    'edit_note',
-    'edit_note_batch',
-    'create_highlight_annotations',
-    'create_note_annotations',
-]);
-
-/**
- * The title of what a single pending approval touches — the item's short
- * bibliographic name for the tools that edit one, else whatever the action
- * data names (a note title, a collection). Null while the item resolves.
- */
-function useSingleApprovalTitle(approval: PendingApproval | null): string | null {
-    const [itemTitle, setItemTitle] = useState<{ actionId: string; title: string | null }>({ actionId: '', title: null });
-    const actionId = approval?.actionId ?? null;
-    const needsItem = !!approval && ITEM_TITLE_ACTION_TYPES.has(approval.actionType);
-
-    useEffect(() => {
-        if (!approval || !actionId || !needsItem) return;
-        const data = approval.actionData ?? {};
-        const zoteroKey: string | undefined = data.resolved_ref?.zotero_key ?? data.zotero_key;
-        const libraryId: number | undefined = data.resolved_ref?.library_id ?? data.library_id;
-        const libraryRef: string | undefined = data.resolved_ref?.library_ref ?? data.library_ref;
-        if (!zoteroKey || (!libraryId && !libraryRef)) return;
-        let cancelled = false;
-        void (async () => {
-            const resolved = await resolveItemReference({ library_ref: libraryRef, library_id: libraryId, zotero_key: zoteroKey });
-            if (resolved.status !== 'found') return;
-            const title = await shortItemTitle(resolved.item);
-            if (!cancelled) setItemTitle({ actionId, title });
-        })();
-        return () => { cancelled = true; };
-    }, [actionId, needsItem]);
-
-    if (!approval) return null;
-    const resolvedTitle = itemTitle.actionId === approval.actionId ? itemTitle.title : null;
-    return getActionTitle(approval.actionType, approval.actionData, resolvedTitle, undefined);
-}
-
-interface ApprovalControls {
-    mode: RunPermissionMode;
-    pendingCoveredCount: number;
-    onDecide: (approved: boolean) => void;
-    onPermissionChange: (mode: RunPermissionMode) => void;
-    decideDisabled: boolean;
-}
-
-/**
- * The approval card's controls, bound the way the composer binds its own
- * Approve All: one verdict in flight at a time, the note diff preview torn
- * down before the answer goes out, and a full-access grant that answers every
- * covered card at once.
- */
-function useApprovalControls(runId: string | null, approvals: readonly PendingApproval[]): ApprovalControls {
-    const policy = useAtomValue(runApprovalPolicyAtom);
-    const isVerdictInFlight = useAtomValue(approvalVerdictInFlightAtom);
-    const isReconnecting = useAtomValue(isRunReconnectingAtom);
-    const beginVerdict = useSetAtom(beginApprovalVerdictAtom);
-    const releaseVerdict = useSetAtom(releaseApprovalVerdictAtom);
-    const answerPendingApprovals = useSetAtom(answerPendingApprovalsAtom);
-    const setRunPermissionMode = useSetAtom(setRunPermissionModeAtom);
-
-    const mode: RunPermissionMode = isFullAccessGrantedForRun(policy, runId) ? 'full_access' : 'ask';
-    const pendingCoveredCount = useMemo(
-        () => getPendingApprovalIdsCoveredByFullAccess(approvals).length,
-        [approvals],
-    );
-
-    const onDecide = useCallback((approved: boolean) => {
-        if (approvals.length === 0 || isReconnecting) return;
-        if (!beginVerdict()) return;
-        // Taken now: an approval arriving while the preview is torn down was
-        // not on the card the user answered.
-        const actionIds = approvals.map((approval) => approval.actionId);
-        void (async () => {
-            try {
-                await dismissActiveEditNotePreview();
-                answerPendingApprovals({ actionIds, approved });
-            } finally {
-                releaseVerdict();
-            }
-        })();
-    }, [approvals, isReconnecting, beginVerdict, releaseVerdict, answerPendingApprovals]);
-
-    const onPermissionChange = useCallback(async (next: RunPermissionMode) => {
-        if (!runId) return;
-        if (next !== 'full_access') {
-            setRunPermissionMode({ runId, fullAccess: false });
-            return;
-        }
-        // The grant is applied even when the teardown fails, as on the
-        // in-stream card: the user has decided.
-        try {
-            await dismissActiveEditNotePreview();
-        } finally {
-            setRunPermissionMode({ runId, fullAccess: true });
-        }
-    }, [runId, setRunPermissionMode]);
-
-    return {
-        mode,
-        pendingCoveredCount,
-        onDecide,
-        onPermissionChange,
-        // A verdict sent while the run reconnects would wait for the new socket.
-        decideDisabled: isVerdictInFlight || isReconnecting,
-    };
-}
-
-/** The question card's answers, sent the way the composer panel sends them. */
-function useQuestionControls(question: PendingQuestion | null) {
-    const sendResponse = useSetAtom(sendAskUserQuestionResponseAtom);
-    const questionId = question?.questionId ?? null;
-    const toolcallId = question?.toolcallId ?? null;
-    return useCallback((answers: AskUserQuestionAnswer[]) => {
-        if (!questionId || !toolcallId) return;
-        sendResponse({ questionId, toolcallId, answers, cancelled: false });
-    }, [questionId, toolcallId, sendResponse]);
-}
-
-/** The credit card's decision, one-shot per confirmation like the composer panel's. */
-function useCreditControls(confirmation: PendingCreditConfirmation | null) {
-    const sendResponse = useSetAtom(sendCreditConfirmationResponseAtom);
-    const isReconnecting = useAtomValue(isRunReconnectingAtom);
-    const [decidedId, setDecidedId] = useState<string | null>(null);
-    const confirmationId = confirmation?.confirmationId ?? null;
-    const onDecide = useCallback((approved: boolean) => {
-        if (!confirmationId || decidedId === confirmationId || isReconnecting) return;
-        setDecidedId(confirmationId);
-        sendResponse({ confirmationId, approved });
-    }, [confirmationId, decidedId, isReconnecting, sendResponse]);
-    return { onDecide, decideDisabled: (confirmationId !== null && decidedId === confirmationId) || isReconnecting };
-}
-
 /** The row's label and title, worded as the sidebar's artifacts list words them. */
 function describeArtifact(row: ReviewRow): { label: string; title: string | null } {
     const [first] = row.actions;
-    const isInEffect = row.actions.some((action) => action.status === 'applied'
-        || (action.status === 'error' && action.result_data != null));
+    const isInEffect = row.actions.some(isUndoable);
     return {
         label: getActionLabel(row.actionType, first.proposed_data, isInEffect),
         title: getActionTitle(row.actionType, first.proposed_data, null, row.actions),
@@ -402,27 +185,12 @@ function useDismissalReset(activeRunId: string | null): void {
 }
 
 /**
- * The fill this window waits on, as the popup shows it: the tool row's line
- * ("Fill Table: 45 of 150 items complete") as the activity, and the run
- * that parked on it, which reads as running. Null when the window waits on
- * nothing, or once the fill ended during a live run (the run moves on).
+ * The shown chat as its card reads it: the window's own store, and the
+ * session the window shows at the click.
  */
-function useJobWait(): { parkedRun: AgentRun | null; statusLine: string } | null {
-    const wait: JobWait | null = useAtomValue(jobWaitAtom);
-    const calls = useAtomValue(openJobCallsAtom);
-    const fills = useAtomValue(chatFillsAtom);
-    const runs = useAtomValue(allRunsAtom);
-    if (!wait) return null;
-    const call = calls.find((candidate) => candidate.tool_call_id === wait.toolCallId);
-    const fill = fills.get(wait.jobId);
-    const run = runs.find((candidate) => candidate.id === wait.runId) ?? null;
-    const parkedRun = call && run && !isRunActive(run) ? run : null;
-    if (!parkedRun && (!fill || fill.snapshot.state === 'done')) return null;
-    const title = call?.state?.title ?? fill?.snapshot.table.title ?? null;
-    const state = call ? jobCallFillState(fill?.snapshot) : fillStateFromSnapshot(fill!.snapshot);
-    // A fill runs under `create_table` as well as `fill_table`.
-    const toolName = call?.tool_name ?? findToolCallName(run, wait.toolCallId) ?? 'fill_table';
-    return { parkedRun, statusLine: tableCallText(tableCallLine(toolName, state, title)) };
+function useShownChatSource(): ChatCardSource {
+    const stop = useStopRun('RunStatusPopup');
+    return useMemo(() => ({ port: () => getSessionPort(), stop }), [stop]);
 }
 
 function useLiveCard(): RunStatusPopupCard | null {
@@ -431,48 +199,14 @@ function useLiveCard(): RunStatusPopupCard | null {
     const enabled = useAtomValue(runStatusPopupEnabledAtom);
     const dismissed = useAtomValue(runStatusPopupDismissedAtom);
     const dismiss = useSetAtom(dismissRunStatusPopupCardAtom);
-    const autoReplacementPendingRunIds = useAtomValue(autoReplacementPendingRunIdsAtom);
     const activeRun = useAtomValue(activeRunAtom);
     useDismissalReset(activeRun?.id ?? null);
     const threadName = useAtomValue(currentThreadNameAtom);
-    const pendingApprovals = useAtomValue(pendingApprovalsAtom);
-    const batchApprovals = useAtomValue(pendingBatchApprovalsAtom);
-    const tableCards = useAtomValue(pendingTableCardsAtom);
-    const creditConfirmations = useAtomValue(pendingCreditConfirmationsAtom);
-    const questions = useAtomValue(pendingQuestionsAtom);
     const completion = useAtomValue(runStatusPopupCompletionAtom);
     const setCompletion = useSetAtom(runStatusPopupCompletionAtom);
+    const live = useLiveRunCard(useShownChatSource(), { onOpen: openShownChat, onDismiss: dismiss });
+    const isLive = live !== null;
 
-    // A failed run the client is already replacing is not finished, and its
-    // error is about to be undone: the sidebar shows it as retrying, and so
-    // does the card.
-    const isAutoRetrying = !!activeRun && autoReplacementPendingRunIds.has(activeRun.id);
-    // A run parked on the fill this window waits on reads as running.
-    const jobWait = useJobWait();
-    const isLive = isRunActive(activeRun) || isAutoRetrying || !!jobWait?.parkedRun;
-    const liveRun = isRunActive(activeRun) || isAutoRetrying ? activeRun : jobWait?.parkedRun ?? null;
-    const approvals = useMemo(() => [...pendingApprovals.values()], [pendingApprovals]);
-    const batch = batchApprovals.values().next().value ?? null;
-    const tableCard = tableCards.values().next().value ?? null;
-    const credit = creditConfirmations.values().next().value ?? null;
-    const question = questions.values().next().value ?? null;
-
-    const statusLine = useRunStatusLine(liveRun);
-    // Decision cards stay up while the run's connection is recovered, held
-    // back the way the composer's are, and say why.
-    // The cards are held at once; the line appears once the reconnect has
-    // outlasted a blip.
-    const isReconnecting = useAtomValue(isRunReconnectingAtom);
-    const reconnect = useVisibleReconnect();
-    const reconnectingLine = isReconnecting && reconnect
-        ? runStatusText({ reconnect, backendRetry: null, idleLabel: '', compact: true })
-        : null;
-    const onStop = useStopRun('RunStatusPopup');
-    const singleTitle = useSingleApprovalTitle(approvals.length === 1 ? approvals[0] : null);
-    const approvalControls = useApprovalControls(liveRun?.id ?? null, approvals);
-    const creditControls = useCreditControls(credit);
-    const onSubmitQuestion = useQuestionControls(question);
-    const onSubmitBatch = useBatchApprovalSubmit(batch?.approvalId ?? null);
     const completed = useCompletedDetails(isLive ? null : completion?.runId ?? null);
     // A run whose reattach failed is reported as still being checked, the
     // way the sidebar shows it, rather than as failed.
@@ -485,99 +219,29 @@ function useLiveCard(): RunStatusPopupCard | null {
         if (completedRunId) {
             setPanelState({ key: `${completedRunId}:changes`, updates: { resultsVisible: true } });
         }
-        openBeaver();
+        openShownChat();
     }, [completedRunId, setPanelState]);
     // The import card keys its expansion by the answer's first run.
     const setToolExpanded = useSetAtom(setToolExpandedAtom);
     const importCardKey = completed.firstRunId;
     const onReviewImports = useCallback(() => {
         if (importCardKey) setToolExpanded({ key: `imports:${importCardKey}`, expanded: true });
-        openBeaver();
+        openShownChat();
     }, [importCardKey, setToolExpanded]);
 
     if (!enabled) return null;
+    if (live) return dismissed.has(live.signature) ? null : live.card;
 
-    // What the card is about, so closing it hides exactly that: the working
-    // state of this run, this set of approvals, this confirmation. Anything
-    // else the run has to say afterwards gets a fresh card.
     // A failed reattach still being checked is a passing state of its own:
     // closing it keeps the completion record, so the outcome still gets a card.
-    const resolving = !liveRun && completion !== null
-        && completed.run?.status === 'error' && resolutionView !== null;
-    const signature = liveRun
-        ? approvals.length > 0
-            ? `approval:${approvals.map((approval) => approval.actionId).sort().join(',')}`
-            : batch ? `batch:${batch.approvalId}`
-                : tableCard ? `table:${tableCard.card_id}`
-                : credit ? `credit:${credit.confirmationId}`
-                    : question ? `question:${question.questionId}`
-                        : `running:${liveRun.id}`
-        : resolving ? `resolving:${completion.runId}`
-            : completion ? `completed:${completion.runId}` : null;
+    const resolving = completion !== null && completed.run?.status === 'error' && resolutionView !== null;
+    const signature = resolving ? `resolving:${completion.runId}`
+        : completion ? `completed:${completion.runId}` : null;
     if (signature && dismissed.has(signature)) return null;
     const onDismiss = () => {
         if (signature) dismiss(signature);
-        if (!liveRun && !resolving) setCompletion(null);
+        if (!resolving) setCompletion(null);
     };
-
-    if (liveRun) {
-        const base = { runId: liveRun.id, threadName: threadDisplayName(threadName, liveRun), stackDepth: 0, onOpen: openBeaver, onDismiss };
-        if (approvals.length > 0) {
-            const summary = describePendingApprovals(approvals, singleTitle);
-            const plural = summary.count > 1;
-            return {
-                ...base,
-                kind: 'approval',
-                label: summary.label,
-                count: summary.count,
-                actionType: approvals.length === 1 ? approvals[0].actionType : null,
-                permission: summary.confirmOnly
-                    ? null
-                    : {
-                        mode: approvalControls.mode,
-                        pendingCoveredCount: approvalControls.pendingCoveredCount,
-                        onChange: approvalControls.onPermissionChange,
-                    },
-                approveLabel: summary.confirmOnly ? (plural ? 'Confirm All' : 'Confirm') : (plural ? 'Approve All' : 'Approve'),
-                rejectLabel: plural ? 'Reject All' : 'Reject',
-                onDecide: approvalControls.onDecide,
-                decideDisabled: approvalControls.decideDisabled,
-                reconnectingLine,
-            };
-        }
-        if (batch) {
-            return { ...base, kind: 'batch', approval: batch, onSubmit: onSubmitBatch, disabled: isReconnecting, onStop };
-        }
-        if (tableCard) {
-            // The card is edited in the sidebar; the popup only points there.
-            return {
-                ...base,
-                kind: 'running',
-                statusLine: tableCard.scope === 'fill' ? 'Review the proposed fill' : 'Review the proposed table',
-            };
-        }
-        if (credit) {
-            return {
-                ...base,
-                kind: 'credit',
-                title: credit.title,
-                message: credit.message,
-                approveLabel: credit.approveLabel,
-                declineLabel: credit.declineLabel,
-                onDecide: creditControls.onDecide,
-                decideDisabled: creditControls.decideDisabled,
-                reconnectingLine,
-            };
-        }
-        if (question) {
-            return { ...base, kind: 'question', question, onSubmit: onSubmitQuestion, disabled: isReconnecting };
-        }
-        return {
-            ...base,
-            kind: 'running',
-            statusLine: isAutoRetrying ? 'Retrying' : jobWait?.statusLine ?? statusLine,
-        };
-    }
 
     if (completion && completed.run) {
         const run = completed.run;
@@ -585,8 +249,7 @@ function useLiveCard(): RunStatusPopupCard | null {
             return {
                 runId: run.id,
                 threadName: threadDisplayName(threadName, run),
-                stackDepth: 0,
-                onOpen: openBeaver,
+                onOpen: openShownChat,
                 onDismiss,
                 kind: 'running',
                 statusLine: resolutionView === 'still_running' ? REATTACH_STILL_RUNNING_SHORT : REATTACH_CHECKING_SHORT,
@@ -596,15 +259,12 @@ function useLiveCard(): RunStatusPopupCard | null {
         return {
             runId: run.id,
             threadName: threadDisplayName(threadName, run),
-            stackDepth: 0,
-            onOpen: openBeaver,
+            onOpen: openShownChat,
             onDismiss,
             kind: 'completed',
             outcome,
             // The same title the run error display puts on its header.
-            detail: outcome === 'error'
-                ? getRunErrorTitle(run.error?.type)
-                : outcome === 'canceled' ? 'Response was interrupted' : null,
+            detail: endedDetail(outcome, run.error?.type),
             errorMessage: outcome === 'error'
                 ? stripRunErrorTypePrefix(run.error?.message ?? '', run.error?.type)
                 : undefined,
@@ -620,24 +280,44 @@ function useLiveCard(): RunStatusPopupCard | null {
     return null;
 }
 
+/**
+ * How a response ended, in the words another chat's card uses for it, or the
+ * run error display's title for an error.
+ */
+function endedDetail(outcome: CompletedCard['outcome'], errorType: string | undefined): string {
+    if (outcome === 'error') return getRunErrorTitle(errorType);
+    return unseenLabel(outcome === 'canceled' ? 'interrupted' : 'finished');
+}
+
 /** A card built from the dev preview; its decisions only clear the preview. */
 function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCard | null {
     const setPreview = useSetAtom(runStatusPopupPreviewAtom);
     const [mode, setMode] = useState<RunPermissionMode>('ask');
     const clear = useCallback(() => setPreview(null), [setPreview]);
     useEffect(() => { setMode('ask'); }, [preview]);
+    return preview ? previewCard(preview, { clear, mode, setMode }) : null;
+}
 
-    if (!preview) return null;
+/**
+ * The card a dev preview draws, in front or behind (`previewStack`). Its
+ * decisions and its close only call `clear`; its permission menu keeps
+ * `mode`.
+ */
+export function previewCard(
+    preview: RunStatusPopupPreviewCard,
+    { clear, mode, setMode }: { clear: () => void; mode: RunPermissionMode; setMode: (mode: RunPermissionMode) => void },
+): RunStatusPopupCard {
     const base = {
         runId: 'preview-run',
         threadName: preview.threadName ?? 'Summarize Legewie et al. 2024 on neighborhood effects',
-        stackDepth: Math.min(Math.max(preview.stackDepth ?? 0, 0), MAX_STACK_DEPTH),
-        onOpen: openBeaver,
+        onOpen: openShownChat,
         onDismiss: clear,
     };
     switch (preview.kind) {
         case 'running':
             return { ...base, kind: 'running', statusLine: preview.statusLine ?? 'Reading Smith 2020, p. 5-10' };
+        case 'table':
+            return { ...base, kind: 'table', label: tableReviewLabel(preview.scope ?? 'create', preview.title ?? 'Methods by paper') };
         case 'approval': {
             const count = preview.count ?? 1;
             const plural = count > 1;
@@ -721,9 +401,7 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
                 ...base,
                 kind: 'completed',
                 outcome: preview.outcome ?? 'completed',
-                detail: preview.outcome === 'error'
-                    ? getRunErrorTitle(preview.errorType)
-                    : preview.outcome === 'canceled' ? 'Response was interrupted' : null,
+                detail: endedDetail(preview.outcome ?? 'completed', preview.errorType),
                 artifacts: (preview.artifacts ?? ['Summary: Smith 2014']).map((title, index) => ({
                     key: `preview-${index}`,
                     actionType: 'create_note',
@@ -733,10 +411,12 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
                 })),
                 hiddenArtifactCount: 0,
                 changes: preview.changes === undefined ? '2 applied, 1 pending' : preview.changes,
-                onReviewChanges: openBeaver,
+                onReviewChanges: openShownChat,
                 imports: preview.imports ?? null,
-                onReviewImports: openBeaver,
+                onReviewImports: openShownChat,
             };
+        case 'background':
+            return previewBackgroundCard(preview, base);
     }
 }
 

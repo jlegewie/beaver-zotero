@@ -817,10 +817,11 @@ describe('undoAgentActionAtom', () => {
     it('leaves the executable payload untouched', async () => {
         const { createStore } = await import('jotai');
         const { threadAgentActionsAtom, undoAgentActionAtom } = await import(
-            '../../../react/agents/agentActions'
+            '../../../src/services/agentRuns/chatAgentActions'
         );
 
-        const store = createStore();
+        const { openChatSession } = await import('../../helpers/windowRunSession');
+        const store = openChatSession().store;
         const before = appliedEdit().proposed_data;
         store.set(threadAgentActionsAtom, [appliedEdit()]);
         store.set(undoAgentActionAtom, 'action-1');

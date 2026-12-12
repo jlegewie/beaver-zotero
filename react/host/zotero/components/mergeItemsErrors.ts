@@ -1,4 +1,4 @@
-import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { errorKeepsChange, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { formatFieldName } from '../../../utils/fieldLabels';
 import { isUnconfirmedAction } from './reviewChangeRows';
 
@@ -15,11 +15,6 @@ import { isUnconfirmedAction } from './reviewChangeRows';
 function errorCode(action: AgentAction): string | undefined {
     const code = (action.error_details as Record<string, unknown> | undefined)?.error_code;
     return typeof code === 'string' ? code : undefined;
-}
-
-/** A failed undo leaves the merge in place: the action still carries its result. */
-export function isFailedMergeUndo(action: AgentAction): boolean {
-    return action.status === 'error' && action.result_data != null;
 }
 
 /**
@@ -119,7 +114,7 @@ export function mergeErrorLine(action: AgentAction | undefined): string | null {
     // A retained result proves the merge landed, not which operation failed: a
     // merge whose acknowledgement failed looks the same as a failed undo. Only
     // errors raised by the undo itself are reported as one.
-    const lead = !isFailedMergeUndo(action)
+    const lead = !errorKeepsChange(action)
         ? 'Not merged'
         : isUndoError(action)
           ? 'Undo not applied'

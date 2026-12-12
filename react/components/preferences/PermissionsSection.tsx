@@ -8,17 +8,9 @@ import { getPref, setPref } from "../../../src/utils/prefs";
 const PermissionsSection: React.FC = () => {
 
     // --- Atoms: Permissions ---
-    const [autoApplyAnnotations, setAutoApplyAnnotations] = usePreference(() => getPref('autoApplyAnnotations'));
     const [enableSystemNotifications, setEnableSystemNotifications] = usePreference(() => getPref('enableSystemNotifications'));
     const [enableResponseCompleteNotifications, setEnableResponseCompleteNotifications] = usePreference(() => getPref('enableResponseCompleteNotifications'));
     const [accessRemoteFiles, setAccessRemoteFiles] = usePreference(() => getPref('accessRemoteFiles'));
-
-    // --- Handle Auto-Apply Annotations Toggle ---
-    const handleAutoApplyAnnotationsToggle = useCallback(() => {
-        const newValue = !autoApplyAnnotations;
-        setPref('autoApplyAnnotations', newValue);
-        setAutoApplyAnnotations(newValue);
-    }, [autoApplyAnnotations]);
 
     // --- Handle System Notifications Toggle ---
     const handleEnableSystemNotificationsToggle = useCallback(() => {
@@ -136,24 +128,6 @@ const PermissionsSection: React.FC = () => {
                             type="checkbox"
                             checked={enableResponseCompleteNotifications}
                             onChange={handleEnableResponseCompleteNotificationsToggle}
-                            onClick={(e) => e.stopPropagation()}
-                            style={{ cursor: 'pointer', margin: 0 }}
-                        />
-                    }
-                />
-            </SettingsGroup>
-
-            <SectionLabel>Auto-Apply</SectionLabel>
-            <SettingsGroup>
-                <SettingsRow
-                    title="Auto-Apply Annotations"
-                    description="Automatically apply annotations to PDFs when created by the agent (only when PDF is open)"
-                    onClick={handleAutoApplyAnnotationsToggle}
-                    control={
-                        <input
-                            type="checkbox"
-                            checked={autoApplyAnnotations}
-                            onChange={handleAutoApplyAnnotationsToggle}
                             onClick={(e) => e.stopPropagation()}
                             style={{ cursor: 'pointer', margin: 0 }}
                         />

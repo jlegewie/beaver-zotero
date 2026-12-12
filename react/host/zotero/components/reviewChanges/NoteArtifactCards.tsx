@@ -14,7 +14,7 @@ import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { fileExportFormatMenuItems } from '../../../../utils/fileExportFeedback';
 import { useFileExport } from '../../../../hooks/useFileExport';
 import { exportNoteToFile } from '../../fileExport';
-import { applyAgentActionsAtom, inFlightAgentActionIdsAtom, rejectAgentActionsAtom } from '../../agentActionExecution';
+import { applyAgentActionsAtom, agentActionsInProgressAtom, rejectAgentActionsAtom } from '../../agentActionExecution';
 import { getExportNoteTarget, type NoteEditSummary, type OpenNoteTarget, type ReviewRow } from '../reviewChangeRows';
 import { countPendingNoteEdits } from './useRunActionRows';
 import { createdNoteCard, editedNoteCondition } from './runArtifacts';
@@ -43,7 +43,7 @@ export const CreatedNoteCard: React.FC<{ row: ReviewRow }> = ({ row }) => {
     const card = createdNoteCard(row);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
-    const inFlight = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlight = useAtomValue(agentActionsInProgressAtom);
     const writing = row.actions.some((action) => inFlight.has(action.id));
     const [clicked, setClicked] = useState(false);
     const busy = clicked || writing;

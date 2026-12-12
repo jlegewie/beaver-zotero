@@ -53,6 +53,8 @@ export interface BeaverEvents {
             | 'copy-extract-fixture-command'
             | 'copy-ocr-fixture-command';
     };
+    /** Clear the separate window's history search and item filter. */
+    showAllChats: Record<string, never>;
     focusInput: Record<string, never>;
     /**
      * Put a request in the chat input, after what the user wrote, and focus

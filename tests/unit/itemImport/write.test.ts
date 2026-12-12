@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
     // import proposals and record files
     fetchImportProposal: vi.fn(),
     scheduleAttachInOrderTask: vi.fn(),
+    findExistingItems: vi.fn(),
     // standalone library attachments
     findStandaloneAttachment: vi.fn(),
     moveUnderParent: vi.fn(),
@@ -64,6 +65,7 @@ vi.mock('../../../src/services/itemImport/resolveUrl', () => ({
     landedOnBlockedHost: mocks.landedOnBlockedHost,
 }));
 vi.mock('../../../src/services/itemImport/duplicates', () => ({
+    findExistingItems: mocks.findExistingItems,
     WEB_CONTENT_ITEM_TYPES: new Set(['webpage', 'blogPost', 'forumPost', 'newspaperArticle', 'magazineArticle', 'encyclopediaArticle', 'presentation']),
 }));
 vi.mock('../../../src/utils/backgroundTasks', () => ({
@@ -181,6 +183,7 @@ beforeEach(() => {
     mocks.withTimeout.mockImplementation(async (work: Promise<unknown>) => work);
     mocks.coordinateLibraryMutation.mockImplementation(async (work: () => Promise<unknown>) => work());
     mocks.isPdfDocument.mockReturnValue(false);
+    mocks.findExistingItems.mockResolvedValue(new Map());
 
     Z.Beaver = {
         libraryScopeInitialized: true,
@@ -1013,6 +1016,48 @@ describe('writeImportItem pending resolution (citation-derived actions)', () => 
     it('fails with resolution_failed when resolution returns nothing', async () => {
         mocks.resolveImportItems.mockResolvedValue([]);
         await expect(writeImportItem(pending())).rejects.toMatchObject({ code: 'resolution_failed' });
+    });
+});
+
+describe('writeImportItem duplicate check for resolved proposals', () => {
+    it('throws already_in_library when the work was added after it was proposed, and writes nothing', async () => {
+        const existing = { library_id: 1, zotero_key: 'EXIST123' };
+        mocks.findExistingItems.mockResolvedValue(new Map([['item', existing]]));
+        const error = await writeImportItem(journal()).catch((caught) => caught);
+        expect(mocks.findExistingItems).toHaveBeenCalledWith([{ key: 'item', json: expect.objectContaining({ title: 'Paper' }) }], 1);
+        expect(error).toBeInstanceOf(ImportItemError);
+        expect(error).toMatchObject({ code: 'already_in_library', details: { existing_item: existing } });
+        expect(itemCtor).not.toHaveBeenCalled();
+    });
+
+    it('looks only in the library the import goes to', async () => {
+        mocks.resolveWriteTargetLibrary.mockReturnValue({ ok: true, libraryID: 7 });
+        Z.Beaver.searchableLibraryIds = [1, 7];
+        await writeImportItem(journal({ library_id: 7 }));
+        expect(mocks.findExistingItems).toHaveBeenCalledWith(expect.any(Array), 7);
+        expect(itemCtor).toHaveBeenCalled();
+    });
+
+    it('reports no match from a library excluded during the check', async () => {
+        mocks.findExistingItems.mockImplementation(async () => {
+            Z.Beaver.searchableLibraryIds = [];
+            return new Map([['item', { library_id: 1, zotero_key: 'EXIST123' }]]);
+        });
+        const error = await writeImportItem(journal()).catch((caught) => caught);
+        expect(error).toMatchObject({ code: 'library_not_searchable' });
+        expect(error.details).toBeUndefined();
+        expect(itemCtor).not.toHaveBeenCalled();
+    });
+
+    it('does not check a citation twice: resolution already did', async () => {
+        mocks.resolveImportItems.mockResolvedValue([{ key: 'W123', status: 'resolved', item: { itemType: 'journalArticle', title: 'Resolved' } }]);
+        await writeImportItem({
+            library_id: 1,
+            source: { kind: 'identifier', input: 'W123' },
+            pending_resolution: { identifier: { type: 'doi', value: '10.1/x' } },
+        } as ImportItemProposedData);
+        expect(mocks.findExistingItems).not.toHaveBeenCalled();
+        expect(itemCtor).toHaveBeenCalled();
     });
 });
 

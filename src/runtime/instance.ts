@@ -163,7 +163,6 @@ export class BeaverInstance {
         if (!runtime || runtime.status === 'closing') return false;
         runtime.status = 'closing';
         this.refreshContext();
-        Zotero.Beaver?.presence?.detach(runtime.id);
         for (const unsubscribe of this.subscriptions.get(runtime) ?? []) unsubscribe();
         this.subscriptions.delete(runtime);
         return true;
@@ -179,11 +178,17 @@ export class BeaverInstance {
         win.__beaverEventBus = null;
     }
 
-    addWindowCleanup(runtime: WindowRuntime, cleanup: () => void): void {
-        if (runtime.status === 'closing' || this.windows.get(runtime.hostWindow) !== runtime) { cleanup(); return; }
+    /**
+     * Run `cleanup` when the window detaches (at once if it is detaching
+     * already). Returns how to drop it again, for a cleanup that ran earlier
+     * by itself.
+     */
+    addWindowCleanup(runtime: WindowRuntime, cleanup: () => void): () => void {
+        if (runtime.status === 'closing' || this.windows.get(runtime.hostWindow) !== runtime) { cleanup(); return () => {}; }
         let subscriptions = this.subscriptions.get(runtime);
         if (!subscriptions) this.subscriptions.set(runtime, subscriptions = new Set());
         subscriptions.add(cleanup);
+        return () => { this.subscriptions.get(runtime)?.delete(cleanup); };
     }
 
     subscribeWindow(runtime: WindowRuntime, name: string, callback: (detail: any) => void): () => void {

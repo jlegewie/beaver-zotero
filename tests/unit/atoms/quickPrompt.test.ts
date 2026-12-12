@@ -55,7 +55,6 @@ import { currentReaderAttachmentAtom } from '../../../react/atoms/messageComposi
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import {
     closeQuickPromptAtom,
-    hasActiveWorkAtom,
     isQuickPromptOpenAtom,
     openQuickPromptAtom,
     quickPromptStateAtom,
@@ -105,32 +104,25 @@ describe('openQuickPromptAtom', () => {
     it('starts a fresh thread but keeps the draft, and leaves the chat list view', async () => {
         store.set(isThreadListViewAtom, true);
         await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).toHaveBeenCalledWith({ skipActiveRunConfirm: true, preserveDraft: true });
+        expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft: true });
         expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
         expect(store.get(isThreadListViewAtom)).toBe(false);
         expect(store.get(isQuickPromptOpenAtom)).toBe(true);
     });
 
-    it('shows the busy notice instead of touching a thread whose run is live', async () => {
-        store.set(activeRunAtom, run('in_progress'));
-        await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).not.toHaveBeenCalled();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'busy' });
-    });
-
-    it('shows the busy notice in a chat that waits on a table fill, which leaving would stop', async () => {
-        store.set(jobWaitAtom, { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' });
-        await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).not.toHaveBeenCalled();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'busy' });
-    });
-
-    it('treats a pending send as live work even before the run arrives', async () => {
-        store.set(isWSChatPendingAtom, true);
-        expect(store.get(hasActiveWorkAtom)).toBe(true);
-        await store.set(openQuickPromptAtom);
-        expect(mocks.newThread).not.toHaveBeenCalled();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'busy' });
+    it('opens on a fresh thread while the open chat is responding, waiting on a fill or sending: that chat goes on behind it', async () => {
+        for (const live of [
+            () => store.set(activeRunAtom, run('in_progress')),
+            () => store.set(jobWaitAtom, { threadId: 'thread-1', runId: 'run-1', toolCallId: 'call-1', jobId: 'job-1' }),
+            () => store.set(isWSChatPendingAtom, true),
+        ]) {
+            store = createStore();
+            mocks.newThread.mockClear();
+            live();
+            await store.set(openQuickPromptAtom);
+            expect(mocks.newThread).toHaveBeenCalledWith({ preserveDraft: true });
+            expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
+        }
     });
 
     it('attaches the annotations selected in the open reader', async () => {
@@ -165,12 +157,6 @@ describe('openQuickPromptAtom', () => {
         expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
     });
 
-    it('does not count a finished run as live work', async () => {
-        store.set(activeRunAtom, run('completed'));
-        expect(store.get(hasActiveWorkAtom)).toBe(false);
-        await store.set(openQuickPromptAtom);
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'compose' });
-    });
 });
 
 describe('toggleQuickPromptAtom', () => {

@@ -139,6 +139,7 @@ export interface BatchUpdateActionsResponse {
 // ============================================================================
 
 type UpdateResolution = {
+    assertDispatch?: () => void;
     resolve: (value: UpdateActionResponse) => void;
     reject: (reason: unknown) => void;
 };
@@ -165,22 +166,23 @@ class AgentActionUpdateBatcher {
 
     constructor(
         private readonly dispatchUpdates: (
-            updates: BatchedActionUpdate[]
+            updates: BatchedActionUpdate[],
+            assertDispatch: () => void,
         ) => Promise<BatchUpdateActionsResponse>
     ) {}
 
-    enqueue(actionId: string, updates: UpdateActionRequest): Promise<UpdateActionResponse> {
+    enqueue(actionId: string, updates: UpdateActionRequest, assertDispatch?: () => void): Promise<UpdateActionResponse> {
         const mergedUpdates = { ...updates };
 
         return new Promise<UpdateActionResponse>((resolve, reject) => {
             const existing = this.pendingUpdates.get(actionId);
             if (existing) {
                 existing.updates = { ...existing.updates, ...mergedUpdates };
-                existing.requests.push({ resolve, reject });
+                existing.requests.push({ resolve, reject, assertDispatch });
             } else {
                 this.pendingUpdates.set(actionId, {
                     updates: mergedUpdates,
-                    requests: [{ resolve, reject }]
+                    requests: [{ resolve, reject, assertDispatch }]
                 });
             }
 
@@ -265,8 +267,21 @@ class AgentActionUpdateBatcher {
             return;
         }
 
+        // Authentication (including a retry) can outlast library access.
+        // A merged update carries every contributor's dispatch check.
+        const blocked = new Map<BatchedActionUpdate, unknown>();
+        const assertDispatch = () => {
+            for (const entry of entries) {
+                try {
+                    for (const request of entry.requests) request.assertDispatch?.();
+                } catch (error) {
+                    blocked.set(entry, error);
+                }
+            }
+            if (blocked.size) throw new Error('Action update no longer permitted');
+        };
         try {
-            const response = await this.dispatchUpdates(entries);
+            const response = await this.dispatchUpdates(entries, assertDispatch);
             const errorMap = new Map<string, BatchUpdateActionError>();
             response.errors.forEach((error) => errorMap.set(error.action_id, error));
 
@@ -293,6 +308,12 @@ class AgentActionUpdateBatcher {
                 }
             });
         } catch (error) {
+            if (blocked.size) {
+                // No request was dispatched. Rebuild without the refused
+                // entries so unrelated actions still reach the server.
+                for (const [entry, reason] of blocked) entry.requests.forEach(({ reject }) => reject(reason));
+                return this.dispatchAndResolve(entries.filter(entry => !blocked.has(entry)));
+            }
             entries.forEach((entry) => entry.requests.forEach(({ reject }) => reject(error)));
         }
     }
@@ -307,8 +328,8 @@ export class AgentActionsService extends ApiService {
 
     constructor(backendUrl?: string) {
         super(backendUrl);
-        this.updateBatcher = new AgentActionUpdateBatcher((entries) =>
-            this.dispatchActionUpdates(entries)
+        this.updateBatcher = new AgentActionUpdateBatcher((entries, assertDispatch) =>
+            this.dispatchActionUpdates(entries, assertDispatch)
         );
     }
 
@@ -351,9 +372,9 @@ export class AgentActionsService extends ApiService {
     /**
      * Update a single action's status or data (batched for efficiency)
      */
-    async updateAction(actionId: string, updates: UpdateActionRequest): Promise<UpdateActionResponse> {
+    async updateAction(actionId: string, updates: UpdateActionRequest, options?: Pick<RequestOptions, 'assertDispatch'>): Promise<UpdateActionResponse> {
         logger(`updateAction: Updating action ${actionId} with fields: ${Object.keys(updates).join(', ')}`);
-        return this.updateBatcher.enqueue(actionId, updates).then((response) => {
+        return this.updateBatcher.enqueue(actionId, updates, options?.assertDispatch).then((response) => {
             logger(`updateAction: Successfully updated action ${actionId}`);
             return response;
         });
@@ -412,7 +433,8 @@ export class AgentActionsService extends ApiService {
     }
 
     private async dispatchActionUpdates(
-        entries: BatchedActionUpdate[]
+        entries: BatchedActionUpdate[],
+        assertDispatch: () => void,
     ): Promise<BatchUpdateActionsResponse> {
         const request: BatchUpdateActionsRequest = {
             updates: entries.map(({ actionId, updates }) => ({
@@ -423,7 +445,8 @@ export class AgentActionsService extends ApiService {
 
         return super.patch<BatchUpdateActionsResponse>(
             '/api/v1/agent-actions/batch',
-            request
+            request,
+            { assertDispatch },
         );
     }
 }

@@ -208,16 +208,25 @@ Beaver runs in the **main Zotero window** and in a **separate Beaver window**
 (`addon/content/beaverWindow.xhtml`). Each main window and the standalone evaluate their
 own React bundle and own their chat store.
 
-**Chat runs execute in the plugin realm.** `addon.agentRuns`
-(`src/services/agentRuns/registry.ts`) gives each chat window one run session (socket,
-engine, private store, writer claim, data provider and operation context) and ends it when
-the window closes, the account changes, a library leaves the searchable scope, or the plugin
-shuts down. The window reaches its session only through a `SessionPort`: it projects the
+**Chat runs execute in the plugin realm and belong to the instance, not to a window.**
+`addon.agentRuns` (`src/services/agentRuns/registry.ts`) keeps one run session per chat
+(socket, engine, private store, writer claim, data provider and operation context). A window
+views the session of the chat it shows (`react/runtime/windowRunSession.ts`); switching chats
+or closing the window only changes what is viewed, and the session ends once nothing views it
+and it is idle. Account changes and library-scope loss stop every run; quit and plugin
+shutdown end them. A window reaches a session only through its `SessionPort`: it projects the
 session's state onto its own atoms by name (`react/runtime/runProjection.ts`), writes it
-through `runSessionStore()` and starts engine actions by name. Never hand the session a
-window atom or store; window-side effects of a run go through the window's `RunViewer`.
-Engine code under `src/services/agentRuns/` must stay free of `react/` and agent-ui
-(`providerClosure.test.ts`).
+through `runSessionStore()` and starts engine actions by name; what it passes in is copied
+into the plugin realm (`copyIn`). Never hand a session a window atom or store; window-side
+effects of a run go through the viewers (`RunViewer`), to every window that shows the chat,
+and once-only effects (opening a created table) to the window that sent the message, or
+pressed Retry, only. The chat lists, the chat-history button and the composer's limit notice
+read the instance's activity and its "finished, not seen" marks (`agent-runs:activity`,
+`agent-runs:unseen`, kept in a preference), each window projecting them: a chat that counts
+toward the limit is "Responding", one waiting on the user "Needs your input". A window stops a
+chat it does not show with `addon.agentRuns.stopChat(threadId)`. A chat deleted here or found
+deleted on the server goes down one path (`threads.markThreadDeleted`). Engine code under `src/services/agentRuns/` must stay free of
+`react/` and agent-ui (`providerClosure.test.ts`).
 
 **Never use bare `window`** in plugin code. Use the `win` parameter threaded through UI methods, `useSurfaceWindow()` for the
 rendered surface, or `ownerDocument.defaultView`. Context reads use `getContextWindow()`;
@@ -301,7 +310,12 @@ read/modify/write sequences. Window closure cancels queued owner work; active wr
 retain their lock and sync hold until settlement. Note writes render Markdown inside
 the operation (`exporter.renderNoteMarkdown`); keep asynchronous preview restoration
 in the plugin realm. Table writes and shadow restores use the same service and acquire
-table locks after the instance queue. See [library mutation ownership](docs/library-mutations.md).
+table locks after the instance queue. A chat's agent actions are its run session's state:
+Apply, Undo, Reject and a merge refresh are named operations of that session
+(`src/services/agentRuns/agentActionOperations.ts`), which a window starts with data. The
+session holds an action while one runs, so no second one starts on it, no retry removes its
+run, and every window shows it in progress; the window's closing cancels only its write still queued. See
+[library mutation ownership](docs/library-mutations.md).
 
 ### Window lifecycle (close window ≠ quit app)
 
@@ -341,6 +355,13 @@ scheduled from a closed window never fires — and the reference pins the dead w
   See [document and background runtime](docs/document-runtime.md).
 - Same rule for callbacks handed to app-lifetime Zotero registries (`Zotero.Notifier` observers,
   `Zotero.Prefs` observers): unregister them on their window's unload.
+- **The plugin realm never waits without bound on a window's promise.** A closed window's
+  async function never continues, so its promise never settles. Every plugin-realm wait on a
+  window's promise also ends when the window detaches from `addon.agentRuns`
+  (`WindowLifetimes.race`: the session host's calls into viewers in `runViewer.ts`, a port's
+  `withThreadWriter` by the port's window), and whatever the window held of a session (a
+  writer lease, a claim, a hold) is released on detach. A new wait on a window must go through
+  the same helper.
 
 ## Zotero API conventions
 
@@ -677,16 +698,22 @@ window and becomes empty when none remain. Rebinding replaces context observers,
 its chat and explicit attachments. Preferences borrows the actual initiating renderer and
 closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`; commands pass
 persisted thread ids, never stores or atoms.
-Ordinary window opening only focuses it. Explicit chat opening requires settled history,
-preserves a same-chat draft, and confirms replacement of user-authored drafts. It never
-stops a response in the destination; guarded loads commit only while the destination and
-draft are unchanged. Automatic selection attachments retain their origin and do not count
+Ordinary window opening only focuses it. Explicit chat opening (`open-chat`, and `show-chat`
+from a notification click) works for a chat with a response going (the destination views its session), preserves a same-chat draft, and
+confirms replacement of user-authored drafts. It never stops a response in the destination;
+guarded loads commit only while the destination and draft are unchanged. Automatic selection attachments retain their origin and do not count
 as user drafts.
 
 Chat execution requires server admission v1. Every request carries `expected_tail_run_id`,
 including an explicit null for empty history. History retains the server tail and reservation
 activity independently of rendered run status. Busy/unknown activity blocks writes and is
-polled with bounded backoff. Admission conflicts preserve drafts and require explicit refresh
-and retry, never automatic resubmission. Stop-and-retry retains its lock through settlement,
+polled with bounded backoff. A message that fails before the server admits it lives in one
+place: its failed run's card (with Retry) while the chat shows that run, else the message box
+of its chat, never both. A message the server may have admitted goes back only if the
+server has no record of its run; an account change drops the previous account's messages
+without a word. Text that went back into a message box is kept for its chat when the window
+leaves the chat or closes. An admission conflict takes the refused run out of the chat and puts
+the message back in the box; sending it again requires an explicit refresh, never automatic
+resubmission. Stop-and-retry retains its lock through settlement,
 reconciles saved history before truncation, and refuses unseen successors. Canceling the undo
 confirmation leaves the stopped response stopped.

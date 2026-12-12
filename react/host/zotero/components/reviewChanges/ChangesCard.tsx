@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { agentActionsByToolcallAtom } from '../../../../agents/agentActions';
+import { holdShownSession } from '../../../../runtime/windowRunSession';
 import {
     annotationPanelStateAtom,
     defaultAnnotationPanelState,
@@ -9,8 +9,10 @@ import {
     toggleAnnotationPanelVisibilityAtom,
 } from '../../../../atoms/messageUIState';
 import {
+    actionInSession,
     applyAgentActionsAtom,
-    inFlightAgentActionIdsAtom,
+    captureActionInputs,
+    agentActionsInProgressAtom,
     rejectAgentActionsAtom,
 } from '../../agentActionExecution';
 import {
@@ -62,10 +64,6 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
     const setToolExpanded = useSetAtom(setToolExpandedAtom);
 
-    // The bulk loop reads the store on each turn, so it sees each tool call's
-    // status as of that turn, not of the click. Read rather than subscribed to:
-    // only the click needs the actions, and a subscription would re-render the
-    // card on every agent action written anywhere in the thread.
     const store = useStore();
 
     // Expansion lives in the global panel state so it survives pane switches and
@@ -80,20 +78,9 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
     // in-stream card for the same tool call). Whether *this* card is running a bulk
     // apply stays local — a shared flag left set by a pane that went away would
     // disable the card for good, since loading a thread does not reset it.
-    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
     const writingRows = rows.filter((row) => row.actions.some((action) => inFlightActionIds.has(action.id)));
     const hasWritingRow = writingRows.length > 0;
-    // The executor claims a row for an undo the same way it claims one for an
-    // apply, so the claim alone cannot name the operation — the row's own
-    // statuses have to. A row is being undone only if it has an applied action
-    // and nothing that would make the write an apply instead: a pending action
-    // is one the ✓ is writing now, and an error with no result is a failed apply
-    // whose Try Again re-applies (an error that kept its result is a failed
-    // undo, whose retry undoes again).
-    const isUndoingRow = writingRows.some((row) =>
-        row.actions.some((action) => action.status === 'applied')
-        && !row.actions.some((action) => action.status === 'pending'
-            || (action.status === 'error' && action.result_data == null)));
     const hasPendingRows = hasPendingReviewRows(rows);
 
     // Row order is fixed when the card mounts, to the undecided-first order
@@ -122,6 +109,10 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
         const rowsToApply = rows.filter((row) => row.bulkApplicable && !row.resolved);
         if (rowsToApply.length === 0) return;
 
+        // Keep this chat and its window inputs across navigation between rows.
+        const generation = Zotero.Beaver.account?.getGeneration();
+        const inputs = captureActionInputs(store.get, rowsToApply.flatMap(row => row.actions));
+        const { port: chat, release } = holdShownSession();
         setBulkProgress({ done: 0, total: rowsToApply.length });
         setIsBulkRunning(true);
         try {
@@ -129,18 +120,21 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
             // DB, and in-order application keeps multi-step changes (create a
             // collection, then file items into it) coherent.
             for (const [index, row] of rowsToApply.entries()) {
+                if (Zotero.Beaver.account?.getGeneration() !== generation) break;
                 setBulkProgress({ done: index, total: rowsToApply.length });
                 // Re-read, and take only what is still pending: the click-time
                 // snapshot can never see a status change, so applying it could
                 // re-run a tool call another surface has since applied — or worse,
                 // re-create an item the user undone or rejected in the meantime.
                 const rowRunId = row.runId;
-                const actions = (store.get(agentActionsByToolcallAtom).get(row.toolcallId) ?? [])
-                    .filter((action) => action.run_id === rowRunId && action.status === 'pending');
+                const actions = row.actions.flatMap(({ id }) => {
+                    const current = actionInSession(chat, id);
+                    return current?.run_id === rowRunId && current.status === 'pending' ? [current] : [];
+                });
                 if (actions.length === 0) continue;
 
                 try {
-                    await applyAgentActions({ actions, runId: rowRunId });
+                    await applyAgentActions({ actions, runId: rowRunId, chat, inputs });
                 } catch (error) {
                     // The executor records per-action failures itself; catching
                     // here only keeps one bad row from aborting the rest.
@@ -148,6 +142,7 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
                 }
             }
         } finally {
+            release();
             setIsBulkRunning(false);
         }
     }, [applyAgentActions, hasWritingRow, isBulkRunning, rows, store]);
@@ -188,8 +183,10 @@ export const ChangesCard: React.FC<ChangesCardProps> = ({ runId, rows }) => {
     const headingTrail = isBulkRunning
         ? `applying ${Math.min(bulkProgress.done + 1, bulkProgress.total)} of ${bulkProgress.total}`
         // A write started elsewhere (the in-stream card, another pane) disables
-        // this card's buttons, so the header has to say why.
-        : hasWritingRow ? (isUndoingRow ? 'undoing…' : 'applying…') : trail;
+        // this card's buttons, so the header has to say why. The claim does not
+        // name the operation, and an apply shows its action applied while its
+        // result is still being recorded, so the word fits an apply and an undo.
+        : hasWritingRow ? 'updating…' : trail;
     // A row applying on its own must finish before a bulk run starts, or the same
     // tool call would be written to Zotero twice. Disabled rather than unmounted:
     // the buttons keep their place, and a write that never reports back leaves the

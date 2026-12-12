@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
+    storeSet: vi.fn(),
     answerPendingApprovals: vi.fn(),
     setRunPermissionMode: vi.fn(),
     sendCreditConfirmation: vi.fn(),
@@ -36,11 +37,18 @@ vi.mock('../../../../react/events/eventManager', () => ({
 }));
 vi.mock('../../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
-    return { isSidebarVisibleAtom: atom(false) };
+    return { isSidebarVisibleAtom: atom(false), isThreadListViewAtom: atom(false) };
 });
+// The window's store, which opening the chat writes at the click.
+vi.mock('../../../../react/store', () => ({ store: { set: mocks.storeSet } }));
 vi.mock('../../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
-    return { pendingApprovalsAtom: atom(new Map()) };
+    const { getPendingApprovalIdsCoveredByFullAccess } = await import('../../../../src/services/agentRuns/runApprovalPolicy');
+    const pendingApprovalsAtom = atom(new Map());
+    return {
+        pendingApprovalsAtom,
+        pendingApprovalsCoveredByFullAccessCountAtom: atom((get) => getPendingApprovalIdsCoveredByFullAccess(get(pendingApprovalsAtom).values() as any).length),
+    };
 });
 vi.mock('../../../../react/atoms/agentRunAtoms', async () => {
     const { atom } = await import('jotai');
@@ -68,6 +76,23 @@ vi.mock('../../../../react/host/zotero/editNotePreviewLifecycle', () => ({
     dismissActiveEditNotePreview: mocks.dismissPreview,
 }));
 vi.mock('../../../../react/utils/sourceUtils', () => ({ openNoteByKey: mocks.openNoteByKey }));
+// The chat's session as the popup reaches it at a click: a verdict claims, answers and releases there, and every other answer goes there.
+vi.mock('../../../../src/services/agentRuns/runSession', async (importOriginal) => {
+    let claimed = false;
+    const port = {
+        sessionId: 'session-1',
+        set: (name: string, args: unknown) => {
+            if (name === 'beginApprovalVerdict') return claimed ? false : (claimed = true);
+            if (name === 'releaseApprovalVerdict') return void (claimed = false);
+            if (name === 'answerPendingApprovals') return mocks.answerPendingApprovals(args);
+            if (name === 'setRunPermissionMode') return mocks.setRunPermissionMode(args);
+            if (name === 'sendAskUserQuestionResponse') return mocks.sendQuestionResponse(args);
+            if (name === 'sendCreditConfirmationResponse') return mocks.sendCreditConfirmation(args);
+            if (name === 'sendBatchApprovalResponse') return mocks.sendBatchApproval(args);
+        },
+    };
+    return { ...(await importOriginal<object>()), getSessionPort: () => port };
+});
 vi.mock('../../../../react/utils/toolCallLabelEnrich', () => ({
     resolveToolCallLabelEnrich: vi.fn(async () => null),
 }));
@@ -99,7 +124,7 @@ import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pen
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { pendingApprovalsAtom } from '../../../../react/agents/agentActions';
 import { autoReplacementPendingRunIdsAtom, isRunReconnectingAtom } from '../../../../react/atoms/agentRunAtoms';
-import { isSidebarVisibleAtom } from '../../../../react/atoms/ui';
+import { isSidebarVisibleAtom, isThreadListViewAtom } from '../../../../react/atoms/ui';
 import { annotationPanelStateAtom, toolExpandedAtom } from '../../../../react/atoms/messageUIState';
 import { runStatusPopupCompletionAtom, runStatusPopupPreviewAtom } from '../../../../react/atoms/runStatusPopup';
 import { useRunStatusPopupCard } from '../../../../react/components/runStatusPopup/useRunStatusPopupCard';
@@ -196,11 +221,12 @@ describe('while a run works', () => {
         expect(latest).toMatchObject({ kind: 'running', statusLine: expect.stringContaining('Fulltext search') });
     });
 
-    it('opens Beaver from the card', () => {
+    it('opens Beaver on the chat from the card, out of its history and with the draft kept', () => {
         store.set(activeRunAtom, run());
         mount();
         latest!.onOpen();
-        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith('toggleChat', { forceOpen: true });
+        expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+        expect(mocks.storeSet).toHaveBeenCalledExactlyOnceWith(isThreadListViewAtom, false);
     });
 });
 
@@ -274,6 +300,35 @@ describe('while this window waits on a table fill', () => {
         });
         expect(store.get(runStatusPopupCompletionAtom)).toBeNull();
         expect(latest).toMatchObject({ kind: 'running', runId: 'run-1', statusLine: 'Fill Table: 4 of 10 items complete' });
+    });
+});
+
+describe('when a run parks on the user\'s cards with the sidebar closed', () => {
+    it('reports no new response: the run still waits on the user', () => {
+        store.set(isSidebarVisibleAtom, false);
+        store.set(activeRunAtom, run({ status: 'awaiting_deferred' }));
+        mount();
+        const parked = run({
+            status: 'parked' as any,
+            parked: {
+                version: 1,
+                parked_at: '2026-11-18T12:00:00Z',
+                reason: 'timeout',
+                requests: [{
+                    kind: 'ask_user_question',
+                    tool_call_id: 'call-1',
+                    tool_name: 'ask_user_question',
+                    correlation_id: 'q-1',
+                    request: {},
+                }],
+            } as any,
+        });
+        act(() => {
+            store.set(threadRunsAtom, [parked]);
+            store.set(activeRunAtom, null);
+        });
+        expect(store.get(runStatusPopupCompletionAtom)).toBeNull();
+        expect(latest).toBeNull();
     });
 });
 
@@ -431,7 +486,7 @@ describe('when a run finishes', () => {
         expect(latest?.kind).toBe('running');
 
         set(activeRunAtom, run({ status: 'completed' }));
-        expect(latest).toMatchObject({ kind: 'completed', outcome: 'completed', detail: null, artifacts: [], changes: null, imports: null });
+        expect(latest).toMatchObject({ kind: 'completed', outcome: 'completed', detail: 'New response', artifacts: [], changes: null, imports: null });
 
         set(isSidebarVisibleAtom, true);
         expect(store.get(runStatusPopupCompletionAtom)).toBeNull();
@@ -461,7 +516,7 @@ describe('when a run finishes', () => {
         // Reviewing the changes opens Beaver on the answer with its card expanded.
         act(() => { (latest as any).onReviewChanges(); });
         expect(store.get(annotationPanelStateAtom)['run-1:changes']).toMatchObject({ resultsVisible: true });
-        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
+        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
     });
 
     it('lists what the run imports, and opens its import card', () => {
@@ -476,7 +531,8 @@ describe('when a run finishes', () => {
         expect(latest).toMatchObject({ kind: 'completed', imports: '1 of 2 items imported' });
         act(() => { (latest as any).onReviewImports(); });
         expect(store.get(toolExpandedAtom('imports:run-1'))).toBe(true);
-        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
+        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
+        expect(mocks.storeSet).toHaveBeenCalledWith(isThreadListViewAtom, false);
         mocks.importActions = [];
     });
 
@@ -601,7 +657,7 @@ describe('the dev preview', () => {
         store.set(activeRunAtom, run());
         store.set(runStatusPopupPreviewAtom, { kind: 'approval', count: 2, stackDepth: 5 });
         mount();
-        expect(latest).toMatchObject({ kind: 'approval', approveLabel: 'Approve All', stackDepth: 2 });
+        expect(latest).toMatchObject({ kind: 'approval', approveLabel: 'Approve All' });
 
         act(() => { (latest as any).onDecide(true); });
         expect(store.get(runStatusPopupPreviewAtom)).toBeNull();

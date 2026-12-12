@@ -212,38 +212,167 @@
     pointer-events: auto;
 }
 
-/* Run status popup: the open thread's run, in the corner of the main window
- * while the sidebar is closed (react/components/runStatusPopup). Sits inside
- * #beaver-pane-floating-popup, under any message popups. */
+/* Run status popup: the shown chat's run and the other chats' cards, stacked
+ * in the corner of the main window while the sidebar is closed
+ * (react/components/runStatusPopup). Sits inside #beaver-pane-floating-popup,
+ * under any message popups. The quick prompt's composer, while open, is its
+ * front card. */
 .beaver-run-status-popup {
+    --beaver-stack-step: 8px;
     position: relative;
     align-self: flex-end;
     width: 324px;
     max-width: 100%;
     margin: 0 4px 12px 0;
-    /* Room above the card for the layers that stand for other threads. */
-    padding-top: calc(var(--beaver-run-status-stack, 0) * 6px);
+    /* Room above the front card for the edges of the cards behind it. */
+    padding-top: calc(var(--beaver-run-status-stack, 0) * var(--beaver-stack-step));
+    transition: padding-top 150ms ease;
 }
 
 .beaver-run-status-popup[data-stack-depth="1"] { --beaver-run-status-stack: 1; }
 .beaver-run-status-popup[data-stack-depth="2"] { --beaver-run-status-stack: 2; }
 
-/* One sliver per further thread, narrower and higher the further back it is. */
+/* The composer as the front card: the stack sets its width and margins. */
+.beaver-run-status-popup > .beaver-quick-prompt {
+    width: 100%;
+    margin: 0;
+    z-index: 1;
+}
+
+/* The edges: one button, under the front card. Doubled selector: the
+ * pane-wide button reset outranks a single class. */
+.beaver-run-status-popup .beaver-run-status-popup__stack-toggle {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: calc(var(--beaver-run-status-stack, 0) * var(--beaver-stack-step) + 8px);
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    z-index: 0;
+    appearance: none;
+}
+
+.beaver-run-status-popup__stack-toggle:focus-visible {
+    outline: none;
+}
+
+.beaver-run-status-popup__stack-toggle:focus-visible .beaver-run-status-popup__layer {
+    border-color: var(--accent-blue);
+}
+
+/* One edge per card behind, narrower and higher the further back it is. Each
+ * reaches down under the front card, so only its top shows. */
 .beaver-run-status-popup__layer {
     position: absolute;
-    top: calc((var(--beaver-run-status-stack, 0) - var(--beaver-stack-depth)) * 6px);
-    left: calc(var(--beaver-stack-depth) * 10px);
-    right: calc(var(--beaver-stack-depth) * 10px);
-    height: 16px;
+    top: calc((var(--beaver-run-status-stack, 0) - var(--beaver-stack-depth)) * var(--beaver-stack-step));
+    left: calc(var(--beaver-stack-depth) * 8px);
+    right: calc(var(--beaver-stack-depth) * 8px);
+    height: 24px;
+    box-sizing: border-box;
     border: 1px solid var(--beaver-border-strong);
-    border-bottom: 0;
-    border-radius: 12px 12px 0 0;
+    border-radius: 12px;
     background: var(--beaver-surface-overlay);
-    opacity: calc(1 - var(--beaver-stack-depth) * 0.3);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    transition: transform 150ms ease, border-color 120ms ease;
+}
+
+/* Pointing at the edges spreads them: they fan the stack out when clicked. */
+.beaver-run-status-popup__stack-toggle:hover .beaver-run-status-popup__layer,
+.beaver-run-status-popup__stack-toggle:focus-visible .beaver-run-status-popup__layer {
+    transform: translateY(calc(var(--beaver-stack-depth) * -3px));
+}
+
+.beaver-run-status-popup__stack-toggle:hover .beaver-run-status-popup__layer {
+    border-color: var(--fill-tertiary);
+}
+
+/* A chat behind the front card waits on the user: a badge on the top edge. */
+.beaver-run-status-popup__layer .thread-attention-dot {
+    position: absolute;
+    top: -4px;
+    right: 16px;
+    box-shadow: 0 0 0 2px var(--beaver-surface-overlay);
+}
+
+/* The fanned-out stack: the other cards above the front card, and chips for
+ * the chats it does not draw. Scrolls only in a window too short for it. */
+.beaver-run-status-popup--expanded {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 2px 2px 0 2px;
+    max-height: calc(80vh - 12px);
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+/* The column scrolls rather than squeezing its cards, which clip what overflows them. */
+.beaver-run-status-popup--expanded > * {
+    flex-shrink: 0;
+}
+
+.beaver-run-status-popup__stack-head,
+.beaver-run-status-popup__stack-chips {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.beaver-run-status-popup__stack-head > span,
+.beaver-run-status-popup .beaver-run-status-popup__stack-less,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 10px;
+    border: 1px solid var(--beaver-border-strong);
+    border-radius: 999px;
+    background: var(--beaver-surface-overlay);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    color: var(--fill-secondary);
+}
+
+.beaver-run-status-popup .beaver-run-status-popup__stack-less,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip {
+    cursor: pointer;
+    appearance: none;
+    margin: 0;
+}
+
+.beaver-run-status-popup .beaver-run-status-popup__stack-less:hover,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip:hover {
+    border-color: var(--fill-tertiary);
+    color: var(--fill-primary);
+}
+
+.beaver-run-status-popup .beaver-run-status-popup__stack-less:focus-visible,
+.beaver-run-status-popup .beaver-run-status-popup__stack-chip:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .beaver-run-status-popup,
+    .beaver-run-status-popup__layer {
+        transition: none;
+    }
+    .beaver-run-status-popup__stack-toggle:hover .beaver-run-status-popup__layer,
+    .beaver-run-status-popup__stack-toggle:focus-visible .beaver-run-status-popup__layer {
+        transform: none;
+    }
 }
 
 .beaver-run-status-popup__card {
     position: relative;
+    z-index: 1;
     box-sizing: border-box;
     overflow: hidden;
     border: 1px solid var(--beaver-border-strong);
@@ -341,6 +470,24 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* A detail in words (what the card waits on, how it ended) takes up to two
+ * lines, so the part naming the thing is not the part cut off. */
+.beaver-run-status-popup__detail-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+/* An error's message, under the header and in line with its text. */
+.beaver-run-status-popup__error-body {
+    padding-left: 30px;
+    font-size: 0.875rem;
+    line-height: 18px;
 }
 
 .beaver-run-status-popup__error-preview {
@@ -1608,6 +1755,11 @@
 
 /* Pending approvals. */
 [id^="beaver-pane-"] .pending-actions-bar {
+    background-color: var(--beaver-fill-bar);
+}
+
+/* The limit on chats responding at once holds Send. */
+[id^="beaver-pane-"] .capacity-bar {
     background-color: var(--beaver-fill-bar);
 }
 
@@ -4731,6 +4883,66 @@
     border-radius: 4px;
 }
 
+/* ───── Other chats' state on the chat-history button ─────
+   (`ChatActivityButton`: the sidebar's history button, the separate window's
+   sidebar toggle while the sidebar is hidden.) Quiet on purpose: noticed when
+   looked for, not while reading. Nothing here changes the button's size. */
+[id^="beaver-pane-"] .chat-activity-button {
+    position: relative;
+}
+
+/* Another chat waits for the user or has a new response: the lists'
+   attention dot, in the glyph's free top-right corner. */
+[id^="beaver-pane-"] .chat-activity-attention::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 1.5px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+    pointer-events: none;
+}
+
+/* Another chat is responding: the two bubbles of the history glyph take
+   turns fading, like a conversation going on. Stops at once with the class. */
+[id^="beaver-pane-"] .chat-activity-working svg path {
+    animation: chat-activity-turns 2.4s ease-in-out infinite;
+}
+[id^="beaver-pane-"] .chat-activity-working svg path:nth-child(2) {
+    animation-delay: -1.2s;
+}
+
+/* The sidebar toggle's glyph keeps its frame still; its panel (the divider
+   and the two lines) fades instead. */
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(1) {
+    animation: none;
+}
+[id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:nth-child(2) {
+    animation-delay: 0s;
+}
+
+@keyframes chat-activity-turns {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+/* Reduced motion: no animation, but a still mark that tells working from
+   idle: the smaller bubble filled, or the panel's lines drawn heavier. */
+@media (prefers-reduced-motion: reduce) {
+    [id^="beaver-pane-"] .chat-activity-working svg path {
+        animation: none !important;
+    }
+    [id^="beaver-pane-"] .chat-activity-working:not(.chat-activity-panel) svg path:last-child {
+        fill: currentColor;
+        fill-opacity: 0.6;
+    }
+    [id^="beaver-pane-"] .chat-activity-panel.chat-activity-working svg path:last-child {
+        stroke-width: 2.5;
+    }
+}
+
 /* ───── Recent Chats (Home View) ───── */
 
 [id^="beaver-pane-"] .recent-chats-header {
@@ -4754,23 +4966,45 @@
 
 
 
-/* A chat whose parked run waits on the user's answers, marked after its
-   title. The wrapper widens the hover target of the dot for its tooltip. */
-[id^="beaver-pane-"] .thread-awaiting-input {
+/* A thread row's one mark after its title (`ThreadRowMark`): every kind
+   takes the same box, so the title never moves when the mark changes. */
+[id^="beaver-pane-"] .thread-row-mark {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 10px;
+    width: 12px;
     height: 12px;
     flex-shrink: 0;
 }
 
-[id^="beaver-pane-"] .thread-awaiting-input-dot {
+/* The chat needs the user: it waits for them, or a response ended while no
+   window showed it (until it is opened). */
+[id^="beaver-pane-"] .thread-attention-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--accent-blue);
 }
+
+/* A chat with the dot also takes the primary colour for its title, over the
+   grey of the other rows. */
+[id^="beaver-pane-"] .thread-name-attention .history-row-name {
+    color: var(--fill-primary);
+}
+
+/* Centred on Recent's line box, the dot sits above its titles' middle. */
+[id^="beaver-pane-"] .recent-chats .thread-attention-dot {
+    transform: translateY(1px);
+}
+
+/* In place of the dot, when a response no window showed failed or was
+   stopped before it finished: a small alert in the grey of the secondary
+   icons. */
+[id^="beaver-pane-"] .thread-unseen-mark {
+    font-size: 11px;
+    color: var(--fill-secondary);
+}
+
 
 [id^="beaver-pane-"] .recent-chats {
     transition: opacity 0.2s ease;

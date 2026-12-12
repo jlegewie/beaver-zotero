@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createStore } from "jotai";
 const state = vi.hoisted(() => ({
     store: undefined as any,
+    session: undefined as any,
     cleanup: undefined as any,
     history: vi.fn(),
     activity: vi.fn(),
@@ -15,17 +15,11 @@ vi.mock("../../../react/store", () => ({
         sub: (...a: any[]) => state.store.sub(...a),
     },
 }));
-vi.mock("../../../react/atoms/threads", async () => ({
-    threadNavigationSeqAtom: (await import("jotai")).atom(0),
-}));
 vi.mock("../../../react/atoms/profile", async () => ({
     accountGenerationAtom: (await import("jotai")).atom(0),
 }));
 vi.mock("../../../src/services/agentRuns/threadWriter", () => ({
     currentWriter: () => state.writer,
-}));
-vi.mock("../../../react/agents/agentActions", async () => ({
-    threadAgentActionsAtom: (await import("jotai")).atom([]),
 }));
 vi.mock("../../../react/agents/toolResultProcessing", () => ({
     processToolReturnResults: vi.fn(),
@@ -39,6 +33,7 @@ vi.mock("@beaver/agent-core/transport/credentials", () => ({
 vi.mock("@beaver/agent-core/run-state/loadThreadRuns", () => ({
     loadThreadRuns: state.history,
 }));
+vi.mock("@beaver/agent-core/platform/logger", () => ({ logger: vi.fn() }));
 vi.mock("@beaver/agent-core/transport/agentService", () => ({
     agentRunService: { getThreadActivity: state.activity },
 }));
@@ -57,20 +52,21 @@ import {
     RUN_FINISHED_BEFORE_STOP_NOTE,
     RUN_FINISHED_WHILE_DISCONNECTED_NOTE,
 } from "@beaver/agent-core/transport/connectionFailure";
-import { threadNavigationSeqAtom } from "../../../react/atoms/threads";
-import { installStoreRunSession } from "../../helpers/runSession";
-import { getRunSession } from "../../../src/services/agentRuns/runSession";
+import { threadNavigationSeqAtom } from "../../../react/atoms/threadNavigation";
+import { accountGenerationAtom } from "../../../react/atoms/profile";
+import { idleTransport, openChatSession } from "../../helpers/windowRunSession";
 
 beforeEach(() => {
     vi.useFakeTimers();
-    state.store = createStore();
-    installStoreRunSession(state.store);
+    state.session = openChatSession({ agentService: idleTransport() });
+    state.store = state.session.store;
     state.generation = 0;
     state.writer = undefined;
     state.history.mockReset();
     state.activity.mockReset();
     (Zotero as any).Beaver = {
         runtime: {
+            publish: vi.fn(),
             addWindowCleanup: (_r: any, fn: any) => {
                 state.cleanup = fn;
             },
@@ -131,6 +127,17 @@ it("records the busy tail without loading history", async () => {
     });
     expect(state.history).not.toHaveBeenCalled();
 });
+it("does not block a chat again with an active read that another window's settle overtook", async () => {
+    let finish!: (data: any) => void;
+    state.activity.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(500);
+    // Another window that shows the chat settles it while this read is out.
+    state.store.set(threadAdmissionAtom, { threadId: "thread", tailRunId: "new", activity: { state: "idle", run_id: null } });
+    finish(busy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.store.get(serverThreadBlockedAtom)).toBe(false);
+    expect(state.store.get(threadAdmissionAtom).tailRunId).toBe("new");
+});
 it("keeps polling when the history load finds the thread active again", async () => {
     state.activity.mockResolvedValue({ tail_run_id: "old", activity: { state: "idle", run_id: null } });
     state.history
@@ -180,7 +187,7 @@ it.each(["navigation", "account"])(
     },
 );
 it.each(["navigation", "account"])(
-    "rejects a late history response after %s changes",
+    "applies a late history response after %s changes only while the session's chat and account stand",
     async (change) => {
         state.activity.mockResolvedValue({ tail_run_id: "old", activity: { state: "idle", run_id: null } });
         let finish!: (data: any) => void;
@@ -191,6 +198,8 @@ it.each(["navigation", "account"])(
                 }),
         );
         await vi.advanceTimersByTimeAsync(500);
+        // The settle is the session's: the window opening another chat
+        // leaves it to finish for the windows that still show the chat.
         if (change === "navigation")
             state.store.set(threadNavigationSeqAtom, 1);
         else state.generation++;
@@ -202,10 +211,9 @@ it.each(["navigation", "account"])(
             activity: { state: "idle", run_id: null },
         });
         await vi.advanceTimersByTimeAsync(0);
-        expect(state.store.get(threadRunsAtom)).toEqual([]);
-        expect(state.store.get(threadAdmissionAtom)?.tailRunId).not.toBe(
-            "late",
-        );
+        const settled = change === "navigation";
+        expect(state.store.get(threadRunsAtom)).toEqual(settled ? [{ id: "late" }] : []);
+        expect(state.store.get(threadAdmissionAtom)?.tailRunId === "late").toBe(settled);
     },
 );
 
@@ -276,10 +284,16 @@ it("keeps reporting the server unreachable when a refresh fails too", async () =
     expect(state.activity).toHaveBeenCalledTimes(reads + 1);
     expect(state.store.get(admissionUnreachableAtom)).toBe(true);
 });
-it("forgets failed reads when the chat changes", async () => {
+it("forgets failed reads when the account changes", async () => {
     await failUntilUnreachable();
-    state.store.set(threadNavigationSeqAtom, 1);
+    state.store.set(accountGenerationAtom, 1);
     expect(state.store.get(admissionUnreachableAtom)).toBe(false);
+});
+it("leaves the chat's admission to its session when the window opens another chat", async () => {
+    await failUntilUnreachable();
+    // The chat left goes on in its session, which other windows may show.
+    state.store.set(threadNavigationSeqAtom, 1);
+    expect(state.store.get(admissionUnreachableAtom)).toBe(true);
 });
 it("keeps the reason while the server still reports the run active, and drops it once idle", async () => {
     state.store.set(threadAdmissionAtom, {
@@ -357,7 +371,7 @@ describe("settling a run this window lost track of", () => {
             error: { type: "connection_error", message: "lost" },
         } as any);
         state.store.set(reattachResolutionAtom, { threadId: "thread", runId: "run", since: Date.now() });
-        keepLocalFailuresOnSettle(getRunSession(), "thread");
+        keepLocalFailuresOnSettle(state.session, "thread");
         await settleWith([{ id: "run", status: "completed" }]);
         expect(state.store.get(activeRunAtom)).toBeNull();
         expect(state.store.get(runReplacementNotesAtom).get("run")).toBe(RUN_FINISHED_WHILE_DISCONNECTED_NOTE);
@@ -366,18 +380,18 @@ describe("settling a run this window lost track of", () => {
 
     it("notes a stopped run the server completed before the stop arrived", async () => {
         state.store.set(threadRunsAtom, [{ id: "run", status: "canceled" }] as any);
-        keepLocalFailuresOnSettle(getRunSession(), "thread");
+        keepLocalFailuresOnSettle(state.session, "thread");
         await settleWith([{ id: "run", status: "completed" }]);
         expect(state.store.get(runReplacementNotesAtom).get("run")).toBe(RUN_FINISHED_BEFORE_STOP_NOTE);
     });
 
-    it("adds no note to an ordinary reload, and forgets notes when the chat changes", async () => {
+    it("adds no note to an ordinary reload, and forgets notes when the account changes", async () => {
         state.store.set(threadRunsAtom, [{ id: "run", status: "canceled" }] as any);
         await settleWith([{ id: "run", status: "completed" }]);
         expect(state.store.get(runReplacementNotesAtom).size).toBe(0);
         state.store.set(runReplacementNotesAtom, new Map([["run", "note"]]));
         state.store.set(reattachResolutionAtom, { threadId: "thread", runId: "run", since: 0 });
-        state.store.set(threadNavigationSeqAtom, 1);
+        state.store.set(accountGenerationAtom, 1);
         expect(state.store.get(runReplacementNotesAtom).size).toBe(0);
         expect(state.store.get(reattachResolutionAtom)).toBeNull();
     });

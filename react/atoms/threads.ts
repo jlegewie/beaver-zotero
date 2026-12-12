@@ -1,6 +1,7 @@
-import { setAdmission, readAdmission, threadConflictAtom } from "../../src/services/agentRuns/threadAdmission";
-import { viewedHistoryRevisionAtom } from '../../src/services/agentRuns/threadAdmission';
-import { atom } from "jotai";
+import { setAdmission, readAdmission, threadConflictAtom, isUnsavedFailure, mergeLocalFailures } from "../../src/services/agentRuns/threadAdmission";
+import { historyLoadedAtom, historyLoadFailureAtom, viewedHistoryRevisionAtom } from '../../src/services/agentRuns/threadAdmission';
+import { atom, type Setter } from "jotai";
+import { takeUnsentMessageAtom } from "./unsentMessages";
 import { readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
 import {
     isAtBottomAtom,
@@ -10,18 +11,23 @@ import {
     userScrolledAtom,
 } from "./ui";
 
-import { citationsAtom, citationMapAtom, resetCitationMarkersAtom, mergePageLabelsByAttachmentIdAtom } from "@beaver/agent-core/citations/atoms";
-import { runSessionStore } from '../runtime/runSessionStore';
+import { citationsAtom, citationMapAtom, resetCitationMarkersAtom, mergePageLabelsByAttachmentIdAtom, processCitationsAtom } from "@beaver/agent-core/citations/atoms";
+import { applyLoadedAgentActionsAtom, beginAgentActionsReadAtom, loadedAgentActionsAtom, undoRevertedAgentActionAtom, type AgentActionsRead } from '../../src/services/agentRuns/chatAgentActions';
+import { runSessionStore, sessionStoreOf } from '../runtime/runSessionStore';
+import { prepareChatSession, showChatSession, type PendingChatSession } from '../runtime/windowRunSession';
 import { maybeShowCitationTipAtom } from "./citationTip";
 import { preloadPageLabelsForCitations } from "../utils/pageLabels";
-import { getSessionPort } from "../../src/services/agentRuns/runSession";
+import { threadNavigationSeqAtom, threadNavigationSettledAtom } from './threadNavigation';
+import { getSessionPort } from '../../src/services/agentRuns/runSession';
 import { threadService, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
+import { agentRunService, type ThreadRunsResponse } from "@beaver/agent-core/transport/agentService";
 import { getPref } from "../../src/utils/prefs";
 import { loadFullItemDataWithAllTypes, currentZoteroInstanceRef } from "../../src/utils/zoteroUtils";
 import { isThreadInstanceMismatch } from "../../src/services/threads/threadMatches";
 import { getHost } from '@beaver/agent-ui/host';
 import { logger } from "@beaver/agent-core/platform/logger";
 import { isApiError } from "@beaver/agent-core/types/apiErrors";
+import { classifyChatLoadError, type ChatLoadError } from "../../src/services/threads/chatLoadError";
 import { resetMessageUIStateAtom } from "./messageUIState";
 import { checkExternalReferencesAtom, markExternalReferenceImportedAtom } from "./externalReferences";
 import { clearExternalReferenceCacheAtom, addExternalReferencesToMappingAtom, externalReferenceMappingAtom } from "@beaver/agent-core/citations/externalReferences";
@@ -30,19 +36,15 @@ import { ExternalReference } from "@beaver/agent-core/types/externalReferences";
 import type { TargetTypeContext } from "../utils/promptVariables";
 import { threadRunsAtom, activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, isLoadingThreadAtom, resetRunSelectorCaches } from "@beaver/agent-core/run-state/atoms";
 import { loadThreadRuns } from "@beaver/agent-core/run-state/loadThreadRuns";
-import { abandonActiveRunLocallyAtom, isWSChatPendingAtom, isWSConnectedAtom, isWSReadyAtom } from "./agentRunAtoms";
 import { clearParkedAnswersAtom, syncParkedCardsAtom } from "../../src/services/agentRuns/parkedRuns";
-import { confirmLeaveJobWaitAtom, fillLeaveStops, leaveJobWait } from "./jobLeave";
 import { AgentRun, isRunActive } from "@beaver/agent-core/agents/types";
 import { 
     threadAgentActionsAtom,
-    withUnrecordedResults,
     resumeUnrecordedResultsAtom,
     isCreateItemAgentAction, 
     isImportItemAgentAction,
     AgentAction, 
     validateAppliedAgentAction, 
-    undoAgentActionAtom,
     clearAllPendingApprovalsAtom,
     resetAgentActionSelectorCaches,
 } from "../agents/agentActions";
@@ -210,15 +212,6 @@ export const currentThreadScrollPositionAtom = atom(
 export const recentThreadsAtom = atom<ThreadData[]>([]);
 
 /**
- * Ask the user to confirm interrupting the currently streaming run.
- * Returns true if the user confirmed (or there was nothing to confirm).
- */
-function confirmInterruptActiveRun(title: string, text: string, confirmLabel: string, window?: Window): boolean {
-    // Hosts without a dialogs slice proceed as confirmed.
-    return getHost().dialogs?.confirm({ title, text, confirmLabel, window }) ?? true;
-}
-
-/**
  * Thread ids whose instance-mismatch warning the user has already confirmed
  * this session — don't re-prompt when switching back and forth.
  */
@@ -236,74 +229,23 @@ function confirmOpenMismatchedThread(window?: Window): boolean {
     }) ?? true;
 }
 
-/** The open chat's run, when it is reconnecting and can be left rather than stopped. */
-function leavableRunId(get: (atom: any) => any): string | null {
-    return getSessionPort().canLeaveReconnectingRun() ? get(activeRunAtom)?.id ?? null : null;
-}
-
-/**
- * Cancel any active run when switching threads.
- * This ensures the WebSocket connection is closed and UI state is consistent.
- *
- * `leaveRunId` names a run that was reconnecting when the user chose to
- * leave, found with `leavableRunId` before any await. It is left instead of
- * stopped: losing the connection is not a Stop, so the server keeps the run
- * (see `AgentService.leaveRun`) and the chat shows how it ended when the user
- * returns.
- */
-async function cancelActiveRunIfNeeded(
-    get: (atom: any) => any,
-    set: (atom: any, value?: any) => void,
-    isCurrent = () => true,
-    leaveRunId: string | null = null,
-    parkRunId: string | null = null,
-): Promise<void> {
-    const hadActiveWork = get(isWSChatPendingAtom) || get(activeRunAtom);
-    const chat = runSessionStore();
-    // Navigation revokes socket callbacks, so cleanup must be synchronous and
-    // complete even when the connection's close notification is ignored.
-    set(abandonActiveRunLocallyAtom);
-    chat.set(activeRunAtom, null);
-    chat.set(clearParkedAnswersAtom);
-
-    if (parkRunId) {
-        // The run is waiting only on cards: it parks, and they stay
-        // answerable when the user comes back. Stopped instead if the server
-        // refuses.
-        const outcome = await getSessionPort().parkRun(parkRunId);
-        logger(`cancelActiveRunIfNeeded: Parking run ${parkRunId} before switching threads: ${outcome}`, 1);
-        // Leaving released the chat, which refetched thread lists before the
-        // run parked: refetch them again so they show the chat as waiting.
-        if (outcome === 'ended' || outcome === 'sent') Zotero.Beaver?.threads?.invalidateViews();
-        if (!isCurrent()) return;
-        chat.set(isWSConnectedAtom, false);
-        chat.set(isWSReadyAtom, false);
-        return;
-    }
-
-    if (leaveRunId && getSessionPort().leaveRun(leaveRunId)) {
-        logger(`cancelActiveRunIfNeeded: Leaving run ${leaveRunId} to the server after it lost its connection`, 1);
-        chat.set(isWSConnectedAtom, false);
-        chat.set(isWSReadyAtom, false);
-        return;
-    }
-
-    if (hadActiveWork) {
-        logger('cancelActiveRunIfNeeded: Canceling active run before switching threads', 1);
-        // Cancel the WebSocket connection
-        await getSessionPort().cancel();
-        if (!isCurrent()) return;
-        chat.set(isWSConnectedAtom, false);
-        chat.set(isWSReadyAtom, false);
-    }
-}
-
-/**
- * Counts chat navigations, so work started in one chat can tell it has been
- * left behind.
- */
-export const threadNavigationSeqAtom = atom(0);
 const threadLoadRequestSeqAtom = atom(0);
+
+/** The session's `historyLoadFailureAtom`, when it is for the chat this window shows. */
+export const shownThreadLoadFailureAtom = atom((get) => {
+    const failure = get(historyLoadFailureAtom);
+    return failure && failure.threadId === get(currentThreadIdAtom) ? failure : null;
+});
+
+/**
+ * Confirm that a chat whose history came back empty still exists: the history
+ * request returns an empty history for a deleted chat, while the metadata
+ * request answers 404 and records the deletion. Throws when the chat is gone
+ * or the request failed.
+ */
+async function confirmChatExists(threadId: string): Promise<void> {
+    await Zotero.Beaver.threads.getThread(threadId);
+}
 
 /**
  * Atom to create a new thread
@@ -316,9 +258,10 @@ export const newThreadAtom = atom(
         options?: {
             window?: Window;
             skipAutoPopulate?: boolean;
-            skipActiveRunConfirm?: boolean;
             /** Keep the composer's text and pills; attachments are still reset. */
             preserveDraft?: boolean;
+            /** Don't take a message kept for a new chat; the caller takes it. */
+            leaveUnsent?: boolean;
             /**
              * Attachments the new thread starts with, set in the same update
              * that clears the old ones so the composer never renders empty in
@@ -327,42 +270,12 @@ export const newThreadAtom = atom(
             attachments?: TargetTypeContext;
         },
     ): Promise<number | undefined> => {
-        // A fill the response waits on goes on in its open table, or stops;
-        // with the table closed, the user confirms leaving, or stays. That
-        // question replaces the one about stopping the response.
-        const asksAboutFill = !options?.skipActiveRunConfirm && !!fillLeaveStops(get);
-        if (asksAboutFill && !set(confirmLeaveJobWaitAtom, { leave: 'new_chat', window: options?.window })) return;
-        // Show loading state immediately if there's an active run to cancel.
-        // Gated on run status, not presence: a run that failed keeps sitting in
-        // activeRunAtom, and prompting over it claims Beaver is still working.
-        const hasActiveWork = get(isWSChatPendingAtom) || isRunActive(get(activeRunAtom));
-        // A reconnecting run is left, and a run waiting only on cards is
-        // parked, not stopped, so there is nothing to confirm.
-        const leaveRunId = leavableRunId(get);
-        const parkRunId = leaveRunId ? null : getSessionPort().parkableRunId();
-        if (hasActiveWork) {
-            if (!options?.skipActiveRunConfirm && !asksAboutFill && !leaveRunId && !parkRunId && !confirmInterruptActiveRun(
-                'Start new chat?',
-                'Beaver is still generating a response in this chat. Starting a new chat will stop it.',
-                'Start New Chat',
-                options?.window,
-            )) {
-                return;
-            }
-            set(isLoadingThreadAtom, true);
-        }
-        // The user has committed to leaving. See threadNavigationSeqAtom.
+        // A run in the chat being left continues in its session.
         const navigation = get(threadNavigationSeqAtom) + 1;
         set(threadNavigationSeqAtom, navigation);
         const isCurrent = () => get(threadNavigationSeqAtom) === navigation;
 
         try {
-            // Before the run stops: a fill left to its open table runs on.
-            leaveJobWait();
-            // Cancel any active run before switching threads
-            await cancelActiveRunIfNeeded(get, set, isCurrent, leaveRunId, parkRunId);
-            if (!isCurrent()) return;
-
             // Clean up any temporary annotations from previous thread
             await BeaverTemporaryAnnotations.cleanupAll().catch(error => {
                 logger(`newThreadAtom: Error cleaning up temporary annotations: ${error}`);
@@ -370,6 +283,8 @@ export const newThreadAtom = atom(
 
             if (!isCurrent()) return;
             const isLibraryTab = get(isLibraryTabAtom);
+            // False once the instance has shut down.
+            if (!showChatSession(null)) return;
             const chat = runSessionStore();
             chat.set(currentThreadIdAtom, null);
             chat.set(currentThreadNameAtom, null);
@@ -377,7 +292,7 @@ export const newThreadAtom = atom(
             // Clear agent-based atoms
             chat.set(threadRunsAtom, []);
             chat.set(activeRunAtom, null);
-            set(threadAgentActionsAtom, []);
+            chat.set(threadAgentActionsAtom, []);
             chat.set(clearAllPendingApprovalsAtom);
             chat.set(clearAllPendingQuestionsAtom);
             chat.set(clearAllPendingCreditConfirmationsAtom);
@@ -412,6 +327,9 @@ export const newThreadAtom = atom(
                 }
             }
             if (!isCurrent()) return;
+            set(threadNavigationSettledAtom, navigation);
+            // Restore an unsent message typed in a new chat.
+            if (!options?.leaveUnsent) void set(takeUnsentMessageAtom, null);
             // Reset this renderer’s scroll state. The measured
             // position is reset with the intent: the thread being opened has
             // not been measured yet, and the previous thread's reading would
@@ -427,6 +345,40 @@ export const newThreadAtom = atom(
 );
 
 /**
+ * Catch the window up on a running session's work from before the window
+ * viewed it: process tool returns the load did not (a run read in progress may
+ * have returned more since), and load page labels for the session's citations.
+ */
+async function followSessionRuns(loadedToolReturns: ReadonlySet<string>, set: Setter): Promise<void> {
+    const chat = runSessionStore();
+    const active = chat.get(activeRunAtom);
+    const runs = [...chat.get(threadRunsAtom), ...(active ? [active] : [])];
+    const fail = (error: unknown) => logger(`loadThreadAtom: following the chat's running session failed: ${error}`, 1);
+    // All citations: some may have arrived after the load's read. Labels
+    // already loaded come from the cache.
+    const citations = chat.get(citationsAtom);
+    if (citations.length > 0) {
+        preloadPageLabelsForCitations(citations)
+            .then((labels) => set(mergePageLabelsByAttachmentIdAtom, labels))
+            .catch(fail);
+    }
+    try {
+        for (const run of runs) {
+            for (const message of run.model_messages) {
+                if (message.kind !== 'request') continue;
+                for (const part of message.parts) {
+                    if (part.part_kind === 'tool-return' && !loadedToolReturns.has(part.tool_call_id)) {
+                        await processToolReturnResults(part, set);
+                    }
+                }
+            }
+        }
+    } catch (error) {
+        fail(error);
+    }
+}
+
+/**
  * Atom to load a thread
  */
 export const loadThreadAtom = atom(
@@ -434,7 +386,7 @@ export const loadThreadAtom = atom(
     async (
         get,
         set,
-        { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit }: {
+        { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit, onIdentityError }: {
             window?: Window;
             user_id: string;
             threadId: string;
@@ -450,34 +402,20 @@ export const loadThreadAtom = atom(
             /** Skip the instance-mismatch confirm (headless test drivers). */
             skipInstanceMismatchConfirm?: boolean;
             preserveDraft?: boolean;
-            /** Finished-chat navigation stages all state until loading succeeds. */
+            /** A failed identity lookup leaves the current chat in place. */
+            onIdentityError?: () => void;
+            /** Stage all state until loading succeeds (opening a chat from another window). */
             canCommit?: () => boolean;
         },
     ): Promise<boolean> => {
-        // Confirm before interrupting a run that's actively streaming in the
-        // current thread. Status, not presence — see newThreadAtom.
-        const hasActiveWork = get(isWSChatPendingAtom) || isRunActive(get(activeRunAtom));
-        if (canCommit && (hasActiveWork || !canCommit())) return false;
-        // A reconnecting run is left, and a run waiting only on cards is
-        // parked, not stopped, so there is nothing to confirm.
-        const leaveRunId = leavableRunId(get);
-        const parkRunId = leaveRunId ? null : getSessionPort().parkableRunId();
-        // A fill the response waits on asks below, in place of this question.
+        const held: { pending: PendingChatSession | null } = { pending: null };
+        /** The load changes nothing once its instance shuts down or is replaced. */
+        const registry = Zotero.Beaver?.agentRuns;
+        const instanceLive = () => Zotero.Beaver?.agentRuns === registry && !registry?.isShutDown();
+        const load = async (): Promise<boolean> => {
+        if (!instanceLive() || (canCommit && !canCommit())) return false;
+        // A run in the chat being left continues in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
-        const asksAboutFill = leaving && !!fillLeaveStops(get);
-        // Asked here, the user has agreed to stop the response, and a fill it
-        // starts waiting on meanwhile is not asked about again.
-        const askedToStop = hasActiveWork && !asksAboutFill && !leaveRunId && !parkRunId;
-        if (askedToStop && !confirmInterruptActiveRun(
-            'Switch chat?',
-            'Beaver is still generating a response in this chat. Switching chats will stop it.',
-            'Switch Chat',
-            window,
-        )) {
-            // A canceled load can't fulfill a pending deep-link scroll target.
-            set(pendingScrollToRunAtom, null);
-            return false;
-        }
 
         // Preflight can still be cancelled. Keep the committed navigation generation
         // intact so in-flight retries are not abandoned unless a switch is accepted.
@@ -486,21 +424,45 @@ export const loadThreadAtom = atom(
         const request = get(threadLoadRequestSeqAtom) + 1;
         set(threadLoadRequestSeqAtom, request);
         // The new request owns loading presentation, including when it supersedes
-        // an ordinary preflight. Finished-chat commands keep the destination usable.
+        // an ordinary preflight. A staged load shows none: the window's chat
+        // stays usable until the load commits.
         set(isLoadingThreadAtom, !canCommit);
         const navigation = previousNavigation + 1;
         let committed = false;
         // A replacement preflight may be abandoned. Keep hydrating the displayed
         // navigation until another navigation commits, independently of spinner ownership.
-        const isCurrent = () => committed
+        const isCurrent = () => instanceLive() && (committed
             ? get(threadNavigationSeqAtom) === navigation
             : get(threadLoadRequestSeqAtom) === request &&
-                (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation;
+                (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation);
         const liveSet = set;
-        // The chat's state is written to the run session's store, the
-        // window's own state to `set`.
-        const chat = runSessionStore();
-        let chatSet = chat.set;
+        // Chat state goes to the run session's store, window state to `set`. A
+        // staged load prepares the chat's session and shows it only on success.
+        const pending = held.pending = canCommit && leaving ? prepareChatSession(threadId) : null;
+        let chat = pending ? sessionStoreOf(pending.port) : runSessionStore();
+        let port = pending?.port ?? getSessionPort();
+        /**
+         * The session already holds this chat. Its runs that failed or stopped
+         * before the server saved them exist nowhere else, so they keep their
+         * place, with Retry, in the loaded history.
+         */
+        let holdsChat = chat.get(currentThreadIdAtom) === threadId;
+        /**
+         * The session has had work since the load began, so it is the
+         * authority for the chat and the load fills in only window state.
+         * Rechecked at every write: another window can start (and finish) a
+         * run while this one loads older history.
+         */
+        let observing = false;
+        let writerSeq = port.writerSeq();
+        const writeChat = ((...args: any[]) => {
+            if (observing || port.isBusy() || port.writerSeq() !== writerSeq) {
+                observing = true;
+                return undefined;
+            }
+            return (chat.set as any)(...args);
+        }) as typeof chat.set;
+        let chatSet = writeChat;
         // Queue writes, including action atoms, while hydration can still fail.
         // No destination state is replaced until the final admission/draft check.
         const staged: Array<() => void> = [];
@@ -509,7 +471,7 @@ export const loadThreadAtom = atom(
                 staged.push(() => (liveSet as any)(...args));
             }) as typeof set;
             chatSet = ((...args: any[]) => {
-                staged.push(() => (chat.set as any)(...args));
+                staged.push(() => (writeChat as any)(...args));
             }) as typeof chatSet;
         }
         // Hydration callbacks can finish after this navigation is superseded.
@@ -531,16 +493,13 @@ export const loadThreadAtom = atom(
                 };
                 resolvedName = resolvedName ?? (thread.name || null);
             } catch (error) {
-                // Gone from the backend: another device deleted it. Flag it
-                // before bailing so this window (and any other in the instance
-                // showing it) reads as deleted instead of stale.
-                if (isApiError(error) && error.status === 404) {
-                    Zotero.Beaver.threads.markThreadDeleted(threadId);
-                }
+                // The repository records a 404 as a deletion; every window
+                // showing the chat leaves it.
                 if (!isCurrent()) return false;
                 // An unknown identity must abort rather than degrade to
                 // "matching": without it we cannot decide whether applied
                 // actions are safe to validate against this library.
+                onIdentityError?.();
                 logger(`loadThreadAtom: Failed to fetch thread ${threadId}: ${error}`, 1);
                 set(pendingScrollToRunAtom, null);
                 if (!canCommit) liveSet(isLoadingThreadAtom, false);
@@ -570,27 +529,133 @@ export const loadThreadAtom = atom(
             confirmedMismatchedThreadIds.add(threadId);
         }
 
-        // Leaving a response that waits on a fill: see newThreadAtom.
-        if (isCurrent() && leaving && !askedToStop && !liveSet(confirmLeaveJobWaitAtom, { leave: 'switch_chat', window })) {
-            set(pendingScrollToRunAtom, null);
-            if (!canCommit) liveSet(isLoadingThreadAtom, false);
-            return false;
-        }
-
         if (!isCurrent()) return false;
         if (!canCommit) {
             committed = true;
             set(threadNavigationSeqAtom, navigation);
         }
 
-        let loaded = false;
-        try {
-            // Before the run stops: a fill left to its open table runs on. A
-            // staged navigation ends the wait when it commits the new chat.
-            if (leaving && !canCommit) leaveJobWait();
-            // Cancel any active run before loading a different thread
-            if (!canCommit) await cancelActiveRunIfNeeded(get, set, isCurrent, leaveRunId, parkRunId);
+        /**
+         * The runs whose actions the load keeps: those it loaded, plus every
+         * run the session holds when this is called (its history and active
+         * slot, including unsaved failure cards). Read at call time, so it may
+         * include an ended active run that a staged commit later drops.
+         */
+        const shownRunIds = (runs: AgentRun[]): Set<string> => {
+            const active = chat.get(activeRunAtom);
+            return new Set([
+                ...runs.map((run) => run.id),
+                ...chat.get(threadRunsAtom).map((run) => run.id),
+                ...(active ? [active.id] : []),
+            ]);
+        };
+        /**
+         * Show the saved runs, keeping the session's unsaved failures in place.
+         * An ended active run is dropped unless it is such a failure; a running
+         * one stays the session's.
+         */
+        const setLoadedRuns = (runs: AgentRun[]) => {
+            const savedIds = new Set(runs.map((run) => run.id));
+            chatSet(threadRunsAtom, holdsChat ? (local: AgentRun[]) => mergeLocalFailures(local, runs) : runs);
+            chatSet(activeRunAtom, (active: AgentRun | null) =>
+                isRunActive(active) || (holdsChat && isUnsavedFailure(active, savedIds)) ? active : null);
+        };
+        /**
+         * Ticket taken when the history read begins (`beginAgentActionsRead`):
+         * actions the session changed since keep the session's copy, and a read
+         * older than the last one shown changes nothing.
+         */
+        let actionsRead: AgentActionsRead = { read: 0, since: 0 };
+        /**
+         * Apply the loaded actions to the session (on commit for a staged
+         * load), and resume results the server has yet to record at once,
+         * independent of that commit.
+         */
+        const setLoadedActions = (loadedActions: AgentAction[], runs: AgentRun[]) => {
+            const apply = () => writeChat(applyLoadedAgentActionsAtom, loadedActions, actionsRead, [...shownRunIds(runs)]);
+            if (canCommit) staged.push(apply);
+            else apply();
+            set(resumeUnrecordedResultsAtom);
+        };
+        /**
+         * The actions the window will show: for a staged load those it will
+         * write on commit, else the session's (written by `setLoadedActions`,
+         * or the session's own while the load only observes).
+         */
+        const shownActions = (loadedActions: AgentAction[], runs: AgentRun[]): AgentAction[] =>
+            canCommit && !observing
+                ? chat.set(loadedAgentActionsAtom, loadedActions, actionsRead, [...shownRunIds(runs)]) as AgentAction[]
+                : chat.get(threadAgentActionsAtom) as AgentAction[];
+        /** Undo, in the session, an action found reverted in Zotero (on commit for a staged load). */
+        const undoReverted = (action: AgentAction) => {
+            const undo = () => chat.set(undoRevertedAgentActionAtom, action);
+            if (canCommit) staged.push(undo);
+            else undo();
+        };
+
+        /**
+         * Load item data for the shown actions and undo those verifiably
+         * reverted in Zotero. Validation is skipped on mismatched-instance
+         * threads: misses there are not proof of revert (see
+         * isMismatchedInstance above). 'unverifiable' means the reference
+         * points at a library this device can't check (group libraryIDs are
+         * device-local). An applied, valid import maps its source to the
+         * item it created. Returns false once the load is no longer current.
+         */
+        /**
+         * Map an applied import's source to the item it created (on commit for
+         * a staged load): the library search matches by identifiers and URL,
+         * which an imported PDF link (its item keeps the landing page as its
+         * URL) doesn't share. Not once the session holds the action undone
+         * (another window undid it while this load ran).
+         */
+        const markImported = (action: AgentAction) => {
+            const sourceId = itemActionExternalId(action);
+            const item = createdItemRef(action);
+            if (!sourceId || !item) return;
+            const mark = () => {
+                const held = (chat.get(threadAgentActionsAtom) as AgentAction[]).find((candidate) => candidate.id === action.id);
+                if (held && held.status !== 'applied') return;
+                liveSet(markExternalReferenceImportedAtom, sourceId, item);
+            };
+            if (canCommit) staged.push(mark);
+            else mark();
+        };
+        const checkShownActions = async (shownActions: AgentAction[]): Promise<boolean> => {
+            if (shownActions.length === 0) return true;
+            await loadItemDataForAgentActions(shownActions);
             if (!isCurrent()) return false;
+            if (isMismatchedInstance) {
+                logger(`loadThreadAtom: skipping applied-action validation for mismatched-instance thread ${threadId}`, 1);
+                return true;
+            }
+            await Promise.all(shownActions.map(async (action: AgentAction) => {
+                const validity = await validateAppliedAgentAction(action);
+                if (!isCurrent()) return;
+                if (validity === 'invalid') {
+                    logger(`loadThreadAtom: undoing agent action ${action.id} because it is not valid`, 1);
+                    undoReverted(action);
+                } else if (validity === 'unverifiable') {
+                    logger(`loadThreadAtom: agent action ${action.id} references a library not available on this device; leaving status unchanged`, 1);
+                } else if (action.status === 'applied') {
+                    markImported(action);
+                }
+            }));
+            return isCurrent();
+        };
+
+        let loaded = false;
+        const loadedToolReturns = new Set<string>();
+        try {
+            if (!canCommit) {
+                const shown = showChatSession(threadId);
+                if (!shown) return false;
+                port = shown;
+                chat = runSessionStore();
+                writerSeq = port.writerSeq();
+                holdsChat = chat.get(currentThreadIdAtom) === threadId;
+            }
+            observing = port.isBusy();
             // Clean up any temporary annotations from previous thread
             if (!canCommit) await BeaverTemporaryAnnotations.cleanupAll().catch(error => {
                 logger(`loadThreadAtom: Error cleaning up temporary annotations: ${error}`);
@@ -604,20 +669,26 @@ export const loadThreadAtom = atom(
             set(userScrolledAtom, false);
             set(isAtBottomAtom, true);
             // Set the current thread ID and name
-            if (canCommit) chatSet(activeRunAtom, null);
             chatSet(currentThreadIdAtom, threadId);
             chatSet(currentThreadNameAtom, resolvedName);
-            set(clearExternalReferenceCacheAtom);
-            if (!preserveDraft) set(isWebSearchEnabledAtom, false);
-            set(resetCitationMarkersAtom);
-
-            // Clear all pending approvals/questions when loading a different thread
-            chatSet(clearAllPendingApprovalsAtom);
-            chatSet(clearAllPendingQuestionsAtom);
-            chatSet(clearAllPendingCreditConfirmationsAtom);
-            chatSet(clearAllPendingBatchApprovalsAtom);
-            chatSet(clearAllPendingTableCardsAtom);
-            chatSet(clearParkedAnswersAtom);
+            // Reset the chat's shown state. Opening another chat resets at
+            // once, so nothing of the previous chat shows; a refresh waits for
+            // the history, so a failed read leaves everything as it was.
+            const startOver = () => {
+                set(clearExternalReferenceCacheAtom);
+                if (!preserveDraft) set(isWebSearchEnabledAtom, false);
+                set(resetCitationMarkersAtom);
+                // Numbers the session's citations: a load that only observes a
+                // running chat writes none, so nothing else would number them.
+                set(processCitationsAtom);
+                chatSet(clearAllPendingApprovalsAtom);
+                chatSet(clearAllPendingQuestionsAtom);
+                chatSet(clearAllPendingCreditConfirmationsAtom);
+                chatSet(clearAllPendingBatchApprovalsAtom);
+                chatSet(clearAllPendingTableCardsAtom);
+                chatSet(clearParkedAnswersAtom);
+            };
+            if (leaving) startOver();
             // Legacy non-stateful path: fetch the name from the local DB when
             // not provided (the stateful path already resolved it above).
             const threadNamePromise = !resolvedName && !statefulChat
@@ -636,6 +707,13 @@ export const loadThreadAtom = atom(
 
             // Load agent runs with actions from the backend, and hydrate each
             // tool return as the shared loader walks the runs.
+            actionsRead = chat.set(beginAgentActionsReadAtom) as AgentActionsRead;
+            let history: ThreadRunsResponse | undefined;
+            if (!leaving) {
+                history = await agentRunService.getThreadRuns(threadId, true);
+                if (!isCurrent()) return false;
+                startOver();
+            }
             const {
                 tailRunId,
                 activity,
@@ -643,8 +721,10 @@ export const loadThreadAtom = atom(
                 citations: citationMetadata,
                 agentActions: loadedAgentActions,
             } = await loadThreadRuns(threadId, {
+                history,
                 onToolReturn: async (part, toolCallArgs) => {
                     if (!isCurrent()) return;
+                    loadedToolReturns.add(part.tool_call_id);
                     await processToolReturnResults(part, guardedSet);
                     if (!isCurrent()) return;
                     // Synthesize a hydrated `view` for legacy results that lack
@@ -655,7 +735,10 @@ export const loadThreadAtom = atom(
             });
 
             if (!isCurrent()) return false;
-            if (canCommit && activity.state !== "idle") return false;
+            if (processedRuns.length === 0 && !tailRunId && statefulChat) {
+                await confirmChatExists(threadId);
+                if (!isCurrent()) return false;
+            }
             setAdmission(chatSet, threadId, tailRunId, activity);
             chatSet(threadConflictAtom, null);
             // Protocol deep-links can request a run that does not exist in the target thread.
@@ -727,63 +810,16 @@ export const loadThreadAtom = atom(
                 // in the store while this load ran, would populate them again.
                 if (canCommit) staged.push(resetThreadSelectorCaches);
                 else resetThreadSelectorCaches();
-                chatSet(threadRunsAtom, runs);
+                setLoadedRuns(runs);
                 // The cards of a run that parked waiting on the user.
                 chatSet(syncParkedCardsAtom);
 
                 // Reconcile toolcall_id mismatches between REST API and model messages
                 const agent_actions = loadedAgentActions && reconcileToolcallIds(runs, loadedAgentActions);
 
-                // Set agent actions, with any this window applied whose
-                // results the server has yet to record
-                set(
-                    threadAgentActionsAtom,
-                    withUnrecordedResults(get, set, agent_actions || [], new Set(runs.map((run) => run.id))),
-                );
-                set(resumeUnrecordedResultsAtom);
+                setLoadedActions(agent_actions || [], runs);
 
-                // Load item data for agent actions
-                if (agent_actions && agent_actions.length > 0) {
-                    await loadItemDataForAgentActions(agent_actions);
-                    if (!isCurrent()) return false;
-                }
-
-                // Validate agent actions and undo those verifiably reverted in
-                // Zotero. Skip on mismatched-instance threads — misses there are
-                // not proof of revert (see isMismatchedInstance above).
-                // 'unverifiable' means the reference points at a library this
-                // device can't check (group libraryIDs are device-local).
-                if (agent_actions && agent_actions.length > 0) {
-                    if (isMismatchedInstance) {
-                        logger(
-                            `loadThreadAtom: skipping applied-action validation for mismatched-instance thread ${threadId}`,
-                            1
-                        );
-                    } else {
-                        const validities = await Promise.all(agent_actions.map(async (action: AgentAction) => {
-                            const validity = await validateAppliedAgentAction(action);
-                            if (!isCurrent()) return validity;
-                            if (validity === 'invalid') {
-                                logger(`loadThreadAtom: undoing agent action ${action.id} because it is not valid`, 1);
-                                set(undoAgentActionAtom, action.id);
-                            } else if (validity === 'unverifiable') {
-                                logger(`loadThreadAtom: agent action ${action.id} references a library not available on this device; leaving status unchanged`, 1);
-                            }
-                            return validity;
-                        }));
-                        if (!isCurrent()) return false;
-                        // An applied import names the item it created: map its source to
-                        // that item. The library search matches by identifiers and URL,
-                        // which an imported PDF link (its item keeps the landing page
-                        // as its URL) doesn't share.
-                        agent_actions.forEach((action: AgentAction, index: number) => {
-                            if (action.status !== 'applied' || validities[index] !== 'valid') return;
-                            const sourceId = itemActionExternalId(action);
-                            const item = createdItemRef(action);
-                            if (sourceId && item) set(markExternalReferenceImportedAtom, sourceId, item);
-                        });
-                    }
-                }
+                if (!(await checkShownActions(shownActions(agent_actions || [], runs)))) return false;
                 
                 if (!isCurrent()) return false;
                 // Check for create_item agent actions and populate external reference cache
@@ -813,9 +849,10 @@ export const loadThreadAtom = atom(
                 // No runs found, clear state
                 if (canCommit) staged.push(resetThreadSelectorCaches);
                 else resetThreadSelectorCaches();
-                chatSet(threadRunsAtom, []);
-                set(threadAgentActionsAtom, []);
+                setLoadedRuns([]);
+                setLoadedActions([], []);
                 chatSet(citationsAtom, []);
+                if (!(await checkShownActions(shownActions([], [])))) return false;
             }
 
             // Resolve thread name if fetched asynchronously
@@ -826,29 +863,41 @@ export const loadThreadAtom = atom(
                     chatSet(currentThreadNameAtom, fetchedName);
                 }
             }
-            if (canCommit) {
+            if (canCommit && !observing) {
                 const latest = await readAdmission(threadId);
-                if (!isCurrent() || latest.activity.state !== 'idle' || latest.tailRunId !== tailRunId) return false;
+                if (!isCurrent() || latest.tailRunId !== tailRunId) return false;
             }
             loaded = true;
         } catch (error) {
+            // Another device deleted the chat: every window showing it moves to
+            // a new chat. Recorded only while the load's instance is live.
+            const deleted = isApiError(error) && error.status === 404;
+            if (deleted && instanceLive()) Zotero.Beaver.threads.markThreadDeleted(threadId);
             if (!isCurrent()) return false;
             // Load failed, so any pending deep-link target can no longer be fulfilled.
             set(pendingScrollToRunAtom, null);
 
-            if (!canCommit && isApiError(error) && error.status === 404) {
+            if (!canCommit && deleted) {
                 logger(`loadThreadAtom: Thread ${threadId} not found, resetting to empty thread state`, 1);
-                // See the identity fetch above: a 404 here is a deletion made
-                // on another device.
-                Zotero.Beaver.threads.markThreadDeleted(threadId);
                 chatSet(currentThreadIdAtom, null);
-                if (!canCommit) resetThreadSelectorCaches();
+                resetThreadSelectorCaches();
                 chatSet(threadRunsAtom, []);
                 chatSet(activeRunAtom, null);
-                set(threadAgentActionsAtom, []);
+                chatSet(threadAgentActionsAtom, []);
                 chatSet(citationsAtom, []);
             } else {
-                console.error('Error loading thread:', error);
+                logger(`loadThreadAtom: Failed to load thread ${threadId}: ${error}`, 1);
+                // Show a load failure rather than an empty chat a message could
+                // be sent into, unless the session has loaded or shows the
+                // chat's history already (possibly via another window).
+                const shownRuns = chat.get(threadRunsAtom).length > 0 || !!chat.get(activeRunAtom);
+                if (!canCommit && !observing && !port.isBusy() && !shownRuns && !chat.get(historyLoadedAtom)) {
+                    chat.set(historyLoadFailureAtom, {
+                        threadId,
+                        error: classifyChatLoadError(error),
+                        request: { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, preserveDraft },
+                    });
+                }
             }
         } finally {
             if (!canCommit && get(threadLoadRequestSeqAtom) === request && isCurrent())
@@ -856,26 +905,51 @@ export const loadThreadAtom = atom(
         }
         if (!isCurrent()) return false;
         if (canCommit) {
-            if (!loaded || !canCommit()) return false;
+            // A chat deleted during the load is not opened; the window still
+            // shows its previous chat.
+            if (!loaded || !canCommit() || Zotero.Beaver?.presence?.isDeleted(threadId)) return false;
             committed = true;
             liveSet(threadNavigationSeqAtom, navigation);
+            pending?.show();
             staged.forEach(apply => apply());
             set = liveSet;
-            chatSet = chat.set;
+            chatSet = writeChat;
             if (!preserveDraft) void BeaverTemporaryAnnotations.cleanupAll().catch(error => {
                 logger(`loadThreadAtom: Error cleaning up temporary annotations: ${error}`);
             });
         }
-        if (loaded) chatSet(viewedHistoryRevisionAtom, loadedHistoryRevision);
-        if (preserveDraft || !loaded) return loaded;
-        // Clear sources for now
-        set(currentMessageItemsAtom, []);
-        set(readerActionContextAtom, null);
-        set(currentMessageCollectionsAtom, []);
-        set(currentMessageViewsAtom, []);
-        set(currentMessageExternalFilesAtom, []);
-        set(removePopupMessagesByTypeAtom, ['items_summary']);
-        set(clearComposerAtom);
+        // Marked in the session, so every window showing the chat sees it loaded.
+        if (loaded) {
+            if (!chat.get(historyLoadedAtom)) chat.set(historyLoadedAtom, true);
+            if (chat.get(historyLoadFailureAtom)) chat.set(historyLoadFailureAtom, null);
+        }
+        if (loaded && !observing) chatSet(viewedHistoryRevisionAtom, loadedHistoryRevision);
+        if (!loaded) {
+            // Settle with the message box unchanged.
+            if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
+            return loaded;
+        }
+        if (!preserveDraft) {
+            // Clear sources for now
+            set(currentMessageItemsAtom, []);
+            set(readerActionContextAtom, null);
+            set(currentMessageCollectionsAtom, []);
+            set(currentMessageViewsAtom, []);
+            set(currentMessageExternalFilesAtom, []);
+            set(removePopupMessagesByTypeAtom, ['items_summary']);
+            set(clearComposerAtom);
+        }
+        if (get(threadNavigationSeqAtom) === navigation) set(threadNavigationSettledAtom, navigation);
+        // Restore an unsent message typed in this chat.
+        void set(takeUnsentMessageAtom, threadId);
+        if (observing || port.isBusy()) void followSessionRuns(loadedToolReturns, guardedSet);
         return loaded;
+        };
+        try {
+            return await load();
+        } finally {
+            // Release the session prepared by a staged load that never showed it.
+            held.pending?.cancel();
+        }
     },
 );

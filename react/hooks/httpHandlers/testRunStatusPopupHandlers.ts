@@ -12,7 +12,11 @@
  * falls back to sample copy — see `RunStatusPopupPreview`. The `batch` preview
  * draws the full approval card; combine a `running` or `approval` preview with
  * `/beaver/test/batch-progress-preview` to see live batch progress on the
- * card. `{ tip: true }`
+ * card. Any preview takes `stack: [{ state, threadName?, label?, awaiting? }]`
+ * (states: `responding`, `needs-input`, `finished`, `failed`, `interrupted`)
+ * to draw other chats' cards behind it, `stack: [{ card: { kind, ... } }]`
+ * to draw any preview card behind it, or `stackDepth: n` for n responding
+ * ones; the `background` kind puts another chat's card in front. `{ tip: true }`
  * shows the one-time onboarding tip about the popup (`tipInPanel` overrides
  * where it goes); `{ tip: false }` removes it.
  *
@@ -26,11 +30,44 @@ import {
     runStatusPopupForceVisibleAtom,
     runStatusPopupPreviewAtom,
     type RunStatusPopupPreview,
+    type RunStatusPopupPreviewCard,
 } from '../../atoms/runStatusPopup';
 
 const PREVIEW_KINDS = new Set<RunStatusPopupPreview['kind']>([
-    'running', 'approval', 'credit', 'batch', 'question', 'completed',
+    'running', 'table', 'approval', 'credit', 'batch', 'question', 'completed', 'background',
 ]);
+
+const STACK_STATES = new Set(['responding', 'needs-input', 'finished', 'failed', 'interrupted']);
+
+const OUTCOMES = new Set(['completed', 'error', 'canceled']);
+
+/** Throws on a card the preview cannot draw: an unknown kind, or an unknown state or outcome of its kind. */
+function validateCard(card: RunStatusPopupPreviewCard | undefined, where: string): void {
+    if (!PREVIEW_KINDS.has(card?.kind as RunStatusPopupPreviewCard['kind'])) {
+        throw new Error(`Unknown preview kind${where}: ${String(card?.kind)}`);
+    }
+    if (card?.kind === 'background' && card.state !== undefined && !STACK_STATES.has(card.state)) {
+        throw new Error(`Unknown state${where}: ${String(card.state)}`);
+    }
+    if (card?.kind === 'completed' && card.outcome !== undefined && !OUTCOMES.has(card.outcome)) {
+        throw new Error(`Unknown outcome${where}: ${String(card.outcome)}`);
+    }
+}
+
+/** Throws on anything the preview cannot draw, front or behind, before it reaches the popup. */
+function validatePreview(preview: RunStatusPopupPreview): void {
+    validateCard(preview, '');
+    if (preview.stack !== undefined && !Array.isArray(preview.stack)) {
+        throw new Error('Preview stack must be an array');
+    }
+    for (const [index, item] of (preview.stack ?? []).entries()) {
+        if (item && typeof item === 'object' && 'card' in item) {
+            validateCard(item.card, ` in stack[${index}].card`);
+        } else if (!STACK_STATES.has((item as { state?: unknown })?.state as string)) {
+            throw new Error(`Unknown state in stack[${index}]: ${String((item as { state?: unknown })?.state)}`);
+        }
+    }
+}
 
 export async function handleTestRunStatusPopupHttpRequest(request: any): Promise<any> {
     if (request?.clear) {
@@ -58,9 +95,7 @@ export async function handleTestRunStatusPopupHttpRequest(request: any): Promise
     }
     if (request?.preview) {
         const preview = request.preview as RunStatusPopupPreview;
-        if (!PREVIEW_KINDS.has(preview.kind)) {
-            throw new Error(`Unknown preview kind: ${String(preview.kind)}`);
-        }
+        validatePreview(preview);
         store.set(runStatusPopupPreviewAtom, preview);
     }
     return {

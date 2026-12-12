@@ -28,7 +28,7 @@ vi.mock(
     () => ({ prepareRelocation: vi.fn() }),
 );
 
-import { undoEditAnnotationsAction } from "../../../react/utils/editAnnotationsActions";
+import { undoEditAnnotationsAction } from "../../../src/services/manualActions/editAnnotationsActions";
 import type { AgentAction } from "../../../react/agents/agentActions";
 
 const YELLOW = "#ffd400";

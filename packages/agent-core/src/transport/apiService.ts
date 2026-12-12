@@ -282,9 +282,7 @@ export class ApiService {
         const generation = getCredentialGeneration();
         const bodyText = body === undefined ? undefined : JSON.stringify(body);
         const requestBody = options?.rawBody ?? bodyText;
-        const logMessage = method === 'PATCH' && bodyText
-            ? `${method}: ${endpoint} ${bodyText}`
-            : `${method}: ${endpoint}`;
+        const logMessage = `${method}: ${endpoint}`;
 
         // Supabase auth calls do not accept our AbortSignal. Do not let one
         // that finishes after the caller's deadline dispatch a request late.
@@ -594,7 +592,7 @@ export class ApiService {
     */
     async patch<T>(endpoint: string, body: any, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
-            const response = await this.request(endpoint, 'PATCH', body, deadline);
+            const response = await this.request(endpoint, 'PATCH', body, deadline, { assertDispatch: options?.assertDispatch });
             return await this.parseJsonResponse<T>(response, 'PATCH');
         });
     }
@@ -602,8 +600,7 @@ export class ApiService {
     /**
     * Performs a DELETE request
     */
-    async delete(endpoint: string): Promise<void> {
-        await this.request(endpoint, 'DELETE');
-        return;
+    async delete(endpoint: string, options?: Pick<RequestOptions, 'timeoutMs'>): Promise<void> {
+        await withDeadline(options, (deadline) => this.request(endpoint, 'DELETE', undefined, deadline));
     }
 }

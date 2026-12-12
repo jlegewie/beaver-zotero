@@ -72,6 +72,8 @@ export interface BatchApprovalCardProps {
      * answers are unavailable then, and this is the one way out.
      */
     onStop?: () => void;
+    /** Leave out the title's icon: a host whose own header already marks the card with it. */
+    hideIcon?: boolean;
 }
 
 /**
@@ -117,6 +119,7 @@ export const BatchApprovalCard: React.FC<BatchApprovalCardProps> = ({
     disabled = false,
     heldCaption,
     onStop,
+    hideIcon = false,
 }) => {
     const [draft, setDraft] = useState<BatchApprovalDraft>(
         () => initialDraft(approval.defaultMode, approval.userInstructionsPrefill),
@@ -186,7 +189,7 @@ export const BatchApprovalCard: React.FC<BatchApprovalCardProps> = ({
                         // can drag as narrow as they like.
                         style={{ flexWrap: 'wrap', rowGap: '0.25rem' }}
                     >
-                        <Icon icon={LayersIcon} className="font-color-secondary scale-12 flex-none" />
+                        {!hideIcon && <Icon icon={LayersIcon} className="font-color-secondary scale-12 flex-none" />}
                         <div
                             className="font-color-primary text-sm font-semibold uppercase truncate"
                             style={{ letterSpacing: '0.05em' }}
@@ -365,7 +368,7 @@ export const BatchApprovalCard: React.FC<BatchApprovalCardProps> = ({
                             <Button
                                 variant="outline"
                                 rightIcon={StopStrokeIcon}
-                                ariaLabel="Stop generating"
+                                ariaLabel="Stop response"
                                 style={{ padding: '2px 5px' }}
                                 onClick={onStop}
                                 className="flex-none"

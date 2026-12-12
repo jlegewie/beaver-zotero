@@ -9,7 +9,7 @@ import {
     type ScanOcrNotice as Notice,
 } from '../../atoms/scanOcrNotice';
 import { openPreferencesWindow } from '../../ui/openPreferencesWindow';
-import { threadNavigationSeqAtom } from '../../atoms/threads';
+import { threadNavigationSeqAtom } from '../../atoms/threadNavigation';
 
 /** The notice's sentence before its link. */
 export function scanOcrNoticeText(notice: Notice): string {

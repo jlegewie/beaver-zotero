@@ -202,8 +202,9 @@ async function validateCreateCollectionAction(
 
 /**
  * Create a collection, add the requested items to it and return its
- * `result_data`. A collection whose items could not be added is erased again,
- * so a failed apply leaves nothing behind.
+ * `result_data`. The collection and its items are saved in one transaction,
+ * so a failed or stopped apply leaves nothing behind, in the database or in
+ * the item objects.
  */
 export async function applyCreateCollection(
     rawData: Record<string, any>,
@@ -254,7 +255,8 @@ export async function applyCreateCollection(
     }
 
     let collection: any = null;
-    let collectionSaved = false;
+    /** Items given the new collection in memory, put back as the database has them if the transaction rolls back. */
+    const touched: Zotero.Item[] = [];
 
     try {
         // Create the collection
@@ -263,53 +265,56 @@ export async function applyCreateCollection(
         // Checkpoint: abort before persisting collection
         checkAborted(ctx, 'create_collection:before_save');
 
-        // Save the collection
-        await collection.saveTx();
-        collectionSaved = true;
-        logger(`applyCreateCollection: Created collection "${name}" with key ${collection.key}`, 1);
-
         let itemsAdded = 0;
         // Reported by id so the backend can settle each one; a bare count
         // cannot say which items were left out.
         const skippedItemIds: string[] = [];
 
-        // Add items to the collection if specified
-        if (item_ids && item_ids.length > 0) {
-            // Checkpoint: abort before item-adding transaction
-            checkAborted(ctx, 'create_collection:before_add_items');
+        // The collection and its items are saved in one transaction: a
+        // failure, or a stopped run, anywhere in it leaves nothing behind.
+        await Zotero.DB.executeTransaction(async () => {
+            await collection.save();
+            if (!item_ids || item_ids.length === 0) return;
+            const itemsToAdd: Zotero.Item[] = [];
 
-            await Zotero.DB.executeTransaction(async () => {
-                const itemIdsToAdd: number[] = [];
-
-                // Accepts both the portable "<library_ref>-<zotero_key>"
-                // grammar and the legacy numeric grammar; unresolved, missing
-                // or child items are skipped.
-                for (const itemIdStr of item_ids) {
-                    const parsedRef = resolveObjectId(itemIdStr);
-                    if (!parsedRef) {
-                        skippedItemIds.push(itemIdStr);
-                        continue;
-                    }
-                    const resolved = await resolveItemReference(parsedRef);
-                    if (resolved.status !== 'found') {
-                        skippedItemIds.push(itemIdStr);
-                        continue;
-                    }
-                    const item = resolved.item;
-                    if (item.libraryID === library_id && !item.isAttachment() && !item.isNote() && !item.isAnnotation()) {
-                        itemIdsToAdd.push(item.id);
-                    } else {
-                        skippedItemIds.push(itemIdStr);
-                    }
+            // Accepts both the portable "<library_ref>-<zotero_key>"
+            // grammar and the legacy numeric grammar; unresolved, missing
+            // or child items are skipped.
+            for (const itemIdStr of item_ids) {
+                checkAborted(ctx, 'create_collection:resolve_item');
+                const parsedRef = resolveObjectId(itemIdStr);
+                if (!parsedRef) {
+                    skippedItemIds.push(itemIdStr);
+                    continue;
                 }
-
-                if (itemIdsToAdd.length > 0) {
-                    await collection.addItems(itemIdsToAdd);
-                    itemsAdded = itemIdsToAdd.length;
-                    logger(`applyCreateCollection: Added ${itemsAdded} items to collection`, 1);
+                const resolved = await resolveItemReference(parsedRef);
+                if (resolved.status !== 'found') {
+                    skippedItemIds.push(itemIdStr);
+                    continue;
                 }
-            });
-        }
+                const item = resolved.item;
+                if (item.libraryID === library_id && !item.isAttachment() && !item.isNote() && !item.isAnnotation()) {
+                    itemsToAdd.push(item);
+                } else {
+                    skippedItemIds.push(itemIdStr);
+                }
+            }
+
+            if (itemsToAdd.length > 0) {
+                // What `Collection.addItems` does (Zotero 7–11), with the
+                // run checked before each save, so a stopped run (Zotero
+                // quitting, say) ends the transaction within one save.
+                for (const item of itemsToAdd) {
+                    checkAborted(ctx, 'create_collection:add_item');
+                    touched.push(item);
+                    item.addToCollection(collection.id);
+                    await item.save({ skipDateModifiedUpdate: true });
+                }
+                await collection.loadDataType('childItems');
+                itemsAdded = itemsToAdd.length;
+            }
+        });
+        logger(`applyCreateCollection: Created collection "${name}" with key ${collection.key}${itemsAdded ? `, with ${itemsAdded} items` : ''}`, 1);
 
         return {
             library_id,
@@ -320,18 +325,17 @@ export async function applyCreateCollection(
             skipped_item_ids: skippedItemIds,
         };
     } catch (error) {
-        // Compensating action: delete collection if it was persisted but
-        // subsequent operations (item addition) failed or timed out.
-        // This prevents orphaned empty collections from accumulating.
-        if (collectionSaved) {
+        // The database rolled the transaction back, but the item objects
+        // still name the collection it never kept: read their collections
+        // from the database again. `reload(…, true)`, since
+        // `Zotero.Items.loadDataTypes` skips a data type already loaded.
+        for (const item of touched) {
             try {
-                await collection.eraseTx();
-                logger(`applyCreateCollection: Rolled back collection "${name}"`, 1);
-            } catch (eraseError) {
-                logger(`applyCreateCollection: Failed to roll back collection: ${eraseError}`, 1);
+                await item.reload(['collections'], true);
+            } catch (reloadError) {
+                logger(`applyCreateCollection: Failed to reload the collections of item ${item.id}: ${reloadError}`, 1);
             }
         }
-
         if (error instanceof TimeoutError) throw error;
         logger(`applyCreateCollection: Failed to create collection: ${error}`, 1);
         throw actionError('create_failed', `Failed to create collection: ${error}`,

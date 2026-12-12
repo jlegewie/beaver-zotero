@@ -18,6 +18,7 @@ import { openCreatedTable } from '../host/zotero/tables';
 import { store } from '../store';
 import { getHostWindow, tryGetWindowRuntime } from '../runtime/windowRuntime';
 import { findToolCallName } from './agentRunAtoms';
+import { getSessionPort } from '../../src/services/agentRuns/runSession';
 
 let subscribed = false;
 
@@ -32,6 +33,8 @@ const committedNow = () => Zotero.Beaver.tableFills?.committedCredits() ?? 0;
 /**
  * Subscribe this renderer to job snapshots, once. The runtime revokes the
  * subscription when the window closes, together with the store it writes.
+ * A table window has no chat: it opens no table for a chat's fill (only the
+ * window that sent the message does).
  */
 export function watchChatFills(): void {
     if (subscribed) return;
@@ -42,7 +45,7 @@ export function watchChatFills(): void {
             const seen = store.get(chatFillsAtom).has(snapshot?.job_id);
             store.set(recordChatFillAtom, snapshot);
             store.set(committedFillCreditsAtom, committedNow());
-            if (!seen) openTableForCreationFill(snapshot);
+            if (!seen && runtime.kind !== 'table') openTableForCreationFill(snapshot);
         });
         subscribed = true;
         for (const snapshot of Zotero.Beaver.tableFills?.listJobs() ?? []) store.set(recordChatFillAtom, snapshot);
@@ -53,12 +56,12 @@ export function watchChatFills(): void {
 }
 
 /**
- * Create table with the fill ticked: switch to the new table as the fill starts.
- * Only the renderer whose run started the fill knows the tool call.
+ * Create table with the fill ticked: switch to the new table as the fill
+ * starts, in the window that sent the message only.
  */
 function openTableForCreationFill(snapshot: TableFillJobSnapshot): void {
     const toolCall = snapshot?.origin?.run?.tool_call_id;
-    if (!toolCall || snapshot.state === 'done') return;
+    if (!toolCall || snapshot.state === 'done' || !getSessionPort().isOrigin()) return;
     const run = store.get(activeRunAtom);
     if (!run || run.id !== snapshot.origin.run?.run_id || findToolCallName(run, toolCall) !== 'create_table') return;
     const ref = libraryRefForLibraryID(snapshot.table.libraryID);

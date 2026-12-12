@@ -15,9 +15,6 @@ import type { AskUserQuestionAnswer } from '@beaver/agent-core/protocol/agentPro
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
 import { getActionLabel } from '../../host/zotero/components/agentActionViewHelpers';
 
-/** How many threads the popup will layer behind the front card, at most. */
-export const MAX_STACK_DEPTH = 2;
-
 /** Artifacts listed on a completed card before the rest is left to the sidebar. */
 export const MAX_COMPLETED_ARTIFACTS = 3;
 
@@ -40,8 +37,6 @@ interface RunStatusCardBase {
     /** The run the card is about, so state kept beside the card can follow it. */
     runId: string;
     threadName: string;
-    /** Further running threads layered behind this card, capped by MAX_STACK_DEPTH. */
-    stackDepth: number;
     /** Opens Beaver on this thread. The whole card is the target. */
     onOpen: () => void;
     /**
@@ -56,6 +51,13 @@ export interface RunningCard extends RunStatusCardBase {
     kind: 'running';
     /** What the run is doing now: "Thinking", "Generating", or a tool-call label. */
     statusLine: string;
+}
+
+/** The run waits on the user's review of a proposed table or fill, which is edited in the sidebar only. */
+export interface TableReviewCard extends RunStatusCardBase {
+    kind: 'table';
+    /** What is proposed, as an approval names its change: "Create Table · Methods by paper". */
+    label: string;
 }
 
 export interface ApprovalCard extends RunStatusCardBase {
@@ -115,8 +117,12 @@ export interface QuestionCard extends RunStatusCardBase {
 export interface CompletedCard extends RunStatusCardBase {
     kind: 'completed';
     outcome: 'completed' | 'error' | 'canceled';
-    /** What went wrong, in the run error display's words; null for a clean finish. */
-    detail: string | null;
+    /**
+     * How it ended: the chat lists' words for a clean finish or a stop ("New
+     * response", "Stopped before it finished"), the run error display's title
+     * for an error.
+     */
+    detail: string;
     /** Full error text, clipped by the popup when needed. */
     errorMessage?: string;
     artifacts: RunStatusArtifact[];
@@ -132,13 +138,34 @@ export interface CompletedCard extends RunStatusCardBase {
     onReviewImports: () => void;
 }
 
+/** What another chat's card says about it (`BackgroundCard`). */
+export type BackgroundState = 'responding' | 'needs-input' | 'finished' | 'failed' | 'interrupted';
+
+/**
+ * A chat other than the one this sidebar shows: responding, waiting on the
+ * user, or with a response that ended. It only says so; opening it opens the
+ * chat in the sidebar. While the chat's run goes on, the popup draws the
+ * chat's full card in its place (`useOtherChatCard`), opened and closed as
+ * this one is.
+ */
+export interface BackgroundCard extends RunStatusCardBase {
+    kind: 'background';
+    state: BackgroundState;
+    /** The state in the chat lists' words: "Responding", "Waiting for your approval", "New response". */
+    label: string;
+    /** The button that opens the chat, named for what waits there; null while it responds. */
+    action: string | null;
+}
+
 export type RunStatusPopupCard =
     | RunningCard
+    | TableReviewCard
     | ApprovalCard
     | CreditCard
     | BatchCard
     | QuestionCard
-    | CompletedCard;
+    | CompletedCard
+    | BackgroundCard;
 
 export type RunStatusPopupKind = RunStatusPopupCard['kind'];
 
@@ -204,6 +231,15 @@ export function deriveRunActivity(
  * The name the card carries for a thread. The backend names a thread after
  * its first run; until then the prompt itself is the best title there is.
  */
+/**
+ * What a proposed table or fill is, in the words an approval uses for its
+ * change: "Create Table · Methods by paper", "Fill Table · Trials".
+ */
+export function tableReviewLabel(scope: 'create' | 'edit' | 'fill', title: string | null | undefined): string {
+    const what = scope === 'fill' ? 'Fill Table' : scope === 'edit' ? 'Edit Table' : 'Create Table';
+    return title ? `${what} · ${title}` : what;
+}
+
 export function threadDisplayName(threadName: string | null | undefined, run: AgentRun | null | undefined): string {
     const named = threadName?.trim();
     if (named) return named;

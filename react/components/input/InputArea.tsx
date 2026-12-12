@@ -7,7 +7,7 @@ import { StopIcon, GlobalSearchIcon, ArrowUpLineIcon } from '../icons/icons';
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai';
 import { newThreadAtom, currentThreadIdAtom } from '../../atoms/threads';
 import { currentMessageContentAtom, currentMessagePillsAtom, pendingPillInsertsAtom, composerResetTokenAtom, pendingAttachmentTokensAtom, clearComposerAtom, composerSourceSearchTextAtom } from '../../atoms/messageComposition';
-import { sendWSMessageAtom, isWSChatPendingAtom, answerPendingApprovalsAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, beginApprovalVerdictAtom, releaseApprovalVerdictAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
+import { sendWSMessageAtom, isWSChatPendingAtom, sendingInShownChatAtom, stopMessageOnItsWayAtom, stopParkedFillAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
 import { pendingApprovalsAtom, agentActionsByRunAtom } from '../../agents/agentActions';
 import { isCoveredByFullAccess, runApprovalPolicyAtom } from '../../../src/services/agentRuns/runApprovalPolicy';
 import RunPermissionButton, { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
@@ -24,6 +24,8 @@ import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import PendingActionsBar from './PendingActionsBar';
 import ThreadPresenceBar from './ThreadPresenceBar';
+import CapacityBar from './CapacityBar';
+import { sendAtCapacityAtom } from '../../atoms/runActivity';
 import BatchProgressPanel from './BatchProgressPanel';
 import HighTokenUsageWarningBar from './HighTokenUsageWarningBar';
 import TablePlusToolsNotice from './TablePlusToolsNotice';
@@ -34,7 +36,7 @@ import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
 import BackToSuggestions from '../pages/firstRun/BackToSuggestions';
 import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom, threadRunIdsAtom } from '@beaver/agent-core/run-state/atoms';
-import { runningChatJobsAtom, stopChatJobsAtom } from '../../atoms/jobCalls';
+import { runningChatJobsAtom } from '../../atoms/jobCalls';
 import { PromptOrigin, isRunFinished } from '@beaver/agent-core/agents/types';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
 import { firstRunNextStepsDismissedAtom } from '../../atoms/firstRun';
@@ -49,6 +51,7 @@ import { useComposerPasteHandlers } from '../../hooks/useComposerPasteHandlers';
 import { useActionPopupResolver } from '../../hooks/useActionPopupResolver';
 import { useStopRun } from '../../hooks/useStopRun';
 import { sendComposedMessageAtom } from '../../atoms/actions';
+import { answerApprovalsAtClick } from '../../agents/approvalVerdict';
 import { featureTaskSendBlockAtom } from '../../atoms/featureCredits';
 import { withRequest } from '../../utils/featureCredits';
 import { useEventSubscription } from '../../hooks/useEventSubscription';
@@ -67,6 +70,10 @@ interface InputAreaProps {
     /** Leave out the table Plus Tools notice: home places it under the
      *  input itself, and the quick prompt has no room for it. */
     hideTablePlusToolsNotice?: boolean;
+    /** Leave the "Show chats" link out of the notice of the limit on chats
+     *  responding at once: the quick prompt cannot open the history without
+     *  starting its message over. */
+    hideShowChatsLink?: boolean;
     /** Leave out the notice for scanned PDFs OCR didn't read: home and the
      *  quick prompt have no chat for it to belong to. */
     hideScanOcrNotice?: boolean;
@@ -79,6 +86,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     hideModelSelector = false,
     hideAttachmentMenu = false,
     hideTablePlusToolsNotice = false,
+    hideShowChatsLink = false,
     hideScanOcrNotice = false,
 }) => {
     const surfaceWindow = useSurfaceWindow();
@@ -114,6 +122,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     // Send is held, and its tooltip says what is missing, while a feature
     // task's setup card has a required step open.
     const sendBlock = useAtomValue(featureTaskSendBlockAtom);
+    const sendAtCapacity = useAtomValue(sendAtCapacityAtom);
     const store = useStore();
     const webSearchDescriptionId = useId();
     const sendBlockHintId = useId();
@@ -173,9 +182,13 @@ const InputArea: React.FC<InputAreaProps> = ({
     // any other tool call, parked or not: the composer shows Stop, which
     // stops the fill and ends the response.
     const chatJobs = useAtomValue(runningChatJobsAtom);
-    const stopChatJobs = useSetAtom(stopChatJobsAtom);
+    const stopParkedFill = useSetAtom(stopParkedFillAtom);
+    const stopMessageOnItsWay = useSetAtom(stopMessageOnItsWayAtom);
     const jobsBusy = isParked && chatJobs.length > 0;
-    const isPending = (useAtomValue(isWSChatPendingAtom) && !isParked) || jobsBusy;
+    // A message this window is sending is on its way from the click, also
+    // while the chat is still checked before its run starts.
+    const isSending = useAtomValue(sendingInShownChatAtom);
+    const isPending = (useAtomValue(isWSChatPendingAtom) && !isParked) || jobsBusy || isSending;
     // The fill was stopped in its table: it winds down, then the response
     // continues with how far it got.
     const isStoppingJobs = chatJobs.length > 0 && chatJobs.every((job) => job.stopping);
@@ -191,7 +204,6 @@ const InputArea: React.FC<InputAreaProps> = ({
     // Pending approval state (for deferred tools)
     // With parallel tool calls, there can be multiple pending approvals
     const pendingApprovalsMap = useAtomValue(pendingApprovalsAtom);
-    const answerPendingApprovals = useSetAtom(answerPendingApprovalsAtom);
     const clearComposer = useSetAtom(clearComposerAtom);
     const hasPendingApprovals = pendingApprovalsMap.size > 0;
     const isAwaitingApproval = hasPendingApprovals && !isParked;
@@ -247,8 +259,6 @@ const InputArea: React.FC<InputAreaProps> = ({
     // A new message waiting for a stopped response to end says so in the
     // presence bar.
     const stoppingPreviousRun = useAtomValue(stoppingPreviousRunAtom);
-    const beginApprovalVerdict = useSetAtom(beginApprovalVerdictAtom);
-    const releaseApprovalVerdict = useSetAtom(releaseApprovalVerdictAtom);
     // Note: while an ask_user_question request is pending (and no approval is),
     // Sidebar renders AskUserQuestionPanel INSTEAD of this component, so no
     // question-mode handling is needed here.
@@ -332,13 +342,15 @@ const InputArea: React.FC<InputAreaProps> = ({
     // Priority: the chat being closed to this window (nothing below can be
     // acted on until that clears), then a blocked decision, then the standing
     // grant that stops decisions being asked for at all, then the offer to
-    // finish an unfinished response, then what the message being written
-    // cannot do (a table Beaver can only read), then a scan OCR didn't read,
-    // then first-run guidance, then the cost warning.
+    // finish an unfinished response (its Continue says at the click if the
+    // limit refuses it), then the limit holding Send, then what the message
+    // being written cannot do (a table Beaver can only read), then the OCR notice,
+    // first-run guidance and the cost warning.
     // One ordered list (not a suppression clause in each predicate) so a new
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
-    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'scan-ocr' | 'table-plus-tools' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
+    const atCapacity = !!sendAtCapacity && !isPending && !isAwaitingApproval;
+    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'scan-ocr' | 'table-plus-tools' | 'capacity' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
         threadReadOnly || stoppingPreviousRun
             ? 'thread-presence'
             : hasPendingApprovals
@@ -347,6 +359,8 @@ const InputArea: React.FC<InputAreaProps> = ({
                     ? 'full-access'
                     : continuation
                         ? 'continue'
+                        : atCapacity
+                            ? 'capacity'
                         : showTableNotice
                             ? 'table-plus-tools'
                             : showScanOcrNotice
@@ -578,7 +592,7 @@ const InputArea: React.FC<InputAreaProps> = ({
             logger('handleSubmit: Blocked - request already in progress');
             return;
         }
-        if (isAttachingFiles) return;
+        if (isAttachingFiles || atCapacity) return;
         sendMessage(messageContent);
     };
 
@@ -597,11 +611,11 @@ const InputArea: React.FC<InputAreaProps> = ({
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
         if (pills.length > 0) {
             logger(`Sending composed message with ${pills.length} action pill(s)`);
-            sendComposedMessage({ baseText: message, pills });
+            sendComposedMessage({ baseText: message, pills, fromComposer: true });
             return;
         }
         logger(`Sending message: ${message}`);
-        sendWSMessage(message);
+        sendWSMessage(message, { fromComposer: true });
     };
 
     const handleStop = (e?: React.MouseEvent) => {
@@ -610,9 +624,15 @@ const InputArea: React.FC<InputAreaProps> = ({
             e.stopPropagation();
         }
         if (isStoppingJobs) return;
-        // A parked chat stops the fills it waits on; a live run stops as any
-        // run does, and its fills with it.
-        if (stopChatJobs()) return;
+        // A message this window is sending stops as that message, however
+        // far it got.
+        if (stopMessageOnItsWay()) return;
+        // A parked chat stops the fill it waits on; a live run stops as any
+        // run does (a resume can run while the chat reads as parked), and
+        // its fills with it. Read at the click: the run may have parked since
+        // the button rendered.
+        const showsFillWait = store.get(isThreadParkedAtom) && store.get(runningChatJobsAtom).length > 0;
+        if (showsFillWait && stopParkedFill()) return;
         stopRun();
     };
 
@@ -626,28 +646,27 @@ const InputArea: React.FC<InputAreaProps> = ({
      */
     const handleApprovalVerdict = (approved: boolean, withInstructions: boolean) => {
         if (pendingApprovalsMap.size === 0) return;
-        // Claimed before the wait below, and synchronously, so the first of two
-        // quick clicks is the one that decides.
-        if (!beginApprovalVerdict()) return;
         // As in sendMessage: pick up a composition the user has just committed.
         const content = editorHandleRef.current?.flushPendingText() ?? messageContent;
         const instructions = withInstructions && content.trim().length > 0 ? content : null;
         // The cards the user was actually answering, taken now. Tearing down a
-        // note preview below can take over a second, and a parallel approval
+        // note preview first can take over a second, and a parallel approval
         // arriving in that window was neither counted on the button they
         // pressed nor on screen for them to read.
         const actionIds = [...pendingApprovalsMap.keys()];
-        logger(`${approved ? 'Approving' : 'Rejecting'} ${actionIds.length} pending approval(s)${instructions ? ' with instructions' : ''}`);
-        void (async () => {
-            try {
-                // Runs in this tick — the body before the first await does.
-                if (instructions) clearComposer();
-                await dismissActiveEditNotePreview();
-                answerPendingApprovals({ actionIds, approved, userInstructions: instructions });
-            } finally {
-                releaseApprovalVerdict();
+        const box = { text: store.get(currentMessageContentAtom), resetToken: store.get(composerResetTokenAtom) };
+        // Bound to this chat at the click, also should the window show another by the time it is answered.
+        const claimed = answerApprovalsAtClick({ actionIds, approved, userInstructions: instructions }, (answered) => {
+            // The instructions went out with the answer: they leave the message
+            // box, unless it holds something else by now (another chat, more text).
+            if (instructions && answered > 0
+                && store.get(currentMessageContentAtom) === box.text
+                && store.get(composerResetTokenAtom) === box.resetToken) {
+                clearComposer();
             }
-        })();
+        });
+        if (!claimed) return;
+        logger(`${approved ? 'Approving' : 'Rejecting'} ${actionIds.length} pending approval(s)${instructions ? ' with instructions' : ''}`);
     };
 
     const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -676,9 +695,9 @@ const InputArea: React.FC<InputAreaProps> = ({
         if (isSlashMenuOpen) return;
         // Enter belongs to the open Add Sources menu (it picks the focused row).
         if (isAddSourcesMenuOpen) return;
-        if (isAttachingFiles) return;
+        if (isAttachingFiles || atCapacity) return;
         sendMessage(messageContent);
-    }, [isPending, isAwaitingApproval, isSlashMenuOpen, isAddSourcesMenuOpen, isAttachingFiles, messageContent]);
+    }, [isPending, isAwaitingApproval, isSlashMenuOpen, isAddSourcesMenuOpen, isAttachingFiles, atCapacity, messageContent]);
 
     const handleDismissHighTokenWarning = (e: React.MouseEvent) => {
         e.preventDefault();
@@ -756,6 +775,12 @@ const InputArea: React.FC<InputAreaProps> = ({
             {/* The attached research table can only be read: filling and
                 editing it need Plus Tools. */}
             {composerBand === 'table-plus-tools' && <TablePlusToolsNotice placement="band" />}
+
+            {/* Too many other chats are responding to send now. Stacked
+                above the bands whose actions stay open meanwhile (answering
+                cards, and Continue, which says at the click if the limit
+                refuses it), since Send is held under them too. */}
+            {(composerBand === 'capacity' || (atCapacity && (composerBand === 'approvals' || composerBand === 'continue'))) && <CapacityBar showChatsLink={!hideShowChatsLink} />}
 
             {/* Offer to carry on from a run that ended unfinished. Above the
                 first-run bands: an answer that stopped short is the thread's
@@ -985,15 +1010,15 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 icon={StopIcon}
                                 variant="surface"
                                 className="composer-send composer-send-stop"
-                                ariaLabel={isStoppingJobs ? 'Stopping' : waitsOnJob ? 'Stop' : 'Stop generating'}
+                                ariaLabel={isStoppingJobs ? 'Stopping' : 'Stop response'}
                                 disabled={isStoppingJobs}
                                 onClick={handleStop}
                             />
                         </Tooltip>
                     ) : (
                         <Tooltip
-                            content={sendBlock?.hint ?? ''}
-                            disabled={!sendBlock}
+                            content={sendBlock?.hint ?? (atCapacity ? 'Too many chats are responding' : '')}
+                            disabled={!sendBlock && !atCapacity}
                             showArrow
                             singleLine
                         >
@@ -1004,7 +1029,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                                 ariaLabel="Send message"
                                 ariaDescribedBy={sendBlock ? sendBlockHintId : undefined}
                                 onClick={handleSubmit}
-                                disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null}
+                                disabled={threadReadOnly || messageContent.length === 0 || !selectedModel || isSlashMenuOpen || isAttachingFiles || sendBlock !== null || atCapacity}
                             />
                         </Tooltip>
                     )}

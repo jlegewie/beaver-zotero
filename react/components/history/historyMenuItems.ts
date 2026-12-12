@@ -25,14 +25,11 @@ export function pinChatMenuItem(pinned: boolean, onClick: () => void, disabled =
     return { label: pinned ? 'Unpin chat' : 'Pin chat', icon: pinned ? PinOffIcon : PinIcon, onClick, disabled };
 }
 
-/**
- * Opens a stored chat in the separate Beaver window. A chat whose response is
- * still running there or here is refused with a message, shown in `win`.
- */
+/** Open a chat in the separate window, including one still responding. */
 export function openChatInBeaverWindow(threadId: string, win: Window): void {
     void BeaverUIFactory.commandBeaverWindow('open-chat', { threadId })
         .then(result => { if (result?.message) win.alert(result.message); })
-        .catch(Zotero.logError);
+        .catch((error) => Zotero.logError(error));
 }
 
 export function openChatInWindowMenuItem(onClick: () => void, overrides: Partial<MenuItem> = {}): MenuItem {
