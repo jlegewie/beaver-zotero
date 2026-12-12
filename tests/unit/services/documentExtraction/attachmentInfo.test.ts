@@ -37,6 +37,7 @@ vi.mock('../../../../src/services/documentExtraction/attachmentSource', async ()
 
 vi.mock('../../../../src/services/ocr/enqueueOcr', () => ({
     maybeEnqueueOcrJob: maybeEnqueueOcrJobMock,
+    requestOcrTicket: vi.fn(),
 }));
 
 // Mock only the worker facade; extraction error classification stays real.
@@ -147,6 +148,65 @@ describe('getAttachmentInfo', () => {
         expect(info.status).toBe('unreadable');
         expect(info.status_code).toBe('pdf_needs_ocr');
         expect(info.page_count).toBe(7);
+        expect(info.ocr_reason).toBe('not_available');
+        expect(info.status_reason).toBeUndefined();
+    });
+
+    it.each([
+        ['eligible', { ocrConsented: true, ocrMaxPages: 500 }, 'readable', undefined],
+        ['without the OCR upload consent', { ocrConsented: false, ocrMaxPages: 500 }, 'unreadable', 'off'],
+        ['over the OCR page limit', { ocrConsented: true, ocrMaxPages: 5 }, 'unreadable', 'too_many_pages'],
+        ['over the OCR page limit, without consent', { ocrConsented: false, ocrMaxPages: 5 }, 'unreadable', 'too_many_pages'],
+    ])('reports a scan the account may OCR as readable, and others with the reason: %s', async (_case, ocr, status, reason) => {
+        (globalThis as any).Zotero.Beaver = {
+            hasOcrEntitlement: true,
+            libraryScopeInitialized: true,
+            searchableLibraryIds: [1],
+            ...ocr,
+            documentCache: {
+                getMetadata: vi.fn(async () => ({ contentKind: 'pdf', errorCode: 'no_text_layer', pageCount: 7 })),
+            },
+        };
+
+        const info = await getAttachmentInfo(makeAttachment());
+
+        expect(info.status).toBe(status);
+        expect(info.page_count).toBe(7);
+        if (reason) {
+            expect(info.status_code).toBe('pdf_needs_ocr');
+            expect(info.ocr_reason).toBe(reason);
+            expect(info.status_reason).toBeUndefined();
+        } else {
+            expect(info.status_code).toBeUndefined();
+        }
+    });
+
+    it('reports a scan whose OCR failed for good as unreadable, with the reason', async () => {
+        const db = {
+            getAttachmentProcessingState: vi.fn(async () => ({ ocrStatus: 'failed', fileHash: 'h1' })),
+            isDocumentProcessingPermanentlyFailed: vi.fn(async () => true),
+            getDocumentProcessingFailure: vi.fn(async () => ({ lastError: 'ocr_no_text: OCR produced no usable text layer' })),
+        };
+        (globalThis as any).Zotero.Beaver = {
+            hasOcrEntitlement: true, ocrConsented: true, ocrMaxPages: 500,
+            libraryScopeInitialized: true, searchableLibraryIds: [1], db,
+            documentCache: {
+                getMetadata: vi.fn(async () => ({ contentKind: 'pdf', errorCode: 'no_text_layer', pageCount: 7 })),
+            },
+        };
+
+        const info = await getAttachmentInfo(makeAttachment());
+
+        expect(info).toMatchObject({
+            status: 'unreadable',
+            status_code: 'pdf_needs_ocr',
+            ocr_reason: 'failed',
+        });
+        expect(db.isDocumentProcessingPermanentlyFailed).toHaveBeenCalledWith('h1', 'ocr', expect.any(String));
+
+        // A failure that is not permanent (a dead-lettered transient one) leaves the scan readable.
+        db.isDocumentProcessingPermanentlyFailed.mockResolvedValue(false);
+        expect((await getAttachmentInfo(makeAttachment())).status).toBe('readable');
     });
 
     it('does not enqueue OCR for a cached scan without enqueueOcrIfNeeded', async () => {

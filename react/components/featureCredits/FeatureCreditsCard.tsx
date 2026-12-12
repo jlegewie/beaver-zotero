@@ -4,10 +4,8 @@ import { ArrowLeftIcon, Icon, Spinner, TickIcon } from '../icons/icons';
 import {
     endFeatureTaskSetupAtom,
     featureCreditEntriesAtom,
-    featureTaskAttachedPapersAtom,
     featureTaskSetupStepsAtom,
     leaveFeatureTaskAtom,
-    lookUpOcrPreparedPdfsAtom,
     startFeatureTaskAtom,
 } from '../../atoms/featureCredits';
 import FeatureCreditBadge from './FeatureCreditBadge';
@@ -54,15 +52,6 @@ const SetupView: React.FC<{ definition: FeatureTaskDefinition; credits: number; 
             cancelled = true;
         };
     }, [needsShape, searchableLibraryIds]);
-
-    // A scan reads like any other PDF but cannot be highlighted: the PDF step
-    // needs to know where each attached PDF's text comes from.
-    const worksOnPdf = definition.attach === 'pdf';
-    const papers = useAtomValue(featureTaskAttachedPapersAtom);
-    const lookUpOcrPreparedPdfs = useSetAtom(lookUpOcrPreparedPdfsAtom);
-    useEffect(() => {
-        if (worksOnPdf) void lookUpOcrPreparedPdfs();
-    }, [worksOnPdf, papers, lookUpOcrPreparedPdfs]);
 
     if (!steps) return null;
     const examples = examplesForLibrary(definition, shape);

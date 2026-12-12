@@ -14,7 +14,7 @@ import { addExcludedLibraryPopupAtom, addPopupMessageAtom, addRegularItemPopupAt
 import { getItemValidationAtom, isHardBlockedValidation, isRejectedItemValidation, validateItemsAtom, validateRegularItemAtom } from './itemValidation';
 import { excludedLibraryIdsAtom, searchableLibraryIdsAtom } from './profile';
 import type { ItemValidationState } from './itemValidation';
-import { toReadabilityInfo, summarizeRegularItemReadability } from '../utils/attachmentReadabilityCopy';
+import { toReadabilityInfo, summarizeRegularItemReadability, isPagesOnlyScan } from '../utils/attachmentReadabilityCopy';
 import { InvalidItemsMessageContent } from '../components/ui/popup/InvalidItemsMessageContent';
 import { agentItemFilter } from "../../src/utils/agentItemSupport";
 import { getCurrentReader } from "../utils/readerUtils";
@@ -408,6 +408,25 @@ export const clearComposerAtom = atom(
 */
 export const currentReaderAttachmentAtom = atom<Zotero.Item | null>(null);
 
+/**
+ * Check the staged items and the open reader file again. Turning OCR on or
+ * off changes whether a scan is readable or pages only, and a chip shows the
+ * stored result until it is checked again.
+ */
+export const revalidateStagedItemsAtom = atom(null, async (get, set) => {
+    const reader = get(currentReaderAttachmentAtom);
+    const items = get(currentMessageItemsAtom);
+    const all = reader && !items.some((item) => item.id === reader.id) ? [...items, reader] : items;
+    await Promise.all(all.map((item) => (item.isRegularItem()
+        ? set(validateRegularItemAtom, item)
+        : set(validateItemsAtom, { items: [item] })
+    ).catch((error: any) => logger(`revalidateStagedItems: ${item.key}: ${error?.message ?? error}`, 2))));
+    // The open file's "File Removed" notice does not expire; drop it once the file is usable.
+    if (reader && !isRejectedItemValidation(reader, get(getItemValidationAtom)(reader))) {
+        set(removePopupMessageAtom, reader.key);
+    }
+});
+
 /*
 * Current reader attachment key
 */
@@ -745,7 +764,10 @@ function shouldShowRegularItemAddedPopup(
     const attachments = safeChildAttachments(item);
     if (attachments.length === 0) return false;
 
-    const infos = attachments.map((attachment) => toReadabilityInfo(getValidation(attachment)));
+    // A scan whose pages can still be viewed is not an issue worth a toast; its chip says why.
+    const infos = attachments
+        .map((attachment) => toReadabilityInfo(getValidation(attachment)))
+        .filter((info) => !isPagesOnlyScan(info));
     const summary = summarizeRegularItemReadability(infos);
     return Boolean(summary.label);
 }

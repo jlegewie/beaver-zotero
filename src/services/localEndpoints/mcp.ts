@@ -58,6 +58,7 @@ import {
     LIST_LIBRARIES_TOOL,
 } from './mcp/libraryAnnotationTools';
 import { generateRequestId, mcpError } from './mcp/utils';
+import { scanReasonForModel } from '../ocr/ocrOnRead';
 
 // =============================================================================
 // MCP stdio bridge script
@@ -679,21 +680,30 @@ function getMcpAttachmentId(attachment: any): string | null {
     return null;
 }
 
-/**
- * An attachment's status reason for MCP clients. A Beaver table's reason names
- * `read_table`, a Beaver agent tool this server does not expose.
- */
-function getMcpStatusReason(attachment: any): string | null {
-    if (attachment.is_table) return 'This is a Beaver table, not a document. Open it in Beaver to see it.';
-    return attachment.status_reason ?? attachment.file_status?.status_reason ?? null;
-}
-
 function getMcpAttachmentStatus(attachment: any): string {
     const status = attachment.status ?? attachment.file_status?.status;
     if (status === 'readable') return 'available';
     if (status === 'unreadable') return 'unavailable';
     if (status) return status;
     return attachment.path ? 'available' : 'unavailable';
+}
+
+/**
+ * Why an attachment is unreadable. For a scan it is written from the scan's
+ * OCR reason, which Beaver chats get from the backend instead.
+ */
+function getMcpAttachmentStatusReason(attachment: any): string | null {
+    // The default table reason names `read_table`, which this MCP server does not expose.
+    if (attachment.is_table) return 'This is a Beaver table, not a document. Open it in Beaver to see it.';
+
+    const fileStatus = attachment.file_status;
+    if ((attachment.status_code ?? fileStatus?.status_code) === 'pdf_needs_ocr') {
+        return scanReasonForModel(
+            attachment.ocr_reason ?? fileStatus?.ocr_reason,
+            attachment.page_count ?? fileStatus?.page_count ?? null,
+        );
+    }
+    return attachment.status_reason ?? fileStatus?.status_reason ?? null;
 }
 
 type McpToolRegistration = {
@@ -781,7 +791,7 @@ function formatSearchResultItem(entry: ItemSearchFrontendResultItem, includeSimi
             line_count: a.line_count ?? null,
             annotations_count: a.annotations_count ?? a.attachment?.annotations_count ?? null,
             status: getMcpAttachmentStatus(a),
-            status_reason: getMcpStatusReason(a),
+            status_reason: getMcpAttachmentStatusReason(a),
         }));
     }
 
@@ -930,6 +940,9 @@ export async function handleReadAttachment(args: any): Promise<any> {
     });
 
     if (response.error || !response.result) {
+        if (response.error_code === 'no_text_layer' && response.ocr_reason) {
+            return mcpError(`Cannot read "${args.attachment_id}". ${scanReasonForModel(response.ocr_reason, response.total_pages ?? null)}`);
+        }
         return mcpError(response.error ?? 'Failed to read attachment');
     }
     const result = response.result;
@@ -1286,7 +1299,7 @@ async function handleGetItemDetails(args: any): Promise<any> {
         }
 
         // A directly requested Beaver table.
-        if ((item as any).is_table) (item as any).status_reason = getMcpStatusReason(item);
+        if ((item as any).is_table) (item as any).status_reason = getMcpAttachmentStatusReason(item);
 
         if (item.attachments && Array.isArray(item.attachments)) {
             item.attachments = item.attachments.map((a: any) => {
@@ -1507,7 +1520,7 @@ async function handleListItems(args: any): Promise<any> {
                     content_kind: attachment.content_kind,
                     content_type: (attachment as any).mime_type ?? (attachment as any).content_type ?? null,
                     status: getMcpAttachmentStatus(attachment),
-                    status_reason: getMcpStatusReason(attachment),
+                    status_reason: getMcpAttachmentStatusReason(attachment),
                     parent_item_id: attachment.parent_item_id ?? null,
                     parent_title: attachment.parent_title ?? null,
                     annotations_count: attachment.annotations_count ?? null,

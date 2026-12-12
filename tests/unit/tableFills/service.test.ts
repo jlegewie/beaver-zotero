@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isFillableColumn, type Cell, type Row, type TableSpec } from "@beaver/agent-core/layouts/table";
-import { filledWithoutDocument, rowFailure } from "@beaver/agent-core/layouts/tableFill";
+import { filledWithoutDocument, rowBlocked, rowFailure } from "@beaver/agent-core/layouts/tableFill";
 import { applyMutations, type TableMutation } from "@beaver/agent-core/layouts/tableMutations";
 import { ApiError, SessionRefreshError } from "@beaver/agent-core/types/apiErrors";
 import type {
@@ -434,6 +434,54 @@ describe("a fill", () => {
         expect(done?.result).toMatchObject({ row_failures: { encrypted: 1 }, credits_charged: 0.2, failed_row_ids: ["a"] });
     });
 
+    it.each([
+        ["off", "ocr_off", "Reading scanned PDFs is turned off. Turn it on in Beaver Settings → Search & Files."],
+        ["not_available", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
+        ["too_many_pages", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
+        ["failed", "ocr_failed", "OCR could not read this scanned PDF. Try again later."],
+    ] as const)("fails a scan row by why OCR gave no text (%s), retryable", async (ocrReason, code, message) => {
+        const { state, fills } = harness([itemRow("a")]);
+        state.documents["u-PDFa"] = { ok: false, code: "no_text_layer", contentKind: "pdf", ocrReason };
+        const { job } = await planAndStart(fills);
+        await fills.wait(job.job_id);
+        expect(state.requests).toHaveLength(0);
+        expect(state.table.rows[0].failure).toEqual({ code, message });
+        expect(rowBlocked(state.table.rows[0])).toBe(false);
+    });
+
+    it("leaves a row whose document was waiting for OCR not started when the job stops, without paying", async () => {
+        const { state, fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
+        let waitSignal: AbortSignal | undefined;
+        deps.readDocument = (_id, { signal }) => new Promise((resolve) => {
+            waitSignal = signal;
+            signal?.addEventListener("abort", () => resolve({ ok: false, code: "no_text_layer", contentKind: "pdf" }));
+        });
+        const { job } = await planAndStart(fills);
+        await until(() => waitSignal !== undefined, "document read waiting for OCR");
+        expect(fills.stop(job.job_id)).toBe(true);
+        const done = await fills.wait(job.job_id);
+        expect(waitSignal?.aborted).toBe(true);
+        expect(state.requests).toHaveLength(0);
+        expect(state.table.rows[0].failure).toBeUndefined();
+        expect(done?.result).toMatchObject({ credits_charged: 0, stopped_by: "stopped", not_started: { stopped: 1 } });
+    });
+
+    it("still fails an empty EPUB read when the job stops meanwhile", async () => {
+        const { state, fills, deps } = harness([itemRow("a", { documents: ["u-EPUBa"] })]);
+        let finish!: () => void;
+        deps.readDocument = () => new Promise((resolve) => {
+            finish = () => resolve({ ok: false, code: "no_text_layer", contentKind: "epub" });
+        });
+        const { job } = await planAndStart(fills);
+        await until(() => finish !== undefined, "document read started");
+        fills.stop(job.job_id);
+        finish();
+        const done = await fills.wait(job.job_id);
+        expect(state.requests).toHaveLength(0);
+        expect(state.table.rows[0].failure?.code).toBe("no_text");
+        expect(done?.result?.not_started.stopped).toBeUndefined();
+    });
+
     it("reads with the job's download budget", async () => {
         const { fills, deps } = harness([itemRow("a", { documents: ["u-PDFa"] })]);
         const seen: TableFillReadOptions[] = [];
@@ -444,7 +492,7 @@ describe("a fill", () => {
         };
         const { job } = await planAndStart(fills);
         await fills.wait(job.job_id);
-        expect(seen).toEqual([{ compact: false, jobId: job.job_id }]);
+        expect(seen).toEqual([{ compact: false, jobId: job.job_id, signal: expect.any(AbortSignal) }]);
     });
 
     it("fails a row whose document read throws, so it is reported and retried", async () => {

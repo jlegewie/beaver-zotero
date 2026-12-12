@@ -73,6 +73,13 @@ export function stillReconnectingText(graceMs: number | undefined): string {
         : "Still reconnecting…";
 }
 
+/** The status line while a run's tool calls wait for OCR to read scans. */
+export function ocrWaitLabel(scanCount: number): string {
+    return scanCount === 1
+        ? "Reading a scanned PDF with OCR"
+        : `Reading ${scanCount} scanned PDFs with OCR`;
+}
+
 /**
  * What to show on a status line for a run that is waiting.
  *

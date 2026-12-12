@@ -145,6 +145,9 @@ pref("featureTips", "{}");
 pref("onboardingCitationTipShown", false);
 pref("onboardingWelcomeShownAt", "");
 pref("versionUpdatePopupShownAt", "");
+// When the composer last showed each scanned-PDF OCR notice: JSON { turn_on?: isoDate, plans?: isoDate }
+// (see react/atoms/scanOcrNotice.ts)
+pref("scanOcrNoticeShownAt", "");
 pref("onboardingSignInTextShown", false);
 
 // The table tab's notice that filling needs Beaver credits, dismissed for good.

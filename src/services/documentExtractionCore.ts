@@ -1422,7 +1422,7 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     return {
                         kind: 'cached_error',
                         code: 'no_text_layer',
-                        message: `The PDF file for ${resolvedKeyStr} is not prepared (no text layer). Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR`,
+                        message: `The PDF file for ${resolvedKeyStr} is a scan without a text layer`,
                         pageCount: preflight.pageCount,
                         resolvedAttachment,
                     };
@@ -1855,8 +1855,8 @@ async function extractAndCacheResolvedPdfDocumentImpl(
 
         const extractionError = asExtractionError(error);
         if (extractionError) {
-            // A retained OCR preparation of this source is unservable after an
-            // extraction update; background processing prepares it again.
+            // A retained OCR preparation of this source is unservable (an
+            // extraction update or missing payload files); OCR prepares it again.
             const repreparing = extractionError.code === ExtractionErrorCode.NO_TEXT_LAYER
                 && resolvedCacheRef !== null && resolvedFilePath !== null
                 && await Zotero.Beaver?.documentCache?.getProtectedRepreparation(
@@ -1864,8 +1864,8 @@ async function extractAndCacheResolvedPdfDocumentImpl(
                     resolvedFilePath,
                 ) != null;
             const noTextLayerMessage = repreparing
-                ? `The PDF file for ${errorKey} is a prepared scan that must be prepared again after an extraction update. Its text is unavailable until background preparation finishes`
-                : `The PDF file for ${errorKey} is not prepared (no text layer). Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR`;
+                ? `The PDF file for ${errorKey} is a prepared scan whose text must be prepared again`
+                : `The PDF file for ${errorKey} is a scan without a text layer`;
             if (
                 resolvedCacheRef
                 && resolvedFilePath

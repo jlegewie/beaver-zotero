@@ -328,6 +328,8 @@ export const MessageItemButton = forwardRef<HTMLButtonElement, MessageItemButton
             && validation
             && !validation.isValidating
             && validation.state === 'unreadable';
+        // An attachable file with limits (a scan whose pages can only be viewed) keeps its name.
+        const isLimited = isUnreadable && validation.severity === 'info';
 
         const chipPopup = React.useMemo<ChipPopupContent>(() => {
             if (isAnnotation && annotation) {
@@ -369,7 +371,7 @@ export const MessageItemButton = forwardRef<HTMLButtonElement, MessageItemButton
                 {getIconElement()}
                 <span className={`truncate ${isStrongError ? 'font-color-red' : isUnreadable ? 'font-color-secondary' : ''}`}>
                     {tabContextType === 'reader'
-                        ? isStrongError ? 'Invalid File' : isUnreadable ? 'Unreadable File' : 'Current File'
+                        ? isStrongError ? 'Invalid File' : isUnreadable && !isLimited ? 'Unreadable File' : 'Current File'
                         : tabContextType === 'note'
                             ? 'Current Note'
                             : displayName || '...'}

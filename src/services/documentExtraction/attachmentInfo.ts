@@ -14,6 +14,7 @@ import { libraryRefForLibraryID, modelObjectId } from '../../utils/libraryIdenti
 import { safeAttachmentFilename } from '../../utils/attachmentFiles';
 import { createAbortController } from '../../utils/abortController';
 import { MAX_INTERACTIVE_PDF_TIMEOUT_SECONDS } from '../agentDataProvider/timeout';
+import { scanAttachmentStatus } from '../ocr/ocrOnRead';
 import { missingFileStatus, readNeedsLocalFile, willDownloadOnRead } from './fileDownload';
 import { isMissingFileStatusCode } from '@beaver/agent-core/types/zotero';
 import { isRemoteAccessAvailable } from './attachmentSource';
@@ -136,9 +137,10 @@ async function checkAttachmentAvailability(
     };
 }
 
-function statusFromCachedPdf(
+async function statusFromCachedPdf(
     record: { errorCode: string | null; pageCount: number | null },
-): Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'> {
+    attachment: Zotero.Item,
+): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>> {
     if (record.errorCode === 'encrypted') {
         return { page_count: null, status: 'unreadable', status_code: 'pdf_encrypted' };
     }
@@ -146,7 +148,7 @@ function statusFromCachedPdf(
         return { page_count: null, status: 'unreadable', status_code: 'pdf_invalid' };
     }
     if (record.errorCode === 'no_text_layer') {
-        return { page_count: record.pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: 'This scan is not prepared yet. Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR.' };
+        return scanAttachmentStatus(attachment.libraryID, attachment.key, record.pageCount);
     }
     return { page_count: record.pageCount, status: 'readable' };
 }
@@ -227,7 +229,7 @@ async function resolvePdfInfo(
     attachment: Zotero.Item,
     availability: Extract<AttachmentAvailabilityResult, { available: true }>,
     options: AttachmentInfoOptions,
-): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>> {
+): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>> {
     const cache = Zotero.Beaver?.documentCache;
     if (cache) {
         try {
@@ -238,7 +240,7 @@ async function resolvePdfInfo(
             // Only consume PDF-shaped rows: an EPUB row's null errorCode/pageCount
             // would otherwise read as a readable PDF with unknown pages.
             if (cached && cached.contentKind === 'pdf') {
-                const pdfStatus = statusFromCachedPdf(cached);
+                const pdfStatus = await statusFromCachedPdf(cached, attachment);
                 return pdfStatus;
             }
         } catch (error) {
@@ -309,7 +311,7 @@ async function resolvePdfInfo(
     const callerSignal = options.signal;
 
     // One worker analysis attempt. The retry loop classifies any thrown error.
-    const runAnalysis = async (): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>> => {
+    const runAnalysis = async (): Promise<Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>> => {
         const extractor = new BeaverExtractor();
         const metadata = await withWorkerDeadline(
             callerSignal,
@@ -326,7 +328,7 @@ async function resolvePdfInfo(
         );
         if (ocrAnalysis.needsOCR) {
             await cache?.putErrorMetadata({ item: attachment, filePath: availability.filePath, sourceSizeBytes, contentType: availability.contentType, errorCode: 'no_text_layer', pageCount, pageLabels, pages: pages ?? null });
-            return { page_count: pageCount, status: 'unreadable', status_code: 'pdf_needs_ocr', status_reason: 'This scan is not prepared yet. Cloud preparation may be turned off or temporarily unavailable; reading does not start OCR.' };
+            return scanAttachmentStatus(attachment.libraryID, attachment.key, pageCount);
         }
 
         await cache?.putMetadata({
@@ -421,7 +423,7 @@ async function resolvePdfInfo(
  * simply reports the attachment as readable — file existence and size were
  * already checked by `checkAttachmentAvailability`.
  */
-type DomDocumentInfo = Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'>;
+type DomDocumentInfo = Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'>;
 
 /**
  * Read the cached extraction metadata for a DOM-document (EPUB / snapshot)
@@ -540,7 +542,7 @@ async function loadRemoteData(attachment: Zotero.Item, filePath: string): Promis
  */
 function statusFromRemoteLoadFailure(
     failure: Extract<AttachmentDataResult, { kind: 'error' }>,
-): Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'page_count'> {
+): Pick<AttachmentInfo, 'status' | 'status_code' | 'status_reason' | 'ocr_reason' | 'page_count'> {
     if (failure.permanent) {
         return {
             page_count: null,

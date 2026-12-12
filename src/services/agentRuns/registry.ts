@@ -101,6 +101,7 @@ export class InstanceAgentRuns {
         let entry: SessionEntry | null = null;
         const dataProvider = createZoteroDataProvider({
             operationContext: () => this.operationContext(entry!),
+            onScanReadWithoutOcr: (scan) => entry?.viewer?.scanReadWithoutOcr(scan),
         });
         const session = new RunSession(
             createStore(),

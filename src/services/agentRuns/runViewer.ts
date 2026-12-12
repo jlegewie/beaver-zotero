@@ -41,6 +41,19 @@ import {
 import { undoAppliedActions } from './undoAppliedActions';
 import { runEffect, type RunHost, type RunNotice, type RunWarningInput, type UndoConfirmResult } from './runHost';
 
+/**
+ * A scan a run read without OCR, for a reason the user can change: OCR is
+ * turned off (`off`) or not in the user's plan (`not_available`).
+ */
+export interface ScanReadWithoutOcr {
+    /** The run that read it; null for a read outside a run. */
+    runId: string | null;
+    libraryId: number;
+    zoteroKey: string;
+    reason: 'off' | 'not_available';
+    pageCount: number | null;
+}
+
 /** Runs `effect` only while the run that asks still owns the chat. */
 export type RunGate = (effect: () => void) => void;
 
@@ -78,6 +91,8 @@ export interface RunViewer extends NotificationTarget {
     markExternalReferenceImported(gate: RunGate, externalId: string, ref: ZoteroItemReference): void;
     cleanupTemporaryAnnotations(logPrefix: string): Promise<void>;
     leaveJobWaitOnClose(): void;
+    /** A read of the session found a scan OCR didn't read; the window may offer a fix. */
+    scanReadWithoutOcr(scan: ScanReadWithoutOcr): void;
 
     // --- Agent actions (window state) ---------------------------------------
     addAgentActions(gate: RunGate, actions: AgentAction[]): void;

@@ -30,6 +30,7 @@ import {
 } from '@beaver/agent-core/layouts/tableFill';
 import type { TableFillColumn, TableFillDocumentKind, TableFillRequest } from '@beaver/agent-core/protocol/tableFillProtocol';
 import type { NewRowDocument } from '@beaver/agent-core/layouts/tableUpdates';
+import type { OcrReason } from '@beaver/agent-core/types/zotero';
 
 /** The kinds the document rule picks, in order of preference. */
 export const DOCUMENT_KINDS = ['pdf', 'epub', 'snapshot'] as const;
@@ -375,13 +376,24 @@ export function requestDocumentKind(kind: string | undefined): TableFillDocument
     return kind === 'pdf' || kind === 'epub' || kind === 'snapshot' || kind === 'text' ? kind : undefined;
 }
 
+/** The row failure for a scan, by why OCR gave no text. */
+const OCR_ROW_FAILURE_CODES: Record<OcrReason, string> = {
+    off: 'ocr_off',
+    not_available: 'ocr_unavailable',
+    too_many_pages: 'ocr_unavailable',
+    failed: 'ocr_failed',
+};
+
 /**
  * The row failure code for a document that could not be read. A missing text
- * layer is a PDF's failure; an EPUB or snapshot without text reads as having
- * no text.
+ * layer is a PDF's failure, named by why OCR gave no text when the read says;
+ * an EPUB or snapshot without text reads as having no text.
  */
-export function readFailureCode(code: string, contentKind: string | undefined): string {
-    if (code === 'no_text_layer') return contentKind === 'pdf' || contentKind === undefined ? code : 'no_text';
+export function readFailureCode(code: string, contentKind: string | undefined, ocrReason?: OcrReason): string {
+    if (code === 'no_text_layer') {
+        if (contentKind !== 'pdf' && contentKind !== undefined) return 'no_text';
+        return ocrReason ? OCR_ROW_FAILURE_CODES[ocrReason] : code;
+    }
     if (code === 'repeated_timeout') return 'timeout';
     return code;
 }

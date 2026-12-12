@@ -120,7 +120,7 @@ describe("instance embedding events across background generations", () => {
         await observer.notify("modify", "item", [1]);
         await observer.notify("delete", "item", [3], { 3: { libraryID: 1 } });
         await vi.advanceTimersByTimeAsync(1000);
-        owner.hasOcrAccess = false;
+        owner.hasSearchIndexAccess = false;
         reconcile(snapshot);
         await vi.advanceTimersByTimeAsync(4500);
         expect(mocks.diff).toHaveBeenCalledTimes(4);

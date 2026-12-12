@@ -55,6 +55,7 @@ import { eventManager } from './events/eventManager';
 import { useAuth } from './hooks/useAuth';
 import { useBackgroundProcessingStatus } from './hooks/useBackgroundProcessingStatus';
 import { useBackgroundProcessingWelcome } from './hooks/useBackgroundProcessingWelcome';
+import { useOcrConsentPrompt } from './hooks/useOcrConsentPrompt';
 import { useBackgroundWorkerStatus } from './hooks/useBackgroundWorkerStatus';
 import { useContextMenuActionHandler } from './hooks/useContextMenuActionHandler';
 import { useEmbeddingIndex } from './hooks/useEmbeddingIndex';
@@ -62,6 +63,7 @@ import { registerWindowTestCommands } from './hooks/useHttpEndpoints';
 import { useInterruptedThreadPopup } from './hooks/useInterruptedThreadPopup';
 import { useOnboardingPopups } from './hooks/useOnboardingPopups';
 import { useProfileSync } from './hooks/useProfileSync';
+import { useRevalidateOnOcrChange } from './hooks/useRevalidateOnOcrChange';
 import { useReaderAnnotationActionHandler } from './hooks/useReaderAnnotationActionHandler';
 import { useReaderSelectionActionHandler } from './hooks/useReaderSelectionActionHandler';
 import { useReaderTabSelection } from './hooks/useReaderTabSelection';
@@ -179,6 +181,9 @@ const GlobalContextInitializer = () => {
     // Realtime listener for user profile
     useProfileSync();
 
+    // Re-check staged scans when OCR is turned on or off
+    useRevalidateOnOcrChange();
+
     // Control visibility of the sidebar (e.g., setup global listeners/state)
     useToggleSidebar();
 
@@ -216,6 +221,7 @@ const GlobalContextInitializer = () => {
     useBackgroundWorkerStatus();
 
     useBackgroundProcessingWelcome();
+    useOcrConsentPrompt();
 
     // Table fills a chat waits on: the waiting window resumes the run with the result.
     React.useEffect(() => watchJobCalls(), []);

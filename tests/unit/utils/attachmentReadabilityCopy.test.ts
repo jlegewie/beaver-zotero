@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
     attachmentIssueLabel,
+    attachmentIssueDetail,
+    isPagesOnlyScan,
     summarizeRegularItemReadability,
     summarizeUnsupportedAttachments,
     toReadabilityInfo,
@@ -144,14 +146,70 @@ describe('attachmentReadabilityCopy', () => {
         });
 
         it.each([
-            ['pdf_needs_ocr', "Beaver can't read scanned PDF attachments"],
-            ['pdf_encrypted', "Beaver can't read password-protected PDF attachments"],
-        ])('names the category Beaver cannot read for %s', (statusCode, label) => {
+            [undefined, 'Scanned PDF without a text layer'],
+            ['not_available', "OCR isn't included in your plan"],
+            ['off', 'Turn on OCR to read this scan'],
+            ['too_many_pages', 'Scan is too long for OCR (over 50 pages)'],
+            ['failed', "OCR couldn't read this scan"],
+        ] as const)('labels a scan whose pages can only be viewed by its OCR reason (%s)', (ocrReason, label) => {
+            const validation = {
+                state: 'unreadable' as const,
+                severity: 'info' as const,
+                isValidating: false,
+                statusCode: 'pdf_needs_ocr',
+                contentKind: 'pdf' as const,
+                pageCount: 80,
+                ocrMaxPages: 50,
+                attachmentInfo: { content_kind: 'pdf', page_count: 80, is_primary: true, ocr_reason: ocrReason },
+            } as Parameters<typeof toReadabilityInfo>[0];
+            const scan = toReadabilityInfo(validation);
+            expect(attachmentIssueLabel(scan)).toBe(label);
+            expect(attachmentIssueDetail(scan)).toBe("Beaver can view its pages, but can't cite or highlight its text.");
+        });
+
+        it('says a scan needs a vision model when its pages cannot be viewed either', () => {
+            const scan = info({ state: 'blocked', contentKind: 'pdf', statusCode: 'pdf_needs_ocr', ocrReason: 'off', isPrimary: true });
+            expect(attachmentIssueLabel(scan)).toBe('Scan needs a model with vision');
+            expect(attachmentIssueDetail(scan)).toBeUndefined();
+        });
+
+        it('names the over-limit scan without a number when the limit is unknown', () => {
+            expect(attachmentIssueLabel(info({
+                state: 'unreadable', contentKind: 'pdf', statusCode: 'pdf_needs_ocr', ocrReason: 'too_many_pages', isPrimary: true,
+            }))).toBe('Scan is too long for OCR');
+        });
+
+        it('heads a regular item whose only file is a scan with that scan\'s label', () => {
             const summary = summarizeRegularItemReadability([
-                info({ state: 'blocked', contentKind: 'pdf', statusCode, isPrimary: true }),
+                info({ state: 'unreadable', contentKind: 'pdf', statusCode: 'pdf_needs_ocr', ocrReason: 'off', isPrimary: true }),
+            ]);
+            expect(summary.label).toBe('Turn on OCR to read this scan');
+            expect(summary.detail).toBe("Beaver can view its pages, but can't cite or highlight its text.");
+        });
+
+        it('keeps the category headline when a scan is one of several unreadable files', () => {
+            const summary = summarizeRegularItemReadability([
+                info({ state: 'unreadable', contentKind: 'pdf', statusCode: 'pdf_needs_ocr', ocrReason: 'off', isPrimary: true }),
+                info({ state: 'unreadable', contentKind: 'pdf', statusCode: 'pdf_encrypted' }),
+            ]);
+            expect(summary.label).toBe("Beaver can't read scanned PDF attachments");
+            expect(summary.detail).toBeUndefined();
+        });
+
+        it('tells a scan whose pages can be viewed from one that is blocked or too long', () => {
+            const scan = { contentKind: 'pdf' as const, statusCode: 'pdf_needs_ocr', isPrimary: true };
+            expect(isPagesOnlyScan(info({ ...scan, state: 'unreadable' }))).toBe(true);
+            expect(isPagesOnlyScan(info({ ...scan, state: 'blocked' }))).toBe(false);
+            expect(isPagesOnlyScan(info({ ...scan, state: 'blocked', pageLimitExceeded: true }))).toBe(false);
+            expect(isPagesOnlyScan(info({ state: 'readable', contentKind: 'pdf', isPrimary: true }))).toBe(false);
+        });
+
+        it('names the category Beaver cannot read for pdf_encrypted', () => {
+            const summary = summarizeRegularItemReadability([
+                info({ state: 'blocked', contentKind: 'pdf', statusCode: 'pdf_encrypted', isPrimary: true }),
             ]);
 
-            expect(summary.label).toBe(label);
+            expect(summary.label).toBe("Beaver can't read password-protected PDF attachments");
         });
 
         it('says images need a vision model as a category, but names a missing image file', () => {

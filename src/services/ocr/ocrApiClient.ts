@@ -90,12 +90,21 @@ export interface OcrOutcomeReport {
 }
 
 export class OcrApiClient extends ApiService {
-    /** Request OCR for a content hash, joining/creating the backend job. */
-    requestOcr(fileHash: string, pageCount: number, requestContext: 'interactive' | 'backfill' = 'backfill'): Promise<OcrRequestResponse> {
+    /**
+     * Request OCR for a content hash, joining/creating the backend job.
+     * `onRead` marks a read's ticket: the backend serves only those.
+     */
+    requestOcr(
+        fileHash: string,
+        pageCount: number,
+        requestContext: 'interactive' | 'backfill' = 'backfill',
+        onRead = false,
+    ): Promise<OcrRequestResponse> {
         return this.post<OcrRequestResponse>(`${OCR_API_PREFIX}/request`, {
             file_hash: fileHash,
             page_count: pageCount,
             request_context: requestContext,
+            ...(onRead ? { on_read: true } : {}),
         });
     }
 

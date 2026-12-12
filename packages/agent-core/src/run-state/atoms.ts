@@ -782,6 +782,16 @@ export function updateRunWithToolReturn(run: AgentRun, event: WSToolReturnEvent)
 }
 
 /**
+ * A tool call part with a progress event applied. A backend that sends
+ * `ocr_scans` keeps the OCR wait out of the message; the run shows it once,
+ * on its status line.
+ */
+function withToolCallProgress(part: ToolCallPart, event: WSToolCallProgressEvent): ToolCallPart {
+    if (event.ocr_scans === undefined) return { ...part, progress: event.progress };
+    return { ...part, progress: event.message ?? '', ocr_scans: event.ocr_scans };
+}
+
+/**
  * Update an AgentRun with a tool call progress event.
  * Tool call progress goes into a ToolCallPart.
  */
@@ -798,7 +808,7 @@ export function updateRunWithToolCallProgress(run: AgentRun, event: WSToolCallPr
                 // Create new parts array with updated tool call
                 const newParts = message.parts.map(part => 
                     part.part_kind === 'tool-call' && part.tool_call_id === event.tool_call_id
-                        ? { ...part, progress: event.progress }
+                        ? withToolCallProgress(part, event)
                         : part
                 );
                 

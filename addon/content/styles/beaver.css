@@ -1617,8 +1617,10 @@
     border-bottom: 1px solid var(--fill-quinary);
 }
 
-/* A research table Beaver can only read (own API key, Plus Tools off). */
-[id^="beaver-pane-"] .table-plus-tools-notice.composer-docked-bar {
+/* A research table Beaver can only read (own API key, Plus Tools off), and a
+   scanned PDF OCR didn't read (OCR off, or not in the plan). */
+[id^="beaver-pane-"] .table-plus-tools-notice.composer-docked-bar,
+[id^="beaver-pane-"] .scan-ocr-notice.composer-docked-bar {
     background-color: var(--beaver-fill-bar);
     border-bottom: 1px solid var(--fill-quinary);
 }
@@ -1630,7 +1632,8 @@
     padding-top: calc(8px + var(--beaver-radius-card));
     padding-bottom: 8px;
 }
-.beaver-root .table-plus-tools-notice-text {
+.beaver-root .table-plus-tools-notice-text,
+.beaver-root .scan-ocr-notice-text {
     min-width: 0;
     font-size: 0.875rem;
     line-height: 1.45;
@@ -1639,13 +1642,16 @@
 .beaver-root .table-plus-tools-notice.is-tray .table-plus-tools-notice-text {
     padding-top: 2px;
 }
-.beaver-root .table-plus-tools-notice-link {
+.beaver-root .table-plus-tools-notice-link,
+.beaver-root .scan-ocr-notice-link {
     color: var(--fill-secondary);
     text-decoration: underline;
     transition: color 0.2s ease-in-out;
 }
 .beaver-root .table-plus-tools-notice-link:hover,
-.beaver-root .table-plus-tools-notice-link:focus-visible {
+.beaver-root .table-plus-tools-notice-link:focus-visible,
+.beaver-root .scan-ocr-notice-link:hover,
+.beaver-root .scan-ocr-notice-link:focus-visible {
     color: var(--fill-primary);
 }
 

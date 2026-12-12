@@ -77,6 +77,7 @@ declare namespace _ZoteroTypes {
       "onboardingCitationTipShown": boolean;
       "onboardingWelcomeShownAt": string;
       "versionUpdatePopupShownAt": string;
+      "scanOcrNoticeShownAt": string;
       "onboardingSignInTextShown": boolean;
       "tableNoCreditsNoticeDismissed": boolean;
       "interruptedThread": string;

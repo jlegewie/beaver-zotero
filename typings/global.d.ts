@@ -369,6 +369,7 @@ declare namespace Zotero {
                 visibilityTimeoutMs: number,
                 maxPriority?: number,
                 jobTypes?: import("../src/services/database").BackgroundJobType[],
+                options?: { onReadOnly?: boolean },
             ): Promise<import("../src/services/database").BackgroundJobRecord | null>;
 
             peekBackgroundJobs(
@@ -567,11 +568,22 @@ declare namespace Zotero {
             | import("../src/services/backgroundProcessing/newItemWatcher").NewItemWatcher
             | undefined;
 
-        /**
-         * OCR entitlement mirror, synced from the webpack profile hook so the
-         * esbuild OCR enqueue gate can read it.
-         */
+        /** Gates background OCR, which is off: always false. */
         let hasOcrAccess: boolean | undefined;
+
+        /** Backend OCR entitlement, published by the instance account. */
+        let hasOcrEntitlement: boolean | undefined;
+
+        /** The user accepted the OCR upload consent (stored on the backend). */
+        let ocrConsented: boolean | undefined;
+
+        /** Most pages a scan may have for OCR, with or without the entitlement; null while OCR isn't offered. */
+        let ocrMaxPages: number | null | undefined;
+
+        /** Completion signals for attachments' OCR jobs, which reads wait on. */
+        const ocrCompletions:
+            | import("../src/services/ocr/ocrCompletion").OcrCompletionSignals
+            | undefined;
 
         /**
          * Cloud search-index entitlement mirror, synced from the webpack profile

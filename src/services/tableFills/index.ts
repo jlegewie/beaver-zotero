@@ -96,20 +96,27 @@ const deps: TableFillDeps = {
         });
         return sendable;
     },
-    readDocument: async (documentId, { compact, jobId }) => {
+    readDocument: async (documentId, { compact, jobId, signal }) => {
         const request = fillDocumentRequest(documentId);
         if (!request) return { ok: false, code: 'library_unavailable' };
         // A read downloads a missing file the way an agent read does, from
         // the job's own download budget. A stopped job starts no new rows, so
         // no new downloads; a row in flight finishes, its download included.
+        // The stop does end a wait for a scan's OCR.
         const read = await readBackendDocument(request, {
             compact,
             fileDownloadRunId: `table-fill-${jobId}`,
             fileDownloadBounds: FILL_DOWNLOAD_BOUNDS,
+            waitSignals: [signal],
         });
         return read.ok
             ? { ok: true, json: read.json, contentKind: read.contentKind }
-            : { ok: false, code: read.code, ...(read.contentKind ? { contentKind: read.contentKind } : {}) };
+            : {
+                ok: false,
+                code: read.code,
+                ...(read.contentKind ? { contentKind: read.contentKind } : {}),
+                ...(read.ocrReason ? { ocrReason: read.ocrReason } : {}),
+            };
     },
     pricing: () => tableFillApiClient.pricing(),
     fill: (body, assertDispatch) => tableFillApiClient.fill(body, assertDispatch),

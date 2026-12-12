@@ -5,7 +5,6 @@ import {
     cloudBetaAtom,
     cloudConsentAtom,
     cloudProductNameAtom,
-    hasOcrAccessAtom,
     hasSearchIndexAccessAtom,
 } from '../atoms/profile';
 import { addFloatingPopupMessageAtom, removeFloatingPopupMessageAtom } from '../atoms/floatingPopup';
@@ -14,7 +13,6 @@ import BackgroundProcessingWelcomeContent from '../components/ui/popup/Backgroun
 const POPUP_ID = 'background-processing-welcome';
 
 export function useBackgroundProcessingWelcome(): void {
-    const hasOcr = useAtomValue(hasOcrAccessAtom);
     const hasSearch = useAtomValue(hasSearchIndexAccessAtom);
     const productName = useAtomValue(cloudProductNameAtom);
     const beta = useAtomValue(cloudBetaAtom);
@@ -24,7 +22,7 @@ export function useBackgroundProcessingWelcome(): void {
     const generation = useAtomValue(accountGenerationAtom);
 
     useEffect(() => {
-        if ((!hasSearch && !hasOcr) || consent !== 'pending') {
+        if (!hasSearch || consent !== 'pending') {
             removePopup(POPUP_ID);
             return;
         }
@@ -44,5 +42,5 @@ export function useBackgroundProcessingWelcome(): void {
                 />
             ),
         });
-    }, [addPopup, removePopup, hasOcr, hasSearch, productName, beta, consent, generation]);
+    }, [addPopup, removePopup, hasSearch, productName, beta, consent, generation]);
 }
