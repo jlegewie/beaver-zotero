@@ -26,6 +26,7 @@ import { NewItemWatcher } from "./services/backgroundProcessing/newItemWatcher";
 import { ReconcilerService } from "./services/backgroundProcessing/reconciler";
 import { CitationService } from "./services/CitationService";
 import { BeaverDB } from "./services/database";
+import { disposeRemoteAttachmentCache } from "./services/documentExtraction/attachmentSource";
 import { DocumentCache } from "./services/documentCache";
 import { createInstanceAccount } from './services/instanceAccount';
 import { createInstanceTableFills } from './services/tableFills';
@@ -103,6 +104,7 @@ function stopLocalIngress(): void {
 }
 
 async function disposeAccountServices(): Promise<void> {
+    disposeRemoteAttachmentCache();
     stopLocalIngress();
     addon.threads.dispose();
     addon.presence.dispose();

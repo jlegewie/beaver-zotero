@@ -17,7 +17,7 @@ vi.mock("../../../src/utils/libraryIdentity", async () => {
   };
 });
 
-vi.mock("../../../react/utils/findExistingReference", () => ({
+vi.mock("../../../src/utils/findExistingReference", () => ({
   findExistingReference: mocks.findExistingReference,
 }));
 
@@ -29,8 +29,10 @@ vi.mock("@beaver/agent-core/platform/logger", () => ({
   logger: vi.fn(),
 }));
 
-import { checkExternalReferencesAtom, markExternalReferenceImportedAtom } from "../../../react/atoms/externalReferences";
-import { addExternalReferencesToMappingAtom, clearExternalReferenceCacheAtom, externalReferenceChecksAtom, externalReferenceItemMappingAtom } from "@beaver/agent-core/citations/externalReferences";
+import { checkExternalReferencesAtom, ingestCitationRecordsAtom, markExternalReferenceImportedAtom, restoreCitationRecordsAtom } from "../../../src/services/agentRuns/citationMatches";
+import { activeRunAtom } from "@beaver/agent-core/run-state/atoms";
+import { threadAgentActionsAtom } from "../../../src/services/agentRuns/chatAgentActions";
+import { addExternalReferencesToMappingAtom, clearExternalReferenceCacheAtom, externalReferenceChecksAtom, externalReferenceItemMappingAtom, externalReferenceMappingAtom } from "@beaver/agent-core/citations/externalReferences";
 import type { ExternalReference } from "@beaver/agent-core/types/externalReferences";
 
 describe("checkExternalReferencesAtom", () => {
@@ -53,6 +55,64 @@ describe("checkExternalReferencesAtom", () => {
       },
     }));
     mocks.loadFullItemDataWithAllTypes.mockResolvedValue(undefined);
+  });
+
+  it("keeps references of a local failure and the instance guard when reconciling", async () => {
+    const store = createStore();
+    const ref = { source: "openalex", source_id: "W1", title: "Local failure", library_items: [] };
+    store.set(activeRunAtom, {
+      id: "local", status: "error", error: { type: "connection_error" },
+      model_messages: [{ kind: "request", parts: [{
+        part_kind: "tool-return", tool_name: "search_external", tool_call_id: "call", content: "ok",
+        metadata: { view: { view_type: "external_reference_list", tool_name: "search_external", references: [ref] } },
+      }] }],
+    } as any);
+    store.set(threadAgentActionsAtom, [{
+      id: "import", action_type: "import_item", status: "applied",
+      proposed_data: { source: { external_id: "W2" } },
+      result_data: { library_ref: "u", library_id: 7, zotero_key: "REMOTE01" },
+    }] as any);
+    store.set(restoreCitationRecordsAtom, true);
+    store.set(markExternalReferenceImportedAtom, "W2", { library_ref: "u", library_id: 7, zotero_key: "REMOTE01" }, "remote");
+    expect(store.get(externalReferenceItemMappingAtom).W2).toBeUndefined();
+    store.set(restoreCitationRecordsAtom);
+    expect(store.get(externalReferenceMappingAtom).W1).toMatchObject(ref);
+    await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom)).toEqual({ W1: null, W2: null }));
+    expect(mocks.resolveItemReference).not.toHaveBeenCalled();
+  });
+
+  it("does not replace a verified match with a streamed duplicate hint", async () => {
+    const store = createStore();
+    const ref = { source: "openalex", source_id: "W1", library_items: [] };
+    mocks.findExistingReference.mockResolvedValueOnce({ libraryID: 7, key: "PERSON01" });
+    await store.set(checkExternalReferencesAtom, [ref]);
+    store.set(ingestCitationRecordsAtom, [], [{
+      id: "duplicate", action_type: "create_item", status: "error", proposed_data: { item: ref },
+      error_details: { error_code: "already_in_library", existing_item: { library_ref: "g42", zotero_key: "GROUP001" } },
+    }] as any);
+    expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe("PERSON01");
+    expect(mocks.resolveItemReference).not.toHaveBeenCalled();
+  });
+
+  it("keeps a verified personal fallback while rechecking a historical group duplicate", async () => {
+    const store = createStore();
+    const ref = { source: "openalex", source_id: "W1", library_items: [] };
+    const group = { library_ref: "g42", library_id: 12, zotero_key: "GROUP001" };
+    const personal = { library_ref: "u", library_id: 7, zotero_key: "PERSON01" };
+    store.set(markExternalReferenceImportedAtom, "W1", personal, "duplicate");
+    store.set(threadAgentActionsAtom, [{
+      id: "dup", action_type: "create_item", status: "error", proposed_data: { item: ref },
+      error_details: { error_code: "already_in_library", existing_item: group },
+    }] as any);
+    mocks.resolveItemReference.mockResolvedValueOnce({ status: "not_found" });
+    mocks.findExistingReference.mockResolvedValueOnce({ libraryID: 7, key: personal.zotero_key });
+    store.set(restoreCitationRecordsAtom);
+    expect(store.get(externalReferenceItemMappingAtom).W1).toEqual(personal);
+    await vi.waitFor(() => expect(store.get(externalReferenceChecksAtom).get("W1")?.refreshing).toBeUndefined());
+    // The key remains a hint, even though the personal copy is still the verified one.
+    store.set(restoreCitationRecordsAtom);
+    expect(store.get(externalReferenceItemMappingAtom).W1).toEqual(personal);
+    await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom).W1).toEqual(group));
   });
 
   it("skips trashed candidates and keeps looking for a live copy", async () => {

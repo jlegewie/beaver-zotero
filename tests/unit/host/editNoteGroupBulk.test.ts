@@ -7,8 +7,11 @@ import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/e
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
-import { attachWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import * as matching from '../../../src/utils/findExistingReference';
+import { attachWindowRunSession, disposeWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
 import { dismissActiveEditNotePreview } from '../../../react/host/zotero/editNotePreviewLifecycle';
+import { AgentService } from '@beaver/agent-core/transport/agentService';
+import AgentActionView from '../../../react/host/zotero/components/AgentActionView';
 import EditNoteGroupView from '../../../react/host/zotero/components/EditNoteGroupView';
 
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
@@ -50,12 +53,12 @@ beforeEach(() => {
         mutations: { cancelOwner: vi.fn() },
         syncPause: { releaseOwnerRuns: vi.fn(), scheduleResumeAfterRun: vi.fn(), cancelScheduledResume: vi.fn() },
     };
-    vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([]);
     vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({ success: true, errors: [] } as any);
     vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
     attachWindowRunSession({ id: 'window', status: 'ready', hostWindow: window } as any);
     first = showChatSession('first')!;
-    store.set(externalReferenceItemMappingAtom, citations);
+    // A personal duplicate must be matched by metadata again on reload.
+    runs.recordCitationImport(first.sessionId, 'first', 'W1', citations.W1, false);
     return () => {
         cleanup.mock.calls[0][1]();
         runs.shutdown('test ended');
@@ -69,14 +72,24 @@ function pauseFirstWrite() {
     return () => finish();
 }
 
+function buttonByLabel(container: HTMLElement, label: string) {
+    return Array.from<HTMLButtonElement>(container.querySelectorAll<HTMLButtonElement>('button'))
+        .find(button => button.textContent?.trim() === label);
+}
+
 async function clickGroup(label: string, states: string[]) {
     const actionIds = [...ids, 'three'].slice(0, states.length);
     const parts = actionIds.map(tool_call_id => ({ part_kind: 'tool-call' as const, tool_name: 'edit_note', tool_call_id, args: {} }));
-    first.set('threadAgentActions', actionIds.map((id, index) => ({
+    const actions = actionIds.map((id, index) => ({
         id, run_id: 'run', toolcall_id: id, action_type: 'edit_note', proposed_data: {},
-        status: ['stale', 'undoError'].includes(states[index]) ? 'error' : states[index],
-        result_data: ['applied', 'undoError'].includes(states[index]) ? { zotero_key: 'NOTE0001' } : null,
-        error_details: states[index] === 'stale' ? { error_code: 'stale_proposal' } : null,
+        status: ['stale', 'undoError', 'unrecorded'].includes(states[index]) ? 'error' : states[index],
+        result_data: ['applied', 'undoError', 'unrecorded'].includes(states[index]) ? { zotero_key: 'NOTE0001' } : null,
+        error_details: states[index] === 'stale' ? { error_code: 'stale_proposal' }
+            : states[index] === 'unrecorded' ? { error_code: 'ack_not_recorded' } : null,
+    }));
+    first.set('threadAgentActions', actions);
+    vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue(actions.map(action => ({
+        ...action, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
     })));
     const el = document.createElement('div');
     const root = createRoot(el);
@@ -85,7 +98,7 @@ async function clickGroup(label: string, states: string[]) {
             parts, runId: 'run', responseIndex: 0, runStatus: 'completed', target: null,
         }))));
         act(() => el.querySelector<HTMLButtonElement>('[aria-expanded="false"]')?.click());
-        const button = Array.from(el.querySelectorAll('button')).find(node => node.textContent?.trim() === label);
+        const button = buttonByLabel(el, label);
         expect(button).toBeDefined();
         await act(async () => button!.click());
     } finally {
@@ -105,7 +118,7 @@ it.each([
     await clickGroup(label, states);
     expect(write).toHaveBeenCalledOnce();
     const second = showChatSession('second')!;
-    store.set(externalReferenceItemMappingAtom, {});
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({});
     if (interrupt === 'account') generation++;
     if (interrupt === 'reject') {
         first.set('threadAgentActions', (first.get('threadAgentActions') as any[]).map(action =>
@@ -139,6 +152,29 @@ it.each([
     finish();
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
     expect(write.mock.calls.map(([, [action]]) => action.id)).toEqual(order);
+});
+
+it('includes a saved edit with an unrecorded status in Undo All and leaves it out of Retry All', async () => {
+    await clickGroup('Retry All', ['unrecorded', 'error']);
+    expect(write.mock.calls.map(([name, [action]]) => [name, action.id])).toEqual([['executeEditNoteAction', 'two']]);
+    write.mockClear();
+    await clickGroup('Undo All', ['unrecorded', 'applied']);
+    expect(write.mock.calls.map(([name, [action]]) => [name, action.id])).toEqual([
+        ['undoEditNoteAction', 'two'], ['undoEditNoteAction', 'one'],
+    ]);
+});
+
+it('stops between edits when the window closes even if another holder keeps the chat alive', async () => {
+    const held = runs.acquire('other', 'first');
+    const finish = pauseFirstWrite();
+    await clickGroup('Apply All', ['pending', 'pending']);
+    expect(write).toHaveBeenCalledOnce();
+    runs.detachWindow('window');
+    disposeWindowRunSession();
+    finish();
+    await vi.waitFor(() => expect(first.get('agentActionsInProgress')).toEqual(new Set()));
+    expect(write).toHaveBeenCalledOnce();
+    runs.release('other', held.sessionId);
 });
 
 it('does not skip over a completed edit being changed again', async () => {
@@ -181,27 +217,39 @@ it('does not start apply retries when another window claimed the undo', async ()
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
 });
 
-it('keeps the original citations when returning before the cache has reloaded', async () => {
+it.each(['Apply All', 'Undo All'])('%s keeps verified citations during a history refresh between writes', async label => {
     const finish = pauseFirstWrite();
-    await clickGroup('Apply All', ['pending', 'pending']);
+    await clickGroup(label, label === 'Apply All' ? ['pending', 'pending'] : ['applied', 'applied']);
     showChatSession('second');
-    store.set(externalReferenceItemMappingAtom, {});
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({});
     expect(showChatSession('first')!.sessionId).toBe(first.sessionId);
+    let resolve!: (value: null) => void;
+    const lookup = vi.spyOn(matching, 'findExistingReference').mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const row = { source_id: 'W1', source: 'openalex', title: 'Paper', library_items: [] };
+    first.set('threadRuns', [{ id: 'run', model_messages: [{ kind: 'request', parts: [{
+        part_kind: 'tool-return', tool_name: 'search_external', tool_call_id: 'search', content: 'ok',
+        metadata: { view: { view_type: 'external_reference_list', tool_name: 'search_external', references: [row] } },
+    }] }] }]);
+    first.set('restoreCitationRecords', false);
+    expect(lookup).toHaveBeenCalledOnce();
     finish();
     await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
     expect(write.mock.calls[1][1][1].externalItemMapping).toEqual(citations);
+    resolve(null);
+    await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom)).toEqual({ W1: null }));
     showChatSession('second');
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
 });
 
-it('uses citations that resolved during the first edit when still viewing the chat', async () => {
+it.each([false, true])('uses citations resolved during the first edit (left chat: %s)', async (left) => {
     const late = { W2: { library_id: 1, zotero_key: 'CITED002' } };
     write.mockImplementationOnce(async () => {
-        store.set(externalReferenceItemMappingAtom, late);
+        if (left) showChatSession('second');
+        runs.recordCitationImport(first.sessionId, 'first', 'W2', late.W2);
         return { zotero_key: 'NOTE0001' };
     });
     await clickGroup('Apply All', ['pending', 'pending']);
-    expect(write.mock.calls.map(([, [, context]]) => context.externalItemMapping)).toEqual([citations, late]);
+    expect(write.mock.calls.map(([, [, context]]) => context.externalItemMapping)).toEqual([citations, { ...citations, ...late }]);
 });
 
 it.each(['Apply All', 'Reject All', 'Full access'])('%s answers the clicked chat after preview teardown, then releases it', async label => {
@@ -238,4 +286,38 @@ it.each(['Apply All', 'Reject All'])('%s releases the claim and hold on preview 
     expect(first.get('pendingApprovals')).toEqual(label === 'Apply All' ? pending : new Map([['other', pending.get('other')]]));
     showChatSession('second');
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+});
+
+it('holds a single decision during reconnect and sends only the replacement approval once', () => {
+    const send = vi.spyOn(AgentService.prototype, 'sendApprovalResponse').mockReturnValue(true);
+    first.set('activeRun', { id: 'run', status: 'in_progress', model_messages: [] });
+    first.set('wsReconnecting', { attempt: 1, maxAttempts: 3 });
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    const show = (actionId: string) => act(() => {
+        const approval = { actionId, toolcallId: 'call', actionType: 'create_note' as const, actionData: { title: 'Note' } };
+        first.set('pendingApprovals', new Map([[actionId, approval]]));
+        root.render(React.createElement(Provider, { store }, React.createElement(AgentActionView, {
+            runId: 'run', responseIndex: 0, toolcallId: 'call', toolName: 'create_note', pendingApproval: approval,
+        })));
+    });
+    const apply = () => buttonByLabel(el, 'Apply')!;
+    try {
+        show('old');
+        expect(apply().disabled).toBe(true);
+        act(() => apply().click());
+        expect(send).not.toHaveBeenCalled();
+        show('new');
+        act(() => first.set('wsReconnecting', null));
+        expect(apply().disabled).toBe(false);
+        const button = apply();
+        act(() => button.click());
+        act(() => button.click());
+        // A late verdict for the superseded action cannot replay either decision.
+        act(() => first.set('sendApprovalResponse', { actionId: 'old', approved: true }));
+        expect(send.mock.calls.map(([id, approved]) => [id, approved])).toEqual([['new', true]]);
+    } finally {
+        act(() => root.unmount());
+        first.set('activeRun', null);
+    }
 });

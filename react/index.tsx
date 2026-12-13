@@ -26,7 +26,7 @@ import { registerZoteroClientIdentity } from '../src/services/zoteroClientIdenti
 import { configurePDFForBeaver } from '../src/utils/configurePDFForBeaver';
 import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
 import type { AgentAction } from './agents/agentActions';
-import { attachWindowRunSession } from './runtime/windowRunSession';
+import { attachWindowRunSession, attachTableCitations, disposeWindowRunSession } from './runtime/windowRunSession';
 import { attachRunActivityProjection } from './runtime/runActivityProjection';
 import { attachUnsentNoticeProjection } from './runtime/unsentNoticeProjection';
 import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
@@ -82,7 +82,6 @@ import { captureOperationContext } from './runtime/operationContext';
 import { getContextWindow, getWindowRuntime, initializeWindowRuntime } from './runtime/windowRuntime';
 import { seedHistoryKind } from './atoms/historyKind';
 import { store } from './store';
-import { citationMatchesAtom } from './atoms/externalReferences';
 import { renderSidebar } from './ui/sidebarMount';
 import { uiManager } from './ui/UIManager';
 import { mountedSurfaceCount, mountSurface, unmountAllSurfaces, unmountFromElement } from './ui/surfaceRoots';
@@ -90,6 +89,7 @@ import { BeaverTemporaryAnnotations } from './utils/annotationUtils';
 import { undoEditNoteOrBatchAction } from './utils/editNoteActions';
 import { addPopupMessageAtom } from './utils/popupMessageUtils';
 import { selectItemById } from './utils/selectItem';
+import { disposeRemoteAttachmentCache } from '../src/services/documentExtraction/attachmentSource';
 import { watchChatFills } from './atoms/tableChatFills';
 
 // Configure the PDF package (webpack bundle copy). The esbuild bundle
@@ -385,7 +385,6 @@ export function initializeRuntime(runtime: WindowRuntime) {
     registerWindowTestCommands(runtime, inspectRuntime);
     initializeWindowRuntime(runtime);
     // Before anything that reads or clears the chat: its state is the session's.
-    // A table window shows one table and has no chat, so it runs no session.
     if (runtime.kind !== "table") attachWindowRunSession(runtime);
     Zotero.Beaver.runtime.addWindowCleanup(runtime, registerTableLocalCommands(runtime.hostWindow, runtime.id, { activateCitation: activateStoredCitation }));
     runtime.hostWindow.__beaverJotaiStore = store;
@@ -394,8 +393,7 @@ export function initializeRuntime(runtime: WindowRuntime) {
         store.set(addPopupMessageAtom, detail);
     });
     // A table window shows one table: it has no chat, so it follows no thread.
-    if (runtime.kind === "table") return;
-    Zotero.Beaver.runtime.addWindowCleanup(runtime, store.sub(citationMatchesAtom, () => {}));
+    if (runtime.kind === "table") return attachTableCitations(runtime);
     seedHistoryKind(store);
     attachThreadProjection(runtime);
     attachRunActivityProjection(runtime);
@@ -405,9 +403,16 @@ export function initializeRuntime(runtime: WindowRuntime) {
 }
 
 export function disposeRuntime() {
-    eventManager.dispose();
-    unmountAllSurfaces();
-    uiManager.cleanup();
+    // A failing cleanup must not strand the remaining window resources.
+    for (const cleanup of [
+        () => eventManager.dispose(),
+        unmountAllSurfaces,
+        () => uiManager.cleanup(),
+        disposeWindowRunSession,
+        disposeRemoteAttachmentCache,
+    ]) {
+        try { cleanup(); } catch (error) { Zotero.logError(error as Error); }
+    }
 }
 
 /** Native menu commands use the owning renderer's chat and preferences context. */

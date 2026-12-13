@@ -11,10 +11,12 @@
  * joins them into one item per entry.
  */
 
+import { DEFAULT_MARGIN_ZONE } from "@beaver/agent-core/extract/types";
 import { leadMarkerRun, lineSize } from "../features/style";
 import type { DraftItem } from "../pipeline/draftItems";
 import type { ItemPass } from "../pipeline/itemPasses";
 import { isNonEntryLabel } from "../references/entries";
+import { PAGE_NUMBER_RE } from "./features";
 import { buildTypedDocument } from "./input";
 import { argmax, classifyItemTypes, type ItemTypeClass, type ItemTypeModel } from "./model";
 import { ITEM_TYPE_MODEL } from "./weights";
@@ -75,6 +77,15 @@ export function itemTypePass({ model = ITEM_TYPE_MODEL }: ItemTypePassOptions = 
             doc.pages.forEach((page, k) => {
                 page.items = page.items.map((item, i) => {
                     const kind = model.publicKind[passClass(model, probs[k][i], item.text)];
+                    // Keep a lone vertical body line, but respect page numbers and
+                    // labels repeated in the margins of other pages.
+                    if (kind === "margin" && page.items.length === 1 && item.lines.length === 1
+                        && !PAGE_NUMBER_RE.test(item.text) && input.pages[k].items[i].marginPages === 0
+                        && item.bbox.b - item.bbox.t >= 2 * (item.bbox.r - item.bbox.l)
+                        && item.bbox.b > DEFAULT_MARGIN_ZONE.top && item.bbox.t < page.height - DEFAULT_MARGIN_ZONE.bottom
+                        && item.bbox.l >= DEFAULT_MARGIN_ZONE.left && item.bbox.r <= page.width - DEFAULT_MARGIN_ZONE.right) {
+                        return item;
+                    }
                     const text = noteMarkers && kind === "footnote" ? textWithLeadMarkerApart(item) : item.text;
                     return { ...item, kind, text };
                 });

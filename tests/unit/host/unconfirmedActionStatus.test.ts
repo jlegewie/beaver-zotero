@@ -20,6 +20,15 @@ describe('getStatusConfig', () => {
         expect(config).toMatchObject({ showApply: false, showReject: false, showUndo: false, showRetry: false });
     });
 
+    it('shows Undo and the save warning for a change known to be in Zotero', () => {
+        const local = {
+            ...action('error', { error_code: 'ack_not_recorded' }),
+            result_data: { zotero_key: 'NOTE0001' }, error_message: 'Could not save status.',
+        };
+        expect(getStatusConfig('error', [local])).toMatchObject({ showApply: false, showUndo: true, showRetry: false });
+        expect(unconfirmedCaption([local])).toBe(local.error_message);
+    });
+
     it('keeps retry for a failure that is known', () => {
         expect(getStatusConfig('error', [action('error')])).toBe(STATUS_CONFIGS.error);
         expect(getStatusConfig('error', [action('error', { outcome: 'not_sent' })])).toBe(STATUS_CONFIGS.error);

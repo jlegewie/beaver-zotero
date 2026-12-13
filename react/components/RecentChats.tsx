@@ -60,6 +60,9 @@ const RecentChats: React.FC = () => {
     const attention = useChatAttention();
     const pageKey = threadViewKey({ userId: user?.id ?? '', showAll: false, scope });
     const itemKey = filter ? threadViewKey({ userId: user?.id ?? '', showAll: false, filter }) : null;
+    useEffect(() => {
+        if (user && itemKey) return Zotero.Beaver.threads.retainView(itemKey);
+    }, [user?.id, itemKey]);
     const itemView = itemKey ? views.get(itemKey) ?? EMPTY_THREAD_VIEW : EMPTY_THREAD_VIEW;
     const inScope = (thread: ThreadData) => !isThreadInstanceMismatch(scope ?? null, thread);
     const itemRows = resolveThreadView(itemView, entities).filter(inScope);

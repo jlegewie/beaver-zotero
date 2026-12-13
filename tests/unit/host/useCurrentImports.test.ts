@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isLoadingThreadAtom } from '@beaver/agent-core/run-state/atoms';
 import { clearExternalReferenceCacheAtom, externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import type { ItemCreatingAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { citationPortAtom } from '../../../react/atoms/externalReferences';
+import { checkExternalReferencesAtom, observeCitationChanges } from '../../../src/services/agentRuns/citationMatches';
 import { useCurrentImports } from '../../../react/host/zotero/components/importCard/useCurrentImports';
 import { importCardHeading } from '../../../react/host/zotero/components/importCard/importCardRows';
 import { createdItemsFullText, createItemsFullTextSummary } from '../../../react/host/zotero/components/agentActionViewHelpers';
@@ -15,7 +17,7 @@ vi.mock('../../../react/runtime/backgroundTasks', () => ({
     subscribeToTasks: () => () => {}, getTasksForItem: () => [],
 }));
 vi.mock('../../../src/utils/attachmentFiles', () => ({ isPdfDocument: () => true }));
-vi.mock('../../../react/utils/findExistingReference', () => ({ findExistingReference: vi.fn() }));
+vi.mock('../../../src/utils/findExistingReference', () => ({ findExistingReference: vi.fn() }));
 vi.mock('../../../src/utils/libraryIdentity', () => ({
     resolveLibraryRef: (ref: any) => ref.library_ref === 'g999' ? null : ref.library_ref === 'g123' ? 12 : ref.library_id,
     libraryRefForLibraryID: () => 'u',
@@ -29,7 +31,7 @@ vi.mock('../../../react/host/zotero/components/importCard/useImportActions', () 
     const referenceFor = (action: ItemCreatingAgentAction) => (action.proposed_data as any).item;
     return { useImportReference: () => referenceFor };
 });
-import { findExistingReference } from '../../../react/utils/findExistingReference';
+import { findExistingReference } from '../../../src/utils/findExistingReference';
 
 const ref = { library_id: 1, zotero_key: 'CITED001' };
 const citation = {
@@ -41,6 +43,7 @@ let root: ReturnType<typeof createRoot>;
 let card: ReturnType<typeof useCurrentImports>;
 let popup: typeof card;
 const observers = new Set<any>();
+let stopObserving: () => void;
 const getItem = vi.fn();
 const item = {
     key: ref.zotero_key, libraryID: 7, deleted: false, isRegularItem: () => true,
@@ -85,6 +88,10 @@ beforeEach(() => {
         },
     });
     store = createStore();
+    store.set(citationPortAtom, {
+        sessionId: 'card', checkCitations: (rows, reason) => store.set(checkExternalReferencesAtom, rows, reason),
+    });
+    stopObserving = observeCitationChanges(() => [store.set]);
     store.set(externalReferenceItemMappingAtom, { W1: ref });
     root = createRoot(document.createElement('div'));
     item.deleted = false;
@@ -93,6 +100,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     act(() => root.unmount());
+    stopObserving();
     expect(observers.size).toBe(0);
     vi.unstubAllGlobals();
     vi.useRealTimers();

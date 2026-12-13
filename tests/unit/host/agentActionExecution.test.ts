@@ -53,7 +53,7 @@ import { mergeItemsChoicesAtom } from '../../../react/atoms/mergeItemsChoices';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { openChatSession } from '../../helpers/windowRunSession';
 import { ACK_TIMEOUT_MS, UnrecordedResults, unrecordedResults } from '../../../src/services/agentRuns/unrecordedResults';
-import { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chatAgentActions';
+import { agentActionsInProgressAtom, applyLoadedAgentActionsAtom, beginAgentActionsReadAtom } from '../../../src/services/agentRuns/chatAgentActions';
 import {
     applyAgentActionsAtom,
     linkExistingItemAtom,
@@ -72,6 +72,7 @@ const operations = {
     executeImportItemActions: vi.fn(),
     undoCreateAnnotationsAction: vi.fn(),
     executeCreateNoteAction: vi.fn(),
+    undoCreateNoteAction: vi.fn(),
     executeMergeItemsAction: vi.fn(),
 };
 
@@ -400,7 +401,7 @@ describe('refreshing a stale merge proposal', () => {
         expect(store.get(agentActionsInProgressAtom).size).toBe(0);
     });
 
-    it('applies the refreshed proposal, not the stale one', async () => {
+    it('requires a server check before applying a refreshed merge after a failure', async () => {
         const stale = staleMerge();
         const store = chatWith([stale]);
         const fresh = { ...stale.proposed_data, snapshot: { 'u-AAAA1111': { title: 'New' } } };
@@ -409,6 +410,13 @@ describe('refreshing a stale merge proposal', () => {
 
         await store.set(refreshMergeProposalsAtom, { actions: [stale] });
         const refreshed = store.get(threadAgentActionsAtom)[0];
+        const read = vi.mocked(agentActionsService.getActionsForRun);
+        read.mockRejectedValueOnce(new Error('offline'));
+        const blocked = await store.set(applyAgentActionsAtom, { actions: [refreshed], runId: 'run-1' });
+        expect(blocked.failed).toMatchObject([{ actionId: stale.id }]);
+        expect(operations.executeMergeItemsAction).not.toHaveBeenCalled();
+
+        read.mockResolvedValueOnce([stale] as any);
         await store.set(applyAgentActionsAtom, { actions: [refreshed], runId: 'run-1' });
 
         expect(operations.executeMergeItemsAction.mock.calls[0][0].proposed_data).toMatchObject({ snapshot: fresh.snapshot });
@@ -516,7 +524,7 @@ describe('applying a stored action from a stale view', () => {
         const store = chatWith([undone]);
         vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([{
             id: undone.id, run_id: 'run-1', action_type: 'edit_note', status: 'undone',
-            proposed_data: {}, created_at: '', updated_at: '',
+            proposed_data: {}, created_at: '', updated_at: '2026-01-01T00:00:00Z',
         }]);
         operations.executeEditNoteAction.mockResolvedValue({ library_id: 1, zotero_key: 'NOTEKEY1' } as any);
 
@@ -742,15 +750,247 @@ describe('an apply whose acknowledgement gets no answer from the server', () => 
         kept.forget(['a', 'b']);
     });
 
-    it.each([
-        ['a re-apply of an action the server has decided (undone)', 'undone', () => networkError()],
-        ['a re-apply of an action the server has decided (rejected)', 'rejected', () => networkError()],
-        ['an acknowledgement the server refused', 'pending', () => new ApiError(422, 'Unprocessable Entity')],
-    ] as const)('shows %s as an error that keeps its result, on the server too, so it is undone and never applied again', async (_case, status, failure) => {
-        const decided: AgentAction = { ...action(), status };
+    it('blocks re-apply after an offline Undo until it can verify the server decision', async () => {
+        const applied: AgentAction = { ...action(), action_type: 'create_note', status: 'applied', result_data: result };
+        const store = chatWith([applied]);
+        const read = vi.mocked(agentActionsService.getActionsForRun).mockRejectedValue(networkError());
+        vi.mocked(agentActionsService.updateAction).mockRejectedValueOnce(networkError());
+        expect((await store.set(undoAgentActionsAtom, { actions: [applied] })).undone).toEqual([applied.id]);
+        const prior = store.get(threadAgentActionsAtom)[0];
+        expect(prior.status).toBe('undone');
+        operations.executeCreateNoteAction.mockResolvedValue({ ...result, zotero_key: 'NEWNOTE2' });
+        const apply = () => store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+
+        const blocked = await apply();
+        expect(operations.executeCreateNoteAction).not.toHaveBeenCalled();
+        expect(blocked.failed).toMatchObject([{ actionId: prior.id, error: expect.stringContaining('check') }]);
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('undone');
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        expect(agentActionsService.updateAction).toHaveBeenCalledOnce();
+
+        read.mockResolvedValue([{ ...prior, updated_at: '2026-01-01T00:00:00Z' }] as any);
+        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValueOnce({ success: true, run_id: prior.run_id, updated: 1, errors: [] });
+        expect((await apply()).applied).toEqual([prior.id]);
+        expect(operations.executeCreateNoteAction).toHaveBeenCalledOnce();
+    });
+
+    it('allows a first Apply offline in the same batch as a blocked re-apply', async () => {
+        const first = createItemAction('a', { status: 'pending', result_data: undefined });
+        const second = createItemAction('b', { status: 'rejected', result_data: undefined });
+        const store = chatWith([first, second]);
+        vi.mocked(agentActionsService.getActionsForRun).mockRejectedValue(networkError());
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValue(networkError());
+        operations.executeCreateItemActions.mockResolvedValueOnce({
+            successes: [{ action: first, result: { library_id: 1, zotero_key: 'KEY-a' } }], failures: [],
+        });
+        const answer = await store.set(applyAgentActionsAtom, { actions: [first, { ...second, status: 'pending' }], runId: 'run-1' });
+        expect(operations.executeCreateItemActions.mock.calls[0][0]).toEqual([first]);
+        expect(answer.applied).toEqual(['a']);
+        expect(answer.failed).toMatchObject([{ actionId: 'b' }]);
+        expect(kept.get('a')?.resultData.zotero_key).toBe('KEY-a');
+    });
+
+    it('requires a server row to retry a failed action even when the card has a timestamp', async () => {
+        const failed: AgentAction = { ...action(), status: 'error', updated_at: '2026-01-01T00:00:00Z' };
+        const store = chatWith([failed]);
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...failed, updated_at: '' }] as any);
+        const retry = () => store.set(applyAgentActionsAtom, { actions: [failed], runId: failed.run_id });
+        expect((await retry()).failed).toMatchObject([{ actionId: failed.id }]);
+        expect(operations.executeEditNoteAction).not.toHaveBeenCalled();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(networkError());
+        await retry();
+        expect(operations.executeEditNoteAction).toHaveBeenCalledOnce();
+        expect(kept.get(failed.id)?.localOnly).toBe(true);
+    });
+
+    it('keeps the new note when a history read from before Undo returns the old applied note', async () => {
+        const old: AgentAction = { ...action(), action_type: 'create_note', status: 'applied', result_data: result };
+        const store = chatWith([old]);
+        const ticket = store.set(beginAgentActionsReadAtom);
+        const prior = { ...old, status: 'undone' as const, result_data: undefined, updated_at: '2026-01-01T00:00:00Z' };
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([old] as any).mockResolvedValue([prior] as any);
+        expect((await store.set(undoAgentActionsAtom, { actions: [old] })).undone).toEqual([old.id]);
+        const replacement = { ...result, zotero_key: 'NEWNOTE2' };
+        operations.executeCreateNoteAction.mockResolvedValueOnce(replacement);
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(networkError());
+        await store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        store.set(applyLoadedAgentActionsAtom, [old], ticket, [old.run_id]);
+        expect(store.get(threadAgentActionsAtom)[0].result_data).toEqual(replacement);
+
+        const reopened = chatWith([]);
+        reopened.set(applyLoadedAgentActionsAtom, [prior], reopened.set(beginAgentActionsReadAtom), [old.run_id]);
+        expect(reopened.get(threadAgentActionsAtom)[0].result_data).toEqual(replacement);
+    });
+
+    it.each(['undone', 'rejected', 'error'] as const)('does not write twice after re-applying from %s, losing the acknowledgement and loading stale history', async (status) => {
+        const prior: AgentAction = { ...action(), action_type: 'create_note', status, updated_at: '2026-01-01T00:00:00Z' };
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([prior] as any);
+        const store = chatWith([prior]);
+        operations.executeCreateNoteAction.mockResolvedValue(result);
+        const ack = vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValue(networkError());
+        const applied = await store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        expect(applied.applied).toEqual([]);
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({
+            status: 'error', result_data: result, error_details: { error_code: 'ack_not_recorded' },
+        });
+        kept.resume();
+        const reopened = chatWith([]);
+        reopened.set(applyLoadedAgentActionsAtom, [prior], reopened.set(beginAgentActionsReadAtom), [prior.run_id]);
+        const shown = reopened.get(threadAgentActionsAtom)[0];
+        expect(shown).toMatchObject({ status: 'error', result_data: result });
+        await reopened.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        expect(operations.executeCreateNoteAction).toHaveBeenCalledTimes(1);
+
+        expect((await reopened.set(undoAgentActionsAtom, { actions: [shown] })).undone).toEqual([prior.id]);
+        expect(operations.undoCreateNoteAction).toHaveBeenCalledWith(expect.objectContaining({ result_data: result }));
+        expect(reopened.get(threadAgentActionsAtom)[0].status).toBe('undone');
+        expect(kept.get(prior.id)).toBeUndefined();
+        kept.resume();
+        expect(ack).toHaveBeenCalledOnce();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+    });
+
+    it('restores local Undo if library access finished loading during the server check', async () => {
+        const prior: AgentAction = { ...action(), status: 'undone', action_type: 'create_note' };
+        const beaver = (globalThis as any).Zotero.Beaver;
+        let stored = '';
+        const storage = { read: () => stored, write: (value: string) => { stored = value; } };
+        beaver.agentRuns.unrecorded = kept = new UnrecordedResults(() => {}, storage);
+        const store = chatWith([prior]);
+        beaver.libraryScopeInitialized = false;
+        vi.mocked(agentActionsService.getActionsForRun).mockImplementationOnce(async () => {
+            beaver.libraryScopeInitialized = true;
+            return [prior] as any;
+        });
+        operations.executeCreateNoteAction.mockResolvedValueOnce(result);
+        await store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        expect(operations.executeCreateNoteAction).toHaveBeenCalledOnce();
+        kept.dispose();
+        beaver.agentRuns.unrecorded = kept = new UnrecordedResults(() => {}, storage);
+        kept.resume();
+        expect(kept.get(prior.id)).toMatchObject({ localOnly: true, resultData: result });
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+    });
+
+    it('keeps local Undo across restart for the original account when an unrelated library is excluded', async () => {
+        const prior: AgentAction = { ...action(), status: 'undone', action_type: 'create_note', updated_at: '2026-01-01T00:00:00Z' };
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([prior] as any);
+        const beaver = (globalThis as any).Zotero.Beaver;
+        let stored = '';
+        const storage = { read: () => stored, write: (value: string) => { stored = value; } };
+        beaver.searchableLibraryIds = [1, 2];
+        beaver.agentRuns.unrecorded = kept = new UnrecordedResults(() => {}, storage);
+        const store = chatWith([prior]);
+        operations.executeCreateNoteAction.mockResolvedValue(result);
+        const ack = vi.mocked(agentActionsService.acknowledgeActions).mockImplementationOnce(async () => {
+            beaver.searchableLibraryIds = [1];
+            throw networkError();
+        });
+        const applied = await store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        expect(applied.applied).toEqual([]);
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+        expect(store.get(threadAgentActionsAtom)[0].result_data).toEqual(result);
+        // Clients that only know retryable entries require a library list.
+        expect(JSON.parse(stored)[0][1]).toMatchObject({ localOnly: true, libraries: null });
+        kept.dispose();
+
+        beaver.agentRuns.unrecorded = kept = new UnrecordedResults(() => {}, storage);
+        kept.dropExcluded();
+        const reopened = chatWith([]);
+        const load = () => {
+            reopened.set(applyLoadedAgentActionsAtom, [prior], reopened.set(beginAgentActionsReadAtom), [prior.run_id]);
+            kept.resume();
+            return reopened.get(threadAgentActionsAtom)[0];
+        };
+        expect(load()).toMatchObject({ status: 'error', result_data: result });
+        await reopened.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        signedIn = 'user-2';
+        expect(load()).toEqual(prior);
+        expect(ack).toHaveBeenCalledOnce();
+
+        signedIn = 'user-1';
+        const restored = load();
+        expect(restored).toMatchObject({ status: 'error', result_data: result, error_details: { error_code: 'ack_not_recorded' } });
+        expect(isUndoable(restored)).toBe(true);
+        expect(agentActionsService.getActionsForRun).toHaveBeenCalledOnce();
+        expect((await reopened.set(undoAgentActionsAtom, { actions: [restored] })).undone).toEqual([prior.id]);
+        expect(stored).toBe('');
+        expect(ack).toHaveBeenCalledOnce();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+        expect(operations.executeCreateNoteAction).toHaveBeenCalledOnce();
+    });
+
+    it.each(['missing', 'refused', 'error'] as const)('retains the result locally when acknowledgement reports %s and accepts a later server result', async (kind) => {
+        const prior: AgentAction = { ...action(), status: 'rejected', updated_at: '2026-01-01T00:00:00Z' };
+        const store = chatWith([prior]);
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([prior] as any);
+        operations.executeEditNoteAction.mockResolvedValue(result);
+        const ack = vi.mocked(agentActionsService.acknowledgeActions);
+        if (kind === 'refused') ack.mockRejectedValueOnce(new ApiError(422, 'Unprocessable Entity'));
+        else ack.mockResolvedValueOnce({
+            success: true, run_id: prior.run_id, updated: 0,
+            errors: kind === 'error' ? [{ action_id: prior.id, code: 'not_found', detail: 'gone' }] : [],
+            skipped: kind === 'missing' ? [{ action_id: prior.id, status: null, result_data: null }] : [],
+        });
+        await store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: result });
+        expect(kept.get(prior.id)?.localOnly).toBe(true);
+        const newer: AgentAction = { ...prior, status: 'applied', result_data: { ...result, zotero_key: 'NEWER001' } };
+        store.set(applyLoadedAgentActionsAtom, [newer], store.set(beginAgentActionsReadAtom), [prior.run_id]);
+        expect(store.get(threadAgentActionsAtom)[0]).toEqual(newer);
+        expect(kept.get(prior.id)).toBeUndefined();
+        expect(ack).toHaveBeenCalledOnce();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+    });
+
+    it('refreshes the card instead of undoing a different server result', async () => {
+        const prior: AgentAction = { ...action(), status: 'undone', updated_at: '2026-01-01T00:00:00Z' };
+        const store = chatWith([prior]);
+        const newer = { ...result, zotero_key: 'NEWER001' };
+        vi.mocked(agentActionsService.getActionsForRun)
+            .mockResolvedValueOnce([prior] as any)
+            .mockResolvedValue([{ ...prior, status: 'applied', result_data: newer }] as any);
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(networkError());
+        operations.executeEditNoteAction.mockResolvedValueOnce(result);
+        await store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        const shown = store.get(threadAgentActionsAtom)[0];
+        expect((await store.set(undoAgentActionsAtom, { actions: [shown] })).undone).toEqual([]);
+        expect(operations.undoEditNoteAction).not.toHaveBeenCalled();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+        expect(kept.get(prior.id)).toBeUndefined();
+        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: newer });
+    });
+
+    it('keeps Undo local when a newer decision has the same status as the verified one', async () => {
+        const prior: AgentAction = { ...action(), status: 'undone', updated_at: '2026-01-01T00:00:00Z' };
+        const store = chatWith([prior]);
+        operations.executeEditNoteAction.mockResolvedValue(result);
+        vi.mocked(agentActionsService.getActionsForRun)
+            .mockResolvedValueOnce([prior] as any)
+            .mockResolvedValue([{ ...prior, updated_at: '2026-01-02T00:00:00Z' }] as any);
+        const ack = vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValue(networkError());
+        await store.set(applyAgentActionsAtom, { actions: [prior], runId: prior.run_id });
+        expect(kept.get(prior.id)?.localOnly).toBe(true);
+        expect(ack).toHaveBeenCalledOnce();
+        store.set(applyLoadedAgentActionsAtom, [prior], store.set(beginAgentActionsReadAtom), [prior.run_id]);
+        const shown = store.get(threadAgentActionsAtom)[0];
+        expect(shown).toMatchObject({ status: 'error', result_data: result });
+        expect((await store.set(undoAgentActionsAtom, { actions: [shown] })).undone).toEqual([prior.id]);
+        expect(kept.get(prior.id)).toBeUndefined();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+    });
+
+    it('shows a refused first apply as an error keeping its result on the server', async () => {
+        const decided = action();
         const store = chatWith([decided]);
         operations.executeEditNoteAction.mockResolvedValueOnce(result);
-        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(failure());
+        vi.mocked(agentActionsService.acknowledgeActions).mockRejectedValueOnce(new ApiError(422, 'Unprocessable Entity'));
 
         const applied = await store.set(applyAgentActionsAtom, { actions: [decided], runId: 'run-1' });
 
@@ -829,6 +1069,7 @@ describe('a proposal the library has moved away from', () => {
         expect(isStaleProposal(failed)).toBe(true);
         expect(operations.executeEditNoteAction.mock.calls[0][2]).toEqual({ skipStaleCheck: false });
 
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{ ...failed, updated_at: '2026-01-01T00:00:00Z' }] as any);
         const forced = await store.set(applyAgentActionsAtom, { actions: [failed], runId: 'run-1', skipStaleCheck: true });
 
         expect(operations.executeEditNoteAction.mock.calls[1][2]).toEqual({ skipStaleCheck: true });
@@ -860,7 +1101,7 @@ describe('a refused apply on the action card', () => {
         });
     });
 
-    it("edits a note on behalf of the run's thread, with the window's citation mappings", async () => {
+    it("edits a note on behalf of the run's thread, with the session's citation mappings", async () => {
         const pending = action();
         const store = chatWith([pending]);
         store.set(threadRunsAtom, [{ id: 'run-1', thread_id: 'thread-of-run' } as any]);
@@ -1085,19 +1326,28 @@ describe('an acknowledgement the server answers without recording', () => {
         expect(vi.mocked(agentActionsService.acknowledgeActions).mock.calls[1][2]).toMatchObject({ onlyUndecided: true });
     });
 
-    it('shows a re-apply, which the kept results could not record either, failed with its result to undo', async () => {
-        const undone: AgentAction = { ...action(), status: 'undone' };
-        const store = chatWith([undone]);
-        operations.executeEditNoteAction.mockResolvedValueOnce(result);
-        vi.mocked(agentActionsService.acknowledgeActions).mockResolvedValueOnce({ success: false, run_id: 'run-1', updated: 0, errors: [] });
-
-        const applied = await store.set(applyAgentActionsAtom, { actions: [undone], runId: 'run-1' });
-
-        expect(applied.applied).toEqual([]);
-        expect(kept.get(undone.id)).toBeUndefined();
-        // In the library: undone from here, never applied a second time.
-        expect(store.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: result, error_details: { error_code: 'ack_not_recorded' } });
-        expect(agentActionsService.updateAction).toHaveBeenCalledWith(undone.id, expect.objectContaining({ status: 'error', result_data: result }), expect.objectContaining({ assertDispatch: expect.any(Function) }));
+    it('only retries first applies from a mixed batch, keeping re-applies local', async () => {
+        const first = createItemAction('a', { status: 'pending', result_data: undefined });
+        const second = createItemAction('b', { status: 'undone', result_data: undefined });
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValue([{ ...second, updated_at: '2026-01-01T00:00:00Z' }] as any);
+        const store = chatWith([first, second]);
+        operations.executeCreateItemActions.mockResolvedValueOnce({
+            successes: [first, second].map((item) => ({ action: item, result: { library_id: 1, zotero_key: item.id } })),
+            failures: [],
+        });
+        const ack = vi.mocked(agentActionsService.acknowledgeActions)
+            .mockResolvedValueOnce({ success: false, run_id: 'run-1', updated: 0, errors: [] })
+            .mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] });
+        const applied = await store.set(applyAgentActionsAtom, { actions: [first, second], runId: 'run-1' });
+        expect(applied.applied).toEqual(['a']);
+        expect(store.get(threadAgentActionsAtom)[1]).toMatchObject({ status: 'error', result_data: { zotero_key: 'b' } });
+        await vi.waitFor(() => expect(kept.get('a')).toBeUndefined());
+        kept.resume();
+        expect(ack).toHaveBeenCalledTimes(2);
+        expect(ack.mock.calls.slice(1).map(([, links, options]) => [
+            links.map((link) => link.action_id), !!options?.onlyUndecided, !!options?.onlyUnapplied,
+        ])).toEqual([[['a'], true, false]]);
+        expect(operations.executeCreateItemActions).toHaveBeenCalledOnce();
     });
 
     it('does not report as applied an action of a batch the server reports an error for', async () => {
@@ -1341,6 +1591,20 @@ describe('a proposed item the library has already', () => {
         // Add all, from a card that still saw it pending: nothing is created.
         await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
         expect(operations.executeCreateItemActions).not.toHaveBeenCalled();
+    });
+
+    it('does not turn an automatic match into a re-apply after a server rejection', async () => {
+        const pending = createItemAction('a', { status: 'pending', result_data: undefined });
+        const store = chatWith([pending]);
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{
+            ...pending, status: 'rejected', updated_at: '2026-01-01T00:00:00Z',
+        }] as any);
+
+        expect(await store.set(linkExistingItemAtom, { action: pending, runId: 'run-1', item: existing })).toBe(false);
+        expect(agentActionsService.acknowledgeActions).not.toHaveBeenCalled();
+        expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+        expect(kept.get(pending.id)).toBeUndefined();
+        expect(store.get(threadAgentActionsAtom)[0].status).toBe('pending');
     });
 
     it('leaves an action another window rejected after the card saw it pending', async () => {

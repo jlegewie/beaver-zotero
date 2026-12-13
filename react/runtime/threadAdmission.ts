@@ -130,9 +130,10 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
                 if (!getSessionPort().hasWriter() && id) {
                     const ticket = runSessionStore().set(beginAgentActionsReadAtom);
                     const snapshot = await readAdmission(id, POLL_TIMEOUT_MS);
+                    if (!current()) return;
                     const port = getSessionPort();
                     const chat = runSessionStore();
-                    if (current() && !port.hasWriter()) {
+                    if (!port.hasWriter()) {
                         if (snapshot.activity.state === "active") {
                             chat.set(updateActiveAdmissionAtom, snapshot, ticket);
                         } else await port.reconcileThread();
@@ -165,6 +166,8 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
         return pending;
     };
     const schedule = () => {
+        // An in-flight poll can finish after the window released its port.
+        if (runtime.status === "closing") return;
         if (!blocked() && !inFlight) {
             // Each wait starts from a quick first read and a clean count.
             delay = 500;

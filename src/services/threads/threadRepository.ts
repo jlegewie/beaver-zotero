@@ -65,6 +65,12 @@ export const EMPTY_THREAD_VIEW: ThreadListViewState = {
 export const THREAD_PAGE_SIZE = 15;
 export const MAX_PINNED = 50;
 export const THREAD_VIEW_TTL = 60000;
+// Inactive search and item lists only. The plain history lists are shared
+// by the home screen, history and the pin menu.
+export const MAX_IDLE_THREAD_VIEWS = 32;
+function isPlainView(key: string): boolean {
+    return /^[^|]*\|\|\|(?:all|scoped:[^|]*)$/.test(key);
+}
 export function threadViewKey(params: {
     userId: string;
     query?: string;
@@ -193,6 +199,8 @@ export class ThreadRepository {
     private touchedAt = new Map<string, { at: number; served: number }>();
     private entities = new Map<string, ThreadData>();
     private views = new Map<string, ThreadListViewState>();
+    private viewUsers = new Map<string, number>();
+    private idleViews = new Set<string>();
     private generation = 0;
     private pinSeq = 0;
     private pins = new Map<string, PinLock>();
@@ -328,6 +336,36 @@ export class ThreadRepository {
         next.delete(id);
         this.change({ entities: next });
     }
+    /** A visible list, pending request or pin change keeps its view until
+     * the last user releases it, even when another window searches. */
+    retainView(key: string): () => void {
+        if (isPlainView(key)) return () => {};
+        this.idleViews.delete(key);
+        this.viewUsers.set(key, (this.viewUsers.get(key) ?? 0) + 1);
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            const users = this.viewUsers.get(key);
+            if (!users) return;
+            if (users > 1) {
+                this.viewUsers.set(key, users - 1);
+                return;
+            }
+            this.viewUsers.delete(key);
+            if (!this.views.has(key)) return;
+            this.idleViews.add(key);
+            if (this.idleViews.size <= MAX_IDLE_THREAD_VIEWS) return;
+            const oldest = this.idleViews.values().next().value!;
+            this.idleViews.delete(oldest);
+            this.retryAfter.delete(pageRequestKey(oldest));
+            this.retryAfter.delete(`${oldest}|by-item`);
+            this.retryAfter.delete(`${oldest}|pinned`);
+            const views = new Map(this.views);
+            views.delete(oldest);
+            this.change({ views });
+        };
+    }
     private patchView(
         key: string,
         generation: number,
@@ -368,6 +406,7 @@ export class ThreadRepository {
             if (until !== undefined && Date.now() < until) return;
         }
         if (this.inFlight.has(requestKey)) return;
+        const release = this.retainView(key);
         this.inFlight.add(requestKey);
         const ownsStore = () => this.owns(stamp.generation);
         try {
@@ -402,6 +441,7 @@ export class ThreadRepository {
             }
         } finally {
             if (ownsStore()) this.inFlight.delete(requestKey);
+            release();
         }
     }
     async loadThreadPage({
@@ -610,6 +650,12 @@ export class ThreadRepository {
                     },
                     filter.keys,
                     "both",
+                    // The scope can change during authentication or a 401 refresh.
+                    () => {
+                        if (!Zotero.Beaver?.libraryScopeInitialized || !Zotero.Beaver.searchableLibraryIds?.includes(filter.libraryId)) {
+                            throw new Error("Library no longer searchable");
+                        }
+                    },
                 );
                 const rows = deduplicateByThread(
                     matches.filter((m) => !isThreadAgentMismatch(m)),
@@ -638,6 +684,7 @@ export class ThreadRepository {
     }): Promise<boolean> {
         const pins = this.pins;
         if (isPinPending(pins, threadId)) return false;
+        const release = viewKey ? this.retainView(viewKey) : undefined;
         const claimed = new Map(
             [...pins].filter(
                 ([id]) => id !== threadId && isPinPending(pins, id),
@@ -703,6 +750,7 @@ export class ThreadRepository {
             }
             return false;
         } finally {
+            release?.();
             if (stillOwnsLock()) {
                 const next = new Map(this.pins);
                 next.delete(threadId);
@@ -711,6 +759,7 @@ export class ThreadRepository {
         }
     }
     resetThreadStore() {
+        this.idleViews.clear();
         this.metadataLoads.clear();
         this.listedHere.clear();
         this.listedByServer.clear();
@@ -786,9 +835,7 @@ export class ThreadRepository {
         });
         const views = new Map(this.views);
         for (const [key, view] of this.views) {
-            // `threadViewKey` of a list with no search and no item filter.
-            const [, filter, query, scope] = key.split("|");
-            if (filter === "" && query === "" && scope !== undefined) views.set(key, { ...view, ids: mergeIds(view.ids, [id]) });
+            if (isPlainView(key)) views.set(key, { ...view, ids: mergeIds(view.ids, [id]) });
         }
         this.change({ views });
     }

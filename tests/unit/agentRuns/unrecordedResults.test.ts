@@ -97,7 +97,7 @@ describe('results of writes that never reached the server', () => {
         expect(results.get('action-1')).toBeUndefined();
         expect(published).toEqual([
             expect.objectContaining({ kind: 'recorded', runId: 'run-1' }),
-            expect.objectContaining({ kind: 'settled', runId: 'run-1', untouched: ['action-1'] }),
+            expect.objectContaining({ kind: 'settled', runId: 'run-1', states: [expect.objectContaining({ action_id: 'action-1' })] }),
         ]);
     });
 
@@ -156,6 +156,22 @@ describe('results of writes that never reached the server', () => {
         expect(chat.get(threadAgentActionsAtom)[0].status).toBe('error');
     });
 
+    it('overlays stale history on an empty chat without retrying a re-apply', async () => {
+        const prior = { ...unconfirmed, status: 'undone', error_details: undefined };
+        const chat = chatSession();
+        const read = chat.set(beginAgentActionsReadAtom);
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions');
+        await results.record(info, { userId: null, libraries: [] }, 'thread-1', new Set([prior.id]));
+        chat.set(applyLoadedAgentActionsAtom, [prior], read, ['run-1']);
+        expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({
+            status: 'error', result_data: info.actions[0].resultData, error_details: { error_code: 'ack_not_recorded' },
+        });
+        results.retryNow();
+        results.resume();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(ack).not.toHaveBeenCalled();
+    });
+
     it('show in a load that read the thread before the server created the action', async () => {
         // The load's session holds nothing of the chat yet.
         const chat = chatSession();
@@ -201,6 +217,21 @@ describe('results of writes that never reached the server', () => {
         });
         await results.record(info, { userId: null, libraries: [] });
         expect(dispatchError).toBeInstanceOf(Error);
+    });
+
+    it('keeps local Undo visible when access changes and drops it on chat deletion', async () => {
+        const prior = { ...unconfirmed, status: 'rejected', error_details: undefined };
+        const chat = chatSession();
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions');
+        await results.record(info, { userId: null, libraries: [1] }, 'thread-1', new Set([prior.id]));
+        (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
+        results.dropExcluded();
+        results.resume();
+        chat.set(applyLoadedAgentActionsAtom, [prior], chat.set(beginAgentActionsReadAtom), ['run-1']);
+        expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: info.actions[0].resultData });
+        expect(ack).not.toHaveBeenCalled();
+        results.forgetChat('thread-1');
+        expect(results.get(prior.id)).toBeUndefined();
     });
 
     it('are not recorded once the action was undone', async () => {

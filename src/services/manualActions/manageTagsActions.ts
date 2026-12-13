@@ -28,7 +28,7 @@ import {
     parseItemReference,
     resolveWriteTargetLibrary,
 } from '../../utils/libraryIdentity';
-import { unboundedExecutionContext } from '../agentDataProvider/actions/actionExecution';
+import { assertLibraryNotExcluded, unboundedExecutionContext } from '../agentDataProvider/actions/actionExecution';
 import { applyManageTags } from '../agentDataProvider/actions/manageTags';
 import { findLibraryTag } from '../../utils/zoteroTags';
 import { itemCountPhrase, joinList, ManualApplyOptions, staleProposalError } from './staleProposal';
@@ -123,6 +123,7 @@ export async function undoManageTagsAction(
         return;
     }
     const resolvedLibraryID = resolution.libraryID;
+    assertLibraryNotExcluded(resolvedLibraryID);
     const result = (action.result_data ?? {}) as Partial<ManageTagsResultData>;
     const affected_item_ids = result.affected_item_ids ?? [];
     const old_color = result.old_color ?? null;
@@ -131,6 +132,7 @@ export async function undoManageTagsAction(
     const restoreColor = async () => {
         if (!old_color) return;
         try {
+            assertLibraryNotExcluded(resolvedLibraryID);
             const c: TagColorSnapshot = old_color;
             await Zotero.Tags.setColor(resolvedLibraryID, name, c.color, c.position ?? 0);
         } catch (e) {
@@ -167,11 +169,13 @@ export async function undoManageTagsAction(
             // target's own. Clear it, then reinsert both colors in position
             // order so the library's color list is as before.
             try {
+                assertLibraryNotExcluded(resolvedLibraryID);
                 await (Zotero.Tags.setColor as any)(resolvedLibraryID, target, false);
                 const colors: [string, TagColorSnapshot][] = [[name, old_color]];
                 if (result.target_color) colors.push([target, result.target_color]);
                 colors.sort((a, b) => (a[1].position ?? 0) - (b[1].position ?? 0));
                 for (const [tag, c] of colors) {
+                    assertLibraryNotExcluded(resolvedLibraryID);
                     await Zotero.Tags.setColor(resolvedLibraryID, tag, c.color, c.position ?? 0);
                 }
             } catch (e) {
@@ -223,6 +227,7 @@ async function retagItems(
 
     await Zotero.DB.executeTransaction(async () => {
         for (const item of items) {
+            assertLibraryNotExcluded(libraryId);
             const existing = new Set(item.getTags().map((t: { tag: string }) => t.tag));
             let changed = false;
             if (!existing.has(tagName)) {

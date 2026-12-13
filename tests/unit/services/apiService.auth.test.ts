@@ -22,6 +22,7 @@ import {
 } from '@beaver/agent-core/types/apiErrors';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 import { AgentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { ThreadRepository } from '../../../src/services/threads/threadRepository';
 import { ApiService } from '@beaver/agent-core/transport/apiService';
 import { getRuntimeAdapter, setRuntimeAdapter, type RuntimeAdapter } from '@beaver/agent-core/platform/runtime';
 
@@ -121,6 +122,21 @@ describe('ApiService authentication recovery', () => {
             .rejects.toThrow('no longer allowed');
         expect(assertDispatch).toHaveBeenCalledTimes(2);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['getSession', 'refreshSession'] as const)('rechecks item history scope after %s', async (step) => {
+        const beaver = { ...Zotero.Beaver, libraryScopeInitialized: true, searchableLibraryIds: [7] };
+        vi.stubGlobal('Zotero', { ...Zotero, Beaver: beaver });
+        const repo = new ThreadRepository();
+        const filter = { libraryId: 7, libraryRef: 'g42', keys: ['A'], itemKey: 'A', label: 'Book', itemType: 'book' };
+        mockSupabase.auth[step].mockImplementationOnce(async () => {
+            beaver.searchableLibraryIds = [];
+            return { data: { session: { access_token: 'fixture' } }, error: null };
+        });
+        fetchMock.mockImplementation(async () => new Response('{}', { status: 401 }));
+        await repo.loadThreadsByItem({ key: 'item', filter });
+        expect(beaver.searchableLibraryIds).toEqual([]);
+        expect(fetchMock).toHaveBeenCalledTimes(step === 'getSession' ? 0 : 1);
     });
 
     it('drops a revoked action after authentication without losing unrelated updates in the batch', async () => {

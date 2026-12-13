@@ -7,9 +7,13 @@
  * keeps running.
  */
 
-import { store } from '../store';
+import { resetWindowStore, store } from '../store';
+import { resetThreadSelectorCaches } from '../atoms/threads';
+import { citationPortAtom } from '../atoms/externalReferences';
+import { accountGenerationAtom } from '../atoms/profile';
+import { externalReferenceChecksAtom, externalReferenceGenerationAtom } from '@beaver/agent-core/citations/externalReferences';
 import { isSidebarVisibleAtom } from '../atoms/ui';
-import { getSessionPort, installSessionPort } from '../../src/services/agentRuns/runSession';
+import { getSessionPort, installSessionPort, tryGetSessionPort } from '../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { attachRunProjection, type RunProjection } from './runProjection';
 import { sessionStateAtoms } from '../../src/services/agentRuns/sessionState';
@@ -35,7 +39,35 @@ function show(port: SessionPort): void {
     projection?.detach();
     const runtime = attached;
     projection = attachRunProjection(port, store, sessionStateAtoms(), () => runtime?.hostWindow);
+    store.set(citationPortAtom, port);
     showDiffPreviewsOfShownChat(left);
+}
+
+/** A standalone table can import cited works without viewing a chat. */
+export function attachTableCitations(runtime: WindowRuntime): void {
+    const runs = Zotero.Beaver.agentRuns;
+    if (!runs || runs.isShutDown()) return;
+    const atoms = sessionStateAtoms().filter(([, atom]) =>
+        atom === externalReferenceChecksAtom || atom === externalReferenceGenerationAtom);
+    const attach = () => {
+        const port = runs.acquire(runtime.id, null);
+        const matches = attachRunProjection(port, store, atoms, () => runtime.hostWindow);
+        store.set(citationPortAtom, port);
+        return () => {
+            matches.detach();
+            runs.release(runtime.id, port.sessionId);
+        };
+    };
+    let release = attach();
+    const unsubscribe = store.sub(accountGenerationAtom, () => {
+        if (runs.isShutDown()) return;
+        release();
+        release = attach();
+    });
+    Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
+        unsubscribe();
+        release();
+    });
 }
 
 /**
@@ -63,11 +95,27 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
     Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
         unsubscribe();
         runtime.hostWindow?.removeEventListener?.('activate', used);
-        keepFollowedMessageBox();
-        projection?.detach();
-        projection = null;
-        attached = null;
+        detachWindowRunSession();
     });
+}
+
+function detachWindowRunSession(): void {
+    if (!attached) return;
+    keepFollowedMessageBox();
+    projection?.detach();
+    projection = null;
+    attached = null;
+}
+
+/** Release the final chat only after React's unmount callbacks have run. */
+export function disposeWindowRunSession(): void {
+    if (!registry) return;
+    // A failure during initialization can precede cleanup registration.
+    detachWindowRunSession();
+    registry = null;
+    installSessionPort(null);
+    resetThreadSelectorCaches();
+    resetWindowStore();
 }
 
 /**
@@ -82,15 +130,17 @@ function isIdleNewChat(port: SessionPort): boolean {
 /**
  * Show the session of `threadId` (null: a new chat), creating it if needed;
  * the previous chat's session keeps running. Returns the shown port, or null
- * after instance shutdown, when the window keeps its current session and the
- * caller must change nothing.
+ * after instance shutdown or renderer disposal. The caller must then change nothing.
  */
 export function showChatSession(threadId: string | null): SessionPort | null {
-    const current = getSessionPort();
-    if (registry?.isShutDown()) return null;
+    const current = tryGetSessionPort();
+    if (!current || registry?.isShutDown()) return null;
     // A window that started closing keeps the chat it shows.
     if (!registry || !attached) return current;
-    if (threadId === null ? isIdleNewChat(current) : current.get('currentThreadId') === threadId) return current;
+    if (threadId === null) {
+        // Account changes revoke even an idle chat's port.
+        if (isIdleNewChat(current) && registry.commandPort(attached.id, current.sessionId)) return current;
+    } else if (current.get('currentThreadId') === threadId) return current;
     const port = registry.open(attached.id, threadId);
     show(port);
     return port;

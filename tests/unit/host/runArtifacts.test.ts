@@ -80,6 +80,8 @@ describe('a created note card', () => {
         expect(createdNoteCard(noteRow({ status: 'rejected', result_data: undefined }))).toMatchObject({ condition: 'Not created', move: 'recreate' });
         expect(createdNoteCard(noteRow({ status: 'undone', result_data: undefined }))).toMatchObject({ condition: 'Deleted with Undo', move: 'recreate' });
         expect(createdNoteCard(noteRow({ status: 'error', result_data: undefined }))).toMatchObject({ warning: "Couldn't create the note", move: 'retry' });
+        const local = noteRow({ status: 'error', error_details: { error_code: 'ack_not_recorded' } });
+        expect(createdNoteCard(local)).toMatchObject({ warning: "Beaver couldn't confirm the save", move: 'open' });
         // An undo that failed leaves the note in place.
         expect(createdNoteCard(noteRow({ status: 'error' }))).toMatchObject({ warning: 'Undo did not finish', move: 'open' });
     });

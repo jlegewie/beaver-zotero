@@ -12,7 +12,8 @@ export class KeyboardManager {
     private _activeKeyEvents = new Map<string, number>();
     private id: string;
     private _initializedWindows = new Set<Window>();
-    private _initializedReaders = new Set<any>();
+    // Deduplicate toolbar events and rescans without owning closed readers.
+    private _initializedReaders = new WeakSet<object>();
     private _addonID = "beaver@jlegewie.com";
     private _intervalId: ReturnType<typeof setInterval> | null = null;
     private _readerListenerRegistered = false;
@@ -124,77 +125,39 @@ export class KeyboardManager {
             
             // Initialize for existing readers
             Zotero.Reader._readers?.forEach((reader) => {
-                if (!this._initializedReaders.has(reader)) {
-                    this.addReaderKeyboardCallback({ reader });
-                }
+                this.addReaderKeyboardCallback({ reader });
             });
         } catch (e) {
             // Silently handle errors
         }
     }
 
-    private async addReaderKeyboardCallback(event: { reader: any }) {
-        const reader = event.reader;
-        
-        if (this._initializedReaders.has(reader)) {
-            return;
-        }
-        
-        this._initializedReaders.add(reader);
-        
+    private addReaderKeyboardCallback({ reader }: { reader: any }) {
+        if (!reader || this._initializedReaders.has(reader)) return;
+        // A scan may see the reader before its iframe exists. Leave it for
+        // renderToolbar or the next scan instead of starting a per-tab timer.
         try {
-            if (reader._iframeWindow) {
-                this._initKeyboardListener(reader._iframeWindow);
-            } else {
-                // Wait for reader window to be available
-                const waitForReaderWindow = () => {
-                    return new Promise<Window | null>((resolve) => {
-                        const checkInterval = setInterval(() => {
-                            if (reader._iframeWindow) {
-                                clearInterval(checkInterval);
-                                resolve(reader._iframeWindow);
-                            }
-                        }, 100);
-                        
-                        setTimeout(() => {
-                            clearInterval(checkInterval);
-                            resolve(null);
-                        }, 5000);
-                    });
-                };
-                
-                const readerWindow = await waitForReaderWindow();
-                if (readerWindow) {
-                    this._initKeyboardListener(readerWindow);
-                }
-            }
-            
-            if (reader._internalReader?._iframe?.contentWindow) {
-                this._initKeyboardListener(reader._internalReader._iframe.contentWindow);
-            }
+            const win = reader._iframeWindow;
+            if (!win || win.closed) return;
+            this._initKeyboardListener(win);
+            const inner = reader._internalReader?._iframe?.contentWindow;
+            if (inner) this._initKeyboardListener(inner);
+            this._initializedReaders.add(reader);
         } catch (e) {
             ztoolkit.log("Error initializing reader keyboard listener:", e);
         }
     }
 
+    private onUnload = (event: Event) => {
+        this._unInitKeyboardListener(event.currentTarget as Window);
+    };
+
     private _initKeyboardListener(win: Window) {
-        if (!win || this._initializedWindows.has(win)) {
-            return;
-        }
-        
+        if (!win || win.closed || this._initializedWindows.has(win)) return;
         this._initializedWindows.add(win);
-        
         win.addEventListener('keydown', this.triggerKeydown, true);
         win.addEventListener('keyup', this.triggerKeyup, true);
-        
-        // Clean up when window is closed
-        win.addEventListener('unload', () => {
-            try {
-                this._unInitKeyboardListener(win);
-            } catch (e) {
-                // Ignore errors during cleanup
-            }
-        }, { once: true });
+        win.addEventListener('unload', this.onUnload, { once: true });
     }
 
     private unInitKeyboardListener() {
@@ -222,7 +185,7 @@ export class KeyboardManager {
         }
         
         this._initializedWindows.clear();
-        this._initializedReaders.clear();
+        this._initializedReaders = new WeakSet();
     }
 
     private _unInitKeyboardListener(win: Window) {
@@ -231,12 +194,13 @@ export class KeyboardManager {
         }
         
         try {
+            win.removeEventListener('unload', this.onUnload);
             win.removeEventListener('keydown', this.triggerKeydown, true);
             win.removeEventListener('keyup', this.triggerKeyup, true);
-            this._initializedWindows.delete(win);
-        } catch (e) {
-            this._initializedWindows.delete(win);
+        } catch {
+            // The frame may already have been destroyed.
         }
+        this._initializedWindows.delete(win);
     }
 
     private removeReaderListenerSafely(

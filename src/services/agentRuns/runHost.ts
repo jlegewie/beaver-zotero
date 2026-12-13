@@ -27,7 +27,6 @@ import type {
 } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
-import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { FeatureCreditGrant } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
@@ -159,9 +158,6 @@ export interface RunHost {
     preloadPageLabels(citations: Citation[]): Promise<PageLabelsByAttachmentId>;
     /** Keep preloaded page labels for rendering. Render state, not chat history. */
     mergePageLabels(labels: PageLabelsByAttachmentId): void;
-    markExternalReferenceImported(set: Setter, externalId: string, ref: ZoteroItemReference): void;
-    /** An imported external reference was undone: it is no longer in the library. */
-    markExternalReferenceDeleted(set: Setter, externalId: string): void;
     /** Undo applied actions, newest first. */
     undoAppliedActions(actions: AgentAction[]): Promise<void>;
     cleanupTemporaryAnnotations(logPrefix: string): Promise<void>;
@@ -174,7 +170,7 @@ export interface RunHost {
     /** Load what the window shows for a streamed tool call; undefined when there is nothing to load. */
     enrichToolCall(part: ToolCallPart): Promise<void> | undefined;
     /** Process a tool return for display before it is applied to the run. */
-    processToolReturn(part: ToolReturnPart, set: Setter): Promise<void>;
+    processToolReturn(part: ToolReturnPart): Promise<void>;
     /**
      * A tool return without a valid view, with one built from its legacy
      * result; the same part when there is nothing to build. Never changes `part`.

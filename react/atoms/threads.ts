@@ -18,7 +18,7 @@ import { prepareChatSession, showChatSession, type PendingChatSession } from '..
 import { maybeShowCitationTipAtom } from "./citationTip";
 import { preloadPageLabelsForCitations } from "../utils/pageLabels";
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from './threadNavigation';
-import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import { getSessionPort, tryGetSessionPort } from '../../src/services/agentRuns/runSession';
 import { threadService, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { agentRunService, type ThreadRunsResponse } from "@beaver/agent-core/transport/agentService";
 import { getPref } from "../../src/utils/prefs";
@@ -29,16 +29,8 @@ import { logger } from "@beaver/agent-core/platform/logger";
 import { isApiError } from "@beaver/agent-core/types/apiErrors";
 import { classifyChatLoadError, type ChatLoadError } from "../../src/services/threads/chatLoadError";
 import { resetMessageUIStateAtom } from "./messageUIState";
-import { checkExternalReferencesAtom, markExternalReferenceImportedAtom } from "./externalReferences";
-import {
-    addExternalReferencesToMappingAtom,
-    clearExternalReferenceCacheAtom,
-    externalReferenceChecksAtom,
-    externalReferenceMappingAtom,
-    type ReferenceCheck,
-} from "@beaver/agent-core/citations/externalReferences";
-import { importActionReference } from "../utils/importItemDisplay";
-import { ExternalReference } from "@beaver/agent-core/types/externalReferences";
+import { restoreCitationRecordsAtom } from '../../src/services/agentRuns/citationMatches';
+import { clearExternalReferenceCacheAtom } from '@beaver/agent-core/citations/externalReferences';
 import type { TargetTypeContext } from "../utils/promptVariables";
 import { threadRunsAtom, activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, isLoadingThreadAtom, resetRunSelectorCaches } from "@beaver/agent-core/run-state/atoms";
 import { loadThreadRuns } from "@beaver/agent-core/run-state/loadThreadRuns";
@@ -47,8 +39,6 @@ import { AgentRun, isRunActive } from "@beaver/agent-core/agents/types";
 import { 
     threadAgentActionsAtom,
     resumeUnrecordedResultsAtom,
-    isCreateItemAgentAction, 
-    isImportItemAgentAction,
     AgentAction, 
     validateAppliedAgentAction, 
     clearAllPendingApprovalsAtom,
@@ -64,12 +54,11 @@ import { loadItemDataForAgentActions } from "../utils/agentActionUtils";
 import { BeaverTemporaryAnnotations } from "../utils/annotationUtils";
 import { enrichMessageAttachmentStub } from "../types/attachments/converters";
 import { zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
-import { libraryRefForLibraryID, parseLibraryRef, resolveItemReference } from "../../src/utils/libraryIdentity";
-import { createdItemRef, itemActionExternalId } from "@beaver/agent-core/agents/agentActionTypes";
+import { resolveItemReference } from "../../src/utils/libraryIdentity";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
 
 /** Drop the selectors scoped to the previous thread's runs, tool calls and actions. */
-function resetThreadSelectorCaches(): void {
+export function resetThreadSelectorCaches(): void {
     resetRunSelectorCaches();
     resetAgentActionSelectorCaches();
 }
@@ -319,7 +308,7 @@ export const newThreadAtom = atom(
             resetThreadSelectorCaches();
             if (!options?.preserveDraft) set(clearComposerAtom);
             set(resetMessageUIStateAtom);
-            set(clearExternalReferenceCacheAtom);
+            chat.set(clearExternalReferenceCacheAtom);
             // Update message items from Zotero selection or reader
             if (!options?.skipAutoPopulate) {
                 const addSelectedItemsOnNewThread = getPref('addSelectedItemsOnNewThread');
@@ -350,38 +339,6 @@ export const newThreadAtom = atom(
     },
 );
 
-/** Personal matches are rechecked by metadata on load; only group copies need their key. */
-function isGroupCopy(item: ZoteroItemReference): boolean {
-    const ref = item.library_ref ?? libraryRefForLibraryID(item.library_id);
-    return !!ref && parseLibraryRef(ref)?.type === 'group';
-}
-
-// A finished chat stages its writes. Choose display fallbacks when they run,
-// after the incoming chat's tool results have populated the mapping.
-// An import that found the paper in a group library names that copy, which the
-// personal-library search cannot find. The check verifies it first.
-const restoreActionReferencesAtom = atom(null, (
-    get, set, references: ExternalReference[], groupCopies: Map<string, ZoteroItemReference>,
-) => {
-    const mapping = get(externalReferenceMappingAtom);
-    const missing = references.filter((ref) => ref.source_id && !mapping[ref.source_id]);
-    if (missing.length) set(addExternalReferencesToMappingAtom, missing);
-    if (groupCopies.size) {
-        set(externalReferenceChecksAtom, (current) => {
-            const checks = new Map(current);
-            for (const [id, knownItem] of groupCopies) {
-                // A copy the session knows is newer. Without a ref, the check
-                // below starts over with the item as a hint.
-                const prior = checks.get(id);
-                if (prior?.status !== 'found' && !prior?.knownItem) checks.set(id, { status: 'checking', knownItem });
-            }
-            return checks;
-        });
-    }
-    // Even an action with a tool result may supply another identifier or copy.
-    void set(checkExternalReferencesAtom, references);
-});
-
 /**
  * Catch the window up on a running session's work from before the window
  * viewed it: process tool returns the load did not (a run read in progress may
@@ -406,7 +363,7 @@ async function followSessionRuns(loadedToolReturns: ReadonlySet<string>, set: Se
                 if (message.kind !== 'request') continue;
                 for (const part of message.parts) {
                     if (part.part_kind === 'tool-return' && !loadedToolReturns.has(part.tool_call_id)) {
-                        await processToolReturnResults(part, set);
+                        await processToolReturnResults(part);
                     }
                 }
             }
@@ -448,10 +405,11 @@ export const loadThreadAtom = atom(
     ): Promise<boolean> => {
         const held: { pending: PendingChatSession | null } = { pending: null };
         const liveSet = set;
-        /** The load changes nothing once its instance shuts down or is replaced. */
+        /** A deletion still reaches other windows if only this renderer closed. */
         const registry = Zotero.Beaver?.agentRuns;
         const instanceLive = () => Zotero.Beaver?.agentRuns === registry && !registry?.isShutDown();
-        if (!instanceLive() || (externalGuard && !externalGuard())) return false;
+        const windowLive = () => !!tryGetSessionPort() && instanceLive();
+        if (!windowLive() || (externalGuard && !externalGuard())) return false;
         // A run in the chat being left continues in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
 
@@ -475,7 +433,7 @@ export const loadThreadAtom = atom(
         let committed = false;
         // A replacement preflight may be abandoned. Keep hydrating the displayed
         // navigation until another navigation commits, independently of spinner ownership.
-        const isCurrent = () => instanceLive() && (committed
+        const isCurrent = () => windowLive() && (committed
             ? get(threadNavigationSeqAtom) === navigation
             : get(threadLoadRequestSeqAtom) === request &&
                 (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation);
@@ -642,28 +600,8 @@ export const loadThreadAtom = atom(
          * threads: misses there are not proof of revert (see
          * isMismatchedInstance above). 'unverifiable' means the reference
          * points at a library this device can't check (group libraryIDs are
-         * device-local). An applied, valid import maps its source to the
-         * item it created. Returns false once the load is no longer current.
+         * device-local). Returns false once the load is no longer current.
          */
-        /**
-         * Map an applied import's source to the item it created (on commit for
-         * a staged load): the library search matches by identifiers and URL,
-         * which an imported PDF link (its item keeps the landing page as its
-         * URL) doesn't share. Not once the session holds the action undone
-         * (another window undid it while this load ran).
-         */
-        const markImported = (action: AgentAction) => {
-            const sourceId = itemActionExternalId(action);
-            const item = createdItemRef(action);
-            if (!sourceId || !item) return;
-            const mark = () => {
-                const held = (chat.get(threadAgentActionsAtom) as AgentAction[]).find((candidate) => candidate.id === action.id);
-                if (held && held.status !== 'applied') return;
-                liveSet(markExternalReferenceImportedAtom, sourceId, item);
-            };
-            if (canCommit) staged.push(mark);
-            else mark();
-        };
         const checkShownActions = async (shownActions: AgentAction[]): Promise<boolean> => {
             if (shownActions.length === 0) return true;
             await loadItemDataForAgentActions(shownActions);
@@ -680,8 +618,6 @@ export const loadThreadAtom = atom(
                     undoReverted(action);
                 } else if (validity === 'unverifiable') {
                     logger(`loadThreadAtom: agent action ${action.id} references a library not available on this device; leaving status unchanged`, 1);
-                } else if (action.status === 'applied') {
-                    markImported(action);
                 }
             }));
             return isCurrent();
@@ -717,17 +653,6 @@ export const loadThreadAtom = atom(
             // Reset only this window. The destination's cards and drafts may
             // already be in use in another window.
             const startOver = () => {
-                set(clearExternalReferenceCacheAtom);
-                // Read at commit, including imports made while this window loaded.
-                // Recheck personal matches by metadata in case the item changed.
-                // Only group copies need a key hint: the search is personal only.
-                set(externalReferenceChecksAtom, () => {
-                    const checks = new Map<string, ReferenceCheck>();
-                    for (const [id, knownItem] of Object.entries(port.citationItems())) {
-                        if (knownItem && isGroupCopy(knownItem)) checks.set(id, { status: 'checking', knownItem });
-                    }
-                    return checks;
-                });
                 if (!preserveDraft) set(isWebSearchEnabledAtom, false);
                 set(resetCitationMarkersAtom);
                 // Numbers the session's citations: a load that only observes a
@@ -771,7 +696,7 @@ export const loadThreadAtom = atom(
                 onToolReturn: async (part, toolCallArgs) => {
                     if (!isCurrent()) return;
                     loadedToolReturns.add(part.tool_call_id);
-                    await processToolReturnResults(part, guardedSet);
+                    await processToolReturnResults(part);
                     if (!isCurrent()) return;
                     // Synthesize a hydrated `view` for legacy results that lack
                     // one, so the shared render layer can render old threads
@@ -798,6 +723,7 @@ export const loadThreadAtom = atom(
                 chatSet(clearAllPendingCreditConfirmationsAtom);
                 chatSet(syncParkedCardsAtom);
                 setLoadedActions(actions, runs);
+                chatSet(restoreCitationRecordsAtom, isMismatchedInstance);
             };
             // Protocol deep-links can request a run that does not exist in the target thread.
             // Clear the pending scroll target deterministically once thread data is loaded.
@@ -864,24 +790,6 @@ export const loadThreadAtom = atom(
                     );
 
                 if (!(await checkShownActions(shownActions(agent_actions || [], runs)))) return false;
-                
-                if (!isCurrent()) return false;
-                const references: ExternalReference[] = [];
-                const groupCopies = new Map<string, ZoteroItemReference>();
-                for (const action of agent_actions ?? []) {
-                    if (isCreateItemAgentAction(action) && action.proposed_data?.item?.source_id) {
-                        references.push(action.proposed_data.item);
-                    } else if (isImportItemAgentAction(action) && action.proposed_data?.source?.external_id) {
-                        references.push(importActionReference(action.proposed_data, {}));
-                    }
-                    const externalId = itemActionExternalId(action);
-                    const existing = action.error_details?.existing_item as ZoteroItemReference | undefined;
-                    if (externalId && action.status === 'error' && action.error_details?.error_code === 'already_in_library'
-                        && existing?.zotero_key && isGroupCopy(existing)) {
-                        groupCopies.set(externalId, existing);
-                    }
-                }
-                if (references.length) set(restoreActionReferencesAtom, references, groupCopies);
             } else {
                 publishHistory([], []);
                 if (!(await checkShownActions(shownActions([], [])))) return false;
@@ -918,6 +826,7 @@ export const loadThreadAtom = atom(
                 chatSet(activeRunAtom, null);
                 chatSet(threadAgentActionsAtom, []);
                 chatSet(citationsAtom, []);
+                chatSet(clearExternalReferenceCacheAtom);
             } else {
                 logger(`loadThreadAtom: Failed to load thread ${threadId}: ${error}`, 1);
                 // A staged switch keeps the source chat on screen, so the
@@ -985,7 +894,7 @@ export const loadThreadAtom = atom(
         } finally {
             // Release the session prepared by a staged load that never showed it.
             held.pending?.cancel();
-            if (!externalGuard && get(threadLoadRequestSeqAtom) === request && instanceLive()) {
+            if (!externalGuard && get(threadLoadRequestSeqAtom) === request && windowLive()) {
                 liveSet(isLoadingThreadAtom, false);
             }
         }

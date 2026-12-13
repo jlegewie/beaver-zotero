@@ -60,7 +60,7 @@ export function syntheticSpanningTablePdf(upsideDown = false, sparse = false): U
     return buildPdf(ops.join("\n"), false);
 }
 
-function buildPdf(content: string, withImage: boolean, rotate = 0): Uint8Array {
+export function buildPdf(content: string, withImage: boolean, rotate = 0): Uint8Array {
     const pixels = Array.from({ length: 8 * 8 * 3 }, (_, i) => ((i * 37) % 251).toString(16).padStart(2, "0")).join("");
     const objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",

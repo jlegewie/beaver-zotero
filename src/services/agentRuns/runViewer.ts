@@ -24,8 +24,6 @@ import type {
 } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
-import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
-import { externalReferenceChecksAtom } from '@beaver/agent-core/citations/externalReferences';
 import type { PageLabelsByAttachmentId } from '@beaver/agent-core/citations/atoms';
 import type { ExternalRefContext } from '../../utils/noteCitationExpand';
 import type { InputRequest } from '../systemNotifications';
@@ -47,9 +45,6 @@ export interface RunViewer {
     getModel(): ModelConfig | null;
     getUserId(): string | null;
     actionChanges(actionId: string): MergeItemsChoices | undefined;
-    /** External-reference mappings of the chat, for operations of its runs. */
-    externalReferences(): ExternalRefContext;
-
     // --- Notices and dialogs -----------------------------------------------
     notify(gate: RunGate, notice: RunNotice): void;
     addWarning(gate: RunGate, warning: RunWarningInput): void;
@@ -83,13 +78,11 @@ export interface RunViewer {
     citationsChanged(gate: RunGate): void;
     preloadPageLabels(citations: Citation[]): Promise<PageLabelsByAttachmentId>;
     mergePageLabels(labels: PageLabelsByAttachmentId): void;
-    markExternalReferenceImported(gate: RunGate, externalId: string, ref: ZoteroItemReference): void;
-    markExternalReferenceDeleted(gate: RunGate, externalId: string): void;
     cleanupTemporaryAnnotations(logPrefix: string): Promise<void>;
 
     // --- Display enrichment and once-only window effects --------------------
     enrichToolCall(part: ToolCallPart): Promise<void> | undefined;
-    processToolReturn(part: ToolReturnPart, gate: RunGate): Promise<void>;
+    processToolReturn(part: ToolReturnPart): Promise<void>;
     upgradeToolReturn(part: ToolReturnPart, toolCallArgs: string | Record<string, any> | null): Promise<ToolReturnPart>;
     /** Load the item data of new agent actions. */
     prepareAgentActions(actions: AgentAction[]): Promise<void>;
@@ -110,6 +103,7 @@ export interface ViewerTarget {
     owner(): string | undefined;
     /** The session's chat. */
     threadId(): string | null;
+    references(): ExternalRefContext;
     /** Whether the session is still in its registry. */
     live(): boolean;
     /** The model of the session's latest message, for runs it starts with no window. */
@@ -225,16 +219,6 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             return (viewer && await fromViewer(viewer, viewer.preloadPageLabels(citations), {})) ?? {};
         },
         mergePageLabels: (labels) => each((viewer) => viewer.mergePageLabels(labels)),
-        // Later note writes use the session's mappings even with no viewer.
-        // Keep them current on both streamed and user-initiated actions.
-        markExternalReferenceImported: (set, externalId, ref) => {
-            set(externalReferenceChecksAtom, (checks) => new Map(checks).set(externalId, { status: 'found', item: ref }));
-            each((viewer) => viewer.markExternalReferenceImported(gate(set), externalId, ref));
-        },
-        markExternalReferenceDeleted: (set, externalId) => {
-            set(externalReferenceChecksAtom, (checks) => new Map(checks).set(externalId, { status: 'miss' }));
-            each((viewer) => viewer.markExternalReferenceDeleted(gate(set), externalId));
-        },
         undoAppliedActions: (actions) => {
             const generation = Zotero.Beaver?.account?.getGeneration();
             return undoAppliedActions(actions, {
@@ -247,14 +231,7 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
                         }
                     },
                 },
-                noteContext: () => {
-                    const references = copyIn(primary()?.externalReferences());
-                    return {
-                        threadId: target.threadId(),
-                        externalRefs: { ...(references?.externalRefs ?? {}) },
-                        externalItemMapping: { ...(references?.externalItemMapping ?? {}) },
-                    };
-                },
+                noteContext: () => ({ threadId: target.threadId(), ...target.references() }),
             });
         },
         cleanupTemporaryAnnotations: (logPrefix) => all((viewer) => viewer.cleanupTemporaryAnnotations(logPrefix)),
@@ -270,7 +247,10 @@ export function createViewerRunHost(target: ViewerTarget): RunHost {
             // No promise means nothing to load.
             return viewer && loading ? fromViewer(viewer, loading, undefined) : undefined;
         },
-        processToolReturn: (part, set) => all((viewer) => viewer.processToolReturn(part, gate(set))),
+        processToolReturn: async (part) => {
+            const viewer = primary();
+            if (viewer) await fromViewer(viewer, viewer.processToolReturn(part), undefined);
+        },
         upgradeToolReturn: async (part, toolCallArgs) => {
             const viewer = primary();
             return viewer ? copyIn(await fromViewer(viewer, viewer.upgradeToolReturn(part, toolCallArgs), part)) : part;

@@ -892,16 +892,25 @@ describe('TableCard', () => {
         render(fixture('create-items'));
         const zone = container.firstElementChild!;
         const refused = dragEvent('drop', { 'zotero/item': '8' });
-        await act(async () => {
-            zone.dispatchEvent(refused);
-        });
-        expect(container.textContent).toContain('A note cannot be a table row');
-        expect(mocks.resolveItems).not.toHaveBeenCalledWith(expect.arrayContaining(['u-NOTE0008']));
-        await act(async () => {
-            zone.dispatchEvent(dragEvent('drop', { 'zotero/item': '5,8' }));
-        });
-        expect(container.textContent).toContain('1 item was not added: a note cannot be a table row.');
-        expect(mocks.resolveItems).toHaveBeenLastCalledWith(['u-PAPER001', 'u-PAPER002', 'u-PAPER005']);
+        vi.useFakeTimers();
+        try {
+            await act(async () => {
+                zone.dispatchEvent(refused);
+            });
+            expect(container.textContent).toContain('A note cannot be a table row');
+            expect(mocks.resolveItems).not.toHaveBeenCalledWith(expect.arrayContaining(['u-NOTE0008']));
+            await act(async () => {
+                zone.dispatchEvent(dragEvent('drop', { 'zotero/item': '5,8' }));
+            });
+            expect(container.textContent).toContain('1 item was not added: a note cannot be a table row.');
+            expect(mocks.resolveItems).toHaveBeenLastCalledWith(['u-PAPER001', 'u-PAPER002', 'u-PAPER005']);
+
+            // Let the transient error expire while the card and its window are still mounted.
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(container.textContent).not.toContain('A note cannot be a table row');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('adds a dropped collection as a source', async () => {

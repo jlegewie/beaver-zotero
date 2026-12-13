@@ -44,9 +44,9 @@ import { createViewerRunHost, type RunViewer } from './runViewer';
 import { sessionStateAtoms } from './sessionState';
 import { currentWriter, releaseWriter, sessionClaimHolder } from './threadWriter';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
-import { copyIn } from './copyIn';
-import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import type { ExternalRefContext } from '../../utils/noteCitationExpand';
+import { clearExternalReferenceCacheAtom, externalReferenceChecksAtom, type ReferenceCheck } from '@beaver/agent-core/citations/externalReferences';
+import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
+import { citationContext, importHints, isGroupCopy, markExternalReferenceImportedAtom, observeCitationChanges } from './citationMatches';
 import { forgetInterruptedThread } from '../../utils/interruptedThreadPrefs';
 import { pendingApprovalsAtom } from './pendingApprovals';
 import { UnrecordedResults, type UnrecordedResultsEvent } from './unrecordedResults';
@@ -130,8 +130,6 @@ interface SessionEntry {
     threadId: string | null;
     /** The model of the session's latest message. */
     model: ModelConfig | null;
-    /** Reference metadata left by the last window. Item matches live in the session store. */
-    leftReferences: ExternalRefContext['externalRefs'] | null;
     busy: boolean;
     startedAt: number;
     /** The session's `admissions` when its current work started: more since means a response ran. */
@@ -346,6 +344,8 @@ export class InstanceAgentRuns {
         chatOf: (threadId) => this.byThread.get(threadId),
     }, (kept) => Zotero.Beaver?.runtime?.publish(UNSENT_MESSAGES_EVENT, kept));
     private readonly sessions = new Map<string, SessionEntry>();
+    /** Direct imports need not appear in history. Keep only keys to verify on reopen. */
+    private readonly closedImportHints = new Map<string, Map<string, ReferenceCheck>>();
     private readonly byThread = new Map<string, SessionEntry>();
     private readonly viewers = new Map<string, RunViewer>();
     /** The attached windows: the plugin realm waits on none of their promises beyond their detach. */
@@ -437,6 +437,8 @@ export class InstanceAgentRuns {
                 this.unrecorded.resume();
             }
         });
+        this.cleanups.push(observeCitationChanges(() => [...this.sessions.values()]
+            .filter(entry => !revoked(entry)).map(entry => entry.session.store.set)));
         // When a fill a session waits on ends, its parked run resumes (or the
         // wait ends if the run can no longer take the result).
         const runtime = Zotero.Beaver?.runtime;
@@ -604,12 +606,14 @@ export class InstanceAgentRuns {
     /** Stop every session's run (account change, library scope loss). Sessions stay while viewed. */
     closeAll(reason: string, cause: StopCause = 'scope'): void {
         if (cause === 'account') {
+            this.closedImportHints.clear();
             this.notifications?.clear();
             this.acknowledgeHistory(this.listHistoryUpdates());
         }
         if (this.scanReads.length) this.setScanReads([]);
         for (const entry of [...this.sessions.values()]) {
             const { session } = entry;
+            if (cause === 'account') session.store.set(clearExternalReferenceCacheAtom);
             // Its messages the server has yet to admit go back to their chat.
             this.messages.stopped(entry, reason);
             // Read before the run is stopped: a run waiting only on cards
@@ -712,6 +716,7 @@ export class InstanceAgentRuns {
         this.notifications?.drop(threadId);
         this.clearHistoryUpdate(threadId);
         if (this.unseen.clear(threadId)) this.publishUnseen();
+        this.closedImportHints.delete(threadId);
         this.unrecorded.forgetChat(threadId);
         forgetInterruptedThread(threadId);
         Zotero.Beaver?.tableFills?.stopForChat(threadId);
@@ -838,6 +843,7 @@ export class InstanceAgentRuns {
         this.unsubscribeAccount = null;
         this.cleanups.splice(0).forEach((cleanup) => cleanup());
         this.shutdown(reason);
+        this.closedImportHints.clear();
         this.unrecorded.dispose();
         this.messages.dispose();
         this.viewers.clear();
@@ -1002,6 +1008,7 @@ export class InstanceAgentRuns {
                 viewer: (windowId) => this.viewers.get(windowId) ?? null,
                 owner: () => (entry ? sessionOwner(entry.session) : undefined),
                 threadId: () => entry?.session.store.get(currentThreadIdAtom) ?? null,
+                references: () => citationContext(entry!.session.store.get),
                 live: () => !!entry && !entry.session.ended,
                 model: () => entry?.model ?? null,
                 notifyInput: (event) => {
@@ -1022,7 +1029,6 @@ export class InstanceAgentRuns {
             issuerWindowId: null,
             threadId,
             model: null,
-            leftReferences: null,
             busy: false,
             startedAt: Date.now(),
             admissionsAtStart: 0,
@@ -1036,7 +1042,12 @@ export class InstanceAgentRuns {
             cleanups: [],
         };
         const created = entry;
-        if (threadId) session.store.set(currentThreadIdAtom, threadId);
+        if (threadId) {
+            session.store.set(currentThreadIdAtom, threadId);
+            const hints = this.closedImportHints.get(threadId);
+            if (hints) session.store.set(externalReferenceChecksAtom, hints);
+            this.closedImportHints.delete(threadId);
+        }
         this.sessions.set(session.id, created);
         if (threadId) this.byThread.set(threadId, created);
         session.hooks = {
@@ -1097,14 +1108,6 @@ export class InstanceAgentRuns {
     private drop(sessionId: string, holder: string): void {
         const entry = this.sessions.get(sessionId);
         if (!entry) return;
-        // A run going on without this window keeps the mappings it showed.
-        const viewer = this.viewers.get(holder);
-        if (viewer && entry.holders.has(holder)) {
-            const { externalRefs, externalItemMapping } = copyIn(viewer.externalReferences());
-            entry.leftReferences = externalRefs;
-            const { get, set } = entry.session.store;
-            set(externalReferenceItemMappingAtom, { ...get(externalReferenceItemMappingAtom), ...externalItemMapping });
-        }
         entry.holders.delete(holder);
         this.refresh(entry);
         this.publishActivity();
@@ -1358,6 +1361,11 @@ export class InstanceAgentRuns {
         const owner = sessionOwner(session);
         releaseWriter(session);
         session.ended = true;
+        if (entry.threadId && !this.stopped && !revoked(entry)) {
+            const hints = importHints(session.store.get(externalReferenceChecksAtom));
+            if (hints.size) this.closedImportHints.set(entry.threadId, hints);
+        }
+        session.store.set(clearExternalReferenceCacheAtom);
         const now = Date.now();
         for (const [threadId, at] of this.recentStops) if (now - at >= STOP_SETTLE_MS) this.recentStops.delete(threadId);
         if (entry.threadId && now - session.lastStopAt < STOP_SETTLE_MS) this.recentStops.set(entry.threadId, session.lastStopAt);
@@ -1417,7 +1425,6 @@ export class InstanceAgentRuns {
         const policy = currentPolicy ? { ...currentPolicy, approvedResources: new Set(currentPolicy.approvedResources) } : undefined;
         const account = Zotero.Beaver?.account;
         const generation = account?.getGeneration();
-        const references = this.referencesOf(entry);
         const live = () => !session.ended && generation === Zotero.Beaver?.account?.getGeneration();
         return {
             accountGeneration: generation,
@@ -1433,8 +1440,7 @@ export class InstanceAgentRuns {
                 if (policy && isActionApprovedForCurrentRun(policy, runId ?? null, tool, data)) return 'always_apply';
                 return getDeferredToolPreference(tool, data);
             },
-            externalRefs: references.externalRefs,
-            externalItemMapping: references.externalItemMapping,
+            ...citationContext(store.get),
             grantCreatedNote: (libraryId, zoteroKey) => {
                 if (live() && runId && store.get(activeRunAtom)?.id === runId) {
                     store.set(grantCreatedNoteEditsForRunAtom, { runId, libraryId, zoteroKey });
@@ -1443,20 +1449,17 @@ export class InstanceAgentRuns {
         };
     }
 
-    /**
-     * The session receives new tool results even without a window. A viewer
-     * also checks Zotero for changes since an import or undo, so its settled
-     * matches (including misses) take precedence for note citations.
-     */
-    private referencesOf(entry: SessionEntry): ExternalRefContext {
-        const holder = [entry.issuerWindowId, entry.originWindowId, ...entry.holders]
-            .find((id) => !!id && entry.holders.has(id) && this.viewers.has(id));
-        const shown = holder ? copyIn(this.viewers.get(holder)!.externalReferences()) : null;
-        const { get } = entry.session.store;
-        return {
-            externalRefs: { ...(shown?.externalRefs ?? entry.leftReferences), ...get(externalReferenceMappingAtom) },
-            externalItemMapping: { ...get(externalReferenceItemMappingAtom), ...shown?.externalItemMapping },
-        };
+    /** A row import can finish after its chat was left, closed or reopened. */
+    recordCitationImport(sessionId: string, threadId: string | undefined, id: string, item: ZoteroItemReference, created = true): void {
+        if (this.stopped || (threadId && Zotero.Beaver?.presence?.isDeleted(threadId))) return;
+        const entry = this.sessions.get(sessionId) ?? (threadId && this.byThread.get(threadId));
+        if (entry) {
+            if (!revoked(entry)) entry.session.store.set(markExternalReferenceImportedAtom, id, item, created ? 'explicit' : 'duplicate');
+        } else if (threadId && (created || isGroupCopy(item))) {
+            const hints = this.closedImportHints.get(threadId) ?? new Map<string, ReferenceCheck>();
+            hints.set(id, { status: 'checking', knownItem: item });
+            this.closedImportHints.set(threadId, hints);
+        }
     }
 }
 

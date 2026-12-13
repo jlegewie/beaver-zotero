@@ -14,7 +14,6 @@ import { extractZoteroReferencesFromToolCall } from '@beaver/agent-core/run-stat
 import type { UndoConfirmResult } from '../../src/services/agentRuns/runHost';
 import type { RunGate, RunViewer } from '../../src/services/agentRuns/runViewer';
 import { CAPACITY_NOTICE_ID } from '../../src/services/agentRuns/runActivity';
-import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { isSidebarVisibleAtom, isThreadListViewAtom } from '../atoms/ui';
 import { mergePageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import { zoteroDialogs } from '../host/zotero/dialogs';
@@ -36,7 +35,6 @@ import { recordFeatureCreditGrantAtom } from '../atoms/featureCreditRuns';
 import { backendHighTokenUsageRunsAtom } from '../atoms/messageUIState';
 import { maybeShowCitationTipAtom } from '../atoms/citationTip';
 import { preloadPageLabelsForCitations } from '../utils/pageLabels';
-import { markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 import { BeaverTemporaryAnnotations } from '../utils/annotationUtils';
 import { writeAnnotationsInReader } from '../utils/annotationActions';
 import { dismissDiffPreview } from '../utils/noteEditorDiffPreview';
@@ -480,10 +478,6 @@ export function createWindowRunViewer(view: Store): RunViewer {
         getModel: () => view.get(selectedModelAtom),
         getUserId: () => view.get(userIdAtom),
         actionChanges: (actionId: string) => view.get(mergeItemsChoicesAtom)[actionId],
-        externalReferences: () => ({
-            externalRefs: view.get(externalReferenceMappingAtom),
-            externalItemMapping: view.get(externalReferenceItemMappingAtom),
-        }),
 
         notify: (gate, notice) => {
             const { threadId, ...message } = notice;
@@ -567,9 +561,6 @@ export function createWindowRunViewer(view: Store): RunViewer {
         citationsChanged: (gate) => windowSet(gate)(maybeShowCitationTipAtom),
         preloadPageLabels: (citations) => preloadPageLabelsForCitations(citations),
         mergePageLabels: (labels) => view.set(mergePageLabelsByAttachmentIdAtom, labels),
-        markExternalReferenceImported: (gate, externalId, ref: ZoteroItemReference) =>
-            windowSet(gate)(markExternalReferenceImportedAtom, externalId, ref),
-        markExternalReferenceDeleted: (gate, externalId) => windowSet(gate)(markExternalReferenceDeletedAtom, externalId),
         cleanupTemporaryAnnotations: async (logPrefix) => {
             // Reader-only citation highlights go before the runs that created them.
             try {
@@ -596,7 +587,7 @@ export function createWindowRunViewer(view: Store): RunViewer {
                 }
             })();
         },
-        processToolReturn: (part, gate) => processToolReturnResults(part, windowSet(gate)),
+        processToolReturn: processToolReturnResults,
         upgradeToolReturn: (part, toolCallArgs) => upgradeToolReturn(part, toolCallArgs),
         prepareAgentActions: async (actions) => {
             await loadItemDataForAgentActions(actions).catch(err =>

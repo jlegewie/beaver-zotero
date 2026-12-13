@@ -16,13 +16,14 @@
 import { atom, type Getter, type Setter } from 'jotai/vanilla';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
-import { toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { ACK_NOT_RECORDED, isUndoable, toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ExecutedAction } from '@beaver/agent-core/protocol/agentProtocol';
 import { agentActionsService, type AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
 import type { RequestOptions } from '@beaver/agent-core/transport/apiService';
 import { sessionAction } from './sessionActions';
 import {
+    NOT_RECORDED_MESSAGE,
     awaitsRecord,
     unrecordedResults,
     withKeptResult,
@@ -188,6 +189,12 @@ export function markHistoryReadShown(set: Setter, ticket: AgentActionsRead): voi
 export const historyReadSupersededAtom = sessionAction('historyReadSuperseded',
     (get, _set, ticket: AgentActionsRead) => historyReadSuperseded(get, ticket));
 
+// A stale read may neither replace the card nor discard its saved Undo.
+function changedSinceRead(get: Getter, ticket: AgentActionsRead) {
+    const { at, sending } = get(actionChangesAtom);
+    return (id: string) => sending.has(id) || (at.get(id) ?? 0) > ticket.since;
+}
+
 /**
  * The actions a load of `loaded` would show: the loaded actions with kept
  * results overlaid (`withUnrecordedResults`). An action the session changed
@@ -197,10 +204,8 @@ export const historyReadSupersededAtom = sessionAction('historyReadSuperseded',
  */
 function asLoaded(get: Getter, loaded: AgentAction[], ticket: AgentActionsRead, runIds: string[]): AgentAction[] {
     if (historyReadSuperseded(get, ticket)) return get(threadAgentActionsAtom);
-    const { since } = ticket;
     const shownRuns = new Set(runIds);
-    const { at, sending } = get(actionChangesAtom);
-    const changedSince = (id: string) => sending.has(id) || (at.get(id) ?? 0) > since;
+    const changedSince = changedSinceRead(get, ticket);
     const own = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
     const base = withUnrecordedResults(loaded, shownRuns);
     const baseIds = new Set(base.map((action) => action.id));
@@ -223,7 +228,11 @@ export const applyLoadedAgentActionsAtom = sessionAction('applyLoadedAgentAction
         set(threadAgentActionsAtom, asLoaded(get, loaded, ticket, runIds));
         markHistoryReadShown(set, ticket);
         const results = unrecordedResults();
-        results.forget(loaded.filter((action) => !awaitsRecord(action) && !!results.get(action.id)).map((action) => action.id));
+        const changedSince = changedSinceRead(get, ticket);
+        results.forget(loaded.filter((action) => {
+            const entry = results.get(action.id);
+            return entry && !awaitsRecord(action, entry) && !changedSince(action.id);
+        }).map((action) => action.id));
     });
 
 /** What `applyLoadedAgentActionsAtom` would show, without writing it: for a load that validates against Zotero first. */
@@ -275,9 +284,6 @@ export function showActionStates(get: Getter, set: Setter, states: ActionState[]
     });
 }
 
-/** Error code of an acknowledgement the server answered without recording anything. */
-export const ACK_NOT_RECORDED = 'ack_not_recorded';
-
 /**
  * Show applied actions the server did not record as failed, keeping their
  * results, so they offer Undo and never a second Apply. With a dispatch check, the
@@ -285,7 +291,7 @@ export const ACK_NOT_RECORDED = 'ack_not_recorded';
  * from any device. Resolves once the server answered.
  */
 export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[], assertDispatch: (() => void) | undefined): Promise<unknown> {
-    const message = "The change was made in Zotero, but Beaver couldn't save its status.";
+    const message = NOT_RECORDED_MESSAGE;
     const details = { error_code: ACK_NOT_RECORDED };
     const results = new Map(links.map((link) => [link.action_id, link.result_data]));
     changeEach(get, set, (action) => results.has(action.id)
@@ -305,12 +311,12 @@ export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[]
 /**
  * Record an apply's results in the session and on the server. Resolves to the
  * ids recorded and the links the server reported errors for, which the caller
- * shows. Sent with `onlyUnapplied`: actions the server already has applied
- * elsewhere are skipped, shown as the server has them, and in neither list.
+ * shows. A skipped live result takes precedence. A skipped action without
+ * a result still needs local Undo if this was a re-apply.
  * An answer that recorded nothing rejects with `ACK_NOT_RECORDED`.
  */
 export const ackAgentActionsAtom = atom(null,
-    async (get, set, runId: string, links: AckActionLink[], request?: RequestOptions): Promise<{ recorded: string[]; notRecorded: AckActionLink[] }> => {
+    async (get, set, runId: string, links: AckActionLink[], request?: RequestOptions, reapplies?: ReadonlySet<string>) => {
         const ids = links.map((link) => link.action_id);
         // Clears the error of a retried apply.
         showActionStates(get, set, links.map((link) => ({ action_id: link.action_id, status: 'applied', result_data: link.result_data })));
@@ -331,6 +337,11 @@ export const ackAgentActionsAtom = atom(null,
         showActionStates(get, set, skipped.flatMap((entry) => entry.status ? [{ ...entry, status: entry.status }] : []));
         const errored = new Set(errors.map((error) => String(error.action_id)));
         const skippedIds = new Set(skipped.map((entry) => String(entry.action_id)));
+        for (const entry of skipped) {
+            if (reapplies?.has(entry.action_id) && (!entry.status || !isUndoable({ ...entry, status: entry.status }))) {
+                errored.add(entry.action_id);
+            }
+        }
         return {
             recorded: ids.filter((id) => !skippedIds.has(id) && !errored.has(id)),
             notRecorded: links.filter((link) => errored.has(link.action_id)),
@@ -384,6 +395,10 @@ export const rejectAgentActionAtom = atom(null, (get, set, actionId: string): Pr
 
 /** Show an action undone, in the session and on the server; resolves once the server answered. */
 export const undoAgentActionAtom = atom(null, (get, set, actionId: string): Promise<unknown> => {
+    // Forget first so the undone state is not overlaid by a kept re-apply.
+    const results = unrecordedResults();
+    const localOnly = results.get(actionId)?.localOnly;
+    results.forget([actionId]);
     changeEach(get, set, (action) => {
         if (action.id !== actionId) return action;
         // Preserve undo-critical fields from result_data into proposed_data before
@@ -395,10 +410,9 @@ export const undoAgentActionAtom = atom(null, (get, set, actionId: string): Prom
         if (typeof action.result_data?.undo_full_html === 'string' && proposed_data?.undo_full_html == null) {
             proposed_data = { ...proposed_data, undo_full_html: action.result_data.undo_full_html };
         }
-        return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined };
+        return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined, error_details: undefined };
     });
-    // An unrecorded result is moot once undone.
-    unrecordedResults().forget([actionId]);
+    if (localOnly) return Promise.resolve();
     return sendChange(set, [actionId], () => agentActionsService.updateAction(actionId, {
         status: 'undone',
         clear_result_data: true,
@@ -466,7 +480,7 @@ function actionFromExecute(
 }
 
 /**
- * `actions` with kept results (`entries`) overlaid as applied, so their cards
+ * `actions` with kept results (`entries`) overlaid so their cards
  * offer Undo, plus kept actions of `runIds` the chat lacks. An action applied
  * without approval reaches the client only with its result, so if that was
  * lost the chat may not have the action at all.
@@ -494,7 +508,6 @@ function overlayUnrecordedResults(
  */
 export function withUnrecordedResults(actions: AgentAction[], runIds: ReadonlySet<string>): AgentAction[] {
     const entries = unrecordedResults().entries();
-    for (const action of actions) if (!awaitsRecord(action)) entries.delete(action.id);
     return entries.size > 0 ? overlayUnrecordedResults(actions, entries, runIds) : actions;
 }
 
@@ -509,10 +522,9 @@ export const showUnrecordedResultsAtom = atom(null, async (get, set, event: Unre
         return;
     }
     const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
-    const untouched = new Set(event.untouched);
     showActionStates(get, set, event.states.filter((state) => {
         const action = shown.get(state.action_id);
-        return !!action && untouched.has(action.id) && (action.status === 'applied' || awaitsRecord(action));
+        return !!action && (action.status === 'applied' || awaitsRecord(action));
     }));
     await showStoredActions(get, set, event.runId, event.states.map((state) => state.action_id), event.replace);
 });

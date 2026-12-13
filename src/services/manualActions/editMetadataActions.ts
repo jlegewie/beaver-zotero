@@ -8,7 +8,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { AppliedMetadataEdit, CreatorJSON, EditMetadataProposedData, EditMetadataResultData, MetadataEdit } from '@beaver/agent-core/types/agentActions/base';
 import { resolveItemReference } from '../../utils/libraryIdentity';
 import { resolveFieldForItemType, sanitizeCreators } from '../../utils/zoteroUtils';
-import { unboundedExecutionContext } from '../agentDataProvider/actions/actionExecution';
+import { assertLibraryNotExcluded, assertLibraryRefNotExcluded, unboundedExecutionContext } from '../agentDataProvider/actions/actionExecution';
 import { applyEditMetadata } from '../agentDataProvider/actions/editMetadata';
 import { joinList, ManualApplyOptions, staleProposalError } from './staleProposal';
 
@@ -148,13 +148,10 @@ export async function undoEditMetadataAction(
     action: AgentAction,
     forceRevert: boolean = false
 ): Promise<UndoResult> {
-    const { library_id, zotero_key } = action.proposed_data as {
-        library_id: number;
-        library_ref?: string;
-        zotero_key: string;
-    };
-
-    const resolved = await resolveItemReference(action.proposed_data as any);
+    const target = action.proposed_data as EditMetadataProposedData;
+    const { library_id, zotero_key } = target;
+    assertLibraryRefNotExcluded(target);
+    const resolved = await resolveItemReference(target);
     if (resolved.status === 'library_unavailable') {
         logger(`undoEditMetadataAction: Library unavailable for ${library_id}-${zotero_key}`, 1);
         return {
@@ -168,6 +165,7 @@ export async function undoEditMetadataAction(
         throw new Error(`Item not found: ${library_id}-${zotero_key}`);
     }
     const item = resolved.item;
+    assertLibraryNotExcluded(item.libraryID);
 
     // Prefer result_data.applied_edits (has old_value captured at apply-time)
     // Fall back to proposed_data.edits if result_data is not available
