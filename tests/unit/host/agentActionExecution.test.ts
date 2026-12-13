@@ -218,6 +218,35 @@ const createItemAction = (id: string, overrides: Partial<AgentAction> = {}): Age
 } as AgentAction);
 
 describe('create_item undo retry', () => {
+    it.each([{ zotero_key: 'REPLACED' }, { library_id: 7 }, { linked: true }])(
+        'refreshes a changed result without deleting the old item or clearing the new result (%o)', async change => {
+            const displayed = createItemAction('a', { result_data: { library_id: 1, zotero_key: 'KEY-a', collection_ids: [] } });
+            const store = chatWith([displayed]);
+            const replacement = { ...displayed.result_data, ...change };
+            vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{ ...displayed, result_data: replacement }] as any);
+
+            const result = await store.set(undoAgentActionsAtom, { actions: [displayed] });
+
+            expect(result.undone).toEqual([]);
+            expect(operations.undoCreateItemActions).not.toHaveBeenCalled();
+            expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+            expect(store.get(threadAgentActionsAtom)[0].result_data).toMatchObject(replacement);
+        },
+    );
+
+    it('accepts the same item stored with legacy field names and a portable library reference', async ({ onTestFinished }) => {
+        const libraries = Zotero.Libraries;
+        (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+        onTestFinished(() => { (Zotero as any).Libraries = libraries; });
+        const displayed = createItemAction('a', { result_data: { library_id: 1, zotero_key: 'KEY-a', collection_ids: [] } });
+        const store = chatWith([displayed]);
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{
+            ...displayed, result_data: { itemKey: 'KEY-a', libraryRef: 'u', libraryId: 99, collection_ids: [] },
+        }] as any);
+        operations.undoCreateItemActions.mockResolvedValueOnce({ successes: ['a'], failures: [] });
+        expect((await store.set(undoAgentActionsAtom, { actions: [displayed] })).undone).toEqual(['a']);
+    });
+
     it('retries the items whose undo failed rather than skipping them', async () => {
         // A batch import where undoing the third item failed: it kept its
         // result_data because the item is still in the library.

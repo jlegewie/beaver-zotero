@@ -47,6 +47,7 @@ export function runEffect(set: Setter, effect: () => void): void {
 
 /** A message for the user, shown by the window as a popup. */
 export interface RunNotice {
+    id?: string;
     type: 'info' | 'warning' | 'error';
     title: string;
     text: string;

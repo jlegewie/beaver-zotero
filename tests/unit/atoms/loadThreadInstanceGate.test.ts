@@ -50,6 +50,8 @@ vi.mock('../../../react/atoms/messageComposition', async () => {
         readerActionContextAtom: atom(null),
         currentMessageItemsAtom: atom<unknown[]>([]),
         currentMessageContentAtom,
+        composerDraftAtom: atom(get => ({ content: get(currentMessageContentAtom) })),
+        hasComposerDraftAtom: atom(get => !!get(currentMessageContentAtom)),
         currentMessagePillsAtom,
         composerResetTokenAtom,
         clearComposerAtom: atom(null, (get, set) => {
@@ -499,10 +501,27 @@ describe('loadThreadAtom instance-mismatch gate', () => {
 
     it('a non-404 identity-fetch failure does not mark the thread deleted', async () => {
         const threadId = nextThreadId();
+        store.set(currentMessageContentAtom, 'keep me');
+        store.set(pendingScrollToRunAtom, 'unreachable');
         getThreadMock.mockRejectedValue(new ApiError(500, 'Server Error'));
 
         expect(await store.set(loadThreadAtom, { user_id: 'u1', threadId })).toBe(false);
         expect(Zotero.Beaver.presence.getSnapshot().deleted).toEqual([]);
+        expect(store.get(pendingScrollToRunAtom)).toBeNull();
+        expect(store.get(currentMessageContentAtom)).toBe('keep me');
+    });
+    it('stays in the source chat when a refused send returns during identity lookup', async () => {
+        const source = nextThreadId();
+        store.set(currentThreadIdAtom, source);
+        store.set(currentMessageContentAtom, '');
+        const loading = store.set(loadThreadAtom, { user_id: 'u1', threadId: nextThreadId() });
+        expect(getThreadMock).toHaveBeenCalled();
+        store.set(currentMessageContentAtom, 'returned message');
+        expect(await loading).toBe(false);
+        expect(getThreadRunsMock).not.toHaveBeenCalled();
+        expect(store.get(currentThreadIdAtom)).toBe(source);
+        expect(store.get(currentMessageContentAtom)).toBe('returned message');
+        expect(store.get(isLoadingThreadAtom)).toBe(false);
     });
     it.each(['identity', 'runs'])('does not let a stale %s response overwrite a new reader-action draft', async (phase) => {
         let finish!: (value: any) => void;
@@ -543,10 +562,13 @@ describe('finished-chat staged loading', () => {
         store.set(currentMessageContentAtom, 'keep me');
         return store;
     };
-    it('preserves chat and draft after history fetch failure', async () => {
+    it.each(['ordinary', 'guarded'])('preserves chat and draft after %s history fetch failure', async kind => {
         const store = destination();
         getThreadRunsMock.mockRejectedValue(new Error('offline'));
-        expect(await store.set(loadThreadAtom, request())).toBe(false);
+        const target = request();
+        const alert = vi.fn();
+        expect(await store.set(loadThreadAtom, { ...target, window: { alert } as any, canCommit: kind === 'guarded' ? target.canCommit : undefined })).toBe(false);
+        expect(alert).toHaveBeenCalledTimes(kind === 'ordinary' ? 1 : 0);
         expect(store.get(currentThreadIdAtom)).toBe('destination');
         expect(store.get(currentMessageContentAtom)).toBe('keep me');
     });
@@ -638,6 +660,18 @@ describe('finished-chat staged loading', () => {
         expect(markExternalReferenceImportedMock).not.toHaveBeenCalled();
     });
 
+    it('keeps an edit made during an ordinary switch and releases the loading indicator', async () => {
+        const store = destination();
+        getThreadRunsMock.mockImplementationOnce(async () => {
+            store.set(currentMessageContentAtom, 'new draft');
+            return history;
+        });
+        expect(await store.set(loadThreadAtom, { ...request(), canCommit: undefined })).toBe(false);
+        expect(store.get(currentThreadIdAtom)).toBe('destination');
+        expect(store.get(currentMessageContentAtom)).toBe('new draft');
+        expect(store.get(isLoadingThreadAtom)).toBe(false);
+    });
+
     it('rejects an invalidated destination while preserving newer edits', async () => {
         const store = destination();
         let valid = true;
@@ -700,6 +734,8 @@ describe('finished-chat staged loading', () => {
 
     it('does not let superseded committed hydration clear a newer preflight spinner', async () => {
         const store = destination();
+        // With no draft the first ordinary navigation commits before hydration.
+        store.set(currentMessageContentAtom, '');
         let finishOld!: (value: unknown) => void;
         getThreadRunsMock.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; })).mockResolvedValue(history);
         const old = store.set(loadThreadAtom, { user_id: 'u1', threadId: nextThreadId(), threadIdentity: CURRENT });
@@ -731,6 +767,28 @@ describe('overlapping history loads', () => {
     const historyFor = (threadId: string) => ({
         runs: [{ id: `run-${threadId}`, thread_id: threadId, status: 'completed', user_prompt: { attachments: [] }, model_messages: [], metadata: { citations: [{ id: `citation-${threadId}` }] } }],
         agent_actions: [], tail_run_id: `run-${threadId}`, activity: { state: 'idle', run_id: null },
+    });
+    it('keeps the draft with its chat if opening another viewer’s loaded history fails, then switches on retry', async () => {
+        attachNewLocalWindow();
+        const store = withThreads(windowChatStore);
+        const target = nextThreadId();
+        const other = localRuns.acquire('second', target);
+        other.set('historyLoaded', true);
+        other.set('threadRuns', historyFor(target).runs);
+        const request = { user_id: 'u1', threadId: target, threadIdentity: CURRENT };
+        const source = nextThreadId();
+        store.set(currentThreadIdAtom, source);
+        store.set(currentMessageContentAtom, 'private draft');
+        getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+        expect(await store.set(loadThreadAtom, request)).toBe(false);
+        expect(store.get(currentThreadIdAtom)).toBe(source);
+        expect(store.get(currentMessageContentAtom)).toBe('private draft');
+
+        getThreadRunsMock.mockResolvedValueOnce(historyFor(target));
+        expect(await store.set(loadThreadAtom, request)).toBe(true);
+        expect(store.get(currentThreadIdAtom)).toBe(target);
+        expect(store.get(currentMessageContentAtom)).toBe('');
+        localRuns.release('second', other.sessionId);
     });
     it('keeps the newer history, citations and admission tail when another viewer finishes first', async () => {
         attachNewLocalWindow();

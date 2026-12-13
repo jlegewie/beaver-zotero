@@ -227,6 +227,26 @@ describe('the status popup stack in a window', () => {
         expect(latest).toEqual([]);
     });
 
+    it.each([true, false])('shows a new listed wait after dismissal (shown=%s)', shown => {
+        mount();
+        publish([waiting('a', 100, 11_000)]);
+        publish([]);
+        if (shown) act(() => store.set(currentThreadIdAtom, 'thread-a'));
+        const list = (awaitingInput: Record<string, number> | null) => act(() =>
+            store.set(threadEntitiesAtom, new Map([['thread-a', { id: 'thread-a', awaitingInput } as any]])));
+        act(() => latest[0].card.onDismiss());
+        // The row may still be empty while the live approval is being saved.
+        list(null);
+        list({ agent_action_approval: 1 });
+        expect(latest).toEqual([]);
+        list({ ask_user_question: 1 });
+        expect(latest[0].card).toMatchObject({ action: 'Answer in chat' });
+        act(() => latest[0].card.onDismiss());
+        list(null);
+        list({ ask_user_question: 1 });
+        expect(latest[0].card).toMatchObject({ action: 'Answer in chat' });
+    });
+
     it('names a parked chat\'s button for what its listed thread waits on now', () => {
         mount();
         publish([waiting('a', 100, 11_000)]);
@@ -274,6 +294,17 @@ describe('the status popup stack in a window', () => {
         mount();
         expect(latest.map((card) => card.id)).toContain('shown');
     }
+
+    it('does not carry a dismissed completion into the next chat', () => {
+        endWhileShown();
+        act(() => latest[0].card.onDismiss());
+        mocks.card = null;
+        act(() => {
+            store.set(shownSessionIdAtom, null);
+            store.set(currentThreadIdAtom, null);
+        });
+        expect(latest).toEqual([]);
+    });
 
     it('keeps the finished card of the chat this window showed once it shows another (the quick prompt)', () => {
         endWhileShown();

@@ -1,14 +1,17 @@
-import { HISTORY_UPDATES_EVENT, RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type RunActivitySnapshot, type RunEnded, type UnseenChats } from '../../src/services/agentRuns/runActivity';
+import { CAPACITY_NOTICE_ID, HISTORY_UPDATES_EVENT, RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type RunActivitySnapshot, type RunEnded, type UnseenChats } from '../../src/services/agentRuns/runActivity';
 import type { WindowRuntime } from '../../src/runtime/instance';
 import { historyUpdatesAtom, runActivityAtom, runAtCapacityAtom, scanReadsWithoutOcrAtom, unseenChatsAtom } from '../atoms/runActivity';
 import { noteActivity, noteEnded, runStatusStackMemoryAtom } from '../atoms/runStatusStack';
+import { removePopupMessageAtom } from '../utils/popupMessageUtils';
 import { store } from '../store';
 
 function applyActivity(snapshot: RunActivitySnapshot | null | undefined, popup: boolean): void {
     const entries = Array.isArray(snapshot?.entries) ? snapshot!.entries : [];
     if (popup) store.set(runStatusStackMemoryAtom, noteActivity(store.get(runStatusStackMemoryAtom), entries));
     store.set(runActivityAtom, entries);
-    store.set(runAtCapacityAtom, snapshot?.atCapacity === true);
+    const atCapacity = snapshot?.atCapacity === true;
+    if (!atCapacity && store.get(runAtCapacityAtom)) store.set(removePopupMessageAtom, CAPACITY_NOTICE_ID);
+    store.set(runAtCapacityAtom, atCapacity);
 }
 
 function applyUnseen(unseen: UnseenChats | null | undefined): void {

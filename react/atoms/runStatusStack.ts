@@ -17,6 +17,8 @@ export interface StackWait {
     since: number;
     /** How often the cards it waits on changed during this wait: a card closed here shows again with the next change. */
     revision: number;
+    /** The history row has caught up with this wait at least once. */
+    listed?: boolean;
 }
 
 /** A chat whose response ended. */
@@ -58,6 +60,26 @@ function prune(memory: RunStatusStackMemory, live: ReadonlySet<string>, now: num
 function sameAwaiting(a: AwaitingInput, b: AwaitingInput): boolean {
     const kinds = Object.keys(a);
     return kinds.length === Object.keys(b).length && kinds.every((kind) => a[kind] === b[kind]);
+}
+
+/** A parked session no longer publishes activity. Its list row owns changes to the wait. */
+export function updateParkedWaits(
+    memory: RunStatusStackMemory,
+    activity: readonly RunActivity[],
+    listed: (threadId: string) => AwaitingInput | undefined,
+): RunStatusStackMemory {
+    let next = memory;
+    for (const [id, wait] of Object.entries(memory.waits)) {
+        if (!wait.threadId || activity.some(entry => entry.threadId === wait.threadId)) continue;
+        const awaiting = listed(wait.threadId);
+        // A stale empty row just after parking doesn't mean the wait was answered.
+        if (!awaiting || (!wait.listed && !Object.keys(awaiting).length)) continue;
+        const changed = !sameAwaiting(awaiting, wait.awaiting);
+        if (changed || !wait.listed) next = noteWait(next, id, {
+            ...wait, awaiting, listed: true, revision: wait.revision + (changed ? 1 : 0),
+        });
+    }
+    return next;
 }
 
 /** Take in a published activity snapshot. */

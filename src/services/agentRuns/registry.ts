@@ -1393,6 +1393,9 @@ export class InstanceAgentRuns {
         if (working(entry.session)) return null;
         const running = this.workingChats().size;
         if (running < this.capacity) return null;
+        // A slot can be taken and released before the next scheduled refresh.
+        // Publish the limit now so that release also clears the refusal notice.
+        this.publishActivity();
         return { title: CAPACITY_TITLE, text: capacityText(running, purpose) };
     }
 

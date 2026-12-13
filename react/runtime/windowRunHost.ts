@@ -13,6 +13,7 @@ import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { extractZoteroReferencesFromToolCall } from '@beaver/agent-core/run-state/toolLabels';
 import type { UndoConfirmResult } from '../../src/services/agentRuns/runHost';
 import type { RunGate, RunViewer } from '../../src/services/agentRuns/runViewer';
+import { CAPACITY_NOTICE_ID } from '../../src/services/agentRuns/runActivity';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { isSidebarVisibleAtom, isThreadListViewAtom } from '../atoms/ui';
 import { mergePageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
@@ -487,7 +488,11 @@ export function createWindowRunViewer(view: Store): RunViewer {
         notify: (gate, notice) => {
             const { threadId, ...message } = notice;
             if (!threadId) return windowSet(gate)(addPopupMessageAtom, message);
-            if (view.get(currentThreadIdAtom) === threadId) return windowSet(gate)(addPopupMessageAtom, { ...message, chatId: threadId });
+            // The capacity warning keeps its id even across navigation so the
+            // next available slot can clear it in the issuing window.
+            if (view.get(currentThreadIdAtom) === threadId || message.id === CAPACITY_NOTICE_ID) {
+                return windowSet(gate)(addPopupMessageAtom, { ...message, chatId: threadId });
+            }
             // The window left this chat (closing its notices). Show a passing
             // notice timed from now, on screen or not, so it never surfaces
             // later behind newer notices.

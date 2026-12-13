@@ -17,7 +17,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { isImportActionType, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isImportActionType, isItemCreatingAgentAction, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -350,7 +350,9 @@ async function serverRecords(runIds: string[]): Promise<Map<string, ActionState>
     await Promise.all([...new Set(runIds)].map(async (runId) => {
         try {
             for (const record of await agentActionsService.getActionsForRun(runId)) {
-                records.set(String(record.id), { ...record, action_id: String(record.id), status: record.status as ActionStatus });
+                // Item results in older chats can use camelCase or item_key.
+                const result = record.action_type === 'create_item' || isImportActionType(record.action_type) ? toAgentAction(record).result_data : record.result_data;
+                records.set(String(record.id), { ...record, result_data: result, action_id: String(record.id), status: record.status as ActionStatus });
             }
         } catch (error) {
             logger(`agentActionOperations: could not read run ${runId}: ${error}`, 1);
@@ -406,22 +408,32 @@ async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: s
 }
 
 /**
- * The actions still to undo, by the server's current record. Actions without a
- * live result there (undone or rejected on another device) are left out and
- * shown as the server has them. Actions still awaiting their record (a kept
- * result) are undone: Zotero has the write.
+ * A second device can undo and reapply the same action. For an item write
+ * the action id alone cannot authorize deleting the item on the older card.
+ * Linking an existing item also changes what Undo is allowed to remove.
  */
+function sameItemResult(action: AgentAction, record: ActionState): boolean {
+    const displayed = action.result_data;
+    const current = record.result_data;
+    if (!displayed || !current || !displayed.zotero_key || displayed.zotero_key !== current.zotero_key) return false;
+    const libraryId = resolveLibraryRef(displayed);
+    return libraryId !== null && libraryId === resolveLibraryRef(current)
+        && isLinkedCreateItemResult(displayed) === isLinkedCreateItemResult(current);
+}
+
+/** Refresh changed cards and leave them for a new decision. Locally kept results can still be undone. */
 async function withoutActionsUndoneElsewhere(get: Getter, set: Setter, actions: AgentAction[]): Promise<AgentAction[]> {
     const records = await serverRecords(actions.map((action) => action.run_id));
-    const undoneElsewhere = actions.filter((action) => {
+    const changed: ActionState[] = [];
+    const current = actions.filter((action) => {
         const record = records.get(action.id);
-        return !!record && !awaitsRecord(record) && !hasLiveResult(record);
+        if (!record || awaitsRecord(record)) return true;
+        if (hasLiveResult(record) && (!isItemCreatingAgentAction(action) || sameItemResult(action, record))) return true;
+        changed.push(record);
+        return false;
     });
-    for (const action of undoneElsewhere) {
-        logger(`agentActionOperations: action ${action.id} is ${records.get(action.id)!.status} on the server; not undoing it again`, 1);
-    }
-    showActionStates(get, set, undoneElsewhere.map((action) => records.get(action.id)!));
-    return actions.filter((action) => !undoneElsewhere.includes(action));
+    showActionStates(get, set, changed);
+    return current;
 }
 
 // =============================================================================
