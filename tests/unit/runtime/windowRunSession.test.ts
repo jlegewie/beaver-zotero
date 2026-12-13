@@ -16,9 +16,16 @@ vi.mock('../../../src/services/systemNotifications', () => ({
     notifyUserQuestion: vi.fn(),
 }));
 
+import { createStore } from 'jotai';
+import { allRunsAtom, resumeChainAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { emitAttachmentResolved } from '../../../react/utils/attachmentResolvedEvent';
+import { loadThreadAtom } from '../../../react/atoms/threads';
+import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
+import { runSessionStore } from '../../../react/runtime/runSessionStore';
+import { sessionIn } from '../../helpers/runSession';
 import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
-import { attachWindowRunSession, holdShownSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import { attachWindowRunSession, disposeWindowRunSession, holdShownSession, prepareChatSession, showChatSession } from '../../../react/runtime/windowRunSession';
 import { messagesOnTheirWayAtom, withMessageOnItsWay } from '../../../react/atoms/messagesOnTheirWay';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 
@@ -35,6 +42,68 @@ describe('a new chat in a window', () => {
         };
         attachWindowRunSession({ id: 'window-1', status: 'ready', hostWindow: {} } as any);
         store.set(messagesOnTheirWayAtom, new Map());
+    });
+
+    it('releases the final port, history and pending sends after unmount and ignores late navigation', async () => {
+        const { runtime, agentRuns } = (globalThis as any).Zotero.Beaver;
+        const port = getSessionPort();
+        const pending = prepareChatSession('another-chat');
+        const history = [{ id: 'run', status: 'completed', user_prompt: { content: 'Hello' }, model_messages: [] }];
+        port.set('threadRuns', history);
+        store.set(messagesOnTheirWayAtom, withMessageOnItsWay(port.sessionId, { port }));
+        expect(runSessionStore().get(threadRunsAtom)).toBe(history);
+        expect(store.get(allRunsAtom)).toEqual(history);
+        const chain = resumeChainAtom('run');
+        expect(store.get(chain)).toEqual(history);
+
+        const [[, cleanup]] = runtime.addWindowCleanup.mock.calls;
+        cleanup();
+        agentRuns.detachWindow('window-1');
+        expect(getSessionPort()).toBe(port);
+        expect(store.get(allRunsAtom)).toEqual(history);
+
+        disposeWindowRunSession();
+        disposeWindowRunSession();
+        pending.show();
+        expect(showChatSession(null)).toBeNull();
+        expect(await store.set(loadThreadAtom, { threadId: 'late', user_id: 'user-1' })).toBe(false);
+        expect(() => runSessionStore()).toThrow('No run session is installed');
+        expect(store.get(allRunsAtom)).toEqual([]);
+        expect(store.get(messagesOnTheirWayAtom).size).toBe(0);
+        expect(resumeChainAtom('run')).not.toBe(chain);
+        expect(sessionIn(agentRuns, port.sessionId)).toBeNull();
+        expect(sessionIn(agentRuns, pending.port.sessionId)).toBeNull();
+    });
+
+    it.each(['shared', 'running'])('leaves a %s session intact when the renderer goes away', (kind) => {
+        const { runtime, agentRuns } = (globalThis as any).Zotero.Beaver;
+        const port = showChatSession('thread-1')!;
+        const history = [{ id: 'completed', status: 'completed', model_messages: [] }];
+        port.set('threadRuns', history);
+        if (kind === 'shared') {
+            agentRuns.attachWindow('window-2', createWindowRunViewer(createStore()));
+            agentRuns.view('window-2', port.sessionId);
+        } else {
+            port.set('activeRun', { id: 'working', status: 'in_progress', model_messages: [] });
+        }
+        const [[, cleanup]] = runtime.addWindowCleanup.mock.calls;
+        cleanup();
+        agentRuns.detachWindow('window-1');
+        disposeWindowRunSession();
+        expect(sessionIn(agentRuns, port.sessionId)?.ended).toBe(false);
+        expect(port.get('threadRuns')).toBe(history);
+        expect(store.get(allRunsAtom)).toEqual([]);
+        if (kind === 'running') expect(port.isBusy()).toBe(true);
+        else expect(agentRuns.viewedSession('window-2')).toBe(port.sessionId);
+    });
+
+    it('ignores a background attachment that finishes after disposal', () => {
+        const report = vi.spyOn(getSessionPort(), 'emitAttachmentResolved').mockImplementation(() => {});
+        const result = { threadId: 'thread-1', libraryId: 1, zoteroKey: 'ITEM0001', attachmentStatus: 'available' as const };
+        emitAttachmentResolved(result);
+        disposeWindowRunSession();
+        emitAttachmentResolved(result);
+        expect(report).toHaveBeenCalledOnce();
     });
 
     it('reuses the empty new chat the window shows', () => {

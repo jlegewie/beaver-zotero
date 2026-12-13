@@ -55,6 +55,7 @@ import {
 } from "@beaver/agent-core/transport/connectionFailure";
 import { threadNavigationSeqAtom } from "../../../react/atoms/threadNavigation";
 import { accountGenerationAtom } from "../../../react/atoms/profile";
+import { installSessionPort } from "../../../src/services/agentRuns/runSession";
 import { idleTransport, openChatSession } from "../../helpers/windowRunSession";
 
 beforeEach(() => {
@@ -68,8 +69,11 @@ beforeEach(() => {
     (Zotero as any).Beaver = {
         runtime: {
             publish: vi.fn(),
-            addWindowCleanup: (_r: any, fn: any) => {
-                state.cleanup = fn;
+            addWindowCleanup: (runtime: any, fn: any) => {
+                state.cleanup = () => {
+                    runtime.status = "closing";
+                    fn();
+                };
             },
         },
         presence: { getSnapshot: () => ({ history: {} }) },
@@ -160,6 +164,18 @@ it("does not treat a failed read as idle and stops all timers on detach", async 
     state.cleanup();
     await vi.advanceTimersByTimeAsync(20000);
     expect(state.activity).toHaveBeenCalledTimes(1);
+});
+it("finishes an in-flight poll after disposal without reading the released port or restarting", async () => {
+    let finish!: (data: typeof busy) => void;
+    state.activity.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const poll = refreshThreadAdmission();
+    state.cleanup();
+    installSessionPort(null);
+    finish(busy);
+    await poll;
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(state.activity).toHaveBeenCalledTimes(1);
+    expect(state.history).not.toHaveBeenCalled();
 });
 it("treats a server without admission metadata as unsettled", async () => {
     state.activity.mockResolvedValue({});

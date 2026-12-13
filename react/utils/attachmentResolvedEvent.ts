@@ -1,5 +1,5 @@
 import type { AttachmentResolvedPayload } from '../../src/services/attachmentResolved';
-import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import { tryGetSessionPort } from '../../src/services/agentRuns/runSession';
 export type { AttachmentResolvedPayload } from '../../src/services/attachmentResolved';
 
 /**
@@ -7,5 +7,6 @@ export type { AttachmentResolvedPayload } from '../../src/services/attachmentRes
  * (see `src/services/agentRuns/attachmentResolvedEvent.ts`).
  */
 export function emitAttachmentResolved(payload: AttachmentResolvedPayload): void {
-    getSessionPort().emitAttachmentResolved(payload);
+    // A background attachment can finish after its window has gone.
+    tryGetSessionPort()?.emitAttachmentResolved(payload);
 }

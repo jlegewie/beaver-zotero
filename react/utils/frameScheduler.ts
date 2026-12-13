@@ -1,5 +1,6 @@
 /**
- * Runs a callback at most once per animation frame.
+ * Coalesces requests on the next animation frame. With a minimum interval,
+ * early frames re-arm until the callback is due or the backstop fires.
  *
  * Frames are the pacing signal, not the guarantee: they come from the window
  * named when a run is armed, which stops painting while it is minimized or
@@ -52,34 +53,52 @@ function getRealmSafeTimers(): RealmSafeTimers | undefined {
     return resolvedTimers;
 }
 
+/** A closed window can lose its clock. In that case skip pacing, never delivery. */
+function frameTime(): number {
+    try {
+        return performance.now();
+    } catch {
+        return NaN;
+    }
+}
+
 export class FrameScheduler {
     /** The window whose animation frame holds the pending run, if one is armed. */
     private scheduledWindow: Window | null = null;
     private scheduledFrame: number | null = null;
     private backstopTimer: unknown = null;
+    private lastRun = -Infinity;
+    private notBefore = -Infinity;
 
     constructor(
         private readonly frameWindow: () => Window | null | undefined,
         private readonly callback: () => void,
     ) {}
 
-    /** Run the callback on the next frame, unless a run is already armed. */
-    schedule(): void {
+    /** Use the first frame after the minimum interval since the last callback. */
+    schedule(minIntervalMs = 0): void {
+        let earliest = this.lastRun + minIntervalMs;
         if (this.isScheduled()) {
+            // A normal frame can expedite pending text. More text must never postpone it.
+            earliest = Math.min(this.notBefore, earliest);
             // A frame armed by a window that has since closed will never run, so
             // the scheduler falls back to system timers once its window is gone.
             const frameIsLost = this.scheduledFrame !== null && (!this.scheduledWindow || this.scheduledWindow.closed);
-            if (!frameIsLost) return;
+            if (!frameIsLost) {
+                this.notBefore = earliest;
+                return;
+            }
             this.cancel();
         }
 
+        this.notBefore = earliest;
         // The frame callback belongs to the window that scheduled it and dies with
         // it, so the window is recorded and re-checked before the run is left in
         // its hands (see the cross-window notes in CLAUDE.md).
         const win = this.frameWindow();
         if (win && !win.closed && typeof win.requestAnimationFrame === 'function') {
             this.scheduledWindow = win;
-            this.scheduledFrame = win.requestAnimationFrame(this.run);
+            this.scheduledFrame = win.requestAnimationFrame(this.onFrame);
         }
 
         // The backstop covers a window that is open but not painting, which no
@@ -89,6 +108,13 @@ export class FrameScheduler {
 
         // Nothing can wake the scheduler in this host, so the callback runs now.
         if (!this.isScheduled()) this.run();
+    }
+
+    /** Apply immediately, including any pending work, and pace from this update. */
+    flush(): void {
+        this.cancel();
+        this.lastRun = frameTime();
+        this.callback();
     }
 
     /** Disarm a pending run without running the callback. */
@@ -112,11 +138,20 @@ export class FrameScheduler {
         return this.scheduledFrame !== null || this.backstopTimer !== null;
     }
 
+    private readonly onFrame = (): void => {
+        const win = this.scheduledWindow;
+        if (win && !win.closed && frameTime() < this.notBefore) {
+            // Leave the original backstop armed even if the window stops painting mid-burst.
+            this.scheduledFrame = win.requestAnimationFrame(this.onFrame);
+            return;
+        }
+        this.run();
+    };
+
     /** What an armed frame or backstop runs: disarm, then run the callback. */
     private readonly run = (): void => {
-        this.cancel();
         try {
-            this.callback();
+            this.flush();
         } catch (error) {
             logger(`frameScheduler: scheduled callback failed: ${error}`, 1);
         }

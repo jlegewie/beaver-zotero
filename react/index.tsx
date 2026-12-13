@@ -26,7 +26,7 @@ import { registerZoteroClientIdentity } from '../src/services/zoteroClientIdenti
 import { configurePDFForBeaver } from '../src/utils/configurePDFForBeaver';
 import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
 import type { AgentAction } from './agents/agentActions';
-import { attachWindowRunSession } from './runtime/windowRunSession';
+import { attachWindowRunSession, disposeWindowRunSession } from './runtime/windowRunSession';
 import { attachRunActivityProjection } from './runtime/runActivityProjection';
 import { attachUnsentNoticeProjection } from './runtime/unsentNoticeProjection';
 import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
@@ -403,9 +403,13 @@ export function initializeRuntime(runtime: WindowRuntime) {
 }
 
 export function disposeRuntime() {
-    eventManager.dispose();
-    unmountAllSurfaces();
-    uiManager.cleanup();
+    try {
+        eventManager.dispose();
+        unmountAllSurfaces();
+        uiManager.cleanup();
+    } finally {
+        disposeWindowRunSession();
+    }
 }
 
 /** Native menu commands use the owning renderer's chat and preferences context. */

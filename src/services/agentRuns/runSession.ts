@@ -16,6 +16,7 @@
  */
 
 import { atom, type createStore, type Getter } from 'jotai/vanilla';
+import type { AgentRun } from '@beaver/agent-core/agents/types';
 import type { AgentService } from '@beaver/agent-core/transport/agentService';
 import {
     createStreamActivityTracker,
@@ -79,6 +80,9 @@ export class RunSession {
      * to prevent.
      */
     readonly streamActivity: StreamActivityTracker;
+
+    /** Identify append-only snapshots across viewers without retaining old runs or changing saved data. */
+    readonly textAppends = new WeakSet<AgentRun>();
 
     /** Runs stopped while reconnecting, whose chat waits for the server from the stop on. */
     readonly heldStopRunIds = new Set<string>();
@@ -213,10 +217,15 @@ export class RunSession {
 let installedPort: SessionPort | null = null;
 
 /** Make `port` the session window code in this realm talks to. Returns the port it replaces. */
-export function installSessionPort(port: SessionPort): SessionPort | null {
+export function installSessionPort(port: SessionPort | null): SessionPort | null {
     const previous = installedPort;
     installedPort = port;
     return previous;
+}
+
+/** Late window callbacks can outlive the renderer's session. */
+export function tryGetSessionPort(): SessionPort | null {
+    return installedPort;
 }
 
 /** The port of the session this realm's window code talks to. */

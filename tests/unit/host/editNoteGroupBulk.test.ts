@@ -7,7 +7,7 @@ import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/e
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
-import { attachWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import { attachWindowRunSession, disposeWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
 import { dismissActiveEditNotePreview } from '../../../react/host/zotero/editNotePreviewLifecycle';
 import EditNoteGroupView from '../../../react/host/zotero/components/EditNoteGroupView';
 
@@ -153,6 +153,19 @@ it('includes a saved edit with an unrecorded status in Undo All and leaves it ou
     expect(write.mock.calls.map(([name, [action]]) => [name, action.id])).toEqual([
         ['undoEditNoteAction', 'two'], ['undoEditNoteAction', 'one'],
     ]);
+});
+
+it('stops between edits when the window closes even if another holder keeps the chat alive', async () => {
+    const held = runs.acquire('other', 'first');
+    const finish = pauseFirstWrite();
+    await clickGroup('Apply All', ['pending', 'pending']);
+    expect(write).toHaveBeenCalledOnce();
+    runs.detachWindow('window');
+    disposeWindowRunSession();
+    finish();
+    await vi.waitFor(() => expect(first.get('agentActionsInProgress')).toEqual(new Set()));
+    expect(write).toHaveBeenCalledOnce();
+    runs.release('other', held.sessionId);
 });
 
 it('does not skip over a completed edit being changed again', async () => {

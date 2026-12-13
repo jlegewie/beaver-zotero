@@ -7,10 +7,9 @@
  * the session's: values are shared by reference, so state that did not
  * change keeps its identity and its memoized render.
  *
- * Only streaming is paced. A change of the active run that keeps its id and
- * status (text, tool calls, progress) is applied on the window's next
- * animation frame, so a response streaming many events a second renders at
- * most once per frame. Every other change (cards, status, errors, the run
+ * Streaming changes normally reach the window on its next animation frame.
+ * Batch consecutive text appends further to limit how often the growing
+ * Markdown is parsed. Every other change (cards, status, errors, the run
  * ending) is applied at once, together with any paced change still pending,
  * so the window never shows an event ahead of the text that preceded it.
  *
@@ -24,26 +23,21 @@ import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom, processCitationsAtom } from '@beaver/agent-core/citations/atoms';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { FrameScheduler } from '../utils/frameScheduler';
+import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import type { SessionStateAtom } from '../../src/services/agentRuns/sessionState';
 
 type Store = ReturnType<typeof createStore>;
 
 /** A session's state by name: its port, or a store-backed stand-in. */
-export interface SessionStateSource {
-    get(name: string): unknown;
-    sub(name: string, listener: () => void): () => void;
-}
+export type SessionStateSource = Pick<SessionPort, 'get' | 'sub' | 'isTextAppend'>;
+
+const TEXT_INTERVAL_MS = 50;
 
 export interface RunProjection {
     /** Apply every pending change now, paced ones included. */
     flush(): void;
     /** Stop applying changes and release the subscriptions. */
     detach(): void;
-}
-
-/** Whether `next` only streams more of the run the window shows. */
-function isStreamingChange(shown: AgentRun | null, next: AgentRun | null): boolean {
-    return !!shown && !!next && shown.id === next.id && shown.status === next.status;
 }
 
 /**
@@ -84,7 +78,6 @@ export function attachRunProjection(
 
     const apply = (): void => {
         if (detached) return;
-        scheduler.cancel();
         let citationsChanged = false;
         for (const [, atom] of atoms) {
             if (view.get(atom) === sessionValue(atom)) continue;
@@ -99,11 +92,15 @@ export function attachRunProjection(
     const scheduler = new FrameScheduler(frameWindow, apply);
 
     const onSessionChange = (atom: SessionStateAtom): void => {
-        if (atom === activeRunAtom && isStreamingChange(view.get(activeRunAtom), sessionValue(activeRunAtom) as AgentRun | null)) {
-            scheduler.schedule();
-            return;
+        if (atom === activeRunAtom) {
+            const shown = view.get(activeRunAtom);
+            const next = sessionValue(atom) as AgentRun | null;
+            if (shown && next && shown.id === next.id && shown.status === next.status) {
+                scheduler.schedule(session.isTextAppend(next) ? TEXT_INTERVAL_MS : 0);
+                return;
+            }
         }
-        apply();
+        scheduler.flush();
     };
 
     const onViewChange = (name: string, atom: SessionStateAtom): void => {
@@ -120,7 +117,7 @@ export function attachRunProjection(
     apply();
 
     return {
-        flush: apply,
+        flush: () => scheduler.flush(),
         detach: () => {
             detached = true;
             scheduler.cancel();

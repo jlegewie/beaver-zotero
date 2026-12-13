@@ -81,6 +81,7 @@ describe('FrameScheduler', () => {
 
     afterEach(() => {
         scheduler.cancel();
+        vi.useRealTimers();
         delete (globalThis as any).ChromeUtils;
     });
 
@@ -145,6 +146,18 @@ describe('FrameScheduler', () => {
         expect(callback).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a prompt frame request when a paced update moves it to another window', () => {
+        vi.useFakeTimers();
+        scheduler.schedule();
+        frames().runFrame();
+        scheduler.schedule();
+        frames().closed = true;
+        win = fakeWindow();
+        scheduler.schedule(50);
+        frames().runFrame();
+        expect(callback).toHaveBeenCalledTimes(2);
+    });
+
     it('does not let a failing callback escape', () => {
         callback.mockImplementation(() => { throw new Error('bad state'); });
         win = undefined;
@@ -166,6 +179,32 @@ describe('FrameScheduler', () => {
 
             timers.run();
             expect(callback).toHaveBeenCalledTimes(1);
+        });
+
+        it('still delivers the backstop if the frame clock has become unavailable', () => {
+            scheduler.schedule(50);
+            frames().closed = true;
+            const clock = vi.spyOn(performance, 'now').mockImplementation(() => { throw new Error('closed'); });
+            try {
+                timers.run();
+            } finally {
+                clock.mockRestore();
+            }
+            expect(callback).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps the original backstop when an early frame is followed by no more paint', () => {
+            vi.useFakeTimers();
+            scheduler.schedule();
+            frames().runFrame();
+            scheduler.schedule(50);
+            frames().runFrame();
+            expect(callback).toHaveBeenCalledTimes(1);
+            expect(frames().pendingFrames()).toBe(1);
+            expect(timers.pending()).toBe(1);
+            timers.run();
+            expect(callback).toHaveBeenCalledTimes(2);
+            expect(frames().pendingFrames()).toBe(0);
         });
 
         it('does not run twice when the frame follows the backstop', () => {

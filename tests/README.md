@@ -14,6 +14,8 @@ npx vitest run tests/unit/notes/editNote.test.ts   # single file
 npx vitest run -t "returns empty"               # tests matching name pattern
 ```
 
+For opt-in measurements in a disposable Zotero instance, see the [streaming replay benchmark](performance/streaming/README.md).
+
 ## Three test tiers
 
 | Tier | Dir | File pattern | Zotero required? | Vitest config | Timeout |

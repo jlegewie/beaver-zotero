@@ -27,7 +27,7 @@ import { regenerateWithEditedPromptAtom, isWSChatPendingAtom, retryPendingRunIdA
 import { RECONNECT_UNAVAILABLE_TOOLTIP } from '@beaver/agent-core/transport/connectionFailure';
 import { selectedModelAtom } from '../../atoms/models';
 import { addPopupMessageAtom } from '../../utils/popupMessageUtils';
-import { getSessionPort } from '../../../src/services/agentRuns/runSession';
+import { getSessionPort, tryGetSessionPort } from '../../../src/services/agentRuns/runSession';
 import { isStreamingAtom } from '@beaver/agent-core/run-state/atoms';
 import { actionsAtom, buildEditedPromptActionsAtom } from '../../atoms/actions';
 import { clearPromptEditDraftAtom, promptEditDraftsAtom, setPromptEditDraftAtom } from '../../atoms/promptEdits';
@@ -573,7 +573,7 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
         });
         // The instance has the edit: nothing of it stays here.
         if (!result) { if (!keptHere()) clearPromptEditDraft(runId); return; } // Cannot run right now — a popup explains why
-        if (getSessionPort().sessionId !== chat) {
+        if (tryGetSessionPort()?.sessionId !== chat) {
             if (!keptHere()) { clearPromptEditDraft(runId); return; }
             // The window opened another chat while the edit was prepared.
             stashEdits(content, pills);

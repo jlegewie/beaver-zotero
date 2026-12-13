@@ -7,9 +7,10 @@
  * keeps running.
  */
 
-import { store } from '../store';
+import { resetWindowStore, store } from '../store';
+import { resetThreadSelectorCaches } from '../atoms/threads';
 import { isSidebarVisibleAtom } from '../atoms/ui';
-import { getSessionPort, installSessionPort } from '../../src/services/agentRuns/runSession';
+import { getSessionPort, installSessionPort, tryGetSessionPort } from '../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import { attachRunProjection, type RunProjection } from './runProjection';
 import { sessionStateAtoms } from '../../src/services/agentRuns/sessionState';
@@ -63,11 +64,27 @@ export function attachWindowRunSession(runtime: WindowRuntime): void {
     Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {
         unsubscribe();
         runtime.hostWindow?.removeEventListener?.('activate', used);
-        keepFollowedMessageBox();
-        projection?.detach();
-        projection = null;
-        attached = null;
+        detachWindowRunSession();
     });
+}
+
+function detachWindowRunSession(): void {
+    if (!attached) return;
+    keepFollowedMessageBox();
+    projection?.detach();
+    projection = null;
+    attached = null;
+}
+
+/** Release the final chat only after React's unmount callbacks have run. */
+export function disposeWindowRunSession(): void {
+    if (!registry) return;
+    // A failure during initialization can precede cleanup registration.
+    detachWindowRunSession();
+    registry = null;
+    installSessionPort(null);
+    resetThreadSelectorCaches();
+    resetWindowStore();
 }
 
 /**
@@ -82,12 +99,11 @@ function isIdleNewChat(port: SessionPort): boolean {
 /**
  * Show the session of `threadId` (null: a new chat), creating it if needed;
  * the previous chat's session keeps running. Returns the shown port, or null
- * after instance shutdown, when the window keeps its current session and the
- * caller must change nothing.
+ * after instance shutdown or renderer disposal. The caller must then change nothing.
  */
 export function showChatSession(threadId: string | null): SessionPort | null {
-    const current = getSessionPort();
-    if (registry?.isShutDown()) return null;
+    const current = tryGetSessionPort();
+    if (!current || registry?.isShutDown()) return null;
     // A window that started closing keeps the chat it shows.
     if (!registry || !attached) return current;
     if (threadId === null ? isIdleNewChat(current) : current.get('currentThreadId') === threadId) return current;

@@ -79,7 +79,7 @@ import {
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
 } from '../agentActionExecution';
-import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
+import { tryGetSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { holdShownSession } from '../../../runtime/windowRunSession';
 import { sessionStoreOf } from '../../../runtime/runSessionStore';
 import {
@@ -479,7 +479,9 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
                 if (button === 'applyAnyway' && !isStaleProposal(action)) break;
 
                 // A return to this chat gets a new port with a cold citation cache.
-                const inputs = getSessionPort() === chat ? undefined : captured;
+                const shown = tryGetSessionPort();
+                if (!shown) break;
+                const inputs = shown === chat ? undefined : captured;
                 if (undo) {
                     const result = await undoAgentActions({ actions: [action], chat, inputs });
                     if (result.inProgress?.includes(action.id)) break;
