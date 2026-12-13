@@ -113,6 +113,37 @@ it('ignores toggles before initialization and after closing without touching DOM
 });
 
 describe('mount teardown', () => {
+    it('disconnects a toolbar button retained by the host across reloads', async () => {
+        vi.resetModules();
+        const { BeaverUIFactory } = await import('../../../src/ui/ui');
+        const { initializeWindowRuntime } = await import('../../../react/runtime/windowRuntime');
+        const { uiManager } = await import('../../../react/ui/UIManager');
+        const instance = new BeaverInstance();
+        (Zotero as any).Beaver = { runtime: instance };
+        const win = makeWindow();
+        initializeWindowRuntime(instance.attachWindow(win));
+        const toolbar = win.document.createElement('div');
+        toolbar.id = 'zotero-tabs-toolbar';
+        win.document.body.appendChild(toolbar);
+        const toggle = vi.fn();
+        win.__beaverEventBus!.addEventListener('toggleChat', toggle);
+        BeaverUIFactory.registerChatPanel(win);
+        uiManager.updateToolbarButton(false);
+        (win as any).BeaverReact = { disposeRuntime: () => uiManager.cleanup() };
+        const old = toolbar.querySelector('toolbarbutton')!;
+        old.dispatchEvent(new win.Event('command'));
+        expect(toggle).toHaveBeenCalledOnce();
+
+        BeaverUIFactory.registerChatPanel(win);
+        expect(old.isConnected).toBe(false);
+        old.dispatchEvent(new win.Event('command'));
+        expect(toggle).toHaveBeenCalledOnce();
+        toolbar.querySelector('toolbarbutton')!.dispatchEvent(new win.Event('command'));
+        expect(toggle).toHaveBeenCalledTimes(2);
+        BeaverUIFactory.removeChatPanel(win);
+        instance.disposeInstance();
+    });
+
     it('unmounts roots while their DOM is attached, then removes the renderer bridge', async () => {
         const { BeaverUIFactory } = await import('../../../src/ui/ui');
         const win = makeWindow();

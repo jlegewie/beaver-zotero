@@ -129,6 +129,9 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
             : ''),
         [user, activeQuery, showAllInstances, instanceRef, filter]
     );
+    useEffect(() => {
+        if (viewKey) return Zotero.Beaver.threads.retainView(viewKey);
+    }, [viewKey]);
     const view = views.get(viewKey) ?? EMPTY_THREAD_VIEW;
     const isLoading = view.status === 'loading';
     const loads = enabled === true || (enabled === 'narrowed' && (!!activeQuery || !!filter));
