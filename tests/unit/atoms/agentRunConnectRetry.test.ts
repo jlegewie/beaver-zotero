@@ -16,6 +16,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatStore } from '../../helpers/localRunSession';
 
+import type { ConnectWithRetryOptions } from '@beaver/agent-core/transport/connectWithRetry';
 import type { ConnectionFailureEvidence } from '@beaver/agent-core/transport/connectionFailure';
 
 const { connectMock, closeMock, resolveClientIdentityMock, reportConnectionFailureMock } =
@@ -25,6 +26,16 @@ const { connectMock, closeMock, resolveClientIdentityMock, reportConnectionFailu
         resolveClientIdentityMock: vi.fn(),
         reportConnectionFailureMock: vi.fn().mockResolvedValue(undefined),
     }));
+
+// Exercise the real retry loop without sleeping through its jittered backoffs.
+vi.mock('@beaver/agent-core/transport/connectWithRetry', async (importOriginal) => {
+    const retry = await importOriginal<typeof import('@beaver/agent-core/transport/connectWithRetry')>();
+    return {
+        ...retry,
+        connectWithRetry: (options: ConnectWithRetryOptions) =>
+            retry.connectWithRetry({ ...options, sleep: async () => {} }),
+    };
+});
 
 // A stand-in for the service, and a stand-in class that the retry loop's
 // `instanceof` check still narrows against: the mocked specifier and the loop's
@@ -154,7 +165,7 @@ describe('what a connection reports about how it was opened', () => {
             connect_attempts: 3,
             evidence: { stage: 'mid_run' },
         });
-    }, 15000);
+    });
 });
 
 describe('the composer lock across a retried connect', () => {
@@ -186,7 +197,7 @@ describe('the composer lock across a retried connect', () => {
         expect(store.get(isWSChatPendingAtom)).toBe(false);
         expect(store.get(wsErrorAtom)?.type).toBe('connection_error');
         expect(store.get(wsReconnectingAtom)).toBeNull();
-    }, 15000);
+    });
 
     it('releases the lock for a failure that never got as far as a close', async () => {
         // Not every failure comes from a socket: this one is refused before there
@@ -203,7 +214,7 @@ describe('the composer lock across a retried connect', () => {
         expect(lockOnEntry).toEqual([true]);
         expect(store.get(isWSChatPendingAtom)).toBe(false);
         expect(store.get(wsErrorAtom)?.type).toBe('connection_error');
-    }, 15000);
+    });
 
     it('leaves a newer run\'s lock and reconnect state alone when it gives up', async () => {
         // Another run takes over while this one's first attempt is failing, so by
@@ -226,7 +237,7 @@ describe('the composer lock across a retried connect', () => {
         expect(connectMock).toHaveBeenCalledTimes(1);
         expect(store.get(isWSChatPendingAtom)).toBe(true);
         expect(store.get(wsReconnectingAtom)).toEqual({ attempt: 2, maxAttempts: 4 });
-    }, 15000);
+    });
 
     it('leaves a newer run\'s lock alone when it gives up for good', async () => {
         // An attempt can be in flight for twenty seconds, so a run that starts in
@@ -247,7 +258,7 @@ describe('the composer lock across a retried connect', () => {
 
         expect(connectMock).toHaveBeenCalledTimes(4);
         expect(store.get(isWSChatPendingAtom)).toBe(true);
-    }, 15000);
+    });
 
     it('releases the lock when the run stops being active mid-retry', async () => {
         // The run goes away while the first attempt is failing, so the loop
@@ -264,5 +275,5 @@ describe('the composer lock across a retried connect', () => {
         expect(store.get(wsReconnectingAtom)).toBeNull();
         // Abandoned quietly: the run it belonged to is not there to be told about.
         expect(store.get(wsErrorAtom)).toBeNull();
-    }, 15000);
+    });
 });

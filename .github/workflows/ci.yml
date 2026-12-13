@@ -6,6 +6,11 @@ on:
       - main
   pull_request:
 
+# Only the newest revision of each PR needs a run. Keep every push to main.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -66,8 +71,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-    name: unit-tests (${{ matrix.shard }}/3)
+        shard: [1, 2, 3, 4]
+    name: unit-tests (${{ matrix.shard }}/${{ strategy.job-total }})
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,5 +90,5 @@ jobs:
 
       - name: Unit tests
         env:
-          SHARD: ${{ matrix.shard }}
-        run: npx vitest run --shard="$SHARD/3"
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: npx vitest run --shard="$SHARD"

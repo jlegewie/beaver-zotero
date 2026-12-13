@@ -699,6 +699,18 @@ describe('getAttachmentInfo', () => {
 });
 
 describe('getAttachmentInfo PDF analysis retry', () => {
+    // Advance the backoff clock only in cases that actually need retries.
+    async function analyzeWithRetries() {
+        vi.useFakeTimers();
+        try {
+            const result = getAttachmentInfo(makeAttachment());
+            await vi.runAllTimersAsync();
+            return await result;
+        } finally {
+            vi.useRealTimers();
+        }
+    }
+
     function staleWorkerError(): Error {
         // Match the cross-bundle error shape used by retry classification.
         return Object.assign(new Error('stale worker: worker.onerror'), {
@@ -725,7 +737,7 @@ describe('getAttachmentInfo PDF analysis retry', () => {
             .mockResolvedValueOnce({ pageCount: 44, pageLabels: {}, pages: null });
         mockAnalyzeOCRNeeds.mockResolvedValue({ needsOCR: false });
 
-        const info = await getAttachmentInfo(makeAttachment());
+        const info = await analyzeWithRetries();
 
         expect(info).toMatchObject({ content_kind: 'pdf', status: 'readable', page_count: 44 });
         expect(info.status_code).toBeUndefined();
@@ -735,13 +747,13 @@ describe('getAttachmentInfo PDF analysis retry', () => {
     it('treats a persistently transient worker failure as readable, not rejected', async () => {
         mockGetMetadata.mockRejectedValue(staleWorkerError());
 
-        const info = await getAttachmentInfo(makeAttachment());
+        const info = await analyzeWithRetries();
 
         // Worker availability failures should not permanently reject the file.
         expect(info).toMatchObject({ content_kind: 'pdf', status: 'readable', page_count: null });
         expect(info.status_code).toBeUndefined();
         expect(mockGetMetadata).toHaveBeenCalledTimes(3);
-    }, 10000);
+    });
 
     it('retries heap exhaustion once on a fresh worker, then succeeds', async () => {
         mockGetMetadata
@@ -749,7 +761,7 @@ describe('getAttachmentInfo PDF analysis retry', () => {
             .mockResolvedValueOnce({ pageCount: 12, pageLabels: {}, pages: null });
         mockAnalyzeOCRNeeds.mockResolvedValue({ needsOCR: false });
 
-        const info = await getAttachmentInfo(makeAttachment());
+        const info = await analyzeWithRetries();
 
         expect(info).toMatchObject({ content_kind: 'pdf', status: 'readable', page_count: 12 });
         expect(mockGetMetadata).toHaveBeenCalledTimes(2);
@@ -760,7 +772,7 @@ describe('getAttachmentInfo PDF analysis retry', () => {
             new ExtractionError(ExtractionErrorCode.HEAP_EXHAUSTION, 'out of memory'),
         );
 
-        const info = await getAttachmentInfo(makeAttachment());
+        const info = await analyzeWithRetries();
 
         // Repeated heap exhaustion is reported as a local parser limit.
         expect(info).toMatchObject({
