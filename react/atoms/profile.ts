@@ -108,11 +108,14 @@ export function excludedEntryFromLibrary(library: Pick<ZoteroLibrary, 'is_group'
     return { type: 'user' };
 }
 
+export const testExcludedLibraryIdsAtom = atom<number[]>([]);
+
 const searchableLibraryIdsSourceAtom = atom<number[]>((get) => {
     if (!get(isProfileLoadedAtom)) return [];
+    const restricted = get(testExcludedLibraryIdsAtom);
     const excluded = new Set(get(excludedLibrariesAtom).map(excludedEntryKey));
     return get(localZoteroLibrariesAtom)
-        .filter(lib => !excluded.has(libraryExclusionKey(lib)))
+        .filter(lib => !restricted.includes(lib.library_id) && !excluded.has(libraryExclusionKey(lib)))
         .map(lib => lib.library_id);
 });
 

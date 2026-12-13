@@ -364,13 +364,7 @@ declare namespace Zotero {
                 inputs: import("../src/services/database").BackgroundJobInput[],
             ): Promise<import("../src/services/database").BackgroundJobEnqueueResult[]>;
 
-            claimNextBackgroundJob(
-                now: number,
-                visibilityTimeoutMs: number,
-                maxPriority?: number,
-                jobTypes?: import("../src/services/database").BackgroundJobType[],
-                options?: { onReadOnly?: boolean },
-            ): Promise<import("../src/services/database").BackgroundJobRecord | null>;
+            claimNextBackgroundJob: import('../src/services/database').BeaverDB['claimNextBackgroundJob'];
 
             peekBackgroundJobs(
                 limit?: number,
@@ -457,7 +451,7 @@ declare namespace Zotero {
             ): Promise<import("../src/services/database").AttachmentProcessingStateRecord | null>;
             deleteAttachmentProcessingStatesByLibrary(libraryId: number): Promise<void>;
             deleteBackgroundJobsByLibrary(libraryId: number): Promise<void>;
-            restoreIndexCleanup(accountId: string): Promise<number>;
+            restoreIndexCleanup: import('../src/services/database').BeaverDB['restoreIndexCleanup'];
             acknowledgeIndexCleanup(job: import('../src/services/database').BackgroundJobRecord): Promise<void>;
             markIndexCleanupReacquireAttempted: import('../src/services/database').BeaverDB['markIndexCleanupReacquireAttempted'];
             retireAttachmentProcessingStates: import('../src/services/database').BeaverDB['retireAttachmentProcessingStates'];

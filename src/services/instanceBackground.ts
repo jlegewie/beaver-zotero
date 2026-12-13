@@ -361,10 +361,12 @@ export class InstanceBackground {
                 profile?.has_authorized_access ||
                 profile?.has_authorized_free_access
             );
+        const paused = owner.account?.testPausedLibraryIds ?? [];
         const key = JSON.stringify([
             snapshot.generation,
             owner.libraryScopeInitialized,
             ids,
+            paused,
             snapshot.libraries.map((l) => l.library_id).sort((a, b) => a - b),
             authorized,
             owner.hasSearchIndexAccess,
@@ -379,9 +381,10 @@ export class InstanceBackground {
             this.cleanups.push(startFulltextUpsertLane(ids,
                 authorized && !!owner.libraryScopeInitialized && !!owner.hasSearchIndexAccess));
         }
+        // Temporary restrictions must not purge the library’s processing state.
         if (snapshot.session && owner.libraryScopeInitialized) {
             this.cleanups.push(startBackgroundProcessingScopeCleanup(
-                snapshot.libraries, ids));
+                snapshot.libraries, [...ids, ...paused]));
         }
         if (!owner.libraryScopeInitialized || !authorized) {
             this.publish({ ...initialEmbeddingState });

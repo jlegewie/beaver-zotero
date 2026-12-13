@@ -66,14 +66,6 @@ export interface SelectTabResponse extends SettleResponse {
     error?: string;
 }
 
-export interface ExclusionState {
-    ok: boolean;
-    has_profile: boolean;
-    excluded_libraries: Array<{ type: 'user' | 'group'; group_id?: number }>;
-    searchable_library_ids: number[];
-    local_library_ids: number[];
-}
-
 /**
  * How long the endpoints wait for a transition to settle.
  *
@@ -140,24 +132,6 @@ export const selectReaderTab = (
     settlePost<SelectTabResponse>('/beaver/test/select-tab', {
         ...attachment,
         ...(opts?.closeTabs && { close_tabs: true }),
-    });
-
-/** Read the in-memory excluded-libraries set and what it makes searchable. */
-export const getExclusionState = () =>
-    post<ExclusionState>('/beaver/test/excluded-libraries', { action: 'get' });
-
-/** Overwrite the in-memory excluded set by library id (never persisted). */
-export const excludeLibraries = (libraryIds: number[]) =>
-    post<ExclusionState>('/beaver/test/excluded-libraries', {
-        action: 'set',
-        exclude_library_ids: libraryIds,
-    });
-
-/** Restore a previously captured excluded set verbatim. */
-export const restoreExclusions = (entries: ExclusionState['excluded_libraries']) =>
-    post<ExclusionState>('/beaver/test/excluded-libraries', {
-        action: 'set',
-        excluded_libraries: entries,
     });
 
 /**

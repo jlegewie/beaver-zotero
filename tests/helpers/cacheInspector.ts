@@ -1153,6 +1153,7 @@ export interface ExclusionStateResponse {
     ok: boolean;
     has_profile: boolean;
     excluded_libraries: ExcludedLibraryEntry[];
+    test_excluded_library_ids: number[];
     searchable_library_ids: number[];
     local_library_ids: number[];
     error?: string;
@@ -1163,10 +1164,7 @@ export async function getExcludedLibraries(): Promise<ExclusionStateResponse> {
     return post('/beaver/test/excluded-libraries', { action: 'get' });
 }
 
-/**
- * Overwrite the in-memory excluded set so exactly `libraryIds` are excluded.
- * In-memory only (no backend write); pair with a restore in teardown.
- */
+/** Add local restrictions to the saved set. Always reset in a finally block or teardown. */
 export async function setExcludedLibraries(libraryIds: number[]): Promise<ExclusionStateResponse> {
     return post('/beaver/test/excluded-libraries', {
         action: 'set',
@@ -1174,19 +1172,12 @@ export async function setExcludedLibraries(libraryIds: number[]): Promise<Exclus
     });
 }
 
-/** Restore the excluded set to a captured list of raw entries (verbatim). */
-export async function restoreExcludedLibraries(
-    entries: ExcludedLibraryEntry[],
-): Promise<ExclusionStateResponse> {
-    return post('/beaver/test/excluded-libraries', {
-        action: 'set',
-        excluded_libraries: entries,
-    });
-}
-
-/** Drop the in-memory override; the instance reloads the saved profile's set. */
-export async function resetExcludedLibraries(): Promise<ExclusionStateResponse> {
-    return post('/beaver/test/excluded-libraries', { action: 'reset' });
+/** Remove only the fixture restrictions, including after a profile refresh. */
+export async function resetExcludedLibraries(): Promise<void> {
+    const state = await post<ExclusionStateResponse>('/beaver/test/excluded-libraries', { action: 'reset' });
+    if (!state.ok || state.test_excluded_library_ids?.length !== 0) {
+        throw new Error('Could not reset test library restrictions. Restart the disposable instance.');
+    }
 }
 
 // -------------------------------------------------------------------------

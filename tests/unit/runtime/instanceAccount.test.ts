@@ -604,6 +604,36 @@ describe("instance account ownership", () => {
         pending.resolve({});
         await write;
     });
+    it("waits for confirmation before opening a previously excluded library", async () => {
+        const saved = profile();
+        saved.profile.excluded_libraries = [{ type: "user" }];
+        mocks.profile.mockResolvedValueOnce(saved);
+        await load();
+        const response = deferred<any>();
+        mocks.exclusion.mockReturnValueOnce(response.promise);
+        const save = account.updateExcludedLibraries([]);
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        response.resolve({});
+        await save;
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
+    });
+    it("holds restrictions through a lost save reply and a stale in-flight profile read", async () => {
+        await load();
+        const response = deferred<any>();
+        const stale = deferred<any>();
+        mocks.exclusion.mockReturnValueOnce(response.promise);
+        mocks.profile.mockReturnValueOnce(stale.promise);
+        const save = account.updateExcludedLibraries([{ type: "user" }]);
+        const refresh = account.refresh();
+        response.reject(new Error("unknown outcome"));
+        await expect(save).rejects.toThrow("unknown outcome");
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        stale.resolve(profile());
+        await refresh;
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        await account.refresh(true);
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
+    });
     it("counts every revocation of library access, and nothing else", async () => {
         await load();
         const before = Zotero.Beaver.libraryRevocations ?? 0;
@@ -642,24 +672,58 @@ describe("instance account ownership", () => {
         afterEach(() => {
             vi.unstubAllEnvs();
         });
-        it("outlasts profile reads until it is dropped", async () => {
+        it("never widens saved scope and reset follows the latest profile even offline", async () => {
             await load();
+            account.setExcludedLibrariesForTesting([]);
             expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            account.setExcludedLibrariesForTesting([1]);
+            mocks.profile.mockResolvedValue(profile());
+            await account.refresh(true);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            expect(account.getSnapshot().data?.profile.excluded_libraries).toEqual([]);
+            mocks.profile.mockRejectedValue(new Error("offline"));
             account.setExcludedLibrariesForTesting([]);
             expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
-            await account.refresh(true);
-            expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
-            await account.clearExcludedLibrariesForTesting();
-            expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            expect(mocks.exclusion).not.toHaveBeenCalled();
         });
-        it("gives way to exclusions the user saves", async () => {
+        it("keeps a preference saved during a fixture after reset", async () => {
             mocks.profile.mockResolvedValue(profile());
             await load();
-            account.setExcludedLibrariesForTesting([]);
+            account.setExcludedLibrariesForTesting([1]);
+            expect(account.testPausedLibraryIds).toEqual([1]);
             mocks.profile.mockResolvedValue(savedExcluded());
             await account.updateExcludedLibraries([{ type: "user" }]);
+            expect(account.testPausedLibraryIds).toEqual([]);
+            account.setExcludedLibrariesForTesting([]);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        });
+        it("keeps unrelated groups usable and honors a new exclusion learned during a fixture", async () => {
+            const personal = Zotero.Libraries.getAll()[0];
+            vi.mocked(Zotero.Libraries.getAll).mockReturnValue([
+                personal,
+                ...[2, 3].map(libraryID => ({
+                    ...personal, libraryID, id: 100 + libraryID, libraryType: "group", isGroup: true,
+                })),
+            ] as any);
+            await load();
+            account.setExcludedLibrariesForTesting([2]);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([3]);
+            const next = savedExcluded();
+            next.profile.excluded_libraries.push({ type: "group", group_id: 103 });
+            mocks.profile.mockResolvedValue(next);
             await account.refresh(true);
             expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            account.setExcludedLibrariesForTesting([]);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([2]);
+            expect(mocks.exclusion).not.toHaveBeenCalled();
+        });
+        it("drops fixture restrictions on account replacement", async () => {
+            await load();
+            account.setExcludedLibrariesForTesting([1]);
+            mocks.profile.mockResolvedValue(profile("b"));
+            event("SIGNED_IN", session("b"));
+            await account.refresh();
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
         });
     });
     it("rejects concurrent settings writes and never rolls back into a different account", async () => {

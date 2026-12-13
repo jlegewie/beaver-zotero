@@ -86,6 +86,18 @@ describe("InstanceBackground", () => {
         await service.dispose();
         expect(mocks.stop).toHaveBeenCalledTimes(3);
     });
+    it("keeps real scope cleanup active during a fixture and purges newly saved exclusions", async () => {
+        const service = new InstanceBackground();
+        owner.account.testPausedLibraryIds = [1];
+        owner.searchableLibraryIds = [];
+        service.start(owner.account);
+        expect(mocks.cleanup).toHaveBeenCalledWith(snapshot.libraries, [1]);
+        owner.account.testPausedLibraryIds = [];
+        notify(snapshot);
+        expect(mocks.cleanup).toHaveBeenLastCalledWith(snapshot.libraries, []);
+        await service.dispose();
+    });
+
     it("revokes every lane synchronously when account access disappears", async () => {
         const service = new InstanceBackground();
         service.start(owner.account);

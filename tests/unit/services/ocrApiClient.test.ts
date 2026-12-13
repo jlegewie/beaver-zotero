@@ -12,7 +12,7 @@ describe('OcrApiClient.statusBatch', () => {
             .spyOn(client as any, 'get')
             .mockResolvedValue({ jobs: [] });
 
-        await client.statusBatch(['a1', 'b2', 'c3']);
+        await client.statusBatch(['a1', 'b2', 'c3'], vi.fn());
 
         expect(get).toHaveBeenCalledOnce();
         expect(get.mock.calls[0][0]).toBe(
@@ -26,7 +26,7 @@ describe('OcrApiClient.statusBatch', () => {
             .spyOn(client as any, 'get')
             .mockResolvedValue({ jobs: [] });
 
-        await client.statusBatch(['a/b', 'c&d']);
+        await client.statusBatch(['a/b', 'c&d'], vi.fn());
 
         expect(get.mock.calls[0][0]).toBe(
             '/api/v1/ocr/status/batch?job_ids=a%2Fb&job_ids=c%26d',
@@ -48,7 +48,7 @@ describe('OcrApiClient.reportOutcome', () => {
             page_count: 12,
             detail: 'page 0 width',
         };
-        await client.reportOutcome(report);
+        await client.reportOutcome(report, vi.fn());
 
         expect(post).toHaveBeenCalledOnce();
         expect(post.mock.calls[0][0]).toBe('/api/v1/ocr/outcome');
@@ -61,9 +61,10 @@ describe('OcrApiClient.requestOcr', () => {
     it.each([undefined, 'backfill', 'interactive'] as const)('sends semantic context %s with the content identity', async (context) => {
         const client = new OcrApiClient('https://api.test');
         const post = vi.spyOn(client as any, 'post').mockResolvedValue({ status: 'queued' });
-        await client.requestOcr('original-md5', 2, context);
+        const guard = vi.fn();
+        await client.requestOcr('original-md5', 2, context, false, guard);
         expect(post).toHaveBeenCalledWith('/api/v1/ocr/request', {
             file_hash: 'original-md5', page_count: 2, request_context: context ?? 'backfill',
-        });
+        }, { assertDispatch: guard });
     });
 });

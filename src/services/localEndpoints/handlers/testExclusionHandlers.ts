@@ -1,74 +1,31 @@
-/** Instance access diagnostics and temporary exclusion overrides for live tests. */
-
-import type { ExcludedLibrary } from '@beaver/agent-core/types/profile';
-import type { ZoteroLibrary } from '@beaver/agent-core/types/zotero';
-
-/** Snapshot of the derived exclusion state for assertions/restore. */
-function currentExclusionState() {
-    return {
-        excluded_libraries: Zotero.Beaver.account?.getSnapshot().data?.profile.excluded_libraries ?? [],
-        searchable_library_ids: Zotero.Beaver.searchableLibraryIds ?? [],
-        local_library_ids: (Zotero.Beaver.account?.getSnapshot().libraries ?? []).map((lib: ZoteroLibrary) => lib.library_id),
-    };
-}
-
-/** Map a numeric library id to its exclusion entry (`user` or `group:<id>`). */
-function libraryIdToExcludedEntry(libraryId: number): ExcludedLibrary | null {
-    const library = Zotero.Libraries?.get?.(libraryId);
-    if (!library) return null;
-    if (library.isGroup) return { type: 'group', group_id: (library as any).groupID };
-    return { type: 'user' };
-}
-
-/**
- * Dev-only: read or set the in-memory excluded-libraries set.
- *
- * `{ action: 'get' }` returns the current excluded entries plus the resulting
- * searchable/local library ids. `{ action: 'set', exclude_library_ids: [...] }`
- * (or `{ excluded_libraries: [...] }` for verbatim restore) overwrites the
- * instance account's temporary exclusion override, which profile reads keep
- * until `{ action: 'reset' }` drops it and reloads the saved profile. Nothing is
- * persisted to the backend.
- */
+/** Development fixtures can narrow library access without changing the profile. */
 export async function handleTestExcludedLibrariesHttpRequest(request: any) {
     const action = request?.action ?? 'get';
-    const profile = Zotero.Beaver.account?.getSnapshot().data;
-
-    if (action === 'get') {
-        return { ok: true, has_profile: !!profile, ...currentExclusionState() };
-    }
-
-    if (action === 'set') {
-        if (!profile) {
-            return {
-                ok: false,
-                has_profile: false,
-                error: 'No profile loaded; cannot set excluded libraries',
-            };
-        }
-
-        let entries: ExcludedLibrary[];
-        if (Array.isArray(request.excluded_libraries)) {
-            entries = request.excluded_libraries as ExcludedLibrary[];
-        } else if (Array.isArray(request.exclude_library_ids)) {
-            entries = (request.exclude_library_ids as number[])
-                .map(libraryIdToExcludedEntry)
-                .filter((entry): entry is ExcludedLibrary => entry !== null);
+    const account = Zotero.Beaver.account;
+    const snapshot = account?.getSnapshot();
+    const localIds = snapshot?.libraries.map(lib => lib.library_id) ?? [];
+    if (action !== 'get') {
+        if (!account || !snapshot?.data) return { ok: false, has_profile: false, error: 'No profile loaded' };
+        if (action === 'reset') {
+            account.setExcludedLibrariesForTesting([]);
+        } else if (action === 'set') {
+            const ids = request.exclude_library_ids;
+            if (!Array.isArray(ids) || !ids.length || !ids.every(id => localIds.includes(id))) {
+                return { ok: false, error: 'Provide one or more local fixture library IDs' };
+            }
+            account.setExcludedLibrariesForTesting(ids);
         } else {
-            return { ok: false, error: 'Provide exclude_library_ids or excluded_libraries' };
+            return { ok: false, error: 'Unknown action' };
         }
-
-        Zotero.Beaver.account!.setExcludedLibrariesForTesting(entries);
-        return { ok: true, has_profile: true, ...currentExclusionState() };
     }
-
-    if (action === 'reset') {
-        if (!profile) return { ok: false, has_profile: false, error: 'No profile loaded' };
-        await Zotero.Beaver.account!.clearExcludedLibrariesForTesting();
-        return { ok: true, has_profile: true, ...currentExclusionState() };
-    }
-
-    return { ok: false, error: `Unknown action: ${action}` };
+    return {
+        ok: true,
+        has_profile: !!snapshot?.data,
+        excluded_libraries: snapshot?.data?.profile.excluded_libraries ?? [],
+        test_excluded_library_ids: account?.getSnapshot().testExcludedLibraryIds ?? [],
+        searchable_library_ids: Zotero.Beaver.searchableLibraryIds ?? [],
+        local_library_ids: localIds,
+    };
 }
 
 /**

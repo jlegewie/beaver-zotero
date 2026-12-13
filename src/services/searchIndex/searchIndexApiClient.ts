@@ -84,11 +84,6 @@ export interface IndexDeleteResponse {
     results: IndexUntagResult[];
 }
 
-export interface IndexRefsResponse {
-    refs: Array<{ doc_hash: string; zotero_key: string }>;
-    next_cursor: string | null;
-}
-
 export interface IndexStatusResponse {
     namespace_exists: boolean;
     approx_row_count: number | null;
@@ -99,6 +94,13 @@ export interface IndexStatusResponse {
         pending: number;
         indexed_chunks: number;
     }>;
+}
+
+/** Authentication and compression can outlive a job's permission to send. */
+function dispatchGuard(cancelled: () => boolean): () => void {
+    return () => {
+        if (cancelled()) throw Object.assign(new Error('Index access changed'), { name: 'AbortError' });
+    };
 }
 
 export class SearchIndexApiClient extends ApiService {
@@ -116,16 +118,16 @@ export class SearchIndexApiClient extends ApiService {
         return request;
     }
 
-    verify(zoteroLocalId: string, refs: IndexDocumentRef[]): Promise<IndexVerifyResponse> {
+    verify(zoteroLocalId: string, refs: IndexDocumentRef[], cancelled: () => boolean): Promise<IndexVerifyResponse> {
         return this.post<IndexVerifyResponse>(`${SEARCH_INDEX_API_PREFIX}/verify`, {
             source: 'zotero_attachment', zotero_local_id: zoteroLocalId, refs,
-        });
+        }, { assertDispatch: dispatchGuard(cancelled) });
     }
 
-    upsertHash(request: IndexUpsertRequest): Promise<IndexUpsertResponse> {
+    upsertHash(request: IndexUpsertRequest, cancelled: () => boolean): Promise<IndexUpsertResponse> {
         return this.post<IndexUpsertResponse>(
             `${SEARCH_INDEX_API_PREFIX}/upsert`, request,
-            { timeoutMs: UPSERT_TIMEOUT_MS },
+            { timeoutMs: UPSERT_TIMEOUT_MS, assertDispatch: dispatchGuard(cancelled) },
         );
     }
 
@@ -136,70 +138,33 @@ export class SearchIndexApiClient extends ApiService {
      */
     async upsertPayload(
         request: IndexUpsertRequest,
-        options?: { compact?: boolean },
+        cancelled: () => boolean,
+        compact = false,
     ): Promise<IndexUpsertResponse> {
         const wireRequest = request.payload
             ? {
                 ...request,
-                payload: toBackendDocumentPayload(request.payload, { compact: options?.compact === true }),
+                payload: toBackendDocumentPayload(request.payload, { compact }),
             }
             : request;
         return await this.postRaw<IndexUpsertResponse>(
             `${SEARCH_INDEX_API_PREFIX}/upsert`,
             await gzipJsonValueChunked(wireRequest, UPSERT_GZIP_OPTIONS),
             { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
-            { timeoutMs: UPSERT_TIMEOUT_MS },
+            { timeoutMs: UPSERT_TIMEOUT_MS, assertDispatch: dispatchGuard(cancelled) },
         );
     }
 
     untag(
         zoteroLocalId: string,
         refs: IndexDocumentRef[],
+        cancelled: () => boolean,
     ): Promise<IndexDeleteResponse> {
         return this.post<IndexDeleteResponse>(`${SEARCH_INDEX_API_PREFIX}/delete`, {
             source: 'zotero_attachment',
             zotero_local_id: zoteroLocalId,
             refs,
-        });
-    }
-
-    listRefs(args: {
-        scopeRef: string;
-        zoteroLocalId: string;
-        cursor?: string | null;
-        limit?: number;
-    }): Promise<IndexRefsResponse> {
-        const query = new URLSearchParams({
-            source: 'zotero_attachment',
-            scope_ref: args.scopeRef,
-            zotero_local_id: args.zoteroLocalId,
-            limit: String(args.limit ?? 1000),
-        });
-        if (args.cursor) query.set('cursor', args.cursor);
-        return this.get<IndexRefsResponse>(`${SEARCH_INDEX_API_PREFIX}/refs?${query}`, { etagCache: true });
-    }
-
-    /**
-     * Follow the refs cursor to the end of a scope. An `isCancelled` callback
-     * stops between pages and returns the refs fetched so far.
-     */
-    async listAllRefs(args: {
-        scopeRef: string;
-        zoteroLocalId: string;
-        isCancelled?: () => boolean;
-    }): Promise<IndexRefsResponse['refs']> {
-        const refs: IndexRefsResponse['refs'] = [];
-        let cursor: string | null = null;
-        do {
-            const page = await this.listRefs({
-                scopeRef: args.scopeRef,
-                zoteroLocalId: args.zoteroLocalId,
-                cursor,
-            });
-            refs.push(...page.refs);
-            cursor = page.next_cursor;
-        } while (cursor && !args.isCancelled?.());
-        return refs;
+        }, { assertDispatch: dispatchGuard(cancelled) });
     }
 
     status(zoteroLocalId: string): Promise<IndexStatusResponse> {
