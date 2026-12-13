@@ -159,17 +159,20 @@ export async function extractPdfBytesAndCacheAsOriginalAttachment(
 
         let extracted: BeaverExtractResult;
         try {
+            // The needs-OCR heuristic judges whether a PDF has a usable text
+            // layer of its own. An OCR output is that layer, and a sparse,
+            // image-heavy scan read correctly can still fail the heuristic, so
+            // OCR outputs are judged only by whether they hold any text.
             extracted = await client.extract(
                 ocrBytes,
-                { mode, settings: { checkTextLayer: true } },
+                { mode, settings: { checkTextLayer: false } },
                 abortSignal,
             );
         } catch (error) {
-            if (isExtractionError(error) && error.code === ExtractionErrorCode.NO_TEXT_LAYER) {
-                // The OCR layer produced no usable text. Structured is the
-                // primary mode, so treat its absence as terminal for this engine.
-                // A later mode failing after structured succeeded is unexpected;
-                // surface it the same way so we don't cache a half-readable doc.
+            if (isExtractionError(error) && (
+                error.code === ExtractionErrorCode.NO_TEXT_LAYER
+                || error.code === ExtractionErrorCode.EMPTY_DOCUMENT
+            )) {
                 return { kind: 'no_text' };
             }
             if (abortSignal?.aborted) return { kind: 'aborted' };
@@ -177,6 +180,12 @@ export async function extractPdfBytesAndCacheAsOriginalAttachment(
             return { kind: 'error', message: `${mode}_extract_failed: ${message}` };
         }
         if (abortSignal?.aborted) return { kind: 'aborted' };
+
+        // The OCR layer produced no text. Structured is the primary mode, so
+        // its emptiness is terminal for this engine; an empty later mode is
+        // unexpected and treated the same, so a half-readable document is
+        // never cached.
+        if (!hasExtractedText(extracted)) return { kind: 'no_text' };
 
         // Page count and per-page box/rotation must match the original so
         // coordinate-based citations and highlights stay aligned.
@@ -220,6 +229,15 @@ export async function extractPdfBytesAndCacheAsOriginalAttachment(
 
     if (!await sourceStillMatches()) return { kind: 'source_changed' };
     return { kind: 'ok', pageCount: primaryPageCount ?? expectedPageCount ?? 0 };
+}
+
+/** Whether an extraction holds any non-whitespace text. */
+export function hasExtractedText(extracted: BeaverExtractResult): boolean {
+    if (extracted.mode === 'markdown') {
+        return extracted.document.pages.some((page) => page.markdown.trim().length > 0);
+    }
+    return extracted.document.pages.some((page) => page.items.some((item) =>
+        'text' in item && typeof item.text === 'string' && item.text.trim().length > 0));
 }
 
 /**

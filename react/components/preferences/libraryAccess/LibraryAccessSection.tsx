@@ -4,7 +4,7 @@ import { ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../../../src/utils/prefs';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
-import type { SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
+import type { LibraryKind, LibraryState, SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
     lookupFailure,
     lookupLibrary,
@@ -19,7 +19,7 @@ import InstitutionSearch from './InstitutionSearch';
 import LookupResult, { type LookupState } from './LookupResult';
 import ManualLinkSetup from './ManualLinkSetup';
 import { lookupView, optionView } from './lookupView';
-import { libraryLinkKind, libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
+import { libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
 import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 
 /**
@@ -31,15 +31,15 @@ import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 type ConnectStatus = 'idle' | 'connecting' | 'signing_in' | SignInOutcome;
 
 const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'> | 'unconfirmed_saml', string> = {
-    connecting: 'Sign in in the window if it asks. It closes when you\'re done.',
+    connecting: 'Sign in if prompted in the library window. It closes when you\'re done.',
     // From the import card, the window stays open afterwards to get the PDFs.
     signing_in: 'Signing in to your library in its window.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
     // A university sign-in's Connect opens Springer Nature's direct link, which didn't go to the university.
-    unconfirmed_saml: 'Springer Nature didn\'t send Beaver on to this university sign-in. Try again, or look up your institution again to pick another sign-in.',
-    not_enabled: 'Not connected: OpenAthens says this link isn\'t enabled for your institution. Check the link with your library.',
-    closed: 'Not connected yet: the window closed before sign-in finished.',
-    timed_out: 'Not connected yet: sign-in timed out.',
+    unconfirmed_saml: 'Your university sign-in didn\'t open. Select Connect to try again, or select Remove library to look up a different sign-in.',
+    not_enabled: 'OpenAthens disabled this library link. Check with your library or select Remove library to set up another link or VPN.',
+    closed: 'The window closed before sign-in finished. Select Connect to try again.',
+    timed_out: 'Sign-in timed out. Select Connect to try again.',
 };
 
 /** After this long, a lookup is searching the web: say it can take a while. */
@@ -65,9 +65,9 @@ const Attribution: React.FC<{ sources: InstitutionSource[] }> = ({ sources }) =>
 };
 
 /** What a library reached through the university's VPN means: nothing to connect, a reminder on the import card. */
-const VPN_TEXT = 'When a paper has no PDF, the import card asks you to connect to your VPN and try again. Beaver '
-    + 'can\'t connect the VPN for you or tell whether it\'s on. If PDFs still don\'t arrive, use your VPN\'s '
-    + 'full-tunnel option: many VPNs otherwise leave publishers\' sites out.';
+const VPN_TEXT = "Connect your university VPN, then get PDFs from the import card in your chat. "
+    + "Beaver can't connect the VPN for you or tell whether it's on.";
+const RETURN_TO_CHAT = 'Return to the import card in your chat to get the missing PDFs.';
 
 /**
  * The library that is set up: connected, saved but not signed in yet, or
@@ -76,17 +76,24 @@ const VPN_TEXT = 'When a paper has no PDF, the import card asks you to connect t
 const SavedLibrary: React.FC<{
     name: string;
     connected: boolean;
-    vpn: boolean;
+    state: LibraryState;
+    fromCard: boolean;
+    kind: LibraryKind | null;
     status: ConnectStatus;
     onConnect(): void;
     onRemove(): void;
-}> = ({ name, connected, vpn, status, onConnect, onRemove }) => {
+}> = ({ name, connected, state, fromCard, kind, status, onConnect, onRemove }) => {
     const prefix = String(getPref('libraryAccessLink') ?? '');
+    const vpn = kind === 'vpn';
     const connecting = status === 'connecting' || status === 'signing_in';
+    const active = connected && state === 'live';
+    const label = vpn ? 'VPN' : connecting ? 'Signing in…' : active ? 'Connected'
+        : !connected ? 'Not connected' : state === 'needs_sign_in' ? 'Sign-in required' : 'Library saved';
     const message = vpn ? VPN_TEXT
-        : status === 'idle' || status === 'signed_in' ? null
-        : status === 'unconfirmed' && libraryLinkKind(prefix) === 'saml' ? CONNECT_TEXT.unconfirmed_saml
-        : CONNECT_TEXT[status];
+        : status === 'unconfirmed' && kind === 'saml' ? CONNECT_TEXT.unconfirmed_saml
+        : status !== 'idle' && status !== 'signed_in' ? CONNECT_TEXT[status]
+        : active && fromCard ? RETURN_TO_CHAT
+        : connected && !active ? 'Use the import card in your chat to sign in when needed.' : null;
     return (
         <>
             <div className="library-access-saved">
@@ -94,23 +101,18 @@ const SavedLibrary: React.FC<{
                 <div className="display-flex flex-col gap-05 flex-1 min-w-0">
                     <div className="font-color-primary text-base font-medium truncate">{name}</div>
                     <div className="display-flex flex-row items-center gap-1 font-color-secondary text-sm min-w-0">
-                        {connected && !connecting && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
+                        {active && !connecting && <Icon icon={CheckmarkCircleIcon} className="font-color-green flex-shrink-0" />}
                         <span className="truncate">
                             {/* The import card signs in again with a connected library: the sign-in shows first. */}
-                            {vpn ? 'VPN' : connecting ? 'Signing in…' : connected ? 'Connected' : 'Not connected'}
+                            {label}
                             {prefix && !vpn ? ` · ${libraryLinkPlace(prefix)}` : ''}
                         </span>
                     </div>
                 </div>
                 <div className="display-flex flex-row items-center gap-2 flex-shrink-0">
-                    {connected ? (
-                        // Disconnecting would close the sign-in window under the user.
-                        <Button variant="outline" onClick={onRemove} disabled={connecting}>Disconnect</Button>
-                    ) : (
-                        <>
-                            <Button variant="ghost-secondary" onClick={onRemove} disabled={connecting}>Remove</Button>
-                            {!vpn && <Button variant="solid" onClick={onConnect} disabled={connecting}>Connect</Button>}
-                        </>
+                    <Button variant="ghost-secondary" onClick={onRemove} disabled={connecting}>Remove library</Button>
+                    {!connected && !vpn && status !== 'not_enabled' && (
+                        <Button variant="solid" onClick={onConnect} disabled={connecting}>Connect</Button>
                     )}
                 </div>
             </div>
@@ -144,7 +146,11 @@ const LibraryAccessSection: React.FC = () => {
     const [query, setQuery] = useState('');
     const [lookup, setLookup] = useState<LookupState>({ state: 'idle' });
     const [status, setStatus] = useState<ConnectStatus>('idle');
-    const [manualOpen, setManualOpen] = useState(false);
+    const [setup, setSetup] = useState<'link' | 'vpn' | null>(null);
+    const [vpnNameOverride, setVpnName] = useState<string | null>(null);
+    const match = lookup.state === 'done' && lookup.view.kind !== 'choose' ? lookup.view.name : null;
+    const vpnName = vpnNameOverride ?? match ?? query.trim();
+    const [fromCard, setFromCard] = useState(false);
     const suggestions = useInstitutionSuggestions(supported && !saved);
     const sectionRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -167,6 +173,7 @@ const LibraryAccessSection: React.FC = () => {
         const timers: number[] = [];
         const reveal = () => {
             if (!sectionRef.current || !takeLibrarySettingsFocus()) return;
+            setFromCard(true);
             if (inputRef.current && !inputRef.current.disabled) inputRef.current.focus();
             // The sections above it fill in as their data loads, pushing it
             // down: scroll to it again while they settle.
@@ -209,6 +216,7 @@ const LibraryAccessSection: React.FC = () => {
     };
 
     const changeQuery = (text: string) => {
+        setVpnName(null);
         setQuery(text);
         // The answer was for the text before: drop it, and any lookup still running.
         if (lookup.state !== 'idle') {
@@ -218,12 +226,12 @@ const LibraryAccessSection: React.FC = () => {
     };
 
     const pick = (institution: InstitutionEntry) => {
-        setQuery(institution.name);
+        changeQuery(institution.name);
         void runLookup(institution.name, institution.country);
     };
 
     const choose = (option: LibraryInstitutionMatch) => {
-        setQuery(option.institution_name);
+        changeQuery(option.institution_name);
         // An option without links may not have been searched yet: look it up on
         // its own. Without a country, that lookup would ask the same question again.
         if (!option.candidates.length && option.country) void runLookup(option.institution_name, option.country);
@@ -253,7 +261,8 @@ const LibraryAccessSection: React.FC = () => {
         setStatus('idle');
         setLookup({ state: 'idle' });
         setQuery('');
-        setManualOpen(false);
+        setSetup(null);
+        setVpnName(null);
     };
 
     const remove = () => {
@@ -261,8 +270,8 @@ const LibraryAccessSection: React.FC = () => {
         resetSetup();
     };
 
-    const chooseVpn = (name: string) => {
-        recovery()?.saveVpn(name);
+    const chooseVpn = () => {
+        recovery()?.saveVpn(vpnName.trim());
         resetSetup();
     };
 
@@ -278,7 +287,9 @@ const LibraryAccessSection: React.FC = () => {
                     <SavedLibrary
                         name={library.name ?? ''}
                         connected={library.connected}
-                        vpn={library.kind === 'vpn'}
+                        state={library.state}
+                        fromCard={fromCard}
+                        kind={library.kind}
                         status={shownStatus}
                         onConnect={reconnect}
                         onRemove={remove}
@@ -286,12 +297,6 @@ const LibraryAccessSection: React.FC = () => {
                 ) : (
                     <>
                         <div ref={bodyRef} className="library-access-body">
-                            <div className="display-flex flex-col gap-05">
-                                <div className="font-color-primary text-base font-medium">Find your library</div>
-                                <div className="font-color-secondary text-base">
-                                    Search for your university or institution, and Beaver finds its library link.
-                                </div>
-                            </div>
                             <InstitutionSearch
                                 value={query}
                                 onChange={changeQuery}
@@ -307,26 +312,55 @@ const LibraryAccessSection: React.FC = () => {
                                 disabled={connecting}
                                 onConnect={(prefix, name) => void connect(prefix, name)}
                                 onChoose={choose}
-                                onUseVpn={chooseVpn}
                             />
                         </div>
-                        <div className={`library-access-footer${manualOpen ? ' is-open' : ''}`}>
-                            <button
-                                type="button"
-                                className="library-access-disclosure text-sm"
-                                aria-expanded={manualOpen}
-                                onClick={() => setManualOpen((open) => !open)}
-                            >
-                                <Icon icon={ArrowRightIcon} />
-                                Set up manually with a library link
-                            </button>
-                            {manualOpen && (
+                        <div className={`library-access-footer${setup ? ' is-open' : ''}`}>
+                            <div className="display-flex flex-row flex-wrap gap-3">
+                                <button
+                                    type="button"
+                                    className="library-access-disclosure text-sm"
+                                    aria-expanded={setup === 'link'}
+                                    onClick={() => setSetup(setup === 'link' ? null : 'link')}
+                                >
+                                    <Icon icon={ArrowRightIcon} />
+                                    Set up manually with a library link
+                                </button>
+                                <button
+                                    type="button"
+                                    className="library-access-disclosure text-sm"
+                                    aria-expanded={setup === 'vpn'}
+                                    onClick={() => setSetup(setup === 'vpn' ? null : 'vpn')}
+                                >
+                                    <Icon icon={ArrowRightIcon} />
+                                    My university uses a VPN
+                                </button>
+                            </div>
+                            {setup === 'link' && (
                                 <ManualLinkSetup
                                     disabled={connecting}
                                     onConnect={(prefix, name) => void connect(prefix, name)}
-                                    offerVpn={lookup.state !== 'searching' && !(lookup.state === 'done' && lookup.view.kind === 'found')}
-                                    onUseVpn={chooseVpn}
                                 />
+                            )}
+                            {setup === 'vpn' && (
+                                <>
+                                    <div className="font-color-secondary text-sm">
+                                        Beaver can remind you to connect your VPN when a PDF is missing. Enter your university name to save this reminder.
+                                    </div>
+                                    <div className="display-flex flex-row items-center gap-2">
+                                        <input
+                                            type="text"
+                                            className="library-access-input preference-input text-base flex-1 min-w-0"
+                                            value={vpnName}
+                                            aria-label="University name for VPN"
+                                            placeholder="University name"
+                                            disabled={connecting}
+                                            onChange={(event) => setVpnName(event.target.value)}
+                                        />
+                                        <Button variant="outline" disabled={connecting || !vpnName.trim()} onClick={chooseVpn}>
+                                            Save VPN reminder
+                                        </Button>
+                                    </div>
+                                </>
                             )}
                         </div>
                     </>

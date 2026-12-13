@@ -1,7 +1,7 @@
 /*
  * The library's window (libraryWindow.xhtml): a banner over the library page.
  * Every slot keeps its place and size in every state; `data-mode` on the root
- * (working, attention, done, done_empty) only changes text and tone.
+ * (working, attention, done, partial, done_empty) only changes text and tone.
  */
 
 :root {
@@ -136,7 +136,7 @@
 }
 
 .bl-segment[data-state="failed"] {
-    background: var(--bl-failed);
+    background: repeating-linear-gradient(120deg, var(--bl-failed) 0 4px, var(--bl-track) 4px 6px);
 }
 
 .bl-segment[data-state="current"] {
@@ -223,6 +223,7 @@
 }
 
 :root[data-mode="working"] .bl-spinner,
+:root[data-mode="partial"] .bl-icon-attention,
 :root[data-mode="attention"] .bl-icon-attention,
 :root[data-mode="done"] .bl-icon-done,
 :root[data-mode="done_empty"] .bl-icon-none {

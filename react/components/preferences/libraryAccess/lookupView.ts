@@ -92,7 +92,8 @@ function signInChoices(candidates: LibraryLinkCandidate[]): SignInChoice[] {
         if (candidate.kind !== 'saml' || typeof candidate.entity_id !== 'string' || !Array.isArray(candidate.sso_hosts)) return [];
         const prefix = samlLink({ entityId: candidate.entity_id, ssoHosts: candidate.sso_hosts.filter((host) => typeof host === 'string') });
         if (!prefix) return [];
-        return [{ prefix, name: candidate.display_name?.trim() || libraryLinkPlace(prefix), place: libraryLinkPlace(prefix) }];
+        const place = libraryLinkPlace(prefix);
+        return [{ prefix, name: candidate.display_name?.trim() || place, place }];
     });
 }
 

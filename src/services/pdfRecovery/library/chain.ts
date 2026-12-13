@@ -30,7 +30,7 @@
  */
 
 import { parseSamlLink, type LibraryLinkKind } from './link';
-import { SAML_PUBLISHER_BASES } from './saml';
+import { SAML_PUBLISHER_BASES, SAML_PUBLISHERS } from './saml';
 
 export type ChainPhase = 'before' | 'service' | 'idp' | 'returned';
 
@@ -285,6 +285,7 @@ export class RedirectChain {
     private seen = new Map<string, number>();
     private count = 0;
     private last: string | null = null;
+    private pdfHosts: readonly string[] = [];
     /** The chain went through the library's sign-in service. */
     enteredService = false;
     /** An EZproxy server started a session in this chain: it set its session cookie. */
@@ -323,17 +324,15 @@ export class RedirectChain {
      * are known from its link, so this holds before any request is sent, also
      * for a form the proxy's own page submits.
      *
-     * A university sign-in is never contacted either: its IdP's hosts, from any
-     * page or form, and, until the publisher has the browser back, any page
-     * (`topLevel`) off the publisher's side, as `samlPhase` reads it. The
-     * publisher's own pages still load what they need from elsewhere. After
-     * that, a page off the publisher's side is cancelled when it answers
-     * (`samlPhase`): its PDF may come from another host.
+     * Block a university's sign-in hosts on every request. A top-level
+     * redirect can go to an unlisted sign-in host even after the article
+     * loads. Only allow known off-site PDF delivery on the return trip.
      */
     blocksRequest(host: string, topLevel = false): boolean {
         if (this.gateway.kind === 'saml') {
             if (this.gateway.isServiceHost(host)) return true;
-            return topLevel && this.phase !== 'returned' && !this.gateway.isPublisherSide?.(host);
+            if (!topLevel || this.gateway.isPublisherSide?.(host)) return false;
+            return this.phase !== 'returned' || !this.pdfHosts.includes(host);
         }
         if (this.gateway.kind !== 'ezproxy' || this.sessionStarted) return false;
         // From the link's first request, until the proxy hands over or the link leaves it for the paper's site.
@@ -346,8 +345,11 @@ export class RedirectChain {
      * already (its own session skipped the university), so what it loads next
      * (a PDF on another host) is its own. A university sign-in only.
      */
-    reachedArticle(): void {
-        if (this.gateway.kind === 'saml' && this.phase !== 'idp') this.phase = 'returned';
+    reachedArticle(url = this.last): void {
+        if (this.gateway.kind !== 'saml' || this.phase === 'idp') return;
+        this.phase = 'returned';
+        const host = url && hostOf(url);
+        this.pdfHosts = Object.values(SAML_PUBLISHERS).find((publisher) => host && publisher.articleHost(host))?.pdfHosts ?? [];
     }
 
     /** Whether `url` loaded as a document in this chain. */

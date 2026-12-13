@@ -33,6 +33,17 @@ const NOUNS: Record<Group, [string, string]> = {
     table: ["table", "tables"],
 };
 
+/**
+ * The one kind of card the thread waits on ("question", "approval" for an
+ * action or a batch, "table"), or null when it waits on several kinds or on
+ * one this client does not know.
+ */
+export function awaitingInputGroup(awaiting: AwaitingInput): Group | null {
+    const groups = new Set(Object.keys(awaiting).map((kind) => GROUP_OF_KIND[kind]));
+    if (groups.size !== 1) return null;
+    return [...groups][0] ?? null;
+}
+
 function count(n: number, group: Group): string {
     const [one, many] = NOUNS[group];
     return `${n} ${n === 1 ? one : many}`;

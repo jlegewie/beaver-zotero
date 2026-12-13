@@ -259,12 +259,12 @@ describe('handleZoteroAttachmentImageRequest', () => {
     });
 
     it('returns file_too_large for oversized local files', async () => {
-        setupZoteroEnv({ fileSizeBytes: 200 * 1024 * 1024 });
+        setupZoteroEnv({ fileSizeBytes: 250 * 1024 * 1024 });
 
         const response = await handleZoteroAttachmentImageRequest(baseRequest() as any);
 
         expect(response.error_code).toBe('file_too_large');
-        expect(response.error).toContain('200.0MB');
+        expect(response.error).toContain('250.0MB');
     });
 
     it('returns download_failed when the remote download throws', async () => {

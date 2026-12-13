@@ -21,6 +21,7 @@ import {
     normalizeUndoComparisonHtml,
 } from '../../utils/editNotePositionLookup';
 import { findRangeByContexts } from '../../utils/editNoteRawPosition';
+import { findSavedListInsertion, isListItemsOnly } from '../../utils/editNoteMatcher';
 import {
     resolveItemReference,
 } from '../../utils/libraryIdentity';
@@ -785,8 +786,9 @@ export async function executeEditNoteBatchAction(
 /**
  * Replay one `EditNoteBatchUndoRecord` against `strippedHtml`, returning the
  * updated HTML. Returns `strippedHtml` unchanged when the record is already
- * undone (idempotent retry). Throws when the recorded fragment/context can no
- * longer be located by any fallback.
+ * undone. Refuse a missing list insertion alongside a deletion, since that
+ * deletion may have been replayed against an already-restored note. Throw
+ * if the recorded fragment or its location cannot be verified.
  *
  * Dispatch (derived purely from the record's own fields, no proposed_data
  * needed):
@@ -803,6 +805,7 @@ export async function executeEditNoteBatchAction(
  *                                        with an empty new_string): locate the
  *                                        seam via before/after context and
  *                                        reinsert `undo_old_html`.
+ *   - inserted list items              → require both adjacent list neighbors.
  *   - otherwise                        → str_replace / insert_after /
  *                                        insert_before / append: locate
  *                                        `undo_new_html` (exact → entity-decode
@@ -815,6 +818,8 @@ function applyBatchUndoRecord(
     strippedHtml: string,
     record: EditNoteBatchUndoRecord,
     libraryId: number,
+    hasDeletion: boolean,
+    citationItems: ReturnType<typeof extractDataCitationItems>,
 ): string {
     const operation = record.operation ?? 'str_replace';
     const undoOldHtml = record.undo_old_html ?? '';
@@ -868,6 +873,22 @@ function applyBatchUndoRecord(
         }
         logger(`undoEditNoteBatchAction: restored ${occCtxs.length} replace_all occurrence(s) via contexts for edit ${record.index}`, 1);
         return restored;
+    }
+
+    // A saved list item can acquire newlines just inside its tags. A text-only
+    // fallback could discard formatting the user added to that item.
+    if ((operation === 'insert_after' || operation === 'insert_before')
+        && !undoOldHtml && isListItemsOnly(undoNewHtml)) {
+        const before = record.undo_before_context ?? '';
+        const after = record.undo_after_context ?? '';
+        const range = findSavedListInsertion(strippedHtml, undoNewHtml, before, after, operation, citationItems);
+        if (range && range !== 'already-undone') {
+            return strippedHtml.slice(0, range.start) + strippedHtml.slice(range.end);
+        }
+        // A deletion may have just replayed against a missing sibling. Never
+        // commit that speculative restore if the insertion is already absent.
+        if (range === 'already-undone' && !hasDeletion) return strippedHtml;
+        throw new Error(`Cannot undo edit ${record.index}: the inserted list items could not be uniquely located.`);
     }
 
     // ── deletion + single-occurrence: replay through the shared restore chain ──
@@ -943,12 +964,15 @@ export async function undoEditNoteBatchAction(action: AgentAction): Promise<void
 
     const currentHtml = getLatestNoteHtml(item);
     const existingCitationCache = extractDataCitationItems(currentHtml);
-    let strippedHtml = stripDataCitationItems(currentHtml);
+    const original = stripDataCitationItems(currentHtml);
+    let strippedHtml = original;
 
     // Replay undo records in reverse request order against the evolving HTML.
+    const hasDeletion = undoRecords.some(record => record.undo_new_html === '');
     for (const record of [...undoRecords].reverse()) {
-        strippedHtml = applyBatchUndoRecord(strippedHtml, record, library_id);
+        strippedHtml = applyBatchUndoRecord(strippedHtml, record, library_id, hasDeletion, existingCitationCache);
     }
+    if (strippedHtml === original) return;
 
     // Rebuild data-citation-items, preserving the pre-undo itemData so
     // citations to foreign/unresolved URIs don't lose their labels.

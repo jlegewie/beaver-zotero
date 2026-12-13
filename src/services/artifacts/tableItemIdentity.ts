@@ -232,10 +232,14 @@ export function isTableAttachment(item: Zotero.Item | null | undefined): boolean
  * {@link isTableAttachment} for an item from a lazy path (a Notifier event, a
  * queued job): loads `itemData` first when the item has a table's shape, so
  * an unloaded table is not mistaken for an ordinary snapshot.
+ *
+ * Loads through `Zotero.Items.loadDataTypes`, which skips fields already
+ * loaded: `item.loadDataType` always reloads them from the database and
+ * drops the item's unsaved field changes.
  */
 export async function loadIsTableAttachment(item: Zotero.Item): Promise<boolean> {
     if (!hasTableShape(item)) return false;
-    await item.loadDataType('itemData');
+    await Zotero.Items.loadDataTypes([item], ['itemData']);
     return isTableAttachment(item);
 }
 

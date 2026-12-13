@@ -158,13 +158,13 @@ describe('pdfRecoveryCardModel', () => {
             [paper('A', false), paper('B'), paper('C'), paper('W', true, 'onlinelibrary.wiley.com')],
             { ...job('downloading', []), items },
         )!;
-        expect(model).toMatchObject({ text: 'Getting PDFs (0 of 1)', progress: { done: 0, total: 1 } });
+        expect(model).toMatchObject({ text: 'Getting PDFs (0 of 1 checked)', progress: { done: 0, total: 1 } });
         expect(model.rows.map((row) => row.paper.itemKey)).toEqual(['A', 'B', 'C', 'W']);
     });
 
     it('gives each paper its PDF state while downloading, and no row its own button', () => {
         const model = pdfRecoveryCardModel([paper('A'), paper('B'), paper('C')], job('downloading', ['added', 'downloading', 'waiting']))!;
-        expect(model).toMatchObject({ state: 'downloading', text: 'Getting PDFs (1 of 3)', progress: { done: 1, total: 3 } });
+        expect(model).toMatchObject({ state: 'downloading', text: 'Getting PDFs (1 of 3 checked)', progress: { done: 1, total: 3 } });
         expect([...paperPdfStates(model).values()].map((state) => state.state)).toEqual(['added', 'downloading', 'waiting']);
         const failing = pdfRecoveryCardModel([paper('A')], job('downloading', ['failed', 'downloading']))!;
         expect(paperPdfStates(failing).get('1-A')).toMatchObject({ state: 'failed', actionable: false });
@@ -201,8 +201,10 @@ describe('the line under a collapsed import card', () => {
     it('offers the sites first, and the library prompt once their job has ended', () => {
         const offer = pdfRecoveryCardModel([paper('A')], null);
         expect(importCardLine(offer, 2)).toBe('tray');
+        expect(importCardLine(offer, 2, true)).toBe('connect');
         const running = pdfRecoveryCardModel([paper('A')], job('downloading', ['downloading']));
         expect(importCardLine(running, 2)).toBe('tray');
+        expect(importCardLine(running, 2, true)).toBe('tray');
         // A site PDF failed: the prompt takes the line; the row keeps its own Try again.
         const failed = pdfRecoveryCardModel([paper('A')], job('done', ['failed']));
         expect(importCardLine(failed, 2)).toBe('connect');
@@ -318,18 +320,31 @@ describe("the card's library papers", () => {
 
     it('offers the papers through the library, with a sign-in when it needs one', () => {
         expect(pdfRecoveryCardModel([libPaper('A'), libPaper('B')], null, live)).toMatchObject({
-            state: 'offer', text: 'Get 2 PDFs through Harvard Library', button: 'get',
+            state: 'offer', text: 'Try Harvard Library for 2 papers', button: 'get',
         });
         expect(pdfRecoveryCardModel([libPaper('A')], null, signedOut)).toMatchObject({
-            state: 'offer', text: '1 PDF may be available through Harvard Library', button: 'sign_in',
+            state: 'offer', text: 'Try Harvard Library for 1 paper', button: 'sign_in',
         });
         expect(pdfRecoveryCardModel([libPaper('A')], null, { ...live, state: 'unknown' })).toMatchObject({ button: 'sign_in' });
+    });
+
+    it('asks for a publisher sign-in even when another publisher is live', () => {
+        const papers = [libPaper('A', { waiting: false, outcome: 'needs_sign_in' })];
+        expect(pdfRecoveryCardModel(papers, null, live)).toMatchObject({ button: 'sign_in' });
+        expect(pdfRecoveryCardModel(papers, job('done', ['failed'], {}, ['library']), live)).toMatchObject({ button: 'sign_in' });
     });
 
     it('offers sites and the library together with one Get button', () => {
         expect(pdfRecoveryCardModel([paper('S'), libPaper('A')], null, signedOut)).toMatchObject({
             state: 'offer', text: 'ScienceDirect blocked 1 PDF · 1 through Harvard Library', button: 'get',
         });
+    });
+
+    it('labels the full batch when a site retry accompanies a library sign-in', () => {
+        const interrupted = job('interrupted', ['waiting', 'failed'], {}, ['library', SD]);
+        const model = pdfRecoveryCardModel([libPaper('A'), paper('B')], interrupted, signedOut);
+        expect(model).toMatchObject({ text: 'Try Harvard Library for 1 paper · no PDF for 1', button: 'get' });
+        expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['A', 'B']);
     });
 
     it('says so when the sign-in timed out', () => {
@@ -340,23 +355,23 @@ describe("the card's library papers", () => {
     it('asks the user to sign in in the window, then counts downloads through the library', () => {
         const checking = { host: 'library', name: 'Harvard Library', index: 1, count: 1, signIn: true };
         expect(pdfRecoveryCardModel([libPaper('A')], job('checking', ['waiting'], { checking }, ['library']), signedOut))
-            .toMatchObject({ state: 'checking', text: 'Sign in in the window if it asks. Beaver then gets the PDFs.' });
+            .toMatchObject({ state: 'checking', text: 'Sign in if prompted. Beaver will then look for the PDFs.' });
         expect(pdfRecoveryCardModel([libPaper('A'), libPaper('B')], job('downloading', ['added', 'downloading'], {}, ['library', 'library']), live))
-            .toMatchObject({ state: 'downloading', text: 'Getting PDFs through Harvard Library (1 of 2)' });
+            .toMatchObject({ state: 'downloading', text: 'Getting PDFs through Harvard Library (1 of 2 checked)' });
     });
 
     it('counts the papers the library window downloads', () => {
         const checking = { host: 'library', name: 'Harvard Library', index: 1, count: 1, downloads: true };
         const papers = [libPaper('A'), libPaper('B'), libPaper('C')];
         expect(pdfRecoveryCardModel(papers, job('checking', ['added', 'failed', 'downloading'], { checking }, ['library', 'library', 'library']), live))
-            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (2 of 3)', progress: { done: 2, total: 3 } });
+            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (2 of 3 checked)', progress: { done: 2, total: 3 } });
     });
 
     it('counts only the library papers while its window downloads in a batch with a site', () => {
         const checking = { host: 'library', name: 'Harvard Library', index: 2, count: 2, downloads: true };
         const mixed = job('checking', ['added', 'added', 'downloading'], { checking }, ['onlinelibrary.wiley.com', 'library', 'library']);
         expect(pdfRecoveryCardModel([paper('A', true, 'onlinelibrary.wiley.com'), libPaper('B'), libPaper('C')], mixed, live))
-            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (1 of 2)', progress: { done: 1, total: 2 } });
+            .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (1 of 2 checked)', progress: { done: 1, total: 2 } });
     });
 
     it("says when Beaver's daily limit for the library kept papers from being tried", () => {
@@ -381,10 +396,10 @@ describe("the card's library papers", () => {
         expect(paperPdfStates(model).get('1-B')).toMatchObject({ state: 'library_ended', actionable: true });
     });
 
-    it('keeps the row of a paper the limit stopped while a site still offers PDFs', () => {
+    it.each(['failed','waiting'] as const)('keeps the %s paper stopped by the limit when a site still offers PDFs', (state) => {
         // The job had both: the library's window was refused A at the limit; B still waits on its site's check.
         const limited = libPaper('A', { outcome: 'daily_limit', waiting: false }, false);
-        const model = pdfRecoveryCardModel([limited, paper('B')], job('interrupted', ['failed', 'waiting'], {}, ['library', SD]), live)!;
+        const model = pdfRecoveryCardModel([limited, paper('B')], job('interrupted', [state, 'waiting'], {}, ['library', SD]), live)!;
         expect(model).toMatchObject({ state: 'offer', text: 'ScienceDirect blocked 1 PDF', button: 'get' });
         expect(model.fetch?.map((p) => p.itemKey)).toEqual(['B']);
         expect(paperPdfStates(model).get('1-A')).toMatchObject({ state: 'library_ended' });
@@ -398,6 +413,23 @@ describe("the card's library papers", () => {
         const states = paperPdfStates(model);
         expect(states.get('1-W')).toMatchObject({ state: 'library_waiting', actionable: false });
         expect(states.get('1-E')).toMatchObject({ state: 'library_ended', actionable: true });
+    });
+
+    it('keeps a disabled library out of retries, including completed jobs', () => {
+        expect(pdfRecoveryCardModel([], job('done', ['failed'], {}, ['library']), signedOut)).toBeNull();
+    });
+
+    it('keeps the site retry available without implying that every paper needs library sign-in', () => {
+        const model = pdfRecoveryCardModel([libPaper('A'), paper('B')], job('done', ['failed', 'failed'], {}, ['library', SD]), signedOut);
+        expect(model?.button).toBe('retry');
+        expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['A', 'B']);
+    });
+
+    it('only retries eligible papers when the library reaches its limit', () => {
+        const limited = libPaper('A', { outcome: 'daily_limit', waiting: false }, false);
+        const other = paper('B');
+        const model = pdfRecoveryCardModel([limited, other], job('done', ['failed', 'failed'], {}, ['library', SD]), live);
+        expect(model).toMatchObject({ text: expect.stringContaining('retry the other sites'), button: 'retry', fetch: [other] });
     });
 
     it('takes a failed import with no recovery site through a connected library only', () => {
@@ -415,9 +447,9 @@ describe("the card's papers through a VPN", () => {
     const vpnPaper = (itemKey: string, needsPdf = true): PdfRecoveryPaper => ({ ...paper(itemKey, needsPdf, 'library'), hasPdf: !needsPdf });
     const vpn = { name: 'Humboldt-Universität zu Berlin', state: 'unknown' as const, vpn: true };
 
-    it('asks the user to connect the VPN, then try again', () => {
+    it('asks the user to connect the VPN before getting PDFs', () => {
         const model = pdfRecoveryCardModel([vpnPaper('A'), vpnPaper('B')], null, vpn);
-        expect(model).toMatchObject({ state: 'offer', text: VPN_HINT, button: 'retry' });
+        expect(model).toMatchObject({ state: 'offer', text: VPN_HINT, button: 'get' });
         expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['A', 'B']);
         // Never a sign-in, and no library name in the line.
         expect(model?.text).not.toContain('Humboldt');
@@ -429,21 +461,28 @@ describe("the card's papers through a VPN", () => {
         });
     });
 
-    it("keeps a failed site paper out of the VPN's Try again", () => {
+    it('keeps the VPN instruction when the only library paper is a retry', () => {
+        const earlier = job('done', ['failed', 'failed'], {}, ['library', SD]);
+        const model = pdfRecoveryCardModel([vpnPaper('A'), paper('B'), paper('C')], earlier, vpn);
+        expect(model?.text).toBe(`ScienceDirect blocked 1 PDF · no PDF for 2. ${VPN_HINT}`);
+        expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['C', 'A', 'B']);
+    });
+
+    it("keeps a failed site paper out of the VPN's Get PDFs", () => {
         const earlier = job('done', ['failed'], {}, [SD]);
         const model = pdfRecoveryCardModel([paper('A'), vpnPaper('B')], earlier, vpn);
-        expect(model).toMatchObject({ state: 'offer', text: VPN_HINT, button: 'retry' });
+        expect(model).toMatchObject({ state: 'offer', text: VPN_HINT, button: 'get' });
         expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['B']);
     });
 
     it('counts a retry without naming the library', () => {
         expect(pdfRecoveryCardModel([vpnPaper('A'), vpnPaper('B')], job('downloading', ['added', 'downloading'], {}, ['library', 'library']), vpn))
-            .toMatchObject({ state: 'downloading', text: 'Getting PDFs (1 of 2)' });
+            .toMatchObject({ state: 'downloading', text: 'Getting PDFs (1 of 2 checked)' });
     });
 
     it('points to the full-tunnel option after a retry that got no PDF, with Try again', () => {
         const model = pdfRecoveryCardModel([vpnPaper('A'), vpnPaper('B', false)], job('done', ['failed', 'added'], {}, ['library', 'library']), vpn);
-        expect(model).toMatchObject({ state: 'done', text: `No PDF for 1 paper. ${VPN_FULL_TUNNEL_HINT}`, button: 'retry' });
+        expect(model).toMatchObject({ state: 'done', text: VPN_FULL_TUNNEL_HINT, button: 'retry' });
         expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['A']);
     });
 

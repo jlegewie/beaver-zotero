@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import {
     accountGenerationAtom,
-    hasOcrAccessAtom,
     hasSearchIndexAccessAtom,
 } from "../atoms/profile";
 import { backgroundProcessingStatusAtom } from "../atoms/backgroundProcessing";
@@ -26,7 +25,6 @@ export function useBackgroundProcessingStatus(
 ): () => Promise<void> {
     const accountGeneration = useAtomValue(accountGenerationAtom);
     const hasSearchAccess = useAtomValue(hasSearchIndexAccessAtom);
-    const hasOcrAccess = useAtomValue(hasOcrAccessAtom);
     const setStatus = useSetAtom(backgroundProcessingStatusAtom);
     const visible = useDocumentVisible(useSurfaceWindow().document);
     const generation = useRef(0);
@@ -114,7 +112,6 @@ export function useBackgroundProcessingStatus(
         return request.promise;
     }, [
         accountGeneration,
-        hasOcrAccess,
         hasSearchAccess,
         options.includeFailures,
         setStatus,

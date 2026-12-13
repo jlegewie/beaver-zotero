@@ -155,10 +155,15 @@ export function getToolResultLabelSuffix(
     const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
     switch (view.view_type) {
         case 'item_list': {
-            const n = view.items.length;
+            // A row the tool failed on (a missing file, an unreadable page) is
+            // listed but was not read, so it does not count.
+            const n = view.items.filter((row) => !('status' in row && row.status === 'error')).length;
             // The passage finder's rows are the documents it read, not passages.
-            const noun = toolName === 'find_highlight_passages' ? 'document' : 'result';
-            return n ? ` (${plural(n, noun)})` : null;
+            if (toolName === 'find_highlight_passages') {
+                if (n) return ` (${plural(n, 'document')})`;
+                return view.items.length ? ' (no documents read)' : null;
+            }
+            return n ? ` (${plural(n, 'result')})` : null;
         }
         case 'collection_list': {
             const n = view.total_count;

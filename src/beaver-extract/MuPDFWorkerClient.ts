@@ -35,6 +35,7 @@ import {
     type OCRDetectionResult,
     type PDFSearchOptions,
     type PDFSearchResult,
+    type DocumentNotResidentErrorName,
 } from "@beaver/agent-core/extract/types";
 import type {
     BeaverExtractResult,
@@ -76,6 +77,27 @@ const COMPILED_WASM_WAIT_MS = 5_000;
 const WARMUP_WAIT_MS = 10_000;
 
 export type ProactiveRecycleReason = "heap_limit" | "data_operation_limit";
+
+/**
+ * Buffers whose owners promised not to overwrite them (`markPdfBytesFixed`).
+ * Only these are referred to by a worker's resident key; any other buffer is
+ * sent whole on every op. Each bundle has its own copy of this set, so a mark
+ * made through another bundle's copy only means the bytes are sent whole.
+ */
+const fixedPdfBuffers = new WeakSet<object>();
+
+/**
+ * Declare that the buffer behind `bytes` will not be modified while the
+ * caller holds it, so later worker ops on it can refer to the document the
+ * worker already holds open instead of receiving the bytes again. The mark
+ * covers every view of that buffer. Mark it before its first worker op, and
+ * only for a buffer you created (for example an `IOUtils.read` result) and
+ * never write to.
+ */
+export function markPdfBytesFixed<T extends Uint8Array | ArrayBuffer>(bytes: T): T {
+    fixedPdfBuffers.add(ArrayBuffer.isView(bytes) ? bytes.buffer : bytes);
+    return bytes;
+}
 
 function defaultIdleTimeoutForSlot(name: PDFWorkerSlotName): number {
     return name === "background"
@@ -264,6 +286,8 @@ interface PendingEntry {
     postedAt?: number;
     /** Epoch-ms when the client accepted this operation. */
     startedAt: number;
+    /** Args with the bytes, kept while a resident reference stood in for them. */
+    argsWithBytes?: Record<string, unknown>;
 }
 
 interface StartupEntry {
@@ -317,6 +341,8 @@ interface WorkerSuccessReply {
     startedAt?: number;
     /** Time the worker spent on the op, ms. */
     opMs?: number;
+    /** Key the worker holds the op's PDF open under, if it does. */
+    residentKey?: string;
 }
 
 interface WorkerFailureReply {
@@ -326,6 +352,7 @@ interface WorkerFailureReply {
     heapBytes?: number | null;
     startedAt?: number;
     opMs?: number;
+    residentKey?: string;
 }
 
 /**
@@ -365,6 +392,7 @@ export type WorkerState = "starting" | "first_extract" | "warmed" | "warm";
 /** When the work queue admitted each timed op (for `WorkerCallTiming.startMs`). */
 const admittedAt = new WeakMap<WorkerCallTiming, number>();
 
+const DOCUMENT_NOT_RESIDENT_ERROR_NAME: DocumentNotResidentErrorName = "DocumentNotResidentError";
 /** Ops that run a document extraction (for `WorkerCallTiming.workerState`). */
 const EXTRACTION_OPS: ReadonlySet<string> = new Set(["extract", "extractSerialized", "structuredExtractWithDebug"]);
 
@@ -410,6 +438,10 @@ export interface MuPDFWorkerStats {
     disposed: boolean;
     spawnCount: number;
     retryCount: number;
+    /** Ops sent with a resident reference in place of the PDF bytes. */
+    residentRefCount: number;
+    /** Resident references the worker no longer held (the bytes were resent). */
+    residentRefMissCount: number;
     consecutiveStartFailures: number;
     pendingCount: number;
     queuedCount: number;
@@ -552,6 +584,8 @@ export class MuPDFWorkerClient {
      */
     private spawnCount = 0;
     private retryCount = 0;
+    private residentRefCount = 0;
+    private residentRefMissCount = 0;
     /**
      * Consecutive worker start-phase failures (module load / configure
      * handshake) since the last successful handshake.
@@ -590,6 +624,16 @@ export class MuPDFWorkerClient {
     // Populated only after a fatal reply so healthy dispatch never walks a
     // whole PDF on the UI thread before posting work to the worker.
     private pdfDigestCache = new WeakMap<object, Map<string, string>>();
+    /**
+     * PDFs each worker holds open: worker → caller's buffer → view
+     * (`getPdfViewKey`) → the worker's key. Each byte copy sent to the worker
+     * costs as much memory as the file (the message clone, then the worker's
+     * digest input), so an op on bytes the worker already holds sends the
+     * key instead. Holds only buffers marked with `markPdfBytesFixed`.
+     * Keying by worker makes a recycled or respawned worker get the bytes
+     * again.
+     */
+    private residentPdfs = new WeakMap<Worker, WeakMap<object, Map<string, string>>>();
 
     /**
      * Timer implementation snapshotted at construction (host-injected
@@ -1708,6 +1752,24 @@ export class MuPDFWorkerClient {
             );
             return;
         }
+        const pdfBytes = entry.fatalCandidate?.bytes;
+        if (pdfBytes && fixedPdfBuffers.has(pdfBytes.buffer)) {
+            this.recordResidentPdf(worker, pdfBytes, reply.residentKey);
+        }
+        if (
+            !reply.ok
+            && reply.error?.name === DOCUMENT_NOT_RESIDENT_ERROR_NAME
+            && entry.argsWithBytes
+        ) {
+            // The worker dropped the document since it last reported it
+            // (TTL, eviction): resend the same op with its bytes. The entry
+            // stays pending, so its lease, abort and accounting carry over.
+            this.residentRefMissCount++;
+            const args = entry.argsWithBytes;
+            entry.argsWithBytes = undefined;
+            this.postOp(worker, { id: reply.id, op: entry.op, args }, entry.reject);
+            return;
+        }
         this.deletePending(reply.id);
         if (entry.timing) {
             if (typeof reply.startedAt === "number" && entry.postedAt !== undefined) {
@@ -2046,6 +2108,10 @@ export class MuPDFWorkerClient {
         }
         if (EXTRACTION_OPS.has(op)) this.extractionDispatches.set(worker, extractions + 1);
         const id = this.nextId++;
+        const pdfBytes = fatalCandidate?.bytes;
+        const residentKey = pdfBytes ? this.residentKeyFor(worker, pdfBytes) : undefined;
+        const sentArgs = residentKey ? { ...args, pdfData: { residentKey } } : args;
+        if (residentKey) this.residentRefCount++;
 
         return new Promise<T>((resolve, reject) => {
             let settled = false;
@@ -2085,6 +2151,7 @@ export class MuPDFWorkerClient {
                     op,
                     fatalCandidate: fatalCandidate ?? undefined,
                     timing,
+                    argsWithBytes: residentKey ? args : undefined,
                 },
                 startedAt,
             );
@@ -2093,23 +2160,61 @@ export class MuPDFWorkerClient {
                 rejectWithCleanup(new WorkerAbortError());
                 return;
             }
-            try {
-                this.clearIdleTimer();
-                if (timing) {
-                    const postedAt = Date.now();
-                    const entry = this.pending.get(id);
-                    if (entry) entry.postedAt = postedAt;
-                    timing.startMs = postedAt - (admittedAt.get(timing) ?? postedAt);
-                }
-                worker.postMessage({ id, op, args });
-            } catch (e) {
-                this.deletePending(id);
-                this.markStale(
-                    `postMessage threw: ${e instanceof Error ? e.message : String(e)}`,
-                );
-                rejectWithCleanup(new StaleWorkerError("postMessage threw"));
+            this.clearIdleTimer();
+            if (timing) {
+                const postedAt = Date.now();
+                const entry = this.pending.get(id);
+                if (entry) entry.postedAt = postedAt;
+                timing.startMs = postedAt - (admittedAt.get(timing) ?? postedAt);
             }
+            this.postOp(worker, { id, op, args: sentArgs }, rejectWithCleanup);
         });
+    }
+
+    /** Post a pending op; a failed post retires the worker and rejects the op. */
+    private postOp(
+        worker: Worker,
+        message: { id: number; op: string; args: Record<string, unknown> },
+        reject: (reason: unknown) => void,
+    ): void {
+        try {
+            worker.postMessage(message);
+        } catch (e) {
+            this.deletePending(message.id);
+            this.markStale(
+                `postMessage threw: ${e instanceof Error ? e.message : String(e)}`,
+            );
+            reject(new StaleWorkerError("postMessage threw"));
+        }
+    }
+
+    /** The key `worker` holds `bytes` open under, if it reported one. */
+    private residentKeyFor(worker: Worker, bytes: Uint8Array): string | undefined {
+        return this.residentPdfs.get(worker)?.get(bytes.buffer)?.get(getPdfViewKey(bytes));
+    }
+
+    /** Record whether `worker` still holds `bytes` open after a reply. */
+    private recordResidentPdf(
+        worker: Worker,
+        bytes: Uint8Array,
+        key: string | undefined,
+    ): void {
+        const viewKey = getPdfViewKey(bytes);
+        let buffers = this.residentPdfs.get(worker);
+        if (key === undefined) {
+            buffers?.get(bytes.buffer)?.delete(viewKey);
+            return;
+        }
+        if (!buffers) {
+            buffers = new WeakMap();
+            this.residentPdfs.set(worker, buffers);
+        }
+        let views = buffers.get(bytes.buffer);
+        if (!views) {
+            views = new Map();
+            buffers.set(bytes.buffer, views);
+        }
+        views.set(viewKey, key);
     }
 
     private getCachedFatalOperationKey(
@@ -2142,8 +2247,7 @@ export class MuPDFWorkerClient {
         signal?: AbortSignal,
         timing?: WorkerCallTiming,
     ): Promise<number> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         const result = await this.call<{ count: number }>("getPageCount", {
             pdfData: bytes,
         }, { signal, timing });
@@ -2161,8 +2265,7 @@ export class MuPDFWorkerClient {
         pdfData: Uint8Array | ArrayBuffer,
         signal?: AbortSignal,
     ): Promise<PDFMetadata> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<PDFMetadata>("getMetadata", { pdfData: bytes }, { signal });
     }
 
@@ -2177,8 +2280,7 @@ export class MuPDFWorkerClient {
         pageIndex: number,
         options?: { includeImages?: boolean },
     ): Promise<RawPageDataDetailed> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<RawPageDataDetailed>("extractRawPageDetailed", {
             pdfData: bytes,
             pageIndex,
@@ -2205,8 +2307,7 @@ export class MuPDFWorkerClient {
         },
         signal?: AbortSignal,
     ): Promise<{ pageCount: number; pageLabels: Record<number, string>; pages: PageImageResult[] }> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<{ pageCount: number; pageLabels: Record<number, string>; pages: PageImageResult[] }>(
             "renderPages",
             {
@@ -2266,8 +2367,7 @@ export class MuPDFWorkerClient {
         signal?: AbortSignal,
         timing?: WorkerCallTiming,
     ): Promise<BeaverExtractResult> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<BeaverExtractResult>("extract", {
             pdfData: bytes,
             mode: args?.mode,
@@ -2289,8 +2389,7 @@ export class MuPDFWorkerClient {
         signal?: AbortSignal,
         timing?: WorkerCallTiming,
     ): Promise<SerializedBeaverExtractResult> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<SerializedBeaverExtractResult>("extractSerialized", {
             pdfData: bytes,
             mode: args?.mode,
@@ -2323,8 +2422,7 @@ export class MuPDFWorkerClient {
         },
         signal?: AbortSignal,
     ): Promise<StructuredExtractWithDebugResult> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<StructuredExtractWithDebugResult>(
             "structuredExtractWithDebug",
             {
@@ -2374,8 +2472,7 @@ export class MuPDFWorkerClient {
             analysisWindow?: number;
         },
     ): Promise<LayoutAnalysisResult> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<LayoutAnalysisResult>("analyzeLayout", {
             pdfData: bytes,
             settings: args?.settings,
@@ -2391,8 +2488,7 @@ export class MuPDFWorkerClient {
         options?: OCRDetectionOptions,
         signal?: AbortSignal,
     ): Promise<OCRDetectionResult> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<OCRDetectionResult>("analyzeOCRNeeds", {
             pdfData: bytes,
             options,
@@ -2414,8 +2510,7 @@ export class MuPDFWorkerClient {
         args?: { maxPageCount?: number },
         signal?: AbortSignal,
     ): Promise<PDFSearchResult> {
-        const bytes =
-            pdfData instanceof Uint8Array ? pdfData : new Uint8Array(pdfData);
+        const bytes = toPdfBytes(pdfData);
         return this.call<PDFSearchResult>("search", {
             pdfData: bytes,
             query,
@@ -2440,6 +2535,8 @@ export class MuPDFWorkerClient {
             disposed: this.disposed,
             spawnCount: this.spawnCount,
             retryCount: this.retryCount,
+            residentRefCount: this.residentRefCount,
+            residentRefMissCount: this.residentRefMissCount,
             consecutiveStartFailures: this.consecutiveStartFailures,
             pendingCount: this.pending.size,
             queuedCount: this.workQueue?.queued ?? 0,
@@ -2481,6 +2578,8 @@ export class MuPDFWorkerClient {
     resetStats(): void {
         this.spawnCount = 0;
         this.retryCount = 0;
+        this.residentRefCount = 0;
+        this.residentRefMissCount = 0;
         this.consecutiveStartFailures = 0;
         this.dispatchCounts = {};
         this.lastSpawnTime = null;
@@ -2767,11 +2866,22 @@ function getFatalOperationPrefixFromKey(key: string): string {
     return idx >= 0 ? key.slice(0, idx) : key;
 }
 
+/**
+ * View `pdfData` as bytes without copying. Callers' arrays often come from
+ * another realm (e.g. `IOUtils.read` results), where `instanceof Uint8Array`
+ * is false and `new Uint8Array(typedArray)` would copy the whole file.
+ */
+function toPdfBytes(pdfData: Uint8Array | ArrayBuffer): Uint8Array {
+    return ArrayBuffer.isView(pdfData) ? pdfData : new Uint8Array(pdfData);
+}
+
 function getPdfBytes(value: unknown): Uint8Array | null {
     if (value instanceof Uint8Array) return value;
-    if (value instanceof ArrayBuffer) return new Uint8Array(value);
     if (ArrayBuffer.isView(value)) {
         return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    }
+    if (Object.prototype.toString.call(value) === "[object ArrayBuffer]") {
+        return new Uint8Array(value as ArrayBuffer);
     }
     return null;
 }

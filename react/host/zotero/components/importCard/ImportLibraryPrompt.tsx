@@ -6,19 +6,23 @@ import { CancelIcon } from '../../../../components/icons/icons';
 import { dismissLibraryPrompt, openLibrarySettings } from '../pdfRecovery/libraryPrompt';
 
 /**
- * The line under a collapsed import card whose papers still lack PDFs a
+ * The line under an import card header whose papers still lack PDFs a
  * university library might give, while no library is connected: Connect
  * opens the library's settings; × hides the line for good.
  */
-export const ImportLibraryPrompt: React.FC<{ count: number }> = ({ count }) => (
+export const ImportLibraryPrompt: React.FC<{
+    count: number;
+    linkDisabled: boolean;
+}> = ({ count, linkDisabled }) => (
     <div className="import-card-tray">
         <span className="import-card-tray-text">
-            {`Have university access? Your library may have ${count === 1 ? 'this PDF' : 'these PDFs'}.`}
+            {linkDisabled ? 'OpenAthens disabled this library link.'
+                : `Your university may have ${count === 1 ? 'this PDF' : 'these PDFs'}.`}
         </span>
         <Button variant="outline" onClick={openLibrarySettings} className="flex-none whitespace-nowrap">
-            Connect library
+            {linkDisabled ? 'Library settings' : 'Connect library'}
         </Button>
-        <Tooltip content="Don't show again" singleLine>
+        {!linkDisabled && <Tooltip content="Don't show again" singleLine openOnFocus>
             <IconButton
                 variant="ghost"
                 icon={CancelIcon}
@@ -28,6 +32,6 @@ export const ImportLibraryPrompt: React.FC<{ count: number }> = ({ count }) => (
                 onClick={dismissLibraryPrompt}
                 style={{ padding: '2px' }}
             />
-        </Tooltip>
+        </Tooltip>}
     </div>
 );

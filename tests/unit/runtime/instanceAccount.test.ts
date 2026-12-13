@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
+    ocrConsent: vi.fn(),
     profile: vi.fn(),
     exclusion: vi.fn(),
     preference: vi.fn(),
@@ -10,6 +11,7 @@ vi.mock("@beaver/agent-core/transport/clients/accountService", () => ({
     accountService: {
         getProfileWithPlan: mocks.profile,
         updateExcludedLibraries: mocks.exclusion,
+        updateOcrConsent: mocks.ocrConsent,
         updatePreference: mocks.preference,
     },
 }));
@@ -44,7 +46,7 @@ const profile = (id = "a") =>
             user_id: id,
             data_version: 1,
             excluded_libraries: [],
-            has_ocr_access: true,
+            ocr: { max_pages: 50, included: true },
         },
         model_configs: [],
         required_data_version: 1,
@@ -213,60 +215,123 @@ describe("instance account ownership", () => {
         expect(sdk.auth.signOut).not.toHaveBeenCalled();
     });
 
-    it("consent covers the second feature and rejects a previous account's open prompt", async () => {
+    it("cloud consent belongs to its account and rejects a previous account's open prompt", async () => {
         await load();
         const granted = profile();
-        granted.profile.has_ocr_access = true;
-        granted.profile.has_search_index_access = false;
+        granted.profile.has_search_index_access = true;
         mocks.profile.mockResolvedValue(granted);
         await account.refresh();
         const generation = account.getGeneration();
         account.setCloudConsent(true, generation);
-        granted.profile.has_search_index_access = true;
-        await account.refresh();
         expect(Zotero.Beaver.hasSearchIndexAccess).toBe(true);
         event("SIGNED_IN", session("b"));
         await account.refresh();
         account.setCloudConsent(true, generation);
         expect(account.getSnapshot().cloudConsent).toBe("pending");
-        expect(Zotero.Beaver.hasOcrAccess).toBe(false);
+        expect(Zotero.Beaver.hasSearchIndexAccess).toBe(false);
         event("SIGNED_IN", session("a"));
         await account.refresh();
         expect(account.getSnapshot().cloudConsent).toBe("accepted");
-        expect(Zotero.Beaver.hasOcrAccess).toBe(true);
+        expect(Zotero.Beaver.hasSearchIndexAccess).toBe(true);
     });
 
     it.each([[false, false], [true, false], [false, true], [true, true]])(
-        "requires account consent for OCR=%s search=%s, including local processing users",
+        "cloud consent covers full-text search only (OCR=%s search=%s); background OCR stays off",
         async (ocr, search) => {
             await load();
             setPref("backgroundProcessingEnabled", true);
             const entitled = profile();
-            entitled.profile.has_ocr_access = ocr;
+            entitled.profile.ocr = { max_pages: 50, included: ocr };
             entitled.profile.has_search_index_access = search;
             mocks.profile.mockResolvedValue(entitled);
             await account.refresh();
-            expect(Zotero.Beaver.hasOcrAccess).toBe(false);
             expect(Zotero.Beaver.hasSearchIndexAccess).toBe(false);
             account.setCloudConsent(false, account.getGeneration());
-            expect(account.getSnapshot().cloudConsent).toBe(ocr || search ? "declined" : "pending");
+            expect(account.getSnapshot().cloudConsent).toBe(search ? "declined" : "pending");
             account.setCloudConsent(true, account.getGeneration());
-            expect(Zotero.Beaver.hasOcrAccess).toBe(ocr);
             expect(Zotero.Beaver.hasSearchIndexAccess).toBe(search);
-            await account.refresh();
-            expect(Zotero.Beaver.hasSearchIndexAccess).toBe(search);
+            expect(Zotero.Beaver.hasOcrAccess).toBe(false);
+            expect(Zotero.Beaver.hasOcrEntitlement).toBe(ocr);
+            // The cloud consent never stands in for the OCR upload consent.
+            expect(Zotero.Beaver.ocrConsented).toBe(false);
             const lost = profile();
-            lost.profile.has_ocr_access = false;
+            lost.profile.ocr = null;
             lost.profile.has_search_index_access = false;
             mocks.profile.mockResolvedValue(lost);
             await account.refresh();
-            expect(Zotero.Beaver.hasOcrAccess).toBe(false);
-            mocks.profile.mockResolvedValue(entitled);
-            await account.refresh();
-            expect(Zotero.Beaver.hasOcrAccess).toBe(ocr);
-            expect(Zotero.Beaver.hasSearchIndexAccess).toBe(search);
+            expect(Zotero.Beaver.hasOcrEntitlement).toBe(false);
+            expect(Zotero.Beaver.hasSearchIndexAccess).toBe(false);
         },
     );
+
+    it("takes the OCR entitlement from ocr.included and ignores has_ocr_access and ocr_max_pages fields", async () => {
+        await load();
+        const legacy = profile();
+        legacy.profile.has_ocr_access = true;
+        legacy.profile.ocr_max_pages = 50;
+        legacy.profile.ocr = null;
+        mocks.profile.mockResolvedValue(legacy);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(false);
+        expect(Zotero.Beaver.ocrMaxPages).toBeNull();
+
+        // Offered without the plan: the limit is known, the entitlement is not given.
+        const offered = profile();
+        offered.profile.ocr = { max_pages: 50, included: false };
+        offered.profile.ocr_consent = "accepted";
+        mocks.profile.mockResolvedValue(offered);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(false);
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+        expect(Zotero.Beaver.ocrMaxPages).toBe(50);
+
+        const current = profile();
+        current.profile.ocr = { max_pages: 50, included: true };
+        current.profile.ocr_consent = "accepted";
+        mocks.profile.mockResolvedValue(current);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(true);
+        expect(Zotero.Beaver.ocrMaxPages).toBe(50);
+        expect(Zotero.Beaver.ocrConsented).toBe(true);
+        expect(Zotero.Beaver.hasOcrAccess).toBe(false);
+    });
+
+    it("publishes OCR on read from the backend: entitlement, page limit and upload consent", async () => {
+        await load();
+        const entitled = profile();
+        entitled.profile.ocr = { max_pages: 300, included: true };
+        entitled.profile.ocr_consent = null;
+        mocks.profile.mockResolvedValue(entitled);
+        await account.refresh();
+        expect(Zotero.Beaver.hasOcrEntitlement).toBe(true);
+        expect(Zotero.Beaver.ocrMaxPages).toBe(300);
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+
+        let resolveWrite!: () => void;
+        mocks.ocrConsent.mockImplementationOnce(() => new Promise<{ message: string }>((resolve) => {
+            resolveWrite = () => resolve({ message: "ok" });
+        }));
+        const accepted = { ...entitled, profile: { ...entitled.profile, ocr_consent: "accepted" } };
+        mocks.profile.mockResolvedValue(accepted);
+        const write = account.updateOcrConsent(true);
+        // The consent takes effect only once the backend stored it.
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+        expect(mocks.ocrConsent).toHaveBeenCalledWith(true);
+        resolveWrite();
+        await write;
+        expect(Zotero.Beaver.ocrConsented).toBe(true);
+
+        mocks.ocrConsent.mockRejectedValueOnce(new Error("offline"));
+        await expect(account.updateOcrConsent(false)).rejects.toThrow("offline");
+        // A failed write leaves the stored answer.
+        expect(Zotero.Beaver.ocrConsented).toBe(true);
+
+        const withoutAccess = { ...accepted, profile: { ...accepted.profile, ocr: null } };
+        mocks.profile.mockResolvedValue(withoutAccess);
+        await account.refresh();
+        expect(Zotero.Beaver.ocrConsented).toBe(false);
+        expect(Zotero.Beaver.ocrMaxPages).toBeNull();
+    });
 
     it("starts one SDK listener and hydrates subscribers without an update gap", async () => {
         account.start();
@@ -539,6 +604,36 @@ describe("instance account ownership", () => {
         pending.resolve({});
         await write;
     });
+    it("waits for confirmation before opening a previously excluded library", async () => {
+        const saved = profile();
+        saved.profile.excluded_libraries = [{ type: "user" }];
+        mocks.profile.mockResolvedValueOnce(saved);
+        await load();
+        const response = deferred<any>();
+        mocks.exclusion.mockReturnValueOnce(response.promise);
+        const save = account.updateExcludedLibraries([]);
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        response.resolve({});
+        await save;
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
+    });
+    it("holds restrictions through a lost save reply and a stale in-flight profile read", async () => {
+        await load();
+        const response = deferred<any>();
+        const stale = deferred<any>();
+        mocks.exclusion.mockReturnValueOnce(response.promise);
+        mocks.profile.mockReturnValueOnce(stale.promise);
+        const save = account.updateExcludedLibraries([{ type: "user" }]);
+        const refresh = account.refresh();
+        response.reject(new Error("unknown outcome"));
+        await expect(save).rejects.toThrow("unknown outcome");
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        stale.resolve(profile());
+        await refresh;
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        await account.refresh(true);
+        expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
+    });
     it("counts every revocation of library access, and nothing else", async () => {
         await load();
         const before = Zotero.Beaver.libraryRevocations ?? 0;
@@ -577,24 +672,58 @@ describe("instance account ownership", () => {
         afterEach(() => {
             vi.unstubAllEnvs();
         });
-        it("outlasts profile reads until it is dropped", async () => {
+        it("never widens saved scope and reset follows the latest profile even offline", async () => {
             await load();
+            account.setExcludedLibrariesForTesting([]);
             expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            account.setExcludedLibrariesForTesting([1]);
+            mocks.profile.mockResolvedValue(profile());
+            await account.refresh(true);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            expect(account.getSnapshot().data?.profile.excluded_libraries).toEqual([]);
+            mocks.profile.mockRejectedValue(new Error("offline"));
             account.setExcludedLibrariesForTesting([]);
             expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
-            await account.refresh(true);
-            expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
-            await account.clearExcludedLibrariesForTesting();
-            expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            expect(mocks.exclusion).not.toHaveBeenCalled();
         });
-        it("gives way to exclusions the user saves", async () => {
+        it("keeps a preference saved during a fixture after reset", async () => {
             mocks.profile.mockResolvedValue(profile());
             await load();
-            account.setExcludedLibrariesForTesting([]);
+            account.setExcludedLibrariesForTesting([1]);
+            expect(account.testPausedLibraryIds).toEqual([1]);
             mocks.profile.mockResolvedValue(savedExcluded());
             await account.updateExcludedLibraries([{ type: "user" }]);
+            expect(account.testPausedLibraryIds).toEqual([]);
+            account.setExcludedLibrariesForTesting([]);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+        });
+        it("keeps unrelated groups usable and honors a new exclusion learned during a fixture", async () => {
+            const personal = Zotero.Libraries.getAll()[0];
+            vi.mocked(Zotero.Libraries.getAll).mockReturnValue([
+                personal,
+                ...[2, 3].map(libraryID => ({
+                    ...personal, libraryID, id: 100 + libraryID, libraryType: "group", isGroup: true,
+                })),
+            ] as any);
+            await load();
+            account.setExcludedLibrariesForTesting([2]);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([3]);
+            const next = savedExcluded();
+            next.profile.excluded_libraries.push({ type: "group", group_id: 103 });
+            mocks.profile.mockResolvedValue(next);
             await account.refresh(true);
             expect(Zotero.Beaver.searchableLibraryIds).toEqual([]);
+            account.setExcludedLibrariesForTesting([]);
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([2]);
+            expect(mocks.exclusion).not.toHaveBeenCalled();
+        });
+        it("drops fixture restrictions on account replacement", async () => {
+            await load();
+            account.setExcludedLibrariesForTesting([1]);
+            mocks.profile.mockResolvedValue(profile("b"));
+            event("SIGNED_IN", session("b"));
+            await account.refresh();
+            expect(Zotero.Beaver.searchableLibraryIds).toEqual([1]);
         });
     });
     it("rejects concurrent settings writes and never rolls back into a different account", async () => {

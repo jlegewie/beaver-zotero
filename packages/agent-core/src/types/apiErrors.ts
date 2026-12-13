@@ -131,6 +131,16 @@ export function isThreadConflict(error: unknown): boolean {
         "thread_tail_mismatch",
         "duplicate_run_id",
         "thread_claim_lost",
-        "thread_not_found",
     ].includes(value.code ?? value.type ?? "");
+}
+
+/**
+ * The server no longer has the chat a request named: an HTTP 404, or the
+ * `thread_not_found` error the run socket sends.
+ */
+export function isThreadNotFound(error: unknown): boolean {
+    if (isApiError(error)) return error.status === 404;
+    if (!error || typeof error !== "object") return false;
+    const value = error as { code?: string; type?: string };
+    return (value.code ?? value.type) === "thread_not_found";
 }

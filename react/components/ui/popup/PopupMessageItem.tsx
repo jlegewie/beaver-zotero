@@ -113,8 +113,8 @@ const PopupMessageItem: React.FC<PopupMessageItemProps> = ({ message, onRemove, 
                     display-flex flex-col items-start gap-2
                 `}
             >
-                {/* Floating version_update/welcome_onboarding/reader_tip/cloud_consent render their own headers; a feature tip always does */}
-                {!(isFloating && (message.type === 'version_update' || message.type === 'welcome_onboarding' || message.type === 'reader_tip' || message.type === 'note_tip' || message.type === 'cloud_consent')) && message.type !== 'feature_tip' && message.type !== 'file_export' && (
+                {/* Floating version_update/welcome_onboarding/reader_tip render their own headers; a feature tip and a consent card always do */}
+                {!(isFloating && (message.type === 'version_update' || message.type === 'welcome_onboarding' || message.type === 'reader_tip' || message.type === 'note_tip')) && message.type !== 'feature_tip' && message.type !== 'file_export' && message.type !== 'cloud_consent' && (
                     <PopupMessageHeader
                         icon={message.icon || getDefaultIcon()}
                         rightIcon={message.rightIcon}

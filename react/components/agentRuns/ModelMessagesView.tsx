@@ -22,6 +22,8 @@ interface ModelMessagesViewProps {
     statusIdleLabel?: string;
     /** Leave the status indicator's spinner slot empty; see `RunStatusIndicator`. */
     statusHideIcon?: boolean;
+    /** Show the status indicator as a caption under the tool calls; see `RunStatusIndicator`. */
+    statusCaption?: boolean;
 }
 
 /**
@@ -41,6 +43,7 @@ export const ModelMessagesView: React.FC<ModelMessagesViewProps> = React.memo(fu
     waitingSince,
     statusIdleLabel,
     statusHideIcon,
+    statusCaption,
 }) {
     // Don't render anything if there's no content to show
     if (messages.length === 0 && !showStatusIndicator) {
@@ -56,12 +59,13 @@ export const ModelMessagesView: React.FC<ModelMessagesViewProps> = React.memo(fu
         );
     // Preamble text has no bottom margin, and the indicator's own padding is
     // tighter than the tool-call block that usually follows a sentence. Match
-    // that gap when this wait is sitting under text rather than a card.
+    // that gap when this wait is sitting under text rather than a card: the
+    // response ends with text, not with the tool calls it went on to make.
+    const lastPart = lastMessage?.parts[lastMessage.parts.length - 1];
     const followsText =
         lastMessage?.kind === 'response' &&
-        lastMessage.parts.some(
-            (part) => part.part_kind === 'text' && part.content.trim() !== '',
-        );
+        lastPart?.part_kind === 'text' &&
+        lastPart.content.trim() !== '';
 
     return (
         <div className="display-flex flex-col px-4">
@@ -108,6 +112,7 @@ export const ModelMessagesView: React.FC<ModelMessagesViewProps> = React.memo(fu
                     waitingSince={waitingSince}
                     idleLabel={statusIdleLabel}
                     hideIcon={statusHideIcon}
+                    caption={statusCaption}
                 />
             )}
         </div>

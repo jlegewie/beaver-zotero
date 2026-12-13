@@ -18,6 +18,7 @@ import { isLinkedUrlAttachment, safeFileExists } from './attachmentFiles';
 import { safeIsInTrash, safeIsInTrashAsync } from './zoteroItemUtils';
 import { isAttachmentOnServer, isAttachmentAvailableRemotely } from './webAPI';
 import { getPref } from './prefs';
+import { willDownloadOnRead } from '../services/documentExtraction/fileDownload';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 /**
@@ -85,6 +86,9 @@ export const agentItemFilterAsync = async (
     if (item.isRegularItem()) return true;
     if (item.isAttachment()) {
         if (await safeFileExists(item)) return true;
+        // A read downloads a missing stored file into Zotero's storage when
+        // Beaver may (see fileDownload.ts).
+        if (willDownloadOnRead(item)) return true;
         const remoteAccessible = getPref('accessRemoteFiles') && isAttachmentAvailableRemotely(item);
         // PDFs and images can be served from a bare server copy (the read/view
         // handlers download on-demand). EPUB and plain text extraction require

@@ -8,7 +8,7 @@ describe('search index wire contract', () => {
         const client = new SearchIndexApiClient();
         const post = vi.spyOn(client as any, 'postRaw').mockResolvedValue({ status: 'completed' });
         const request = { source: 'zotero_attachment', scope_ref: 'lDEVICE01', zotero_key: 'ABCDEFGH', zotero_local_id: 'DEVICE01', content_kind: 'snapshot', doc_hash: 'a'.repeat(64), extract_schema_version: '1', payload: { text: 'Synthetic text with accents: café.' } };
-        await client.upsertPayload(request as any);
+        await client.upsertPayload(request as any, () => false);
         expect(post.mock.calls[0][0]).toBe('/api/v1/index/upsert');
         expect(post.mock.calls[0][2]).toEqual({ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' });
         expect(JSON.parse(pako.ungzip(post.mock.calls[0][1] as Uint8Array, { to: 'string' }))).toEqual(request);
@@ -26,7 +26,7 @@ describe('search index wire contract', () => {
         };
         const request = { source: 'zotero_attachment', scope_ref: 'lDEVICE01', zotero_key: 'ABCDEFGH', zotero_local_id: 'DEVICE01', content_kind: 'epub', doc_hash: 'b'.repeat(64), extract_schema_version: '2', payload };
 
-        await client.upsertPayload(request as any);
+        await client.upsertPayload(request as any, () => false);
 
         const sent = JSON.parse(pako.ungzip(post.mock.calls[0][1] as Uint8Array, { to: 'string' }));
         expect(sent.doc_hash).toBe('b'.repeat(64));
@@ -43,14 +43,28 @@ describe('search index wire contract', () => {
         const postRaw = vi.spyOn(client as any, 'postRaw').mockResolvedValue({ status: 'completed' });
         const post = vi.spyOn(client as any, 'post').mockResolvedValue({ status: 'tagged' });
 
-        await client.upsertPayload({ ...request, payload: { text: 'x' } } as any);
-        await client.upsertHash(request as any);
+        await client.upsertPayload({ ...request, payload: { text: 'x' } } as any, () => false);
+        await client.upsertHash(request as any, () => false);
 
         // Held above the backend's own whole-document deadline so the server
         // answers with a coded, retry-carrying 503 before this fires.
         expect((postRaw.mock.calls[0][3] as any).timeoutMs).toBeGreaterThan(300_000);
         expect((post.mock.calls[0][2] as any).timeoutMs).toBeGreaterThan(300_000);
     });
+    it.each(['verify', 'untag'] as const)('rechecks %s batches after authentication', async (method) => {
+        const client = new SearchIndexApiClient('http://127.0.0.1:1');
+        let revoked = false;
+        vi.spyOn(client, 'getAuthHeaders').mockImplementation(async () => {
+            revoked = true;
+            return {};
+        });
+        const sent = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected dispatch'));
+        await expect(client[method]('LOCAL123', [{
+            scope_ref: 'g123', zotero_key: 'ABCDEFGH', doc_hash: 'a'.repeat(64),
+        }], () => revoked)).rejects.toMatchObject({ name: 'AbortError' });
+        expect(sent).not.toHaveBeenCalled();
+    });
+
     it('shares requirements within an account generation and retries failed reads', async () => {
         let generation = 1;
         (Zotero.Beaver as any) = { account: { getGeneration: () => generation } };

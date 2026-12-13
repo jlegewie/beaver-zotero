@@ -233,6 +233,7 @@ function attachmentInfoToFileStatus(
         status: info.status,
         status_code: (info.status_code as FrontendFileStatus['status_code']) ?? null,
         status_reason: info.status_reason ?? null,
+        ...(info.ocr_reason ? { ocr_reason: info.ocr_reason } : {}),
     };
 }
 

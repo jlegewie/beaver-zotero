@@ -2427,7 +2427,7 @@ describe('empty note batch apply and undo', () => {
 describe('list inserts undone after the editor re-serializes the note', () => {
     beforeEach(() => { Zotero.Libraries.get = vi.fn(() => ({ editable: true })) as any; });
 
-    async function applyReserializeUndo(note: string, edits: any[]) {
+    async function applyListBatch(note: string, edits: any[], reserialize = true) {
         const item = createMockNoteItem(note);
         resolveNoteAsync(item);
         const action = makeAction(1, 'TESTKEY', '', '');
@@ -2435,21 +2435,165 @@ describe('list inserts undone after the editor re-serializes the note', () => {
         action.proposed_data = { library_id: 1, zotero_key: 'TESTKEY', edits } as any;
         action.result_data = await executeEditNoteOrBatchAction(action);
         action.status = 'applied';
-        item._setHtml(normalizeNoteHtml(item._getHtml()));
-        const applied = item._getHtml();
+        if (reserialize) item._setHtml(normalizeNoteHtml(item._getHtml()));
         invalidateSimplificationCache('1-TESTKEY');
-        await undoEditNoteOrBatchAction(action);
-        return { applied, restored: stripDataCitationItems(item._getHtml()) };
+        return { item, action };
     }
 
     it.each([
         ['a compact anchor', '<li>Second item</li>'],
         ['an anchor as read_note shows it', '<li>\nSecond item\n</li>'],
     ])('inserts an item after an item with %s and undoes exactly', async (_case, oldString) => {
-        const { applied, restored } = await applyReserializeUndo(NOTE_WITH_LIST, [
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [
             { index: 0, operation: 'insert_after', old_string: oldString, new_string: '<li>New item</li>' },
         ]);
-        expect(applied).toContain('<li>\nSecond item\n</li>\n<li>\nNew item\n</li>\n<li>\nThird item');
-        expect(restored).toBe(stripDataCitationItems(NOTE_WITH_LIST));
+        expect(item._getHtml()).toContain('<li>\nSecond item\n</li>\n<li>\nNew item\n</li>\n<li>\nThird item');
+        await undoEditNoteOrBatchAction(action);
+        expect(stripDataCitationItems(item._getHtml())).toBe(stripDataCitationItems(NOTE_WITH_LIST));
+    });
+
+    it('undoes an insertion before a list item and leaves its separator intact', async () => {
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [
+            { index: 0, operation: 'insert_before', old_string: '<li>Second item</li>', new_string: '<li>New item</li>' },
+        ]);
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(NOTE_WITH_LIST);
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(NOTE_WITH_LIST);
+    });
+
+    it.each([
+        ['a lone paragraph', '<li><p>New item</p></li>'],
+        ['an encoded apostrophe', '<li>Smith&#x27;s item</li>'],
+        ['surrounding newlines', '\n<li>New item</li>\n'],
+        ['a large item', '<li>' + 'x'.repeat(5001) + '</li>'],
+        ['a matching item elsewhere', '<li>First item</li>'],
+    ])('restores the original list after saving an insertion with %s', async (_case, newString) => {
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [
+            { index: 0, operation: 'insert_after', old_string: '<li>Second item</li>', new_string: newString },
+        ]);
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(NOTE_WITH_LIST);
+    });
+
+    const afterSecond = {
+        index: 0, operation: 'insert_after', old_string: '<li>Second item</li>', new_string: '<li>New item</li>',
+    };
+
+    it('removes the exact injected whitespace before the editor saves', async () => {
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [
+            { ...afterSecond, new_string: '\n<li>New item</li>\n' },
+        ], false);
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(NOTE_WITH_LIST);
+    });
+
+    it('refuses when a complete adjacent item is missing from the recorded context', async () => {
+        const longNote = NOTE_WITH_LIST.replace('Third item', 'x'.repeat(220));
+        const { item, action } = await applyListBatch(longNote, [afterSecond]);
+        item.setNote.mockClear();
+        await expect(undoEditNoteOrBatchAction(action)).rejects.toThrow('Cannot undo');
+        expect(item.setNote).not.toHaveBeenCalled();
+    });
+
+    it.each(['Second item', 'Third item'])('refuses to write when the neighbor "%s" changed', async neighbor => {
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [afterSecond]);
+        item._setHtml(item._getHtml().replace(neighbor, `<strong>${neighbor}</strong>`));
+        item.setNote.mockClear();
+        await expect(undoEditNoteOrBatchAction(action)).rejects.toThrow('Cannot undo');
+        expect(item.setNote).not.toHaveBeenCalled();
+    });
+
+    it('preserves changes beyond both neighbors inside the stored contexts', async () => {
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [afterSecond]);
+        const change = (html: string) => html.replace('First item', 'Earlier').replace('After the list.', 'Later.');
+        item._setHtml(change(item._getHtml()));
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(change(NOTE_WITH_LIST));
+    });
+
+    it.each([true, false])('refuses two locations with the same neighbors (both inserted: %s)', async both => {
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [afterSecond]);
+        const duplicate = both ? item._getHtml() : NOTE_WITH_LIST;
+        item._setHtml(item._getHtml().replace('</ul>', '</ul>\n' + duplicate.match(/<ul>[\s\S]*?<\/ul>/)![0]));
+        item.setNote.mockClear();
+        await expect(undoEditNoteOrBatchAction(action)).rejects.toThrow('Cannot undo');
+        expect(item.setNote).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['insert_after', 'Third item'],
+        ['insert_before', 'First item'],
+    ])('keeps an identical original neighbor on repeated %s undo', async (operation, neighbor) => {
+        const original = NOTE_WITH_LIST.replace(neighbor, `${neighbor}\n</li>\n<li>\n${neighbor}`);
+        const { item, action } = await applyListBatch(original, [
+            { ...afterSecond, operation, new_string: `<li>${neighbor}</li>` },
+        ]);
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(original);
+        item.setNote.mockClear();
+        await undoEditNoteOrBatchAction(action);
+        expect(item.setNote).not.toHaveBeenCalled();
+        expect(item._getHtml()).toBe(original);
+    });
+
+    it('replays two list insertions across a decoded entity and tolerates retry', async () => {
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [
+            { ...afterSecond, new_string: '<li>Smith&#x27;s item</li>' },
+            { ...afterSecond, index: 1, old_string: '<li>Third item</li>' },
+        ]);
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(NOTE_WITH_LIST);
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(NOTE_WITH_LIST);
+    });
+
+    it('uses the saved citation metadata to match a reserialized inserted item', async () => {
+        Zotero.Items.getIDFromLibraryAndKey = vi.fn(() => 43);
+        const { item, action } = await applyListBatch(NOTE_WITH_LIST, [
+            { ...afterSecond, new_string: '<li>See <citation id="1-NEWCITE" label="NewRef, 2025"/></li>' },
+        ]);
+        expect(item._getHtml()).toContain('class="citation"');
+        await undoEditNoteOrBatchAction(action);
+        expect(item._getHtml()).toBe(NOTE_WITH_LIST);
+    });
+
+    const paragraph = '<p>Interim review.</p>';
+    const note = NOTE_WITH_LIST.replace('<ul>', paragraph + '\n<ul>');
+    const deletion = { operation: 'str_replace', old_string: paragraph, new_string: '' };
+    const insertion = { operation: 'insert_after', old_string: '<li>Third item</li>', new_string: '<li>New item</li>' };
+
+    it.each([0, 1])('restores the list and nearby deletion with insertion at index %i', async insertionIndex => {
+        const edits = insertionIndex === 0 ? [insertion, deletion] : [deletion, insertion];
+        const { item, action } = await applyListBatch(note, edits.map((edit, index) => ({ ...edit, index })));
+        expect(item._getHtml()).toContain('<li>\nNew item\n</li>');
+        expect(item._getHtml()).not.toContain(paragraph);
+        await undoEditNoteOrBatchAction(action);
+        expect(normalizedStripped(item._getHtml())).toBe(normalizedStripped(note));
+
+        // The original anchors now span a reverted sibling. An unprovable
+        // retry must fail before writing a second copy of the paragraph.
+        item._setHtml(normalizeNoteHtml(item._getHtml()));
+        item.setNote.mockClear();
+        await expect(undoEditNoteOrBatchAction(action)).rejects.toThrow('Cannot undo');
+        expect(item.setNote).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['edited text', 'New wording'],
+        ['edited markup', '<strong>New item</strong>'],
+        ['an identical item away from the anchor', 'Edited\n</li>\n<li>\nNew item'],
+        ['a duplicate', 'New item\n</li>\n<li>\nNew item'],
+        ['a compact duplicate', 'New item\n</li>\n<li>New item</li>\n<li>\nExtra'],
+    ])('leaves the whole batch untouched for %s in the saved list', async (_case, replacement) => {
+        const { item, action } = await applyListBatch(note, [
+            { ...insertion, index: 0 }, { ...deletion, index: 1 },
+        ]);
+        const changed = item._getHtml().replace('New item', replacement);
+        item._setHtml(changed);
+        item.setNote.mockClear();
+        await expect(undoEditNoteOrBatchAction(action)).rejects.toThrow('Cannot undo');
+        expect(item.setNote).not.toHaveBeenCalled();
+        expect(item._getHtml()).toBe(changed);
     });
 });

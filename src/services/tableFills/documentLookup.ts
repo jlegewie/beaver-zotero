@@ -7,7 +7,7 @@
 import type { Row } from '@beaver/agent-core/layouts/table';
 import { getReadableContentKind } from '../documentExtraction/attachmentResolution';
 import { getBestAttachmentBatch } from '../documentExtraction/attachmentInfoBatch';
-import { isRemoteAccessAvailable } from '../documentExtraction/attachmentSource';
+import { canReadMissingFile } from '../documentExtraction/fileDownload';
 import { safeFileExists } from '../../utils/attachmentFiles';
 import { isLibrarySearchable } from '../agentDataProvider/utils';
 import { libraryRefForLibraryID, parseItemReference, resolveLibraryRef } from '../../utils/libraryIdentity';
@@ -98,7 +98,7 @@ async function lookupChunk(rows: readonly LookupRow[], out: Map<string, RowLooku
             fileChecks.push(
                 safeFileExists(attachment).then(
                     (exists) => {
-                        if (!exists && !isRemoteAccessAvailable(attachment)) candidate.missing = true;
+                        if (!exists && !canReadMissingFile(attachment, kind)) candidate.missing = true;
                     },
                     () => {},
                 ),

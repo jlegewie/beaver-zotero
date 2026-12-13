@@ -47,6 +47,12 @@ export interface RuntimeAdapter {
      * that returns no headers.
      */
     getVersionHeaders?(): Record<string, string>;
+    /**
+     * Gzip-compress a UTF-8 string into bytes for `Content-Encoding: gzip`
+     * requests. Optional: hosts without a compressor omit it and send JSON
+     * uncompressed.
+     */
+    gzipEncode?(text: string): Uint8Array | Promise<Uint8Array>;
 }
 
 /**

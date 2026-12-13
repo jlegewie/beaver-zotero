@@ -792,6 +792,36 @@ describe('library attempt through a university sign-in (SAML)', () => {
         expect(blocks('www.sciencedirect.com')).toBe(false);
     });
 
+    it('does not ask for sign-in on an automatic round trip through the university', async () => {
+        const start = 'https://fsso.springer.com/saml/login?idp=x';
+        const browser = browserThrough([{
+            responses: [page(start, 302), page(`https://${SSO}/sso`, 302), page('https://www.nature.com/articles/x')],
+            html: '<meta name="citation_doi" content="10.1038/x">',
+        }]);
+        const steps: string[] = [];
+        const result = await runLibraryAttempt({ ...browser, attended: true } as any, saml(start, {
+            doi: '10.1038/x', targetBase: 'nature.com', onStep: (step: string) => steps.push(step),
+        }));
+        expect(result).toMatchObject({ detail: 'no_pdf_link' });
+        expect(steps).not.toContain('sign_in');
+    });
+
+    it('asks for sign-in once the university page stays put', async () => {
+        const start = 'https://fsso.springer.com/saml/login?idp=x';
+        const browser = browserThrough([{ responses: [page(start, 302), page(`https://${SSO}/login`)], html: SIGN_IN_HTML }]);
+        const controller = new AbortController();
+        const started = clock;
+        const prompts: number[] = [];
+        const pending = runLibraryAttempt({ ...browser, attended: true } as any, saml(start, {
+            signal: controller.signal,
+            onStep: (step: string) => { if (step === 'sign_in') prompts.push(clock - started); },
+        }));
+        for (let n = 0; n < 100; n++) await Promise.resolve();
+        controller.abort();
+        await pending;
+        expect(prompts).toEqual([3_000]);
+    });
+
     it('ends as not set up when the publisher keeps the link on its own error page', async () => {
         const browser = browserThrough([{
             responses: [page('https://fsso.springer.com/saml/login?idp=x', 302), page('https://wayf.springernature.com/error')],
@@ -882,6 +912,24 @@ describe('library attempt through a university sign-in (SAML)', () => {
             doi: '10.1017/S1', targetBase: 'cambridge.org', next: 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article',
         }));
         expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'load_stalled' });
+    });
+
+    it('stops an unfamiliar PDF redirect before it leaves the publisher and offers the window', async () => {
+        const article = 'https://www.sciencedirect.com/science/article/pii/X';
+        const browser = browserThrough([{
+            responses: [page(article)],
+            html: '<meta name="citation_doi" content="10.1/x"><meta name="citation_pdf_url" content="/x.pdf">',
+        }]);
+        blockRequests.mockImplementationOnce((_context: unknown, blocks: any, onBlocked: any) => {
+            openPdfLink.mockImplementation(() => {
+                const host = 'login.unlisted.example';
+                if (blocks(host, true)) onBlocked(host, true);
+            });
+            return () => {};
+        });
+        expect(await runLibraryAttempt(browser as any, saml(article))).toMatchObject({
+            status: 'failed', reason: 'needs_check', detail: 'check_on_pdf_link', host: 'www.sciencedirect.com',
+        });
     });
 
     it('loads the article after a sign-in that returns to the publisher\'s homepage', async () => {

@@ -27,6 +27,8 @@ interface Publisher {
     name: string;
     /** Domains (with their subdomains) of every host the publisher's sign-in and article pages use. */
     bases: readonly string[];
+    /** Exact off-site hosts that deliver this publisher's PDFs after the article loads. */
+    pdfHosts?: readonly string[];
     /** Whether a DOI's registered target on `host` is the publisher's article page. */
     articleHost(host: string): boolean;
     /** The article's address from the DOI alone, by DOI prefix, where it is predictable. */
@@ -66,14 +68,13 @@ function atypon(
 const WILEY = doiPath('https://onlinelibrary.wiley.com');
 
 /**
- * The publishers Beaver has a direct link for, by id. Forms from the
- * publishers' and federations' documentation, checked against German
- * universities' IdPs without signing in.
+ * The publishers Beaver has a direct link for, by id.
  */
 export const SAML_PUBLISHERS: Readonly<Record<string, Publisher>> = {
     elsevier: {
         name: 'Elsevier',
         bases: ['elsevier.com', 'sciencedirect.com'],
+        pdfHosts: ['pdf.sciencedirectassets.com'],
         articleHost: site('sciencedirect.com'),
         // A ScienceDirect page: a doi.org target loses the sign-in.
         link: (idp, article) => ({
@@ -104,6 +105,7 @@ export const SAML_PUBLISHERS: Readonly<Record<string, Publisher>> = {
     oup: {
         name: 'Oxford University Press',
         bases: ['oup.com', 'sams-sigma.com'],
+        pdfHosts: ['watermark.silverchair.com'],
         articleHost: site('academic.oup.com'),
         link: (idp, article) => {
             const back = `https://oup-sp.sams-sigma.com/shib?dest=${enc(`https://academic.oup.com/SHIBBOLETH?dest=${enc(path(article))}`)}`;

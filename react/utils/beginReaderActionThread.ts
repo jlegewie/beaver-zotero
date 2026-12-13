@@ -1,4 +1,4 @@
-import { threadNavigationSeqAtom } from '../atoms/threads';
+import { threadNavigationSeqAtom } from '../atoms/threadNavigation';
 import { tryGetWindowRuntime } from '../runtime/windowRuntime';
 import { store } from '../store';
 

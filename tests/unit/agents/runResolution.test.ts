@@ -86,6 +86,16 @@ describe('notes on runs the server replaced', () => {
         expect(notes.get('a')).toBe(RUN_FINISHED_WHILE_DISCONNECTED_NOTE);
     });
 
+    it('says nothing finished of a run shown as disconnected that the server parked on a fill, which goes on with the fill\'s result', () => {
+        const parked = (kind: string) => ({
+            ...run('a', 'parked'),
+            parked: { version: 1, requests: [{ kind, tool_call_id: 'call-1', tool_name: 'tool', correlation_id: 'c-1', request: {} }] },
+        } as unknown as AgentRun);
+        expect(replacementNotes([run('a', 'error', 'connection_error')], [parked('table_fill')]).size).toBe(0);
+        // Parked on a card: the answer so far is there, as before.
+        expect(replacementNotes([run('a', 'error', 'connection_error')], [parked('ask_user_question')]).get('a')).toBe(RUN_FINISHED_WHILE_DISCONNECTED_NOTE);
+    });
+
     it('notes a stopped run the server saved with more text than was shown', () => {
         const shown = stopped('a', 'client_cancel', 'Beavers build');
         const saved = stopped('a', 'client_cancel', 'Beavers build dams and lodges.');

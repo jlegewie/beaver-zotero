@@ -76,7 +76,7 @@ describe('strong fulltext reconciliation', () => {
         await reconcileRemoteRefs([1], () => false);
         expect(verify).toHaveBeenCalledWith('LOCAL123', [{
             scope_ref: 'lLOCAL123', zotero_key: 'PENDING1', doc_hash: pending.structuredDocumentHash,
-        }]);
+        }], expect.any(Function));
         expect(db.enqueueBackgroundJobs).toHaveBeenCalledWith([
             expect.objectContaining({ zoteroKey: 'PENDING1', jobType: 'fulltext_upsert' }),
         ]);

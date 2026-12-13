@@ -9,13 +9,38 @@ import { createStore } from 'jotai';
 // with a spy so tests assert on the exact (message, options) payload.
 vi.mock('../../../react/atoms/agentRunAtoms', async () => {
     const { atom } = await import('jotai');
+    const composition = await import('../../../react/atoms/messageComposition');
+    const { searchableLibraryIdsAtom } = await import('../../../react/atoms/profile');
+    const { itemValidationResultsAtom } = await import('../../../react/atoms/itemValidation');
     const sendWSMessageMock = vi.fn();
     return {
-        sendWSMessageAtom: atom(null, (_get, _set, message: string, options?: unknown) =>
-            sendWSMessageMock(message, options)),
+        // The send goes on at every step.
+        assertSendGoesOn: () => {},
+        // A sent message is accepted, as the engine accepts it.
+        sendWSMessageAtom: atom(null, (_get, _set, message: string, options?: { ticket?: { accepted: boolean } }) => {
+            sendWSMessageMock(message, options);
+            if (options?.ticket) options.ticket.accepted = true;
+        }),
+        // The ticket reads what the composer holds when the message is sent.
+        captureSend: (get: any) => ({
+            navigation: 0,
+            accepted: false,
+            inputs: {
+                items: get(composition.currentMessageItemsAtom),
+                validationResults: get(itemValidationResultsAtom),
+                externalFiles: get(composition.currentMessageExternalFilesAtom),
+                readerAttachment: get(composition.currentReaderAttachmentAtom),
+                collections: get(composition.currentMessageCollectionsAtom),
+                views: get(composition.currentMessageViewsAtom),
+                searchableLibraryIds: get(searchableLibraryIdsAtom),
+            },
+        }),
+        sendFromTicket: async (_get: unknown, _set: unknown, ticket: { accepted: boolean }, send: () => Promise<unknown>) => {
+            await send();
+            return ticket.accepted;
+        },
         withThreadWriter: (set: unknown, operation: (set: unknown, sessionSet: unknown) => Promise<unknown>) => operation(set, set),
-        messageParksResume: () => false,
-        parkResumeForMessageAtom: atom(null, async () => true),
+        parkResumeForMessage: async () => true,
         __sendWSMessageMock: sendWSMessageMock,
     };
 });
@@ -417,7 +442,9 @@ describe('sendComposedMessageAtom', () => {
         const store = makeStore();
         const pill = stage(store, { actionId: 'custom-1', targetType: 'items' })!;
         await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [pill] });
-        expect(store.get(currentMessageItemsAtom)).toEqual([item]);
+        // Sent with the message; the message box is left as it was.
+        expect(sendWSMessageMock.mock.calls[0][1].ticket.inputs.items).toEqual([item]);
+        expect(store.get(currentMessageItemsAtom)).toEqual([]);
     });
 
     it('aborts without sending when a variable resolves to no items', async () => {
@@ -456,7 +483,8 @@ describe('sendComposedMessageAtom', () => {
         const ok = await store.set(sendComposedMessageAtom, { baseText: '/summarize', pills: [pill] });
         vi.mocked(isRejectedItemValidation).mockImplementation(() => false);
         expect(ok).toBe(true);
-        expect(store.get(currentMessageItemsAtom).map((i: any) => i.key)).toEqual(['GOOD0001']);
+        expect(sendWSMessageMock.mock.calls[0][1].ticket.inputs.items.map((i: any) => i.key)).toEqual(['GOOD0001']);
+        expect(store.get(currentMessageItemsAtom)).toEqual([]);
         expect(addPopupMessageMock).toHaveBeenCalledWith(expect.objectContaining({ title: '1 item left out' }));
     });
 

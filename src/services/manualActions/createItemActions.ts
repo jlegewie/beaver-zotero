@@ -6,7 +6,7 @@ import { assertLibraryWritable } from '../collections/collectionMutations';
  * These are used by AgentActionView for post-run action handling.
  */
 
-import { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { AgentAction, isLinkedCreateItemResult } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { CreateItemProposedData, CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { cancelTasksForItem } from '../../utils/backgroundTasks';
@@ -54,8 +54,9 @@ export async function executeCreateItemAction(
 }
 
 /**
- * Undo a create_item agent action.
- * Deletes the item that was created from Zotero.
+ * Undo a create_item agent action: erase the item it created. An action linked
+ * to an item the library already had (`isLinkedCreateItemResult`) leaves that
+ * item untouched; only the action's record is undone.
  */
 export async function undoCreateItemAction(action: AgentAction): Promise<void> {
     const resultData = action.result_data as CreateItemResultData | undefined;
@@ -65,6 +66,11 @@ export async function undoCreateItemAction(action: AgentAction): Promise<void> {
     // anyway, so rejecting on the rowid alone fails an undo that would work.
     if (!resultData?.zotero_key || !hasLibraryIdentity(resultData)) {
         throw new Error('Cannot undo: no result data available (item was not created)');
+    }
+
+    if (isLinkedCreateItemResult(resultData)) {
+        logger(`undoCreateItemAction: Keeping item ${modelObjectIdFromReference(resultData)}, which the action linked rather than created`, 1);
+        return;
     }
 
     logger(`undoCreateItemAction: Deleting item ${modelObjectIdFromReference(resultData)}`, 1);
@@ -78,8 +84,11 @@ export async function undoCreateItemAction(action: AgentAction): Promise<void> {
     const resolved = await resolveItemReference(resultData);
 
     if (resolved.status === 'library_unavailable') {
+        // The item stays in a library this computer does not have (e.g. a
+        // group it has not joined): the undo fails, so the action is not
+        // shown undone while the item is still there on other devices.
         logger(`undoCreateItemAction: Library unavailable for ${resultData.library_ref || resultData.library_id}-${resultData.zotero_key}`, 1);
-        return;
+        throw Object.assign(new Error("The item's library isn't available on this computer"), { code: 'library_unavailable' });
     }
 
     if (resolved.status === 'not_found') {

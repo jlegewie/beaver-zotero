@@ -8,10 +8,8 @@
  * scoping, and in both the validate- and execute-time paths of the agent
  * actions.
  *
- * The suite drives the in-memory excluded set through the dev-only
- * `/beaver/test/excluded-libraries` endpoint (which mutates the profile atom
- * only — nothing is persisted to the backend) and restores the original set
- * after every test. It asserts:
+ * Tests add local restrictions through the development endpoint and reset
+ * them after each test. Saved exclusions stay in force. The suite checks:
  *   - read/data handlers reject an excluded library with `library_excluded`
  *     (document, page-images, search, view-images, attachment-image,
  *     get-annotations, zotero-data per-reference) or hide the item entirely
@@ -34,7 +32,7 @@
  *
  * Run with: `npm run test:live -- libraryExclusion`
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
 import { post } from '../helpers/zoteroHttpClient';
@@ -42,7 +40,7 @@ import { fetchDocument, fetchPageImages, searchAttachment } from '../helpers/zot
 import {
     getExcludedLibraries,
     setExcludedLibraries,
-    restoreExcludedLibraries,
+    resetExcludedLibraries,
     getAnnotations,
     viewAttachmentImages,
     fetchAttachmentImage,
@@ -53,7 +51,6 @@ import {
     backgroundStats,
     getCacheMetadata,
     invalidateCache,
-    type ExcludedLibraryEntry,
 } from '../helpers/cacheInspector';
 import {
     SMALL_PDF,
@@ -71,20 +68,21 @@ const USER_LIBRARY_ID = SMALL_PDF.library_id; // 1
 const GROUP_LIBRARY_ID = GROUP_LIB2_PDF.library_id; // a group library
 
 let available = false;
-/** The excluded set present before the suite ran — restored after each test. */
-let originalExcluded: ExcludedLibraryEntry[] = [];
 /** Whether a profile is loaded (the driver cannot set exclusions without one). */
 let hasProfile = false;
+let userSearchable = false;
+let groupPresent = false;
 
 beforeAll(async () => {
     available = await isZoteroAvailable();
     if (!available) return;
     const state = await getExcludedLibraries();
     hasProfile = state.has_profile;
-    originalExcluded = state.excluded_libraries ?? [];
+    userSearchable = state.searchable_library_ids.includes(USER_LIBRARY_ID);
+    groupPresent = state.local_library_ids.includes(GROUP_LIBRARY_ID);
 });
 
-/** Overwrite the excluded set so exactly `libraryIds` are excluded. */
+/** Restrict these fixtures in addition to any saved exclusions. */
 async function exclude(libraryIds: number[]): Promise<void> {
     const res = await setExcludedLibraries(libraryIds);
     expect(res.ok).toBe(true);
@@ -102,12 +100,7 @@ beforeEach((ctx) => {
 
 afterEach(async () => {
     if (!available || !hasProfile) return;
-    await restoreExcludedLibraries(originalExcluded);
-});
-
-afterAll(async () => {
-    if (!available || !hasProfile) return;
-    await restoreExcludedLibraries(originalExcluded);
+    await resetExcludedLibraries();
 });
 
 // -------------------------------------------------------------------------
@@ -254,8 +247,8 @@ describe('excluded libraries never leak item existence', () => {
         expect(res.error?.toLowerCase()).not.toContain('not found');
     });
 
-    it('read-note returns "not found" for a missing key in a searchable library', async () => {
-        // Original state keeps the user library searchable.
+    it('read-note returns "not found" for a missing key in a searchable library', async (ctx) => {
+        if (!userSearchable) ctx.skip('Personal fixture library is excluded');
         const res = await post<ReadNoteResponse>('/beaver/note/read', {
             note_id: `${USER_LIBRARY_ID}-${FAKE_KEY}`,
         });
@@ -270,11 +263,8 @@ describe('excluded libraries never leak item existence', () => {
 // -------------------------------------------------------------------------
 
 describe('group-library exclusion', () => {
-    it('excludes a group library and rejects its attachments', async () => {
-        // Baseline: the group library is searchable in the original set.
-        const before = await getExcludedLibraries();
-        expect(before.searchable_library_ids).toContain(GROUP_LIBRARY_ID);
-
+    it('excludes a group library and rejects its attachments', async (ctx) => {
+        if (!groupPresent) ctx.skip('Group fixture library is absent');
         await exclude([GROUP_LIBRARY_ID]);
         const res = await fetchDocument(GROUP_LIB2_PDF, { mode: 'markdown', max_pages: 1 });
         expect(res.error_code).toBe('library_excluded');
@@ -310,7 +300,8 @@ describe('search and reference-check honor the searchable set', () => {
         // is fixture-based rather than hard-coding a DOI string.
         let doiRef: { id: string; doi: string } | null = null;
 
-        beforeEach(async () => {
+        beforeEach(async (ctx) => {
+            if (!userSearchable) ctx.skip('Personal fixture library is excluded');
             if (doiRef) return;
             const meta = await post<{ items: Array<{ DOI?: string }> }>('/beaver/library/metadata', {
                 item_ids: [`${PARENT_ITEM.library_id}-${PARENT_ITEM.zotero_key}`],
@@ -384,8 +375,8 @@ function execute(actionType: string, actionData: Record<string, unknown>): Promi
 }
 
 describe('agent actions reject excluded target libraries', () => {
-    it('create_collection validation passes for a searchable library (baseline)', async () => {
-        // Original state keeps the user library searchable; validate never mutates.
+    it('create_collection validation passes for a searchable library (baseline)', async (ctx) => {
+        if (!userSearchable) ctx.skip('Personal fixture library is excluded');
         const res = await validate('create_collection', {
             name: 'Exclusion Suite Baseline',
             library_id: USER_LIBRARY_ID,
@@ -518,7 +509,7 @@ describe('background queue honors the searchable set', () => {
         expect(afterExclude).not.toContain(USER_LIBRARY_ID);
     });
 
-    it('discards a queued job whose library is excluded', async () => {
+    it('pauses a fixture job and discards work for a saved exclusion', async () => {
         // Exclude before enqueueing so the row is never claimable while the
         // library is searchable — the dispatcher's own tick can fire at any
         // point and would otherwise race this test into extracting the file.
@@ -546,24 +537,22 @@ describe('background queue honors the searchable set', () => {
 
         const result = await backgroundProcessOnce();
 
-        // `empty` when the dispatcher's own tick retired the row first.
+        // An unrelated job may have run instead.
         expect(['job_done', 'empty']).toContain(result.reason);
-        // The row is retired, not retried or dead-lettered...
-        // Other searchable libraries can enqueue work while this test runs.
-        // Assert retirement of this job without requiring an idle global queue.
         let peek = await backgroundPeek({ limit: 1000 });
-        // A tick can retire another queued job first. Drain until this job is
-        // observed retired rather than assuming it was first in the queue.
-        for (let attempt = 0; attempt < 20 && peek.jobs.some(job => job.id === enqueued.id); attempt++) {
-            await backgroundProcessOnce();
-            peek = await backgroundPeek({ limit: 1000 });
+        if (userSearchable) {
+            expect(peek.jobs.find(job => job.id === enqueued.id)).toMatchObject({ attemptCount: 0 });
+        } else {
+            // A saved exclusion retires work even when a fixture also restricts it.
+            for (let attempt = 0; attempt < 20 && peek.jobs.some(job => job.id === enqueued.id); attempt++) {
+                await backgroundProcessOnce();
+                peek = await backgroundPeek({ limit: 1000 });
+            }
+            expect(peek.jobs.some(job => job.id === enqueued.id)).toBe(false);
         }
-        expect(peek.jobs).not.toEqual(expect.arrayContaining([
-            expect.objectContaining({ id: enqueued.id }),
-        ]));
         const stats = await backgroundStats();
         expect(stats.queue).toMatchObject({ dead: 0 });
-        // ...and nothing was read from the excluded library to service it.
+        // Neither path should have extracted the document.
         const cached = await getCacheMetadata(SMALL_PDF.library_id, SMALL_PDF.zotero_key);
         expect(cached).toBeNull();
     });
@@ -574,13 +563,14 @@ describe('background queue honors the searchable set', () => {
 // -------------------------------------------------------------------------
 
 describe('un-excluding a library restores access', () => {
-    it('document extraction no longer reports library_excluded after restore', async () => {
+    it('document extraction no longer reports library_excluded after restore', async (ctx) => {
+        if (!userSearchable) ctx.skip('Personal fixture library is excluded');
         await exclude([USER_LIBRARY_ID]);
         const excluded = await fetchDocument(SMALL_PDF, { mode: 'markdown', max_pages: 1 });
         expect(excluded.error_code).toBe('library_excluded');
 
         // Restore to the original set (user library searchable again).
-        await restoreExcludedLibraries(originalExcluded);
+        await resetExcludedLibraries();
         const restored = await fetchDocument(SMALL_PDF, { mode: 'markdown', max_pages: 1 });
         expect(restored.error_code).not.toBe('library_excluded');
     });

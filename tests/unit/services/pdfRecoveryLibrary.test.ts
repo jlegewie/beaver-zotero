@@ -9,6 +9,7 @@ import {
     LIBRARY_TEST_URL,
     LibraryAccess,
     type LibraryAccessDeps,
+    type LibraryAttemptInput,
     type LibraryAttemptResult,
     type LibraryConfig,
     type LibraryWindow,
@@ -976,7 +977,8 @@ describe('LibraryAccess', () => {
         const { library } = setup();
         const browse = vi.fn(async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: null, detail: 'not_saved' as const }));
         await library.exclusive(() => library.attemptHere(ref('S'), { doi: DOI, signal: new AbortController().signal }, browse));
-        expect(library.outcome(ref('S'))).toBeUndefined();
+        expect(library.outcome(ref('S'))).toBe('no_pdf');
+        expect(library.snapshot().details['1-S']).toBe('not_saved');
     });
 
     it('stops at the daily limit, clicked or not, and starts again the next day', async () => {
@@ -1125,7 +1127,7 @@ describe('LibraryAccess', () => {
         // The window counts both: the refused paper with why it wasn't tried; each without a title goes by its DOI.
         expect(library.snapshot().session.results).toEqual([
             { title: DOI, outcome: 'added' },
-            { title: DOI, outcome: 'library_limit' },
+            { title: DOI, outcome: 'daily_limit' },
         ]);
     });
 
@@ -1210,6 +1212,53 @@ describe('LibraryAccess', () => {
             windows[0].visit([`${PREFIX}x`, 'https://www.nature.com/articles/x'], 3_000);
             expect(await connecting).toBe('unconfirmed');
             expect(library.connected()).toBe(false);
+        });
+
+        it('stops using a previously confirmed link when the redirector disables it', async () => {
+            const { library, windows, attempts } = setup();
+            const signingIn = library.signIn(library.signInLink()!);
+            await flush();
+            windows[0].visit([`${PREFIX}x`], 2_000);
+            windows[0].state.response = { url: `${PREFIX}x`, status: 403 };
+            expect(await signingIn).toBe('not_enabled');
+            expect(library.snapshot()).toMatchObject({ connected: false, connectOutcome: 'not_enabled', state: 'unknown' });
+            expect(library.signInLink()).toBeNull();
+            expect(await library.fetch(ref('A'), fetchOptions())).toMatchObject({ status: 'cancelled' });
+            expect(attempts).toHaveLength(0);
+            library.disconnect();
+            expect(library.snapshot().connectOutcome).toBeNull();
+        });
+
+        it('drops a queued sign-in when the saved library changes before the window opens', async () => {
+            const { library, windows } = setup();
+            const signingIn = library.signIn(library.signInLink()!);
+            library.saveVpn('New University');
+            expect(await signingIn).toBe('closed');
+            expect(windows).toHaveLength(0);
+            expect(library.snapshot()).toMatchObject({ kind: 'vpn', connectOutcome: null });
+        });
+
+        it('releasing an older job never admits papers behind a newer queued sign-in', async () => {
+            const { library } = setup();
+            const older = library.holdForSignIn();
+            const newer = library.holdForSignIn();
+            library.releaseSignIn(older);
+            library.releaseSignIn(older);
+            expect(await library.fetch(ref('A'), clickOptions())).toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+            library.releaseSignIn(newer);
+            expect((await library.fetch(ref('B'), fetchOptions())).status).toBe('pdf');
+        });
+
+        it('keeps a replacement sign-in on hold while the stale one leaves the queue', async () => {
+            const { library, windows } = setup();
+            const first = library.signIn(library.signInLink()!);
+            const next = library.connect(PREFIX, 'New library');
+            expect(await first).toBe('closed');
+            await flush();
+            expect(windows).toHaveLength(1);
+            windows[0].end('timeout');
+            expect(await next).toBe('timed_out');
+            expect(library.snapshot()).toMatchObject({ name: 'New library', connectOutcome: 'timed_out' });
         });
 
         it('ends a Connect that OpenAthens\'s redirector turns away, and keeps that result', async () => {
@@ -1326,6 +1375,7 @@ describe('LibraryAccess', () => {
             await flush();
             windows[0].visit(['https://www.nature.com/a', 'https://login.openathens.net/x', 'https://www.nature.com/a']);
             expect(await signingIn).toBe('signed_in');
+            expect(library.outcome(ref('A'))).toBeUndefined();
             expect((await library.fetch(ref('B'), fetchOptions())).status).toBe('pdf');
         });
 
@@ -1552,17 +1602,33 @@ describe('university sign-in (SAML)', () => {
             const chain = new RedirectChain(gateway);
             expect(chain.blocksRequest(SSO)).toBe(true);
             expect(chain.blocksRequest('challenges.cloudflare.com')).toBe(false);
-            // Any other page off the publisher's side, until the publisher has the browser back.
+            // A sign-in host the metadata didn't list must not receive a redirect either.
             chain.push('https://auth.elsevier.com/ShibAuth/institutionLogin');
             expect(chain.blocksRequest('cas.hu-berlin.de', true)).toBe(true);
             expect(chain.blocksRequest('cdn.example.net', false)).toBe(false);
             expect(chain.blocksRequest('www.sciencedirect.com', true)).toBe(false);
             for (const url of [`https://${SSO}/sso`, 'https://www.sciencedirect.com/science/article/pii/X']) chain.push(url);
+            chain.reachedArticle();
             expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(false);
             expect(chain.blocksRequest(SSO, true)).toBe(true);
             expect(gateway.publisherHost(SSO)).toBeNull();
             expect(gateway.publisherHost('cas.hu-berlin.de')).toBeNull();
             expect(gateway.publisherHost('www.sciencedirect.com')).toBe('www.sciencedirect.com');
+        });
+
+        it('allows only Oxford’s exact PDF host after reaching its article, and never a configured sign-in host', () => {
+            const pdf = 'watermark.silverchair.com';
+            const chain = new RedirectChain(libraryGateway(LINK));
+            chain.push('https://academic.oup.com/journal/article/1');
+            expect(chain.blocksRequest(pdf, true)).toBe(true);
+            chain.reachedArticle();
+            expect(chain.blocksRequest(pdf, true)).toBe(false);
+            expect(chain.blocksRequest('watermark.silverchair.com.example', true)).toBe(true);
+            expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(true);
+            const signIn = new RedirectChain(libraryGateway(`saml:${pdf}|urn:example:university`));
+            signIn.push('https://academic.oup.com/journal/article/1');
+            signIn.reachedArticle();
+            expect(signIn.blocksRequest(pdf, true)).toBe(true);
         });
 
         it('lets the publisher load its PDF from elsewhere once its own session reached the article', () => {
@@ -1571,6 +1637,8 @@ describe('university sign-in (SAML)', () => {
             chain.push('https://www.sciencedirect.com/science/article/pii/X');
             expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(true);
             chain.reachedArticle();
+            expect(chain.blocksRequest('login.unlisted.example', true)).toBe(true);
+            expect(chain.blocksRequest('pdf.sciencedirectassets.com.example', true)).toBe(true);
             expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(false);
             expect(chain.push('https://pdf.sciencedirectassets.com/x', { status: 302 })).toBe('returned');
             expect(chain.blocksRequest(SSO, true)).toBe(true);
@@ -1599,7 +1667,7 @@ describe('university sign-in (SAML)', () => {
         const SPRINGER = '10.1007/b';
         const connected = (overrides: Partial<LibraryAccessDeps> = {}) => {
             const harness = setup(overrides);
-            harness.setConfig({ prefix: LINK, name: 'HU Berlin', confirmed: true });
+            harness.setConfig({ kind: 'saml', prefix: LINK, name: 'HU Berlin', confirmed: true });
             return harness;
         };
 
@@ -1610,6 +1678,33 @@ describe('university sign-in (SAML)', () => {
             expect(daily()).toBeNull();
             expect(library.outcome(ref('A'))).toBe('no_pdf');
             expect(await library.articleLink(DOI)).toBeNull();
+        });
+
+        it('releases queued imports and turns away new ones only while a paper is signing in', async () => {
+            const { library } = connected();
+            const options = { ...clickOptions(), doi: WILEY };
+            const other = fetchOptions({ doi: SPRINGER });
+            let step!: LibraryAttemptInput['onStep'];
+            let finish!: () => void;
+            const running = library.exclusive(() => library.attemptHere(ref('A'), options, ({ onStep }) =>
+                new Promise<LibraryAttemptResult>((resolve) => {
+                    step = onStep;
+                    finish = () => resolve({ status: 'failed', reason: 'no_pdf', host: null });
+                })));
+            const queued = library.fetch(ref('B'), other);
+            await flush();
+            expect(library.snapshot().waiting).toEqual(['1-B']);
+            step('sign_in', { host: null });
+            expect(library.snapshot().waiting).toEqual([]);
+            expect(await queued).toMatchObject({ reason: 'needs_sign_in' });
+            expect(await library.fetch(ref('C'), other)).toMatchObject({ reason: 'needs_sign_in' });
+            step('article', { host: 'onlinelibrary.wiley.com' });
+            const resumed = library.fetch(ref('D'), other);
+            await flush();
+            expect(library.snapshot().waiting).toEqual(['1-D']);
+            finish();
+            await running;
+            expect((await resumed).status).toBe('pdf');
         });
 
         it('tries the direct link, and leaves only that publisher to the window once it reached the sign-in', async () => {
@@ -1626,12 +1721,65 @@ describe('university sign-in (SAML)', () => {
             expect(attempts).toHaveLength(1);
             expect((await library.fetch(ref('C'), fetchOptions({ doi: SPRINGER }))).status).toBe('pdf');
             expect(attempts).toHaveLength(2);
+            expect(library.snapshot().outcomes).toMatchObject({ '1-A': 'needs_sign_in', '1-B': 'needs_sign_in' });
 
             // The window gets one there: unattended attempts use the publisher's session again.
             const browse = vi.fn(async () => ({ status: 'pdf' as const, bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }));
             expect((await library.exclusive(() => library.attemptHere(ref('B'), { doi: WILEY, signal: new AbortController().signal }, browse))).status).toBe('pdf');
+            expect(library.outcome(ref('A'))).toBeUndefined();
             setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }));
             expect((await library.fetch(ref('D'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+        });
+
+        it('keeps a timed-out sign-in actionable even with a live session at a different publisher', async () => {
+            const { library, windows, deps } = connected();
+            await library.fetch(ref('A'), fetchOptions({ doi: SPRINGER }));
+            const { window } = library.openWindow('about:blank');
+            const result = await library.attemptHere(ref('B'), { doi: WILEY, signal: window.signal }, async ({ onStep }) => {
+                onStep('sign_in', { host: null });
+                windows[0].end('timeout');
+                return { status: 'failed', reason: 'no_pdf', host: null, detail: 'timed_out' };
+            });
+            expect(result.status).toBe('cancelled');
+            expect(library.signInTimedOut()).toBe(true);
+            expect(library.snapshot()).toMatchObject({ state: 'live', outcomes: { '1-B': 'needs_sign_in' } });
+            await library.fetch(ref('C'), fetchOptions({ doi: SPRINGER }));
+            expect(library.outcome(ref('B'))).toBe('needs_sign_in');
+            expect(await library.fetch(ref('D'), fetchOptions({ doi: '10.1111/d' }))).toMatchObject({ status: 'pdf' });
+            expect(vi.mocked(deps.attempt).mock.calls.at(-1)?.[0].url).toContain('/action/ssostart');
+            expect(library.outcome(ref('B'))).toBeUndefined();
+        });
+
+        it('still uses the saved publisher session after a different paper times out in the window', async () => {
+            const { library, windows, deps } = connected();
+            await library.fetch(ref('A'), fetchOptions({ doi: WILEY }));
+            const { window } = library.openWindow('about:blank');
+            await library.attemptHere(ref('B'), { doi: '10.1111/b', signal: window.signal }, async ({ onStep }) => {
+                onStep('sign_in', { host: null });
+                windows[0].end('timeout');
+                return { status: 'failed', reason: 'no_pdf', host: null, detail: 'timed_out' };
+            });
+            expect(library.outcome(ref('B'))).toBe('needs_sign_in');
+            expect(await library.fetch(ref('C'), fetchOptions({ doi: '10.1111/c' }))).toMatchObject({ status: 'pdf' });
+            expect(vi.mocked(deps.attempt).mock.calls.at(-1)?.[0].url).toBe('https://onlinelibrary.wiley.com/doi/10.1111/c');
+            expect(library.outcome(ref('B'))).toBeUndefined();
+            expect(library.snapshot().details['1-B']).toBeUndefined();
+        });
+
+        it('keeps prompts for a publisher that needs sign-in when another publisher finishes signing in', async () => {
+            const { library, setRespond, deps } = connected();
+            await library.fetch(ref('D'), fetchOptions({ doi: '10.1038/d' }));
+            setRespond(async () => ({ status: 'failed', reason: 'needs_sign_in', host: null }));
+            await library.fetch(ref('A'), fetchOptions({ doi: WILEY }));
+            await library.attemptHere(ref('B'), { ...clickOptions(), doi: SPRINGER }, async ({ onStep }) => {
+                onStep('sign_in', { host: null });
+                await library.fetch(ref('C'), fetchOptions({ doi: '10.1111/c' }));
+                await library.fetch(ref('E'), fetchOptions({ doi: '10.1038/e' }));
+                return { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'link.springer.com' };
+            });
+            expect(deps.targetBase).toHaveBeenCalledTimes(3);
+            expect(library.snapshot().outcomes).toMatchObject({ '1-A': 'needs_sign_in', '1-B': 'added', '1-C': 'needs_sign_in' });
+            expect(library.outcome(ref('E'))).toBeUndefined();
         });
 
         it('opens the article in the publisher\'s own session once it gave a PDF, and starts the sign-in only when that fails', async () => {
@@ -1675,17 +1823,31 @@ describe('university sign-in (SAML)', () => {
             expect(urls().at(-1)).toBe('https://link.springer.com/10.1007/c');
         });
 
-        it('remembers a publisher that isn\'t set up for the sign-in, in the window too, until the link changes', async () => {
+        it.each(['no_pdf_link', 'pdf_link_refused', 'pdf_link_no_answer'] as const)(
+            'keeps the publisher session after one article reports %s', async (detail) => {
+                const { library, setRespond, attempts } = connected();
+                await library.fetch(ref('A'), fetchOptions({ doi: WILEY }));
+                setRespond(async () => ({ status: 'failed', reason: 'no_pdf', host: 'onlinelibrary.wiley.com', detail }));
+                expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ detail });
+                expect(attempts).toHaveLength(2);
+                setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }));
+                await library.fetch(ref('C'), fetchOptions({ doi: WILEY }));
+                expect(attempts[2]).toMatchObject({ url: `https://onlinelibrary.wiley.com/doi/${WILEY}` });
+            },
+        );
+
+        it('lets a click recover a publisher whose sign-in did not start, then resumes unattended attempts', async () => {
             const { library, attempts, setRespond } = connected();
             setRespond(async () => ({ status: 'failed', reason: 'no_pdf', host: null, detail: 'not_set_up' }));
-            expect(await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).toMatchObject({ detail: 'not_set_up' });
-            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'no_pdf', detail: 'not_set_up' });
-            const browse = vi.fn();
-            expect(await library.exclusive(() => library.attemptHere(ref('C'), { doi: WILEY, signal: new AbortController().signal }, browse)))
-                .toMatchObject({ detail: 'not_set_up' });
-            expect(browse).not.toHaveBeenCalled();
+            expect(await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_check', detail: 'not_set_up' });
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_check', detail: 'not_set_up' });
             expect(attempts).toHaveLength(1);
-            library.disconnect();
+            const pdf = async () => ({ status: 'pdf' as const, bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' });
+            expect(await library.exclusive(() => library.attemptHere(ref('A'), { ...clickOptions(), doi: WILEY }, pdf)))
+                .toMatchObject({ status: 'pdf' });
+            setRespond(pdf);
+            expect((await library.fetch(ref('D'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+            expect(attempts).toHaveLength(2);
         });
 
         it('spaces Springer Link and Nature papers as one publisher\'s', async () => {

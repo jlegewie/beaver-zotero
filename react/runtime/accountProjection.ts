@@ -1,5 +1,7 @@
 import { backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS } from '../atoms/backgroundProcessing';
-import { threadNavigationSeqAtom } from "../atoms/threads";
+import { EMPTY_STACK_MEMORY, runStatusStackMemoryAtom } from '../atoms/runStatusStack';
+import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
+import { threadNavigationSettledAtom } from "../atoms/threadNavigation";
 import { preferencesRevisionAtom } from "../atoms/preferences";
 import { requestPlusToolsAtom } from "../atoms/ui";
 import {
@@ -28,6 +30,7 @@ import {
     isProfileLoadedAtom,
     profileSyncStatusAtom,
     localZoteroLibrariesAtom,
+    testExcludedLibraryIdsAtom,
     localZoteroLibrariesInitializedAtom,
     isMigratingDataAtom,
     requiredDataVersionAtom,
@@ -99,7 +102,10 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
             if (runtime.kind !== "table") store.set(clearThreadAtom);
             if (generation !== -1) store.set(resetUserModelStateAtom);
             store.set(clearComposerAtom);
+            store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
             store.set(clearMessageContextAtom);
+            // The status popup reports nothing of the previous account's chats.
+            store.set(runStatusStackMemoryAtom, EMPTY_STACK_MEMORY);
             // A signed-out verification attempt revokes pending credentials too,
             // but its OTP step/countdown must survive a failed attempt.
             if (!snapshot.authenticating || store.get(sessionAtom))
@@ -113,6 +119,7 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
         store.set(accountGenerationAtom, generation);
         store.set(accountRevisionAtom, revision);
         store.set(profileProjectionAtom, snapshot.data?.profile ?? null);
+        store.set(testExcludedLibraryIdsAtom, snapshot.testExcludedLibraryIds ?? []);
         store.set(localZoteroLibrariesAtom, snapshot.libraries);
         store.set(localZoteroLibrariesInitializedAtom, snapshot.scopeReady);
         store.set(isProfileLoadedAtom, !!snapshot.data);

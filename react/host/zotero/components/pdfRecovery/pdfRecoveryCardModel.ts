@@ -5,7 +5,7 @@ import type {
 } from '../../../../../src/services/pdfRecovery/service';
 import { pdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
-import { LIBRARY_ENDED_OUTCOMES, LIBRARY_FALLBACK_NAME, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
+import { libraryAttemptEnded, LIBRARY_FALLBACK_NAME, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
 
 /** One paper the card lists, with the recovery site its PDF comes from (`siteHost`), or `library`. */
 export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
@@ -35,13 +35,13 @@ export interface PdfRecoveryLibraryView {
  * What the card asks of a user whose library is reached through a VPN.
  * Beaver can't tell whether the VPN is on, so it promises nothing.
  */
-export const VPN_HINT = 'Connect to your university VPN, then try again.';
+export const VPN_HINT = 'Connect to your university VPN first.';
 
 /**
  * What to check after a try through the VPN gave no PDF: many VPNs route only
  * the university's own sites unless their full-tunnel option is chosen.
  */
-export const VPN_FULL_TUNNEL_HINT = 'If your VPN is on, switch to its full-tunnel option and try again.';
+export const VPN_FULL_TUNNEL_HINT = 'If available, choose “full tunnel” in your VPN to route publisher sites through your university.';
 
 const isLibraryPaper = (paper: { siteHost: string }) => paper.siteHost === LIBRARY_TARGET_ID;
 
@@ -56,7 +56,7 @@ export interface PdfRecoveryPaperRow {
 }
 
 /**
- * The PDFs a site's check blocked, as the tray under the collapsed import
+ * The PDFs a site's check blocked, as the tray under the import
  * card reports them: one line, and one button that fetches every paper still
  * missing its PDF.
  */
@@ -64,7 +64,9 @@ export interface PdfRecoveryCardModel {
     state: PdfRecoveryCardState;
     /** The tray's line: what is blocked, what a running job does, or how the last one ended. Absent: no tray. */
     text?: string;
-    /** The tray's button: Get PDF(s), Sign in to get PDF(s) (the library needs a sign-in), or Try again after a job got none or some. */
+    /** The line points to the rows and is redundant while they are visible. */
+    detailsOnly?: boolean;
+    /** The tray's button: Get PDF(s), Sign in for PDF(s) (the library needs a sign-in), or Try again after a job got none or some. */
     button?: 'get' | 'sign_in' | 'retry';
     /** The papers the tray's button fetches. */
     fetch?: PdfRecoveryPaper[];
@@ -83,7 +85,7 @@ const noPdfFor = (count: number) => `No PDF for ${plural(count, 'paper', 'papers
 export const getPdfsLabel = (count: number) => (count === 1 ? 'Get PDF' : 'Get PDFs');
 
 /** The tray's sign-in button label, for one paper or several. */
-export const signInLabel = (count: number) => (count === 1 ? 'Sign in to get PDF' : 'Sign in to get PDFs');
+export const signInLabel = (count: number) => (count === 1 ? 'Sign in for PDF' : 'Sign in for PDFs');
 
 /** The names of the sites of these hosts, in order, once each. */
 function siteNames(hosts: string[]): string[] {
@@ -95,7 +97,7 @@ const pdfs = (count: number) => plural(count, 'PDF', 'PDFs');
 
 /** A library paper the card no longer offers, with what its row says instead. */
 function libraryEnded(paper: PdfRecoveryPaper): boolean {
-    return !paper.hasPdf && !!paper.library && LIBRARY_ENDED_OUTCOMES.has(paper.library.outcome);
+    return !paper.hasPdf && !!paper.library && libraryAttemptEnded(paper.library.outcome, paper.library.detail);
 }
 
 /** "Wiley", "Wiley and SSRN", "ScienceDirect, Wiley and SSRN". */
@@ -126,7 +128,8 @@ export function pdfRecoveryCardModel(
     const refKey = (ref: { libraryId: number; itemKey: string }) => `${ref.libraryId}-${ref.itemKey}`;
     const byKey = new Map(papers.map((paper) => [refKey(paper), paper]));
     const running = !!job && (job.phase === 'checking' || job.phase === 'downloading');
-    const items = job?.items ?? [];
+    // A removed or disabled library no longer offers its earlier failed papers.
+    const items = (job?.items ?? []).filter((item) => running || item.state === 'added' || !isLibraryPaper(item) || byKey.has(refKey(item)));
     const rows = items.map((item): PdfRecoveryPaperRow => {
         const paper = byKey.get(refKey(item))
             ?? { libraryId: item.libraryId, itemKey: item.itemKey, siteHost: item.siteHost, needsPdf: false, hasPdf: false };
@@ -157,13 +160,15 @@ export function pdfRecoveryCardModel(
         // anything, is left to do, and closing it ends the check.
         const opening = !checking ? 'Opening the site…'
             // The sign-in page may let the user through without asking; the window goes on to the papers.
-            : checking.signIn ? 'Sign in in the window if it asks. Beaver then gets the PDFs.'
+            : checking.signIn ? 'Sign in if prompted. Beaver will then look for the PDFs.'
             // The window downloads this site's PDFs itself.
             : checking.downloads ? `Getting PDFs from ${checking.name}${place}…`
             : `Opening ${checking.name}${place}…`;
         // The library's window downloads its papers one at a time, counted apart from any sites'.
         const libraryWindow = job.phase === 'checking' && !!checking?.downloads && checking.host === LIBRARY_TARGET_ID;
-        if (job.phase === 'checking' && !libraryWindow) return { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] };
+        if (job.phase === 'checking' && !libraryWindow) {
+            return { state: 'checking', text: opening, rows: [...rows, ...outside, ...noted] };
+        }
         // Counted: the papers this run fetches, not the earlier results it keeps;
         // "2 of 5" is how many of them are done, PDF or not, as everywhere else.
         const run = items.filter((item) => item.inRun && (!libraryWindow || isLibraryPaper(item)));
@@ -172,12 +177,14 @@ export function pdfRecoveryCardModel(
         const throughLibrary = run.length > 0 && run.every(isLibraryPaper) && !library.vpn;
         return {
             state: libraryWindow ? 'checking' : 'downloading',
-            text: `Getting PDFs${throughLibrary ? ` through ${library.name}` : ''} (${runDone} of ${run.length})`,
+            text: `Getting PDFs${throughLibrary ? ` through ${library.name}` : ''} (${runDone} of ${run.length} checked)`,
             progress: { done: runDone, total: run.length },
             rows: [...rows, ...outside, ...noted],
         };
     }
 
+    const needsSignIn = (batch: PdfRecoveryPaper[]) => !library.vpn && batch.every(isLibraryPaper)
+        && (library.state !== 'live' || batch.some((paper) => paper.library?.outcome === 'needs_sign_in'));
     // A failed paper the card can no longer get (attached by hand since, or
     // its library excluded) is not counted or fetched.
     const retryable = failed.filter((row) => row.paper.needsPdf).map((row) => row.paper);
@@ -187,10 +194,12 @@ export function pdfRecoveryCardModel(
         const siteOf = (paper: PdfRecoveryPaper) => jobSite.get(refKey(paper)) ?? paper.siteHost;
         const viaLibrary = unchecked.filter((paper) => siteOf(paper) === LIBRARY_TARGET_ID);
         const atSites = unchecked.filter((paper) => siteOf(paper) !== LIBRARY_TARGET_ID);
-        // The library needs a sign-in, or may (its session ends when Zotero quits).
-        const signIn = viaLibrary.length > 0 && library.state !== 'live' && !library.vpn;
-        // Only papers a VPN may give: the hint is the whole line, and the button tries them again.
+        // A VPN-only offer leaves failed site papers to their own row actions.
         const vpnOnly = !!library.vpn && viaLibrary.length > 0 && atSites.length === 0;
+        const fetch = [...unchecked, ...(vpnOnly ? retryable.filter(isLibraryPaper) : retryable)];
+        // Label the whole batch, including retries from earlier jobs.
+        const signIn = needsSignIn(fetch);
+        const retryOnly = unchecked.every((paper) => paper.library?.outcome === 'no_pdf');
         let line: string;
         if (viaLibrary.length > 0 && atSites.length > 0) {
             const rest = library.vpn ? `for ${viaLibrary.length}, connect to your VPN first` : `${viaLibrary.length} through ${library.name}`;
@@ -199,20 +208,26 @@ export function pdfRecoveryCardModel(
             line = VPN_HINT;
         } else if (viaLibrary.length > 0) {
             line = job?.signInTimedOut ? 'Sign-in timed out'
-                : signIn ? `${pdfs(viaLibrary.length)} may be available through ${library.name}`
-                : `Get ${pdfs(viaLibrary.length)} through ${library.name}`;
+                : `Try ${library.name} for ${plural(viaLibrary.length, 'paper', 'papers')}`;
         } else {
             line = `${sitesSubject(siteNames(atSites.map(siteOf)))} blocked ${pdfs(atSites.length)}`;
         }
+        if (retryable.length > 0 && !vpnOnly) line += ` · no PDF for ${retryable.length}`;
+        // The only VPN papers may be retries alongside a fresh site offer.
+        if (library.vpn && !viaLibrary.length && retryable.some(isLibraryPaper)) {
+            line += `. ${VPN_HINT}`;
+        }
         return {
             state: 'offer',
-            text: retryable.length > 0 && !vpnOnly ? `${line} · no PDF for ${retryable.length}` : line,
-            button: vpnOnly ? 'retry' : signIn && atSites.length === 0 ? 'sign_in' : 'get',
-            // The VPN's Try again tries VPN papers only: a failed site paper keeps its row's own Try again.
-            fetch: [...unchecked, ...(vpnOnly ? retryable.filter(isLibraryPaper) : retryable)],
-            // A failed library paper the card no longer offers (its limit, or the library
-            // gave nothing) keeps its row, which says why.
-            rows: [...unchecked.map((paper) => ({ paper })), ...failed.filter((row) => row.paper.needsPdf || libraryEnded(row.paper)), ...noted],
+            text: line,
+            button: signIn ? 'sign_in' : retryOnly ? 'retry' : 'get',
+            fetch,
+            // An interrupted paper can reach the daily limit while it waits.
+            rows: [
+                ...unchecked.map((paper) => ({ paper })),
+                ...rows.filter(({ state, paper }) => (state === 'failed' && paper.needsPdf) || libraryEnded(paper)),
+                ...noted,
+            ],
         };
     }
 
@@ -223,29 +238,37 @@ export function pdfRecoveryCardModel(
     // The receipt of the papers the card's jobs tried. A failed paper that has
     // its PDF now (attached by hand since) no longer counts as missing.
     const missing = failed.filter((row) => !row.paper.hasPdf);
-    const retry = retryable.length > 0 ? { button: 'retry' as const, fetch: retryable } : {};
-    if (limited) return { state: 'done', text: limitLine, ...retry, rows: [...rows, ...noted] };
+    const signIn = needsSignIn(retryable);
+    const retry = retryable.length > 0 ? { button: signIn ? 'sign_in' as const : 'retry' as const, fetch: retryable } : {};
+    if (limited) {
+        const text = retryable.length ? `${limitLine} You can retry the other sites now.` : limitLine;
+        return { state: 'done', text, ...retry, rows: [...rows, ...noted] };
+    }
+    if (retryable.length === 0 && [...rows, ...noted].some(({ paper }) => libraryEnded(paper))) {
+        return { state: 'done', text: 'Expand for details and article links.', detailsOnly: true, rows: [...rows, ...noted] };
+    }
     if (total === 0 || (added === 0 && failed.length === 0)) return noted.length > 0 ? { state: 'done', rows: noted } : null;
     if (missing.length === 0) return { state: 'done', rows: [...rows, ...noted] };
     // Only papers the VPN didn't give: what to check before trying again. With
     // a site paper among them, Try again may open its check, so no VPN hint.
     const viaVpn = library.vpn && missing.every((row) => isLibraryPaper(row.paper));
-    const text = viaVpn ? `${noPdfFor(missing.length)}. ${VPN_FULL_TUNNEL_HINT}` : noPdfFor(missing.length);
+    const text = viaVpn ? VPN_FULL_TUNNEL_HINT : noPdfFor(missing.length);
     return { state: 'done', text, ...retry, rows: [...rows, ...noted] };
 }
 
 /**
- * What the one line under a collapsed import card shows: the PDF tray, the
+ * What the tray below the import summary shows: the PDF tray, the
  * "Connect library" prompt (`connectLibrary` papers a university library
  * might give, while none is connected), or nothing.
  *
- * The tray comes first while it offers PDFs or a job runs. Once a job has
+ * A running job comes first, then a disabled link, then other offers. Once a job has
  * ended, the prompt replaces its receipt: each paper that got no PDF keeps
  * its own Try again on its row, and a library is the likelier way to get it.
  */
-export function importCardLine(model: PdfRecoveryCardModel | null, connectLibrary: number): 'tray' | 'connect' | null {
+export function importCardLine(model: PdfRecoveryCardModel | null, connectLibrary: number, linkDisabled = false): 'tray' | 'connect' | null {
     const connect = connectLibrary > 0;
-    if (model?.text && !(connect && model.state === 'done')) return 'tray';
+    if (model?.text && (!connect || model.state === 'checking' || model.state === 'downloading')) return 'tray';
+    if (model?.state === 'offer' && !linkDisabled) return 'tray';
     return connect ? 'connect' : null;
 }
 

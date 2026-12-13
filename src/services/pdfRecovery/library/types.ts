@@ -90,8 +90,12 @@ export type LibraryFailureDetail =
 /** The last library outcome of a paper this session. */
 export type LibraryItemOutcome = LibraryFailure | 'daily_limit' | 'added';
 
-/** Outcomes after which the card doesn't offer the paper again this session. */
-export const LIBRARY_ENDED_OUTCOMES: ReadonlySet<LibraryItemOutcome | undefined> = new Set(['no_pdf', 'sign_in_failed', 'daily_limit']);
+/** A temporary failure still allows an explicit retry, never an automatic one. */
+export function libraryAttemptEnded(outcome?: LibraryItemOutcome, detail?: LibraryFailureDetail): boolean {
+    if (outcome !== 'no_pdf') return outcome === 'sign_in_failed' || outcome === 'daily_limit';
+    return detail !== 'timed_out' && detail !== 'load_stalled' && detail !== 'page_not_loaded'
+        && detail !== 'pdf_link_no_answer' && detail !== 'not_saved';
+}
 
 /**
  * What the library's window shows its page doing, as the attempt observed it:
@@ -156,7 +160,7 @@ export interface LibraryAccessSnapshot {
     /** Today's attempts reached the daily limit. */
     dailyLimitReached: boolean;
     /**
-     * How the last Connect ended when it didn't sign in, until the next
+     * A failed Connect or a disabled link discovered at sign-in, until the next
      * Connect or a disconnect: Settings shows it after being reopened.
      */
     connectOutcome: Exclude<SignInOutcome, 'signed_in'> | null;

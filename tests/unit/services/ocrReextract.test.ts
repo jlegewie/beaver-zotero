@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ extract: vi.fn(), getPageCount: vi.fn(), put: vi.fn() }));
 vi.mock('../../../src/beaver-extract', () => ({
     getMuPDFWorkerClient: () => ({ extract: mocks.extract, getPageCount: mocks.getPageCount }),
-    ExtractionErrorCode: { NO_TEXT_LAYER: 'NO_TEXT_LAYER' },
+    ExtractionErrorCode: { NO_TEXT_LAYER: 'NO_TEXT_LAYER', EMPTY_DOCUMENT: 'EMPTY_DOCUMENT' },
 }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/services/documentExtractionCore', () => ({
@@ -17,7 +17,13 @@ const original = { viewBox: [10, 20, 610, 820], width: 600, height: 800, rotatio
 const identity = { sourcePath: '/original.pdf', sourceMtimeMs: 123, sourceSizeBytes: 456 };
 const args = { item: { libraryID: 1, key: 'ORIGINAL', attachmentContentType: 'application/pdf', attachmentHash: 'original-hash' } as any,
     filePath: '/original.pdf', ocrBytes: new Uint8Array([1, 2, 3]), expectedPageCount: 1, expectedFileHash: 'original-hash' };
-const result = (page = original) => ({ document: { pageCount: 1, pages: [page] } });
+// Each page carries text for both extraction modes (structured items, markdown).
+const withText = (page: object, text = 'Recognized text.') => ({
+    ...page, items: [{ kind: 'text', text }], markdown: text,
+});
+const result = (page: object = original, text?: string) => ({
+    document: { pageCount: 1, pages: [withText(page, text)] },
+});
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -84,7 +90,7 @@ describe('OCR artifact validation and publication', () => {
     });
 
     it('rejects changed page count', async () => {
-        mocks.extract.mockResolvedValue({ document: { pageCount: 2, pages: [original, original] } });
+        mocks.extract.mockResolvedValue({ document: { pageCount: 2, pages: [withText(original), withText(original)] } });
         expect(await extractPdfBytesAndCacheAsOriginalAttachment(args)).toMatchObject({ kind: 'geometry_mismatch' });
         expect(mocks.put).not.toHaveBeenCalled();
     });
@@ -107,6 +113,33 @@ describe('OCR artifact validation and publication', () => {
     it('does not publish either mode when secondary geometry is invalid', async () => {
         mocks.extract.mockResolvedValueOnce(result()).mockResolvedValueOnce(result({ ...original, rotation: 0 }));
         expect(await extractPdfBytesAndCacheAsOriginalAttachment(args)).toMatchObject({ kind: 'geometry_mismatch' });
+        expect(mocks.put).not.toHaveBeenCalled();
+    });
+
+    it('extracts OCR outputs without the needs-OCR heuristic', async () => {
+        await extractPdfBytesAndCacheAsOriginalAttachment(args);
+        for (const [, options] of mocks.extract.mock.calls) {
+            expect(options.settings).toEqual({ checkTextLayer: false });
+        }
+    });
+
+    it('reports no text, without publishing, when the OCR output holds only whitespace', async () => {
+        mocks.extract.mockResolvedValue(result(original, '  \n '));
+        expect(await extractPdfBytesAndCacheAsOriginalAttachment(args)).toEqual({ kind: 'no_text' });
+        expect(mocks.put).not.toHaveBeenCalled();
+    });
+
+    it('accepts a sparse OCR output with a little text', async () => {
+        mocks.extract.mockResolvedValue({ document: { pageCount: 1, pages: [{ ...original, items: [
+            { kind: 'picture' }, { kind: 'caption', text: 'Fig. 1' },
+        ], markdown: 'Fig. 1' }] } });
+        expect(await extractPdfBytesAndCacheAsOriginalAttachment(args)).toEqual({ kind: 'ok', pageCount: 1 });
+        expect(mocks.put).toHaveBeenCalledTimes(2);
+    });
+
+    it('treats an empty-document extraction as no text', async () => {
+        mocks.extract.mockRejectedValue(Object.assign(new Error('empty'), { name: 'ExtractionError', code: 'EMPTY_DOCUMENT' }));
+        expect(await extractPdfBytesAndCacheAsOriginalAttachment(args)).toEqual({ kind: 'no_text' });
         expect(mocks.put).not.toHaveBeenCalled();
     });
 

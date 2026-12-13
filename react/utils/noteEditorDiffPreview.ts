@@ -144,6 +144,8 @@ export interface DiffPreviewOptions {
      * edit-note components only.
      */
     onAction?: (action: 'approve' | 'reject') => void;
+    /** The agent actions whose edits it shows: rejecting one closes it (`isDiffPreviewOf`). */
+    actionIds?: readonly string[];
 }
 
 interface DiffPreviewState {
@@ -166,6 +168,8 @@ interface DiffPreviewState {
     contentHash: string;
     /** Inputs kept for re-rendering the preview after a drift bounce. */
     edits: EditOperation[];
+    /** The positions in `edits` of the edits the preview shows; one it could not place is left out. */
+    renderedEdits: ReadonlySet<number>;
     showOptions?: DiffPreviewOptions;
 }
 
@@ -198,7 +202,7 @@ let activeTeardown: Promise<void> | null = null;
  * Marker for a showDiffPreview call whose async setup is still running (the
  * preview is not yet active). Lets callers abort an in-flight show.
  */
-let pendingShow: { key: string } | null = null;
+let pendingShow: { key: string; actionIds?: readonly string[] } | null = null;
 
 /**
  * Generation counter: incremented on every show/dismiss to abort stale async calls.
@@ -286,8 +290,10 @@ export function isNoteInSelectedTab(libraryId: number, zoteroKey: string): boole
     if (!itemId) return false;
     const inst = findEditorInstance(itemId);
     if (!inst) return false;
-    const win = Zotero.getMainWindow();
-    const selectedTabId = win?.Zotero_Tabs?.selectedID;
+    // The tabs of the main window the editor is in, not of the window in front.
+    let win: any = null;
+    try { win = Zotero.Beaver?.runtime?.resolveWindowFrom(inst._iframeWindow)?.hostWindow ?? null; } catch { /* a dead editor */ }
+    const selectedTabId = (win?.Zotero_Tabs ?? Zotero.getMainWindow()?.Zotero_Tabs)?.selectedID;
     if (!selectedTabId) return false;
     return inst.tabID === selectedTabId;
 }
@@ -321,7 +327,7 @@ export async function showDiffPreview(
 ): Promise<boolean> {
     const noteKey = `${libraryId}-${zoteroKey}`;
     let myRelease: (() => void) | undefined;
-    let myPendingShow: { key: string } | null = null;
+    let myPendingShow: typeof pendingShow = null;
     try {
         if (edits.length === 0) {
             logger(`showDiffPreview: aborting for ${noteKey}, edits array is empty`, 1);
@@ -349,7 +355,7 @@ export async function showDiffPreview(
 
         // Mark this show as in flight so callers can abort it (see
         // pendingShow). Cleared in the finally block below.
-        myPendingShow = { key: noteKey };
+        myPendingShow = { key: noteKey, actionIds: options?.actionIds };
         pendingShow = myPendingShow;
 
         // Dismiss any existing preview
@@ -460,12 +466,13 @@ export async function showDiffPreview(
 
         // Expand all edits
         const expandedEdits: PreviewExpandedEdit[] = [];
-        for (const edit of edits) {
+        for (const [source, edit] of edits.entries()) {
             const op = edit.operation ?? 'str_replace';
             try {
                 if (op === 'rewrite' || op === 'append') {
                     const expandedNew = edit.newString ? expandToRawHtml(edit.newString, metadata, 'new', externalRefContext, pageLabels, structuralPages) : '';
                     expandedEdits.push({
+                        source,
                         expandedOld: '',
                         expandedNew,
                         operation: op,
@@ -495,6 +502,7 @@ export async function showDiffPreview(
                     }
                     if (expandedOld) {
                         expandedEdits.push({
+                            source,
                             expandedOld,
                             expandedNew,
                             operation: op,
@@ -528,7 +536,8 @@ export async function showDiffPreview(
             return false;
         }
 
-        const diffHtml = constructMultiDiffHtml(normalizedHtml, expandedEdits);
+        const rendered = new Set<number>();
+        const diffHtml = constructMultiDiffHtml(normalizedHtml, expandedEdits, rendered);
         if (!diffHtml) {
             logger(
                 `showDiffPreview: aborting for ${noteKey}, constructMultiDiffHtml returned null — `
@@ -574,6 +583,7 @@ export async function showDiffPreview(
             // snapshot, and the approve-time comparison reads stored content.
             contentHash: contentBaselineHash,
             edits,
+            renderedEdits: rendered,
             showOptions: options,
         };
 
@@ -605,7 +615,7 @@ export async function showDiffPreview(
                     // otherwise it could resurrect a preview, with a stale
                     // action callback, after the approval was applied or
                     // rejected elsewhere.
-                    const myBounce = { key: `${lib}-${key}` };
+                    const myBounce = { key: `${lib}-${key}`, actionIds: showOptions?.actionIds };
                     const dismissal = dismissDiffPreview();
                     pendingShow = myBounce;
                     const genAfterDismiss = generation;
@@ -662,6 +672,12 @@ export async function showDiffPreview(
  */
 export function isDiffPreviewPendingFor(libraryId: number, zoteroKey: string): boolean {
     return pendingShow?.key === `${libraryId}-${zoteroKey}`;
+}
+
+/** Whether the active or pending preview shows an edit of one of `actionIds`. */
+export function isDiffPreviewOf(actionIds: readonly string[]): boolean {
+    const shown = [...(activePreview?.showOptions?.actionIds ?? []), ...(pendingShow?.actionIds ?? [])];
+    return shown.some((id) => actionIds.includes(id));
 }
 
 /**
@@ -757,6 +773,15 @@ export function isDiffPreviewActive(libraryId?: number, zoteroKey?: string): boo
         return activePreview.libraryId === libraryId && activePreview.zoteroKey === zoteroKey;
     }
     return true;
+}
+
+/**
+ * The positions, in the edits the active preview was asked to show, of those
+ * it shows: an edit it could not place in the note, or that overlaps another,
+ * is left out. Null with no active preview.
+ */
+export function getRenderedPreviewEdits(): ReadonlySet<number> | null {
+    return activePreview ? activePreview.renderedEdits : null;
 }
 
 /**
@@ -985,6 +1010,8 @@ function findScrollContainer(element: Element): Element | null {
 // =============================================================================
 
 interface PreviewExpandedEdit {
+    /** Position of the edit among those the preview was asked to show. */
+    source?: number;
     expandedOld: string;
     expandedNew: string;
     operation: EditNoteOperation;
@@ -1182,9 +1209,14 @@ function logExpandedOldMismatch(
     );
 }
 
+/**
+ * The note HTML with `edits` shown as a diff, or null when none could be
+ * placed. `rendered` collects the `source` of each edit the diff shows.
+ */
 export function constructMultiDiffHtml(
     fullHtml: string,
     edits: PreviewExpandedEdit[],
+    rendered?: Set<number>,
 ): string | null {
     const existingCitationCache = extractDataCitationItems(fullHtml);
     const stripped = stripDataCitationItems(fullHtml);
@@ -1206,10 +1238,14 @@ export function constructMultiDiffHtml(
 
         const styledOld = bodyContent ? wrapTextNodesWithStyle(bodyContent, DEL_STYLE) : '';
         const styledNew = rewriteEdit.expandedNew ? wrapTextNodesWithStyle(rewriteEdit.expandedNew, ADD_STYLE) : '';
+        if (rewriteEdit.source !== undefined && (hasVisibleText(bodyContent) || hasVisibleText(rewriteEdit.expandedNew))) {
+            rendered?.add(rewriteEdit.source);
+        }
         return rebuildDataCitationItems(wrapperOpen + styledOld + styledNew + wrapperClose, existingCitationCache);
     }
 
-    const ops: Array<{ pos: number; oldLen: number; replacement: string }> = [];
+    // Each place an edit changes, with whether the change marks any text.
+    const ops: Array<{ pos: number; oldLen: number; replacement: string; edits: PreviewExpandedEdit[]; visible: boolean }> = [];
 
     const appendEdits = edits.filter(e => e.operation === 'append' && e.expandedNew);
     if (appendEdits.length > 0) {
@@ -1217,7 +1253,7 @@ export function constructMultiDiffHtml(
         const replacement = appendEdits
             .map(e => wrapTextNodesWithStyle(e.expandedNew, ADD_STYLE))
             .join('');
-        ops.push({ pos, oldLen: 0, replacement });
+        ops.push({ pos, oldLen: 0, replacement, edits: appendEdits.filter((e) => hasVisibleText(e.expandedNew)), visible: true });
     }
 
     for (const origEdit of edits) {
@@ -1286,6 +1322,8 @@ export function constructMultiDiffHtml(
                 pos: targetPosition,
                 oldLen: edit.expandedOld.length,
                 replacement: prefix + styledOld + styledNew + suffix,
+                edits: [origEdit],
+                visible: hasVisibleText(oldMiddle) || hasVisibleText(newMiddle),
             });
             continue;
         }
@@ -1297,7 +1335,13 @@ export function constructMultiDiffHtml(
             const { prefix, oldMiddle, newMiddle, suffix } = computeHtmlDiff(edit.expandedOld, edit.expandedNew);
             const styledOld = oldMiddle ? wrapTextNodesWithStyle(oldMiddle, DEL_STYLE) : '';
             const styledNew = newMiddle ? wrapTextNodesWithStyle(newMiddle, ADD_STYLE) : '';
-            ops.push({ pos: idx, oldLen: edit.expandedOld.length, replacement: prefix + styledOld + styledNew + suffix });
+            ops.push({
+                pos: idx,
+                oldLen: edit.expandedOld.length,
+                replacement: prefix + styledOld + styledNew + suffix,
+                edits: [origEdit],
+                visible: hasVisibleText(oldMiddle) || hasVisibleText(newMiddle),
+            });
             if (edit.operation !== 'str_replace_all') break;
             searchFrom = idx + edit.expandedOld.length;
         }
@@ -1314,6 +1358,13 @@ export function constructMultiDiffHtml(
     let result = stripped;
     for (const op of filtered) {
         result = result.substring(0, op.pos) + op.replacement + result.substring(op.pos + op.oldLen);
+    }
+    // An edit shows when every place it changes shows a change: not one with
+    // an occurrence dropped for overlapping another, nor one whose change
+    // marks no text (only an attribute, such as a link's target).
+    const hidden = new Set(ops.filter((op) => !op.visible || !filtered.includes(op)).flatMap((op) => op.edits));
+    for (const op of filtered) {
+        for (const edit of op.edits) if (edit.source !== undefined && !hidden.has(edit)) rendered?.add(edit.source);
     }
     return rebuildDataCitationItems(result, existingCitationCache);
 }
@@ -1382,6 +1433,11 @@ function snapSuffixToTagBoundary(html: string, suffixLen: number): number {
         if (html[i] === '>') return Math.max(0, html.length - i - 1);
     }
     return suffixLen;
+}
+
+/** Whether `html` has text a reader sees, outside its tags. */
+function hasVisibleText(html: string): boolean {
+    return html.split(/<[^>]+>/).some((text) => text.trim().length > 0);
 }
 
 function wrapTextNodesWithStyle(html: string, style: string): string {

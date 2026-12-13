@@ -12,22 +12,23 @@ import {
     ArrowDownIcon,
     ArrowRightIcon,
     ArrowUpRightIcon,
-    AttachmentIcon,
     CancelCircleIcon,
     CSSIcon,
     CSSItemTypeIcon,
     FileIcon,
     Icon,
+    MoreHorizontalIcon,
     TagIcon,
 } from '../../../components/icons/icons';
+import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { useItemContextMenu } from '@beaver/agent-ui/chat/useItemContextMenu';
 import { revealSource } from '../../../utils/sourceUtils';
 import { selectCollection, selectLibrary } from '../../../utils/selectItem';
 import { usePdfFetchStatus } from '../../../hooks/useBackgroundTasks';
-import { enrichmentNote, importSourceBadge, importSourceDetail } from '../../../utils/importItemDisplay';
-import { fullTextRowLabel, shortenActionError, type PdfRecoveryRowState } from './agentActionViewHelpers';
+import { enrichmentNote, importFileIconName, importSourceBadge, importSourceDetail } from '../../../utils/importItemDisplay';
+import { fullTextRowLabel, shortenActionError } from './agentActionViewHelpers';
 import { resolveLibraryRef } from '../../../../src/utils/libraryIdentity';
 
 type ActionStatus = 'pending' | 'applied' | 'rejected' | 'undone' | 'error' | 'awaiting';
@@ -52,8 +53,6 @@ interface ImportItemsPreviewProps {
     isCallOpen?: boolean;
     /** Full text of each created item by Zotero key, from the call's return. */
     fullTextByKey?: ReadonlyMap<string, string | null>;
-    /** The PDF recovery card's progress with created items the return left without full text, by item key. */
-    recoveryByKey?: ReadonlyMap<string, PdfRecoveryRowState>;
 }
 
 /** Shared frame for the status chips in an import row so they line up in height, padding and type size. */
@@ -211,9 +210,7 @@ const ImportItemRow: React.FC<{
     isCallOpen: boolean;
     /** The item's full text from the call's return; undefined when it does not say. */
     fullText: string | null | undefined;
-    /** Where the PDF recovery card stands with this item's PDF, if it covers it. */
-    recovery?: PdfRecoveryRowState;
-}> = ({ action, cardStatus, isCallOpen, fullText, recovery }) => {
+}> = ({ action, cardStatus, isCallOpen, fullText }) => {
     const data = action.proposed_data as ImportItemProposedData;
     const result = action.result_data as ImportItemResultData | undefined;
     const status = action.status as ActionStatus;
@@ -223,6 +220,7 @@ const ImportItemRow: React.FC<{
     const applied = status === 'applied' && !!result?.zotero_key;
     const followsFetch = applied && isCallOpen;
     const attachmentTask = usePdfFetchStatus(followsFetch ? result?.library_id : undefined, followsFetch ? result?.zotero_key : undefined);
+    const fetching = followsFetch && attachmentTask.isLoading;
     const createdRef = applied ? { library_id: result!.library_id, zotero_key: result!.zotero_key, library_ref: result!.library_ref } : null;
 
     const json = importItemDisplayJson(data);
@@ -236,13 +234,18 @@ const ImportItemRow: React.FC<{
     const errorText = status === 'error' && action.error_message
         ? (alreadyInLibrary ? 'Already in your library' : shortenActionError(action.error_message))
         : null;
+    const notDone = status === 'error' || status === 'rejected' || status === 'undone';
+    // A library attachment is moved under the new item, not copied. Its status is
+    // only in the details: on the row, the file line under the item says enough.
     const fileStatus = !file
         ? null
-        : status === 'applied'
-            ? (file.mode === 'link' ? 'linked' : 'attached')
-            : status === 'error' || status === 'rejected' || status === 'undone'
-                ? 'not attached'
-                : (file.mode === 'link' ? 'will be linked' : 'will be attached');
+        : file.attachment
+            ? (status === 'applied' ? null : notDone ? 'stays standalone' : 'moves under the new item')
+            : status === 'applied'
+                ? (file.mode === 'link' ? 'linked' : 'attached')
+                : notDone
+                    ? 'not attached'
+                    : (file.mode === 'link' ? 'will be linked' : 'will be attached');
 
     const meta = display
         ? isWeb
@@ -304,21 +307,24 @@ const ImportItemRow: React.FC<{
                     )}
                     {file && !failed && (
                         <Tooltip content={file.path ?? file.filename ?? ''} singleLine>
-                            <span className="display-flex items-center gap-05 text-xs font-color-secondary truncate" style={{ maxWidth: '100%' }}>
-                                <Icon icon={AttachmentIcon} className="scale-80" />
-                                <span className="truncate">{file.filename ?? 'File'} · {fileStatus}</span>
+                            <span className="display-flex items-center gap-1 text-base font-color-secondary truncate" style={{ maxWidth: '100%' }}>
+                                {/* Kept whole: a long file name would otherwise squeeze the icon. */}
+                                <CSSItemTypeIcon itemType={importFileIconName(file)} className="flex-none" />
+                                <span className="truncate min-w-0">{file.filename ?? 'File'}</span>
+                                {/* The status stays whole; a long file name is what gets cut. */}
+                                {fileStatus && !file.attachment && <span className="flex-none">· {fileStatus}</span>}
                             </span>
                         </Tooltip>
                     )}
                     {errorText && <div className="font-color-secondary text-sm">{errorText}</div>}
-                    {(showFullText || attachmentTask.isLoading || badge) && (
+                    {(showFullText || fetching || badge) && (
                         <div className="display-flex flex-row flex-wrap items-center gap-1 min-w-0">
                             {showFullText && (
                                 <span className={`${CHIP_CLASS} bg-chip font-color-secondary`} style={CHIP_STYLE}>
-                                    {fullTextRowLabel(fullText, recovery)}
+                                    {fullTextRowLabel(fullText)}
                                 </span>
                             )}
-                            {attachmentTask.isLoading && (
+                            {fetching && (
                                 <div className={`${CHIP_CLASS} font-color-secondary`} style={CHIP_STYLE}>
                                     <Spinner size={10} />
                                     <span>{attachmentTask.kind === 'snapshot' ? 'Saving snapshot…' : 'Getting PDF…'}</span>
@@ -383,8 +389,10 @@ export function destinationOf(data: ImportItemProposedData | undefined): Destina
     const path: Zotero.Collection[] = [];
     let others: Zotero.Collection[] = [];
     if (collections.length === 1) {
-        // A nested collection is shown under its parents, like a breadcrumb.
-        for (let current: Zotero.Collection | null = collections[0]; current && path.length < 8;) {
+        // Keep every parent available in the menu, even for deeply nested targets.
+        const seen = new Set<string>();
+        for (let current: Zotero.Collection | null = collections[0]; current && !seen.has(current.key);) {
+            seen.add(current.key);
             path.unshift(current);
             current = current.parentID ? ((Zotero.Collections.get(current.parentID) as Zotero.Collection | false) || null) : null;
         }
@@ -395,14 +403,15 @@ export function destinationOf(data: ImportItemProposedData | undefined): Destina
 }
 
 /** "Group › Collection › Subcollection", for a place too small for the bar. */
-export function destinationLabel({ libraryName, path, others }: Destination): string {
+export function destinationLabel({ libraryName, path, others }: Destination, compact = false): string {
+    if (compact && path.length > 2) return `${libraryName} › … › ${path[path.length - 1].name}`;
     return [libraryName, ...[...path, ...others].map((collection) => collection.name)].join(' › ');
 }
 
-const Crumb: React.FC<{ icon: string; label: string; title?: string; onClick?: () => void }> = ({ icon, label, title, onClick }) => (
-    <button type="button" className="import-crumb" title={title ?? label} onClick={onClick} disabled={!onClick}>
+const Crumb: React.FC<{ icon: string; label: string; iconOnly?: boolean; title?: string; onClick?: () => void }> = ({ icon, label, iconOnly, title, onClick }) => (
+    <button type="button" className="import-crumb" aria-label={label} title={title ?? label} onClick={onClick} disabled={!onClick}>
         <CSSIcon name={icon} className="icon-16 import-crumb-icon" />
-        <span className="truncate">{label}</span>
+        {!iconOnly && <span className="truncate">{label}</span>}
     </button>
 );
 
@@ -410,9 +419,33 @@ const CrumbSeparator: React.FC = () => (
     <Icon icon={ArrowRightIcon} className="import-crumb-separator" aria-hidden />
 );
 
-/** Library › collection breadcrumb, with the tags the items get beside it. */
-export const DestinationBar: React.FC<{ destination: Destination }> = ({ destination }) => {
+/** Folders hidden from the compact path still reveal their collections in Zotero. */
+const CollectionMenu: React.FC<{ collections: Zotero.Collection[]; parents?: boolean }> = ({ collections, parents }) => {
+    const label = parents ? 'Parent collections' : 'Other collections';
+    return (
+        <MenuButton
+            variant="ghost-secondary"
+            icon={parents ? MoreHorizontalIcon : undefined}
+            buttonLabel={parents ? undefined : `+${collections.length}`}
+            align={parents ? 'start' : 'end'}
+            ariaLabel={label}
+            menuKey={collections.map((collection) => collection.key).join('/')}
+            tooltipContent={label}
+            menuItems={collections.map((collection) => ({
+                label: collection.name,
+                onClick: () => { void selectCollection(collection); },
+            }))}
+        />
+    );
+};
+
+/** The tool preview includes tags here. The import card shows them after the PDF status. */
+export const DestinationBar: React.FC<{ destination: Destination; compact?: boolean }> = ({ destination, compact }) => {
     const { library, libraryName, path, others, tags } = destination;
+    const parents = compact ? path.slice(0, -1) : [];
+    // Show at most eight collections inline in the tool preview.
+    const visible = path.slice(compact ? -1 : -8);
+    const extra = compact ? others.slice(1) : [];
     const isGroup = (library as any)?.libraryType === 'group';
     return (
         <div className="import-destination">
@@ -420,20 +453,33 @@ export const DestinationBar: React.FC<{ destination: Destination }> = ({ destina
                 <Crumb
                     icon={isGroup ? 'library-group' : 'library'}
                     label={libraryName}
+                    iconOnly={compact && (path.length > 0 || others.length > 0)}
                     onClick={library ? () => { void selectLibrary(library); } : undefined}
                 />
-                {path.map((collection) => (
+                {parents.length > 0 && (
+                    <>
+                        <CrumbSeparator />
+                        <CollectionMenu collections={parents} parents />
+                    </>
+                )}
+                {visible.map((collection) => (
                     <React.Fragment key={collection.key}>
                         <CrumbSeparator />
-                        <Crumb icon="collection" label={collection.name} onClick={() => { void selectCollection(collection); }} />
+                        <Crumb
+                            icon="collection"
+                            label={collection.name}
+                            title={compact ? destinationLabel(destination) : undefined}
+                            onClick={() => { void selectCollection(collection); }}
+                        />
                     </React.Fragment>
                 ))}
                 {others.length > 0 && <CrumbSeparator />}
-                {others.map((collection) => (
+                {(compact ? others.slice(0, 1) : others).map((collection) => (
                     <Crumb key={collection.key} icon="collection" label={collection.name} onClick={() => { void selectCollection(collection); }} />
                 ))}
+                {extra.length > 0 && <CollectionMenu collections={extra} />}
             </div>
-            {tags.length > 0 && (
+            {!compact && tags.length > 0 && (
                 <div className="import-destination-tags">
                     {tags.map((tag) => (
                         <span key={tag} className="import-tag" title={`Tag: ${tag}`}>
@@ -452,7 +498,7 @@ export const DestinationBar: React.FC<{ destination: Destination }> = ({ destina
  * Approval card and run view for `import_item` actions (create_items v2).
  * Rows render the item JSON the user is approving: what gets written.
  */
-export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions, status, isCallOpen = false, fullTextByKey, recoveryByKey }) => {
+export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions, status, isCallOpen = false, fullTextByKey }) => {
     // Citation imports name no destination: they go wherever the user is when clicking.
     const destination = destinationOf(actions[0]?.proposed_data as ImportItemProposedData | undefined);
     return (
@@ -466,7 +512,6 @@ export const ImportItemsPreview: React.FC<ImportItemsPreviewProps> = ({ actions,
                         cardStatus={status}
                         isCallOpen={isCallOpen}
                         fullText={action.result_data?.zotero_key ? fullTextByKey?.get(action.result_data.zotero_key) : undefined}
-                        recovery={action.result_data?.zotero_key ? recoveryByKey?.get(action.result_data.zotero_key) : undefined}
                     />
                 ))}
             </div>

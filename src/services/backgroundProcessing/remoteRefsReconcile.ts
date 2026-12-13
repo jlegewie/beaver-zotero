@@ -57,7 +57,8 @@ export async function reconcileRemoteRefs(
             if (isCancelled() || !isBackgroundProcessingLibraryEnabled(libraryId)) return;
             const result = await searchIndexApiClient.verify(localUserKey, candidates.slice(offset, offset + INDEX_VERIFY_BATCH_SIZE).map((row) => ({
                 scope_ref: scopeRef, zotero_key: row.zoteroKey, doc_hash: row.structuredDocumentHash!,
-            })));
+            })), () => isCancelled() || !isBackgroundProcessingLibraryEnabled(libraryId)
+                || Zotero.Beaver?.hasSearchIndexAccess !== true);
             for (const ref of result.refs) verified.set(`${ref.zotero_key}:${ref.doc_hash}`, ref);
         }
         if (isCancelled() || !isBackgroundProcessingLibraryEnabled(libraryId)) return;

@@ -103,6 +103,14 @@ export interface FeatureCreditsStatus {
 /**
  * Profile interface representing user profile data (based on SafeProfileModel)
  */
+/** OCR for scanned PDFs as the backend offers it. */
+export interface OcrOffer {
+    /** Most pages a scan may have for OCR, for every user. */
+    max_pages: number;
+    /** Whether this user's plan includes OCR. */
+    included: boolean;
+}
+
 export interface SafeProfileModel {
     user_id: string;             // UUID
     
@@ -183,8 +191,15 @@ export interface SafeProfileModel {
     data_version: number;
     data_migrated_at: string | null;
 
-    // OCR entitlement
-    has_ocr_access: boolean;
+    // OCR entitlement. Never read a `has_ocr_access` field: plugins through
+    // 0.30.0 start background OCR on it, so the backend does not send it.
+    /**
+     * OCR as Beaver offers it: the page limit for every user, and whether this
+     * user's plan includes it. Null or absent while OCR isn't offered at all.
+     */
+    ocr?: OcrOffer | null;
+    /** The user's answer to the OCR upload consent; null until asked. Absent from older backends. */
+    ocr_consent?: 'accepted' | 'declined' | null;
 
     // Cloud search-index entitlement
     has_search_index_access: boolean;

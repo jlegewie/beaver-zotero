@@ -20,7 +20,7 @@ const MAX_FILE_SIZE_MB_PREF = 'maxAttachmentFileSizeMB';
  * File-size ceiling used when the host exposes no preference store or the
  * stored value is unusable (absent, non-numeric, or not positive).
  */
-export const DEFAULT_MAX_FILE_SIZE_MB = 100;
+export const DEFAULT_MAX_FILE_SIZE_MB = 200;
 
 export const HARD_ATTACHMENT_LIMITS = {
     // Whole-document transfers are additionally bounded by the backend's

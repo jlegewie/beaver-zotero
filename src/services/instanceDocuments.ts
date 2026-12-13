@@ -12,6 +12,7 @@ const {
     extractAndCacheResolvedPdfDocument,
     extractAndCacheEpubDocument,
     extractAndCacheSnapshotDocument,
+    readCachedRemoteDocument,
 } = documentImplementations;
 
 /** After a failed precompile, workers load the binaries themselves for this long. */
@@ -43,6 +44,9 @@ export class InstanceDocuments {
     readonly extractAndCacheSnapshotDocument = (
         args: Parameters<typeof extractAndCacheSnapshotDocument>[0],
     ) => this.run(args, extractAndCacheSnapshotDocument);
+    readonly readCachedRemoteDocument = (
+        args: Parameters<typeof readCachedRemoteDocument>[0],
+    ) => this.run(args, readCachedRemoteDocument);
 
     private async run<
         A extends {

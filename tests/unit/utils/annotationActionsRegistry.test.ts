@@ -19,6 +19,7 @@ vi.mock("../../../react/utils/pdfUtils", () => ({
 }));
 vi.mock("../../../src/utils/zoteroUtils", () => ({ isLibraryEditable: () => true }));
 
+import { getPageViewportInfo } from "../../../react/utils/pdfUtils";
 import { applyAnnotation } from "../../../react/utils/annotationActions";
 import { wasWrittenByBeaver } from "../../../src/services/annotations/beaverAnnotationRegistry";
 import { CoordOrigin } from "@beaver/agent-core/types/citations";
@@ -94,6 +95,7 @@ describe("applyAnnotation write registry", () => {
     previousZotero = (globalThis as any).Zotero;
     previousComponents = (globalThis as any).Components;
     (globalThis as any).Zotero = {
+      Beaver: { libraryScopeInitialized: true, searchableLibraryIds: [1, READER_LIBRARY_ID] },
       Libraries: { userLibraryID: 1, get: () => ({ libraryType: "group", groupID: 42 }) },
       Groups: { getLibraryIDFromGroupID: () => READER_LIBRARY_ID },
     };
@@ -117,20 +119,29 @@ describe("applyAnnotation write registry", () => {
     expect(wasWrittenByBeaver(savedAnnotation(READER_LIBRARY_ID, CREATED_KEY))).toBe(true);
   });
 
-  it("records it under the library the reader saves into", async () => {
-    const reader = mockReader(
-      READER_LIBRARY_ID,
-      syncAddAnnotation("OTHERKEY"),
-    );
-    const crossLibraryAction = {
-      ...highlightAction,
-      proposed_data: { ...highlightAction.proposed_data, library_id: 1 },
-    };
+  it("refuses a reader with the same attachment key in a different library", async () => {
+    const add = syncAddAnnotation("OTHERKEY");
+    await expect(applyAnnotation(highlightAction, mockReader(1, add))).rejects.toThrow("another attachment");
+    expect(add).not.toHaveBeenCalled();
+  });
 
-    await applyAnnotation(crossLibraryAction, reader);
-
-    expect(wasWrittenByBeaver(savedAnnotation(READER_LIBRARY_ID, "OTHERKEY"))).toBe(true);
-    expect(wasWrittenByBeaver(savedAnnotation(1, "OTHERKEY"))).toBe(false);
+  it.each([
+    ["account", "Account changed"],
+    ["access", "Beaver can't add annotations to this library."],
+    ["attachment", "Reader changed to another attachment"],
+  ])("rechecks %s after awaiting page geometry", async (change, message) => {
+    const add = syncAddAnnotation("OTHERKEY");
+    const reader = mockReader(READER_LIBRARY_ID, add);
+    let generation = 1;
+    (Zotero as any).Beaver.account = { getGeneration: () => generation };
+    vi.mocked(getPageViewportInfo).mockImplementationOnce(async () => {
+      if (change === "account") generation++;
+      if (change === "access") (Zotero as any).Beaver.searchableLibraryIds = [];
+      if (change === "attachment") reader._item.key = "OTHERPDF";
+      return { viewBox: [0, 0, 400, 600], width: 400, height: 600, rotation: 0 };
+    });
+    await expect(applyAnnotation(noteAction, reader)).rejects.toThrow(message);
+    expect(add).not.toHaveBeenCalled();
   });
 
   it("passes the page label to the reader as a string", async () => {

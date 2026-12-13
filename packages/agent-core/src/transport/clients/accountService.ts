@@ -205,6 +205,14 @@ export class AccountService extends ApiService {
     }
 
     /**
+     * Records the user's answer to the OCR upload consent, which on-demand OCR
+     * of scanned PDFs requires.
+     */
+    async updateOcrConsent(accepted: boolean): Promise<{ message: string }> {
+        return this.post<{ message: string }>('/api/v1/account/update-ocr-consent', { accepted });
+    }
+
+    /**
      * Reports an error with optional context information
      * @param message The error message to report
      * @param jotaiAtoms Optional Jotai atoms state for debugging

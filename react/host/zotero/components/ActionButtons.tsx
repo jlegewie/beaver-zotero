@@ -1,7 +1,7 @@
 import { viewAttachment } from '../../../runtime/navigation';
 import { tryGetWindowRuntime } from '../../../runtime/windowRuntime';
-import React, { useEffect, useState, useCallback } from 'react';
-import { useAtomValue, useSetAtom, useStore } from 'jotai';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import {
     ArrowUpRightIcon,
     DownloadIcon,
@@ -19,14 +19,8 @@ import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import { ZOTERO_ICONS } from '../../../components/icons/ZoteroIcon';
 import { ZoteroIcon } from '../../../components/icons/ZoteroIcon';
 import { revealSource } from '../../../utils/sourceUtils';
-import {
-    checkExternalReferenceAtom,
-    markExternalReferenceImportedAtom,
-} from '../../../atoms/externalReferences';
-import {
-    externalReferenceItemMappingAtom,
-    isCheckingReferenceObjectAtom,
-} from '@beaver/agent-core/citations/externalReferences';
+import { citationWriter } from '../../../atoms/externalReferences';
+import { useCitationMatch } from '../../../hooks/useCitationMatches';
 import { createZoteroItem, stampBeaverProvenanceExtra } from '../../../utils/addItemActions';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../../../src/utils/prefs';
@@ -34,18 +28,17 @@ import { libraryRefForLibraryID } from '../../../../src/utils/libraryIdentity';
 import { createProvenanceNote } from '../../../utils/noteActions';
 import {
     getPendingCreateItemActionBySourceIdAtom,
-    ackAgentActionsAtom,
-    isImportItemAgentAction,
-    setAgentActionsToErrorAtom,
-    withoutActionsAppliedElsewhereAtom,
+    isItemCreatingAgentAction,
+    itemActionExternalId,
+    threadAgentActionsAtom,
 } from '../../../agents/agentActions';
-import { executeImportItemActions, importExternalReference } from '../../../utils/importItemActions';
+import { importExternalReference } from '../../../utils/importItemActions';
 import { isOpenAlexWorkId } from '@beaver/agent-core/citations/externalRecords';
 import { primaryExternalUrl } from '@beaver/agent-core/citations/externalRecordDisplay';
 import { trialDetails, workDetails } from '@beaver/agent-core/types/externalReferences';
-import { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { currentThreadIdAtom } from '../../../atoms/threads';
-import { getThreadIdForRun } from '../agentActionExecution';
+import { applyAgentActionsAtom, agentActionsInProgressAtom, selectAppliedItem } from '../agentActionExecution';
+import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { searchableLibraryIdsAtom } from '../../../atoms/profile';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { ExternalReferenceActionMode, ExternalReferenceActionsProps } from '@beaver/agent-ui/host/types';
@@ -67,36 +60,30 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
 }) => {
     const setIsDetailsVisible = useSetAtom(isExternalReferenceDetailsDialogVisibleAtom);
     const setSelectedReference = useSetAtom(selectedExternalReferenceAtom);
-    const checkReference = useSetAtom(checkExternalReferenceAtom);
-    const externalReferenceCache = useAtomValue(externalReferenceItemMappingAtom);
-    const isChecking = useAtomValue(isCheckingReferenceObjectAtom);
-    const markExternalReferenceImported = useSetAtom(markExternalReferenceImportedAtom);
+    const { match, retry } = useCitationMatch(item);
     const getPendingCreateItemAction = useAtomValue(getPendingCreateItemActionBySourceIdAtom);
-    const ackAgentActions = useSetAtom(ackAgentActionsAtom);
-    const setAgentActionsToError = useSetAtom(setAgentActionsToErrorAtom);
+    const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const store = useStore();
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
     const websiteUrl = webUrl ?? primaryExternalUrl(item);
 
-    // Get cached reference directly from the cache for this item's source_id
     const sourceId = item.source_id;
-    const cachedRef = sourceId && sourceId in externalReferenceCache
-        ? externalReferenceCache[sourceId]
-        : undefined;
-
-    // Track the actual item existence state
-    const [itemExists, setItemExists] = useState(item.library_items && item.library_items.length > 0);
-    const [zoteroItemRef, setZoteroItemRef] = useState<ZoteroItemReference | null>(
-        item.library_items && item.library_items.length > 0
-            ? {
-                library_id: item.library_items[0].library_id,
-                zotero_key: item.library_items[0].zotero_key,
-                library_ref: item.library_items[0].library_ref,
-            }
-            : null
-    );
-    const [isLoading, setIsLoading] = useState(false);
+    const cachedRef = match?.status === 'found' ? match.item : null;
+    const [localItem, setLocalItem] = useState<ZoteroItemReference | null>(null);
+    const zoteroItemRef = sourceId ? cachedRef : localItem ?? item.library_items?.[0];
+    const itemExists = !!zoteroItemRef;
+    const checkFailed = match?.status === 'failed';
+    const isLoading = !!sourceId && (!match || match.status === 'checking');
     const [isImporting, setIsImporting] = useState(false);
+    // Whether an operation writes a proposal of this reference, from any card
+    // or window, whatever it shows meanwhile (an apply shows it applied before
+    // the server records it).
+    const proposalInFlight = useAtomValue(useMemo(() => atom((get) => {
+        const inFlight = get(agentActionsInProgressAtom);
+        return !!item.source_id && inFlight.size > 0 && get(threadAgentActionsAtom).some((action) =>
+            inFlight.has(action.id) && isItemCreatingAgentAction(action) && itemActionExternalId(action) === item.source_id);
+    }), [item.source_id]));
+    const importing = isImporting || proposalInFlight;
     // Shown under the buttons, so it is visible wherever they render (a row,
     // the details dialog, a table) rather than behind a modal.
     const [importError, setImportError] = useState<string | null>(null);
@@ -112,65 +99,35 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
      * Uses the current library/collection context for import.
      */
     const handleImport = useCallback(async () => {
-        if (isImporting || isLoading) return;
+        if (importing || isLoading || checkFailed) return;
 
+        const markExternalReferenceImported = citationWriter(store.get, store.set);
         setIsImporting(true);
         setImportError(null);
         try {
             logger(`ActionButtons: Importing item "${item.title}"`, 1);
 
-            // Look up the matching pending agent action up front so we can pass
-            // its id/run_id into createZoteroItem. This lets the background PDF
-            // fetch correlate its attachment_resolved ws event back to the right
-            // action server-side.
+            // A reference the chat proposed is imported through its action, as
+            // an operation of the chat's session: what it proposed (its library,
+            // collections and tags) applies, and every window shows the action
+            // applied, or why it failed.
             const matchingAction = item.source_id ? getPendingCreateItemAction(item.source_id) : null;
-            // Scopes import paths, routes the background PDF fetch's
-            // attachment_resolved event, and goes into the provenance note:
-            // the thread that owns the action's run, else the thread this
-            // reference is shown in.
-            const threadId = matchingAction
-                ? getThreadIdForRun(store.get, matchingAction.run_id)
-                : store.get(currentThreadIdAtom) ?? undefined;
-
-            // Applied in another window or on another device since this one
-            // loaded it: shown as the server has it instead of imported twice.
             if (matchingAction) {
-                const [current] = await store.set(withoutActionsAppliedElsewhereAtom, matchingAction.run_id, [matchingAction]);
-                if (!current) return;
-            }
-
-            // A v2 proposal for this reference is written through its own action,
-            // so its resolved metadata, library, collections and tags apply.
-            if (matchingAction && isImportItemAgentAction(matchingAction)) {
-                const batch = await executeImportItemActions([matchingAction], {
-                    runId: matchingAction.run_id,
-                    threadId,
-                });
-                const failure = batch.failures[0];
-                if (failure) {
-                    const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
-                    if (failure.errorDetails?.error_code === 'already_in_library' && existing) {
-                        markExternalReferenceImported(item.source_id!, existing);
-                        setZoteroItemRef(existing);
-                        setItemExists(true);
-                    } else {
-                        setImportError(failure.error);
-                    }
-                    setAgentActionsToError([matchingAction.id], failure.error, failure.errorDetails);
-                    return;
+                const chat = getSessionPort();
+                const result = await applyAgentActions({ actions: [matchingAction], runId: matchingAction.run_id, chat });
+                const failure = result.failed[0];
+                if (result.applied.length > 0) {
+                    await selectAppliedItem(chat, matchingAction.id);
+                } else if (failure && failure.errorDetails?.error_code !== 'already_in_library') {
+                    setImportError(failure.error);
                 }
-                const result = batch.successes[0].result;
-                const ref = { library_id: result.library_id, zotero_key: result.zotero_key, library_ref: result.library_ref };
-                markExternalReferenceImported(item.source_id!, ref);
-                await ackAgentActions(matchingAction.run_id, [{ action_id: matchingAction.id, result_data: result }]);
-                setZoteroItemRef(ref);
-                setItemExists(true);
                 return;
             }
 
             // No pending action: the backend prepares the proposal at this
             // click, and it is written to the library and collection being viewed.
-            if (!matchingAction && item.source_id) {
+            const threadId = store.get(currentThreadIdAtom) ?? undefined;
+            if (item.source_id) {
                 let result;
                 try {
                     result = await importExternalReference(item.source_id, { threadId });
@@ -178,8 +135,6 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
                     const existing = error?.details?.existing_item as ZoteroItemReference | undefined;
                     if (error?.code === 'already_in_library' && existing) {
                         markExternalReferenceImported(item.source_id, existing);
-                        setZoteroItemRef(existing);
-                        setItemExists(true);
                         return;
                     }
                     setImportError(error?.message || 'The item could not be imported. Try again.');
@@ -187,8 +142,6 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
                 }
                 const ref = { library_id: result.library_id, zotero_key: result.zotero_key, library_ref: result.library_ref };
                 markExternalReferenceImported(item.source_id, ref);
-                setZoteroItemRef(ref);
-                setItemExists(true);
                 const imported = await Zotero.Items.getByLibraryAndKeyAsync(result.library_id, result.zotero_key);
                 if (imported) {
                     const contextWindow = tryGetWindowRuntime()?.contextWindow;
@@ -198,87 +151,33 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
                 return;
             }
 
-            // A legacy create_item action (threads from older versions) is
-            // written with the plugin's own mapping. createZoteroItem handles
-            // library/collection resolution internally and (since
-            // skipBackgroundPdfFetch defaults to false) schedules its own PDF
-            // fetch.
-            const newItem = await createZoteroItem(item, {
-                actionId: matchingAction?.id,
-                runId: matchingAction?.run_id,
-                threadId,
-            });
+            // A reference with no source id is written with the plugin's own
+            // mapping. createZoteroItem handles library/collection resolution
+            // internally and (since skipBackgroundPdfFetch defaults to false)
+            // schedules its own PDF fetch.
+            const newItem = await createZoteroItem(item, { threadId });
 
             // Use the item's actual library ID (may differ from user library if in group)
             const libraryId = newItem.libraryID;
-            const libraryRef = libraryRefForLibraryID(libraryId) ?? undefined;
             const newZoteroRef = {
                 library_id: libraryId,
                 zotero_key: newItem.key,
-                library_ref: libraryRef,
+                library_ref: libraryRefForLibraryID(libraryId) ?? undefined,
             };
 
-            const provenanceReason = matchingAction?.proposed_data?.reason;
-            if (stampBeaverProvenanceExtra(newItem, { reason: provenanceReason })) {
+            if (stampBeaverProvenanceExtra(newItem, {})) {
                 await newItem.saveTx();
             }
             if (getPref('addBeaverProvenanceNote') === true) {
-                await createProvenanceNote(
-                    newZoteroRef,
-                    {
-                        reason: provenanceReason,
-                        threadId,
-                        runId: matchingAction?.run_id,
-                    },
-                );
+                await createProvenanceNote(newZoteroRef, { threadId });
             }
 
-            // Compute initial attachment_status by inspecting what
-            // createZoteroItem actually did. Mirror applyCreateItemData's logic:
-            // PDF present → "available"; otherwise a bg fetch was scheduled (the
-            // default) → "pending".
-            const attachmentIds = newItem.getAttachments();
-            const attachmentItems = await Promise.all(
-                attachmentIds.map((id) => Zotero.Items.getAsync(id))
-            );
-            const existingPdf = attachmentItems.find(
-                (a) => a && !a.deleted && a.isPDFAttachment()
-            );
-            const attachmentStatus: CreateItemResultData['attachment_status'] = existingPdf
-                ? 'available'
-                : 'pending';
-            const attachmentKey = existingPdf ? `${libraryId}-${existingPdf.key}` : undefined;
-
-            // Update cache + acknowledge matching pending agent action.
-            if (item.source_id) {
-                markExternalReferenceImported(item.source_id, newZoteroRef);
-
-                if (matchingAction) {
-                    logger(`ActionButtons: Found matching agent action ${matchingAction.id}, acknowledging`, 1);
-                    const resultData: CreateItemResultData = {
-                        library_id: libraryId,
-                        zotero_key: newItem.key,
-                        library_ref: libraryRef,
-                        attachment_status: attachmentStatus,
-                        attachment_key: attachmentKey,
-                    };
-                    ackAgentActions(matchingAction.run_id, [{
-                        action_id: matchingAction.id,
-                        result_data: resultData
-                    }]).catch(err => {
-                        logger(`ActionButtons: Failed to acknowledge agent action: ${err}`, 2);
-                    });
+            if (!item.source_id) {
+                setLocalItem(newZoteroRef);
+                if (newItem.isRegularItem()) {
+                    const attachment = await newItem.getBestAttachment();
+                    setBestAttachment(attachment || null);
                 }
-            }
-
-            // Update local state to switch from Import to Reveal button
-            setZoteroItemRef(newZoteroRef);
-            setItemExists(true);
-
-            // Check for best attachment
-            if (newItem.isRegularItem()) {
-                const attachment = await newItem.getBestAttachment();
-                setBestAttachment(attachment || null);
             }
 
             // Select the new item in Zotero
@@ -295,23 +194,13 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
         } finally {
             setIsImporting(false);
         }
-    }, [item, isImporting, isLoading, store, markExternalReferenceImported, getPendingCreateItemAction, ackAgentActions, setAgentActionsToError]);
+    }, [item, importing, isLoading, checkFailed, store, getPendingCreateItemAction, applyAgentActions]);
 
-    // React to cache changes (e.g., when item is deleted and cache is invalidated)
+    const libraryId = cachedRef ? resolveSearchableLibraryId(cachedRef, searchableLibraryIds) : null;
     useEffect(() => {
         let cancelled = false;
-        if (cachedRef === undefined) {
-            // Not in cache yet - will be handled by the check effect below
-            return;
-        }
-
-        // Cache was updated (either set to a value or cleared to null)
-        setItemExists(cachedRef !== null);
-        setZoteroItemRef(cachedRef);
-
-        const libraryId = cachedRef
-            ? resolveSearchableLibraryId(cachedRef, searchableLibraryIds)
-            : null;
+        if (!sourceId) return;
+        setBestAttachment(null);
         if (cachedRef && libraryId) {
             void (async () => {
                 try {
@@ -319,7 +208,7 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
                         libraryId,
                         cachedRef.zotero_key,
                     );
-                    if (zoteroItem && zoteroItem.isRegularItem()) {
+                    if (zoteroItem && !zoteroItem.deleted && zoteroItem.isRegularItem()) {
                         await Zotero.Items.loadDataTypes([zoteroItem], ['itemData', 'childItems']);
                         const attachment = await zoteroItem.getBestAttachment();
                         if (!cancelled) setBestAttachment(attachment || null);
@@ -331,70 +220,9 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
                     if (!cancelled) setBestAttachment(null);
                 }
             })();
-        } else {
-            // Item was deleted, or its library isn't available here; clear attachment
-            setBestAttachment(null);
         }
         return () => { cancelled = true; };
-    }, [cachedRef, searchableLibraryIds]);
-
-    // Check cache and validate on mount
-    useEffect(() => {
-        let cancelled = false;
-        if (!sourceId) return;
-
-        // If we have cached data, the above effect handles it
-        if (cachedRef !== undefined) {
-            return;
-        }
-
-        // If not cached and not currently checking, start a check
-        if (!isChecking(item)) {
-            setIsLoading(true);
-            checkReference(item).then(async result => {
-                setItemExists(result !== null);
-                setZoteroItemRef(result);
-
-                const libraryId = result
-                    ? resolveSearchableLibraryId(result, searchableLibraryIds)
-                    : null;
-                if (result && libraryId) {
-                    try {
-                        const zoteroItem = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, result.zotero_key);
-                        if (zoteroItem && zoteroItem.isRegularItem()) {
-                            await Zotero.Items.loadDataTypes([zoteroItem], ['itemData', 'childItems']);
-                            const attachment = await zoteroItem.getBestAttachment();
-                            if (!cancelled) setBestAttachment(attachment || null);
-                        } else if (!cancelled) {
-                            setBestAttachment(null);
-                        }
-                    } catch (e) {
-                        logger(`ActionButtons: Item not loaded for ${result.library_id}/${result.zotero_key}: ${e}`);
-                        if (!cancelled) setBestAttachment(null);
-                    }
-                } else {
-                    if (!cancelled) setBestAttachment(null);
-                }
-                if (!cancelled) setIsLoading(false);
-            }).catch(() => {
-                if (!cancelled) setIsLoading(false);
-            });
-        } else {
-            setIsLoading(true);
-        }
-        return () => { cancelled = true; };
-    }, [item, sourceId, cachedRef, checkReference, isChecking, searchableLibraryIds]);
-
-    // Update loading state when checking state changes
-    useEffect(() => {
-        const checking = isChecking(item);
-        if (checking) {
-            setIsLoading(true);
-        } else if (cachedRef !== undefined) {
-            // Checking completed and we have cached data
-            setIsLoading(false);
-        }
-    }, [isChecking(item), cachedRef, item]);
+    }, [cachedRef, libraryId, sourceId]);
 
     // Helper to render a button in different modes
     const renderButton = (
@@ -519,7 +347,7 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
                 'Reveal',
                 isLoading ? () => <Spinner className="scale-14 -mr-1" /> : () => <ZoteroIcon icon={ZOTERO_ICONS.SHOW_ITEM} size={9} />,
                 () => revealSource(zoteroItemRef),
-                isLoading,
+                isLoading || checkFailed,
                 'Reveal in Zotero'
             )}
 
@@ -528,19 +356,23 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
                 importButtonMode,
                 'Import to Zotero',
                 'Import',
-                (isLoading || isImporting) ? () => <Spinner className="scale-14 -mr-1" /> : DownloadIcon,
+                (isLoading || importing) ? () => <Spinner className="scale-14 -mr-1" /> : DownloadIcon,
                 handleImport,
-                isLoading || isImporting,
+                isLoading || importing || checkFailed,
                 'Import to Zotero'
             )}
         </div>
     );
 
-    if (!importError) return buttons;
+    const message = checkFailed ? 'Couldn’t verify in Zotero' : importError;
+    if (!message) return buttons;
     return (
         <div className="display-flex flex-col gap-2">
             {buttons}
-            <div className="text-sm font-color-red" role="alert">{importError}</div>
+            <div className="text-sm font-color-red" role="alert">
+                {message}
+                {checkFailed && <button type="button" className="text-link-muted ml-2" onClick={() => void retry([item])}>Check again</button>}
+            </div>
         </div>
     );
 };

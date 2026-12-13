@@ -116,10 +116,19 @@ export const isCreateItemAgentAction = (action: AgentAction): action is CreateIt
 };
 
 /**
- * Type guard for import item actions (create_items v2)
+ * Whether an action type is a `create_items` v2 import. `create_parent_item`
+ * is an import that moved a standalone library attachment under the new item:
+ * its own type, so a client that predates it never undoes it by erasing the
+ * item, which would delete the attachment with it.
+ */
+export const isImportActionType = (actionType: string | undefined): boolean =>
+    actionType === 'import_item' || actionType === 'create_parent_item';
+
+/**
+ * Type guard for import item actions (create_items v2), including `create_parent_item`.
  */
 export const isImportItemAgentAction = (action: AgentAction): action is ImportItemAgentAction => {
-    return action.action_type === 'import_item';
+    return isImportActionType(action.action_type);
 };
 
 /** Actions whose apply creates one new top-level library item: `create_item` and `import_item`. */
@@ -141,6 +150,22 @@ export function createdItemRef(action: AgentAction): ZoteroItemReference | null 
         zotero_key: result.zotero_key,
         ...(result.library_ref ? { library_ref: result.library_ref } : {}),
     };
+}
+
+/**
+ * Whether a create_item result names an item the library already had rather
+ * than one the action created. Results without the `linked` marker are read by
+ * shape: a created item always records a PDF status other than `none`, a PDF
+ * or its collections, so a result with none of them is taken as linked, which
+ * keeps the item if it was in fact created.
+ */
+export function isLinkedCreateItemResult(result: Partial<CreateItemResultData> | null | undefined): boolean {
+    if (!result) return false;
+    if (result.linked === true) return true;
+    return (result.attachment_status ?? 'none') === 'none'
+        && !result.attachment_key
+        && !Array.isArray(result.collection_ids)
+        && !Array.isArray(result.collection_keys);
 }
 
 /** The search-provider id an item-creating action imports (external-reference markers), if any. */
@@ -226,7 +251,7 @@ export const isConfirmExternalSearchAgentAction = (action: AgentAction): boolean
  * Typed agent action for import_item actions (create_items v2)
  */
 export type ImportItemAgentAction = AgentAction & {
-    action_type: 'import_item';
+    action_type: 'import_item' | 'create_parent_item';
     proposed_data: ImportItemProposedData;
     result_data?: ImportItemResultData;
 };
@@ -283,8 +308,22 @@ const UNCONFIRMED_OUTCOME = 'unconfirmed';
  * client to read it out of `result_data`, which is absent both for a change
  * that never ran and for one whose outcome never came back.
  */
-export function isUnconfirmedAction(action: AgentAction): boolean {
+export function isUnconfirmedAction(action: Pick<AgentAction, 'status'> & { error_details?: Record<string, any> | null }): boolean {
     return action.status === 'error' && action.error_details?.outcome === UNCONFIRMED_OUTCOME;
+}
+
+/**
+ * An errored action that kept its result: its change is in the library (an
+ * undo that failed, or a write the server did not record). Undo is the way
+ * back from it, never a second apply.
+ */
+export function errorKeepsChange(action: Pick<AgentAction, 'status'> & { result_data?: unknown }): boolean {
+    return action.status === 'error' && action.result_data != null;
+}
+
+/** Whether an action has a change in the library that an undo reverses. */
+export function isUndoable(action: Pick<AgentAction, 'status'> & { result_data?: unknown }): boolean {
+    return action.status === 'applied' || errorKeepsChange(action);
 }
 
 /**
@@ -625,7 +664,7 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
             collection_keys: proposedData.collection_keys ?? proposedData.collectionKeys,
             suggested_tags: proposedData.suggested_tags ?? proposedData.suggestedTags,
         } as CreateItemProposedData;
-    } else if (actionType === 'import_item') {
+    } else if (isImportActionType(actionType)) {
         const libraryIdRaw = proposedData.library_id ?? proposedData.libraryId;
         const parsedLibraryId = libraryIdRaw == null || libraryIdRaw === ''
             ? undefined
@@ -780,7 +819,7 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
             ...(skipped?.length ? { skipped } : {}),
             ...(relocated?.length ? { relocated } : {}),
         } as EditAnnotationsResultData;
-    } else if (resultData && actionType === 'import_item') {
+    } else if (resultData && isImportActionType(actionType)) {
         const zoteroKey = resultData.zotero_key ?? resultData.zoteroKey;
         const libraryId = resultData.library_id ?? resultData.libraryId;
         const libraryRef = resultData.library_ref ?? resultData.libraryRef;
@@ -795,6 +834,10 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
                 attachment_key: resultData.attachment_key ?? resultData.attachmentKey,
                 attachment_resolved_at: resultData.attachment_resolved_at ?? resultData.attachmentResolvedAt,
                 file_attachment_key: resultData.file_attachment_key ?? resultData.fileAttachmentKey,
+                // Undo needs it to make the moved attachment standalone again instead of erasing it.
+                ...(typeof resultData.moved_attachment?.zotero_key === 'string'
+                    ? { moved_attachment: resultData.moved_attachment }
+                    : {}),
                 ...(typeof resultData.blocked_host === 'string' && resultData.blocked_host
                     ? { blocked_host: resultData.blocked_host }
                     : {}),
@@ -818,6 +861,7 @@ export function toAgentAction(raw: Record<string, any>): AgentAction {
                 attachment_status: resultData.attachment_status ?? resultData.attachmentStatus ?? 'none',
                 attachment_key: resultData.attachment_key ?? resultData.attachmentKey,
                 attachment_resolved_at: resultData.attachment_resolved_at ?? resultData.attachmentResolvedAt,
+                ...(resultData.linked === true ? { linked: true } : {}),
             };
         }
     }

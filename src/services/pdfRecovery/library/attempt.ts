@@ -130,7 +130,9 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
     const attended = browser.attended;
     const chain = new RedirectChain(gateway, options.targetBase);
     const target = { userContextId: options.userContextId };
-    let signInReached = false;
+    /** The paper's article page, once the chain settled there. */
+    let article = '';
+    let blocked: 'sign_in' | 'pdf_redirect' | null = null;
     let file: { bytes: Uint8Array; url: string } | 'not_pdf' | null = null;
     /** `file` as the file watcher last set it. */
     const fileNow = (): typeof file => file;
@@ -156,21 +158,26 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
     const stopBlocking = attended ? () => {} : blockRequests(
         options.userContextId,
         (host, topLevel) => isTwoFactorHost(host) || chain.blocksRequest(host, topLevel),
-        (host, topLevel) => { if (topLevel || isTwoFactorHost(host)) signInReached = true; },
+        (host, topLevel) => {
+            if (topLevel && article && gateway.kind === 'saml' && !gateway.isServiceHost(host) && !isTwoFactorHost(host)) {
+                // An unfamiliar PDF redirect needs the window. It doesn't establish that the session ended.
+                blocked = 'pdf_redirect';
+            } else if (topLevel || isTwoFactorHost(host)) blocked = 'sign_in';
+        },
     );
     const stopChain = watchPageResponses(target, (response, channel) => {
         if (response.file) return;
         const phase = chain.push(response.url, response);
         // Before the page renders: nothing of the university's sign-in runs in the background.
         if (!attended && phase === 'idp') {
-            signInReached = true;
+            blocked = 'sign_in';
             try { channel.cancel(Cr.NS_BINDING_ABORTED); } catch { /* already done */ }
             return;
         }
         // Only on the way to the article: a PDF link that goes back through the sign-in isn't waited on.
         if (article) return;
         if (phase === 'service') step('library');
-        else if (phase === 'idp') step('sign_in');
+        else if (phase === 'idp' && gateway.kind !== 'saml') step('sign_in');
         // Back at the publisher after the sign-in service: its own hand-off pages lead to the article.
         else if (phase === 'returned') step('opening', { host: gateway.publisherHost(hostOf(response.url)) });
     // Cached pages too: a sign-in page or redirect read from the cache is read, and stopped, like one from the network.
@@ -185,8 +192,6 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         answeredAt = responseAt;
     }, () => { answeredAt = Date.now(); }, { cached: true });
 
-    /** The paper's article page, once the chain settled there. */
-    let article = '';
     /**
      * The publisher's host an outcome reports: the article's, once it loaded,
      * whatever host a PDF link went on to (a redirect may leave the publisher).
@@ -233,7 +238,8 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         const got = file as typeof file;
         if (got === 'not_pdf') return failed('no_pdf', location, 'pdf_link_not_pdf');
         if (got) return { status: 'pdf', bytes: got.bytes, url: got.url, host: reportedHost(got.url) };
-        if (signInReached) return failed('needs_sign_in');
+        if (blocked === 'sign_in') return failed('needs_sign_in');
+        if (blocked === 'pdf_redirect') return failed('needs_check', location, 'check_on_pdf_link');
         if (chain.looping) return failed('sign_in_failed');
         if (signal.aborted) return failed('no_pdf', location, 'timed_out');
         return null;
@@ -282,6 +288,8 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 if (checkSince !== null) step('opening', { host: gateway.publisherHost(host) });
                 checkSince = null;
                 const quiet = Math.min(now - since, now - responseAt);
+                // A SAML hand-off can return automatically. Only a settled sign-in should release queued imports.
+                if (attended && gateway.kind === 'saml' && chain.phase === 'idp' && host && quiet >= SETTLE_MS) step('sign_in');
                 const transit = !host || isTransitPage(location) || !!(lastResponse as PageResponse | null)?.file;
                 // A hand-off that stays put may be the publisher's consent page (Atypon's `saml2post`),
                 // and a page of OpenAthens's its message that the library doesn't give access.
@@ -496,7 +504,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             return failed('no_pdf', page.location, notSetUp(pageHost) ? 'not_set_up' : 'not_article');
         }
         article = page.location;
-        chain.reachedArticle();
+        chain.reachedArticle(article);
         step('article', { host: reportedHost(article) });
         const links = libraryPdfLinks(sitePage, gateway);
         if (links.length === 0) return failed('no_pdf', page.location, 'no_pdf_link');

@@ -1,0 +1,241 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Provider } from 'jotai';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { store } from '../../../react/store';
+import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
+import { attachWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import { dismissActiveEditNotePreview } from '../../../react/host/zotero/editNotePreviewLifecycle';
+import EditNoteGroupView from '../../../react/host/zotero/components/EditNoteGroupView';
+
+vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
+vi.mock('../../../src/services/zoteroDataProvider', () => ({ createZoteroDataProvider: () => ({}) }));
+vi.mock('../../../react/host/zotero/components/EditNoteRowView', () => ({ EditNoteRowView: () => null }));
+vi.mock('../../../react/host/zotero/editNotePreviewLifecycle', () => ({
+    dismissActiveEditNotePreview: vi.fn(async () => {}),
+    dismissEditNotePreviewOf: vi.fn(),
+}));
+vi.mock('../../../react/components/ui/buttons/RunPermissionButton', () => ({
+    default: ({ onChange }: any) => React.createElement('button', { onClick: () => onChange('full_access') }, 'Full access'),
+}));
+vi.mock('@beaver/agent-ui/utils/useOverflowCollapse', () => ({ useOverflowCollapse: () => ({ level: 0 }) }));
+vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({ default: ({ children }: any) => children }));
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ids = ['one', 'two'];
+const pending = new Map([...ids, 'other'].map(id => [id, {
+    actionId: id, toolcallId: id, actionType: 'edit_note', actionData: {},
+}]));
+const citations = { W1: { library_id: 1, zotero_key: 'CITED001' } };
+const write = vi.fn(async (_name: string, _args: any[]) => ({ zotero_key: 'NOTE0001' }));
+let runs: InstanceAgentRuns;
+let first: NonNullable<ReturnType<typeof showChatSession>>;
+let generation: number;
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    generation = 1;
+    runs = new InstanceAgentRuns({ unseenStorage: { read: () => '', write: () => {} } });
+    const cleanup = vi.fn();
+    (globalThis as any).Zotero.Beaver = {
+        agentRuns: runs,
+        account: { getGeneration: () => generation, getSnapshot: () => ({ session: { user: { id: 'user' } } }) },
+        libraryScopeInitialized: true, searchableLibraryIds: [1],
+        libraryOperations: { run: write },
+        runtime: { publish: vi.fn(), subscribe: () => () => {}, addWindowCleanup: cleanup },
+        mutations: { cancelOwner: vi.fn() },
+        syncPause: { releaseOwnerRuns: vi.fn(), scheduleResumeAfterRun: vi.fn(), cancelScheduledResume: vi.fn() },
+    };
+    vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([]);
+    vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({ success: true, errors: [] } as any);
+    vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
+    attachWindowRunSession({ id: 'window', status: 'ready', hostWindow: window } as any);
+    first = showChatSession('first')!;
+    store.set(externalReferenceItemMappingAtom, citations);
+    return () => {
+        cleanup.mock.calls[0][1]();
+        runs.shutdown('test ended');
+        vi.restoreAllMocks();
+    };
+});
+
+function pauseFirstWrite() {
+    let finish!: () => void;
+    write.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ zotero_key: 'NOTE0001' }); }));
+    return () => finish();
+}
+
+async function clickGroup(label: string, states: string[]) {
+    const actionIds = [...ids, 'three'].slice(0, states.length);
+    const parts = actionIds.map(tool_call_id => ({ part_kind: 'tool-call' as const, tool_name: 'edit_note', tool_call_id, args: {} }));
+    first.set('threadAgentActions', actionIds.map((id, index) => ({
+        id, run_id: 'run', toolcall_id: id, action_type: 'edit_note', proposed_data: {},
+        status: ['stale', 'undoError'].includes(states[index]) ? 'error' : states[index],
+        result_data: ['applied', 'undoError'].includes(states[index]) ? { zotero_key: 'NOTE0001' } : null,
+        error_details: states[index] === 'stale' ? { error_code: 'stale_proposal' } : null,
+    })));
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    try {
+        act(() => root.render(React.createElement(Provider, { store }, React.createElement(EditNoteGroupView, {
+            parts, runId: 'run', responseIndex: 0, runStatus: 'completed', target: null,
+        }))));
+        act(() => el.querySelector<HTMLButtonElement>('[aria-expanded="false"]')?.click());
+        const button = Array.from(el.querySelectorAll('button')).find(node => node.textContent?.trim() === label);
+        expect(button).toBeDefined();
+        await act(async () => button!.click());
+    } finally {
+        act(() => root.unmount());
+    }
+}
+
+it.each([
+    { label: 'Apply All', states: ['pending', 'pending'], order: ['one', 'two'], interrupt: 'navigation' },
+    { label: 'Apply anyway', states: ['stale', 'stale'], order: ['one', 'two'], interrupt: 'navigation' },
+    { label: 'Undo All', states: ['applied', 'applied'], order: ['two', 'one'], interrupt: 'navigation' },
+    { label: 'Retry All', states: ['error', 'undoError'], order: ['two', 'one'], interrupt: 'navigation' },
+    { label: 'Apply All', states: ['pending', 'pending'], order: ['one'], interrupt: 'account' },
+    { label: 'Apply All', states: ['pending', 'pending'], order: ['one'], interrupt: 'reject' },
+])('$label keeps the original chat and citations until settled ($interrupt)', async ({ label, states, order, interrupt }) => {
+    const finish = pauseFirstWrite();
+    await clickGroup(label, states);
+    expect(write).toHaveBeenCalledOnce();
+    const second = showChatSession('second')!;
+    store.set(externalReferenceItemMappingAtom, {});
+    if (interrupt === 'account') generation++;
+    if (interrupt === 'reject') {
+        first.set('threadAgentActions', (first.get('threadAgentActions') as any[]).map(action =>
+            action.id === 'two' ? { ...action, status: 'rejected' } : action));
+    }
+    finish();
+    await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+    expect(write.mock.calls.map(([, [action]]) => action.id)).toEqual(order);
+    for (const [name, [action, context, options]] of write.mock.calls) {
+        expect(context).toMatchObject({ threadId: 'first', externalItemMapping: citations });
+        const undo = label === 'Undo All' || (label === 'Retry All' && action.id === 'two');
+        expect(name).toBe(undo ? 'undoEditNoteAction' : 'executeEditNoteAction');
+        if (!undo) expect(options.skipStaleCheck).toBe(label === 'Apply anyway');
+    }
+    expect(second.get('threadAgentActions')).toEqual([]);
+});
+
+it.each([
+    { label: 'Undo All', states: ['applied', 'applied', 'applied'], status: 'undone', order: ['three', 'one'] },
+    { label: 'Retry All', states: ['error', 'undoError', 'undoError'], status: 'undone', order: ['three', 'one'] },
+    { label: 'Apply All', states: ['pending', 'pending', 'pending'], status: 'applied', order: ['one', 'three'] },
+    { label: 'Apply anyway', states: ['stale', 'stale', 'stale'], status: 'applied', order: ['one', 'three'] },
+    { label: 'Undo All', states: ['applied', 'applied', 'applied'], status: 'error', order: ['three'] },
+    { label: 'Apply anyway', states: ['stale', 'stale', 'stale'], status: 'rejected', order: ['one'] },
+])('$label respects a middle edit marked $status elsewhere', async ({ label, states, status, order }) => {
+    const finish = pauseFirstWrite();
+    await clickGroup(label, states);
+    showChatSession('second');
+    first.set('threadAgentActions', (first.get('threadAgentActions') as any[]).map(action =>
+        action.id === 'two' ? { ...action, status } : action));
+    finish();
+    await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+    expect(write.mock.calls.map(([, [action]]) => action.id)).toEqual(order);
+});
+
+it('does not skip over a completed edit being changed again', async () => {
+    const finish = pauseFirstWrite();
+    await clickGroup('Undo All', ['applied', 'applied', 'applied']);
+    first.set('agentActionsInProgress', new Set(['three', 'two']));
+    first.set('threadAgentActions', (first.get('threadAgentActions') as any[]).map(action =>
+        action.id === 'two' ? { ...action, status: 'undone' } : action));
+    showChatSession('second');
+    finish();
+    await vi.waitFor(() => expect(first.get('agentActionsInProgress')).toEqual(new Set(['two'])));
+    first.set('agentActionsInProgress', new Set());
+    await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+    expect(write).toHaveBeenCalledOnce();
+});
+
+it('undo uses the latest result if another window reapplied an edit', async () => {
+    const latest = { zotero_key: 'NOTE0001', original_html: '<p>Updated</p>' };
+    write.mockImplementationOnce(async () => {
+        first.set('threadAgentActions', (first.get('threadAgentActions') as any[]).map(action =>
+            action.id === 'one' ? { ...action, result_data: latest } : action));
+        return { zotero_key: 'NOTE0001' };
+    });
+    await clickGroup('Undo All', ['applied', 'applied']);
+    expect(write.mock.calls[1][1][0].result_data).toEqual(latest);
+});
+
+it('does not start apply retries when another window claimed the undo', async () => {
+    // The other claim lands after the click, before the first undo reaches the session.
+    const set = first.set;
+    vi.spyOn(first, 'set').mockImplementation((name, ...args) => {
+        if (name === 'undoAgentActions') set('agentActionsInProgress', new Set(['two']));
+        return set(name, ...args);
+    });
+    await clickGroup('Retry All', ['error', 'undoError']);
+    expect(first.get('agentActionsInProgress')).toEqual(new Set(['two']));
+    expect(write).not.toHaveBeenCalled();
+    showChatSession('second');
+    set('agentActionsInProgress', new Set());
+    await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+});
+
+it('keeps the original citations when returning before the cache has reloaded', async () => {
+    const finish = pauseFirstWrite();
+    await clickGroup('Apply All', ['pending', 'pending']);
+    showChatSession('second');
+    store.set(externalReferenceItemMappingAtom, {});
+    expect(showChatSession('first')!.sessionId).toBe(first.sessionId);
+    finish();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    expect(write.mock.calls[1][1][1].externalItemMapping).toEqual(citations);
+    showChatSession('second');
+    await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+});
+
+it('uses citations that resolved during the first edit when still viewing the chat', async () => {
+    const late = { W2: { library_id: 1, zotero_key: 'CITED002' } };
+    write.mockImplementationOnce(async () => {
+        store.set(externalReferenceItemMappingAtom, late);
+        return { zotero_key: 'NOTE0001' };
+    });
+    await clickGroup('Apply All', ['pending', 'pending']);
+    expect(write.mock.calls.map(([, [, context]]) => context.externalItemMapping)).toEqual([citations, late]);
+});
+
+it.each(['Apply All', 'Reject All', 'Full access'])('%s answers the clicked chat after preview teardown, then releases it', async label => {
+    const grant = label === 'Full access';
+    if (grant) first.set('activeRun', { id: 'run', status: 'in_progress', model_messages: [] });
+    first.set('pendingApprovals', pending);
+    let finish!: () => void;
+    vi.mocked(dismissActiveEditNotePreview).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await clickGroup(label, ['pending', 'pending']);
+    const second = showChatSession('second')!;
+    second.set('pendingApprovals', pending);
+    await Promise.resolve();
+    expect(runs.commandPort('window', first.sessionId)).not.toBeNull();
+    expect(first.get('pendingApprovals')).toEqual(pending);
+    expect(first.set('beginApprovalVerdict')).toBe(false);
+    finish();
+    await vi.waitFor(() => expect(first.get('approvalVerdictInFlight')).toBe(false));
+    expect(first.get('runApprovalPolicy')).toMatchObject({ fullAccess: grant });
+    const answered = grant ? [...pending.keys()] : ids;
+    expect(first.get('approvalResponseIntents')).toEqual(new Map(answered.map(id => [id, label !== 'Reject All'])));
+    expect(first.get('pendingApprovals')).toEqual(grant ? new Map() : new Map([['other', pending.get('other')]]));
+    expect(second.get('pendingApprovals')).toEqual(pending);
+    expect(second.get('approvalResponseIntents')).toEqual(new Map());
+    expect(second.get('runApprovalPolicy')).toMatchObject({ fullAccess: false });
+    if (grant) first.set('activeRun', null);
+    await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+});
+
+it.each(['Apply All', 'Reject All'])('%s releases the claim and hold on preview failure, allowing only rejection', async label => {
+    first.set('pendingApprovals', pending);
+    vi.mocked(dismissActiveEditNotePreview).mockRejectedValueOnce(new Error('Preview failed'));
+    await clickGroup(label, ['pending', 'pending']);
+    expect(first.get('approvalVerdictInFlight')).toBe(false);
+    expect(first.get('pendingApprovals')).toEqual(label === 'Apply All' ? pending : new Map([['other', pending.get('other')]]));
+    showChatSession('second');
+    await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+});

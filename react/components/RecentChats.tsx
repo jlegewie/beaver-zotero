@@ -10,7 +10,9 @@ import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { useChatRowActions } from '../hooks/useThreadHistory';
 import ChatHistoryRow from './history/ChatHistoryRow';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
+import { useChatAttention, useZoteroInstanceRef } from '../hooks/useChatAttention';
+import { withActiveChats } from '../atoms/runActivity';
+import type { ThreadData } from '../atoms/threads';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { getReaderOrNoteContextItem } from '../utils/zoteroTabContext';
 import { buildThreadItemFilter } from '../utils/threadItemFilter';
@@ -19,7 +21,7 @@ import Spinner from '@beaver/agent-ui/icons/Spinner';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { useHistoryKind } from '../hooks/useTableList';
 import HistoryKindToggle from './tableList/HistoryKindToggle';
-import RecentTables, { HistoryFooterContext, type ContextNoun } from './tableList/RecentTables';
+import RecentTables, { HistoryFooterContext, useRecentTableRows, type ContextNoun } from './tableList/RecentTables';
 import RecentRowsPlaceholder from './RecentRowsPlaceholder';
 
 const MAX_RECENT = 3;
@@ -54,15 +56,17 @@ const RecentChats: React.FC = () => {
         () => (lookup ? { libraryId: lookup.libraryId, keys: lookup.zoteroKeys } : null),
         [lookup],
     );
-    const instance = currentZoteroInstanceRef();
-    const scope = useMemo(() => instance ?? undefined, [instance?.zoteroUserId, instance?.zoteroLocalId]);
+    const scope = useZoteroInstanceRef() ?? undefined;
+    const attention = useChatAttention();
     const pageKey = threadViewKey({ userId: user?.id ?? '', showAll: false, scope });
     const itemKey = filter ? threadViewKey({ userId: user?.id ?? '', showAll: false, filter }) : null;
     const itemView = itemKey ? views.get(itemKey) ?? EMPTY_THREAD_VIEW : EMPTY_THREAD_VIEW;
-    const itemRows = resolveThreadView(itemView, entities).filter(thread => !isThreadInstanceMismatch(scope ?? null, thread));
+    const inScope = (thread: ThreadData) => !isThreadInstanceMismatch(scope ?? null, thread);
+    const itemRows = resolveThreadView(itemView, entities).filter(inScope);
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
-    const threads = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
+    const active = [...attention.needsInput, ...attention.responding].filter(inScope);
+    const threads = (useItems ? itemRows : withActiveChats(resolveThreadView(activeView, entities), active)).slice(0, MAX_RECENT);
     /** What the open tab is, when its chats or tables could be listed: the rows say whether they are its own. */
     const contextNoun: ContextNoun | null = !ctx ? null : ctx.source === 'reader' ? 'file' : ctx.source;
     const fetchError = activeView.error;
@@ -72,17 +76,27 @@ const RecentChats: React.FC = () => {
         if (useItems && filter && itemKey) void loadByItem({ key: itemKey, filter, force: true });
         else void loadPage({ key: pageKey, query: '', scope, includeOtherCount: scope !== undefined, force: true });
     };
-    // Chats load (and retry) only while they are shown, not behind the Tables view.
-    const showChats = kind === 'chats';
-    useChatReconnect(retry, showChats && !!fetchError);
-    // Query identity and freshness drive loads; the instance deduplicates both surfaces.
+    // Chats load behind the Tables view too, so both views know their row
+    // counts (below); a failed load is retried only while chats are shown.
+    useChatReconnect(retry, kind === 'chats' && !!fetchError);
+    // Query identity and freshness drive loads; the instance deduplicates both
+    // surfaces. A switch of tab checks again whether the chats are stale.
     useEffect(() => {
-        if (!user || !showChats) return;
+        if (!user) return;
         if (filter && itemKey) void loadByItem({ key: itemKey, filter });
-    }, [user?.id, showChats, itemKey, filter, loadByItem, itemView.loadedAt]);
+    }, [user?.id, kind, itemKey, filter, loadByItem, itemView.loadedAt]);
     useEffect(() => {
-        if (user && showChats && !useItems) void loadPage({ key: pageKey, query: '', scope, includeOtherCount: scope !== undefined });
-    }, [user?.id, showChats, pageKey, scope, useItems, loadPage, activeView.loadedAt]);
+        if (user && !useItems) void loadPage({ key: pageKey, query: '', scope, includeOtherCount: scope !== undefined });
+    }, [user?.id, kind, pageKey, scope, useItems, loadPage, activeView.loadedAt]);
+
+    const tableRows = useRecentTableRows(tables, tableLookup, MAX_RECENT);
+    // A view still loading holds MAX_RECENT placeholder rows.
+    const holdChatRows = hasTables && threads.length === 0 && !fetchError && (!isLoaded || isFetching);
+    const chatRowCount = holdChatRows ? MAX_RECENT : threads.length;
+    const tableRowCount = tableRows.lookingUp ? MAX_RECENT : tableRows.rows.length;
+    // Both views take the height of the longer, so the Chats · Tables tabs
+    // stay in place when the user switches between them.
+    const footerRows = hasTables ? Math.max(chatRowCount, tableRowCount) : 0;
 
     // The view the rows come from, so an unpin keeps the row in it.
     const rowActions = useChatRowActions(useItems ? itemKey ?? undefined : pageKey);
@@ -109,9 +123,9 @@ const RecentChats: React.FC = () => {
     if (kind === 'tables' && tables) {
         return (
             <RecentTables
-                tables={tables}
+                selection={tableRows}
                 limit={MAX_RECENT}
-                lookup={tableLookup}
+                spacerRows={footerRows - tableRowCount}
                 contextNoun={contextNoun}
                 onKindChange={setKind}
                 onViewAll={(related) => void openFullList(related, 'tables')}
@@ -158,10 +172,8 @@ const RecentChats: React.FC = () => {
                 </Button>
             </div>
             {fetchError && <ChatLoadFailure error={fetchError} retry={retry} loading={isFetching} />}
-            {/* Switching to Chats starts their load: hold the rows' place. */}
-            {hasTables && threads.length === 0 && !fetchError && (!isLoaded || isFetching) && (
-                <RecentRowsPlaceholder count={MAX_RECENT} />
-            )}
+            {/* While the chats load, hold the rows' place. */}
+            {holdChatRows && <RecentRowsPlaceholder count={MAX_RECENT} />}
             {threads.map(thread => (
                 <ChatHistoryRow
                     key={thread.id}
@@ -179,6 +191,7 @@ const RecentChats: React.FC = () => {
                     onDelete={t => void rowActions.deleteThread(t.id)}
                 />
             ))}
+            {!fetchError && <RecentRowsPlaceholder count={footerRows - chatRowCount} spacer />}
         </div>
     );
 };

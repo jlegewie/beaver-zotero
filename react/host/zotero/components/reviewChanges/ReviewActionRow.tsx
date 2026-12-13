@@ -1,4 +1,3 @@
-import { useSurfaceWindow } from '../../../../runtime/SurfaceWindowContext';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import {
@@ -9,7 +8,7 @@ import {
 } from '../../../../atoms/messageUIState';
 import {
     applyAgentActionsAtom,
-    inFlightAgentActionIdsAtom,
+    agentActionsInProgressAtom,
     refreshMergeProposalsAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
@@ -18,7 +17,6 @@ import {
     ActionStatus,
     getCreateAnnotationsDisplayStatus,
     getOverallStatus,
-    hasFailedUndo,
     getActionLabel,
     getActionTitle,
     buildPreviewData,
@@ -46,7 +44,7 @@ import {
     ArrowRightIcon,
     ArrowUpRightIcon,
 } from '../../../../components/icons/icons';
-import { getZoteroItemReferenceFromAgentAction, isCreateAnnotationsAgentAction } from '../../../../agents/agentActions';
+import { errorKeepsChange, getZoteroItemReferenceFromAgentAction, isUndoable, isCreateAnnotationsAgentAction } from '../../../../agents/agentActions';
 import { getCreateAnnotationsOpenLink } from '../createAnnotationsNavigation';
 import { getCurrentCollectionKeyForItem, revealSource } from '../../../../utils/sourceUtils';
 import { getMergedItemReference } from '../../../../atoms/mergeItemsChoices';
@@ -80,14 +78,12 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
 }) => {
     const runId = row.runId;
     const [isProcessing, setIsProcessing] = useState(false);
-    const [isUndoError, setIsUndoError] = useState(false);
     const [clickedButton, setClickedButton] = useState<'approve' | 'applyAnyway' | 'reject' | 'undo' | 'refresh' | null>(null);
     const [isHovered, setIsHovered] = useState(false);
 
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const refreshMergeProposals = useSetAtom(refreshMergeProposalsAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
-    const surfaceWindow = useSurfaceWindow();
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
 
     // Expansion lives in the global panel state so it survives pane switches and
@@ -107,13 +103,11 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
     // Read the executor's claim rather than a card-local flag: it is the only
     // signal that sees a write started from another surface (the in-stream card),
     // and it is what keeps this row's buttons from racing that write.
-    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
     const isWriting = row.actions.some((action) => inFlightActionIds.has(action.id));
 
     const firstAction = row.actions[0];
-    // Local state alone would send Retry into a fresh apply after a remount, or
-    // after an undo that failed in another pane.
-    const isUndoRetry = isUndoError || hasFailedUndo(row.actions);
+    const isUndoRetry = row.actions.some(errorKeepsChange);
     const isBusy = isProcessing || isWriting;
     const isDisabled = isBusy || isBulkRunning;
     // A write this row did not click (a bulk apply, another surface, or its own
@@ -155,7 +149,6 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
     const applyRow = useCallback(async (skipStaleCheck: boolean) => {
         if (isDisabled) return;
 
-        setIsUndoError(false);
         setIsProcessing(true);
         setClickedButton(skipStaleCheck ? 'applyAnyway' : 'approve');
         try {
@@ -192,8 +185,7 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
         setIsProcessing(true);
         setClickedButton('undo');
         try {
-            const result = await undoAgentActions({ actions: row.actions, window: surfaceWindow });
-            if (result.fatalError) setIsUndoError(true);
+            await undoAgentActions({ actions: row.actions });
         } finally {
             setIsProcessing(false);
             setClickedButton(null);
@@ -215,7 +207,6 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
 
     const handleRetry = useCallback(async () => {
         if (isUndoRetry) {
-            setIsUndoError(false);
             await handleUndo();
         } else {
             await handleApply();
@@ -261,8 +252,7 @@ export const ReviewActionRow: React.FC<ReviewActionRowProps> = ({
     // Past tense once the change is in the library, so the row does not read as a
     // proposal ("Organize") for something that has already happened. An undone or
     // rejected row keeps the imperative: its ✓ would apply it anew.
-    const isInEffect = row.actions.some((action) => action.status === 'applied'
-        || (action.status === 'error' && action.result_data != null));
+    const isInEffect = row.actions.some(isUndoable);
     const label = getActionLabel(row.actionType, firstAction.proposed_data, isInEffect);
     const itemEditsView = useItemEditsView(ITEM_EDIT_TOOL_NAMES.has(row.actionType) ? firstAction.toolcall_id : null, null, firstAction.result_data);
     const title = itemEditsView

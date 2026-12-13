@@ -1,27 +1,20 @@
-import { atom } from 'jotai';
-import { webPageId } from '@beaver/agent-core/citations/externalRecords';
-import { ExternalReference, authorLastNames } from '@beaver/agent-core/types/externalReferences';
+import { registerWindowNotifierObserver } from '../utils/windowNotifierObserver';
+import { atom, type Getter, type Setter } from 'jotai';
+import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
+import { combineSnapshots, webPageId } from '@beaver/agent-core/citations/externalRecords';
+import { ExternalReference, type LibraryItem, authorLastNames } from '@beaver/agent-core/types/externalReferences';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { findExistingReference, FindReferenceData } from '../utils/findExistingReference';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { loadFullItemDataWithAllTypes } from '../../src/utils/zoteroUtils';
-import { libraryRefForLibraryID, modelObjectIdFromReference, resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
+import { withTimeout } from '../../src/services/itemImport/zoteroApis';
+import { libraryRefForLibraryID, resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import {
-    checkingExternalReferencesAtom,
-    externalReferenceItemMappingAtom,
+    externalReferenceChecksAtom,
+    type ReferenceCheck,
+    externalReferenceGenerationAtom,
+    externalReferenceMappingAtom,
 } from '@beaver/agent-core/citations/externalReferences';
-
-/**
- * Zotero resolution for external references: the client-specific half of the
- * external reference cache.
- *
- * These atoms answer "does this searched-for work already exist in the user's
- * library?" by resolving portable item references and searching the library, then
- * write the answer into the shared mapping state in
- * `@beaver/agent-core/citations/externalReferences`. The mapping state, its
- * read-only derivations and the display formatter live there; only the lookups
- * that need Zotero live here.
- */
 
 /**
  * What the library is searched for: the record's identifiers (DOI, ISBN,
@@ -44,306 +37,249 @@ export function referenceMatchData(ref: ExternalReference): FindReferenceData {
     };
 }
 
-/**
- * Check if external reference exists in Zotero library
- * Uses cache first, validates backend data, falls back to findExistingReference
- *
- * Flow:
- * 1. Check cache - return if found
- * 2. Check backend data (library_items) - validate first item and cache
- * 3. Fall back to findExistingReference - search and cache
- *
- * Cache is keyed by source_id (e.g., Semantic Scholar ID, OpenAlex ID)
- */
-export const checkExternalReferenceAtom = atom(
-    null,
-    async (get, set, externalRef: ExternalReference): Promise<ZoteroItemReference | null> => {
-        const refId = externalRef.source_id; // Use source_id as the cache key
-        if (!refId) {
-            logger('checkExternalReference: No valid source_id found for external reference', 1);
-            return null;
-        }
-        
-        const cache = get(externalReferenceItemMappingAtom);
-        const checking = get(checkingExternalReferencesAtom);
-        
-        // Check cache first
-        if (refId in cache) {
-            return cache[refId];
-        }
-        
-        // Prevent duplicate checks
-        if (checking.has(refId)) {
-            // Wait briefly and check cache again
-            await new Promise(resolve => setTimeout(resolve, 100));
-            return get(externalReferenceItemMappingAtom)[refId] ?? null;
-        }
-        
-        // Mark as checking
-        set(checkingExternalReferencesAtom, new Set([...checking, refId]));
-        
-        try {
-            let result: ZoteroItemReference | null = null;
-            let foundItem: Zotero.Item | null = null;
-            
-            // First, validate backend data if library_items exist
-            if (externalRef.library_items && externalRef.library_items.length > 0) {
-                const firstItem = externalRef.library_items[0];
-                logger(`checkExternalReference: Validating backend data for ${refId}`, 1);
-                try {
-                    // Resolve through library_ref when present: a numeric
-                    // library_id written on another device is stale for group
-                    // libraries, but the portable ref still maps to this
-                    // device's local library. Unavailable libraries fall
-                    // through to the search-based fallback below.
-                    const resolved = await resolveItemReference(firstItem);
-                    if (resolved.status === 'found' && !resolved.item.deleted) {
-                        const item = resolved.item;
-                        result = {
-                            library_id: item.libraryID,
-                            zotero_key: item.key,
-                            library_ref: firstItem.library_ref ?? libraryRefForLibraryID(item.libraryID) ?? undefined,
-                        };
-                        foundItem = item;
-                        logger(`checkExternalReference: Backend data validated for ${refId}`, 1);
-                    } else if (resolved.status === 'library_unavailable') {
-                        logger(`checkExternalReference: Library unavailable for ${refId}`, 1);
-                    } else {
-                        logger(`checkExternalReference: Backend data invalid for ${refId}, item not found`, 1);
-                    }
-                } catch (backendError) {
-                    logger(`checkExternalReference: Backend validation failed for ${refId}: ${backendError}`, 2);
-                }
-            }
-            
-            // Fall back to findExistingReference if backend validation failed
-            if (!result) {
-                logger(`checkExternalReference: Searching for ${refId}`, 1);
-                try {
-                    const existingItem = await findExistingReference(1, referenceMatchData(externalRef));
+const LOOKUP_TIMEOUT_MS = 15_000;
+const LOOKUP_CONCURRENCY = 6;
 
-                    if (existingItem) {
-                        result = {
-                            library_id: existingItem.libraryID,
-                            zotero_key: existingItem.key,
-                            library_ref: libraryRefForLibraryID(existingItem.libraryID) ?? undefined,
-                        };
-                        foundItem = existingItem;
-                        logger(`checkExternalReference: Found match for ${refId}: ${result.library_id}-${result.zotero_key}`, 1);
-                    } else {
-                        logger(`checkExternalReference: No match found for ${refId}`, 1);
-                    }
-                } catch (searchError) {
-                    logger(`checkExternalReference: Search failed for ${refId}: ${searchError}`, 2);
-                }
-            }
-            
-            // Load full item data if found (needed for getBestAttachment and display)
-            if (foundItem) {
-                await loadFullItemDataWithAllTypes([foundItem]);
-            }
-            
-            // Update cache (even on error, cache null to prevent repeated failed attempts)
-            set(externalReferenceItemMappingAtom, {
-                ...get(externalReferenceItemMappingAtom),
-                [refId]: result
-            });
-            
-            return result;
-        } finally {
-            // Remove from checking set - read latest value to avoid overwriting concurrent updates
-            const currentChecking = new Set(get(checkingExternalReferencesAtom));
-            currentChecking.delete(refId);
-            set(checkingExternalReferencesAtom, currentChecking);
+function copyKey(copy: ZoteroItemReference): string {
+    return `${resolveLibraryRef(copy) ?? copy.library_ref ?? copy.library_id}-${copy.zotero_key}`;
+}
+
+/**
+ * A historical row can predate the latest library check or have identifiers
+ * missing from it. Use the combined evidence for matching only.
+ */
+function referenceForLookup(row: ExternalReference, mapped?: ExternalReference, previous?: ExternalReference): ExternalReference {
+    // A repeated observation may fill gaps, but a different rendering of the
+    // same title or date must not displace the current search back and forth.
+    const sources = [mapped, previous, row].filter((ref): ref is ExternalReference => !!ref);
+    const combined = combineSnapshots(sources);
+    // A timestamped library check is authoritative, including an empty one.
+    // Older records have no dates, so verify all distinct keys they report.
+    if (combined.library_checked_at || sources.length === 1) return combined;
+    const copies = new Map<string, LibraryItem>();
+    for (const ref of sources) {
+        for (const copy of ref.library_items ?? []) {
+            const key = copyKey(copy);
+            if (!copies.has(key)) copies.set(key, copy);
         }
     }
-);
+    return { ...combined, library_items: [...copies.values()] };
+}
 
+/** Compare the effective search, including portable and legacy copies of the same item. */
+function lookupKey(ref: ExternalReference): string {
+    const copies = (ref.library_items ?? []).map(copyKey);
+    return JSON.stringify([referenceMatchData(ref), ref.library_checked_at, copies.sort()]);
+}
 
 /**
- * Bulk check multiple external references at once
- * More efficient than checking one by one
- * Uses source_id as the cache key
+ * An explicit import can name an item whose URL differs from the paper's.
+ * Verify it first, then try recorded keys, then search the personal library.
  */
+async function findLibraryCopy(ref: ExternalReference, known?: ZoteroItemReference): Promise<ZoteroItemReference | null> {
+    const personal = (item: ZoteroItemReference) => resolveLibraryRef(item) === Zotero.Libraries.userLibraryID;
+    const copies: ZoteroItemReference[] = [...(ref.library_items ?? [])].sort((a, b) => Number(personal(b)) - Number(personal(a)));
+    if (known) copies.unshift(known);
+    let failed = false;
+    const seen = new Set<string>();
+    for (const copy of copies) {
+        const libraryId = resolveLibraryRef(copy);
+        const key = copyKey(copy);
+        if (!libraryId || seen.has(key)) continue;
+        seen.add(key);
+        try {
+            const resolved = await resolveItemReference(copy);
+            if (resolved.status !== 'found' || resolved.item.deleted || resolved.item.isRegularItem?.() === false) continue;
+            return foundItem(resolved.item, libraryId, copy.zotero_key, copy.library_ref);
+        } catch {
+            failed = true;
+        }
+    }
+    const item = await findExistingReference(Zotero.Libraries.userLibraryID, referenceMatchData(ref));
+    if (item && !item.deleted) return foundItem(item, item.libraryID, item.key);
+    if (failed) throw new Error('Could not verify a recorded library copy');
+    return null;
+}
+
+function foundItem(item: Zotero.Item, libraryId: number, key: string, libraryRef?: string | null): ZoteroItemReference {
+    void loadFullItemDataWithAllTypes([item]).catch(() => logger('Could not preload cited items', 2));
+    return { library_id: libraryId, zotero_key: key, library_ref: libraryRef ?? libraryRefForLibraryID(libraryId) ?? undefined };
+}
+
+/** One concurrency budget per store, shared by history, tool results and mounted views. */
+const lookupQueueAtom = atom((get) => {
+    get(externalReferenceGenerationAtom);
+    return { active: new Set<string>(), waiting: [] as Array<() => void> };
+});
+
+function publish(set: Setter, id: string, check: ReferenceCheck) {
+    set(externalReferenceChecksAtom, (current) => new Map(current).set(id, check));
+}
+
+/** A running search owns its paper until it settles. A stronger input replaces
+ * the pending question, never starting a competing search or exposing a stale miss. */
+async function resolvePaper(get: Getter, set: Setter, id: string) {
+    const queue = get(lookupQueueAtom);
+    const { active, waiting } = queue;
+    if (active.has(id)) return;
+    active.add(id);
+    if (active.size > LOOKUP_CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+        while (queue === get(lookupQueueAtom)) {
+            const check = get(externalReferenceChecksAtom).get(id);
+            if (!check?.ref || (check.status !== 'checking' && !check.refreshing)) return;
+            const item = await withTimeout(findLibraryCopy(check.ref, check.knownItem), LOOKUP_TIMEOUT_MS, 'Citation lookup')
+                .catch(() => {
+                    logger('Could not check a cited work in Zotero', 2);
+                    return undefined;
+                });
+            if (get(externalReferenceChecksAtom).get(id) !== check) continue;
+            const { ref, knownItem } = check;
+            if (item) {
+                const previous = check.item;
+                const same = previous && previous.library_id === item.library_id && copyKey(previous) === copyKey(item);
+                publish(set, id, { ref, knownItem, status: 'found', item: same ? previous : item });
+            } else {
+                publish(set, id, { ref, knownItem, status: item === null ? 'miss' : 'failed' });
+            }
+            // Publishing may synchronously contribute another record. Check
+            // again before releasing this slot, without an intervening await.
+        }
+    } finally {
+        active.delete(id);
+        waiting.shift()?.();
+    }
+}
+
+type CheckReason = 'observe' | 'retry' | 'refresh';
+
+/** Register evidence from any source. Repeated observations are idempotent. */
 export const checkExternalReferencesAtom = atom(
     null,
-    async (get, set, externalRefs: ExternalReference[]): Promise<void> => {
-        logger(`checkExternalReferences: Checking ${externalRefs.length} external references`, 1);
-        const cache = get(externalReferenceItemMappingAtom);
-        const checking = get(checkingExternalReferencesAtom);
-        
-        // Filter out already cached or currently checking references. A cached
-        // "not in library" is checked again when a newer record of the same id
-        // (another source's snapshot) lists a library copy.
-        const refsToCheck = externalRefs.filter(ref => {
-            const refId = ref.source_id;
-            if (!refId || checking.has(refId)) return false;
-            return !(refId in cache) || (cache[refId] === null && (ref.library_items?.length ?? 0) > 0);
-        });
-        
-        logger(`checkExternalReferences: After filtering, ${refsToCheck.length} refs to check (${externalRefs.length - refsToCheck.length} already cached/checking)`, 1);
-        
-        if (refsToCheck.length === 0) {
-            return;
+    async (get, set, rows: ExternalReference[], reason: CheckReason = 'retry') => {
+        const mapped = get(externalReferenceMappingAtom);
+        const checks = new Map(get(externalReferenceChecksAtom));
+        const start = new Set<string>();
+        for (const row of rows) {
+            const id = row.source_id;
+            if (!id) continue;
+            const prior = checks.get(id);
+            const ref = referenceForLookup(row, mapped[id], prior?.ref);
+            const retry = reason === 'retry' && prior?.status === 'failed';
+            if (prior?.ref && reason !== 'refresh' && !retry && lookupKey(prior.ref) === lookupKey(ref)) continue;
+            // A seeded miss is already a decision unless new evidence arrived.
+            if (prior?.status === 'miss' && !prior.ref && !ref.library_items?.length && !ref.identifiers && reason !== 'refresh') continue;
+            // A pending miss is unsafe to import. A verified link remains usable
+            // until the new lookup actually contradicts it.
+            checks.set(id, prior?.status === 'found' && prior.ref
+                ? { ...prior, ref, refreshing: true }
+                : { status: 'checking', ref, knownItem: prior?.knownItem });
+            start.add(id);
         }
-        
-        // Mark all as checking
-        const newChecking = new Set(checking);
-        refsToCheck.forEach(ref => {
-            const refId = ref.source_id;
-            if (refId) newChecking.add(refId);
-        });
-        set(checkingExternalReferencesAtom, newChecking);
-        
-        try {
-            // Collect found items for batch data loading
-            const foundItems: Zotero.Item[] = [];
-            
-            // Check all references in parallel, with individual error handling
-            const results = await Promise.all(
-                refsToCheck.map(async (ref): Promise<[string, ZoteroItemReference | null] | null> => {
-                    const refId = ref.source_id;
-                    if (!refId) return null;
-                    
-                    try {
-                        let result: ZoteroItemReference | null = null;
-                        
-                        // Validate backend data first
-                        if (ref.library_items && ref.library_items.length > 0) {
-                            const libraryItems = ref.library_items.map(element => modelObjectIdFromReference(element));
-                            logger(`checkExternalReferences: Checking ${refId} backend data (${libraryItems.join(', ')})`, 1);
-                            const isPersonal = (element: typeof ref.library_items[number]) =>
-                                resolveLibraryRef(element) === Zotero.Libraries.userLibraryID;
-                            const mainLibraryItems = ref.library_items.filter(isPersonal);
-                            const itemsToTry = mainLibraryItems.length > 0
-                                ? [...mainLibraryItems, ...ref.library_items.filter(element => !isPersonal(element))]
-                                : ref.library_items;
-                            for (const itemRef of itemsToTry) {
-                                try {
-                                    // Resolve through library_ref when present: a
-                                    // numeric library_id written on another device
-                                    // is stale for group libraries. Unavailable
-                                    // libraries skip to the next candidate.
-                                    const resolved = await resolveItemReference(itemRef);
-                                    if (resolved.status === 'found') {
-                                        const item = resolved.item;
-                                        result = {
-                                            library_id: item.libraryID,
-                                            zotero_key: item.key,
-                                            library_ref: itemRef.library_ref ?? libraryRefForLibraryID(item.libraryID) ?? undefined,
-                                        };
-                                        foundItems.push(item);
-                                        logger(`checkExternalReferences: Backend data validated for ${refId}: ${result.library_id}-${result.zotero_key}`, 1);
-                                        break;
-                                    }
-                                } catch (backendError) {
-                                    logger(`checkExternalReferences: Backend validation failed for ${refId} (${modelObjectIdFromReference(itemRef)}): ${backendError}`, 2);
-                                }
-                            }
-                        }
-                        
-                        // Fall back to findExistingReference
-                        if (!result) {
-                            try {
-                                const matchData = referenceMatchData(ref);
-                                logger(`checkExternalReferences: Searching for ${refId}`, matchData, 1);
-                                const existingItem = await findExistingReference(1, matchData);
-                                if (existingItem) {
-                                    result = {
-                                        library_id: existingItem.libraryID,
-                                        zotero_key: existingItem.key,
-                                        library_ref: libraryRefForLibraryID(existingItem.libraryID) ?? undefined,
-                                    };
-                                    foundItems.push(existingItem);
-                                    logger(`checkExternalReferences: Found match for ${refId}: ${result.library_id}-${result.zotero_key}`, 1);
-                                }
-                            } catch (searchError) {
-                                logger(`checkExternalReferences: Search failed for ${refId}: ${searchError}`, 2);
-                            }
-                        }
-                        
-                        return [refId, result];
-                    } catch (error) {
-                        // Catch any unexpected errors and return null for this reference
-                        logger(`checkExternalReferences: Unexpected error for ${refId}: ${error}`, 2);
-                        return [refId, null];
-                    }
-                })
-            );
-            
-            // Load full item data for all found items (needed for getBestAttachment and display)
-            if (foundItems.length > 0) {
-                await loadFullItemDataWithAllTypes(foundItems);
-            }
-            
-            // Update cache with all results (including failed ones as null). A
-            // search that found nothing never replaces an item recorded while it
-            // ran (an import, or the item an applied import names).
-            const current = get(externalReferenceItemMappingAtom);
-            const updates = Object.fromEntries(results.filter((r): r is [string, ZoteroItemReference | null] =>
-                r !== null && (r[1] !== null || !current[r[0]])));
-            set(externalReferenceItemMappingAtom, {
-                ...current,
-                ...updates
-            });
-            
-        } finally {
-            // Remove all from checking set
-            const finalChecking = new Set(get(checkingExternalReferencesAtom));
-            refsToCheck.forEach(ref => {
-                const refId = ref.source_id;
-                if (refId) finalChecking.delete(refId);
-            });
-            set(checkingExternalReferencesAtom, finalChecking);
-        }
+        if (!start.size) return;
+        set(externalReferenceChecksAtom, checks);
+        await Promise.all([...start].map((id) => resolvePaper(get, set, id)));
     }
 );
 
-/**
- * Mark external reference as imported with its Zotero item details
- * Used after successfully importing a reference
- * Uses source_id as the cache key
- */
 export const markExternalReferenceImportedAtom = atom(
     null,
-    (get, set, sourceId: string, itemReference: ZoteroItemReference) => {
-        const cache = get(externalReferenceItemMappingAtom);
-        set(externalReferenceItemMappingAtom, {
-            ...cache,
-            [sourceId]: itemReference
-        });
-        logger(`markExternalReferenceImported: ${sourceId} -> ${itemReference.library_id}-${itemReference.zotero_key}`, 1);
-    }
+    (get, set, id: string, item: ZoteroItemReference) => {
+        const ref = get(externalReferenceChecksAtom).get(id)?.ref ?? get(externalReferenceMappingAtom)[id]
+            ?? { source: '', source_id: id, library_items: [] };
+        publish(set, id, { status: resolveLibraryRef(item) ? 'found' : 'failed', item, knownItem: item, ref });
+    },
 );
 
-/**
- * Mark external reference as deleted (no longer exists in Zotero)
- * Sets cache to null so UI immediately updates to show Import button
- * Uses source_id as the cache key
- */
 export const markExternalReferenceDeletedAtom = atom(
     null,
-    (get, set, sourceId: string) => {
-        const cache = get(externalReferenceItemMappingAtom);
-        set(externalReferenceItemMappingAtom, {
-            ...cache,
-            [sourceId]: null
-        });
-        logger(`markExternalReferenceDeleted: ${sourceId} -> null`, 1);
-    }
+    (get, set, id: string) => {
+        const previous = get(externalReferenceChecksAtom).get(id);
+        publish(set, id, { status: 'miss', ref: previous?.ref, knownItem: previous?.knownItem });
+    },
 );
 
 /**
- * Invalidate cache for specific external reference
- * Forces a recheck next time the reference is accessed
- * Uses source_id as the cache key
+ * Bind a pending import to its original chat. A late completion still
+ * updates Zotero, but cannot seed a different chat with that action's result.
  */
-export const invalidateExternalReferenceCacheAtom = atom(
-    null,
-    (get, set, sourceId: string) => {
-        const cache = get(externalReferenceItemMappingAtom);
-        const { [sourceId]: _, ...rest } = cache;
-        set(externalReferenceItemMappingAtom, rest);
-        logger(`invalidateExternalReferenceCache: ${sourceId}`, 1);
-    }
+export function citationWriter(get: Getter, set: Setter) {
+    const thread = get(currentThreadIdAtom);
+    const generation = get(externalReferenceGenerationAtom);
+    const account = Zotero.Beaver?.account?.getGeneration();
+    return (id: string, item: ZoteroItemReference) => {
+        if (account !== Zotero.Beaver?.account?.getGeneration()) return;
+        // A named chat may have been reopened. A new chat without an id is
+        // identified by its cache lifetime, even after it receives an id.
+        if (thread ? thread !== get(currentThreadIdAtom) : generation !== get(externalReferenceGenerationAtom)) return;
+        set(markExternalReferenceImportedAtom, id, item);
+    };
+}
+
+/** One notifier for the renderer, including when chat is temporarily hidden.
+ * A restored item emits modify. New personal items can invalidate a prior miss
+ * even if none of the recorded keys are known on this device.
+ */
+export const citationMatchesAtom = atom(
+    (get) => get(externalReferenceChecksAtom),
+    (get, set, keys: Set<string>, personalChange: boolean, all: boolean) => {
+        const refresh: ExternalReference[] = [];
+        for (const check of get(externalReferenceChecksAtom).values()) {
+            if (!check.ref) continue;
+            if (all || (personalChange && check.status !== 'found') ||
+                (check.item && keys.has(check.item.zotero_key)) ||
+                (check.knownItem && keys.has(check.knownItem.zotero_key)) ||
+                check.ref.library_items?.some((copy) => keys.has(copy.zotero_key))) {
+                refresh.push(check.ref);
+            }
+        }
+        if (refresh.length) void set(checkExternalReferencesAtom, refresh, 'refresh');
+    },
 );
+
+citationMatchesAtom.onMount = (refresh) => {
+    if (typeof Zotero === 'undefined' || !Zotero.Notifier?.registerObserver) return;
+    const keys = new Set<string>();
+    let personalChange = false;
+    let all = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unregister = registerWindowNotifierObserver({
+        notify(event, type, ids, extra) {
+            if (type === 'group') {
+                if (event !== 'add' && event !== 'delete') return;
+                all = true;
+            } else if (event !== 'refresh') {
+                for (const id of ids) {
+                    try {
+                        const changed = extra?.[id]?.changed;
+                        if (event === 'modify' && changed && Object.keys(changed).length &&
+                            Object.keys(changed).every((field) => ['tags', 'collections', 'dateModified'].includes(field))) continue;
+                        const key = extra?.[id]?.key;
+                        if (key) keys.add(key);
+                        const item = Zotero.Items.get(Number(id));
+                        if (!item) {
+                            if (!key) all = true;
+                            if (event === 'add' || event === 'modify') personalChange = true;
+                        } else if (item.isRegularItem()) {
+                            keys.add(item.key);
+                            if (item.libraryID === Zotero.Libraries.userLibraryID && !item.deleted) personalChange = true;
+                        }
+                    } catch {
+                        all = true;
+                    }
+                }
+            }
+            if (!all && !personalChange && !keys.size) return;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                refresh(keys, personalChange, all);
+                keys.clear();
+                all = personalChange = false;
+            }, 250);
+        },
+    }, ['item', 'group'], 'beaver-citation-matches');
+    return () => {
+        clearTimeout(timer);
+        unregister();
+    };
+};

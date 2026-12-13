@@ -364,12 +364,7 @@ declare namespace Zotero {
                 inputs: import("../src/services/database").BackgroundJobInput[],
             ): Promise<import("../src/services/database").BackgroundJobEnqueueResult[]>;
 
-            claimNextBackgroundJob(
-                now: number,
-                visibilityTimeoutMs: number,
-                maxPriority?: number,
-                jobTypes?: import("../src/services/database").BackgroundJobType[],
-            ): Promise<import("../src/services/database").BackgroundJobRecord | null>;
+            claimNextBackgroundJob: import('../src/services/database').BeaverDB['claimNextBackgroundJob'];
 
             peekBackgroundJobs(
                 limit?: number,
@@ -456,7 +451,7 @@ declare namespace Zotero {
             ): Promise<import("../src/services/database").AttachmentProcessingStateRecord | null>;
             deleteAttachmentProcessingStatesByLibrary(libraryId: number): Promise<void>;
             deleteBackgroundJobsByLibrary(libraryId: number): Promise<void>;
-            restoreIndexCleanup(accountId: string): Promise<number>;
+            restoreIndexCleanup: import('../src/services/database').BeaverDB['restoreIndexCleanup'];
             acknowledgeIndexCleanup(job: import('../src/services/database').BackgroundJobRecord): Promise<void>;
             markIndexCleanupReacquireAttempted: import('../src/services/database').BeaverDB['markIndexCleanupReacquireAttempted'];
             retireAttachmentProcessingStates: import('../src/services/database').BeaverDB['retireAttachmentProcessingStates'];
@@ -567,11 +562,22 @@ declare namespace Zotero {
             | import("../src/services/backgroundProcessing/newItemWatcher").NewItemWatcher
             | undefined;
 
-        /**
-         * OCR entitlement mirror, synced from the webpack profile hook so the
-         * esbuild OCR enqueue gate can read it.
-         */
+        /** Gates background OCR, which is off: always false. */
         let hasOcrAccess: boolean | undefined;
+
+        /** Backend OCR entitlement, published by the instance account. */
+        let hasOcrEntitlement: boolean | undefined;
+
+        /** The user accepted the OCR upload consent (stored on the backend). */
+        let ocrConsented: boolean | undefined;
+
+        /** Most pages a scan may have for OCR, with or without the entitlement; null while OCR isn't offered. */
+        let ocrMaxPages: number | null | undefined;
+
+        /** Completion signals for attachments' OCR jobs, which reads wait on. */
+        const ocrCompletions:
+            | import("../src/services/ocr/ocrCompletion").OcrCompletionSignals
+            | undefined;
 
         /**
          * Cloud search-index entitlement mirror, synced from the webpack profile

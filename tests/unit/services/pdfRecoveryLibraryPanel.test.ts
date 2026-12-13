@@ -93,11 +93,11 @@ describe('libraryPanelView', () => {
         expect(view).toMatchObject({
             mode: 'attention',
             status: 'The publisher asks you to confirm first',
-            detail: 'Confirm in the page below. Beaver goes on by itself.',
+            detail: 'Review the request below. Continue only if you agree.',
         });
     });
 
-    it('shows a sign-in as such, with the papers waiting for it, and only says "if it asks"', () => {
+    it('shows a sign-in as such, with the papers waiting for it, and only says "if prompted"', () => {
         const view = libraryPanelView(snapshot({ title: null, step: 'sign_in', since: NOW, host: null }, [], 2), NOW, NO_TIMERS);
         expect(view).toMatchObject({
             mode: 'attention',
@@ -105,25 +105,25 @@ describe('libraryPanelView', () => {
             count: '2 papers',
             subject: { text: 'Beaver tries them once you are signed in.', paper: false },
             status: 'Signing in to Harvard Library',
-            detail: expect.stringMatching(/if it asks/),
+            detail: expect.stringMatching(/if prompted/),
         });
         expect(view.segments.map((segment) => segment.state)).toEqual(['pending', 'pending']);
         // A paper's redirect reaching the sign-in may go on by itself: no claim that it asks.
         expect(libraryPanelView(snapshot(paper('sign_in'), [], 1), NOW, NO_TIMERS)).toMatchObject({
             subject: { text: 'Organizational Consolidation', paper: true },
             status: 'Signing in to Harvard Library',
-            detail: expect.stringMatching(/if it asks/),
+            detail: expect.stringMatching(/if prompted/),
         });
         expect(libraryPanelView(snapshot({ title: null, step: 'sign_in', since: NOW, host: null }), NOW, NO_TIMERS))
-            .toMatchObject({ headline: 'Signing in to Harvard Library', count: null, subject: null, segments: [] });
+            .toMatchObject({ headline: 'Harvard Library', count: null, subject: null, segments: [], footer: 'Closing this window cancels sign-in.' });
     });
 
     it('says how it went and when it closes once nothing is left', () => {
         const done = libraryPanelView(snapshot(null, [got('A'), missed('B'), got('C')]), NOW, { closingIn: 4_200, givesUpIn: null });
         expect(done).toMatchObject({
-            mode: 'done',
+            mode: 'partial',
             count: '3 of 3 done',
-            tally: '2 PDFs',
+            tally: null,
             subject: null,
             status: 'Got PDFs for 2 of 3 papers.',
             detail: "The publisher didn't send a PDF: “B”",
@@ -140,11 +140,11 @@ describe('libraryPanelView', () => {
         expect(view([missed('A')])).toMatchObject({ mode: 'done_empty', status: 'No PDF for the paper.', detail: "The publisher didn't send a PDF." });
         expect(view([missed('A'), missed('B')])).toMatchObject({
             status: 'No PDF for these 2 papers.',
-            detail: 'Point at a paper in the bar above to see how it ended.',
+            detail: 'See each result on the import card in your chat.',
         });
         // A sign-in that went through is a good ending, not an empty one.
         expect(libraryPanelView(snapshot(null, [], 0, true), NOW, DONE))
-            .toMatchObject({ mode: 'done', headline: 'Signing in to Harvard Library', status: 'Signed in to Harvard Library.' });
+            .toMatchObject({ mode: 'done', headline: 'Harvard Library', status: 'Signed in to Harvard Library.' });
         // A library already signed in, with nothing tried in the window: no sign-in to claim.
         expect(libraryPanelView(snapshot(null, [], 0, false), NOW, DONE)).toMatchObject({ mode: 'done_empty', headline: 'Harvard Library', status: null });
     });
@@ -153,6 +153,8 @@ describe('libraryPanelView', () => {
         expect(lastText('needs_check', 'consent_page', 'Harvard Library')).toBe('Stopped: the publisher asks you to confirm first.');
         expect(lastText('needs_check', 'check_not_cleared', 'Harvard Library')).toBe("Stopped at the publisher's check.");
         expect(lastText('no_pdf', 'pdf_link_refused', 'Harvard Library')).toBe("The publisher didn't send a PDF.");
+        expect(lastText('library_limit', undefined, 'Harvard Library')).toContain('import card');
+        expect(lastText('daily_limit', undefined, 'Harvard Library')).toContain('daily limit');
         expect(lastText('no_pdf', 'not_saved', 'Harvard Library')).toBe("The PDF couldn't be saved in Zotero.");
         expect(lastText('no_pdf', 'not_provided', 'Cambridge Public Library')).toBe("Cambridge Public Library doesn't offer this publisher.");
         expect(countdown(65_000)).toBe('1:05');

@@ -7,6 +7,7 @@ import {
     type AgentAction,
     type ItemCreatingAgentAction,
 } from '@beaver/agent-core/agents/agentActionTypes';
+import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
 import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
 import { LIBRARY_FALLBACK_NAME } from '../../../../../src/services/pdfRecovery/library/types';
 import type { PaperPdfState, PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
@@ -38,7 +39,7 @@ export function importStatus(action: ItemCreatingAgentAction): ImportStatus {
         default:
             if (action.error_details?.error_code === 'already_in_library') return 'in_library';
             if (isUnconfirmedAction(action)) return 'unconfirmed';
-            // An error that kept its result is an undo that failed: the item is still there.
+            // A failed undo or an unrecorded import leaves the item in the library.
             return action.result_data?.zotero_key ? 'imported' : 'failed';
     }
 }
@@ -121,16 +122,21 @@ export interface ImportCounts {
     unconfirmed: number;
     imported: number;
     inLibrary: number;
+    unavailable: number;
     skipped: number;
     /** Of the pending ones, those the answer cited (the rest a `create_items` call proposed). */
     pendingCited: number;
 }
 
-export function countImports(actions: ItemCreatingAgentAction[]): ImportCounts {
-    const counts: ImportCounts = { total: actions.length, pending: 0, failed: 0, unconfirmed: 0, imported: 0, inLibrary: 0, skipped: 0, pendingCited: 0 };
+export function countImports(actions: ItemCreatingAgentAction[], matches?: ReadonlyMap<string, unknown>, unavailable?: ReadonlyMap<string, string>): ImportCounts {
+    const counts: ImportCounts = { total: actions.length, pending: 0, failed: 0, unconfirmed: 0, imported: 0, inLibrary: 0, unavailable: 0, skipped: 0, pendingCited: 0 };
     for (const action of actions) {
         const status = importStatus(action);
-        if (status === 'pending') {
+        if (unavailable?.has(action.id)) {
+            counts.unavailable += 1;
+        } else if ((status === 'pending' || status === 'skipped') && matches?.has(action.id)) {
+            counts.inLibrary += 1;
+        } else if (status === 'pending') {
             counts.pending += 1;
             if (action.toolcall_id === CITATIONS_TOOLCALL_ID) counts.pendingCited += 1;
         } else if (status === 'failed') counts.failed += 1;
@@ -174,6 +180,7 @@ function pdfSummary(pdfs: ImportedPdfs | undefined, imported: number): string | 
 export interface ImportCardHeadingOptions {
     /** Items an import started from the card is writing now. */
     importing?: number;
+    checking?: boolean;
     /** Whether the imported items have PDFs; reported once some are imported. */
     pdfs?: ImportedPdfs;
 }
@@ -185,9 +192,10 @@ export interface ImportCardHeadingOptions {
  * are shown on their rows only; an item already in the library counts as
  * imported, since it is there either way.
  */
-export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }: ImportCardHeadingOptions = {}): ImportCardHeading {
+export function importCardHeading(counts: ImportCounts, { importing = 0, checking, pdfs }: ImportCardHeadingOptions = {}): ImportCardHeading {
     const { total, pending, failed, unconfirmed, imported, inLibrary, skipped, pendingCited } = counts;
     const done = imported + inLibrary;
+    const outcome = inLibrary > 0 ? 'in Zotero' : 'imported';
     const toImport = pending + failed;
     // An import whose outcome never came back: the item may be in the library.
     const notConfirmed = unconfirmed > 0 ? `${unconfirmed} not confirmed` : undefined;
@@ -195,7 +203,20 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }:
     if (importing > 0) {
         return {
             headline: `Importing ${items(importing)}…`,
-            condition: done > 0 ? `${done} of ${total} imported` : undefined,
+            condition: done > 0 ? `${done} of ${total} ${outcome}` : undefined,
+        };
+    }
+    if (checking) {
+        if (done) return { headline: `${done} of ${items(total)} in Zotero`, condition: 'Checking Zotero…' };
+        if (toImport) return { headline: `${items(toImport)} to import`, condition: 'Checking Zotero…' };
+        return { headline: 'Checking Zotero…' };
+    }
+    if (counts.unavailable > 0) {
+        return {
+            headline: done > 0 ? `${done} of ${items(total)} in Zotero`
+                : toImport > 0 ? `${items(toImport)} to import` : `${items(counts.unavailable)} unavailable`,
+            condition: pdfSummary(pdfs, done),
+            warning: done || toImport ? `${counts.unavailable} unavailable` : undefined,
         };
     }
     if (done === 0 && toImport > 0) {
@@ -217,20 +238,19 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, pdfs }:
     }
     if (toImport > 0 || unconfirmed > 0) {
         return {
-            headline: `${done} of ${items(total)} imported`,
+            headline: `${done} of ${items(total)} ${outcome}`,
             condition: pdfSummary(pdfs, done),
             warning: failed > 0 ? `${failed} failed` : notConfirmed,
         };
     }
     if (imported === 0) {
-        return { headline: 'Already in your library', condition: items(inLibrary) };
+        return { headline: 'Already in your library', condition: [items(inLibrary), pdfSummary(pdfs, done)].filter(Boolean).join(' · ') };
     }
-    return { headline: `${items(done)} imported`, condition: pdfSummary(pdfs, done) };
+    return { headline: `${items(done)} ${outcome}`, condition: pdfSummary(pdfs, done) };
 }
 
 /**
- * A row's one PDF element: a button when there is something to do (open the
- * PDF, open it online, get it, try again), grey text when there is not.
+ * The source of a row’s PDF status and its possible action.
  */
 export type RowPdfView =
     | { kind: 'open'; attachmentId: number }
@@ -258,13 +278,14 @@ export function rowPdfView({ recovery, library, onlineUrl, libraryName = LIBRARY
     /** The connected library's name. */
     libraryName?: string;
 }): RowPdfView | null {
+    if (library?.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId };
     switch (recovery?.state) {
         case 'waiting':
             return { kind: 'status', label: 'Waiting…' };
         case 'downloading':
             return { kind: 'status', label: 'Getting PDF…', busy: true };
         case 'library_waiting':
-            return { kind: 'status', label: `Waiting for ${libraryName}` };
+            return { kind: 'status', label: 'Waiting for library…' };
         case 'library_ended':
             return { kind: 'article', paper: recovery.paper, label: libraryEndedText(recovery.paper, libraryName) };
         case 'blocked':
@@ -277,10 +298,7 @@ export function rowPdfView({ recovery, library, onlineUrl, libraryName = LIBRARY
             if (recovery.actionable) return { kind: 'retry', paper: recovery.paper };
             break;
     }
-    if (library) {
-        if (library.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId };
-        if (library.fetching) return { kind: 'status', label: 'Getting PDF…', busy: true };
-    }
+    if (library?.fetching) return { kind: 'status', label: 'Getting PDF…', busy: true };
     if (onlineUrl) return { kind: 'online', url: onlineUrl };
     return library ? { kind: 'status', label: 'No PDF' } : null;
 }
@@ -294,4 +312,60 @@ function libraryEndedText(paper: PdfRecoveryPaper, libraryName: string): string 
     const outcome = paper.library?.outcome;
     if (!outcome || (outcome === 'no_pdf' && !paper.library?.detail)) return `Couldn't get the PDF through ${libraryName}`;
     return lastText(outcome, paper.library?.detail, libraryName).replace(/\.$/, '');
+}
+
+/** Short enough to read alongside the action in a narrow sidebar. */
+function libraryReason(paper: PdfRecoveryPaper): string {
+    const attempt = paper.library;
+    if (attempt?.detail === 'not_set_up' && attempt.outcome !== 'daily_limit') return 'Publisher didn’t start sign-in';
+    switch (attempt?.outcome) {
+        case 'daily_limit': return 'Daily limit reached';
+        case 'sign_in_failed': return 'Sign-in loop';
+        case 'needs_sign_in': return 'Sign-in required';
+        case 'needs_check': return attempt.detail === 'consent_page' ? 'Review consent' : 'Site check needed';
+    }
+    switch (attempt?.detail) {
+        case 'no_direct_link': return 'No university sign-in link';
+        case 'not_provided': return 'Not offered by library';
+        case 'no_pdf_link': return 'No PDF link found';
+        case 'not_article': return 'Article not found';
+        case 'check_site':
+        case 'check_not_cleared':
+        case 'check_on_pdf_link': return 'Site check blocked PDF';
+        case 'consent_page': return 'Consent required';
+        case 'load_stalled':
+        case 'page_not_loaded': return 'Page failed to load';
+        case 'pdf_link_no_answer':
+        case 'timed_out': return 'Request timed out';
+        case 'not_saved': return 'Couldn’t save PDF';
+        case 'pdf_link_refused':
+        case 'pdf_link_not_pdf': return 'Publisher sent no PDF';
+        default: return 'No PDF from library';
+    }
+}
+
+export function rowPdfStatus(
+    view: RowPdfView | null,
+    vpn: boolean,
+    needsSignIn: boolean,
+): { status: string; action?: string; description?: string } {
+    if (!view) return { status: 'PDF status unknown' };
+    switch (view.kind) {
+        case 'open': return { status: 'PDF saved', action: 'Open PDF' };
+        case 'online': return { status: 'Available online', action: 'Open online', description: 'Open PDF online' };
+        case 'status': return { status: view.label };
+        case 'article': return { status: libraryReason(view.paper), action: 'Open article', description: view.label };
+        case 'get':
+        case 'retry': {
+            const { paper } = view;
+            if (paper.siteHost === LIBRARY_TARGET_ID) {
+                if (vpn) return { status: 'VPN needed', action: view.kind === 'retry' ? 'Try again' : 'Get PDF' };
+                if (needsSignIn || paper.library?.outcome === 'needs_sign_in') return { status: 'Sign-in needed', action: 'Sign in' };
+                if (paper.library?.outcome === 'no_pdf') return { status: libraryReason(paper), action: 'Try again' };
+                if (paper.library?.outcome === 'needs_check') return { status: libraryReason(paper), action: 'Get PDF' };
+            }
+            return view.kind === 'retry' ? { status: 'No PDF yet', action: 'Try again' }
+                : { status: paper.library ? 'No PDF yet' : 'Site check needed', action: 'Get PDF', description: view.tooltip };
+        }
+    }
 }

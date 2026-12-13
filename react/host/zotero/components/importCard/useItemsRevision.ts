@@ -1,3 +1,4 @@
+import { registerWindowNotifierObserver } from '../../../../utils/windowNotifierObserver';
 import { useEffect, useState } from 'react';
 import { subscribeToTasks } from '../../../../runtime/backgroundTasks';
 
@@ -22,18 +23,24 @@ export function useItemsRevision(keys: readonly string[]): number {
             timer = setTimeout(() => setRevision((value) => value + 1), SETTLE_MS);
         };
         const concerns = (id: number, extra?: { key?: string }): boolean => {
+            // Erased items can already be gone from the object cache.
+            if (extra?.key && watched.has(extra.key)) return true;
             const item = Zotero.Items.get(id) as Zotero.Item | false;
-            // A deleted item is gone from the cache; its key is in the event data.
-            if (!item) return !!extra?.key && watched.has(extra.key);
+            if (!item) return false;
             if (watched.has(item.key)) return true;
             const parent = item.parentItemID ? Zotero.Items.get(item.parentItemID) as Zotero.Item | false : false;
             return !!parent && watched.has(parent.key);
         };
-        const observer = Zotero.Notifier.registerObserver(
+        const unregister = registerWindowNotifierObserver(
             {
                 // `refresh` included: erasing an attachment refreshes its parent.
                 notify: (_event: string, _type: string, ids: Array<number | string>, extraData: Record<string, any>) => {
-                    if (ids.some((id) => concerns(Number(id), extraData?.[id]))) changed();
+                    try {
+                        if (ids.some((id) => concerns(Number(id), extraData?.[id]))) changed();
+                    } catch {
+                        // A notifier may run before the item or its parent is loaded.
+                        changed();
+                    }
                 },
             },
             ['item'],
@@ -44,7 +51,7 @@ export function useItemsRevision(keys: readonly string[]): number {
         });
         return () => {
             clearTimeout(timer);
-            Zotero.Notifier.unregisterObserver(observer);
+            unregister();
             unsubscribeTasks();
         };
     }, [keys]);

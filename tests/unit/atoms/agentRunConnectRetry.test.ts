@@ -14,6 +14,7 @@
  * that decides the failure is worth retrying, is the real thing.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatStore } from '../../helpers/localRunSession';
 
 import type { ConnectionFailureEvidence } from '@beaver/agent-core/transport/connectionFailure';
 
@@ -29,7 +30,7 @@ const { connectMock, closeMock, resolveClientIdentityMock, reportConnectionFailu
 // `instanceof` check still narrows against: the mocked specifier and the loop's
 // own relative import resolve to one module, so both see this same class.
 vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentService: { connect: connectMock, close: closeMock, cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
+    agentService: { connect: connectMock, close: closeMock, cancelHandoff: () => null, isReattaching: () => false },
     AgentConnectionError: class AgentConnectionError extends Error {
         evidence: ConnectionFailureEvidence;
         constructor(message: string, evidence: ConnectionFailureEvidence) {
@@ -68,7 +69,6 @@ import {
     wsErrorAtom,
 } from '../../../react/atoms/agentRunAtoms';
 import { sessionAtom } from '../../../react/atoms/auth';
-import { chatStore } from '../../helpers/runSession';
 
 /** An abrupt drop before the handshake finished — the case worth retrying. */
 const PRE_READY_DROP: ConnectionFailureEvidence = {

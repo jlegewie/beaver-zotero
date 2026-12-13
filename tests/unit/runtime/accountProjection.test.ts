@@ -28,6 +28,7 @@ import { store } from "../../../react/store";
 import { recentThreadsAtom } from "../../../react/atoms/threads";
 import { threadEntitiesAtom, pinsPendingAtom } from "../../../react/atoms/threadList";
 import { attachAccountProjection } from "../../../react/runtime/accountProjection";
+import { EMPTY_STACK_MEMORY, runStatusStackMemoryAtom } from "../../../react/atoms/runStatusStack";
 import {
     loginStepAtom,
     otpResendCountdownAtom,
@@ -102,6 +103,12 @@ describe("account projection transitions", () => {
         expect(store.get(threadEntitiesAtom)).toBe(entities);
         expect(store.get(recentThreadsAtom)).toBe(recent);
         expect(store.get(pinsPendingAtom)).toBe(pins);
+    });
+    it("forgets what the status popup remembered of the previous account's chats", () => {
+        emit({ generation: 1, session: { user: { id: "a" }, access_token: "token" } });
+        store.set(runStatusStackMemoryAtom, { keys: { s: 1 }, waits: {}, ends: { s: { threadId: "t", outcome: "finished", at: 1 } } });
+        emit({ generation: 2, session: { user: { id: "b" }, access_token: "token" } });
+        expect(store.get(runStatusStackMemoryAtom)).toBe(EMPTY_STACK_MEMORY);
     });
     it("preserves OTP entry and countdown through pending and failed verification", () => {
         emit({ generation: 1, authenticating: true });

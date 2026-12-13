@@ -30,6 +30,8 @@ export interface ChipPopupAction {
 /** Readability note line, shown only when an attachment's content can't be read. */
 export interface ChipPopupStatus {
     label: string;
+    /** Optional second line under the label, e.g. what Beaver can still do with the file. */
+    detail?: string;
 }
 
 export interface ChipPopupContent {
@@ -95,7 +97,10 @@ export const ChipPopupCard: React.FC<ChipPopupContent> = ({ icon, title, subtitl
                         style={{ fontSize: '0.9rem' }}
                     >
                         <Icon icon={InformationCircleIcon} className="scale-95 font-color-secondary flex-shrink-0 mt-020" />
-                        <span style={{ wordBreak: 'break-word', overflowWrap: 'anywhere' }}>{status.label}</span>
+                        <span className="display-flex flex-col gap-05" style={{ wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                            <span>{status.label}</span>
+                            {status.detail && <span>{status.detail}</span>}
+                        </span>
                     </span>
                 )}
             </span>

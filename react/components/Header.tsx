@@ -3,7 +3,7 @@ import React, { useRef, useCallback } from 'react';
 import { CancelIcon, PlusSignIcon, PictureInPictureIcon, ChattingIcon } from './icons/icons';
 import { triggerToggleChat } from '../../src/ui/toggleChat';
 import { openBeaverWindow } from '../ui/openBeaverWindow';
-import { newThreadAtom } from '../atoms/threads';
+import { newThreadAtom, shownThreadLoadFailureAtom } from '../atoms/threads';
 import { currentThreadIdAtom, runsCountAtom } from '@beaver/agent-core/run-state/atoms';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
@@ -16,6 +16,7 @@ import HeaderTrailingActions, { useShowHeaderStatus } from './HeaderTrailingActi
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
 import { getWindowFromElement } from '@beaver/agent-ui/utils/windowContext';
 import { getPref } from '../../src/utils/prefs';
+import ChatActivityButton from './ChatActivityButton';
 
 
 interface HeaderProps {
@@ -26,6 +27,8 @@ interface HeaderProps {
 const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
     const surfaceWindow = useSurfaceWindow();
     const runsCount = useAtomValue(runsCountAtom);
+    // A chat that could not be loaded shows its failure: a new chat is the other way out.
+    const loadFailed = !!useAtomValue(shownThreadLoadFailureAtom);
     const newThread = useSetAtom(newThreadAtom);
     const isAuthenticated = useAtomValue(isAuthenticatedAtom);
     const showStatus = useShowHeaderStatus();
@@ -84,21 +87,20 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
                 {/* Chat history and new chat */}
                 {isAuthenticated && showStatus && (
                     <>
-                    <Tooltip content={hasTables ? 'History' : 'Chat history'} showArrow singleLine>
-                        <IconButton
-                            icon={ChattingIcon}
-                            onClick={() => setIsThreadListView(!isThreadListView)}
-                            className={`scale-14 ${isThreadListView ? 'thread-list-toggle-active' : ''}`}
-                            ariaLabel={hasTables ? 'Show history' : 'Show chat history'}
-                        />
-                    </Tooltip>
+                    <ChatActivityButton
+                        icon={ChattingIcon}
+                        label={hasTables ? 'History' : 'Chat history'}
+                        ariaLabel={hasTables ? 'Show history' : 'Show chat history'}
+                        onClick={() => setIsThreadListView(!isThreadListView)}
+                        className={`scale-14 ${isThreadListView ? 'thread-list-toggle-active' : ''}`}
+                    />
                     <Tooltip content="New chat" secondaryContent={newChatShortcut} showArrow singleLine>
                         <IconButton
                             icon={PlusSignIcon}
                             onClick={handleNewThread}
                             className="scale-14"
                             ariaLabel="New chat"
-                            disabled={runsCount === 0}
+                            disabled={runsCount === 0 && !loadFailed}
                         />
                     </Tooltip>
                     </>

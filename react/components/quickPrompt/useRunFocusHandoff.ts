@@ -48,7 +48,7 @@ export function useRunFocusHandoff({
                 finish();
                 return;
             }
-            const card = host.querySelector<HTMLElement>('.beaver-run-status-popup__card');
+            const card = host.querySelector<HTMLElement>('.beaver-run-status-popup__card[data-run-status-shown]');
             if (card && runId) {
                 finish(card.querySelector<HTMLElement>('[data-run-status-approve]:not(:disabled)') ?? card);
             } else if (!isPending && !runId) {

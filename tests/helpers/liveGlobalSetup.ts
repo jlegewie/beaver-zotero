@@ -1,17 +1,6 @@
-/**
- * Vitest `globalSetup` for the live and integration suites.
- *
- * Runs once per run, before any test file: clears Beaver's excluded-libraries
- * set so the fixtures' libraries are all readable, and restores the original
- * set in teardown. See `liveExclusions.ts` for why this is needed.
- */
-
+/** Check the shared instance before the live and integration suites run. */
+import { ensureSavedScope } from './liveExclusions';
 import { ZOTERO_PORT_CANDIDATES, ZOTERO_PORT_IS_EXPLICIT } from './fixtures';
-import {
-    clearExclusions,
-    describeExclusions,
-    restoreExclusions,
-} from './liveExclusions';
 import { post } from './zoteroHttpClient';
 import { isZoteroAvailable } from './zoteroAvailability';
 
@@ -98,16 +87,7 @@ async function requireExpectedWindowCount(): Promise<void> {
 export async function setup(): Promise<void> {
     await requireNamedInstance();
     await requireExpectedWindowCount();
-    const snapshot = await clearExclusions();
-    if (snapshot) {
-        console.warn(
-            `\n[live-setup] Temporarily re-enabled excluded libraries for this run: `
-            + `${describeExclusions(snapshot)}.\n`
-            + `            The change is in-memory only and is restored when the run ends.\n`,
-        );
-    }
+    await ensureSavedScope();
 }
 
-export async function teardown(): Promise<void> {
-    await restoreExclusions();
-}
+export const teardown = ensureSavedScope;

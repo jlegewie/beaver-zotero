@@ -194,7 +194,7 @@ const FoundLibrary: React.FC<{
                         </span>
                     ) : (
                         <span className="font-color-secondary">
-                            Connect opens a window where you sign in once with your university account.
+                            Connect opens a window where you sign in with your university account. You may need to sign in again later.
                         </span>
                     )}
                 </div>
@@ -207,8 +207,8 @@ const FoundLibrary: React.FC<{
  * A recognised institution without a library link Beaver can use. The user
  * may reach journals through its VPN instead, or have a link of their own.
  */
-const NoLinkFound: React.FC<{ name: string; country: string | null; disabled: boolean; onUseVpn(name: string): void }> = ({
-    name, country, disabled, onUseVpn,
+const NoLinkFound: React.FC<{ name: string; country: string | null }> = ({
+    name, country,
 }) => (
     <div className="library-access-found" role="status">
         <div className="library-access-found-row">
@@ -217,16 +217,11 @@ const NoLinkFound: React.FC<{ name: string; country: string | null; disabled: bo
                 <div className="font-color-primary text-base font-medium truncate">{name}</div>
                 {country && <div className="font-color-secondary text-sm truncate">{country}</div>}
             </div>
-            {/* Where Connect sits on a found library: a result's action is always on the right. */}
-            <Button variant="outline" onClick={() => onUseVpn(name)} disabled={disabled} className="flex-none whitespace-nowrap">
-                My university uses a VPN
-            </Button>
         </div>
         <div className="library-access-found-note text-sm">
             <span className="font-color-primary text-base">Beaver can't connect to this library directly.</span>
             <span className="font-color-secondary">
-                If you read journals off campus through your university's VPN, Beaver can remind you to connect it when a
-                PDF is missing. If your library gave you a link for off-campus access, set it up manually below.
+                If you have an off-campus link or use a university VPN, choose an option below.
             </span>
         </div>
     </div>
@@ -259,12 +254,10 @@ interface LookupResultProps {
     disabled: boolean;
     onConnect(prefix: string, name: string): void;
     onChoose(option: LibraryInstitutionMatch): void;
-    /** The user reaches their library through their university's VPN: save it under `name`. */
-    onUseVpn(name: string): void;
 }
 
 /** What a lookup found, or why it found nothing. */
-const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect, onChoose, onUseVpn }) => {
+const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect, onChoose }) => {
     if (lookup.state === 'idle') return null;
     if (lookup.state === 'searching') {
         return (
@@ -298,7 +291,7 @@ const LookupResult: React.FC<LookupResultProps> = ({ lookup, disabled, onConnect
             return <ChooseInstitution label={lookup.label} options={view.options} onChoose={onChoose} />;
         case 'not_found':
             // A recognised institution was searched for and has no link Beaver can use.
-            if (view.name) return <NoLinkFound name={view.name} country={view.country} disabled={disabled} onUseVpn={onUseVpn} />;
+            if (view.name) return <NoLinkFound name={view.name} country={view.country} />;
             return (
                 <Notice icon={InformationCircleIcon}>
                     <span className="font-color-primary text-sm">No library link found for “{lookup.label}”.</span>

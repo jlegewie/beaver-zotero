@@ -68,12 +68,27 @@ const AlsoNewRow: React.FC<{ item: VersionAlsoNew }> = ({ item }) => {
     );
 };
 
+/** A feature's title, with its badge (e.g. the plan it needs) as a small outlined label. */
+const FeatureTitle: React.FC<{ feature: PopupMessageFeature; className: string }> = ({ feature, className }) => (
+    <span className="display-flex flex-row items-center gap-2 flex-wrap">
+        <span className={className}>{feature.title}</span>
+        {feature.badge && (
+            <span
+                className="text-sm font-color-secondary flex-shrink-0"
+                style={{ padding: '0 5px', border: '1px solid var(--fill-quarternary)', borderRadius: '4px', lineHeight: 1.5 }}
+            >
+                {feature.badge}
+            </span>
+        )}
+    </span>
+);
+
 /**
  * Legacy list-based content for older version messages
  */
 const LegacyVersionContent: React.FC<{
     text?: string;
-    featureList?: { title: string; description?: string }[];
+    featureList?: PopupMessageFeature[];
     learnMoreUrl?: string;
     learnMoreLabel?: string;
     footer?: string;
@@ -103,9 +118,7 @@ const LegacyVersionContent: React.FC<{
                                 <Icon icon={TickIcon} className="scale-12 mt-020 font-color-secondary" />
                             </div>
                             <div className="display-flex flex-col gap-1">
-                                <span className="font-color-primary text-base">
-                                    {feature.title}
-                                </span>
+                                <FeatureTitle feature={feature} className="font-color-primary text-base" />
                                 {feature.description && (
                                     <span className="font-color-secondary text-md">
                                         {parseTextWithLinksAndNewlines(feature.description)}
@@ -278,9 +291,7 @@ const FloatingVersionCard: React.FC<{
                                 <Icon icon={TickIcon} className="scale-12 mt-020 font-color-primary" />
                             </div>
                             <div className="display-flex flex-col gap-1">
-                                <span className="font-color-primary text-base font-semibold">
-                                    {feature.title}
-                                </span>
+                                <FeatureTitle feature={feature} className="font-color-primary text-base font-semibold" />
                                 {feature.description && (
                                     <span className="font-color-secondary text-md">
                                         {parseTextWithLinksAndNewlines(feature.description)}
