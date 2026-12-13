@@ -571,6 +571,15 @@ describe('ensureCitedLibrariesLoaded', () => {
         expect(loadedLibraryIds()).toEqual([3, 4]);
     });
 
+    it('loads the library of a table row a cell or row citation names', async () => {
+        await ensureCitedLibrariesLoaded([
+            '<citation id="5-TABLE123" loc="cell:6-PAPER123/design"/> <citation id="5-TABLE123" loc="row:9-PAPER456"/>'
+            + ' <citation id="5-TABLE123" loc="cell:r-7/design"/>',
+        ]);
+
+        expect(loadedLibraryIds()).toEqual([5, 6, 9]);
+    });
+
     it('loads the library an external reference maps to', async () => {
         await ensureCitedLibrariesLoaded(['<citation external_id="W1"/> <citation external_id="W2"/>'], [], {
             externalItemMapping: { W1: { library_id: 8, zotero_key: 'MAPPED01' }, W2: null },
