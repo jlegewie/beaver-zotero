@@ -5,6 +5,7 @@
  * Shared by live and integration tests.
  */
 
+import { post as postWithTimeout } from './zoteroHttpClient';
 import { getBaseUrl, type AttachmentFixture } from './fixtures';
 
 async function post<T>(path: string, body: unknown = {}): Promise<T> {
@@ -548,7 +549,7 @@ export async function validateItem(
     key: string,
     options?: ValidateItemOptions,
 ): Promise<ValidateItemResponse> {
-    return post('/beaver/test/validate-item', {
+    return postWithTimeout('/beaver/test/validate-item', {
         library_id: libraryId,
         zotero_key: key,
         supports_vision: options?.supportsVision,
@@ -589,7 +590,7 @@ export async function validateRegularItem(
     key: string,
     options?: ValidateItemOptions,
 ): Promise<ValidateRegularItemResponse> {
-    return post('/beaver/test/validate-regular-item', {
+    return postWithTimeout('/beaver/test/validate-regular-item', {
         library_id: libraryId,
         zotero_key: key,
         supports_vision: options?.supportsVision,

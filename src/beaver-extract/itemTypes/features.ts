@@ -148,7 +148,7 @@ const EMAIL_RE = /\S@\S+\.\p{L}/u;
 /** Front-matter and page-bottom metadata: dates, correspondence, licenses, identifiers. */
 const FRONT_MATTER_RE =
     /^\s*(?:©|\(c\)|copyright\b|(?:manuscript\s+)?(?:received|accepted|revised|published|submitted)\b|available\s+online\b|correspond(?:ence|ing)\b|e-?mail\b|keywords?\b|key\s+words\b|jel\b|doi\b|https?:\/\/doi|issn\b|isbn\b|licen[cs]ed?\b|this\s+(?:article|work)\s+is\b|to\s+cite\b|citation\s*:|article\s+history\b|funding\b|acknowledg)/iu;
-const PAGE_NUMBER_RE = /^\s*(?:page\s+|p\.\s*)?(?:\d{1,4}|[ivxlc]{1,7})\s*$/iu;
+export const PAGE_NUMBER_RE = /^\s*(?:page\s+|p\.\s*)?(?:\d{1,4}|[ivxlc]{1,7})\s*$/iu;
 const ENDS_COLON_RE = /:\s*$/u;
 const LETTER_RE = /\p{L}/u;
 const UPPER_RE = /\p{Lu}/u;

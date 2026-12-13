@@ -28,7 +28,6 @@ const {
 
 vi.mock('../../src/ui/ui', () => ({
     BeaverUIFactory: {
-        closeBeaverWindow: vi.fn(),
         registerChatPanel: mockRegisterChatPanel,
         removeChatPanel: mockRemoveChatPanel,
         registerShortcuts: mockRegisterShortcuts,

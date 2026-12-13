@@ -47,6 +47,7 @@
         "copy:agent-ui-css": "node scripts/copy-agent-ui-css.mjs",
         "watch:agent-ui-css": "node scripts/copy-agent-ui-css.mjs --watch",
         "beaver-extract": "tsx src/beaver-extract/cli/main.ts",
+        "typecheck:tests": "tsc -p tests --noEmit",
         "typecheck:cli": "tsc -p tsconfig.cli.json --noEmit",
         "typecheck:core": "tsc -p packages/agent-core --noEmit && node packages/agent-core/verify-program.mjs",
         "typecheck:ui": "tsc -p packages/agent-ui --noEmit && node packages/agent-ui/verify-program.mjs",

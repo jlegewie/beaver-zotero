@@ -378,12 +378,27 @@ describe('hanging-indent blocks', () => {
     // has the same layout as an entry whose last line runs into the next
     // entry (the abbreviation case above), so it still merges into the last
     // entry before it.
-    it.todo('keeps a two-line indented paragraph with a capitalised second line out of the last entry');
+    it.fails('keeps a two-line paragraph starting a new line with a capital out of the last entry', () => {
+        const texts = paragraphTexts([
+            ...REFERENCES,
+            { text: 'The effects were strongest in the sample from the United', l: INDENT, r: RIGHT_MARGIN },
+            { text: 'States and Canada.', l: 0, r: 110 },
+        ]);
+        expect(texts).toContain('The effects were strongest in the sample from the United States and Canada.');
+    });
     // Likewise for a longer paragraph whose second line opens with a capital
     // and ends a sentence at the margin: it has the shape of an entry whose
     // last line runs into a one-line entry ending in a period, which is the
     // reading reference lists need.
-    it.todo('keeps an indented paragraph out of the last entry when its capitalised second line ends a sentence');
+    it.fails('keeps the paragraph separate when the capitalised second line ends at the margin', () => {
+        const texts = paragraphTexts([
+            ...REFERENCES,
+            { text: 'We compared the results of the first study with those from', l: INDENT, r: RIGHT_MARGIN },
+            { text: 'Canada and found the same pattern in both populations.', l: 0, r: RIGHT_MARGIN },
+            { text: 'We discuss the differences below.', l: 0, r: 170 },
+        ]);
+        expect(texts).toContain(REFERENCES[4].text);
+    });
     // Known limitation: a heading set at the inner edge directly under the
     // last entry, with no more than normal leading, reads as that entry's
     // continuation and merges into it. Font size does not separate it: within

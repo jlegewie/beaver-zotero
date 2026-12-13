@@ -6,6 +6,8 @@ Unit, live, and integration tests for the Beaver Zotero plugin, using [Vitest](h
 
 ```bash
 npm test                                        # unit tests (no Zotero needed)
+npm run test:cli-smoke                          # public CLI and extraction fixtures, plus optional private fixtures
+npm run typecheck:tests                         # diagnostic only, includes existing test typing errors
 npm run test:watch                              # unit tests in watch mode
 npm run test:live                               # live tests (requires running Zotero)
 npm run test:integration                        # integration tests (requires running Zotero)
@@ -13,6 +15,10 @@ npm run test:all                                # all three tiers sequentially
 npx vitest run tests/unit/notes/editNote.test.ts   # single file
 npx vitest run -t "returns empty"               # tests matching name pattern
 ```
+
+The worker unit test bundles the entry point in memory with esbuild, so a clean checkout needs no plugin build. CI also runs the public smoke suite independently of the private fixture corpus. To reproduce that run locally, set `BEAVER_EXTRACT_FIXTURES_DIR` to a nonexistent directory. Test typechecking uses a separate program and does not replace the product typechecks.
+
+Live tests that need an open editor must actually open it. For the no-search-index scenario use a signed-in account without that entitlement. A skipped scenario is missing coverage. Run the note and library-scope checks in a disposable development profile with a searchable personal library.
 
 For opt-in measurements in a disposable Zotero instance, see the [streaming replay benchmark](performance/streaming/README.md).
 

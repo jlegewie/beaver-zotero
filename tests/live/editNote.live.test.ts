@@ -312,11 +312,7 @@ describe('edit_note with live editor open', () => {
         const ref = await seedNote('<p>hello world</p>');
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) {
-            // Zotero may refuse to open editor windows in some headless setups —
-            // skip the scenario rather than asserting a known-flaky path.
-            return;
-        }
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         const res = await executeEditNote({
             library_id: ref.library_id,
@@ -346,7 +342,7 @@ describe('edit_note with live editor open', () => {
         const ref = await seedNote('<p>original body</p>');
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) return;
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         const res = await executeEditNote({
             library_id: ref.library_id,
@@ -371,7 +367,7 @@ describe('edit_note with live editor open', () => {
         const ref = await seedNote('<p>keep RED and BLUE</p>');
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) return;
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         // Sequential (not parallel) to specifically test the PM stabilization
         // window between consecutive saves with the editor open.
@@ -406,7 +402,7 @@ describe('edit_note with live editor open', () => {
         const ref = await seedNote('<p>validate me with the editor open</p>');
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) return;
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         const res = await validateEditNote({
             library_id: ref.library_id,
@@ -432,7 +428,7 @@ describe('edit_note undo after PM normalization', () => {
         const ref = await seedNote(original);
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) return;
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         const actionData: EditNoteActionData = {
             library_id: ref.library_id,
@@ -467,7 +463,7 @@ describe('edit_note undo after PM normalization', () => {
         );
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) return;
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         const actionData: EditNoteActionData = {
             library_id: ref.library_id,
@@ -498,7 +494,7 @@ describe('edit_note undo after PM normalization', () => {
         const ref = await seedNote('<p>Before.</p><p>Middle.</p><p>After.</p>');
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) return;
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         const before = await readNote(ref.library_id, ref.zotero_key);
 
@@ -542,7 +538,7 @@ describe('edit_note undo after PM normalization', () => {
         );
 
         const opened = await openNoteEditor(ref.library_id, ref.zotero_key, true);
-        if (!opened.in_editor) return;
+        expect(opened.in_editor, 'This scenario requires a live note editor').toBe(true);
 
         // Let PM normalize the seeded HTML first
         await new Promise((r) => setTimeout(r, 800));

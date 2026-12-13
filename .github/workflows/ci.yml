@@ -27,6 +27,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Public extraction and CLI smoke tests
+        env:
+          BEAVER_EXTRACT_FIXTURES_DIR: ${{ runner.temp }}/no-private-fixtures
+        run: npm run test:cli-smoke
+
       - name: Typecheck
         run: npx tsc --noEmit
 

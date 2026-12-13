@@ -35,7 +35,6 @@ vi.mock('../../src/runtime/realm', async (importOriginal) => ({
 
 vi.mock('../../src/ui/ui', () => ({
     BeaverUIFactory: {
-        closeBeaverWindow: vi.fn(),
         registerChatPanel: vi.fn(),
         removeChatPanel: mockRemoveChatPanel,
         registerShortcuts: vi.fn(),
