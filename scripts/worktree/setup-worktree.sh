@@ -128,7 +128,8 @@ bootstrap_lite_worktree() {
   }
 
   local MAIN
-  MAIN="$(git -C "$WT" worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')"
+  # Drain the listing so git doesn't get SIGPIPE under pipefail with many worktrees.
+  MAIN="$(git -C "$WT" worktree list --porcelain | awk 'NR == 1 { print substr($0, 10) }')"
   [[ -d "$MAIN" ]] || { echo "Cannot locate main worktree" >&2; exit 1; }
 
   if [[ "$WT" == "$MAIN" ]]; then
@@ -332,7 +333,7 @@ EXISTING_WT=""
 if git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
   EXISTING_WT="$(git worktree list --porcelain | awk -v b="refs/heads/$BRANCH" '
     /^worktree / { wt = substr($0, 10) }
-    /^branch /   { if ($2 == b) { print wt; exit } }
+    /^branch /   { if ($2 == b && !found) { print wt; found = 1 } }
   ')"
 fi
 
