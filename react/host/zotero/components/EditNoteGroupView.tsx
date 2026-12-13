@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
+import { isUnrecordedChange } from '@beaver/agent-core/agents/agentActionTypes';
 import { AgentRunStatus, ToolCallPart } from '@beaver/agent-core/agents/types';
 import { getToolCallStatus, toolResultsForCallsAtom } from '@beaver/agent-core/run-state/atoms';
 import {
@@ -95,7 +96,7 @@ import {
 } from '../../../components/agentRuns/editNoteShared';
 
 function isRetryableEdit(action: AgentAction): boolean {
-    return action.status === 'error' && !isStaleNoteEdit(action) && !isUnconfirmedAction(action) && !isStaleProposal(action);
+    return action.status === 'error' && !isUnrecordedChange(action) && !isStaleNoteEdit(action) && !isUnconfirmedAction(action) && !isStaleProposal(action);
 }
 
 interface EditNoteGroupViewProps {
@@ -244,7 +245,8 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
 
     const pendingApprovalCount = pendingApprovalsForGroup.length;
     const hasPendingApprovals = pendingApprovalCount > 0;
-    const appliedCount = allActions.filter((a) => a.status === 'applied').length;
+    const applied = allActions.filter((action) => action.status === 'applied' || isUnrecordedChange(action));
+    const appliedCount = applied.length;
     // Count individual edit rows rather than parts/tool-calls, so a single
     // edit_note_batch call (one part, N edits) contributes N to the label.
     const editCount = useMemo(
@@ -506,7 +508,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     }, [isProcessing, hasPendingApprovals, answerGroup, runEdits, reapplicableActions]);
 
     const handleApplyAnyway = () => runEdits('applyAnyway', staleProposalActions);
-    const handleUndoAll = () => runEdits('undo', allActions.filter((action) => action.status === 'applied').reverse());
+    const handleUndoAll = () => runEdits('undo', [...applied].reverse());
     const handleRetryAll = () => {
         const { undoActions, applyActions } = getEditNoteRetryOrder(errorActions);
         return runEdits('retry', [...undoActions, ...applyActions]);

@@ -17,7 +17,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { isImportActionType, isItemCreatingAgentAction, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { ACK_NOT_RECORDED, isImportActionType, isItemCreatingAgentAction, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -38,7 +38,6 @@ import { resolveLibraryRef } from '../../utils/libraryIdentity';
 import type { ExternalRefContext } from '../../utils/noteCitationExpand';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import {
-    ACK_NOT_RECORDED,
     ackAgentActionsAtom,
     claimAgentActions,
     getThreadIdForRun,
@@ -55,7 +54,7 @@ import {
 import { retryPendingRunIdAtom } from './runEngine';
 import { sessionOf, type RunSession } from './runSession';
 import { sessionAction } from './sessionActions';
-import { ACK_TIMEOUT_MS, awaitsRecord, currentRunScope, mayLeaveComputer, sameDecision, unrecordedResults, type ReapplyBase, type RunScope } from './unrecordedResults';
+import { ACK_TIMEOUT_MS, awaitsRecord, currentRunScope, mayLeaveComputer, unrecordedResults, type RunScope } from './unrecordedResults';
 import { undoByOneOperation } from './undoAppliedActions';
 
 export interface AgentActionFailure {
@@ -133,7 +132,7 @@ interface OperationScope {
     assertDispatch(): void;
     /** The account and searchable libraries the operation's writes were gated by. */
     runScope: RunScope;
-    reapplies: Map<string, ReapplyBase>;
+    reapplies: Set<string>;
     run<K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>): ReturnType<LibraryOperationMap[K]>;
 }
 
@@ -168,7 +167,7 @@ function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): O
         run: (name, args) => Zotero.Beaver.libraryOperations.run(name, args, mutation),
         sameAccount: current,
         runScope,
-        reapplies: new Map(),
+        reapplies: new Set(),
         assertDispatch: () => {
             if (!current()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
             if (!mayLeaveComputer(runScope, currentRunScope())) {
@@ -218,11 +217,9 @@ function hasLiveResult(action: AgentAction | ActionState): boolean {
 }
 
 /**
- * Once written, retry only the acknowledgement. Re-applies always use
- * guarded recovery: an unconditional error update could overwrite another
- * device's result. First applies keep their stricter undecided-only guard
- * for transient failures. A caller that linked an existing item can opt
- * out of showing a write error since nothing was written.
+ * Only first applies retry their acknowledgement. A failed re-apply keeps
+ * its result locally for Undo, since another request could replace a newer
+ * decision. A link to an existing item needs no write error.
  */
 async function acknowledgeApply(
     scope: OperationScope,
@@ -239,28 +236,31 @@ async function acknowledgeApply(
     const { get, set } = scope;
     const recover = (failed: AckActionLink[], retryFirst: boolean): string[] => {
         if (!failed.length) return [];
-        const retry = failed.filter((link) => retryFirst || scope.reapplies.has(link.action_id));
+        const local = failed.filter((link) => scope.reapplies.has(link.action_id));
+        const retain = retryFirst ? failed : local;
         const kept = unrecordedResults();
-        if (retry.length) {
+        if (retain.length) {
             // Stored synchronously before record's first await.
             void kept.record({
                 runId,
-                actions: retry.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
+                actions: retain.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
             }, scope.runScope, threadId, scope.reapplies).catch((error) => {
                 logger(`agentActionOperations: keeping the results of run ${runId} failed: ${error}`, 1);
             });
         }
         if (!scope.sameAccount()) return [];
-        const accepted = retry.filter((link) => kept.get(link.action_id));
-        const remaining = failed.filter((link) => !accepted.includes(link) && !scope.reapplies.has(link.action_id));
-        if (remaining.length) notRecorded(remaining);
-        if (!mayLeaveComputer(scope.runScope, currentRunScope())) {
-            // Re-project the masked state even if the original ack optimistically
-            // marked this action applied before the library left scope.
-            showActionStates(get, set, accepted.map(({ action_id }) => ({ action_id, status: 'pending' })));
-            return [];
+        // The acknowledgement optimistically marked these applied. Show
+        // the local error now, including when the session has no subscribers.
+        if (local.length) void showNotRecorded(get, set, local, undefined);
+        const queued: string[] = [];
+        const remaining: AckActionLink[] = [];
+        for (const link of failed) {
+            if (scope.reapplies.has(link.action_id)) continue;
+            if (kept.get(link.action_id)) queued.push(link.action_id);
+            else remaining.push(link);
         }
-        return accepted.map((link) => link.action_id);
+        if (remaining.length) notRecorded(remaining);
+        return queued;
     };
     // Check before preparing the request and again after authentication.
     const assertDispatch = () => {
@@ -269,7 +269,7 @@ async function acknowledgeApply(
     };
     try {
         assertDispatch();
-        const answer = await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch });
+        const answer = await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch }, scope.reapplies);
         return [...answer.recorded, ...recover(answer.notRecorded, false)];
     } catch (error: any) {
         const unanswered = isTransientNetworkError(error) || error?.code === ACK_NOT_RECORDED;
@@ -351,8 +351,8 @@ async function serverRecords(runIds: string[]): Promise<Map<string, ActionState>
 }
 
 /**
- * `actions` without those whose result is kept (`unrecordedResults`): they are
- * applied in Zotero already, and are shown applied.
+ * `actions` without those whose result is kept (`unrecordedResults`): they
+ * already changed Zotero and keep their Undo.
  */
 function withoutKept(get: Getter, set: Setter, actions: AgentAction[]): AgentAction[] {
     const results = unrecordedResults();
@@ -364,7 +364,8 @@ function withoutKept(get: Getter, set: Setter, actions: AgentAction[]): AgentAct
 }
 
 /**
- * The actions of `runId` still free to apply, by the server's current record.
+ * Separate actions free to apply from retries blocked by a missing record.
+ * Mark verified re-applies so only first applies can retry their acknowledgement.
  * Actions applied elsewhere (another device) are left out and shown as the
  * server has them, so a stale view does not write twice. Kept results are
  * excluded before and again after the server read, which a result kept
@@ -387,12 +388,14 @@ async function withoutActionsAppliedElsewhere(scope: OperationScope, runId: stri
         // Only a first Apply can proceed offline. A local Undo may never have
         // reached the server, and the card's timestamp can predate that Undo.
         const local = shown.get(action.id) ?? action;
-        if (local.status === 'pending' && action.status === 'pending' && (!record || awaitsRecord(record))) return true;
-        if (!record?.updated_at || !Number.isFinite(Date.parse(record.updated_at)) || record.status === 'applied') {
+        const firstApply = local.status === 'pending' && action.status === 'pending'
+            && !local.refreshedMerge && !action.refreshedMerge;
+        if (firstApply && (!record || awaitsRecord(record))) return true;
+        if (!record) {
             blocked.push(action);
             return false;
         }
-        scope.reapplies.set(action.id, { status: record.status, updatedAt: record.updated_at });
+        scope.reapplies.add(action.id);
         return true;
     });
     for (const action of appliedElsewhere) {
@@ -434,13 +437,9 @@ async function withoutActionsUndoneElsewhere(get: Getter, set: Setter, actions: 
     const current = actions.filter((action) => {
         const record = records.get(action.id);
         const kept = unrecordedResults().get(action.id);
-        if (kept?.reapply && !mayLeaveComputer(kept, currentRunScope())) return false;
         if (!record) return true;
-        if (kept?.reapply) {
-            if (awaitsRecord(record, kept)) {
-                if (!sameDecision(kept.reapply, record)) unrecordedResults().keepLocal(action.id);
-                return true;
-            }
+        if (kept?.localOnly) {
+            if (awaitsRecord(record, kept)) return true;
             // The server has since decided it. Refresh even non-item cards before
             // another Undo can act on a different result.
             unrecordedResults().forget([action.id]);
@@ -481,10 +480,10 @@ export const sessionApplyAgentActionsAtom = sessionAction('applyAgentActions',
             });
             const { current, blocked } = await withoutActionsAppliedElsewhere(scope, runId, free);
             const message = 'Beaver couldn’t check the previous change';
-            if (blocked.length && scope.sameAccount() && !closed(scope.session)) {
+            if (blocked.length && scope.windowId && scope.sameAccount() && !closed(scope.session)) {
                 scope.session.host.notify(set, {
-                    type: 'warning', title: message, text: 'Reconnect and try applying it again.', expire: true,
-                }, scope.windowId ?? undefined);
+                    type: 'warning', title: message, text: 'To avoid a duplicate, Beaver needs the saved action before it can apply this change again.', expire: true,
+                }, scope.windowId);
             }
             const result = current.length
                 ? await applyClaimed(scope, current, runId, threadId, skipStaleCheck, persist)
@@ -704,7 +703,8 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
             const stillPending = (candidate: AgentAction) =>
                 get(threadAgentActionsAtom).find((shown) => shown.id === candidate.id)?.status === 'pending';
             const { current } = await withoutActionsAppliedElsewhere(scope, runId, claimed.filter(stillPending));
-            if (!current.some(stillPending)) return false;
+            // An automatic match must not re-apply a decision made elsewhere.
+            if (scope.reapplies.has(action.id) || !current.some(stillPending)) return false;
             const externalId = itemActionExternalId(action);
             if (externalId) scope.session.host.markExternalReferenceImported(set, externalId, item);
             // The card still reveals an item in an excluded library; only the
@@ -890,6 +890,7 @@ export const sessionRefreshMergeProposalsAtom = sessionAction('refreshMergePropo
                     updateAgentActions(get, set, [{
                         id: action.id,
                         status: 'pending',
+                        refreshedMerge: true,
                         proposed_data: proposal,
                         error_message: undefined,
                         error_details: undefined,

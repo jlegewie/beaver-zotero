@@ -73,9 +73,10 @@ async function clickGroup(label: string, states: string[]) {
     const parts = actionIds.map(tool_call_id => ({ part_kind: 'tool-call' as const, tool_name: 'edit_note', tool_call_id, args: {} }));
     const actions = actionIds.map((id, index) => ({
         id, run_id: 'run', toolcall_id: id, action_type: 'edit_note', proposed_data: {},
-        status: ['stale', 'undoError'].includes(states[index]) ? 'error' : states[index],
-        result_data: ['applied', 'undoError'].includes(states[index]) ? { zotero_key: 'NOTE0001' } : null,
-        error_details: states[index] === 'stale' ? { error_code: 'stale_proposal' } : null,
+        status: ['stale', 'undoError', 'unrecorded'].includes(states[index]) ? 'error' : states[index],
+        result_data: ['applied', 'undoError', 'unrecorded'].includes(states[index]) ? { zotero_key: 'NOTE0001' } : null,
+        error_details: states[index] === 'stale' ? { error_code: 'stale_proposal' }
+            : states[index] === 'unrecorded' ? { error_code: 'ack_not_recorded' } : null,
     }));
     first.set('threadAgentActions', actions);
     vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue(actions.map(action => ({
@@ -142,6 +143,16 @@ it.each([
     finish();
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
     expect(write.mock.calls.map(([, [action]]) => action.id)).toEqual(order);
+});
+
+it('includes a saved edit with an unrecorded status in Undo All and leaves it out of Retry All', async () => {
+    await clickGroup('Retry All', ['unrecorded', 'error']);
+    expect(write.mock.calls.map(([name, [action]]) => [name, action.id])).toEqual([['executeEditNoteAction', 'two']]);
+    write.mockClear();
+    await clickGroup('Undo All', ['unrecorded', 'applied']);
+    expect(write.mock.calls.map(([name, [action]]) => [name, action.id])).toEqual([
+        ['undoEditNoteAction', 'two'], ['undoEditNoteAction', 'one'],
+    ]);
 });
 
 it('does not skip over a completed edit being changed again', async () => {

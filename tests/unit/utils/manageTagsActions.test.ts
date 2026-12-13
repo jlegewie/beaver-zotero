@@ -246,7 +246,8 @@ describe("manage_tags rename merge undo", () => {
 
     (globalThis as any).Zotero = {
       ...(globalThis as any).Zotero,
-      Libraries: { userLibraryID: 1 },
+      Libraries: { userLibraryID: 1, get: () => ({ name: "Group" }) },
+      Beaver: { ...Zotero.Beaver, searchableLibraryIds: [1, 12] },
       Groups: {
         getLibraryIDFromGroupID: vi.fn((groupID: number) => (groupID === 42 ? 12 : null)),
         getGroupIDFromLibraryID: vi.fn((libraryID: number) => (libraryID === 12 ? 42 : null)),
@@ -281,6 +282,37 @@ describe("manage_tags rename merge undo", () => {
       item.tags.add("Fishing Policy");
     }
   };
+
+  it("checks the portable target before undoing a rename in an excluded group", async () => {
+    (Zotero as any).Beaver.searchableLibraryIds = [1, 7];
+    await expect(undoManageTagsAction({ proposed_data: { ...proposal, library_id: 7 }, result_data: {} } as any))
+      .rejects.toMatchObject({ code: "library_not_searchable" });
+    expect(Zotero.Tags.rename).not.toHaveBeenCalled();
+    expect(Zotero.Tags.setColor).not.toHaveBeenCalled();
+  });
+
+  it("skips color restoration if access is revoked after the rename", async () => {
+    vi.mocked(Zotero.Tags.rename).mockImplementationOnce(async () => {
+      (Zotero as any).Beaver.searchableLibraryIds = [];
+    });
+    await undoManageTagsAction({
+      proposed_data: proposal,
+      result_data: { old_color: { color: "#111111", position: 0 } },
+    } as any);
+    expect(Zotero.Tags.rename).toHaveBeenCalledOnce();
+    expect(Zotero.Tags.setColor).not.toHaveBeenCalled();
+  });
+
+  it("stops before restoring a tag if access changes while loading items", async () => {
+    vi.mocked(Zotero.Items.loadDataTypes).mockImplementationOnce(async () => {
+      (Zotero as any).Beaver.searchableLibraryIds = [];
+    });
+    await expect(undoManageTagsAction({
+      proposed_data: { ...proposal, action: "delete" },
+      result_data: { affected_item_ids: ["g42-ONLYSRC1"] },
+    } as any)).rejects.toMatchObject({ code: "library_not_searchable" });
+    expect(itemsByID.get(201)!.save).not.toHaveBeenCalled();
+  });
 
   it("records which merged items already had the target tag", async () => {
     const result = await executeManageTagsAction({ proposed_data: proposal } as any);

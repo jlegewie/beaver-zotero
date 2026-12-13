@@ -91,6 +91,31 @@ describe('edit_metadata manual actions with wrong-type field labels', () => {
         ]);
     });
 
+    it('refuses Undo before looking up an excluded item, including a confirmed overwrite', async () => {
+        excluded.add(1);
+        try {
+            await expect(undoEditMetadataAction(makeAction(), true)).rejects.toMatchObject({ code: 'library_not_searchable' });
+            expect(resolveItemReference).not.toHaveBeenCalled();
+        } finally {
+            excluded.clear();
+        }
+    });
+
+    it('leaves the cached item untouched if access changes during lookup', async () => {
+        const item = makeDocumentItem({ publisher: 'MIT' });
+        resolveItemReference.mockImplementationOnce(async () => {
+            excluded.add(1);
+            return { status: 'found', item };
+        });
+        try {
+            await expect(undoEditMetadataAction(makeAction())).rejects.toMatchObject({ code: 'library_not_searchable' });
+            expect(item.setField).not.toHaveBeenCalled();
+            expect(item.saveTx).not.toHaveBeenCalled();
+        } finally {
+            excluded.clear();
+        }
+    });
+
     it('reverts an edit stored under a wrong-type label', async () => {
         const fields: Record<string, string> = { publisher: 'MIT' };
         const item = makeDocumentItem(fields);

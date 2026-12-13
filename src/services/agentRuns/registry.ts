@@ -398,7 +398,6 @@ export class InstanceAgentRuns {
         let userId: string | null | undefined;
         /** The account generation whose kept write results were last sent. */
         let resultsSentFor: number | null = null;
-        let searchable: readonly number[] = [];
         // Increased by the account whenever a library leaves the searchable scope.
         let revocations = Zotero.Beaver?.libraryRevocations ?? 0;
         this.unsubscribeAccount = account.subscribe((snapshot) => {
@@ -414,7 +413,7 @@ export class InstanceAgentRuns {
                 this.closeAll('Account changed', 'account');
             } else if (nextRevocations !== revocations) {
                 this.closeAll('Library access changed');
-                // Re-applies stay local while blocked. Other results are dropped.
+                // Nothing of a library that left the scope stays kept for the server.
                 this.unrecorded.dropExcluded();
             }
             revocations = nextRevocations;
@@ -430,11 +429,8 @@ export class InstanceAgentRuns {
             }
             // Send this account's kept write results once it is signed in and
             // its scope is known, without waiting for a window.
-            const libraries = Zotero.Beaver?.searchableLibraryIds ?? [];
-            const expanded = libraries.some((id) => !searchable.includes(id));
-            searchable = libraries;
             if (!nextUserId || !snapshot.scopeReady) resultsSentFor = null;
-            else if (resultsSentFor !== snapshot.generation || expanded) {
+            else if (resultsSentFor !== snapshot.generation) {
                 resultsSentFor = snapshot.generation;
                 // The scope is known: what it no longer covers goes before anything is sent.
                 this.unrecorded.dropExcluded();
