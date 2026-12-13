@@ -4,37 +4,22 @@
  * A run's connection can be lost right after Zotero applied a write and before
  * its result reached the server, which then keeps the action unconfirmed,
  * with no result to undo it by; so can the request that records a user's
- * Apply of an action still pending. The instance keeps each such result, whether
- * or not a window shows the chat, and sends it (`record`), retrying for up to
- * 30 minutes per run; loading the chat or signing in sends it again
- * (`resume`). Until the server has it, the chat shows the kept result over the
- * server's copy of the action (`get`, and the event it reports to the chat's
- * session), so in this instance the action shows as applied, with Undo, and
- * is not offered to be applied again.
+ * Apply. First applies retry the acknowledgement while still undecided.
+ * A failed re-apply stays on this computer for Undo. Sending it again
+ * could replace a later Undo or rejection on the server.
  *
- * The server records a result only while nothing has decided the action
- * since, so an undo, rejection or newer apply made meanwhile, in any window,
- * stands. An action undone before its result was recorded is forgotten here
- * (`forget`) and not recorded at all.
- *
- * The results are also stored in a preference, so a result Zotero applied as
- * it quit, or one the server never acknowledged before it quit, is shown and
- * sent after the next start, once its account is signed in. The stored copy
- * is bounded in number, age and size. Each write merges what the preference
+ * Results are stored in a preference so Undo survives a restart. The stored
+ * copy is bounded in number, age and size. Each write merges what the preference
  * holds, and loading a chat or signing in reads it again (`resume`): an
  * instance of the plugin still shutting down as the next one starts (an
  * update, a reload) may store a late result after the new one read it.
  *
- * One rule decides what is kept, stored and sent (`admissible`): a result
- * belongs to the account that ran it, and is shown and sent only while that
- * account is signed in and every library searchable when its run started is
- * still in its scope. It is kept across sign-out and other accounts signing
- * in, and dropped only when a library of its run leaves its account's scope
- * (`dropExcluded`), its chat is deleted, or it expires.
+ * Results belong to the account that wrote them. Exclusion drops ordinary
+ * results. A re-apply stays local. Undo checks access to its actual targets.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { isUnconfirmedAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { ACK_NOT_RECORDED, isUnconfirmedAction, isUndoable, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { ExecutedAction, WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
 import { agentActionsService, type AckActionLink, type AckSkippedAction } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { assertCredentialGeneration, getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
@@ -71,6 +56,8 @@ const prefStorage: UnrecordedResultStorage = {
     write: (value) => setPref('unrecordedResults', value),
 };
 
+export const NOT_RECORDED_MESSAGE = "The change was made in Zotero, but Beaver couldn't save its status.";
+
 /** An action Zotero applied whose result the server has not recorded. */
 export interface UnrecordedResult {
     runId: string;
@@ -79,9 +66,11 @@ export interface UnrecordedResult {
     executed?: ExecutedAction;
     /** The account that ran it; only that account sees or sends it. */
     userId: string | null;
-    /** The libraries searchable when its run started. */
+    /** The libraries searchable at run start, or null for results that must not be sent. */
     libraries: number[] | null;
-    /** The server has no record of the action, so nothing to acknowledge; kept so the card matches Zotero. */
+    /** A re-apply kept for Undo on this computer only. Never send it again. */
+    localOnly?: boolean;
+    /** A first apply that has no server action to acknowledge. */
     unknownToServer?: boolean;
     /** The run's chat, when known; deleting the chat drops it (`forgetChat`). */
     threadId?: string | null;
@@ -96,7 +85,8 @@ function isStoredResult(value: unknown): value is [string, UnrecordedResult] {
         && typeof entry.runId === 'string' && !!entry.runId
         && !!entry.resultData && typeof entry.resultData === 'object'
         && typeof entry.userId === 'string' && !!entry.userId
-        && Array.isArray(entry.libraries) && entry.libraries.every((id) => typeof id === 'number')
+        && ((entry.localOnly === true && entry.libraries === null)
+            || (Array.isArray(entry.libraries) && entry.libraries.every((id) => typeof id === 'number')))
         && Number.isFinite(entry.keptAt);
 }
 
@@ -119,8 +109,6 @@ export type UnrecordedResultsEvent =
         threadId: string | null;
         /** Each action as the server now has it. */
         states: ActionState[];
-        /** Actions unchanged while the request was out; only these take the new state. */
-        untouched: string[];
         /** Actions built from their execute request, to be replaced with the server's copy. */
         replace: string[];
     };
@@ -152,24 +140,35 @@ export function mayLeaveComputer(entry: RunScope, now: RunScope): boolean {
 }
 
 /**
- * Whether a result may be kept under `now`: every library searchable at run
- * start is still in its account's scope. Only the signed-in account's scope is
+ * Re-applies stay local. For other writes,
+ * every library must remain searchable. Only the signed-in account's scope is
  * known, so another account's result, or any while the scope loads, is kept.
  */
 function admissible(entry: UnrecordedResult, now: RunScope): boolean {
     const scope = now.libraries;
-    if (!now.userId || entry.userId !== now.userId || !scope) return true;
+    if (entry.localOnly || !now.userId || entry.userId !== now.userId || !scope) return true;
     return !entry.libraries || entry.libraries.every((id) => scope.includes(id));
 }
 
-/** Whether `action` is still undecided on the server, i.e. waiting for its result to be recorded. */
-export function awaitsRecord(action: Pick<AgentAction, 'status'> & { error_details?: Record<string, any> | null }): boolean {
-    return action.status === 'pending' || isUnconfirmedAction(action);
+// An old decision in history must not displace a local re-apply.
+// A server result with its own Undo takes precedence.
+export function awaitsRecord(action: Pick<ActionState, 'status' | 'result_data' | 'error_details'>, entry?: UnrecordedResult): boolean {
+    return action.status === 'pending' || isUnconfirmedAction(action)
+        || (!!entry?.localOnly && !isUndoable(action));
 }
 
-/** `action` overlaid with its kept, unrecorded result, so it shows as applied with Undo. */
+/** Show the local change with Undo over a server copy still awaiting its result. */
 export function withKeptResult(action: AgentAction, entry: UnrecordedResult | null | undefined): AgentAction {
-    if (!entry || !awaitsRecord(action)) return action;
+    if (!entry || !awaitsRecord(action, entry)) return action;
+    if (entry.localOnly) {
+        return {
+            ...action,
+            status: 'error',
+            result_data: entry.resultData,
+            error_message: NOT_RECORDED_MESSAGE,
+            error_details: { error_code: ACK_NOT_RECORDED },
+        };
+    }
     return {
         ...action,
         status: 'applied',
@@ -201,10 +200,15 @@ export class UnrecordedResults {
 
     /**
      * Keep a run's results that never reached the server, show them, and send
-     * them until the server has them. Resolves once sent or given up for now.
+     * only first applies until the server has them or retries pause.
      * Results are kept before the first await, so `get` sees them at once.
      */
-    async record(info: WSUndeliveredActionsInfo, runScope: RunScope, threadId?: string | null): Promise<void> {
+    async record(
+        info: WSUndeliveredActionsInfo,
+        runScope: RunScope,
+        threadId?: string | null,
+        reapplies?: ReadonlySet<string>,
+    ): Promise<void> {
         // The chat was deleted: the server has nothing to record it on.
         if (threadId && Zotero.Beaver?.presence?.isDeleted(threadId)) return;
         // Scope comes from the run's start: the account may have changed by
@@ -215,7 +219,10 @@ export class UnrecordedResults {
             resultData: action.resultData,
             executed: action.executed,
             userId: runScope.userId,
-            libraries: runScope.libraries ? [...runScope.libraries] : null,
+            // A null scope also prevents clients unaware of localOnly from sending this result.
+            ...(reapplies?.has(action.actionId)
+                ? { localOnly: true, libraries: null }
+                : { libraries: runScope.libraries?.slice() ?? null }),
             threadId,
             keptAt,
         }]);
@@ -230,10 +237,9 @@ export class UnrecordedResults {
         this.store();
         // Reported during shutdown (a late write): stored for the next start.
         if (this.disposed) return;
-        const userId = signedInUserId();
-        const shown = kept.filter(([, entry]) => entry.userId === userId);
+        const shown = kept.filter(([, entry]) => entry.userId === now.userId);
         if (shown.length > 0) await this.tell({ kind: 'recorded', runId: info.runId, threadId: threadId ?? null, entries: shown });
-        await this.send(info.runId);
+        if (shown.some(([, entry]) => !entry.localOnly)) await this.send(info.runId);
     }
 
     entries(): Map<string, UnrecordedResult> {
@@ -281,25 +287,22 @@ export class UnrecordedResults {
         if (this.storedElsewhere().pruned) this.store();
     }
 
-    /**
-     * Send every kept result of the signed-in account now, including ones
-     * given up on: a thread load shows the backend is reachable, and the
-     * account may have signed in again.
-     */
+    /** Restore local Undo and resume first applies on thread load or sign-in. */
     resume(): void {
-        const loaded = this.load();
-        // Stored by another instance since this one started: shown at once,
-        // before the server has them, like a result kept here.
         const userId = signedInUserId();
         const byRun = new Map<string, Array<[string, UnrecordedResult]>>();
-        for (const loadedEntry of loaded) {
-            if (loadedEntry[1].userId === userId) byRun.set(loadedEntry[1].runId, [...(byRun.get(loadedEntry[1].runId) ?? []), loadedEntry]);
+        for (const loadedEntry of this.load()) {
+            const [, entry] = loadedEntry;
+            if (entry.userId !== userId) continue;
+            byRun.set(entry.runId, [...(byRun.get(entry.runId) ?? []), loadedEntry]);
         }
         for (const [runId, entries] of byRun) {
             void this.tell({ kind: 'recorded', runId, threadId: entries.find(([, entry]) => entry.threadId)?.[1].threadId ?? null, entries });
         }
         this.retryNow();
-        for (const runId of new Set([...this.entries().values()].map((entry) => entry.runId))) void this.send(runId);
+        for (const entry of this.entries().values()) {
+            if (!entry.localOnly) void this.send(entry.runId);
+        }
     }
 
     /** Re-send waiting results now, e.g. once the backend answered again. */
@@ -347,7 +350,7 @@ export class UnrecordedResults {
     }
 
     /**
-     * Persist admissible results with a known account and scope, with those
+     * Persist results with a known account and, for outgoing results, scope, with those
      * stored by another instance, newest first, within the bounds. The only
      * writer of the stored copy.
      */
@@ -357,7 +360,7 @@ export class UnrecordedResults {
         const oldest = Date.now() - MAX_STORED_AGE_MS;
         const presence = Zotero.Beaver?.presence;
         const candidates = [...this.results, ...this.storedElsewhere().entries]
-            .filter(([, entry]) => entry.userId && entry.libraries && !entry.unknownToServer && (entry.keptAt ?? 0) >= oldest)
+            .filter(([, entry]) => entry.userId && (entry.localOnly || entry.libraries) && !entry.unknownToServer && (entry.keptAt ?? 0) >= oldest)
             // A chat deleted since: also when an instance shutting down still holds its results.
             .filter(([, entry]) => admissible(entry, now) && !(entry.threadId && presence?.isDeleted(entry.threadId)))
             .sort(([, a], [, b]) => (b.keptAt ?? 0) - (a.keptAt ?? 0));
@@ -404,7 +407,7 @@ export class UnrecordedResults {
         for (let attempt = 0; !this.disposed; attempt++) {
             // Other accounts' results stay kept for when they sign in again.
             const now = currentRunScope();
-            const entries = [...this.entries()].filter(([, entry]) => entry.runId === runId);
+            const entries = [...this.entries()].filter(([, entry]) => entry.runId === runId && !entry.localOnly);
             const generation = getCredentialGeneration();
             const known = entries.filter(([, entry]) => !entry.unknownToServer);
             const sendable = known.filter(([, entry]) => mayLeaveComputer(entry, now));
@@ -436,7 +439,9 @@ export class UnrecordedResults {
                     },
                 });
                 if (response.success) {
-                    await this.settled(runId, links, response.skipped ?? [], sendable);
+                    const skipped = [...(response.skipped ?? [])];
+                    for (const error of response.errors ?? []) skipped.push({ action_id: error.action_id, status: null, result_data: null });
+                    await this.settled(runId, links, skipped, sendable);
                     // Loop again for results of the run kept while this request was out.
                     attempt = -1;
                     continue;
@@ -466,6 +471,8 @@ export class UnrecordedResults {
         skipped: AckSkippedAction[],
         sent: Array<[string, UnrecordedResult]>,
     ): Promise<void> {
+        if (this.disposed) return;
+        const now = currentRunScope();
         const states = new Map<string, ActionState>(links.map((link) => [link.action_id, {
             action_id: link.action_id,
             status: 'applied',
@@ -481,14 +488,16 @@ export class UnrecordedResults {
             }
         }
         // Never overwrite a change made meanwhile, such as an undo.
-        const untouched = [...states.keys()].filter((id) => this.results.has(id));
+        const current = new Set(sent.filter(([id, entry]) =>
+            this.results.get(id) === entry && mayLeaveComputer(entry, now)).map(([id]) => id));
+        const untouched = [...states.keys()].filter((id) => current.has(id));
         const replace = sent
             .filter(([id, entry]) => entry.executed?.toolcallId && untouched.includes(id))
             .map(([id]) => id);
-        let changed = this.drop(links.map((link) => link.action_id).filter((id) => !missing.has(id)));
+        let changed = this.drop(untouched);
         for (const id of missing) {
             const entry = this.results.get(id);
-            if (!entry) continue;
+            if (!entry || !current.has(id)) continue;
             this.results.set(id, { ...entry, unknownToServer: true });
             changed = true;
         }
@@ -497,8 +506,7 @@ export class UnrecordedResults {
             kind: 'settled',
             runId,
             threadId: sent.find(([, entry]) => entry.threadId)?.[1].threadId ?? null,
-            states: [...states.values()],
-            untouched,
+            states: untouched.map((id) => states.get(id)!),
             replace,
         });
     }

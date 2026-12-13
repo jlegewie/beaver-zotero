@@ -190,14 +190,16 @@ async function resolveCitedItems(
             results.push(serializeNoteCitationSummary(item));
         } else if (item.isAttachment?.()) {
             await item.loadDataType('itemData');
+            const attachment = await getAttachmentInfoForItem(item, { skipWorkerFallback: true, includeAnnotationsCount: true });
             results.push({
                 library_id: item.libraryID,
                 zotero_key: item.key,
                 library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
-                item_type: 'attachment',
+                // A Beaver table is read with read_table, not as a document.
+                item_type: attachment.is_table ? 'table' : 'attachment',
                 title: item.getField('title') || item.attachmentFilename || 'Attachment',
                 parent_key: item.parentKey || null,
-                attachments: [await getAttachmentInfoForItem(item, { skipWorkerFallback: true, includeAnnotationsCount: true })],
+                attachments: [attachment],
             });
         } else if (isAnnotationItem(item)) {
             results.push(serializeAnnotationCitationSummary(item));

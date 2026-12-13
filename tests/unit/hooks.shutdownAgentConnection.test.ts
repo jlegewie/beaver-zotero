@@ -33,9 +33,11 @@ vi.mock('../../src/runtime/realm', async (importOriginal) => ({
     disposeBackendSockets: mockDisposeBackendSockets,
 }));
 
+// These lifecycle tests never serve tool requests. Avoid reloading every handler after each module reset.
+vi.mock('../../src/services/zoteroDataProvider', () => ({}));
+vi.mock('../../src/services/instanceLocalEndpoints', () => ({}));
 vi.mock('../../src/ui/ui', () => ({
     BeaverUIFactory: {
-        closeBeaverWindow: vi.fn(),
         registerChatPanel: vi.fn(),
         removeChatPanel: mockRemoveChatPanel,
         registerShortcuts: vi.fn(),

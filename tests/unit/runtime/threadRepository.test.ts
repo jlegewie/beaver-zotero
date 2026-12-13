@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
     getPaginatedThreads: vi.fn(),
+    searchThreads: vi.fn(),
+    findThreadsByItem: vi.fn(),
+    unstarThread: vi.fn(),
     getStarredThreads: vi.fn(),
     renameThread: vi.fn(),
     deleteThread: vi.fn(),
@@ -12,7 +15,7 @@ vi.mock("@beaver/agent-core/transport/threadService", async (importOriginal) => 
     threadService: api,
     PIN_RECONCILE_TIMEOUT_MS: 100,
 }));
-import { ThreadRepository, resolveThreadView } from "../../../src/services/threads/threadRepository";
+import { MAX_IDLE_THREAD_VIEWS, ThreadRepository, resolveThreadView, threadViewKey } from "../../../src/services/threads/threadRepository";
 import { ThreadPresence } from "../../../src/services/threads/threadPresence";
 import { ApiError } from "@beaver/agent-core/types/apiErrors";
 const row = (name = "old") => ({
@@ -703,4 +706,68 @@ describe("shared thread cache", () => {
         expect(repo.getSnapshot().entities.get('t')?.name).toBe('old');
     });
 
+});
+
+describe("inactive history lists", () => {
+    const base = { userId: "u", showAll: true };
+    const page = (query: string) => ({
+        key: threadViewKey({ ...base, query }), query, includeOtherCount: false,
+    });
+    const empty = { data: [], has_more: false, next_cursor: null };
+    async function churn(prefix: string) {
+        for (let i = 0; i < MAX_IDLE_THREAD_VIEWS + 1; i++) {
+            const filter = { libraryId: 1, keys: [prefix + i], itemKey: prefix + i, itemType: "", label: "" };
+            await repo.loadThreadsByItem({ key: threadViewKey({ ...base, filter }), filter });
+        }
+    }
+    beforeEach(() => {
+        api.getPaginatedThreads.mockResolvedValue(empty);
+        api.searchThreads.mockResolvedValue(empty);
+        api.findThreadsByItem.mockResolvedValue([]);
+    });
+    it("keeps the default list and both windows' current search, then evicts on last release", async () => {
+        const search = page("|all");
+        await repo.loadThreadPage(page(""));
+        await repo.loadThreadPage(search);
+        const first = repo.retainView(search.key);
+        const second = repo.retainView(search.key);
+        first();
+        first();
+        await churn("first");
+        const snapshot = repo.getSnapshot();
+        expect(snapshot.views.size).toBe(MAX_IDLE_THREAD_VIEWS + 2);
+        expect(snapshot.views.has(search.key)).toBe(true);
+        expect(snapshot.views.has(page("").key)).toBe(true);
+        second();
+        await churn("second");
+        expect(repo.getSnapshot().views.has(search.key)).toBe(false);
+        await repo.loadThreadPage(search);
+        expect(api.searchThreads).toHaveBeenCalledTimes(2);
+    });
+    it("keeps pending loads and unpins, and drops retry backoff with a failed view", async () => {
+        const search = page("pending");
+        const failed = page("failed");
+        const pending = deferred<typeof empty>();
+        api.searchThreads.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error("offline"));
+        const load = repo.loadThreadPage(search);
+        await repo.loadThreadPage(failed);
+        expect(repo.getSnapshot().views.get(failed.key)?.status).toBe("error");
+        await churn("first");
+        expect(repo.getSnapshot().views.get(search.key)?.status).toBe("loading");
+        expect(repo.getSnapshot().views.has(failed.key)).toBe(false);
+        await repo.loadThreadPage(failed);
+        expect(repo.getSnapshot().views.get(failed.key)?.status).toBe("ready");
+        pending.resolve(empty);
+        await load;
+        const unpin = deferred<ReturnType<typeof row>>();
+        api.unstarThread.mockReturnValueOnce(unpin.promise);
+        const action = repo.setThreadPinned({ threadId: "t", pinned: false, viewKey: search.key });
+        await churn("second");
+        expect(repo.getSnapshot().views.has(search.key)).toBe(true);
+        unpin.resolve(row());
+        expect(await action).toBe(true);
+        expect(repo.getSnapshot().views.get(search.key)?.ids).toContain("t");
+        repo.resetThreadStore();
+        expect(repo.getSnapshot().views.size).toBe(0);
+    });
 });

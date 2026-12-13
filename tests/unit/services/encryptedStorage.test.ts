@@ -26,6 +26,27 @@ describe('EncryptedStorage failure reporting', () => {
         await expect(storage.getItem('session')).resolves.toBeNull();
     });
 
+    it('keeps a readable legacy session for retry if migration cannot write its file', async () => {
+        const clear = vi.fn();
+        const onFailure = vi.fn();
+        vi.stubGlobal('Zotero', { Prefs: { get: () => 'legacy', clear } });
+        try {
+            const storage = new EncryptedStorage({ onFailure });
+            Object.assign(storage, {
+                readEncryptedValue: async () => null,
+                getEncryptionKey: async () => ({}),
+                decryptWithKey: async () => 'session data',
+                encrypt: async () => 'aa:bb',
+                writeEncryptedValue: async () => { throw new Error('disk full'); },
+            });
+            await expect(storage.getItem('session')).resolves.toBe('session data');
+            expect(onFailure).toHaveBeenCalledWith('write', expect.any(Error));
+            expect(clear).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('reports a failed write and still throws it to the caller', async () => {
         const onFailure = vi.fn();
         const storage = new EncryptedStorage({ onFailure });

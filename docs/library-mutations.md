@@ -63,12 +63,24 @@ leaves it alone, every window shows it in progress, and the session does not end
 operation does. None starts once the instance shuts down, or while a retry of the chat commits;
 a retry or edited message that would remove a run with an action in progress is refused, in
 the window that pressed it, before anything changes. An operation closes a note preview
-opened for one of its actions in every window that shows the chat. An Apply whose result
-the server never answered for (network failure, timeout, server error) or answered without
-recording anything is kept with the run writes' unrecorded results (`unrecordedResults.ts`),
-when the action still waited for its record. An undo that would overwrite
-fields the user changed since asks in the window that pressed Undo; with that window gone,
-the fields stay as the user has them.
+opened for one of its actions in every window that shows the chat.
+
+A first Apply works offline. Beaver retries only its acknowledgement while the server
+still considers the action undecided. Re-applying an undone, rejected or failed action
+requires a current server record before writing to Zotero. Beaver tries to acknowledge
+that change once. If confirmation fails, the card shows a warning and keeps Undo on
+this computer across chat reloads and restarts, within the storage limits of
+`unrecordedResults.ts`. Another computer may still offer Apply.
+
+Only the original account sees a kept result. Local history stays visible when a
+library is excluded. Undo checks access to the libraries it would change. Excluding
+an unrelated library leaves Undo available. Restoring access never resends a re-apply.
+A live server result seen in history or during Undo takes precedence. Otherwise Undo
+removes the local change without updating the server. Deleting the chat drops its
+kept results.
+
+If Undo would overwrite fields the user has since edited, Beaver asks for confirmation
+in the window that requested Undo. If the window has closed, Beaver preserves the edits.
 
 `syncPause` owns independent tokens for chat runs and executing mutations. A run's
 token is released once its run is no longer pending, and when its session ends; window

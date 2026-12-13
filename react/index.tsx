@@ -26,7 +26,7 @@ import { registerZoteroClientIdentity } from '../src/services/zoteroClientIdenti
 import { configurePDFForBeaver } from '../src/utils/configurePDFForBeaver';
 import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
 import type { AgentAction } from './agents/agentActions';
-import { attachWindowRunSession, attachTableCitations } from './runtime/windowRunSession';
+import { attachWindowRunSession, attachTableCitations, disposeWindowRunSession } from './runtime/windowRunSession';
 import { attachRunActivityProjection } from './runtime/runActivityProjection';
 import { attachUnsentNoticeProjection } from './runtime/unsentNoticeProjection';
 import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
@@ -89,6 +89,7 @@ import { BeaverTemporaryAnnotations } from './utils/annotationUtils';
 import { undoEditNoteOrBatchAction } from './utils/editNoteActions';
 import { addPopupMessageAtom } from './utils/popupMessageUtils';
 import { selectItemById } from './utils/selectItem';
+import { disposeRemoteAttachmentCache } from '../src/services/documentExtraction/attachmentSource';
 import { watchChatFills } from './atoms/tableChatFills';
 
 // Configure the PDF package (webpack bundle copy). The esbuild bundle
@@ -402,9 +403,16 @@ export function initializeRuntime(runtime: WindowRuntime) {
 }
 
 export function disposeRuntime() {
-    eventManager.dispose();
-    unmountAllSurfaces();
-    uiManager.cleanup();
+    // A failing cleanup must not strand the remaining window resources.
+    for (const cleanup of [
+        () => eventManager.dispose(),
+        unmountAllSurfaces,
+        () => uiManager.cleanup(),
+        disposeWindowRunSession,
+        disposeRemoteAttachmentCache,
+    ]) {
+        try { cleanup(); } catch (error) { Zotero.logError(error as Error); }
+    }
 }
 
 /** Native menu commands use the owning renderer's chat and preferences context. */

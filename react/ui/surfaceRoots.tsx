@@ -12,13 +12,19 @@ import { store } from '../store';
  */
 const rootsMap = new Map<HTMLElement, Root>();
 
+// React can retain the last element passed to root.render after unmount.
+// Read the store inside the tree so that element's props never pin the chat.
+function WindowStoreProvider({ children }: React.PropsWithChildren) {
+    return <Provider store={store}>{children}</Provider>;
+}
+
 /** Mount a renderer surface into `domElement`, replacing any root already there. */
 export function mountSurface(domElement: HTMLElement, children: React.ReactNode): Root {
     unmountFromElement(domElement);
     const root = createRoot(domElement);
     rootsMap.set(domElement, root);
     root.render(
-        <Provider store={store}>
+        <WindowStoreProvider>
             <SurfaceWindowContext.Provider value={domElement.ownerDocument.defaultView}>
                 {getTransportConfigurationError() ? (
                     <div role="alert" style={{ padding: 20 }}>
@@ -30,7 +36,7 @@ export function mountSurface(domElement: HTMLElement, children: React.ReactNode)
                     </div>
                 ) : children}
             </SurfaceWindowContext.Provider>
-        </Provider>,
+        </WindowStoreProvider>,
     );
     return root;
 }

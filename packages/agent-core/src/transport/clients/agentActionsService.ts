@@ -423,9 +423,9 @@ export class AgentActionsService extends ApiService {
     /**
      * Get all agent actions for a specific run
      */
-    async getActionsForRun(runId: string): Promise<ActionResponse[]> {
+    async getActionsForRun(runId: string, options?: RequestOptions): Promise<ActionResponse[]> {
         logger(`getActionsForRun: Fetching actions for run ${runId}`);
-        return this.get<ActionResponse[]>(`/api/v1/agent-actions/run/${runId}`);
+        return this.get<ActionResponse[]>(`/api/v1/agent-actions/run/${runId}`, options);
     }
 
     dispose(): void {

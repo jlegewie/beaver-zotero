@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * `updateReaderAttachmentAtom` is the choke point for the reader attachment
  * that Beaver treats as live chat context (input chip, prompt variables,
@@ -5,7 +6,9 @@
  * Beaver must never enter it — and must not even be read out of Zotero.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { atom, createStore } from 'jotai';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Provider, atom, createStore } from 'jotai';
 
 // The real module's import chain reaches Supabase and Zotero APIs at load
 // time; stub those out.
@@ -75,7 +78,9 @@ vi.mock('../../../react/components/ui/popup/InvalidItemsMessageContent', () => (
 }));
 
 vi.mock('../../../react/utils/readerUtils', () => ({
-    getCurrentReader: vi.fn(() => undefined),
+    getCurrentReader: vi.fn(),
+    getSelectedTextAsTextSelection: vi.fn(),
+    addSelectionChangeListener: vi.fn(),
 }));
 
 // The selected Beaver tab's table, when a test selects one.
@@ -108,11 +113,24 @@ const searchableLibraryIdsTestAtom = atom<number[]>([SEARCHABLE_LIBRARY_ID]);
 // be reported as an exclusion.
 const excludedLibraryIdsTestAtom = atom<number[]>([EXCLUDED_LIBRARY_ID]);
 vi.mock('../../../react/atoms/profile', () => ({
+    hasAuthorizedAccessAtom: atom(true),
+    isDeviceAuthorizedAtom: atom(true),
+    isLibraryAccessReadyAtom: atom(true),
     searchableLibraryIdsAtom: searchableLibraryIdsTestAtom,
     excludedLibraryIdsAtom: excludedLibraryIdsTestAtom,
 }));
 
+vi.mock('../../../react/atoms/auth', () => ({ isAuthenticatedAtom: atom(true) }));
+vi.mock('../../../react/atoms/ui', () => ({ isBeaverUIVisibleAtom: atom(true) }));
+vi.mock('../../../react/runtime/windowRuntime', () => ({ getContextWindow: () => window }));
+vi.mock('../../../react/utils/windowNotifierObserver', () => ({ registerWindowNotifierObserver: () => vi.fn() }));
+vi.mock('../../../react/utils/annotationUtils', () => ({ BeaverTemporaryAnnotations: { cleanupAll: async () => {} } }));
+vi.mock('../../../react/agents/agentActions', () => ({}));
+const readerStore = createStore();
+vi.mock('../../../react/store', () => ({ store: readerStore }));
+
 const {
+    readerTextSelectionAtom,
     addItemToCurrentMessageItemsAtom,
     currentMessageItemsAtom,
     currentMessageCollectionsAtom,
@@ -145,6 +163,45 @@ function stubZotero(libraryID: number, { loaded = false }: { loaded?: boolean } 
     });
     return { getAsync };
 }
+
+it('discards a pending reader selection on exclusion and reads fresh context when access returns', async () => {
+    const { useReaderTabSelection } = await import('../../../react/hooks/useReaderTabSelection');
+    const { getCurrentReader, getSelectedTextAsTextSelection, addSelectionChangeListener } = await import('../../../react/utils/readerUtils');
+    const { getAsync } = stubZotero(SEARCHABLE_LIBRARY_ID);
+    const item = await getAsync();
+    let finish!: () => void;
+    getAsync.mockResolvedValueOnce(item).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(item); }));
+    vi.mocked(getCurrentReader).mockReturnValue({
+        itemID: READER_ITEM_ID, _internalReader: { _primaryView: { _iframeWindow: window } },
+    } as any);
+    vi.mocked(getSelectedTextAsTextSelection)
+        .mockReturnValueOnce({ text: 'old', pageIndex: 1 } as any)
+        .mockReturnValueOnce({ text: 'fresh', pageIndex: 3 } as any);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.createElement('div'));
+    function Harness() {
+        useReaderTabSelection();
+        return null;
+    }
+    try {
+        await act(async () => root.render(createElement(Provider, { store: readerStore }, createElement(Harness))));
+        expect(getSelectedTextAsTextSelection).toHaveBeenCalledOnce();
+        await act(async () => readerStore.set(searchableLibraryIdsTestAtom, []));
+        await act(async () => finish());
+        expect(readerStore.get(currentReaderAttachmentAtom)).toBeNull();
+        expect(readerStore.get(readerTextSelectionAtom)).toBeNull();
+        expect(addSelectionChangeListener).not.toHaveBeenCalled();
+
+        await act(async () => readerStore.set(searchableLibraryIdsTestAtom, [SEARCHABLE_LIBRARY_ID]));
+        expect(readerStore.get(currentReaderAttachmentAtom)).toBe(item);
+        expect(readerStore.get(readerTextSelectionAtom)).toMatchObject({ text: 'fresh', pageIndex: 3 });
+        expect(addSelectionChangeListener).toHaveBeenCalledOnce();
+    } finally {
+        act(() => root.unmount());
+        vi.mocked(getCurrentReader).mockReset();
+        vi.unstubAllGlobals();
+    }
+});
 
 describe('updateReaderAttachmentAtom library exclusion', () => {
     beforeEach(() => {

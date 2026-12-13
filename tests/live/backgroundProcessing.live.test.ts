@@ -170,9 +170,10 @@ describe('background processing status endpoint', () => {
             .toBeGreaterThan(0);
     });
 
-    it('omits cloud coverage when the user has no search-index access', async () => {
+    it('omits cloud coverage when the user has no search-index access', async (ctx) => {
         const status = await processingStatus();
-        if (status.entitlements?.hasSearchIndexAccess) return;
+        if (status.entitlements?.hasSearchIndexAccess) ctx.skip('Requires an account without search-index access');
+        expect(status.entitlements?.hasSearchIndexAccess).toBe(false);
         expect(status.coverage).toBeUndefined();
     });
 });

@@ -18,7 +18,7 @@ import { prepareChatSession, showChatSession, type PendingChatSession } from '..
 import { maybeShowCitationTipAtom } from "./citationTip";
 import { preloadPageLabelsForCitations } from "../utils/pageLabels";
 import { threadNavigationSeqAtom, threadNavigationSettledAtom } from './threadNavigation';
-import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import { getSessionPort, tryGetSessionPort } from '../../src/services/agentRuns/runSession';
 import { threadService, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { agentRunService, type ThreadRunsResponse } from "@beaver/agent-core/transport/agentService";
 import { getPref } from "../../src/utils/prefs";
@@ -58,7 +58,7 @@ import { resolveItemReference } from "../../src/utils/libraryIdentity";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
 
 /** Drop the selectors scoped to the previous thread's runs, tool calls and actions. */
-function resetThreadSelectorCaches(): void {
+export function resetThreadSelectorCaches(): void {
     resetRunSelectorCaches();
     resetAgentActionSelectorCaches();
 }
@@ -405,10 +405,11 @@ export const loadThreadAtom = atom(
     ): Promise<boolean> => {
         const held: { pending: PendingChatSession | null } = { pending: null };
         const liveSet = set;
-        /** The load changes nothing once its instance shuts down or is replaced. */
+        /** A deletion still reaches other windows if only this renderer closed. */
         const registry = Zotero.Beaver?.agentRuns;
         const instanceLive = () => Zotero.Beaver?.agentRuns === registry && !registry?.isShutDown();
-        if (!instanceLive() || (externalGuard && !externalGuard())) return false;
+        const windowLive = () => !!tryGetSessionPort() && instanceLive();
+        if (!windowLive() || (externalGuard && !externalGuard())) return false;
         // A run in the chat being left continues in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
 
@@ -432,7 +433,7 @@ export const loadThreadAtom = atom(
         let committed = false;
         // A replacement preflight may be abandoned. Keep hydrating the displayed
         // navigation until another navigation commits, independently of spinner ownership.
-        const isCurrent = () => instanceLive() && (committed
+        const isCurrent = () => windowLive() && (committed
             ? get(threadNavigationSeqAtom) === navigation
             : get(threadLoadRequestSeqAtom) === request &&
                 (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation);
@@ -893,7 +894,7 @@ export const loadThreadAtom = atom(
         } finally {
             // Release the session prepared by a staged load that never showed it.
             held.pending?.cancel();
-            if (!externalGuard && get(threadLoadRequestSeqAtom) === request && instanceLive()) {
+            if (!externalGuard && get(threadLoadRequestSeqAtom) === request && windowLive()) {
                 liveSet(isLoadingThreadAtom, false);
             }
         }

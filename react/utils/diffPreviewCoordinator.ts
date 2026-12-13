@@ -35,7 +35,7 @@ import { getPref } from '../../src/utils/prefs';
 import { store } from '../store';
 import { pendingApprovalsAtom, removePendingApprovalsAtom } from '../agents/agentActions';
 import { runSessionStore } from '../runtime/runSessionStore';
-import { getSessionPort } from '../../src/services/agentRuns/runSession';
+import { tryGetSessionPort } from '../../src/services/agentRuns/runSession';
 import type { SessionPort } from '../../src/services/agentRuns/sessionPort';
 import type { PendingApproval } from '../../src/services/agentRuns/pendingApprovals';
 import { sendApprovalResponseAtom } from '../atoms/agentRunAtoms';
@@ -135,7 +135,8 @@ export function updateDiffPreviewForNote(libraryId: number, zoteroKey: string): 
     if (!isDiffPreviewLive()) return;
     const store = getStore();
     const noteKey = makeNoteKey(libraryId, zoteroKey);
-    const sessionId = getSessionPort().sessionId;
+    const sessionId = tryGetSessionPort()?.sessionId;
+    if (!sessionId) return;
     // The session's, not the window's copy: this runs while an approval is
     // being added or removed, before the window has the change.
     const allApprovals: Map<string, any> = runSessionStore().get(pendingApprovalsAtom);
@@ -171,7 +172,7 @@ export function updateDiffPreviewForNote(libraryId: number, zoteroKey: string): 
     showDiffPreview(libraryId, zoteroKey, edits)
         .finally(() => setups.delete(setup))
         .then((shown) => {
-            if (shown && getSessionPort().sessionId !== sessionId) {
+            if (shown && tryGetSessionPort()?.sessionId !== sessionId) {
                 // The window opened another chat while the preview was set up.
                 dismissDiffPreview();
                 shown = false;
@@ -203,7 +204,8 @@ async function handleBannerAction(action: string): Promise<void> {
     // Read BEFORE dismissing (dismiss clears the active preview).
     const previewKey = getPreviewNoteKey();
     const rendered = getRenderedPreviewEdits();
-    const port = getSessionPort();
+    const port = tryGetSessionPort();
+    if (!port) return;
     const target = shownFor && previewKey
         && shownFor.sessionId === port.sessionId
         && shownFor.noteKey === makeNoteKey(previewKey.libraryId, previewKey.zoteroKey)
@@ -214,7 +216,7 @@ async function handleBannerAction(action: string): Promise<void> {
     await dismissDiffPreview();
     store.set(diffPreviewNoteKeyAtom, null);
 
-    if (!target || getSessionPort() !== port) {
+    if (!target || tryGetSessionPort() !== port) {
         logger(`diffPreviewCoordinator: banner ${action} — the preview is not of the chat shown; nothing answered`, 1);
         // The window left the chat while the preview closed: its edits still
         // wait, and a window that shows the chat may show them.

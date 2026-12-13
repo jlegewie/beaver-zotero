@@ -9,6 +9,11 @@
 import { vi } from 'vitest';
 import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
 
+// React 18 expects this in tests using act(). Keep warnings for updates outside act.
+if (typeof window !== 'undefined') {
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+}
+
 // ---------------------------------------------------------------------------
 // Worker-scope `self` — code inside src/beaver-extract/worker/ references
 // `self` at module-load time (e.g. workerScope.ts). Tests run in node, where

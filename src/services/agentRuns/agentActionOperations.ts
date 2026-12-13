@@ -17,7 +17,7 @@
 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { isImportActionType, isItemCreatingAgentAction, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { ACK_NOT_RECORDED, isImportActionType, isItemCreatingAgentAction, isLinkedCreateItemResult, isUndoable, isUnconfirmedAction, itemActionExternalId, toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
@@ -38,7 +38,6 @@ import { resolveLibraryRef } from '../../utils/libraryIdentity';
 import { citationContext, markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from './citationMatches';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import {
-    ACK_NOT_RECORDED,
     ackAgentActionsAtom,
     claimAgentActions,
     getThreadIdForRun,
@@ -131,6 +130,7 @@ interface OperationScope {
     assertDispatch(): void;
     /** The account and searchable libraries the operation's writes were gated by. */
     runScope: RunScope;
+    reapplies: Set<string>;
     run<K extends LibraryOperationName>(name: K, args: Parameters<LibraryOperationMap[K]>): ReturnType<LibraryOperationMap[K]>;
 }
 
@@ -164,6 +164,7 @@ function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): O
         run: (name, args) => Zotero.Beaver.libraryOperations.run(name, args, mutation),
         sameAccount: current,
         runScope,
+        reapplies: new Set(),
         assertDispatch: () => {
             if (!current()) throw Object.assign(new Error('Account changed'), { code: 'account_changed' });
             if (!mayLeaveComputer(runScope, currentRunScope())) {
@@ -213,26 +214,9 @@ function hasLiveResult(action: AgentAction | ActionState): boolean {
 }
 
 /**
- * Record an apply's results on the server (`ackAgentActionsAtom`) and return
- * the ids the server recorded, or, when the results went to the kept results
- * instead, the ids kept there to be sent later.
- *
- * The write is in Zotero by now. When the request gets no answer from the
- * server or one that says it could not take it now (a network failure, the
- * deadline passing, a server error, a rate limit: `isTransientNetworkError`;
- * an answer that recorded nothing: `ACK_NOT_RECORDED`), or is not sent
- * because the account changed, the results go to the instance's kept results
- * (`UnrecordedResults`), which show them applied with Undo, store them across
- * a restart and send them until the server has them, under its own rule for
- * account and library scope. Only when every action still waited for its
- * record as the request went out: the server records a kept result only then.
- * Every other failure (a re-apply of an undone, rejected or failed action, an
- * error the server reports, a result the kept results refused) shows the
- * result as not recorded (`showNotRecorded`): an error that keeps its result,
- * on the server too, to undo rather than apply again. Only an account change
- * records nothing. `notRecorded` replaces that for a caller that wrote
- * nothing. `mayDispatch`, checked with the account right before each send,
- * holds back results that may no longer leave this computer.
+ * Only first applies retry their acknowledgement. A failed re-apply keeps
+ * its result locally for Undo, since another request could replace a newer
+ * decision. A link to an existing item needs no write error.
  */
 async function acknowledgeApply(
     scope: OperationScope,
@@ -247,9 +231,34 @@ async function acknowledgeApply(
     mayDispatch: () => boolean = () => true,
 ): Promise<string[]> {
     const { get, set } = scope;
-    const ids = links.map((link) => link.action_id);
-    const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
-    const awaiting = ids.every((id) => !!shown.get(id) && awaitsRecord(shown.get(id)!));
+    const recover = (failed: AckActionLink[], retryFirst: boolean): string[] => {
+        if (!failed.length) return [];
+        const local = failed.filter((link) => scope.reapplies.has(link.action_id));
+        const retain = retryFirst ? failed : local;
+        const kept = unrecordedResults();
+        if (retain.length) {
+            // Stored synchronously before record's first await.
+            void kept.record({
+                runId,
+                actions: retain.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
+            }, scope.runScope, threadId, scope.reapplies).catch((error) => {
+                logger(`agentActionOperations: keeping the results of run ${runId} failed: ${error}`, 1);
+            });
+        }
+        if (!scope.sameAccount()) return [];
+        // The acknowledgement optimistically marked these applied. Show
+        // the local error now, including when the session has no subscribers.
+        if (local.length) void showNotRecorded(get, set, local, undefined);
+        const queued: string[] = [];
+        const remaining: AckActionLink[] = [];
+        for (const link of failed) {
+            if (scope.reapplies.has(link.action_id)) continue;
+            if (kept.get(link.action_id)) queued.push(link.action_id);
+            else remaining.push(link);
+        }
+        if (remaining.length) notRecorded(remaining);
+        return queued;
+    };
     // Check before preparing the request and again after authentication.
     const assertDispatch = () => {
         scope.assertDispatch();
@@ -257,34 +266,13 @@ async function acknowledgeApply(
     };
     try {
         assertDispatch();
-        const answer = await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch });
-        if (answer.notRecorded.length > 0) notRecorded(answer.notRecorded);
-        return answer.recorded;
+        const answer = await set(ackAgentActionsAtom, runId, links, { timeoutMs: ACK_TIMEOUT_MS, assertDispatch }, scope.reapplies);
+        return [...answer.recorded, ...recover(answer.notRecorded, false)];
     } catch (error: any) {
         const unanswered = isTransientNetworkError(error) || error?.code === ACK_NOT_RECORDED;
-        if (awaiting && (unanswered || stoppedQuietly(error))) {
-            const kept = unrecordedResults();
-            // `record` keeps the results synchronously, before its first await.
-            void kept.record({
-                runId,
-                actions: links.map((link) => ({ actionId: link.action_id, resultData: link.result_data })),
-            }, scope.runScope, threadId ?? null).catch((recordError) => {
-                logger(`agentActionOperations: keeping the results of run ${runId} failed: ${recordError}`, 1);
-            });
-            if (stoppedQuietly(error)) {
-                logger(`agentActionOperations: wrote ${ids.length} action(s) of run ${runId}, but the account changed before the result was sent; kept for that account`, 1);
-                throw error;
-            }
-            if (ids.every((id) => kept.get(id))) {
-                logger(`agentActionOperations: the server did not answer for ${ids.length} applied action(s) of run ${runId}; kept until it records them`, 1);
-                return ids;
-            }
-        }
+        const kept = recover(links, unanswered || stoppedQuietly(error));
         if (stoppedQuietly(error)) throw error;
-        // The write is in the library: never offer it to be applied again.
-        logger(`agentActionOperations: the result of ${ids.length} applied action(s) of run ${runId} was not recorded (${error?.message ?? error}); shown as an error that keeps it`, 1);
-        notRecorded(links);
-        return [];
+        return kept;
     }
 }
 
@@ -340,13 +328,14 @@ async function withClaimed<R>(
 
 /**
  * The server's current records of the actions of `runIds`, by action id. A run
- * that cannot be read adds nothing; the server's own guard still protects it.
+ * that cannot be read adds nothing, so its re-applies cannot proceed.
  */
 async function serverRecords(runIds: string[]): Promise<Map<string, ActionState>> {
     const records = new Map<string, ActionState>();
     await Promise.all([...new Set(runIds)].map(async (runId) => {
         try {
-            for (const record of await agentActionsService.getActionsForRun(runId)) {
+            for (const record of await agentActionsService.getActionsForRun(runId, { timeoutMs: ACK_TIMEOUT_MS })) {
+                if (record.run_id !== runId) continue;
                 // Item results in older chats can use camelCase or item_key.
                 const result = record.action_type === 'create_item' || isImportActionType(record.action_type) ? toAgentAction(record).result_data : record.result_data;
                 records.set(String(record.id), { ...record, result_data: result, action_id: String(record.id), status: record.status as ActionStatus });
@@ -359,32 +348,52 @@ async function serverRecords(runIds: string[]): Promise<Map<string, ActionState>
 }
 
 /**
- * `actions` without those whose result is kept (`unrecordedResults`): they are
- * applied in Zotero already, and are shown applied.
+ * `actions` without those whose result is kept (`unrecordedResults`): they
+ * already changed Zotero and keep their Undo.
  */
 function withoutKept(get: Getter, set: Setter, actions: AgentAction[]): AgentAction[] {
     const results = unrecordedResults();
-    const kept = actions.filter((action) => awaitsRecord(action) && !!results.get(action.id));
+    const kept = actions.filter((action) => !!results.get(action.id));
     if (kept.length === 0) return actions;
     for (const action of kept) logger(`agentActionOperations: action ${action.id} is applied in Zotero already; not applying it again`, 1);
-    showActionStates(get, set, kept.map((action) => ({ action_id: action.id, status: 'applied', result_data: results.get(action.id)!.resultData })));
+    updateAgentActions(get, set, kept.map(({ id }) => ({ id })));
     return actions.filter((action) => !kept.includes(action));
 }
 
 /**
- * The actions of `runId` still free to apply, by the server's current record.
+ * Separate actions free to apply from retries blocked by a missing record.
+ * Mark verified re-applies so only first applies can retry their acknowledgement.
  * Actions applied elsewhere (another device) are left out and shown as the
  * server has them, so a stale view does not write twice. Kept results are
  * excluded before and again after the server read, which a result kept
  * meanwhile may have overtaken.
  */
-async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: string, actions: AgentAction[]): Promise<AgentAction[]> {
+async function withoutActionsAppliedElsewhere(scope: OperationScope, runId: string, actions: AgentAction[]) {
+    const { get, set } = scope;
+    const blocked: AgentAction[] = [];
     actions = withoutKept(get, set, actions);
-    if (actions.length === 0) return actions;
+    if (actions.length === 0) return { current: actions, blocked };
     const records = await serverRecords([runId]);
-    const appliedElsewhere = actions.filter((action) => {
+    const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
+    const appliedElsewhere: AgentAction[] = [];
+    const current = actions.filter((action) => {
         const record = records.get(action.id);
-        return !!record && hasLiveResult(record);
+        if (record && hasLiveResult(record)) {
+            appliedElsewhere.push(action);
+            return false;
+        }
+        // Only a first Apply can proceed offline. A local Undo may never have
+        // reached the server, and the card's timestamp can predate that Undo.
+        const local = shown.get(action.id) ?? action;
+        const firstApply = local.status === 'pending' && action.status === 'pending'
+            && !local.refreshedMerge && !action.refreshedMerge;
+        if (firstApply && (!record || awaitsRecord(record))) return true;
+        if (!record) {
+            blocked.push(action);
+            return false;
+        }
+        scope.reapplies.add(action.id);
+        return true;
     });
     for (const action of appliedElsewhere) {
         const record = records.get(action.id)!;
@@ -401,7 +410,7 @@ async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: s
         }
     }
     showActionStates(get, set, appliedElsewhere.map((action) => records.get(action.id)!));
-    return withoutKept(get, set, actions.filter((action) => !appliedElsewhere.includes(action)));
+    return { current: withoutKept(get, set, current), blocked };
 }
 
 /**
@@ -424,7 +433,17 @@ async function withoutActionsUndoneElsewhere(get: Getter, set: Setter, actions: 
     const changed: ActionState[] = [];
     const current = actions.filter((action) => {
         const record = records.get(action.id);
-        if (!record || awaitsRecord(record)) return true;
+        const kept = unrecordedResults().get(action.id);
+        if (!record) return true;
+        if (kept?.localOnly) {
+            if (awaitsRecord(record, kept)) return true;
+            // The server has since decided it. Refresh even non-item cards before
+            // another Undo can act on a different result.
+            unrecordedResults().forget([action.id]);
+            changed.push(record);
+            return false;
+        }
+        if (awaitsRecord(record)) return true;
         if (hasLiveResult(record) && (!isItemCreatingAgentAction(action) || sameItemResult(action, record))) return true;
         changed.push(record);
         return false;
@@ -451,10 +470,22 @@ export const sessionApplyAgentActionsAtom = sessionAction('applyAgentActions',
         return withClaimed<ApplyAgentActionsResult>(get, set, actions, (inProgress) => ({ applied: [], failed: [], inProgress }), async (claimed, persist) => {
             // Judge by the session's copy, not the copy the window sent.
             const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
-            const free = claimed.filter((action) => !hasLiveResult(shown.get(action.id) ?? action));
-            const current = await withoutActionsAppliedElsewhere(get, set, runId, free);
-            if (current.length === 0) return { applied: [], failed: [] };
-            return applyClaimed(scope, current, runId, threadId, skipStaleCheck, persist);
+            const batch = isBatchType(normalizeActionType(claimed[0].action_type));
+            const free = claimed.filter((action) => {
+                const local = shown.get(action.id) ?? action;
+                return !hasLiveResult(local) && !(batch && (isUnconfirmedAction(local) || isUnconfirmedAction(action)));
+            });
+            const { current, blocked } = await withoutActionsAppliedElsewhere(scope, runId, free);
+            const message = 'Beaver couldn’t check the previous change';
+            if (blocked.length && scope.windowId && scope.sameAccount() && !closed(scope.session)) {
+                scope.session.host.notify(set, {
+                    type: 'warning', title: message, text: 'To avoid a duplicate, Beaver needs the saved action before it can apply this change again.', expire: true,
+                }, scope.windowId);
+            }
+            const result = current.length
+                ? await applyClaimed(scope, current, runId, threadId, skipStaleCheck, persist)
+                : { applied: [], failed: [] };
+            return { ...result, failed: [...result.failed, ...toFailures(blocked, message)] };
         });
     });
 
@@ -668,8 +699,9 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
             // made meanwhile in another window stands.
             const stillPending = (candidate: AgentAction) =>
                 get(threadAgentActionsAtom).find((shown) => shown.id === candidate.id)?.status === 'pending';
-            const current = (await withoutActionsAppliedElsewhere(get, set, runId, claimed.filter(stillPending))).filter(stillPending);
-            if (current.length === 0) return false;
+            const { current } = await withoutActionsAppliedElsewhere(scope, runId, claimed.filter(stillPending));
+            // An automatic match must not re-apply a decision made elsewhere.
+            if (scope.reapplies.has(action.id) || !current.some(stillPending)) return false;
             const externalId = itemActionExternalId(action);
             if (externalId) set(markExternalReferenceImportedAtom, externalId, item);
             // The card still reveals an item in an excluded library; only the
@@ -855,6 +887,7 @@ export const sessionRefreshMergeProposalsAtom = sessionAction('refreshMergePropo
                     updateAgentActions(get, set, [{
                         id: action.id,
                         status: 'pending',
+                        refreshedMerge: true,
                         proposed_data: proposal,
                         error_message: undefined,
                         error_details: undefined,

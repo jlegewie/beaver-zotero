@@ -74,6 +74,7 @@ vi.mock('../../../react/store', () => ({
 import { handleReadNoteRequest } from '../../../src/services/agentDataProvider/handleReadNoteRequest';
 import { getOrSimplify } from '../../../src/utils/noteHtmlSimplifier';
 import { getLatestNoteHtml, getNoteHtmlForRead } from '../../../src/utils/noteEditorIO';
+import { getAttachmentInfoForItem } from '../../../src/services/agentDataProvider/utils';
 import type { WSReadNoteRequest } from '@beaver/agent-core/protocol/agentProtocol';
 
 
@@ -397,6 +398,21 @@ describe('handleReadNoteRequest — cited_items extraction', () => {
         vi.mocked(Zotero.Items.getByLibraryAndKeyAsync).mockImplementation(async (_library, key) => key === 'ABCD1234' ? makeMockItem() : attachment as any);
         const result = await handleReadNoteRequest(makeRequest());
         expect(result.cited_items).toEqual([expect.objectContaining({ zotero_key: 'PDF12345', item_type: 'attachment', title: 'Source PDF' })]);
+    });
+
+    it('reports a cited Beaver table as a table, keeping its attachment info', async () => {
+        Zotero.Libraries.userLibraryID = 1;
+        vi.mocked(getOrSimplify).mockReturnValueOnce({ simplified: '<p><citation id="u-TABLE123" ref="c_TABLE123_0"/></p>', metadata: { elements: new Map() }, isStale: false });
+        const table = { libraryID: 1, key: 'TABLE123', isAttachment: () => true, loadDataType: vi.fn(), getField: () => 'Study comparison' };
+        vi.mocked(Zotero.Items.getByLibraryAndKeyAsync).mockImplementation(async (_library, key) => key === 'ABCD1234' ? makeMockItem() : table as any);
+        const tableInfo = { attachment_id: 'u-TABLE123', status: 'unreadable', is_primary: false, is_table: true };
+        vi.mocked(getAttachmentInfoForItem).mockResolvedValueOnce(tableInfo as any);
+
+        const result = await handleReadNoteRequest(makeRequest());
+
+        expect(result.cited_items).toEqual([expect.objectContaining({
+            zotero_key: 'TABLE123', item_type: 'table', title: 'Study comparison', attachments: [tableInfo],
+        })]);
     });
 
     it('populates cited_items for note and annotation link citations', async () => {

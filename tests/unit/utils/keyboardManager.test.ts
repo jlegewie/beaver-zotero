@@ -95,3 +95,53 @@ describe('KeyboardManager', () => {
         expect(callback).not.toHaveBeenCalled();
     });
 });
+
+it('deduplicates reader scans and removes unload callbacks across shortcut re-registration', () => {
+    vi.useFakeTimers();
+    const frame = new EventTarget();
+    const add = vi.spyOn(frame, 'addEventListener');
+    const remove = vi.spyOn(frame, 'removeEventListener');
+    const reader = { _iframeWindow: null as EventTarget | null };
+    const host = {
+        _readers: [reader],
+        _registeredListeners: [] as { type: string; handler: (event: { reader: typeof reader }) => void }[],
+        registerEventListener(type: string, handler: (event: { reader: typeof reader }) => void) {
+            this._registeredListeners.push({ type, handler });
+        },
+    };
+    (Zotero as any).Reader = host;
+    try {
+        const callback = vi.fn();
+        manager = new KeyboardManager().register(callback);
+        reader._iframeWindow = frame;
+        const toolbar = host._registeredListeners[0].handler;
+        toolbar({ reader });
+        toolbar({ reader });
+        vi.advanceTimersByTime(5000);
+        expect(add.mock.calls.map(([type]) => type)).toEqual(['keydown', 'keyup', 'unload']);
+        manager.unregisterAll();
+        expect(remove).toHaveBeenCalledWith('unload', add.mock.calls[2][1]);
+        expect(host._registeredListeners).toHaveLength(0);
+        frame.dispatchEvent(keydown({ key: 'a' }));
+        expect(callback).not.toHaveBeenCalled();
+
+        manager.register(callback);
+        frame.dispatchEvent(keydown({ key: 'b' }));
+        expect(callback).toHaveBeenCalledOnce();
+        frame.dispatchEvent(new Event('unload'));
+        frame.dispatchEvent(keydown({ key: 'c' }));
+        expect(callback).toHaveBeenCalledOnce();
+
+        reader._iframeWindow = null;
+        manager.unregisterAll();
+        manager.register(callback);
+        manager.unregisterAll();
+        reader._iframeWindow = frame;
+        vi.advanceTimersByTime(6000);
+        expect(add).toHaveBeenCalledTimes(6);
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        manager?.unregisterAll();
+        vi.useRealTimers();
+    }
+});

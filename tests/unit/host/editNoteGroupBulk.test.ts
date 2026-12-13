@@ -8,8 +8,10 @@ import { agentActionsService } from '@beaver/agent-core/transport/clients/agentA
 import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import * as matching from '../../../src/utils/findExistingReference';
-import { attachWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import { attachWindowRunSession, disposeWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
 import { dismissActiveEditNotePreview } from '../../../react/host/zotero/editNotePreviewLifecycle';
+import { AgentService } from '@beaver/agent-core/transport/agentService';
+import AgentActionView from '../../../react/host/zotero/components/AgentActionView';
 import EditNoteGroupView from '../../../react/host/zotero/components/EditNoteGroupView';
 
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
@@ -51,7 +53,6 @@ beforeEach(() => {
         mutations: { cancelOwner: vi.fn() },
         syncPause: { releaseOwnerRuns: vi.fn(), scheduleResumeAfterRun: vi.fn(), cancelScheduledResume: vi.fn() },
     };
-    vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([]);
     vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({ success: true, errors: [] } as any);
     vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
     attachWindowRunSession({ id: 'window', status: 'ready', hostWindow: window } as any);
@@ -71,14 +72,24 @@ function pauseFirstWrite() {
     return () => finish();
 }
 
+function buttonByLabel(container: HTMLElement, label: string) {
+    return Array.from<HTMLButtonElement>(container.querySelectorAll<HTMLButtonElement>('button'))
+        .find(button => button.textContent?.trim() === label);
+}
+
 async function clickGroup(label: string, states: string[]) {
     const actionIds = [...ids, 'three'].slice(0, states.length);
     const parts = actionIds.map(tool_call_id => ({ part_kind: 'tool-call' as const, tool_name: 'edit_note', tool_call_id, args: {} }));
-    first.set('threadAgentActions', actionIds.map((id, index) => ({
+    const actions = actionIds.map((id, index) => ({
         id, run_id: 'run', toolcall_id: id, action_type: 'edit_note', proposed_data: {},
-        status: ['stale', 'undoError'].includes(states[index]) ? 'error' : states[index],
-        result_data: ['applied', 'undoError'].includes(states[index]) ? { zotero_key: 'NOTE0001' } : null,
-        error_details: states[index] === 'stale' ? { error_code: 'stale_proposal' } : null,
+        status: ['stale', 'undoError', 'unrecorded'].includes(states[index]) ? 'error' : states[index],
+        result_data: ['applied', 'undoError', 'unrecorded'].includes(states[index]) ? { zotero_key: 'NOTE0001' } : null,
+        error_details: states[index] === 'stale' ? { error_code: 'stale_proposal' }
+            : states[index] === 'unrecorded' ? { error_code: 'ack_not_recorded' } : null,
+    }));
+    first.set('threadAgentActions', actions);
+    vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue(actions.map(action => ({
+        ...action, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
     })));
     const el = document.createElement('div');
     const root = createRoot(el);
@@ -87,7 +98,7 @@ async function clickGroup(label: string, states: string[]) {
             parts, runId: 'run', responseIndex: 0, runStatus: 'completed', target: null,
         }))));
         act(() => el.querySelector<HTMLButtonElement>('[aria-expanded="false"]')?.click());
-        const button = Array.from(el.querySelectorAll('button')).find(node => node.textContent?.trim() === label);
+        const button = buttonByLabel(el, label);
         expect(button).toBeDefined();
         await act(async () => button!.click());
     } finally {
@@ -141,6 +152,29 @@ it.each([
     finish();
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
     expect(write.mock.calls.map(([, [action]]) => action.id)).toEqual(order);
+});
+
+it('includes a saved edit with an unrecorded status in Undo All and leaves it out of Retry All', async () => {
+    await clickGroup('Retry All', ['unrecorded', 'error']);
+    expect(write.mock.calls.map(([name, [action]]) => [name, action.id])).toEqual([['executeEditNoteAction', 'two']]);
+    write.mockClear();
+    await clickGroup('Undo All', ['unrecorded', 'applied']);
+    expect(write.mock.calls.map(([name, [action]]) => [name, action.id])).toEqual([
+        ['undoEditNoteAction', 'two'], ['undoEditNoteAction', 'one'],
+    ]);
+});
+
+it('stops between edits when the window closes even if another holder keeps the chat alive', async () => {
+    const held = runs.acquire('other', 'first');
+    const finish = pauseFirstWrite();
+    await clickGroup('Apply All', ['pending', 'pending']);
+    expect(write).toHaveBeenCalledOnce();
+    runs.detachWindow('window');
+    disposeWindowRunSession();
+    finish();
+    await vi.waitFor(() => expect(first.get('agentActionsInProgress')).toEqual(new Set()));
+    expect(write).toHaveBeenCalledOnce();
+    runs.release('other', held.sessionId);
 });
 
 it('does not skip over a completed edit being changed again', async () => {
@@ -252,4 +286,38 @@ it.each(['Apply All', 'Reject All'])('%s releases the claim and hold on preview 
     expect(first.get('pendingApprovals')).toEqual(label === 'Apply All' ? pending : new Map([['other', pending.get('other')]]));
     showChatSession('second');
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+});
+
+it('holds a single decision during reconnect and sends only the replacement approval once', () => {
+    const send = vi.spyOn(AgentService.prototype, 'sendApprovalResponse').mockReturnValue(true);
+    first.set('activeRun', { id: 'run', status: 'in_progress', model_messages: [] });
+    first.set('wsReconnecting', { attempt: 1, maxAttempts: 3 });
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    const show = (actionId: string) => act(() => {
+        const approval = { actionId, toolcallId: 'call', actionType: 'create_note' as const, actionData: { title: 'Note' } };
+        first.set('pendingApprovals', new Map([[actionId, approval]]));
+        root.render(React.createElement(Provider, { store }, React.createElement(AgentActionView, {
+            runId: 'run', responseIndex: 0, toolcallId: 'call', toolName: 'create_note', pendingApproval: approval,
+        })));
+    });
+    const apply = () => buttonByLabel(el, 'Apply')!;
+    try {
+        show('old');
+        expect(apply().disabled).toBe(true);
+        act(() => apply().click());
+        expect(send).not.toHaveBeenCalled();
+        show('new');
+        act(() => first.set('wsReconnecting', null));
+        expect(apply().disabled).toBe(false);
+        const button = apply();
+        act(() => button.click());
+        act(() => button.click());
+        // A late verdict for the superseded action cannot replay either decision.
+        act(() => first.set('sendApprovalResponse', { actionId: 'old', approved: true }));
+        expect(send.mock.calls.map(([id, approved]) => [id, approved])).toEqual([['new', true]]);
+    } finally {
+        act(() => root.unmount());
+        first.set('activeRun', null);
+    }
 });

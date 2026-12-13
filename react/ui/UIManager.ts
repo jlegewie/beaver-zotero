@@ -654,7 +654,6 @@ class UIManager {
             try {
                 this.releaseHost();
                 if (this.mount) this.mount.style.display = 'none';
-                this.toggleButton()?.remove();
                 win.document.getElementById("beaver-a11y-live-region")?.remove();
             } catch (e) {
                 // Ignore UI cleanup errors during shutdown

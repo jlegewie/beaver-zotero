@@ -238,7 +238,8 @@ export class ThreadService extends ApiService {
     async findThreadsByItem(
         library: ThreadItemLibraryRef,
         zoteroKeys: string[],
-        mode: 'attachments' | 'citations' | 'both' = 'attachments'
+        mode: 'attachments' | 'citations' | 'both' = 'attachments',
+        assertDispatch?: () => void,
     ): Promise<ThreadRunMatch[]> {
         const params = new URLSearchParams({
             library_id: String(library.libraryId),
@@ -250,7 +251,7 @@ export class ThreadService extends ApiService {
         for (const key of zoteroKeys) {
             params.append('zotero_keys', key);
         }
-        return this.get<ThreadRunMatch[]>(`/api/v1/threads/by-item?${params.toString()}`);
+        return this.get<ThreadRunMatch[]>(`/api/v1/threads/by-item?${params.toString()}`, { assertDispatch });
     }
 
     /**
