@@ -27,7 +27,7 @@ import {
     isCheckingReferenceObjectAtom,
 } from '@beaver/agent-core/citations/externalReferences';
 import { ButtonVariant } from '@beaver/agent-ui/primitives/Button';
-import { ACK_NOT_RECORDED } from '../../../../src/services/agentRuns/chatAgentActions';
+import { isUnrecordedChange } from '@beaver/agent-core/agents/agentActionTypes';
 import { ItemCreatingAgentAction } from '../../../agents/agentActions';
 import { trialDetails, workDetails, type ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { isOpenAlexWorkId, webPageId } from '@beaver/agent-core/citations/externalRecords';
@@ -202,7 +202,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const showAddButton = offersToAdd(action.status) && !existingItemRef && !isCheckingLibrary;
     const showRejectButton = action.status === 'pending' && !existingItemRef;
     const showUndoButton = !!onUndo && (action.status === 'applied' || keptResult);
-    const notRecorded = keptResult && action.error_details?.error_code === ACK_NOT_RECORDED;
+    const notRecorded = isUnrecordedChange(action);
     const undoLabel = notRecorded ? 'Remove from library' : 'Undo import';
     const undoFailed = keptResult && !notRecorded;
     const failureLabel = action.error_message ? `${shortenActionError(action.error_message)} · Try again` : 'Import failed · Try again';

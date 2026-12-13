@@ -1,3 +1,4 @@
+import { isUnrecordedChange } from '@beaver/agent-core/agents/agentActionTypes';
 import { countItemEditTargets, type ItemEditsView } from '@beaver/agent-core/run-state/toolResultViews';
 import { withMergeChoicesForDisplay } from '../../../atoms/mergeItemsChoices';
 import React from 'react';
@@ -273,6 +274,9 @@ const STALE_PROPOSAL_STATUS_CONFIG: StatusConfig = {
  */
 export function getStatusConfig(status: ActionStatus | 'awaiting', actions: AgentAction[]): StatusConfig {
     const failed = actions.filter((action) => action.status === 'error');
+    if (status === 'error' && failed.length > 0 && failed.every(isUnrecordedChange)) {
+        return { ...UNCONFIRMED_STATUS_CONFIG, label: 'Applied in Zotero', showUndo: true };
+    }
     if (status === 'error' && failed.length > 0 && failed.every(isUnconfirmedAction)) {
         return UNCONFIRMED_STATUS_CONFIG;
     }
@@ -311,7 +315,7 @@ export const UNCONFIRMED_FALLBACK_MESSAGE =
  */
 export function unconfirmedCaption(actions: AgentAction[]): string | null {
     const unconfirmed = actions.filter(isUnconfirmedAction);
-    if (unconfirmed.length === 0) return null;
+    if (unconfirmed.length === 0) return actions.find(isUnrecordedChange)?.error_message ?? null;
     const messages = new Set(unconfirmed.map((action) => action.error_message || UNCONFIRMED_FALLBACK_MESSAGE));
     const count = unconfirmed.length;
     const caption = messages.size === 1 && count === actions.length

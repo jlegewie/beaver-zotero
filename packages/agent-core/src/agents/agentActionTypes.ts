@@ -53,6 +53,8 @@ export interface AgentAction {
 
     // Status
     status: ActionStatus;
+    /** A locally refreshed merge is pending review again after a failed attempt. */
+    refreshedMerge?: true;
     error_message?: string;
     error_details?: Record<string, any>;
 
@@ -319,6 +321,13 @@ export function isUnconfirmedAction(action: Pick<AgentAction, 'status'> & { erro
  */
 export function errorKeepsChange(action: Pick<AgentAction, 'status'> & { result_data?: unknown }): boolean {
     return action.status === 'error' && action.result_data != null;
+}
+
+export const ACK_NOT_RECORDED = 'ack_not_recorded';
+
+/** Zotero made the change, but Beaver could not confirm its status. */
+export function isUnrecordedChange(action: AgentAction): boolean {
+    return errorKeepsChange(action) && action.error_details?.error_code === ACK_NOT_RECORDED;
 }
 
 /** Whether an action has a change in the library that an undo reverses. */
