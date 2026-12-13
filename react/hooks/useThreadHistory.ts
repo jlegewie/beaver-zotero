@@ -132,7 +132,9 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
     useEffect(() => {
         if (viewKey) return Zotero.Beaver.threads.retainView(viewKey);
     }, [viewKey]);
-    const view = views.get(viewKey) ?? EMPTY_THREAD_VIEW;
+    // The filter can outlive a scope change, including while a retry is in flight.
+    const filterAllowed = !filter || searchableLibraryIds.includes(filter.libraryId);
+    const view = (filterAllowed && views.get(viewKey)) || EMPTY_THREAD_VIEW;
     const isLoading = view.status === 'loading';
     const loads = enabled === true || (enabled === 'narrowed' && (!!activeQuery || !!filter));
 
@@ -143,7 +145,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
         if (filter) {
             // Exclusions can change (Beaver Preferences) while the view is open,
             // so re-check at load time instead of trusting a stale atom.
-            if (!searchableLibraryIds.includes(filter.libraryId)) {
+            if (!filterAllowed) {
                 onFilterUnavailable?.();
                 return;
             }
@@ -158,7 +160,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
             // Only a scoped first page can report how many threads scoping hides.
             includeOtherCount: scope !== undefined,
         });
-    }, [user, loads, viewKey, filter, activeQuery, scope, searchableLibraryIds, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
+    }, [user, loads, viewKey, filter, activeQuery, scope, filterAllowed, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
 
     // Pinned chats reach further back than the paginated window, so they are
     // a second discovery query into the same view. A search shows only its
@@ -182,14 +184,14 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
 
     /** Reloads the current view from the server, ignoring its freshness. */
     const reload = useCallback(() => {
-        if (!user) return;
+        if (!user || !filterAllowed) return;
         if (filter) {
             loadByItem({ key: viewKey, filter, force: true });
             return;
         }
         loadPage({ key: viewKey, query: activeQuery, scope, includeOtherCount: scope !== undefined, force: true });
         if (showPinnedGroup) loadPinned({ key: viewKey, scope, force: true });
-    }, [user, filter, viewKey, activeQuery, scope, showPinnedGroup, loadPage, loadByItem, loadPinned]);
+    }, [user, filter, filterAllowed, viewKey, activeQuery, scope, showPinnedGroup, loadPage, loadByItem, loadPinned]);
 
     useChatReconnect(reload, loads && !!view.error);
 
@@ -204,8 +206,9 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
     }, [searchQuery, activeQuery, reload]);
 
     const loadMore = useCallback(() => {
+        if (filter) return; // Item matches are unpaginated.
         loadMoreThreads({ key: viewKey, query: activeQuery, scope });
-    }, [loadMoreThreads, viewKey, activeQuery, scope]);
+    }, [loadMoreThreads, filter, viewKey, activeQuery, scope]);
 
     /** The view's rows, newest first, with dead ids dropped. */
     const rows = useMemo(() => resolveThreadView(view, entities), [view, entities]);

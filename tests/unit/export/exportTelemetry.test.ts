@@ -1,13 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { posix } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../src/services/export/exportRuntime', () => ({
     loadExportRuntime: vi.fn(() => ({
         parseExportSource: vi.fn(() => ({ title: 'Doc', clusters: [] })),
+        writeMarkdown: () => ({ markdown: 'document', warnings: [], stats: {} }),
+        writeLatex: () => ({ tex: 'document', warnings: [], stats: {} }),
         parseNoteDoc: vi.fn(() => ({ title: 'Doc', clusters: [], images: {} })),
     })),
 }));
 vi.mock('../../../src/services/export/exportCitations', () => ({
-    formatExportCitations: vi.fn(async () => ({ citations: {}, warnings: [] })),
+    formatExportCitations: vi.fn(async () => ({ citations: { clusters: [{ items: [{ id: 1 }] }] }, warnings: [] })),
+}));
+vi.mock('../../../src/services/export/bibliographyFile', () => ({
+    BIB_FILE_MARKER: '% Beaver',
+    buildBibliographyFile: async () => ({ keys: { 1: 'key' }, bib: 'new entry' }),
 }));
 vi.mock('../../../src/services/export/noteExportSource', () => ({
     readNoteForExport: vi.fn(() => ({ doc: { type: 'doc' }, citationItems: [] })),
@@ -20,7 +27,7 @@ vi.mock('../../../src/services/export/exportTelemetry', async (importOriginal) =
     reportExport: vi.fn(),
 }));
 
-import { InstanceExport, type ExportResult } from '../../../src/services/export/instanceExport';
+import { bibliographyHeader, InstanceExport, type ExportResult } from '../../../src/services/export/instanceExport';
 import {
     exportErrorCode,
     exportWarningCodes,
@@ -67,6 +74,59 @@ describe('telemetry labels', () => {
     });
 });
 
+const source = (kind: ExportSource['kind']): ExportSource => ({
+    kind,
+    title: 'Doc',
+    blocks: [],
+    citations: { citationsByKey: {}, externalReferences: {}, externalItemMapping: {}, pageLabelsByAttachmentId: {} } as any,
+    provenance: { runIds: [] },
+});
+
+describe('export recovery', () => {
+    beforeEach(() => {
+        vi.stubGlobal('Zotero', { debug: vi.fn(), Beaver: { citationService: {}, data: { env: 'test' } } });
+        vi.stubGlobal('PathUtils', { parent: posix.dirname, filename: posix.basename, join: posix.join });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('reopens a canceled picker immediately and reports neither attempt while telemetry is disabled', async () => {
+        vi.stubGlobal('IOUtils', { writeUTF8: vi.fn() });
+        const exporter = new InstanceExport();
+        const picker = vi.spyOn(exporter as any, 'choosePath').mockResolvedValueOnce(null).mockResolvedValue('/out/Doc.md');
+        const save = () => exporter.run({ source: source('response'), format: 'markdown' }, { surface: 'message_menu' });
+        expect(await save()).toEqual({ status: 'canceled' });
+        expect(await save()).toMatchObject({ status: 'saved', path: '/out/Doc.md' });
+        expect(picker).toHaveBeenCalledTimes(2);
+        expect(reportExport).not.toHaveBeenCalled();
+    });
+
+    it('restores the previous bibliography if replacing the document fails', async () => {
+        const bib = '/out/Doc.bib';
+        const previous = bibliographyHeader('Doc.tex') + '\nold entry';
+        const files = new Map([[bib, previous]]);
+        vi.stubGlobal('IOUtils', {
+            exists: async (path: string) => files.has(path),
+            readUTF8: async (path: string) => files.get(path),
+            writeUTF8: async (path: string, data: string) => {
+                if (path === '/out/Doc.tex') {
+                    expect(files.get(bib)).toContain('new entry');
+                    throw new Error('disk full');
+                }
+                files.set(path, data);
+            },
+            move: async (from: string, to: string) => {
+                files.set(to, files.get(from)!);
+                files.delete(from);
+            },
+            remove: async (path: string) => files.delete(path),
+        });
+        await expect(new InstanceExport().run({
+            source: source('response'), format: 'latex', path: '/out/Doc.tex',
+        })).rejects.toThrow('disk full');
+        expect(files).toEqual(new Map([[bib, previous]]));
+    });
+});
+
 // Sending usage reports is disabled in `InstanceExport` for now.
 describe.skip('InstanceExport usage reports', () => {
     const saved: ExportResult = {
@@ -76,13 +136,6 @@ describe.skip('InstanceExport usage reports', () => {
         warnings: [{ code: 'math_as_text', message: 'm' }],
         stats: { clusters: 3, bibliographyEntries: 2 } as any,
     };
-    const source = (kind: ExportSource['kind']): ExportSource => ({
-        kind,
-        title: 'Doc',
-        blocks: [],
-        citations: { citationsByKey: {}, externalReferences: {}, externalItemMapping: {}, pageLabelsByAttachmentId: {} } as any,
-        provenance: { runIds: [] },
-    });
     let exporter: InstanceExport;
 
     beforeEach(() => {

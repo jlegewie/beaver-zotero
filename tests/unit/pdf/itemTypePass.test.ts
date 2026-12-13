@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { extractPdf, itemsExport } from "../../../src/beaver-extract/node/api";
 import { createItemPasses } from "../../../src/beaver-extract/pipeline/structured";
 import { pdfExtractionPreset, type StructuredExtractResult } from "../../../src/beaver-extract/schema";
-import { syntheticFigurePdf } from "../../helpers/syntheticRegionPdf";
+import { buildPdf, syntheticFigurePdf } from "../../helpers/syntheticRegionPdf";
 
 const PDF = join(__dirname, "../../fixtures/pdfs/extract-public/_shared/d86a26bf17a0e19194abe41f10b32b4cf86e8caddf3c854773802e5a76b607cf.pdf");
 
@@ -24,6 +24,13 @@ describe("item passes of the presets", () => {
 });
 
 describe("item-type pass", () => {
+    it.each([44, 75])("keeps a sideways page label out of the reading order at x=%i", async (x) => {
+        const pdfData = buildPdf(`BT /F1 12 Tf 0 1 -1 0 ${x} 400 Tm (Page 17) Tj ET`, false);
+        const result = await extractPdf({ pdfData, mode: "structured", settings: { checkTextLayer: false } });
+        if (result.mode !== "structured") throw new Error("expected structured");
+        expect(result.document.pages[0].items).toEqual([]);
+    });
+
     it("relabels items", async () => {
         const result = await structured();
         const kinds = new Set(result.document.pages.flatMap((page) => page.items.map((item) => item.kind)));

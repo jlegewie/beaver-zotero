@@ -9,6 +9,8 @@ import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { attachWindowRunSession, disposeWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
 import { dismissActiveEditNotePreview } from '../../../react/host/zotero/editNotePreviewLifecycle';
+import { AgentService } from '@beaver/agent-core/transport/agentService';
+import AgentActionView from '../../../react/host/zotero/components/AgentActionView';
 import EditNoteGroupView from '../../../react/host/zotero/components/EditNoteGroupView';
 
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
@@ -68,6 +70,11 @@ function pauseFirstWrite() {
     return () => finish();
 }
 
+function buttonByLabel(container: HTMLElement, label: string) {
+    return Array.from<HTMLButtonElement>(container.querySelectorAll<HTMLButtonElement>('button'))
+        .find(button => button.textContent?.trim() === label);
+}
+
 async function clickGroup(label: string, states: string[]) {
     const actionIds = [...ids, 'three'].slice(0, states.length);
     const parts = actionIds.map(tool_call_id => ({ part_kind: 'tool-call' as const, tool_name: 'edit_note', tool_call_id, args: {} }));
@@ -89,7 +96,7 @@ async function clickGroup(label: string, states: string[]) {
             parts, runId: 'run', responseIndex: 0, runStatus: 'completed', target: null,
         }))));
         act(() => el.querySelector<HTMLButtonElement>('[aria-expanded="false"]')?.click());
-        const button = Array.from(el.querySelectorAll('button')).find(node => node.textContent?.trim() === label);
+        const button = buttonByLabel(el, label);
         expect(button).toBeDefined();
         await act(async () => button!.click());
     } finally {
@@ -265,4 +272,38 @@ it.each(['Apply All', 'Reject All'])('%s releases the claim and hold on preview 
     expect(first.get('pendingApprovals')).toEqual(label === 'Apply All' ? pending : new Map([['other', pending.get('other')]]));
     showChatSession('second');
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
+});
+
+it('holds a single decision during reconnect and sends only the replacement approval once', () => {
+    const send = vi.spyOn(AgentService.prototype, 'sendApprovalResponse').mockReturnValue(true);
+    first.set('activeRun', { id: 'run', status: 'in_progress', model_messages: [] });
+    first.set('wsReconnecting', { attempt: 1, maxAttempts: 3 });
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    const show = (actionId: string) => act(() => {
+        const approval = { actionId, toolcallId: 'call', actionType: 'create_note' as const, actionData: { title: 'Note' } };
+        first.set('pendingApprovals', new Map([[actionId, approval]]));
+        root.render(React.createElement(Provider, { store }, React.createElement(AgentActionView, {
+            runId: 'run', responseIndex: 0, toolcallId: 'call', toolName: 'create_note', pendingApproval: approval,
+        })));
+    });
+    const apply = () => buttonByLabel(el, 'Apply')!;
+    try {
+        show('old');
+        expect(apply().disabled).toBe(true);
+        act(() => apply().click());
+        expect(send).not.toHaveBeenCalled();
+        show('new');
+        act(() => first.set('wsReconnecting', null));
+        expect(apply().disabled).toBe(false);
+        const button = apply();
+        act(() => button.click());
+        act(() => button.click());
+        // A late verdict for the superseded action cannot replay either decision.
+        act(() => first.set('sendApprovalResponse', { actionId: 'old', approved: true }));
+        expect(send.mock.calls.map(([id, approved]) => [id, approved])).toEqual([['new', true]]);
+    } finally {
+        act(() => root.unmount());
+        first.set('activeRun', null);
+    }
 });

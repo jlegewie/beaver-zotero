@@ -3,6 +3,13 @@
     // path mapping. Tests are intentionally absent from the root tsconfig
     // (build `tsc --noEmit` stays free of test-only errors).
     "extends": "../tsconfig.json",
-    "include": ["./**/*.ts", "../typings"],
+    "compilerOptions": {
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        // Allow top-level await without changing how Vitest initializes class fields.
+        "target": "ES2020",
+        "lib": ["DOM", "ES2022"]
+    },
+    "include": ["./**/*.ts", "../typings", "../node_modules/zotero-types"],
     "exclude": ["../build", "../addon"]
 }

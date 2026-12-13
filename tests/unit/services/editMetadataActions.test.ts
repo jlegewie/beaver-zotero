@@ -23,6 +23,7 @@ vi.mock('../../../src/utils/libraryMessages', () => ({
 }));
 vi.mock('../../../src/utils/zoteroUtils', () => ({
     resolveFieldForItemType,
+    getCreatorTypeInfo: () => ({ primary: 'author', valid: ['author'] }),
     canSetField: () => true,
     sanitizeCreators: (creators: unknown) => creators,
 }));
@@ -32,6 +33,7 @@ import {
     undoEditMetadataAction,
 } from '../../../src/services/manualActions/editMetadataActions';
 import {
+    validateCreators,
     executeEditMetadataAction as executeOverSocket,
     validateEditMetadataAction as validateOverSocket,
 } from '../../../src/services/agentDataProvider/actions/editMetadata';
@@ -258,15 +260,42 @@ describe('applying a stored edit_metadata proposal later', () => {
 
     it('restores the item in memory when the save fails, so a later save cannot persist the edit', async () => {
         const fields: Record<string, string> = { title: 'Original' };
-        const item = makeDocumentItem(fields);
+        const original = [{ creatorTypeID: 1, lastName: 'Original' }];
+        const creators = [{ creatorType: 'author', lastName: 'Proposed' }];
+        const item = Object.assign(makeDocumentItem(fields), {
+            getCreators: () => original,
+            setCreators: vi.fn(),
+        });
         item.saveTx.mockRejectedValueOnce(new Error('database is locked'));
         resolveItemReference.mockResolvedValue({ status: 'found', item });
 
         await expect(executeEditMetadataAction(proposal([
             { field: 'title', old_value: 'Original', new_value: 'Proposed' },
-        ]))).rejects.toMatchObject({ code: 'save_failed' });
+        ], { creators }))).rejects.toMatchObject({ code: 'save_failed' });
+        expect(item.setCreators.mock.calls).toEqual([[creators], [original]]);
         expect(fields.title).toBe('Original');
     });
+});
+
+it('rejects mixed personal and organization names and incompatible roles before applying creators', () => {
+    vi.stubGlobal('Zotero', {
+        CreatorTypes: { getID: () => 2, isValidForItemType: () => false },
+        ItemTypes: { getName: () => 'document' },
+    });
+    try {
+        expect(validateCreators({ itemTypeID: 7 } as Zotero.Item, [
+            { creatorType: 'author', name: 'Institute', lastName: 'Smith' },
+            { creatorType: 'director', lastName: 'Smith' },
+        ])).toMatchObject({
+            valid: false,
+            errors: [
+                { index: 0, error_code: 'invalid_structure' },
+                { index: 1, error_code: 'invalid_creator_type' },
+            ],
+        });
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });
 
 describe('an edit_metadata applied over the socket', () => {

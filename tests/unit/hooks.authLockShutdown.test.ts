@@ -26,9 +26,10 @@ const {
     mockUnregisterShortcuts: vi.fn(),
 }));
 
+// These lifecycle tests never serve tool requests. Avoid reloading every handler after each module reset.
+vi.mock('../../src/services/zoteroDataProvider', () => ({}));
 vi.mock('../../src/ui/ui', () => ({
     BeaverUIFactory: {
-        closeBeaverWindow: vi.fn(),
         registerChatPanel: mockRegisterChatPanel,
         removeChatPanel: mockRemoveChatPanel,
         registerShortcuts: mockRegisterShortcuts,

@@ -650,6 +650,12 @@ export class ThreadRepository {
                     },
                     filter.keys,
                     "both",
+                    // The scope can change during authentication or a 401 refresh.
+                    () => {
+                        if (!Zotero.Beaver?.libraryScopeInitialized || !Zotero.Beaver.searchableLibraryIds?.includes(filter.libraryId)) {
+                            throw new Error("Library no longer searchable");
+                        }
+                    },
                 );
                 const rows = deduplicateByThread(
                     matches.filter((m) => !isThreadAgentMismatch(m)),
