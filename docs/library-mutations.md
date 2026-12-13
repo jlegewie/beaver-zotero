@@ -57,7 +57,14 @@ the window that pressed it, before anything changes. An operation closes a note 
 opened for one of its actions in every window that shows the chat. An Apply whose result
 the server never answered for (network failure, timeout, server error) or answered without
 recording anything is kept with the run writes' unrecorded results (`unrecordedResults.ts`),
-when the action still waited for its record. An undo that would overwrite
+which retry the acknowledgement alone. A first Apply works offline and its retry can only
+settle an undecided action. Re-applying requires a current, versioned server record before
+writing to Zotero. If confirmation fails, the result stays local and hidden while any
+library in the original scope is excluded. Restoring access resumes confirmation.
+A newer server result takes precedence. If a retry sees a later Undo or rejection, the
+local change stays available to undo on this computer. The server guards live results
+atomically, but an Undo or rejection between the version check and acknowledgement can
+still race with the retry. An undo that would overwrite
 fields the user changed since asks in the window that pressed Undo; with that window gone,
 the fields stay as the user has them.
 

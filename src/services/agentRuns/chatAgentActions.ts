@@ -20,6 +20,7 @@ import { toAgentAction, type AgentAction } from '@beaver/agent-core/agents/agent
 import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ExecutedAction } from '@beaver/agent-core/protocol/agentProtocol';
 import { agentActionsService, type AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { assertCredentialGeneration, getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import type { RequestOptions } from '@beaver/agent-core/transport/apiService';
 import { sessionAction } from './sessionActions';
 import {
@@ -223,7 +224,11 @@ export const applyLoadedAgentActionsAtom = sessionAction('applyLoadedAgentAction
         set(threadAgentActionsAtom, asLoaded(get, loaded, ticket, runIds));
         markHistoryReadShown(set, ticket);
         const results = unrecordedResults();
-        results.forget(loaded.filter((action) => !awaitsRecord(action) && !!results.get(action.id)).map((action) => action.id));
+        const { at, sending } = get(actionChangesAtom);
+        results.forget(loaded.filter((action) => {
+            const entry = results.get(action.id);
+            return entry && !awaitsRecord(action, entry) && !sending.has(action.id) && (at.get(action.id) ?? 0) <= ticket.since;
+        }).map((action) => action.id));
     });
 
 /** What `applyLoadedAgentActionsAtom` would show, without writing it: for a load that validates against Zotero first. */
@@ -254,6 +259,7 @@ export function updateAgentActions(get: Getter, set: Setter, updates: AgentActio
 export interface ActionState {
     action_id: string;
     status: ActionStatus;
+    updated_at?: string;
     result_data?: Record<string, any> | null;
     error_message?: string | null;
     error_details?: Record<string, any> | null;
@@ -384,6 +390,9 @@ export const rejectAgentActionAtom = atom(null, (get, set, actionId: string): Pr
 
 /** Show an action undone, in the session and on the server; resolves once the server answered. */
 export const undoAgentActionAtom = atom(null, (get, set, actionId: string): Promise<unknown> => {
+    // Forget first so the undone state is not overlaid by a kept re-apply.
+    const generation = getCredentialGeneration();
+    const { confirming, localOnly } = unrecordedResults().forgetForUndo(actionId);
     changeEach(get, set, (action) => {
         if (action.id !== actionId) return action;
         // Preserve undo-critical fields from result_data into proposed_data before
@@ -397,14 +406,17 @@ export const undoAgentActionAtom = atom(null, (get, set, actionId: string): Prom
         }
         return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined };
     });
-    // An unrecorded result is moot once undone.
-    unrecordedResults().forget([actionId]);
-    return sendChange(set, [actionId], () => agentActionsService.updateAction(actionId, {
-        status: 'undone',
-        clear_result_data: true,
-        clear_error_message: true,
-        clear_error_details: true,
-    })).catch((error) => {
+    if (localOnly) return Promise.resolve();
+    return sendChange(set, [actionId], async () => {
+        if (confirming) await confirming.catch(() => {});
+        assertCredentialGeneration(generation);
+        return agentActionsService.updateAction(actionId, {
+            status: 'undone',
+            clear_result_data: true,
+            clear_error_message: true,
+            clear_error_details: true,
+        });
+    }).catch((error) => {
         logger(`markAgentActionUndone: failed to persist state for action ${actionId}: ${error}`, 1);
     });
 });
@@ -494,7 +506,6 @@ function overlayUnrecordedResults(
  */
 export function withUnrecordedResults(actions: AgentAction[], runIds: ReadonlySet<string>): AgentAction[] {
     const entries = unrecordedResults().entries();
-    for (const action of actions) if (!awaitsRecord(action)) entries.delete(action.id);
     return entries.size > 0 ? overlayUnrecordedResults(actions, entries, runIds) : actions;
 }
 
@@ -509,10 +520,13 @@ export const showUnrecordedResultsAtom = atom(null, async (get, set, event: Unre
         return;
     }
     const shown = new Map(get(threadAgentActionsAtom).map((action) => [action.id, action]));
-    const untouched = new Set(event.untouched);
+    // A history read can return the previous decision after the retry has
+    // settled. Install missing rows synchronously so that read sees the change.
+    const missing = event.recovered.filter((action) => !shown.has(action.id));
+    if (missing.length) set(addAgentActionsAtom, missing);
     showActionStates(get, set, event.states.filter((state) => {
         const action = shown.get(state.action_id);
-        return !!action && untouched.has(action.id) && (action.status === 'applied' || awaitsRecord(action));
+        return !!action && (action.status === 'applied' || awaitsRecord(action));
     }));
     await showStoredActions(get, set, event.runId, event.states.map((state) => state.action_id), event.replace);
 });

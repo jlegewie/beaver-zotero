@@ -48,6 +48,7 @@ const info = {
 
 /** The action as the server keeps it when the result never reached it. */
 const unconfirmed = {
+    updated_at: '2026-01-01T00:00:00Z',
     id: 'action-1',
     run_id: 'run-1',
     action_type: 'create_note',
@@ -97,7 +98,7 @@ describe('results of writes that never reached the server', () => {
         expect(results.get('action-1')).toBeUndefined();
         expect(published).toEqual([
             expect.objectContaining({ kind: 'recorded', runId: 'run-1' }),
-            expect.objectContaining({ kind: 'settled', runId: 'run-1', untouched: ['action-1'] }),
+            expect.objectContaining({ kind: 'settled', runId: 'run-1', states: [expect.objectContaining({ action_id: 'action-1' })] }),
         ]);
     });
 
@@ -156,6 +157,21 @@ describe('results of writes that never reached the server', () => {
         expect(chat.get(threadAgentActionsAtom)[0].status).toBe('error');
     });
 
+    it('shows a confirmed re-apply when stale history reaches a still-empty chat during reconciliation', async () => {
+        const prior = { ...unconfirmed, status: 'undone', error_details: undefined };
+        const chat = chatSession();
+        results = new UnrecordedResults((event) => chat.set(showUnrecordedResultsAtom, event), null);
+        (globalThis as any).Zotero.Beaver.agentRuns = { unrecorded: results };
+        const read = chat.set(beginAgentActionsReadAtom);
+        vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValueOnce([prior]).mockRejectedValue(new Error('offline'));
+        vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({ success: true, run_id: 'run-1', updated: 1, errors: [] });
+
+        await results.record(info, { userId: null, libraries: [] }, 'thread-1', new Map([[prior.id, { status: 'undone', updatedAt: prior.updated_at }]]));
+        expect(results.get(prior.id)).toBeUndefined();
+        chat.set(applyLoadedAgentActionsAtom, [prior], read, ['run-1']);
+        expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: info.actions[0].resultData });
+    });
+
     it('show in a load that read the thread before the server created the action', async () => {
         // The load's session holds nothing of the chat yet.
         const chat = chatSession();
@@ -201,6 +217,58 @@ describe('results of writes that never reached the server', () => {
         });
         await results.record(info, { userId: null, libraries: [] });
         expect(dispatchError).toBeInstanceOf(Error);
+    });
+
+    it('sends Undo after an already dispatched re-apply confirmation has settled', async () => {
+        const prior = { ...unconfirmed, status: 'undone', error_details: undefined };
+        const chat = chatSession();
+        chat.set(threadAgentActionsAtom, [prior]);
+        results = new UnrecordedResults((event) => chat.set(showUnrecordedResultsAtom, event), null);
+        (globalThis as any).Zotero.Beaver.agentRuns = { unrecorded: results };
+        vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([prior]);
+        let finish!: () => void;
+        let server = 'undone';
+        vi.spyOn(agentActionsService, 'acknowledgeActions').mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => {
+                server = 'applied';
+                resolve({ success: true, run_id: 'run-1', updated: 1, errors: [] });
+            };
+        }));
+        vi.spyOn(agentActionsService, 'updateAction').mockImplementationOnce(async () => {
+            server = 'undone';
+            return {} as any;
+        });
+        const recording = results.record(info, { userId: null, libraries: [] }, 'thread-1', new Map([[prior.id, { status: 'undone', updatedAt: prior.updated_at }]]));
+        await vi.advanceTimersByTimeAsync(0);
+        const undoing = chat.set(undoAgentActionAtom, prior.id);
+        await vi.advanceTimersByTimeAsync(0);
+        finish();
+        await Promise.all([recording, undoing]);
+        expect(server).toBe('undone');
+        expect(chat.get(threadAgentActionsAtom)[0].status).toBe('undone');
+    });
+
+    it('unmasks a re-apply for Undo as soon as access returns even if the server is still offline', async () => {
+        const prior = { ...unconfirmed, status: 'rejected', error_details: undefined };
+        const chat = chatSession();
+        results = new UnrecordedResults((event) => chat.set(showUnrecordedResultsAtom, event), null);
+        const beaver = (globalThis as any).Zotero.Beaver;
+        beaver.agentRuns = { unrecorded: results };
+        const read = vi.spyOn(agentActionsService, 'getActionsForRun').mockRejectedValue(new Error('offline'));
+        await results.record(info, { userId: null, libraries: [1, 2] }, 'thread-1', new Map([[prior.id, { status: 'rejected', updatedAt: prior.updated_at }]]));
+        chat.set(applyLoadedAgentActionsAtom, [prior], chat.set(beginAgentActionsReadAtom), ['run-1']);
+        expect(chat.get(threadAgentActionsAtom)[0].result_data).toBeUndefined();
+        expect(read).not.toHaveBeenCalled();
+        beaver.searchableLibraryIds = [1, 2];
+        results.resume();
+        expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'applied', result_data: info.actions[0].resultData });
+        beaver.searchableLibraryIds = [1];
+        results.dropExcluded();
+        expect(chat.get(threadAgentActionsAtom)[0]).toMatchObject({ status: 'error', result_data: undefined });
+        results.forgetChat('thread-1');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(read).toHaveBeenCalledOnce();
+        expect(results.get(prior.id)).toBeUndefined();
     });
 
     it('are not recorded once the action was undone', async () => {
@@ -269,10 +337,35 @@ describe('results of writes that never reached the server', () => {
             skipped: [{ action_id: 'action-1', status: null }],
         } as any);
         await results.record(info, { userId: null, libraries: [] }, 'thread-1');
-        expect(results.get('action-1')).toMatchObject({ unknownToServer: true });
+        expect(results.get('action-1')).toMatchObject({ localOnly: true });
         results.resume();
         await vi.advanceTimersByTimeAsync(60_000);
         expect(ack).toHaveBeenCalledOnce();
+    });
+
+    it('adopts a newer server item and never retries a permanent error alongside successful siblings', async () => {
+        const chat = chatSession();
+        results = new UnrecordedResults((event) => chat.set(showUnrecordedResultsAtom, event), null);
+        (globalThis as any).Zotero.Beaver.agentRuns = { unrecorded: results };
+        const rows = ['a', 'b', 'c'].map((id) => ({ ...unconfirmed, id, action_type: 'create_item', status: 'undone', error_details: undefined }));
+        chat.set(threadAgentActionsAtom, rows);
+        vi.spyOn(agentActionsService, 'getActionsForRun').mockResolvedValue([
+            { ...rows[0], status: 'applied', result_data: { item_key: 'NEWER001', libraryId: 1 } }, ...rows.slice(1),
+        ]);
+        const ack = vi.spyOn(agentActionsService, 'acknowledgeActions').mockResolvedValue({
+            success: true, run_id: 'run-1', updated: 1, errors: [{ action_id: 'b', code: 'not_found', detail: 'gone' }],
+        });
+        await results.record({
+            runId: 'run-1',
+            actions: rows.map(({ id }) => ({ actionId: id, resultData: { zotero_key: 'LOCAL001' } })),
+        }, { userId: null, libraries: [] }, 'thread-1', new Map(rows.map(({ id }) => [id, { status: 'undone', updatedAt: unconfirmed.updated_at }])));
+        results.resume();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(ack).toHaveBeenCalledOnce();
+        expect(ack.mock.calls[0][1].map((link) => link.action_id)).toEqual(['b', 'c']);
+        expect(chat.get(threadAgentActionsAtom)[0].result_data).toMatchObject({ zotero_key: 'NEWER001', library_id: 1 });
+        expect([...results.entries().keys()]).toEqual(['b']);
+        expect(results.get('b')?.localOnly).toBe(true);
     });
 
     it('stop being sent when the instance shuts down', async () => {
