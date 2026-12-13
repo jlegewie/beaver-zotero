@@ -10,10 +10,10 @@
  * One queue runs one library browser at a time across Beaver: the paper
  * attempts of imports and recovery jobs, and the sign-in windows. Imports
  * fetch their PDFs in parallel; each library attempt waits its turn here.
- * A paper does not queue while the library needs a sign-in (or one is under
- * way): it ends at once as `needs_sign_in`, and an attempt that reaches the
- * sign-in ends every paper still waiting the same way. So a sign-in window,
- * which holds the queue for minutes, never has papers waiting behind it.
+ * A required library sign-in, an explicit sign-in window or a paper signing
+ * in through SAML ends waiting and incoming imports as `needs_sign_in`.
+ * A proxy can pass through sign-in automatically, so imports keep their
+ * turns unless the attempt reports that the library needs a sign-in.
  *
  * A university sign-in (SAML) has a session per publisher: an unattended
  * attempt that reaches the university's sign-in leaves that publisher to the
@@ -633,6 +633,10 @@ export class LibraryAccess {
         }
     }
 
+    private samlSignInActive(): boolean {
+        return this.activity?.step === 'sign_in' && this.kind() === 'saml';
+    }
+
     /**
      * Why a paper can't have an attempt now, if it can't. Unattended (`hidden`),
      * once its publisher (`targetBase`) is known: that publisher's check
@@ -651,7 +655,7 @@ export class LibraryAccess {
         if (link === null) return { status: 'failed', reason: 'no_pdf', host: null, detail: 'no_direct_link' };
         // An earlier hand-off may have stalled. Let the user try this paper in the window.
         if (hidden && link?.site && this.notSetUp.has(link.site)) return { status: 'failed', reason: 'needs_check', host: null, detail: 'not_set_up' };
-        const signingIn = this.signInHolds.size > 0 || this.activity?.step === 'sign_in';
+        const signingIn = this.signInHolds.size > 0 || this.samlSignInActive();
         const pending = link && this.signInSites.has(sessionKey(link));
         if (this.libraryState === 'needs_sign_in' || (hidden && (signingIn || pending))) {
             return { status: 'failed', reason: 'needs_sign_in', host: null };
@@ -763,8 +767,7 @@ export class LibraryAccess {
             const onStep = (step: LibraryStep, details: LibraryStepDetails) => {
                 if (!this.activity || session !== this.session) return;
                 this.activity = { ...this.activity, step, since: this.deps.now(), host: details.host ?? this.activity.host, link: details.link };
-                // A per-paper sign-in can hold the window for minutes. Release imports already in line.
-                if (step === 'sign_in') this.endWaiting('needs_sign_in');
+                if (this.samlSignInActive()) this.endWaiting('needs_sign_in');
                 this.publish();
             };
             const attempt = (url: string, next?: string) => browse({

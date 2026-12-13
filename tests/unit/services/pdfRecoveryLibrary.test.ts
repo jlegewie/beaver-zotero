@@ -819,6 +819,39 @@ describe('LibraryAccess', () => {
         expect(attempts.map((a) => a.at)).toEqual([0, 0]);
     });
 
+    it.each([
+        { kind: 'openathens', prefix: PREFIX },
+        { kind: 'ezproxy', prefix: 'https://ezproxy.lib.example.edu/login?url=' },
+    ] as const)('keeps imports queued before and during a $kind sign-in handoff in the window', async ({ kind, prefix }) => {
+        const { library, attempts, setConfig } = setup();
+        setConfig({ kind, prefix, name: 'Example Library', confirmed: true });
+        await library.fetch(ref('warm'), fetchOptions({ doi: '10.1000/warm' }));
+        expect(library.state()).toBe('live');
+
+        let step!: LibraryAttemptInput['onStep'];
+        let finish!: () => void;
+        const running = library.exclusive(() => library.attemptHere(ref('A'), clickOptions(), ({ onStep }) =>
+            new Promise<LibraryAttemptResult>((resolve) => {
+                step = onStep;
+                finish = () => resolve({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' });
+            })));
+        const before = library.fetch(ref('B'), fetchOptions({ doi: '10.1000/b' }));
+        await flush();
+        expect(library.snapshot().waiting).toEqual(['1-B']);
+        step('sign_in', { host: null });
+        const during = library.fetch(ref('C'), fetchOptions({ doi: '10.1000/c' }));
+        await flush();
+        expect(library.snapshot().waiting).toEqual(['1-B', '1-C']);
+        expect(attempts).toHaveLength(1);
+
+        step('opening', { host: 'www.publisher.com' });
+        finish();
+        const results = await Promise.all([running, before, during]);
+        expect(results.map((result) => result.status)).toEqual(['pdf', 'pdf', 'pdf']);
+        expect(attempts.map((attempt) => attempt.doi)).toEqual(['10.1000/warm', '10.1000/b', '10.1000/c']);
+        expect(library.snapshot().outcomes).toMatchObject({ '1-B': 'added', '1-C': 'added' });
+    });
+
     it('ends every waiting paper when an attempt reaches the sign-in, and refuses new ones', async () => {
         const { library, setRespond, attempts } = setup();
         setRespond(async () => ({ status: 'failed', reason: 'needs_sign_in', host: null }));
