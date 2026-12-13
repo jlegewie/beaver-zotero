@@ -24,6 +24,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
 import { post } from '../helpers/zoteroHttpClient';
+import { createNote, deleteNote } from './helpers/noteTestClient';
 
 const ENABLED = process.env.BEAVER_LIVE_AGENT_RUNS === '1';
 const RUN_TIMEOUT_MS = 240_000;
@@ -172,6 +173,18 @@ async function sendAndWaitForText(text: string, minChars = 120): Promise<string>
     return runId;
 }
 
+/** A deferred drop belongs to one chat's transport. Create that chat before arming it. */
+async function sendWithDrop(text: string, when: 'during_next_read' | 'after_next_write', badToken = false): Promise<string> {
+    const chat = await call('new-thread');
+    expect(chat.ok, chat.error).toBe(true);
+    const armed = await call('chat-drop-connection', { when, badToken });
+    expect(armed.ok, armed.error).toBe(true);
+    const sent = await call('chat-send', { text, waitForDone: false }, 60_000);
+    expect(sent.ok, sent.error).toBe(true);
+    const running = await waitFor('the run to start', ids, (state) => state.activeRunId !== null);
+    return running.activeRunId!;
+}
+
 /** Ask for a collection that needs approval; returns the run and the approval. */
 async function proposeCollection(name: string): Promise<{ runId: string; actionId: string }> {
     const sent = await call<Ids>('chat-send', {
@@ -233,17 +246,15 @@ describe.sequential('run reattach after a short drop', () => {
         expect(normalized(savedRun.text).length).toBeGreaterThan(400);
     }, RUN_TIMEOUT_MS * 2);
 
-    it('answers a read request re-sent after the reattach from memory', async () => {
-        const armed = await call<{ ok: boolean }>('chat-drop-connection', { when: 'during_next_read' });
-        expect(armed.ok).toBe(true);
-        const sent = await call<Ids>('chat-send', {
-            text: 'Search my library for items about "science" and tell me in one sentence how many you found.',
-            newThread: true,
-            waitForDone: false,
-        }, 60_000);
-        expect(sent.ok, sent.error).toBe(true);
-        const running = await waitFor('the run to start', ids, (state) => state.activeRunId !== null);
-        const runId = running.activeRunId!;
+    it('answers a read request re-sent after the reattach from memory', async (ctx) => {
+        const marker = `cedar-${Date.now()}`;
+        const note = await createNote({ title: 'Reattach read fixture', html: `<p>Code: ${marker}</p>` });
+        expect(note.zotero_key, note.error).toBeTruthy();
+        ctx.onTestFinished(() => deleteNote(note.library_id, note.zotero_key));
+        const runId = await sendWithDrop(
+            `Use read_note on Zotero note u-${note.zotero_key} and reply only with the exact code in its body.`,
+            'during_next_read',
+        );
 
         const settled = await waitUntilQuiet();
         const local = await snapshot();
@@ -256,6 +267,7 @@ describe.sequential('run reattach after a short drop', () => {
         const saved = await serverRuns(settled.threadId!);
         const savedRun = runOf(saved, runId);
         expect(savedRun.status).toBe('completed');
+        expect(savedRun.text).toContain(marker);
         // Every tool call got exactly one answer.
         for (const toolCall of savedRun.toolCalls) {
             expect(savedRun.toolReturns.filter((id) => id === toolCall.id)).toHaveLength(1);
@@ -450,16 +462,11 @@ describe.sequential('a write applied whose result was lost with a refused reatta
 describe.sequential('a write applied without asking whose result was lost with a refused reattach', () => {
     it('records the auto-applied note and does not create it again on Continue', async () => {
         const marker = `reattach-note-${Date.now()}`;
-        await call('chat-drop-connection', { when: 'after_next_write', badToken: true });
         // create_note applies without asking by default.
-        const sent = await call<Ids>('chat-send', {
-            text: `Create a standalone note titled "${marker}" with the text "hello". Do nothing else.`,
-            newThread: true,
-            waitForDone: false,
-        }, 60_000);
-        expect(sent.ok, sent.error).toBe(true);
-        const running = await waitFor('the run to start', ids, (state) => state.activeRunId !== null);
-        const runId = running.activeRunId!;
+        const runId = await sendWithDrop(
+            `Create a standalone note titled "${marker}" with the text "hello". Do nothing else.`,
+            'after_next_write', true,
+        );
 
         const recorded = await waitFor('the write to be recorded', snapshot, (snap) =>
             eventsFor(snap, runId).includes('undelivered_actions'), 120_000);

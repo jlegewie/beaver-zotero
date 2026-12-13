@@ -11,8 +11,7 @@ import { getFeatureCreditTask, type FeatureTaskDefinition } from '../constants/f
  * Whether an attached paper has a file Beaver can annotate (a PDF, EPUB or
  * snapshot), from the readability check the chat input runs on attachments.
  * `none`: no such file; `unreadable`: none of its files has text Beaver can read;
- * `scan`: a PDF whose text Beaver reads through OCR, with no text layer of its
- * own for a highlight to attach to.
+ * `scan`: a scanned PDF OCR doesn't read, whose pages Beaver can only view.
  */
 export type DocumentStatus = 'readable' | 'checking' | 'scan' | 'unreadable' | 'none';
 
@@ -67,7 +66,7 @@ export function pdfSource(papers: AttachedPaper[]): PdfSource {
     if (count('scan') > 0 && count('unreadable') === 0) {
         return {
             state: 'missing',
-            text: `${label} ${many ? 'are scans' : 'is a scan'} with no text to highlight. ${FIND_ANOTHER}`,
+            text: `${label} ${many ? 'are scans' : 'is a scan'}, so Beaver can't highlight ${many ? 'them' : 'it'}. ${FIND_ANOTHER}`,
         };
     }
     const noFile = count('none') === papers.length;

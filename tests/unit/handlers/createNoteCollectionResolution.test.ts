@@ -175,6 +175,10 @@ it('saves the note unfiled when an approved membership was deleted', async () =>
 });
 
 import { checkNoteMarkdownCitations, renderNoteMarkdown } from '../../../src/services/agentDataProvider/actions/noteCitationRendering';
+import { preloadNotePageLabels } from '../../../src/utils/noteCitationExpand';
+import { getLatestNoteHtml } from '../../../src/utils/noteEditorIO';
+import { getOrSimplify } from '../../../src/utils/noteHtmlSimplifier';
+import { lookupZoteroReferences } from '../../../src/services/agentDataProvider/lookupZoteroReferences';
 
 describe('create_note citations', () => {
     const deadline = () => ({ signal: new AbortController().signal, timeoutSeconds: 60, startTime: Date.now() });
@@ -217,5 +221,45 @@ describe('create_note citations', () => {
             operation: {} } as any, deadline());
 
         expect(result).toMatchObject({ success: true, result_data: { warnings: ['saved without a locator'] } });
+    });
+
+    describe('read-back after saving', () => {
+        const execute = async (extra: Record<string, unknown>) => {
+            (Zotero as any).Item = function () { return { setNote: vi.fn(), saveTx, addToCollection: vi.fn(), libraryID: 1, key: 'NOTEKEY1' }; };
+            vi.mocked(getLatestNoteHtml).mockReturnValue('<h1>Note</h1>');
+            vi.mocked(preloadNotePageLabels).mockResolvedValue(new Map() as any);
+            vi.mocked(getOrSimplify).mockReturnValue({ simplified: '<simplified/>' } as any);
+            vi.mocked(lookupZoteroReferences).mockResolvedValue({ items: [], attachments: [], notes: [], errors: [] } as any);
+            const prepared = await validate({ content: 'Claim <citation att_id="1-ITEM0001"/>' });
+            return executeCreateNoteAction({ request_id: 'r',
+                action_data: { ...prepared.normalized_action_data, ...extra }, operation: {} } as any, deadline());
+        };
+        const saveTx = vi.fn();
+        beforeEach(() => {
+            saveTx.mockClear();
+            vi.mocked(getLatestNoteHtml).mockClear();
+            vi.mocked(getOrSimplify).mockClear();
+            vi.mocked(lookupZoteroReferences).mockClear();
+        });
+
+        it('skips the note and citation read-back when the backend sends read_back: false', async () => {
+            const result = await execute({ read_back: false });
+
+            expect(result).toMatchObject({ success: true });
+            expect(saveTx).toHaveBeenCalledOnce();
+            expect(getLatestNoteHtml).not.toHaveBeenCalled();
+            expect(getOrSimplify).not.toHaveBeenCalled();
+            expect(lookupZoteroReferences).not.toHaveBeenCalled();
+            expect(result.result_data).not.toHaveProperty('note_content');
+            expect(result.result_data).not.toHaveProperty('cited_items_data');
+        });
+
+        it('reads the note and its citations back when the backend omits read_back', async () => {
+            const result = await execute({});
+
+            expect(getOrSimplify).toHaveBeenCalledOnce();
+            expect(lookupZoteroReferences).toHaveBeenCalledOnce();
+            expect(result.result_data).toMatchObject({ note_content: '<simplified/>', cited_items_data: { items: [], attachments: [] } });
+        });
     });
 });

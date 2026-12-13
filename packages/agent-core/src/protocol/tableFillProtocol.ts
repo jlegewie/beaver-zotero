@@ -24,6 +24,8 @@ export interface TableFillPricing {
     document: number;
     /** A row answered from its title and abstract. */
     title_abstract: number;
+    /** Backend accepts compact structured document payloads. */
+    supports_compact_payload?: boolean;
 }
 
 /** The kinds of document a row is read from. */

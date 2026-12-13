@@ -9,6 +9,7 @@ import {
     RECONNECT_ESCALATE_AFTER_MS,
     RECONNECT_SHOW_AFTER_MS,
     msUntilReconnectPhaseChange,
+    ocrWaitLabel,
     reconnectPhase,
     runStatusText,
     stillReconnectingText,
@@ -186,5 +187,14 @@ describe('a reattach after a lost connection', () => {
     it('shows a connect retry at once and never escalates it', () => {
         expect(reconnectPhase(reconnect(2), 0)).toBe('reconnecting');
         expect(msUntilReconnectPhaseChange(reconnect(2), 0)).toBeNull();
+    });
+});
+
+describe('ocrWaitLabel', () => {
+    it('names one scan or counts several, and takes the wait counter like any label', () => {
+        expect(ocrWaitLabel(1)).toBe('Reading a scanned PDF with OCR');
+        expect(ocrWaitLabel(3)).toBe('Reading 3 scanned PDFs with OCR');
+        expect(runStatusText({ reconnect: null, backendRetry: null, idleLabel: ocrWaitLabel(1), elapsedSeconds: 12 }))
+            .toBe('Reading a scanned PDF with OCR · 12s');
     });
 });

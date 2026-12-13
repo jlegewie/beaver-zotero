@@ -19,6 +19,7 @@ import {
 } from '../../src/utils/libraryIdentity';
 import { getBeaverFooterAppendPoint } from '../../src/utils/noteEditFooter';
 import { isAttachmentOnServer } from '../../src/utils/webAPI';
+import { willDownloadOnRead } from '../../src/services/documentExtraction/fileDownload';
 import { getSelectedCollection } from '../../src/utils/zoteroSelection';
 import { safeFileExists } from '../../src/utils/zoteroUtils';
 import { userIdAtom } from '../atoms/auth';
@@ -141,7 +142,7 @@ export async function isValidZoteroItem(item: Zotero.Item): Promise<{valid: bool
 
         
         // (c) Check if file exists locally or on server
-        if (!(await safeFileExists(item)) && !isAttachmentOnServer(item)) {
+        if (!(await safeFileExists(item)) && !isAttachmentOnServer(item) && !willDownloadOnRead(item)) {
             return {valid: false, error: "File unavailable locally and on server"};
         }
 

@@ -27,14 +27,48 @@ read snapshots and subscribe to that plugin-owned source, releasing subscription
 unmounted. Manual imports carry guarded completion callbacks and explicit thread/action
 identities; completion can outlive a run but cannot cross account replacement or window closure.
 
-Closing a window cancels that owner's waiting jobs. An executing job retains the
+Closing a window cancels that window's waiting jobs. A chat run's operations are owned
+by its session (`run:<sessionId>`), not by a window: they go on when windows close, and
+stop, account revocation and shutdown cancel them. When an account or library-scope
+change stops a session's runs while its chat stays open, the session takes a new owner
+(`run:<sessionId>:<n>`): what was queued or captured for the stopped runs stays
+cancelled, and the chat's next runs write as before. An executing job retains the
 queue and its sync-pause token until its actual work settles. Timeouts and cancellation
-must not race a still-running save and release the lock early. Plugin disposal closes
-admission and awaits active work before disposing shared resources.
+must not race a still-running save and release the lock early. Plugin disposal and a quit
+close admission and await active work for a bounded time (`endRuns` in `src/hooks.ts`)
+before disposing shared resources; the account is disposed only after.
 
-`syncPause` owns independent tokens for chat runs and executing mutations. Window
-cleanup releases only that window's chat tokens. Safety timers cannot release an
-active mutation's token.
+A chat's agent actions belong to its run session (`src/services/agentRuns/chatAgentActions.ts`).
+Apply, Undo, Reject and a merge refresh run as operations of that session
+(`src/services/agentRuns/agentActionOperations.ts`): the window that starts one passes data
+(the merge choices it reviewed, an item's target, its citation mappings), and the
+operation writes the library and records the result in the plugin realm. Every surface
+that applies, undoes or rejects an action goes through them; the only write a window
+makes is the one the older per-annotation types need from its PDF reader, which the
+operation asks of the window that pressed Apply (`RunHost.writeAnnotations`) while it
+holds the actions, and then records as any other. Its writes are
+owned by that window, so a write still queued when the window closes is cancelled and the
+action stays as it was; a write that started settles and is recorded. While an operation
+runs, the session holds the action's id: another Apply, Undo or Reject, from any window,
+leaves it alone, every window shows it in progress, and the session does not end before the
+operation does. None starts once the instance shuts down, or while a retry of the chat commits;
+a retry or edited message that would remove a run with an action in progress is refused, in
+the window that pressed it, before anything changes. An operation closes a note preview
+opened for one of its actions in every window that shows the chat. An Apply whose result
+the server never answered for (network failure, timeout, server error) or answered without
+recording anything is kept with the run writes' unrecorded results (`unrecordedResults.ts`),
+when the action still waited for its record. An undo that would overwrite
+fields the user changed since asks in the window that pressed Undo; with that window gone,
+the fields stay as the user has them.
+
+`syncPause` owns independent tokens for chat runs and executing mutations. A run's
+token is released once its run is no longer pending, and when its session ends; window
+cleanup releases only that window's own tokens. A token whose owner has not renewed
+it for five minutes lapses, a stuck write's too, so sync is never held by a bug for
+longer. While any token is held, no Zotero sync starts; a sync that waited starts as
+soon as the last token is released. Beaver holds sync only through
+`Zotero.Sync.Runner.delayIndefinite` and never touches Zotero's auto-sync timer or
+`delaySync` (`src/services/syncPause.ts` explains why).
 
 `notePreviews` claims individual editor instances. A write awaits restoration of all
 previews for its target note before reading live editor state; another editor's preview

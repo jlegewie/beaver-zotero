@@ -33,6 +33,7 @@ export const DEFAULT_DEFERRED_TOOL_GROUPS: Record<string, string> = {
     delete_annotations: 'annotation_deletion',
     create_item: 'create_items',
     import_item: 'create_items',
+    create_parent_item: 'create_items',
     create_items: 'create_items',
 };
 

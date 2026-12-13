@@ -47,6 +47,8 @@ export interface AccountSnapshot {
     data: ProfileResponse | null;
     libraries: ZoteroLibrary[];
     scopeReady: boolean;
+    /** Additional local restrictions for dev fixtures. Never part of the saved profile. */
+    testExcludedLibraryIds?: number[];
     migrating: boolean;
     /**
      * Set while the saved session is still being restored and the first
@@ -130,13 +132,6 @@ export class InstanceAccount {
     private commands: Promise<unknown> = Promise.resolve();
     private pendingAuth = 0;
     private settingsPending: number | null = null;
-    /**
-     * Development only: the exclusion set the live-test harness put in place,
-     * for the account generation it was set under. Profile reads keep it until
-     * the harness drops it or the user saves exclusions; otherwise a background
-     * lane that the cleared set re-enables would reload the saved set mid-run.
-     */
-    private testExclusions: { generation: number; entries: ExcludedLibrary[] } | null = null;
     private nextSettingsOperation = 0;
     private signedOut = false;
     private tokenRefresh?: Promise<any>;
@@ -458,10 +453,29 @@ export class InstanceAccount {
     }
     setCloudConsent(accepted: boolean, generation: number): void {
         if (this.disposed || generation !== this.snapshot.generation || !this.snapshot.session) return;
-        const profile = this.snapshot.data?.profile;
-        if (!profile?.has_ocr_access && !profile?.has_search_index_access) return;
+        if (!this.snapshot.data?.profile?.has_search_index_access) return;
         writeCloudConsent(this.snapshot.session.user.id, accepted);
         this.publish();
+    }
+
+    /** Only pause work that would otherwise be allowed by the saved profile. */
+    get testPausedLibraryIds(): number[] | undefined {
+        const ids = this.snapshot.testExcludedLibraryIds;
+        if (!ids) return undefined;
+        const allowed = this.savedSearchableLibraryIds();
+        return ids.filter(id => allowed.includes(id));
+    }
+
+    private savedSearchableLibraryIds(): number[] {
+        if (!this.snapshot.scopeReady || !this.snapshot.session) return [];
+        const excluded = new Set(
+            (this.snapshot.data?.profile.excluded_libraries ?? []).map((entry) =>
+                entry.type === "group" ? `group:${entry.group_id}` : "user",
+            ),
+        );
+        return this.snapshot.libraries
+            .filter(lib => !excluded.has(lib.is_group ? `group:${lib.group_id}` : "user"))
+            .map(lib => lib.library_id);
     }
 
     private publishAccess(): void {
@@ -469,40 +483,33 @@ export class InstanceAccount {
         if (!beaver) return;
         const profile = this.snapshot.data?.profile;
         const previousSearchAccess = beaver.hasSearchIndexAccess;
-        const excluded = new Set(
-            (profile?.excluded_libraries ?? []).map((entry) =>
-                entry.type === "group" ? `group:${entry.group_id}` : "user",
-            ),
-        );
         const previous = JSON.stringify([
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
-            beaver.hasOcrAccess,
+            beaver.hasOcrEntitlement,
+            beaver.ocrConsented,
+            beaver.ocrMaxPages,
             beaver.hasSearchIndexAccess,
         ]);
         const previouslySearchable = beaver.searchableLibraryIds ?? [];
-        beaver.searchableLibraryIds =
-            this.snapshot.scopeReady && this.snapshot.session
-                ? this.snapshot.libraries
-                      .filter(
-                          (lib) =>
-                              !excluded.has(
-                                  lib.is_group
-                                      ? `group:${lib.group_id}`
-                                      : "user",
-                              ),
-                      )
-                      .map((lib) => lib.library_id)
-                : [];
+        beaver.searchableLibraryIds = this.savedSearchableLibraryIds()
+            .filter(id => !this.snapshot.testExcludedLibraryIds?.includes(id));
         const consent = readCloudConsent(this.snapshot.session?.user.id);
         this.snapshot.cloudConsent = consent;
         const accepted = consent === "accepted";
-        if (accepted && (profile?.has_ocr_access || profile?.has_search_index_access)
+        if (accepted && profile?.has_search_index_access
             && getPref("backgroundProcessingEnabled") !== true) {
             setPref("backgroundProcessingEnabled", true);
         }
-        beaver.hasOcrAccess =
-            accepted && !!this.snapshot.session && !!profile?.has_ocr_access;
+        // OCR runs only when a read needs it. The backend offers it with a page
+        // limit for every user (`ocr`), grants it with `ocr.included` and
+        // stores the OCR upload consent. Background OCR is off, so the
+        // cloud-preparation consent has no part.
+        const ocr = this.snapshot.session ? (profile?.ocr ?? null) : null;
+        beaver.hasOcrEntitlement = ocr?.included === true;
+        beaver.ocrConsented = beaver.hasOcrEntitlement && profile?.ocr_consent === "accepted";
+        beaver.ocrMaxPages = ocr?.max_pages ?? null;
+        beaver.hasOcrAccess = false;
         beaver.hasSearchIndexAccess =
             accepted && !!this.snapshot.session && !!profile?.has_search_index_access;
         beaver.libraryScopeInitialized =
@@ -514,7 +521,9 @@ export class InstanceAccount {
         const next = JSON.stringify([
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
-            beaver.hasOcrAccess,
+            beaver.hasOcrEntitlement,
+            beaver.ocrConsented,
+            beaver.ocrMaxPages,
             beaver.hasSearchIndexAccess,
         ]);
         if (previous !== next) {
@@ -534,6 +543,7 @@ export class InstanceAccount {
         this.snapshot = {
             ...this.snapshot,
             generation: this.snapshot.generation + 1,
+            testExcludedLibraryIds: undefined,
             session: null,
             data: null,
             libraries: [],
@@ -763,8 +773,6 @@ export class InstanceAccount {
                 if (data.profile.user_id !== this.snapshot.session?.user.id)
                     throw new Error("Profile identity mismatch");
                 this.snapshot.data = copy(data);
-                if (this.testExclusions?.generation === generation)
-                    this.snapshot.data.profile.excluded_libraries = copy(this.testExclusions.entries);
                 this.snapshot.libraries = copy(libraries);
                 this.snapshot.scopeReady = true;
                 this.snapshot.status = { kind: "ok" };
@@ -834,6 +842,32 @@ export class InstanceAccount {
             () => !this.disposed && generation === this.snapshot.generation,
         );
     }
+    /**
+     * Record the OCR upload consent on the backend. It takes effect once the
+     * backend has stored it, since the backend checks it before any upload.
+     */
+    async updateOcrConsent(accepted: boolean): Promise<void> {
+        if (this.settingsPending !== null || !this.snapshot.data)
+            throw new Error(
+                "An account settings update is already pending or the profile is unavailable",
+            );
+        const operation = ++this.nextSettingsOperation;
+        this.settingsPending = operation;
+        const generation = this.snapshot.generation;
+        try {
+            await accountService.updateOcrConsent(accepted);
+            if (generation === this.snapshot.generation && this.snapshot.data) {
+                this.updateProfile(
+                    { ...this.snapshot.data.profile, ocr_consent: accepted ? "accepted" : "declined" },
+                    generation,
+                );
+            }
+        } finally {
+            if (this.settingsPending === operation) this.settingsPending = null;
+            if (generation === this.snapshot.generation)
+                void this.refresh(true);
+        }
+    }
     async updateExcludedLibraries(entries: ExcludedLibrary[]): Promise<void> {
         if (this.settingsPending !== null || !this.snapshot.data)
             throw new Error(
@@ -842,32 +876,32 @@ export class InstanceAccount {
         const operation = ++this.nextSettingsOperation;
         this.settingsPending = operation;
         const generation = this.snapshot.generation;
-        const previous = copy(
-            this.snapshot.data.profile.excluded_libraries ?? [],
-        );
         const next = copy(entries);
+        // Revoke immediately. Keep existing restrictions until the server
+        // confirms a grant, even if it saves the change but loses the reply.
+        const previous = this.snapshot.data.profile.excluded_libraries ?? [];
+        const retained = previous.filter(old => !next.some(entry =>
+            entry.type === old.type && (entry.type === "user" || entry.group_id === old.group_id),
+        ));
         this.updateProfile(
-            { ...this.snapshot.data.profile, excluded_libraries: next },
+            { ...this.snapshot.data.profile, excluded_libraries: [...next, ...retained] },
             generation,
         );
         try {
             await accountService.updateExcludedLibraries(next);
-            if (generation === this.snapshot.generation) this.testExclusions = null;
-        } catch (error) {
-            if (generation === this.snapshot.generation && this.snapshot.data) {
+            if (retained.length && generation === this.snapshot.generation && this.snapshot.data) {
                 this.updateProfile(
-                    {
-                        ...this.snapshot.data.profile,
-                        excluded_libraries: previous,
-                    },
+                    { ...this.snapshot.data.profile, excluded_libraries: next },
                     generation,
                 );
             }
-            throw error;
         } finally {
             if (this.settingsPending === operation) this.settingsPending = null;
-            if (generation === this.snapshot.generation)
+            if (generation === this.snapshot.generation) {
+                // A read started during the write cannot resolve an uncertain save.
+                ++this.mutationRevision;
                 void this.refresh(true);
+            }
         }
     }
     async updatePreference(
@@ -934,25 +968,13 @@ export class InstanceAccount {
         if (this.snapshot.status.kind !== "ok")
             throw new Error(this.snapshot.status.message);
     }
-    /** Development only: override the exclusion set until `clearExcludedLibrariesForTesting`. */
-    setExcludedLibrariesForTesting(entries: ExcludedLibrary[]): void {
+    /** Restrict the current account locally without editing its preferences. */
+    setExcludedLibrariesForTesting(ids: number[]): void {
         if (process.env.NODE_ENV !== "development" || !this.snapshot.data)
             throw new Error("Test access override unavailable");
-        this.testExclusions = { generation: this.snapshot.generation, entries: copy(entries) };
-        this.updateProfile(
-            {
-                ...this.snapshot.data.profile,
-                excluded_libraries: copy(entries),
-            },
-            this.snapshot.generation,
-        );
-    }
-    /** Development only: drop the test override and reload the saved profile. */
-    async clearExcludedLibrariesForTesting(): Promise<void> {
-        if (process.env.NODE_ENV !== "development")
-            throw new Error("Test access override unavailable");
-        this.testExclusions = null;
-        await this.invalidateProfile();
+        if (!ids.length && !this.snapshot.testExcludedLibraryIds) return;
+        this.snapshot.testExcludedLibraryIds = ids.length ? [...ids] : undefined;
+        this.publish();
     }
     /** Apply an account-matching profile update synchronously to every renderer. */
     private updateProfile(

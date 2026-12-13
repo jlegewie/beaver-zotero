@@ -9,7 +9,9 @@
  * translated (falling back to `fallback_item`); else a URL is web-translated
  * — or, when it is a PDF link, downloaded and recognized like an attached file
  * (`pdfLinkImport`); else `fallback_item` is used as-is (a file then attaches
- * to it); else a file is recognized. Every result
+ * to it); else a file is recognized. A file may be a standalone attachment in
+ * the target library (`libraryAttachment`), which the write moves under the
+ * item. Every result
  * is normalized through `fromJSON`/`toJSON`.
  *
  * Work is bounded: per-kind concurrency, a per-item cap, and the caller's
@@ -41,6 +43,7 @@ import type {
 import { logger } from '@beaver/agent-core/platform/logger';
 import { findExistingItems, WEB_CONTENT_ITEM_TYPES } from './duplicates';
 import { normalizeItemJson } from './itemJson';
+import { attachmentImportFile, findStandaloneAttachment } from './libraryAttachment';
 import { locateImportFile, recognizeFile, type LocatedFile } from './recognizeFile';
 import { translateIdentifier } from './resolveIdentifier';
 import { translateUrl, type UrlTranslation } from './resolveUrl';
@@ -198,7 +201,16 @@ async function resolveOne(
 
     let located: LocatedFile | undefined;
     let fileRef: ImportFileRef | undefined;
-    if (spec.file) {
+    /** Why a library attachment given alone cannot be identified (its file is not here). */
+    let unidentifiable: { code: string; message: string } | undefined;
+    if (spec.file?.attachment) {
+        const found = await findStandaloneAttachment(spec.file, libraryID);
+        if (!found.ok) return failed(spec.key, found.code, found.message);
+        const attachment = await attachmentImportFile(found.item, found.id);
+        fileRef = attachment.ref;
+        located = attachment.file ?? undefined;
+        unidentifiable = attachment.noFile;
+    } else if (spec.file) {
         const location = await locateImportFile(spec.file, { threadId: options.threadId });
         if (!location.ok) return failed(spec.key, location.code, location.message);
         located = location.file;
@@ -224,16 +236,16 @@ async function resolveOne(
         } else {
             return failed(spec.key, translation.code, translation.message, { file: fileRef });
         }
-    } else if (spec.url && urlNamesPdf(spec.url) && !located) {
+    } else if (spec.url && urlNamesPdf(spec.url) && !fileRef) {
         // A link whose path names a PDF goes straight to the download.
         resolution = await resolveFromPdfLink(spec, spec.url, libraryID, budget(PER_ITEM_MS.file), warnings, null);
     } else if (spec.url) {
         const translation = await translateUrl(spec.url, budget(PER_ITEM_MS.url));
-        if (!translation.ok && translation.code === 'file_download' && !located) {
+        if (!translation.ok && translation.code === 'file_download' && !fileRef) {
             // A repository link without `.pdf` (`…/bitstreams/<uuid>/content`) turned out to be a download.
             resolution = await resolveFromPdfLink(spec, spec.url, libraryID, itemBudget(PER_ITEM_MS.file), warnings, translation.message);
         } else if (translation.ok) {
-            resolution = fromPageTranslation(translation, spec, libraryID, warnings, !!located);
+            resolution = fromPageTranslation(translation, spec, libraryID, warnings, !!fileRef);
         } else if (spec.fallback_item) {
             warnings.push(`${FALLBACK_WARNINGS.page} (${translation.message}); ${fallbackNote(spec)}`);
             resolution = normalized(spec.fallback_item, libraryID, fallbackMethod(spec), undefined, warnings);
@@ -253,6 +265,8 @@ async function resolveOne(
         if ('item' in resolution && resolution.item) {
             fillFromFallback(resolution.item, undefined, resolution.recognizer_hints?.language);
         }
+    } else if (unidentifiable) {
+        return failed(spec.key, unidentifiable.code, unidentifiable.message, { file: fileRef });
     } else {
         return failed(spec.key, 'invalid_metadata', 'Nothing to resolve: pass an id, metadata or a file.');
     }

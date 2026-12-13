@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
 import { SMALL_PDF, NON_PDF } from '../helpers/fixtures';
 import { post } from '../helpers/zoteroHttpClient';
-import { getExcludedLibraries, setExcludedLibraries, restoreExcludedLibraries } from '../helpers/cacheInspector';
+import { setExcludedLibraries, resetExcludedLibraries } from '../helpers/cacheInspector';
 
 let available = false;
 let createdIds: string[] = [];
@@ -98,7 +98,6 @@ describe('MCP library and annotation tools', () => {
 
 describe('MCP excluded-library boundary', () => {
     it('hides excluded libraries and rejects annotation reads and both writes', async () => {
-        const original = await getExcludedLibraries();
         try {
             expect((await setExcludedLibraries([SMALL_PDF.library_id])).ok).toBe(true);
             const libraries = await call('list_libraries');
@@ -114,7 +113,7 @@ describe('MCP excluded-library boundary', () => {
                 expect(response.result.content[0].text).toMatch(/excluded|not searchable/i);
             }
         } finally {
-            expect((await restoreExcludedLibraries(original.excluded_libraries)).ok).toBe(true);
+            await resetExcludedLibraries();
         }
         expect((await call('find_annotations', { tag })).total_count).toBe(0);
     });

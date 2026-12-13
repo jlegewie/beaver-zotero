@@ -62,9 +62,9 @@ describe('setup card: the PDF to annotate', () => {
     it('does not take a scan, which Beaver can read but not highlight', () => {
         expect(pdfSource(withFiles('scan'))).toEqual({
             state: 'missing',
-            text: "Paper 1 is a scan with no text to highlight. Open another PDF, or type @ to add one.",
+            text: "Paper 1 is a scan, so Beaver can't highlight it. Open another PDF, or type @ to add one.",
         });
-        expect(pdfSource(withFiles('scan', 'scan')).text).toContain('2 papers are scans with no text to highlight');
+        expect(pdfSource(withFiles('scan', 'scan')).text).toContain("2 papers are scans, so Beaver can't highlight them");
         expect(pdfSource(withFiles('readable', 'scan')).text)
             .toBe('2 papers are attached. 1 paper without a readable PDF, EPUB or snapshot is skipped.');
     });

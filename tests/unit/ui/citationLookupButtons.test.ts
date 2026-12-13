@@ -15,7 +15,10 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/utils/findExistingReference', () => ({ findExistingReference: vi.fn() }));
 vi.mock('../../../react/utils/sourceUtils', () => ({ revealSource: vi.fn() }));
 vi.mock('../../../src/utils/zoteroUtils', () => ({ loadFullItemDataWithAllTypes: async () => {} }));
-vi.mock('../../../react/host/zotero/agentActionExecution', () => ({}));
+vi.mock('../../../react/host/zotero/agentActionExecution', async () => {
+    const { atom } = await import('jotai');
+    return { agentActionsInProgressAtom: atom(new Set()), applyAgentActionsAtom: atom(null) };
+});
 vi.mock('../../../react/utils/addItemActions', () => ({}));
 vi.mock('../../../react/utils/importItemActions', () => ({ importExternalReference: vi.fn() }));
 vi.mock('../../../react/utils/noteActions', () => ({}));
@@ -33,7 +36,7 @@ vi.mock('../../../react/atoms/ui', async () => {
 });
 vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
-    return { getPendingCreateItemActionBySourceIdAtom: atom(() => () => null), ackAgentActionsAtom: atom(null), setAgentActionsToErrorAtom: atom(null) };
+    return { getPendingCreateItemActionBySourceIdAtom: atom(() => () => null) };
 });
 
 const old = { source_id: 'W1', source: 'openalex', title: 'Original title', library_items: [] };

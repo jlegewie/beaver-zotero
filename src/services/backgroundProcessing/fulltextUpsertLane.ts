@@ -1,3 +1,4 @@
+import { canSendIndexCleanup } from "../libraryScope";
 import { FulltextUpsertExecutor } from "../backgroundQueue/fulltextUpsertExecutor";
 import { UNTAG_BATCH_MAX_REFS } from "../backgroundQueue/untagBatcher";
 import { searchIndexApiClient } from "../searchIndex/searchIndexApiClient";
@@ -65,7 +66,7 @@ export function startFulltextUpsertLane(
         "fulltext_untag",
     );
     if (hasAccess) dispatcher.registerExecutor(executor, indexLaneCapacity());
-    dispatcher.registerExecutor(untagExecutor, { ...UNTAG_LANE_CAPACITY, survivesLibraryExclusion: true });
+    dispatcher.registerExecutor(untagExecutor, UNTAG_LANE_CAPACITY);
     let sweeping = false;
     let sweep: Promise<void> | undefined;
     let restoration: Promise<unknown> | undefined;
@@ -85,8 +86,10 @@ export function startFulltextUpsertLane(
     const restoreCleanup = () => {
         const db = Zotero.Beaver?.db;
         if (!db || cancelled || restoration) return;
-        const accountId = Zotero.Beaver?.account?.getSnapshot().session?.user.id;
-        restoration = (accountId ? db.restoreIndexCleanup(accountId) : Promise.resolve(0))
+        const snapshot = Zotero.Beaver?.account?.getSnapshot();
+        const accountId = snapshot?.session?.user.id;
+        restoration = (accountId ? db.restoreIndexCleanup(accountId,
+            job => canSendIndexCleanup(job, snapshot)) : Promise.resolve(0))
             .then((count) => {
                 if (count > 0) Zotero.Beaver?.backgroundExtractor?.notify();
             })

@@ -50,7 +50,8 @@ export interface ItemRowView {
      */
     attachment_label?: string | null;
     /**
-     * Zotero item type: "journalArticle", "book", "attachment", "note", ...
+     * Zotero item type: "journalArticle", "book", "attachment", "note", ...,
+     * or "table" for a Beaver table (a standalone snapshot opened in its table view).
      * Optional: some tools can't resolve it → the frontend falls back to a
      * generic icon via `itemTypeToIconName(undefined, ...)`.
      */

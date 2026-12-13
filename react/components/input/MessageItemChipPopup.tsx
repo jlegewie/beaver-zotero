@@ -7,6 +7,7 @@ import type { AttachmentInfo, ContentKind } from '@beaver/agent-core/extract/doc
 import {
     toReadabilityInfo,
     attachmentIssueLabel,
+    attachmentIssueDetail,
     summarizeRegularItemReadability,
 } from '../../utils/attachmentReadabilityCopy';
 
@@ -154,12 +155,12 @@ function readabilityStatus(
             if (!getValidation) return null;
             const infos = safeChildAttachments(item).map((a) => toReadabilityInfo(getValidation(a)));
             const summary = summarizeRegularItemReadability(infos);
-            return summary.label ? { label: summary.label } : null;
+            return summary.label ? { label: summary.label, detail: summary.detail } : null;
         }
         if (item.isAttachment()) {
             const info = toReadabilityInfo(validation);
             if (info.state === 'checking' || info.state === 'readable') return null;
-            return { label: attachmentIssueLabel(info) };
+            return { label: attachmentIssueLabel(info), detail: attachmentIssueDetail(info) };
         }
     } catch {
         return null;

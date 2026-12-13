@@ -12,7 +12,11 @@ import {
  * presence service, with transport mocked by the test.
  */
 export function createThreadStore(repository = new ThreadRepository(), presence = new ThreadPresence()) {
-    const store = createJotaiStore();
+    return withThreads(createJotaiStore(), repository, presence);
+}
+
+/** `store` as a renderer projection of a real instance repository and presence service. */
+export function withThreads<S extends ReturnType<typeof createJotaiStore>>(store: S, repository = new ThreadRepository(), presence = new ThreadPresence()): S {
     (Zotero as any).Beaver = { ...(Zotero as any).Beaver, threads: repository, presence };
     repository.subscribe((snapshot) => {
         store.set(threadEntitiesAtom, snapshot.entities);

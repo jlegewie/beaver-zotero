@@ -1,3 +1,4 @@
+import { resetExcludedLibraries, setExcludedLibraries } from "../helpers/cacheInspector";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { post } from "../helpers/zoteroHttpClient";
 import {
@@ -44,16 +45,10 @@ describe.runIf(process.env.BEAVER_MULTI_WINDOW_TEST === "1")(
         });
         it("revokes library access in every renderer synchronously and restores it", async () => {
             const targets = await windows();
-            const before = await post<any>("/beaver/test/excluded-libraries", {
-                action: "get",
-            });
             const first = await projection(targets[0].id);
             expect(first.scope.length).toBeGreaterThan(0);
             try {
-                await post("/beaver/test/excluded-libraries", {
-                    action: "set",
-                    exclude_library_ids: first.scope,
-                });
+                expect((await setExcludedLibraries(first.scope)).ok).toBe(true);
                 for (const target of targets) {
                     const current = await projection(target.id);
                     expect(current.scope).toEqual([]);
@@ -61,10 +56,7 @@ describe.runIf(process.env.BEAVER_MULTI_WINDOW_TEST === "1")(
                     expect(current.revision).toBeGreaterThan(first.revision);
                 }
             } finally {
-                await post("/beaver/test/excluded-libraries", {
-                    action: "set",
-                    excluded_libraries: before.excluded_libraries,
-                });
+                await resetExcludedLibraries();
             }
             for (const target of targets)
                 expect((await projection(target.id)).scope).toEqual(

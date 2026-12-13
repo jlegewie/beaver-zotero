@@ -34,28 +34,25 @@ suites at once; both are handled for you, but new tests need to respect them.
 
 ### Excluded libraries
 
-Beaver's excluded-libraries set is a **user preference stored on the account
-profile**, so every instance that logs in inherits it — including a freshly
-cloned worktree profile. The fixtures assume every local library is readable, so
-an exclusion set in Beaver Preferences shows up as a spray of `library_excluded`
-failures in unrelated suites (group-library tests, or every note test when the
-user library is excluded). A suite that excludes a library and then fails before
-its own teardown poisons every file after it in the same way.
+Live and integration suites respect **saved account exclusions** throughout
+each run. Use a disposable instance with sync off, a dedicated test account and
+synthetic fixtures. Set `ZOTERO_HTTP_PORT` to that instance's port. Run one
+suite at a time per instance. A cloned profile can still share account settings.
 
-`vitest.live.config.ts` and `vitest.integration.config.ts` therefore wire two
-hooks (see `helpers/liveExclusions.ts`):
-
-- **`globalSetup`** (`helpers/liveGlobalSetup.ts`) captures the excluded set once
-  per run, clears it, and restores it in teardown. It prints a `[live-setup]`
-  notice naming what it re-enabled.
-- **`setupFiles`** (`helpers/liveSetupFile.ts`) re-clears at the start of every
-  test file, so a leak stays contained to the file that produced it.
-
-Both write through `/beaver/test/excluded-libraries`, which mutates the
-in-memory profile only — nothing reaches the backend, and a run that dies before
-teardown is undone by restarting Zotero. A suite that tests exclusion behavior
-(`libraryExclusion`, `readerContextTracking`) still captures and restores its own
-set; it just starts from a normalized one.
+- Check `(await getExcludedLibraries()).searchable_library_ids`
+  before relying on a readable fixture. If a test needs broader access, provide
+  the fixture in an allowed library on an isolated account or skip that case
+  with the missing prerequisite. Never clear the account's preferences.
+- To test denial, use `setExcludedLibraries([fixtureLibraryId])` from
+  `helpers/cacheInspector.ts` and assert that it succeeded. This replaces only
+  the extra test restrictions. Use `await resetExcludedLibraries()` in
+  `finally` or `afterEach`, including when setup or assertions fail. Reset
+  follows the latest saved preferences without a profile request.
+- Global and per-file hooks check for abandoned restrictions before and after
+  tests. An unverified reset or an outdated development endpoint fails the
+  check. Restart the disposable instance and load the current build before
+  retrying. Test background requests against a loopback recorder, including
+  gzip bodies, delays during authentication and retries.
 
 ### The background queue's idle gate
 

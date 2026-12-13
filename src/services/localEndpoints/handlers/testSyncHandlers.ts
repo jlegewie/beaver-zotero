@@ -3,16 +3,15 @@
  *
  * Drives the real `src/services/syncPause` functions against the running
  * Zotero's `Zotero.Sync.Runner`, so live tests can confirm what unit tests can
- * only mock: that the runner APIs the module depends on exist (`delayIndefinite`
- * for the hard sync hold, plus `delaySync` / `clearSyncTimeout` / `setSyncTimeout`
- * for suppressing the auto-sync spinner), and that the pause/resume round-trip
- * works against the real runner.
+ * only mock: that the runner API the module depends on exists (`delayIndefinite`,
+ * the sync hold), and that the pause/resume round-trip works against the real
+ * runner.
  *
  * Registered in `useHttpEndpoints.ts` under `/beaver/test/sync-pause`.
  *
  * Calls the plugin-owned service used by all renderers and library mutations.
- * Callers must release their diagnostic pause after testing. Explicit resume
- * does not reschedule sync; the scheduled-resume action uses production behavior.
+ * Callers must release their diagnostic pause after testing (`resume` releases
+ * at once; `schedule-resume` goes through the production debounce).
  */
 
 import {
@@ -47,6 +46,7 @@ function snapshot() {
             syncInProgress: typeof runner?.syncInProgress === 'boolean' ? runner.syncInProgress : null,
         },
         paused: isSyncPaused(),
+        hold: service?.getState?.() ?? null,
         releaseDebounceMs: RELEASE_DEBOUNCE_MS,
         safetyIdleMs: SAFETY_IDLE_MS,
         instanceServiceRegistered: typeof service?.releaseOwnerRuns === 'function'
@@ -72,22 +72,18 @@ export async function handleTestSyncPauseHttpRequest(request: any) {
             break;
         case 'probe-runner': {
             // Exercise the raw Zotero API the module depends on, independent of
-            // module state: acquire a delay and immediately release it. Does not
-            // touch the module's held pause, so `snapshot().paused` is unchanged.
+            // module state: acquire an indefinite hold and release it at once.
+            // Leaves the module's own hold alone.
             const runner = typeof Zotero !== 'undefined' ? (Zotero as any).Sync?.Runner : null;
             const probe: {
                 delayIndefiniteAvailable: boolean;
                 resolveType: string | null;
                 roundTripOk: boolean;
-                // The spinner-suppression APIs the fix depends on. Exercised with
-                // no-op arguments so the probe never starts a real sync.
-                suppressionApisOk: boolean;
                 error?: string;
             } = {
                 delayIndefiniteAvailable: typeof runner?.delayIndefinite === 'function',
                 resolveType: null,
                 roundTripOk: false,
-                suppressionApisOk: false,
             };
             try {
                 const resolve = runner.delayIndefinite();
@@ -95,13 +91,6 @@ export async function handleTestSyncPauseHttpRequest(request: any) {
                 if (typeof resolve === 'function') {
                     resolve();
                     probe.roundTripOk = true;
-                }
-                // delaySync(0) clears the window; clearSyncTimeout() cancels any
-                // pending auto-sync timer. Neither initiates a sync.
-                if (typeof runner.delaySync === 'function' && typeof runner.clearSyncTimeout === 'function') {
-                    runner.delaySync(0);
-                    runner.clearSyncTimeout();
-                    probe.suppressionApisOk = typeof runner.setSyncTimeout === 'function';
                 }
             } catch (err) {
                 probe.error = String(err);

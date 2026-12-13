@@ -136,7 +136,9 @@ export function startEmbeddingIndex(
         try {
             // First, clean up embeddings from libraries no longer in searchableLibraryIds
             // This runs even when libraryIds is empty to remove all stale embeddings
-            const cleanup = await indexer.cleanupUnsyncedLibraries(libraryIds);
+            const cleanup = await indexer.cleanupUnsyncedLibraries([
+                ...libraryIds, ...(Zotero.Beaver?.account?.testPausedLibraryIds ?? []),
+            ]);
             if (cleanup.librariesRemoved > 0) {
                 logger(
                     `EmbeddingIndex: Cleaned up ${cleanup.embeddingsRemoved} embeddings from ${cleanup.librariesRemoved} unsynced libraries`,

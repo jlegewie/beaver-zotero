@@ -33,18 +33,16 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { ensureSavedScope } from '../helpers/liveExclusions';
+import { getExcludedLibraries, setExcludedLibraries, resetExcludedLibraries } from '../helpers/cacheInspector';
 import { isZoteroAvailable, skipIfNoZotero } from '../helpers/zoteroAvailability';
 import { GROUP_LIB_PDF, NORMAL_PDF, SMALL_PDF } from '../helpers/fixtures';
 import {
     applicationState,
     closeAllSurfaces,
-    excludeLibraries,
-    getExclusionState,
-    restoreExclusions,
     selectLibraryTab,
     selectReaderTab,
     setBeaverWindow,
-    type ExclusionState,
 } from '../helpers/beaverSurfaces';
 
 /**
@@ -61,12 +59,10 @@ const TEST_TIMEOUT_MS = 120000;
 const EXCLUSION_SETTLE_MS = 3000;
 
 let available = false;
-let originalExclusions: ExclusionState['excluded_libraries'] = [];
 
 beforeAll(async () => {
     available = await isZoteroAvailable();
     if (!available) return;
-    originalExclusions = (await getExclusionState()).excluded_libraries ?? [];
 
     // Open each fixture once up front. The first open of a PDF in a session
     // drags in work (validation, extraction) that competes with everything
@@ -81,7 +77,7 @@ afterEach(async () => {
     if (!available) return;
     // Exclusions are global state; a leaked one would silently disable every
     // later test's reader context.
-    await restoreExclusions(originalExclusions).catch(() => undefined);
+    await ensureSavedScope();
 });
 
 afterAll(async () => {
@@ -97,10 +93,11 @@ async function trackReader(
     ctx: any,
     attachment: { library_id: number; zotero_key: string; description: string },
 ): Promise<string> {
-    const { has_profile: hasProfile } = await getExclusionState();
+    const { has_profile: hasProfile, searchable_library_ids } = await getExcludedLibraries();
     if (!hasProfile) {
         ctx.skip('Beaver profile is not loaded; log in to run the reader-tracking tests');
     }
+    if (!searchable_library_ids.includes(attachment.library_id)) ctx.skip('Reader fixture library is excluded');
     const tab = await selectReaderTab(attachment);
     if (!tab.ok) {
         ctx.skip(`Could not open the reader tab for ${attachment.description}: ${tab.error ?? 'unknown'}`);
@@ -237,6 +234,9 @@ describe('reader tracking follows the selected tab', () => {
     it('reports the new library when switching to a reader in another library', async (ctx) => {
         const windowId = await trackReader(ctx, SMALL_PDF);
 
+        if (!(await getExcludedLibraries()).searchable_library_ids.includes(GROUP_LIB_PDF.library_id)) {
+            ctx.skip('Group fixture library is excluded or unavailable');
+        }
         const switched = await selectReaderTab(GROUP_LIB_PDF);
         if (!switched.ok) {
             ctx.skip(`No group-library reader available: ${switched.error ?? 'unknown'}`);
@@ -259,12 +259,12 @@ describe('reader tracking and excluded libraries', () => {
     });
 
     it('never tracks a reader in an excluded library', async (ctx) => {
-        const { has_profile: hasProfile } = await getExclusionState();
+        const { has_profile: hasProfile } = await getExcludedLibraries();
         if (!hasProfile) {
             ctx.skip('Beaver profile is not loaded; log in to run the exclusion tests');
         }
         // Exclude BEFORE the reader is opened, so tracking never starts.
-        const excluded = await excludeLibraries([SMALL_PDF.library_id]);
+        const excluded = await setExcludedLibraries([SMALL_PDF.library_id]);
         expect(excluded.searchable_library_ids).not.toContain(SMALL_PDF.library_id);
 
         const tab = await selectReaderTab(SMALL_PDF);
@@ -287,7 +287,7 @@ describe('reader tracking and excluded libraries', () => {
         const windowId = await trackReader(ctx, SMALL_PDF);
         expect((await applicationState(windowId)).context_atoms.reader_attachment).not.toBeNull();
 
-        await excludeLibraries([SMALL_PDF.library_id]);
+        await setExcludedLibraries([SMALL_PDF.library_id]);
 
         // The hook re-runs on the searchable-scope change; give it a moment to
         // tear the previous setup down.
@@ -300,11 +300,11 @@ describe('reader tracking and excluded libraries', () => {
 
     it('resumes tracking when the library is no longer excluded', async (ctx) => {
         const windowId = await trackReader(ctx, SMALL_PDF);
-        await excludeLibraries([SMALL_PDF.library_id]);
+        await setExcludedLibraries([SMALL_PDF.library_id]);
         await new Promise((resolve) => setTimeout(resolve, EXCLUSION_SETTLE_MS));
         expect((await applicationState(windowId)).context_atoms.reader_attachment).toBeNull();
 
-        await restoreExclusions(originalExclusions);
+        await resetExcludedLibraries();
         await new Promise((resolve) => setTimeout(resolve, EXCLUSION_SETTLE_MS));
 
         const state = await applicationState(windowId);

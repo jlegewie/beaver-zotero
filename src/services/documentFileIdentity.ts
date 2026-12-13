@@ -83,6 +83,17 @@ export interface RemoteFileVersion {
  * when the cache has no file values.
  */
 export async function getRemoteFileVersion(item: Zotero.Item): Promise<RemoteFileVersion> {
+    return await getSyncedServerFileVersion(item) ?? {
+        md5: item.attachmentSyncedHash || null,
+        mtime: item.attachmentSyncedModificationTime || null,
+    };
+}
+
+/**
+ * The server's md5 and modification time for a stored file from the latest
+ * synced item data only, or `null` when Zotero's sync cache has no file values.
+ */
+export async function getSyncedServerFileVersion(item: Zotero.Item): Promise<RemoteFileVersion | null> {
     try {
         const local = Zotero.Sync.Data.Local as any;
         const version = await local.getLatestCacheObjectVersion('item', item.libraryID, item.key);
@@ -93,12 +104,9 @@ export async function getRemoteFileVersion(item: Zotero.Item): Promise<RemoteFil
             }
         }
     } catch (error) {
-        logger(`getRemoteFileVersion: sync cache read failed for ${item.libraryID}-${item.key}: ${error}`, 2);
+        logger(`getSyncedServerFileVersion: sync cache read failed for ${item.libraryID}-${item.key}: ${error}`, 2);
     }
-    return {
-        md5: item.attachmentSyncedHash || null,
-        mtime: item.attachmentSyncedModificationTime || null,
-    };
+    return null;
 }
 
 /** Content hash of a remote-only file; see `getRemoteFileVersion`. */

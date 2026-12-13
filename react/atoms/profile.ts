@@ -108,11 +108,14 @@ export function excludedEntryFromLibrary(library: Pick<ZoteroLibrary, 'is_group'
     return { type: 'user' };
 }
 
+export const testExcludedLibraryIdsAtom = atom<number[]>([]);
+
 const searchableLibraryIdsSourceAtom = atom<number[]>((get) => {
     if (!get(isProfileLoadedAtom)) return [];
+    const restricted = get(testExcludedLibraryIdsAtom);
     const excluded = new Set(get(excludedLibrariesAtom).map(excludedEntryKey));
     return get(localZoteroLibrariesAtom)
-        .filter(lib => !excluded.has(libraryExclusionKey(lib)))
+        .filter(lib => !restricted.includes(lib.library_id) && !excluded.has(libraryExclusionKey(lib)))
         .map(lib => lib.library_id);
 });
 
@@ -164,11 +167,36 @@ export const allLibrariesExcludedAtom = atom<boolean>((get) => {
     return get(isLibraryAccessReadyAtom) && get(searchableLibraryIdsAtom).length === 0;
 });
 
-/** Backend-computed OCR entitlement */
-export const hasOcrAccessAtom = selectAtom(
+/** Whether this user's plan includes OCR. The backend grants it with `ocr.included`. */
+export const hasOcrEntitlementAtom = selectAtom(
     profileWithPlanAtom,
-    (profile: SafeProfileWithPlan | null) => profile?.has_ocr_access ?? false,
+    (profile: SafeProfileWithPlan | null) => profile?.ocr?.included === true,
 );
+
+/**
+ * Most pages a scan may have for OCR, also for users whose plan doesn't
+ * include it; null while Beaver doesn't offer OCR.
+ */
+export const ocrMaxPagesAtom = selectAtom(
+    profileWithPlanAtom,
+    (profile: SafeProfileWithPlan | null) => profile?.ocr?.max_pages ?? null,
+);
+
+/** The user's answer to the OCR upload consent (stored on the backend); null until asked. */
+export const ocrConsentAtom = selectAtom(
+    profileWithPlanAtom,
+    (profile: SafeProfileWithPlan | null) => profile?.ocr_consent ?? null,
+);
+
+/**
+ * Whether Beaver reads scanned PDFs with OCR: `on`, `needs_consent` (the
+ * account may, the user has not accepted the upload consent) or `unavailable`.
+ */
+export type OcrOnReadState = 'on' | 'needs_consent' | 'unavailable';
+export const ocrOnReadStateAtom = atom<OcrOnReadState>((get) => {
+    if (!get(hasOcrEntitlementAtom)) return 'unavailable';
+    return get(ocrConsentAtom) === 'accepted' ? 'on' : 'needs_consent';
+});
 
 /** Backend-computed cloud search-index entitlement. */
 export const hasSearchIndexAccessAtom = selectAtom(

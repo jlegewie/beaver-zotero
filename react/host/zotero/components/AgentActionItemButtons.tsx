@@ -26,6 +26,7 @@ import type { ExternalReference } from '@beaver/agent-core/types/externalReferen
 import { isOpenAlexWorkId, webPageId } from '@beaver/agent-core/citations/externalRecords';
 import { primaryExternalUrl } from '@beaver/agent-core/citations/externalRecordDisplay';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
+import { ACK_NOT_RECORDED } from '../../../../src/services/agentRuns/chatAgentActions';
 import { importStatus } from './importCard/importCardRows';
 import { shortenActionError } from './agentActionViewHelpers';
 
@@ -61,7 +62,8 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const setSelectedReference = useSetAtom(selectedExternalReferenceAtom);
     const status = importStatus(action);
     const pending = status === 'pending' && !libraryItem && !unavailable;
-    const undoFailed = status === 'imported' && action.status === 'error';
+    const notRecorded = action.error_details?.error_code === ACK_NOT_RECORDED;
+    const undoFailed = status === 'imported' && action.status === 'error' && !notRecorded;
     const failed = status === 'failed';
     const failureLabel = action.error_message ? `${shortenActionError(action.error_message)} · Try again` : 'Import failed · Try again';
 
@@ -92,7 +94,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
         });
     }
     if (onUndo && status === 'imported') {
-        menu.push({ label: 'Undo import', icon: DeleteIcon, danger: true, disabled: isBusy, onClick: onUndo });
+        menu.push({ label: notRecorded ? 'Remove from library' : 'Undo import', icon: DeleteIcon, danger: true, disabled: isBusy, onClick: onUndo });
     }
 
     return (

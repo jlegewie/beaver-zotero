@@ -1,39 +1,18 @@
 import { atom } from "jotai";
+import { withMergeChoices } from "../../src/services/duplicates/mergeChoices";
 import type {
     MergeItemsChoices,
-    MergeItemsProposedData,
     MergeItemsResultData,
 } from "@beaver/agent-core/protocol/duplicates";
 import type { AgentAction } from "@beaver/agent-core/agents/agentActionTypes";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
 
+export { withMergeChoices };
+
 /** Unsaved choices are local to the action's reviewing window. */
 export const mergeItemsChoicesAtom = atom<Record<string, MergeItemsChoices>>(
     {},
 );
-export function withMergeChoices(
-    action: AgentAction,
-    choices?: MergeItemsChoices,
-): AgentAction {
-    if (action.action_type !== "merge_items") return action;
-    choices ??= action.result_data?.applied_choices;
-    if (!choices) return action;
-    const data = action.proposed_data as MergeItemsProposedData;
-    const members = [data.master_item_id, ...data.other_item_ids];
-    if (!members.includes(choices.master_item_id))
-        throw new Error("Selected master is not a member of this merge.");
-    return {
-        ...action,
-        proposed_data: {
-            ...data,
-            ...choices,
-            other_item_ids: members.filter(
-                (id) => id !== choices.master_item_id,
-            ),
-        },
-    };
-}
-
 /**
  * Render-safe variant. A persisted record whose choices no longer match its
  * proposal degrades to the untouched proposal, because a throw here would take

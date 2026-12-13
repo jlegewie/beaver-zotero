@@ -1,10 +1,10 @@
 import { resolveCollection, type ResolvedCollection } from '../collections/collectionIdentity';
 import { recheckExistingCollections } from '../collections/collectionMutations';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { CreateItemProposedAction, CreateItemProposedData, CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
+import { CreateItemProposedData, CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { ExternalReference, NormalizedPublicationType } from '@beaver/agent-core/types/externalReferences';
 import { isPdfFetchInProgress } from '../../utils/backgroundTasks';
-import { libraryRefForLibraryID, resolveLibraryRef } from '../../utils/libraryIdentity';
+import { libraryRefForLibraryID } from '../../utils/libraryIdentity';
 import { createProvenanceNote } from '../../utils/noteProvenance';
 import { getPref } from '../../utils/prefs';
 import { TimingAccumulator } from '../../utils/timing';
@@ -572,37 +572,5 @@ async function cleanupFailedImport(item: Zotero.Item): Promise<void> {
         await item.eraseTx();
     } catch (error) {
         logger(`Failed to clean up imported item ${item.libraryID}-${item.key}: ${error}`, 1);
-    }
-}
-
-/**
- * @deprecated Use applyCreateItemData instead
- */
-export async function applyCreateItem(action: CreateItemProposedAction): Promise<CreateItemResultData> {
-    return applyCreateItemData(action.proposed_data);
-}
-
-export async function deleteAddedItem(action: CreateItemProposedAction): Promise<void> {
-    if (!action.result_data?.zotero_key) {
-        throw new Error('Item key missing for deletion');
-    }
-
-    const libraryID = resolveLibraryRef({
-        library_ref: action.result_data.library_ref,
-        library_id: action.result_data.library_id,
-    });
-    if (!libraryID) {
-        logger(`deleteAddedItem: Library unavailable for ${action.result_data.library_ref || action.result_data.library_id}-${action.result_data.zotero_key}`, 1);
-        return;
-    }
-
-    const item = await Zotero.Items.getByLibraryAndKeyAsync(
-        libraryID,
-        action.result_data.zotero_key
-    );
-
-    if (item) {
-        // Erase the item
-        await item.eraseTx();
     }
 }

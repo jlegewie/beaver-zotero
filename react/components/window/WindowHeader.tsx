@@ -4,8 +4,7 @@ import { currentThreadIdAtom, currentThreadNameAtom } from '@beaver/agent-core/r
 import { isAuthenticatedAtom } from '../../atoms/auth';
 import { toggleWindowNavAtom, windowNavCollapsedAtom } from '../../atoms/windowLayout';
 import { SidebarLeftIcon } from '../icons/icons';
-import IconButton from '@beaver/agent-ui/primitives/IconButton';
-import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
+import ChatActivityButton from '../ChatActivityButton';
 import ThreadMenuButton from '../ui/buttons/ThreadMenuButton';
 import HeaderTrailingActions from '../HeaderTrailingActions';
 
@@ -38,15 +37,17 @@ const WindowHeader: React.FC<WindowHeaderProps> = ({ showChat }) => {
             <div className="beaver-window-header-lead">
                 {showChat && (
                     <>
-                        <Tooltip content={collapsed ? 'Show sidebar' : 'Hide sidebar'} showArrow singleLine>
-                            <IconButton
-                                icon={SidebarLeftIcon}
-                                onClick={() => toggleNav()}
-                                className="scale-14"
-                                ariaLabel={collapsed ? 'Show sidebar' : 'Hide sidebar'}
-                                ariaPressed={!collapsed}
-                            />
-                        </Tooltip>
+                        {/* While the sidebar is hidden, its toggle carries the
+                            state of the other chats; shown, the list does. */}
+                        <ChatActivityButton
+                            icon={SidebarLeftIcon}
+                            label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+                            ariaLabel={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+                            onClick={() => toggleNav()}
+                            className="scale-14 chat-activity-panel"
+                            ariaPressed={!collapsed}
+                            showActivity={collapsed}
+                        />
                         <div className="beaver-window-header-title-group">
                             <h1 className="beaver-window-header-title" title={title} dir="auto">{title}</h1>
                             {threadId && (

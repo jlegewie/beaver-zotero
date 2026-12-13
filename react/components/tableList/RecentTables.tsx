@@ -37,13 +37,42 @@ export const HistoryFooterContext: React.FC<HistoryFooterContextProps> = ({ noun
     );
 };
 
+/** The rows the home footer's Tables view shows. */
+export interface RecentTableRows {
+    rows: TableListEntry[];
+    /** Whether the rows are the open paper's tables, not the recent ones. */
+    isRelated: boolean;
+    /** Whether the open paper's tables are still being looked up. */
+    lookingUp: boolean;
+}
+
+/**
+ * The most recently changed tables, or, in a reader or note tab, the tables
+ * the open paper is a row in. With none, it falls back to the recent tables,
+ * as the chats view does.
+ */
+export function useRecentTableRows(
+    tables: TableListEntry[] | null,
+    lookup: { libraryId: number; keys: readonly string[] } | null,
+    limit: number,
+): RecentTableRows {
+    const activeLookup = tables && tables.length > 0 ? lookup : null;
+    const related = useTablesForItem(activeLookup);
+    // Like the chats view, nothing is shown while the open paper's tables are
+    // looked up, so the rows do not change under the pointer.
+    const lookingUp = !!activeLookup && related === null;
+    const isRelated = !!related && related.length > 0;
+    const rows = (isRelated ? related : tables ?? []).slice(0, limit);
+    return { rows, isRelated, lookingUp };
+}
+
 interface RecentTablesProps {
-    /** Every listed table, most recently changed first; not empty. */
-    tables: TableListEntry[];
-    /** Rows to show. */
+    /** The rows to show, from `useRecentTableRows`. */
+    selection: RecentTableRows;
+    /** Placeholder rows while the open paper's tables are looked up. */
     limit: number;
-    /** The open file or note, when its library is searchable: its tables come first. */
-    lookup: { libraryId: number; keys: readonly string[] } | null;
+    /** Empty rows after the list, so the view keeps the Chats view's height. */
+    spacerRows: number;
     /** The open tab, when it is a file, note or table. */
     contextNoun: ContextNoun | null;
     onKindChange: (kind: HistoryKind) => void;
@@ -52,19 +81,9 @@ interface RecentTablesProps {
     faded?: boolean;
 }
 
-/**
- * The home footer's Tables view: the most recently changed tables, or, in a
- * reader or note tab, the tables the open paper is a row in. With none, it
- * falls back to the recent tables, as the chats view does, and says so.
- */
-const RecentTables: React.FC<RecentTablesProps> = ({ tables, limit, lookup, contextNoun, onKindChange, onViewAll, faded }) => {
-    const related = useTablesForItem(lookup);
-    // Like the chats view, nothing is shown while the open paper's tables are
-    // looked up, so the rows do not change under the pointer.
-    const lookingUp = !!lookup && related === null;
-    const isRelated = !!related && related.length > 0;
-    const rows = (isRelated ? related : tables).slice(0, limit);
-
+/** The home footer's Tables view; says when its rows are the open paper's. */
+const RecentTables: React.FC<RecentTablesProps> = ({ selection, limit, spacerRows, contextNoun, onKindChange, onViewAll, faded }) => {
+    const { rows, isRelated, lookingUp } = selection;
     return (
         <div className={`pt-2 recent-chats${faded ? ' recent-chats-faded' : ''}`}>
             <div className="recent-chats-header">
@@ -87,6 +106,7 @@ const RecentTables: React.FC<RecentTablesProps> = ({ tables, limit, lookup, cont
             ) : rows.map(entry => (
                 <TableHistoryRow key={`${entry.libraryID}/${entry.key}`} entry={entry} density="compact" />
             ))}
+            <RecentRowsPlaceholder count={spacerRows} spacer />
         </div>
     );
 };

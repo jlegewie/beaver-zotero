@@ -10,15 +10,12 @@ type BooleanMap = Record<string, boolean>;
 
 type AnnotationPanelState = {
     resultsVisible: boolean;
-    isApplying: boolean;
 };
 
 type AnnotationPanelStateMap = Record<string, AnnotationPanelState>;
-type AnnotationBusyStateMap = Record<string, Record<string, boolean>>;
 
 export const defaultAnnotationPanelState: AnnotationPanelState = {
     resultsVisible: false,
-    isApplying: false
 };
 
 // ---------------------------------------------------------------------------
@@ -200,18 +197,13 @@ export const dismissHighTokenWarningForThreadAtom = atom(
 export const backendHighTokenUsageRunsAtom = atom<Record<string, boolean>>({});
 
 // ---------------------------------------------------------------------------
-// Annotation groups (button + busy states)
+// Annotation groups (expanded or not; what is being written is session state)
 // ---------------------------------------------------------------------------
 
 /**
- * Tracks visibility and applying state of annotation panels by groupId
+ * Tracks visibility of annotation panels by groupId
  */
 export const annotationPanelStateAtom = atom<AnnotationPanelStateMap>({});
-
-/**
- * Tracks busy state of individual annotations by groupId:annotationId
- */
-export const annotationBusyAtom = atom<AnnotationBusyStateMap>({});
 
 // ---------------------------------------------------------------------------
 // Keyed title caches
@@ -267,7 +259,7 @@ export const setAgentActionItemTitleAtom = agentActionItemTitles.setTitleAtom;
 // ---------------------------------------------------------------------------
 
 /**
- * Update annotation panel state (visibility, isApplying)
+ * Update annotation panel state
  */
 export const setAnnotationPanelStateAtom = atom(
     null,
@@ -287,18 +279,6 @@ export const toggleAnnotationPanelVisibilityAtom = atom(
         const current = get(annotationPanelStateAtom);
         const existing = current[key] ?? defaultAnnotationPanelState;
         set(annotationPanelStateAtom, { ...current, [key]: { ...existing, resultsVisible: !existing.resultsVisible } });
-    }
-);
-
-/**
- * Set busy state for an individual annotation (shows spinner)
- */
-export const setAnnotationBusyStateAtom = atom(
-    null,
-    (get, set, { key, annotationId, isBusy }: { key: string; annotationId: string; isBusy: boolean }) => {
-        const current = get(annotationBusyAtom);
-        const existing = current[key] ?? {};
-        set(annotationBusyAtom, { ...current, [key]: { ...existing, [annotationId]: isBusy } });
     }
 );
 
@@ -322,7 +302,6 @@ export const resetMessageUIStateAtom = atom(
         set(thinkingVisibilityAtom, {});
         set(runErrorVisibilityAtom, {});
         set(annotationPanelStateAtom, {});
-        set(annotationBusyAtom, {});
         annotationAttachmentTitles.clear(set);
         agentActionItemTitles.clear(set);
     }

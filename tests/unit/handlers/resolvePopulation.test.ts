@@ -45,6 +45,8 @@ describe('handleResolvePopulationRequest', () => {
     const attachmentsByParent = new Map<number, number[]>();
     /** Attachment itemIDs whose linkMode is LINK_MODE_LINKED_URL. */
     const linkedUrlAttachments = new Set<number>();
+    /** Attachment itemIDs that are Beaver tables (the SQL condition is checked in tableCounts.test.ts). */
+    const tableAttachments = new Set<number>();
     /** Attachment content types; an attachment absent here has none. */
     const contentTypes = new Map<number, string>();
     /** What the native search resolves to. */
@@ -165,6 +167,7 @@ describe('handleResolvePopulationRequest', () => {
         itemRows.clear();
         attachmentsByParent.clear();
         linkedUrlAttachments.clear();
+        tableAttachments.clear();
         contentTypes.clear();
         collections.clear();
         searchResultIds = [];
@@ -255,10 +258,11 @@ describe('handleResolvePopulationRequest', () => {
                     }
                     return;
                 }
-                if (/SELECT itemID FROM itemAttachments WHERE itemID IN .* AND linkMode = \?/.test(sql)) {
+                if (/SELECT IA\.itemID FROM itemAttachments IA WHERE IA\.itemID IN [\s\S]* AND \(IA\.linkMode = \? OR /.test(sql)) {
                     expect(params[params.length - 1]).toBe(LINKED_URL);
+                    expect(sql).toContain("SUBSTR(TV.value, 1, 15) = 'beaver://table/'");
                     for (const itemID of params.slice(0, -1)) {
-                        if (linkedUrlAttachments.has(itemID)) emit([itemID]);
+                        if (linkedUrlAttachments.has(itemID) || tableAttachments.has(itemID)) emit([itemID]);
                     }
                     return;
                 }
@@ -2359,12 +2363,14 @@ describe('handleResolvePopulationRequest', () => {
         expect(mainSearch()?.search).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves standalone linked-URL attachments out of the population', async () => {
+    it('leaves standalone linked-URL attachments and Beaver tables out of the population', async () => {
         seedItem(1, { attachments: [11] });
         seedItem(2, { itemType: 'attachment', key: 'ABCD2345' });
         seedItem(3, { itemType: 'attachment', key: 'EFGH6789' });
+        seedItem(4, { itemType: 'attachment', key: 'TABLE234' });
         linkedUrlAttachments.add(3);
-        searchResultIds = [1, 2, 3];
+        tableAttachments.add(4);
+        searchResultIds = [1, 2, 3, 4];
         const response = await handleResolvePopulationRequest(makeRequest({
             item_category: 'attachment', include_standalone_attachments: true,
         }));
@@ -2373,6 +2379,7 @@ describe('handleResolvePopulationRequest', () => {
         expect(response.matched_item_count).toBe(1);
         expect(response.item_ids).toContain('u-ABCD2345');
         expect(response.item_ids).not.toContain('u-EFGH6789');
+        expect(response.item_ids).not.toContain('u-TABLE234');
     });
 
     it('resolves a large standalone tranche with exclusions without paginated searches', async () => {

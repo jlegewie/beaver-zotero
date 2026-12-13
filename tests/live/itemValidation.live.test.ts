@@ -155,13 +155,14 @@ describe('validateItem — capability-dependent gating', () => {
         expect(res.content_kind).toBe('image');
     });
 
-    it('admits a scanned PDF when OCR can run locally', async () => {
+    it('keeps a scanned PDF attachable, as pages only, when its pages can be viewed', async () => {
         await invalidateCache(NO_TEXT_PDF.library_id, NO_TEXT_PDF.zotero_key);
         const res = await validateItem(NO_TEXT_PDF.library_id, NO_TEXT_PDF.zotero_key, {
             canHandleOCRLocally: true,
         });
         expect(res.ok).toBe(true);
-        expect(res.state).toBe('readable');
+        expect(res.state).toBe('unreadable');
+        expect(res.severity).toBe('info');
         expect(res.status_code).toBe('pdf_needs_ocr');
         expect(res.content_kind).toBe('pdf');
         expect(res.page_count).toBeGreaterThan(0);

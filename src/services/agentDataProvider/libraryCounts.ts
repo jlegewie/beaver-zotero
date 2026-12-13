@@ -2,6 +2,7 @@ import type { LibrarySummary } from '@beaver/agent-core/protocol/agentProtocol';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { libraryRefForLibraryID } from '../../utils/libraryIdentity';
 import { getLibraryVersions } from './libraryVersions';
+import { tableAttachmentSql } from '../artifacts/tableItemIdentity';
 
 async function countRegularItems(libraryId: number): Promise<number> {
     try {
@@ -39,7 +40,8 @@ async function countRegularItems(libraryId: number): Promise<number> {
  *
  * Loose files are counted separately from {@link countRegularItems} because a
  * library can consist entirely of them — reporting only regular items would
- * make such a library look empty.
+ * make such a library look empty. Beaver tables are not files of the library
+ * and are left out.
  */
 async function countStandaloneAttachments(libraryId: number): Promise<number> {
     try {
@@ -49,6 +51,7 @@ async function countStandaloneAttachments(libraryId: number): Promise<number> {
             JOIN itemAttachments IA ON I.itemID = IA.itemID
             WHERE I.libraryID = ?
             AND IA.parentItemID IS NULL
+            AND NOT ${tableAttachmentSql('IA')}
             AND I.itemID NOT IN (SELECT itemID FROM deletedItems)
         `;
         let count = 0;

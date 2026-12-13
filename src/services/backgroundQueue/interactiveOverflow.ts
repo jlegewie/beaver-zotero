@@ -200,6 +200,19 @@ export class InteractiveOverflow {
         return Promise.resolve(this.hotRoute(affinityKey, skip));
     }
 
+    /**
+     * Warm the background worker before interactive work arrives (an agent
+     * run starting), so the run's first parallel document reads can use it
+     * instead of waiting for its warm-up. A warm idle worker restarts its
+     * idle timeout. No-op while overflow is off or a background job or
+     * request is using the worker.
+     */
+    prewarmBackground(): void {
+        const blocker = this.backgroundBlocker();
+        if (blocker === 'disabled' || blocker === 'lane_busy') return;
+        this.startPrewarm();
+    }
+
     /** A background job that uses the background worker settled; waiting requests may take it. */
     onJobSettled(): void {
         this.pump();

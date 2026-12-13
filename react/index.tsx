@@ -1,5 +1,4 @@
 import { regenerateFromRunAtom } from './atoms/agentRunAtoms';
-import { watchJobCalls } from './atoms/jobCalls';
 import { threadAdmissionAtom, threadConflictAtom } from '../src/services/agentRuns/threadAdmission';
 import { openPreferencesWindow } from './ui/openPreferencesWindow';
 import { attachThreadAdmission } from "./runtime/threadAdmission";
@@ -23,13 +22,13 @@ import { registerTableLocalCommands } from '../src/services/artifacts/tableStore
 import { activateStoredCitation } from './host/zotero/citationActivation';
 import { handleAgentActionExecuteRequest } from '../src/services/agentDataProvider/handleAgentActionExecuteRequest';
 import { registerZoteroBusyContext } from '../src/services/busyContext';
-import { registerZoteroSyncPause } from '../src/services/syncPause';
 import { registerZoteroClientIdentity } from '../src/services/zoteroClientIdentity';
-import { createZoteroDataProvider, registerZoteroDataProvider } from '../src/services/zoteroDataProvider';
 import { configurePDFForBeaver } from '../src/utils/configurePDFForBeaver';
 import { registerZoteroLibraryIdentity } from '../src/utils/libraryIdentity';
 import type { AgentAction } from './agents/agentActions';
 import { attachWindowRunSession } from './runtime/windowRunSession';
+import { attachRunActivityProjection } from './runtime/runActivityProjection';
+import { attachUnsentNoticeProjection } from './runtime/unsentNoticeProjection';
 import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
 import { buildZoteroApplicationState } from './atoms/applicationState';
 import { sessionAtom } from './atoms/auth';
@@ -55,6 +54,7 @@ import { eventManager } from './events/eventManager';
 import { useAuth } from './hooks/useAuth';
 import { useBackgroundProcessingStatus } from './hooks/useBackgroundProcessingStatus';
 import { useBackgroundProcessingWelcome } from './hooks/useBackgroundProcessingWelcome';
+import { useOcrConsentPrompt } from './hooks/useOcrConsentPrompt';
 import { useBackgroundWorkerStatus } from './hooks/useBackgroundWorkerStatus';
 import { useContextMenuActionHandler } from './hooks/useContextMenuActionHandler';
 import { useEmbeddingIndex } from './hooks/useEmbeddingIndex';
@@ -62,6 +62,7 @@ import { registerWindowTestCommands } from './hooks/useHttpEndpoints';
 import { useInterruptedThreadPopup } from './hooks/useInterruptedThreadPopup';
 import { useOnboardingPopups } from './hooks/useOnboardingPopups';
 import { useProfileSync } from './hooks/useProfileSync';
+import { useRevalidateOnOcrChange } from './hooks/useRevalidateOnOcrChange';
 import { useReaderAnnotationActionHandler } from './hooks/useReaderAnnotationActionHandler';
 import { useReaderSelectionActionHandler } from './hooks/useReaderSelectionActionHandler';
 import { useReaderTabSelection } from './hooks/useReaderTabSelection';
@@ -69,7 +70,6 @@ import { useReaderVisualizerActionHandler } from './hooks/useReaderVisualizerAct
 import { useRunStatusTip } from './hooks/useRunStatusTip';
 import { useNoteExportTip } from './hooks/useNoteExportTip';
 import { useFeatureCreditCompletions } from './hooks/useFeatureCreditCompletions';
-import { useSyncSuppression } from './hooks/useSyncSuppression';
 import { useThreadProtocolHandler } from './hooks/useThreadProtocolHandler';
 import { useToggleSidebar } from './hooks/useToggleSidebar';
 import { useUpgradeHandler } from './hooks/useUpgradeHandler';
@@ -103,15 +103,6 @@ configurePDFForBeaver();
 // resolve host-specific navigation and data lookups. Non-Zotero clients omit
 // this and run the render surface with the default empty host.
 registerZoteroHost();
-
-// Register the Zotero agent data-provider as the default for AgentService and
-// ProviderConnection. Must run before either singleton serves its first
-// WebSocket data request (both resolve their provider lazily on first use, so
-// this only needs to land before that point, not before module load).
-registerZoteroDataProvider(options => createZoteroDataProvider({
-    ...options,
-    operationContext: () => captureOperationContext(options?.source !== "provider"),
-}));
 
 // Register the Zotero library-identity resolvers: the object-id resolver used
 // by citation and note-reference parsing (citationGrammar.ts) to resolve a
@@ -154,12 +145,9 @@ setCredentialAdapter({
 });
 
 // Register the Zotero busy-context snapshot attached to outgoing WS
-// diagnostics, and the sync-pause resume handler released when a mutating
-// data request settles. Both are optional niceties (diagnostics, and
-// suppressing Zotero's own sync) rather than requirements for a correct
-// agent run, but the Zotero plugin always provides them.
+// diagnostics: an optional nicety rather than a requirement for a correct
+// agent run, but the Zotero plugin always provides it.
 registerZoteroBusyContext();
-registerZoteroSyncPause();
 
 /**
  * Initializes hooks once per main-window renderer and populates its local store.
@@ -174,11 +162,11 @@ const GlobalContextInitializer = () => {
     // Handle plugin upgrade tasks
     useUpgradeHandler();
 
-    // Suppress Zotero auto-sync while mutating agent runs are active.
-    useSyncSuppression();
-
     // Realtime listener for user profile
     useProfileSync();
+
+    // Re-check staged scans when OCR is turned on or off
+    useRevalidateOnOcrChange();
 
     // Control visibility of the sidebar (e.g., setup global listeners/state)
     useToggleSidebar();
@@ -217,9 +205,10 @@ const GlobalContextInitializer = () => {
     useBackgroundWorkerStatus();
 
     useBackgroundProcessingWelcome();
+    useOcrConsentPrompt();
 
-    // Table fills a chat waits on: the waiting window resumes the run with the result.
-    React.useEffect(() => watchJobCalls(), []);
+    // The fills of chat runs, for their progress and the composer's Stop.
+    React.useEffect(() => watchChatFills(), []);
 
     // Command readiness follows the subscription effects above, not createRoot().render().
     React.useEffect(() => {
@@ -409,6 +398,8 @@ export function initializeRuntime(runtime: WindowRuntime) {
     Zotero.Beaver.runtime.addWindowCleanup(runtime, store.sub(citationMatchesAtom, () => {}));
     seedHistoryKind(store);
     attachThreadProjection(runtime);
+    attachRunActivityProjection(runtime);
+    attachUnsentNoticeProjection(runtime);
     attachDeferredDiffPreview(runtime);
     attachThreadAdmission(runtime);
 }
@@ -462,13 +453,13 @@ export function inspectRuntime(request?: { runId?: string; command?: string; thr
         case 'open-preferences': openPreferencesWindow(); return { ok: true };
         case 'thread-retry':
             if (!request.runId) return { error: 'run_required' };
-            return store.set(regenerateFromRunAtom, { runId: request.runId }).then(() => ({ ok: true }));
+            return store.set(regenerateFromRunAtom, { runId: request.runId }).then((outcome) => ({ ok: outcome !== 'refused', outcome }));
         case 'thread-cache':
             return { entities: [...store.get(threadEntitiesAtom).values()] };
         case 'thread-state':
             return { id: runtime.id, threadId: store.get(currentThreadIdAtom), name: store.get(currentThreadNameAtom), run: store.get(activeRunAtom), draft: store.get(currentMessageContentAtom), presence: Zotero.Beaver.presence.getSnapshot() };
         case 'thread-send':
-            return store.set(sendWSMessageAtom, request.text ?? 'Reply with OK.').then(() => ({ ok: true }));
+            return store.set(sendWSMessageAtom, request.text ?? 'Reply with OK.').then((sent) => ({ ok: sent, sent }));
         case 'thread-stop':
             return store.set(closeWSConnectionAtom).then(() => ({ ok: true }));
         case 'thread-load':

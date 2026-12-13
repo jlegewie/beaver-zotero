@@ -93,7 +93,8 @@ describe('durable index cleanup', () => {
         db = new BeaverDB(connection);
         await db.initDatabase('0.99.0');
         expect(await db.restoreIndexCleanup('account-b')).toBe(0);
-        expect(await db.restoreIndexCleanup('account-a')).toBe(1);
+        expect(await db.restoreIndexCleanup('account-a', job => job.libraryId === 2)).toBe(0);
+        expect(await db.restoreIndexCleanup('account-a', job => job.libraryId === 1)).toBe(1);
         const record = await db.claimNextBackgroundJob(Date.now(), 60000, undefined, ['fulltext_untag']);
         expect(record?.payload).toMatchObject(cleanup().payload!);
         await db.acknowledgeIndexCleanup(record!);

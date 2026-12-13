@@ -90,42 +90,52 @@ export interface OcrOutcomeReport {
 }
 
 export class OcrApiClient extends ApiService {
-    /** Request OCR for a content hash, joining/creating the backend job. */
-    requestOcr(fileHash: string, pageCount: number, requestContext: 'interactive' | 'backfill' = 'backfill'): Promise<OcrRequestResponse> {
+    /**
+     * Request OCR for a content hash, joining/creating the backend job.
+     * `onRead` marks a read's ticket: the backend serves only those.
+     */
+    requestOcr(
+        fileHash: string,
+        pageCount: number,
+        requestContext: 'interactive' | 'backfill' = 'backfill',
+        onRead = false,
+        assertDispatch: () => void,
+    ): Promise<OcrRequestResponse> {
         return this.post<OcrRequestResponse>(`${OCR_API_PREFIX}/request`, {
             file_hash: fileHash,
             page_count: pageCount,
             request_context: requestContext,
-        });
+            ...(onRead ? { on_read: true } : {}),
+        }, { assertDispatch });
     }
 
     /** Confirm the input PUT landed and move the job into the queue. */
-    markUploaded(jobId: string): Promise<OcrUploadedResponse> {
+    markUploaded(jobId: string, assertDispatch: () => void): Promise<OcrUploadedResponse> {
         return this.post<OcrUploadedResponse>(`${OCR_API_PREFIX}/uploaded`, {
             job_id: jobId,
-        });
+        }, { assertDispatch });
     }
 
     /** Poll a job's status (and the signed GET URL once ready). */
-    status(jobId: string): Promise<OcrStatusResponse> {
+    status(jobId: string, assertDispatch: () => void): Promise<OcrStatusResponse> {
         return this.get<OcrStatusResponse>(
-            `${OCR_API_PREFIX}/status?job_id=${encodeURIComponent(jobId)}`,
+            `${OCR_API_PREFIX}/status?job_id=${encodeURIComponent(jobId)}`, { assertDispatch },
         );
     }
 
     /** Poll several jobs in one request. Missing job IDs are omitted. */
-    statusBatch(jobIds: string[]): Promise<OcrStatusBatchResponse> {
+    statusBatch(jobIds: string[], assertDispatch: () => void): Promise<OcrStatusBatchResponse> {
         const query = jobIds
             .map((id) => `job_ids=${encodeURIComponent(id)}`)
             .join('&');
         return this.get<OcrStatusBatchResponse>(
-            `${OCR_API_PREFIX}/status/batch?${query}`,
+            `${OCR_API_PREFIX}/status/batch?${query}`, { assertDispatch },
         );
     }
 
     /** Report a client-detected terminal OCR outcome (no_text / geometry_mismatch) */
-    reportOutcome(report: OcrOutcomeReport): Promise<{ success: boolean }> {
-        return this.post<{ success: boolean }>(`${OCR_API_PREFIX}/outcome`, report);
+    reportOutcome(report: OcrOutcomeReport, assertDispatch: () => void): Promise<{ success: boolean }> {
+        return this.post<{ success: boolean }>(`${OCR_API_PREFIX}/outcome`, report, { assertDispatch });
     }
 }
 

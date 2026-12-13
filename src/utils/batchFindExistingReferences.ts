@@ -11,7 +11,7 @@
  *     2a. Exact-value title fast path: BINARY equality against
  *         itemDataValues.value. Catches most titles that match byte-for-byte
  *         between input source (OpenAlex, etc.) and the Zotero DB.
- *     2b. Keyword LIKE scan: runs for every normalized input title (not
+ *     2b. Keyword scan: runs for every normalized input title (not
  *         just ones 2a missed). 2a can return a wrong candidate that
  *         Phase 3 later rejects; 2b must still scan so a case/whitespace
  *         variant isn't missed. Dedup on itemID.
@@ -30,6 +30,7 @@ import { FindReferenceData } from '../../react/utils/findExistingReference';
 import { libraryRefForLibraryID } from './libraryIdentity';
 import { nctFromExternalId } from '@beaver/agent-core/citations/externalRecords';
 import { findItemsByUrl } from './findItemsByUrl';
+import { containsFoldedSql } from './sqlCaseFold';
 
 /**
  * Lightweight representation of a title-matched candidate from Zotero DB.
@@ -104,9 +105,9 @@ function parseYear(yearStr: string | undefined | null): number | null {
 }
 
 /**
- * Extract a single discriminating keyword from a title for SQL LIKE pre-filtering.
+ * Extract a single discriminating keyword from a title for SQL substring pre-filtering.
  * Prefers ASCII-only words — they match reliably across diacritics variants
- * under LOWER()+LIKE. Falls back to non-ASCII if no ASCII word is available.
+ * under SQL lowercasing. Falls back to non-ASCII if no ASCII word is available.
  */
 function extractFilterKeywords(title: string, maxKeywords: number = 1): string[] {
     const lowered = (title + "")
@@ -533,7 +534,7 @@ function prepareTitleSearch(items: BatchReferenceCheckItem[]) {
     // Original-case title strings to pass into the exact-match SQL IN().
     // We .trim() input but not DB values — if a DB row has leading/trailing
     // whitespace (rare, can come from imports) the BINARY equality in 2a
-    // misses it. 2b's keyword LIKE picks those up, so correctness is
+    // misses it. 2b's keyword scan picks those up, so correctness is
     // preserved.
     const originalTitleStrings = new Set<string>();
     for (const entries of normalizedInputTitles.values()) {
@@ -557,7 +558,7 @@ type TitleMatchRow = { itemID: number; libraryID: number; key: string; normalize
  * title in the library.
  *
  * Case sensitivity: BINARY equality misses titles that differ only in case.
- * Those fall through to the keyword LIKE path in Phase 2b.
+ * Those fall through to the keyword scan in Phase 2b.
  */
 async function batchFindTitleByExactValue(
     allTitleFieldIDs: number[],
@@ -613,10 +614,10 @@ async function batchFindTitleByExactValue(
 }
 
 /**
- * Phase 2b: Keyword LIKE scan.
+ * Phase 2b: Keyword scan.
  *
  * Runs for normalized input title. Each input title contributes a single keyword
- * (longest ASCII word) to keep the OR clause count small. LOWER(title) LIKE '%kw%'
+ * (longest ASCII word). A case-insensitive substring match on the keyword
  * catches diacritic / casing / punctuation / whitespace mismatches.
  *
  * Title-only SELECT (no LEFT JOINs to DOI/ISBN/date) keeps this query
@@ -650,32 +651,41 @@ async function batchFindTitleByKeyword(
     const libraryPlaceholders = libraryIds.map(() => '?').join(', ');
     const titleFieldPlaceholders = allTitleFieldIDs.map(() => '?').join(', ');
 
-    let sql = `
-        SELECT DISTINCT i.itemID, i.libraryID, i.key, title_val.value as title
-        FROM items i
-        JOIN itemData title_data ON i.itemID = title_data.itemID AND title_data.fieldID IN (${titleFieldPlaceholders})
-        JOIN itemDataValues title_val ON title_data.valueID = title_val.valueID
-        LEFT JOIN deletedItems di ON i.itemID = di.itemID
-        WHERE i.libraryID IN (${libraryPlaceholders})
-        AND di.itemID IS NULL
-        AND i.itemTypeID NOT IN (?, ?, ?)
-    `;
-
     const params: (string | number)[] = [
         ...allTitleFieldIDs,
         ...libraryIds,
         noteTypeID, attachmentTypeID, annotationTypeID
     ];
 
+    // The test is `LOWER(title) LIKE '%kw%'`. Folding the title with
+    // UPPER(LOWER()) once (MATERIALIZED) keeps that test while folding each
+    // title once instead of once per keyword; each keyword then costs a cheap
+    // `instr` per row instead of a LIKE call (see sqlCaseFold).
     const orClauses: string[] = [];
     for (const keywords of titleKeywordSets) {
         const andParts = keywords.map(kw => {
-            params.push(`%${kw}%`);
-            return `LOWER(title_val.value) LIKE ?`;
+            const { sql, param } = containsFoldedSql('folded_title', kw);
+            params.push(param);
+            return sql;
         });
         orClauses.push(`(${andParts.join(' AND ')})`);
     }
-    sql += ` AND (${orClauses.join(' OR ')})`;
+
+    const sql = `
+        WITH titles AS MATERIALIZED (
+            SELECT i.itemID, i.libraryID, i.key, title_val.value AS title, UPPER(LOWER(title_val.value)) AS folded_title
+            FROM items i
+            JOIN itemData title_data ON i.itemID = title_data.itemID AND title_data.fieldID IN (${titleFieldPlaceholders})
+            JOIN itemDataValues title_val ON title_data.valueID = title_val.valueID
+            LEFT JOIN deletedItems di ON i.itemID = di.itemID
+            WHERE i.libraryID IN (${libraryPlaceholders})
+            AND di.itemID IS NULL
+            AND i.itemTypeID NOT IN (?, ?, ?)
+        )
+        SELECT DISTINCT itemID, libraryID, key, title
+        FROM titles
+        WHERE ${orClauses.join(' OR ')}
+    `;
 
     let totalRows = 0;
     await Zotero.DB.queryAsync(sql, params, {
@@ -814,7 +824,7 @@ async function batchFindTitleCandidates(
         allTitleFieldIDs, libraryIds, normalizedInputTitles, originalTitleStrings
     );
 
-    // 2b. Keyword LIKE scan — runs for EVERY normalized input title, not
+    // 2b. Keyword scan — runs for EVERY normalized input title, not
     // just titles missed by 2a. 2a can return a "wrong" candidate (title
     // exact-match but Phase 3 rejects it on DOI/year/creator) and if we
     // suppressed 2b for that title we'd miss a correct candidate whose
@@ -823,7 +833,7 @@ async function batchFindTitleCandidates(
         allTitleFieldIDs, libraryIds, normalizedInputTitles
     );
 
-    logger(`batchFindTitleCandidates: 2a returned ${exactRows.length} exact rows, 2b returned ${likeRows.length} LIKE rows across ${normalizedInputTitles.size} input titles`, 1);
+    logger(`batchFindTitleCandidates: 2a returned ${exactRows.length} exact rows, 2b returned ${likeRows.length} keyword rows across ${normalizedInputTitles.size} input titles`, 1);
 
     const allRows: TitleMatchRow[] = [...exactRows];
     const seenItemIDs = new Set<number>(exactRows.map(r => r.itemID));

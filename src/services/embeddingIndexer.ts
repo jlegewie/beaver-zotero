@@ -570,7 +570,7 @@ export class EmbeddingIndexer {
                 const ids = itemsToProcess.map(item => item.itemId);
 
                 if (isCancelled?.()) return result;
-                const response = await embeddingsService.generateEmbeddingsWithRetry(texts, ids);
+                const response = await embeddingsService.generateEmbeddingsWithRetry(texts, ids, undefined, isCancelled);
                 if (isCancelled?.()) return result;
 
                 // ----- Phase 5: process response -----

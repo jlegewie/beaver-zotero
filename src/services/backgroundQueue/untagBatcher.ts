@@ -140,7 +140,10 @@ export class UntagBatcher {
             if (Zotero.Beaver?.account?.getSnapshot().session?.user.id !== batch.accountId) {
                 throw accountChangedError();
             }
-            const response = await this.api.untag(batch.zoteroLocalId, entries.map((entry) => entry.ref));
+            const response = await this.api.untag(
+                batch.zoteroLocalId, entries.map((entry) => entry.ref),
+                () => this.closed || entries.some(entry => entry.cancelled()),
+            );
             // Results come back in request order.
             const results = entries.map((_, index) => response.results[index]);
             const batchFailed = results.every((result) => !result || result.outcome === 'failed');

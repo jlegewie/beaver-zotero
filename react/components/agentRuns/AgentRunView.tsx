@@ -1,7 +1,8 @@
 import React, { forwardRef, useMemo, useState, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
 import { AgentRun, ToolCallPart, isContinuationPrompt, isRunActive, isRunFinished } from '@beaver/agent-core/agents/types';
-import { hasInProgressToolCall, isRunWithNothingToShow, shouldShowRunStatus } from '@beaver/agent-core/run-state/runStatusVisibility';
+import { hasInProgressToolCall, isRunWithNothingToShow, ocrScansInProgress, shouldShowRunStatus } from '@beaver/agent-core/run-state/runStatusVisibility';
+import { ocrWaitLabel } from '@beaver/agent-core/run-state/runStatusCopy';
 import { wasRunContinued } from '@beaver/agent-core/run-state/runResumeHelpers';
 import { PARTIAL_RESPONSE_NOTE } from '@beaver/agent-core/transport/connectionFailure';
 import { UserRequestView } from './UserRequestView';
@@ -129,11 +130,18 @@ export const AgentRunView = React.memo(forwardRef<HTMLDivElement, AgentRunViewPr
     // A resume that waits for the parked run's other cards is not generating:
     // those cards are what the reader is asked for.
     const waitsOnParkedCards = useAtomValue(isThreadParkedAtom) && isRunActive(run);
+    // Scans the running tool calls wait on OCR for. OCR takes far longer than
+    // an ordinary read, so the run says so once, under its tool calls, while
+    // each call's row keeps its own label.
+    const ocrScanCount = useMemo(
+        () => (isLastRun ? ocrScansInProgress(run, resultsMap) : 0),
+        [isLastRun, run, resultsMap],
+    );
     const showStatusIndicator = isLastRun
-        && ((runHasNothingToShow && !waitsOnParkedCards) || autoReplacementPending || isReconnecting);
+        && ((runHasNothingToShow && !waitsOnParkedCards) || autoReplacementPending || isReconnecting || ocrScanCount > 0);
     // A tool call still waiting on its result already spins for the same
-    // wait; the reconnect line under it drops its own spinner and only says
-    // why.
+    // wait; the reconnect and OCR lines under it drop their own spinner and
+    // only say why.
     const reconnectUnderToolCall = useMemo(
         () => isReconnecting && hasInProgressToolCall(run, resultsMap),
         [isReconnecting, run, resultsMap],
@@ -141,8 +149,9 @@ export const AgentRunView = React.memo(forwardRef<HTMLDivElement, AgentRunViewPr
 
     // Where the visible wait started, so the indicator can count it up. Null
     // while the run has produced nothing yet: there is no event to count from,
-    // and the indicator falls back to its own mount.
-    const waitingSince = isStreamQuiet ? streamQuiet.quietSince : null;
+    // and the indicator falls back to its own mount. The OCR line mounts when
+    // OCR starts, so it counts from its mount too.
+    const waitingSince = isStreamQuiet && ocrScanCount === 0 ? streamQuiet.quietSince : null;
 
     // Show agent run footer
     const showAgentRunFooter =
@@ -247,8 +256,9 @@ export const AgentRunView = React.memo(forwardRef<HTMLDivElement, AgentRunViewPr
                 // auto-retry has a wait to label: a resume installs its
                 // replacement in the same synchronous batch, so the failed run
                 // has stopped being the last one before anything renders.
-                statusIdleLabel={autoReplacementPending ? 'Retrying' : undefined}
+                statusIdleLabel={autoReplacementPending ? 'Retrying' : ocrScanCount > 0 ? ocrWaitLabel(ocrScanCount) : undefined}
                 statusHideIcon={reconnectUnderToolCall}
+                statusCaption={ocrScanCount > 0}
             />
 
             {showPartialNotice && <RunNotice text={PARTIAL_RESPONSE_NOTE} />}

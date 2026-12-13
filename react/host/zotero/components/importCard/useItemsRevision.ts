@@ -1,3 +1,4 @@
+import { registerWindowNotifierObserver } from '../../../../utils/windowNotifierObserver';
 import { useEffect, useState } from 'react';
 import { subscribeToTasks } from '../../../../runtime/backgroundTasks';
 
@@ -30,7 +31,7 @@ export function useItemsRevision(keys: readonly string[]): number {
             const parent = item.parentItemID ? Zotero.Items.get(item.parentItemID) as Zotero.Item | false : false;
             return !!parent && watched.has(parent.key);
         };
-        const observer = Zotero.Notifier.registerObserver(
+        const unregister = registerWindowNotifierObserver(
             {
                 // `refresh` included: erasing an attachment refreshes its parent.
                 notify: (_event: string, _type: string, ids: Array<number | string>, extraData: Record<string, any>) => {
@@ -50,7 +51,7 @@ export function useItemsRevision(keys: readonly string[]): number {
         });
         return () => {
             clearTimeout(timer);
-            Zotero.Notifier.unregisterObserver(observer);
+            unregister();
             unsubscribeTasks();
         };
     }, [keys]);

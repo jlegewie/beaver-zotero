@@ -20,19 +20,18 @@ export const SEARCH_INDEX_API_PREFIX = '/api/v1/index';
 const UPSERT_TIMEOUT_MS = 360_000;
 
 /**
- * Compression for upload bodies. Uploads also run while the user is active, so
- * a large document is deflated at the fastest level (about twice as fast as
- * the default, for a body roughly a quarter larger) in short main-thread
- * slices. This runs in the plugin realm, whose timers are not throttled, so
- * the extra yields are cheap.
+ * Compression for upload bodies. Uses standard zlib level 6 in short
+ * main-thread slices so wire bodies stay small without blocking Zotero's UI.
  */
-const UPSERT_GZIP_OPTIONS = { level: 1, yieldAfterChars: 256 * 1024 };
+const UPSERT_GZIP_OPTIONS = { level: 6, yieldAfterChars: 256 * 1024 };
 
 export interface IndexRequirements {
     index_version: number;
     extract_schema_versions: Record<'pdf' | 'epub' | 'snapshot', string[]>;
     /** Per-user upsert in-flight limit; older backends omit it. */
     upsert_max_in_flight?: number;
+    /** Backend accepts compact structured document payloads. */
+    supports_compact_payload?: boolean;
 }
 
 export interface IndexVerifyResponse {
@@ -85,11 +84,6 @@ export interface IndexDeleteResponse {
     results: IndexUntagResult[];
 }
 
-export interface IndexRefsResponse {
-    refs: Array<{ doc_hash: string; zotero_key: string }>;
-    next_cursor: string | null;
-}
-
 export interface IndexStatusResponse {
     namespace_exists: boolean;
     approx_row_count: number | null;
@@ -100,6 +94,13 @@ export interface IndexStatusResponse {
         pending: number;
         indexed_chunks: number;
     }>;
+}
+
+/** Authentication and compression can outlive a job's permission to send. */
+function dispatchGuard(cancelled: () => boolean): () => void {
+    return () => {
+        if (cancelled()) throw Object.assign(new Error('Index access changed'), { name: 'AbortError' });
+    };
 }
 
 export class SearchIndexApiClient extends ApiService {
@@ -117,16 +118,16 @@ export class SearchIndexApiClient extends ApiService {
         return request;
     }
 
-    verify(zoteroLocalId: string, refs: IndexDocumentRef[]): Promise<IndexVerifyResponse> {
+    verify(zoteroLocalId: string, refs: IndexDocumentRef[], cancelled: () => boolean): Promise<IndexVerifyResponse> {
         return this.post<IndexVerifyResponse>(`${SEARCH_INDEX_API_PREFIX}/verify`, {
             source: 'zotero_attachment', zotero_local_id: zoteroLocalId, refs,
-        });
+        }, { assertDispatch: dispatchGuard(cancelled) });
     }
 
-    upsertHash(request: IndexUpsertRequest): Promise<IndexUpsertResponse> {
+    upsertHash(request: IndexUpsertRequest, cancelled: () => boolean): Promise<IndexUpsertResponse> {
         return this.post<IndexUpsertResponse>(
             `${SEARCH_INDEX_API_PREFIX}/upsert`, request,
-            { timeoutMs: UPSERT_TIMEOUT_MS },
+            { timeoutMs: UPSERT_TIMEOUT_MS, assertDispatch: dispatchGuard(cancelled) },
         );
     }
 
@@ -135,66 +136,35 @@ export class SearchIndexApiClient extends ApiService {
      * payload is sent in its backend projection; `doc_hash` still identifies
      * the cached document.
      */
-    async upsertPayload(request: IndexUpsertRequest): Promise<IndexUpsertResponse> {
+    async upsertPayload(
+        request: IndexUpsertRequest,
+        cancelled: () => boolean,
+        compact = false,
+    ): Promise<IndexUpsertResponse> {
         const wireRequest = request.payload
-            ? { ...request, payload: toBackendDocumentPayload(request.payload) }
+            ? {
+                ...request,
+                payload: toBackendDocumentPayload(request.payload, { compact }),
+            }
             : request;
         return await this.postRaw<IndexUpsertResponse>(
             `${SEARCH_INDEX_API_PREFIX}/upsert`,
             await gzipJsonValueChunked(wireRequest, UPSERT_GZIP_OPTIONS),
             { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
-            { timeoutMs: UPSERT_TIMEOUT_MS },
+            { timeoutMs: UPSERT_TIMEOUT_MS, assertDispatch: dispatchGuard(cancelled) },
         );
     }
 
     untag(
         zoteroLocalId: string,
         refs: IndexDocumentRef[],
+        cancelled: () => boolean,
     ): Promise<IndexDeleteResponse> {
         return this.post<IndexDeleteResponse>(`${SEARCH_INDEX_API_PREFIX}/delete`, {
             source: 'zotero_attachment',
             zotero_local_id: zoteroLocalId,
             refs,
-        });
-    }
-
-    listRefs(args: {
-        scopeRef: string;
-        zoteroLocalId: string;
-        cursor?: string | null;
-        limit?: number;
-    }): Promise<IndexRefsResponse> {
-        const query = new URLSearchParams({
-            source: 'zotero_attachment',
-            scope_ref: args.scopeRef,
-            zotero_local_id: args.zoteroLocalId,
-            limit: String(args.limit ?? 1000),
-        });
-        if (args.cursor) query.set('cursor', args.cursor);
-        return this.get<IndexRefsResponse>(`${SEARCH_INDEX_API_PREFIX}/refs?${query}`);
-    }
-
-    /**
-     * Follow the refs cursor to the end of a scope. An `isCancelled` callback
-     * stops between pages and returns the refs fetched so far.
-     */
-    async listAllRefs(args: {
-        scopeRef: string;
-        zoteroLocalId: string;
-        isCancelled?: () => boolean;
-    }): Promise<IndexRefsResponse['refs']> {
-        const refs: IndexRefsResponse['refs'] = [];
-        let cursor: string | null = null;
-        do {
-            const page = await this.listRefs({
-                scopeRef: args.scopeRef,
-                zoteroLocalId: args.zoteroLocalId,
-                cursor,
-            });
-            refs.push(...page.refs);
-            cursor = page.next_cursor;
-        } while (cursor && !args.isCancelled?.());
-        return refs;
+        }, { assertDispatch: dispatchGuard(cancelled) });
     }
 
     status(zoteroLocalId: string): Promise<IndexStatusResponse> {

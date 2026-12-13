@@ -16,8 +16,9 @@ import { tryNormalizeWebUrl } from '@beaver/agent-core/identity/webPages';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { libraryRefForLibraryID } from './libraryIdentity';
+import { containsFoldedSql } from './sqlCaseFold';
 
-/** Hosts per query: each adds one LIKE clause. */
+/** Hosts per query: each adds one substring test. */
 const HOSTS_PER_QUERY = 50;
 
 /** URL variants an existing item may store for the same page (trailing slash on the path, http/https). */
@@ -80,20 +81,27 @@ export async function findItemsByUrl(
     for (let start = 0; start < hosts.length; start += HOSTS_PER_QUERY) {
         const chunk = hosts.slice(start, start + HOSTS_PER_QUERY);
         // The host narrows the scan; the comparison itself is on normalized URLs.
+        // The test is `value LIKE '%host%'`; MATERIALIZED folds each URL once
+        // rather than once per host (see sqlCaseFold).
+        const hostTests = chunk.map((host) => containsFoldedSql('upper_url', host));
         const sql = `
-            SELECT i.libraryID, i.key, idv.value
-            FROM items i
-            JOIN itemData id ON i.itemID = id.itemID
-            JOIN itemDataValues idv ON id.valueID = idv.valueID
-            WHERE i.libraryID IN (${libraryPlaceholders})
-            AND id.fieldID = ?
-            AND (${chunk.map(() => 'idv.value LIKE ?').join(' OR ')})
-            AND i.itemTypeID NOT IN (?, ?, ?)
-            AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
-            ORDER BY i.itemID
+            WITH urls AS MATERIALIZED (
+                SELECT i.itemID, i.libraryID, i.key, idv.value, UPPER(idv.value) AS upper_url
+                FROM items i
+                JOIN itemData id ON i.itemID = id.itemID
+                JOIN itemDataValues idv ON id.valueID = idv.valueID
+                WHERE i.libraryID IN (${libraryPlaceholders})
+                AND id.fieldID = ?
+                AND i.itemTypeID NOT IN (?, ?, ?)
+                AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
+            )
+            SELECT libraryID, key, value
+            FROM urls
+            WHERE ${hostTests.map((test) => test.sql).join(' OR ')}
+            ORDER BY itemID
         `;
         try {
-            await Zotero.DB.queryAsync(sql, [...libraryIds, fieldID, ...chunk.map((host) => `%${host}%`), ...excludedTypes], {
+            await Zotero.DB.queryAsync(sql, [...libraryIds, fieldID, ...excludedTypes, ...hostTests.map((test) => test.param)], {
                 onRow: (row: any) => {
                     const normalized = tryNormalizeWebUrl(String(row.getResultByIndex(2) ?? ''));
                     const ids = normalized ? idsByUrl.get(normalized) : undefined;

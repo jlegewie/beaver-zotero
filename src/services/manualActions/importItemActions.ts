@@ -76,9 +76,11 @@ export async function importExternalReference(
     );
 }
 
-/** Erase the item an applied `import_item` action created. */
+/** Erase the item an applied import created, first making an attachment it moved standalone again. */
 export async function undoImportItemAction(action: AgentAction): Promise<void> {
-    await undoImportItem(action.result_data as ImportItemResultData | undefined);
+    await undoImportItem(action.result_data as ImportItemResultData | undefined, {
+        movedAttachment: action.action_type === 'create_parent_item',
+    });
 }
 
 function errorDetails(error: any): Record<string, any> {

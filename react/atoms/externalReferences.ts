@@ -1,3 +1,4 @@
+import { registerWindowNotifierObserver } from '../utils/windowNotifierObserver';
 import { atom, type Getter, type Setter } from 'jotai';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { combineSnapshots, webPageId } from '@beaver/agent-core/citations/externalRecords';
@@ -190,24 +191,28 @@ export const markExternalReferenceImportedAtom = atom(
     },
 );
 
+export const markExternalReferenceDeletedAtom = atom(
+    null,
+    (get, set, id: string) => {
+        const previous = get(externalReferenceChecksAtom).get(id);
+        publish(set, id, { status: 'miss', ref: previous?.ref, knownItem: previous?.knownItem });
+    },
+);
+
 /**
- * Bind a pending import or undo to its original chat. A late completion still
+ * Bind a pending import to its original chat. A late completion still
  * updates Zotero, but cannot seed a different chat with that action's result.
  */
 export function citationWriter(get: Getter, set: Setter) {
     const thread = get(currentThreadIdAtom);
     const generation = get(externalReferenceGenerationAtom);
     const account = Zotero.Beaver?.account?.getGeneration();
-    return (id: string, item: ZoteroItemReference | null) => {
+    return (id: string, item: ZoteroItemReference) => {
         if (account !== Zotero.Beaver?.account?.getGeneration()) return;
         // A named chat may have been reopened. A new chat without an id is
         // identified by its cache lifetime, even after it receives an id.
         if (thread ? thread !== get(currentThreadIdAtom) : generation !== get(externalReferenceGenerationAtom)) return;
-        if (item) set(markExternalReferenceImportedAtom, id, item);
-        else {
-            const previous = get(externalReferenceChecksAtom).get(id);
-            publish(set, id, { status: 'miss', ref: previous?.ref, knownItem: previous?.knownItem });
-        }
+        set(markExternalReferenceImportedAtom, id, item);
     };
 }
 
@@ -238,7 +243,7 @@ citationMatchesAtom.onMount = (refresh) => {
     let personalChange = false;
     let all = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const observer = Zotero.Notifier.registerObserver({
+    const unregister = registerWindowNotifierObserver({
         notify(event, type, ids, extra) {
             if (type === 'group') {
                 if (event !== 'add' && event !== 'delete') return;
@@ -275,6 +280,6 @@ citationMatchesAtom.onMount = (refresh) => {
     }, ['item', 'group'], 'beaver-citation-matches');
     return () => {
         clearTimeout(timer);
-        Zotero.Notifier.unregisterObserver(observer);
+        unregister();
     };
 };

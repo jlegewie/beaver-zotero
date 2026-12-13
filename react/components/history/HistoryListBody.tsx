@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
-import type { ThreadData } from '../../atoms/threads';
+import { useStore } from 'jotai';
+import { currentThreadIdAtom, type ThreadData } from '../../atoms/threads';
 import type { ThreadHistory } from '../../hooks/useThreadHistory';
 import type { TableListEntry } from '../../../src/services/artifacts/tableLibrary';
 import { groupByDate } from '../../utils/threadDateGroups';
 import ChatLoadFailure from '../ChatLoadFailure';
 import { HistoryKindHeading } from '../tableList/HistoryKindToggle';
+import { useRenameField } from '../../hooks/useRenameField';
 import ChatHistoryRow from './ChatHistoryRow';
 import TableHistoryRow from './TableHistoryRow';
 
@@ -74,8 +76,10 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
     onChatOpened,
     onTableOpened,
 }) => {
+    const store = useStore();
     const style = STYLES[variant];
     const { combined, showChats, showTables } = mode;
+    const renameField = useRenameField();
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
 
     const empty = (text: React.ReactNode, quiet = false) => variant === 'nav' ? (
@@ -120,10 +124,14 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
             pinPending={history.isPinPending(thread.id)}
             inWindow={inWindow}
             isForeign={isForeign?.(thread) ?? false}
+            renameField={renameField}
             renaming={editingThreadId === thread.id}
             onSelect={t => {
-                // The list stays open when the load was declined or failed.
-                void history.selectThread(t).then(opened => { if (opened) onChatOpened?.(); });
+                // Even if history failed, the session may now show its
+                // existing runs or a retry prompt. A declined load stays here.
+                void history.selectThread(t).then(opened => {
+                    if (opened || store.get(currentThreadIdAtom) === t.id) onChatOpened?.();
+                });
             }}
             onTogglePin={history.togglePin}
             onStartRename={t => setEditingThreadId(t.id)}
@@ -151,10 +159,10 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
         );
     }
 
-    const { isLoading, activeQuery, view, pinnedThreads, groups, visibleRows } = history;
+    const { isLoading, activeQuery, view, pinnedThreads, groups } = history;
     const typedQuery = history.searchQuery.trim();
     // Pinned chats come from every known chat, not only this view's page.
-    const hasRows = visibleRows.length > 0 || pinnedThreads.length > 0;
+    const hasRows = groups.length > 0 || pinnedThreads.length > 0;
     // Tables match as the user types; chats once the search settles. Until
     // then no chat result is "not found".
     const chatsSettled = !combined || (history.searchQuery === activeQuery && view.status === 'ready');

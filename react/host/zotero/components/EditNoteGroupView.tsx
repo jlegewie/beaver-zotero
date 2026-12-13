@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { AgentRunStatus, ToolCallPart } from '@beaver/agent-core/agents/types';
 import { getToolCallStatus, toolResultsForCallsAtom } from '@beaver/agent-core/run-state/atoms';
 import {
     AgentAction,
     agentActionsForToolcallsAtom,
+    isUndoable,
     noPendingApprovalsCoveredCountAtom,
-    pendingApprovalsAtom,
     pendingApprovalsCoveredByFullAccessCountAtom,
     pendingApprovalsForToolcallsAtom,
 } from '../../../agents/agentActions';
@@ -14,7 +14,8 @@ import type { EditNoteResolvedTarget, PendingApproval } from '@beaver/agent-ui/h
 import {
     setRunPermissionModeAtom,
     isWSChatPendingAtom,
-    sendApprovalResponseAtom,
+    answerPendingApprovalsAtom,
+    approvalVerdictInFlightAtom,
     staleApprovalActionIdsAtom,
 } from '../../../atoms/agentRunAtoms';
 import { pendingParkedAnswerIdsAtom } from '../../../../src/services/agentRuns/parkedRuns';
@@ -31,7 +32,6 @@ import {
 } from '../../../../src/services/agentRuns/runApprovalPolicy';
 import {
     getStatusConfig,
-    hasFailedUndo,
     inFlightProgressMessage,
     unconfirmedCaption,
     type ActionStatus,
@@ -71,11 +71,16 @@ import { isUnconfirmedAction } from './reviewChangeRows';
 import { isStaleProposal, STALE_APPLY_ANYWAY_TOOLTIP, staleProposalDetail, wasRefusedAsStale } from './agentActionViewHelpers';
 import { StaleProposalNote } from './StaleProposalNote';
 import {
+    actionInSession,
     applyAgentActionsAtom,
-    inFlightAgentActionIdsAtom,
+    captureActionInputs,
+    agentActionsInProgressAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
 } from '../agentActionExecution';
+import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
+import { holdShownSession } from '../../../runtime/windowRunSession';
+import { sessionStoreOf } from '../../../runtime/runSessionStore';
 import {
     deriveEditNoteRows,
     type EditNoteRowDescriptor,
@@ -88,7 +93,10 @@ import {
     parseEditNoteToolCallArgs,
     resolveEditNoteTargetFromData,
 } from '../../../components/agentRuns/editNoteShared';
-import { useSessionSetAtom } from '../../../hooks/useSessionSetAtom';
+
+function isRetryableEdit(action: AgentAction): boolean {
+    return action.status === 'error' && !isStaleNoteEdit(action) && !isUnconfirmedAction(action) && !isStaleProposal(action);
+}
 
 interface EditNoteGroupViewProps {
     parts: ToolCallPart[];
@@ -125,13 +133,12 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     const groupPendingApprovals = useAtomValue(
         useMemo(() => pendingApprovalsForToolcallsAtom(toolcallIds), [toolcallIds]),
     );
-    const setPendingApprovals = useSessionSetAtom(pendingApprovalsAtom);
-    const sendApprovalResponse = useSetAtom(sendApprovalResponseAtom);
+    const store = useStore();
     const isRunPending = useAtomValue(isWSChatPendingAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
-    const inFlightActionIds = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlightActionIds = useAtomValue(agentActionsInProgressAtom);
     const setRunPermissionMode = useSetAtom(setRunPermissionModeAtom);
     const runApprovalPolicy = useAtomValue(runApprovalPolicyAtom);
 
@@ -261,7 +268,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     // An edit refused because the note changed since the proposal is offered
     // "Apply anyway" instead: a retry would be refused the same way.
     const errorActions = useMemo(
-        () => allActions.filter((a) => a.status === 'error' && !isStaleNoteEdit(a) && !isUnconfirmedAction(a) && !isStaleProposal(a)),
+        () => allActions.filter(isRetryableEdit),
         [allActions],
     );
     const hasStaleEdit = useMemo(() => allActions.some(isStaleNoteEdit), [allActions]);
@@ -377,7 +384,8 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     const [clickedButton, setClickedButton] = useState<'approve' | 'applyAnyway' | 'reject' | 'undo' | 'retry' | null>(null);
     const [perEditUndoErrors, setPerEditUndoErrors] = useState<Record<string, string>>({});
     const isWriting = allActions.some((action) => inFlightActionIds.has(action.id));
-    const isProcessing = isLocallyProcessing || isExternallyProcessing || isWriting;
+    const verdictClaimed = useAtomValue(approvalVerdictInFlightAtom);
+    const isProcessing = isLocallyProcessing || isExternallyProcessing || isWriting || (hasPendingApprovals && verdictClaimed);
 
     useEffect(() => {
         if (!isExternallyProcessing) return;
@@ -387,268 +395,46 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         }
     }, [isExternallyProcessing, isRunPending, hasUnsettledProcessingChild]);
 
-    const handleApplyAll = useCallback(async () => {
-        if (isProcessing) return;
-        setIsLocallyProcessing(true);
-        setClickedButton('approve');
-        const shouldWaitForExternalProcessing = hasPendingApprovals && isRunPending;
-        try {
-            if (hasPendingApprovals) {
-                // Dismiss the preview first, then batch-remove approvals in a
-                // single update.
-                await dismissActiveEditNotePreview();
-                const idsToRemove: string[] = [];
-                for (const pending of pendingApprovalsForGroup) {
-                    sendApprovalResponse({ actionId: pending.actionId, approved: true });
-                    idsToRemove.push(pending.actionId);
-                }
-                if (idsToRemove.length > 0) {
-                    setPendingApprovals((prev) => {
-                        const next = new Map(prev);
-                        for (const id of idsToRemove) next.delete(id);
-                        return next;
-                    });
-                }
-                if (shouldWaitForExternalProcessing) {
-                    setIsExternallyProcessing(true);
-                }
-                logger(`EditNoteGroupView: Approved ${idsToRemove.length} edit_note actions for ${noteKeyLabel}`, 1);
-                return;
-            }
-
-            if (reapplicableActions.length === 0) return;
-            await dismissActiveEditNotePreview();
-
-            let refusedAsStale = false;
-            for (const action of reapplicableActions) {
-                const result = await applyAgentActions({ actions: [action], runId });
-                if (result.applied.includes(action.id)) {
-                    logger(`EditNoteGroupView: Applied ${action.action_type} action ${action.id}`, 1);
-                }
-                refusedAsStale ||= wasRefusedAsStale(result);
-            }
-            // Refused because the note changed: open the card on what changed.
-            if (refusedAsStale) setExpanded({ key: expansionKey, expanded: true });
-        } finally {
-            setIsLocallyProcessing(false);
-            if (!shouldWaitForExternalProcessing) {
-                setClickedButton(null);
-            }
-        }
-    }, [
-        isProcessing,
-        hasPendingApprovals,
-        isRunPending,
-        pendingApprovalsForGroup,
-        reapplicableActions,
-        noteKeyLabel,
-        sendApprovalResponse,
-        setPendingApprovals,
-        applyAgentActions,
-        runId,
-        setExpanded,
-        expansionKey,
-    ]);
-
-    // Switching to full access answers every pending card in this group too, so
-    // the click is tracked like an Apply All: the group stays in its "sending"
-    // state until the run comes back.
-    const handleRunPermissionChange = useCallback(async (mode: RunPermissionMode) => {
-        if (isProcessing) return;
-        const fullAccess = mode === 'full_access';
-        if (!fullAccess) {
-            setRunPermissionMode({ runId, fullAccess: false });
+    // A group verdict competes with the composer and other windows. Claim it
+    // before waiting for the preview, and keep the chat until the answer lands.
+    const answerGroup = useCallback(async (decision: 'approve' | 'reject' | 'full_access') => {
+        const generation = Zotero.Beaver.account?.getGeneration();
+        const { port: chat, release } = holdShownSession();
+        if (!chat.set('beginApprovalVerdict')) {
+            release();
             return;
         }
+        const approved = decision !== 'reject';
         setIsLocallyProcessing(true);
-        setClickedButton('approve');
-        const shouldWaitForExternalProcessing = hasPendingApprovals && isRunPending;
-        let approvedCount = 0;
+        setClickedButton(approved ? 'approve' : 'reject');
+        let waiting = false;
         try {
-            await dismissActiveEditNotePreview();
-            // Refused when the run ended while the preview was being torn down.
-            // Nothing was sent, so there is no reply to wait for.
-            approvedCount = setRunPermissionMode({ runId, fullAccess: true });
-            if (shouldWaitForExternalProcessing && approvedCount > 0) {
-                setIsExternallyProcessing(true);
+            const actionIds = pendingApprovalsForGroup.map((pending) => pending.actionId);
+            try {
+                await dismissActiveEditNotePreview();
+            } catch (error) {
+                // Reject writes nothing and a full-access grant is a run decision.
+                // Only applying the edits themselves requires a restored preview.
+                if (decision === 'approve') throw error;
+                logger(`EditNoteGroupView: closing the note preview failed: ${error}`, 1);
             }
-            logger(
-                `EditNoteGroupView: Granted full access for run ${runId} and approved ${approvedCount} pending action(s)`,
-                1,
-            );
+            if (Zotero.Beaver.account?.getGeneration() !== generation) return;
+            const session = sessionStoreOf(chat);
+            const answered = decision === 'full_access'
+                ? session.set(setRunPermissionModeAtom, { runId, fullAccess: true })
+                : session.set(answerPendingApprovalsAtom, { actionIds, approved });
+            waiting = approved && isRunPending && answered > 0;
+            if (waiting) setIsExternallyProcessing(true);
+            logger(`EditNoteGroupView: ${decision} answered ${answered} pending action(s) for run ${runId}`, 1);
+        } catch (error) {
+            logger(`EditNoteGroupView: answering failed for run ${runId}: ${error}`, 1);
         } finally {
+            chat.set('releaseApprovalVerdict');
+            release();
             setIsLocallyProcessing(false);
-            if (!shouldWaitForExternalProcessing || approvedCount === 0) {
-                setClickedButton(null);
-            }
+            if (!waiting) setClickedButton(null);
         }
-    }, [
-        isProcessing,
-        hasPendingApprovals,
-        isRunPending,
-        setRunPermissionMode,
-        runId,
-    ]);
-
-    const handleRejectAll = useCallback(() => {
-        if (isProcessing) return;
-        setClickedButton('reject');
-        if (hasPendingApprovals) {
-            // Dismiss the preview first, then batch-remove approvals in a
-            // single update. See handleApplyAll for rationale.
-            void dismissActiveEditNotePreview();
-            const idsToRemove: string[] = [];
-            for (const pending of pendingApprovalsForGroup) {
-                sendApprovalResponse({ actionId: pending.actionId, approved: false });
-                idsToRemove.push(pending.actionId);
-            }
-            if (idsToRemove.length > 0) {
-                setPendingApprovals((prev) => {
-                    const next = new Map(prev);
-                    for (const id of idsToRemove) next.delete(id);
-                    return next;
-                });
-            }
-            logger(`EditNoteGroupView: Rejected ${idsToRemove.length} edit_note actions for ${noteKeyLabel}`, 1);
-        } else {
-            // The shared atom checks every action against the in-flight claim
-            // before rejecting and dismisses any active note-edit preview.
-            const toReject = [...reapplicableActions, ...staleProposalActions];
-            rejectAgentActions({ actions: toReject });
-            logger(`EditNoteGroupView: Rejected ${toReject.length} edit_note actions for ${noteKeyLabel}`, 1);
-        }
-        setTimeout(() => setClickedButton(null), 100);
-    }, [
-        isProcessing,
-        hasPendingApprovals,
-        pendingApprovalsForGroup,
-        noteKeyLabel,
-        sendApprovalResponse,
-        setPendingApprovals,
-        reapplicableActions,
-        staleProposalActions,
-        rejectAgentActions,
-    ]);
-
-    // Applies the edits refused because the note changed since they were
-    // proposed, after the user saw that it did.
-    const handleApplyAnyway = useCallback(async () => {
-        if (isProcessing || staleProposalActions.length === 0) return;
-        setIsLocallyProcessing(true);
-        setClickedButton('applyAnyway');
-        try {
-            await dismissActiveEditNotePreview();
-            for (const action of staleProposalActions) {
-                const result = await applyAgentActions({ actions: [action], runId, skipStaleCheck: true });
-                if (result.applied.includes(action.id)) {
-                    logger(`EditNoteGroupView: Applied ${action.action_type} action ${action.id} despite note changes`, 1);
-                }
-            }
-        } finally {
-            setIsLocallyProcessing(false);
-            setClickedButton(null);
-        }
-    }, [isProcessing, staleProposalActions, applyAgentActions, runId]);
-
-    const handleUndoAll = useCallback(async () => {
-        if (isProcessing) return;
-        const appliedActions = allActions.filter((a) => a.status === 'applied');
-        if (appliedActions.length === 0) return;
-
-        setIsLocallyProcessing(true);
-        setClickedButton('undo');
-        setPerEditUndoErrors((prev) => {
-            const next = { ...prev };
-            for (const action of appliedActions) {
-                if (action.toolcall_id) delete next[action.toolcall_id];
-            }
-            return next;
-        });
-
-        const newFailures: Record<string, string> = {};
-        try {
-            await dismissActiveEditNotePreview();
-
-            for (const action of [...appliedActions].reverse()) {
-                const result = await undoAgentActions({ actions: [action] });
-                if (result.undone.includes(action.id)) {
-                    logger(`EditNoteGroupView: Undone ${action.action_type} action ${action.id}`, 1);
-                    continue;
-                }
-                const errorMessage = result.failed[0]?.error ?? result.fatalError ?? 'Failed to undo note edit';
-                logger(`EditNoteGroupView: Failed to undo ${action.action_type} action ${action.id}: ${errorMessage}`, 1);
-                if (action.toolcall_id) {
-                    newFailures[action.toolcall_id] = errorMessage;
-                }
-            }
-        } finally {
-            setIsLocallyProcessing(false);
-            setClickedButton(null);
-            const failureCount = Object.keys(newFailures).length;
-            if (failureCount > 0) {
-                setPerEditUndoErrors((prev) => ({ ...prev, ...newFailures }));
-                setExpanded({ key: expansionKey, expanded: true });
-                logger(`EditNoteGroupView: ${failureCount} edit_note undo(s) failed for ${noteKeyLabel}`, 1);
-            }
-        }
-    }, [
-        isProcessing,
-        allActions,
-        undoAgentActions,
-        setExpanded,
-        expansionKey,
-        noteKeyLabel,
-    ]);
-
-    const handleRetryAll = useCallback(async () => {
-        if (isProcessing || errorActions.length === 0) return;
-
-        setIsLocallyProcessing(true);
-        setClickedButton('retry');
-        try {
-            await dismissActiveEditNotePreview();
-
-            // Undo retries have the same dependency ordering as Undo All:
-            // newest edit first, so an older edit is never reverted through a
-            // newer edit that is still applied. Apply retries retain their
-            // original oldest-to-newest order.
-            const { undoActions, applyActions } = getEditNoteRetryOrder(errorActions);
-
-            for (const action of undoActions) {
-                const result = await undoAgentActions({ actions: [action] });
-                const toolcallId = action.toolcall_id;
-                if (result.undone.includes(action.id)) {
-                    if (toolcallId) {
-                        setPerEditUndoErrors((prev) => {
-                            if (!(toolcallId in prev)) return prev;
-                            const next = { ...prev };
-                            delete next[toolcallId];
-                            return next;
-                        });
-                    }
-                    logger(`EditNoteGroupView: Retried + undone ${action.action_type} action ${action.id}`, 1);
-                    continue;
-                }
-
-                const errorMessage = result.failed[0]?.error ?? result.fatalError ?? 'Failed to undo note edit';
-                if (toolcallId) {
-                    setPerEditUndoErrors((prev) => ({ ...prev, [toolcallId]: errorMessage }));
-                }
-                setExpanded({ key: expansionKey, expanded: true });
-                logger(`EditNoteGroupView: Retry undo failed for ${action.action_type} action ${action.id}: ${errorMessage}`, 1);
-            }
-
-            for (const action of applyActions) {
-                const result = await applyAgentActions({ actions: [action], runId });
-                if (result.applied.includes(action.id)) {
-                    logger(`EditNoteGroupView: Retried + applied ${action.action_type} action ${action.id}`, 1);
-                }
-            }
-        } finally {
-            setIsLocallyProcessing(false);
-            setClickedButton(null);
-        }
-    }, [isProcessing, errorActions, applyAgentActions, undoAgentActions, runId, setExpanded, expansionKey]);
+    }, [isRunPending, pendingApprovalsForGroup, runId]);
 
     const handleChildUndoErrorChange = useCallback((childToolcallId: string, error: string | null) => {
         setPerEditUndoErrors((prev) => {
@@ -666,13 +452,88 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         }
     }, [setExpanded, expansionKey]);
 
+    // All four buttons write one note in order. Keep the chat alive between
+    // writes, including the transition from undo to apply in a mixed retry.
+    const runEdits = useCallback(async (button: 'approve' | 'applyAnyway' | 'undo' | 'retry', edits: AgentAction[]) => {
+        if (isProcessing || edits.length === 0) return;
+        const generation = Zotero.Beaver.account?.getGeneration();
+        const captured = captureActionInputs(store.get, edits);
+        const { port: chat, release } = holdShownSession();
+        setIsLocallyProcessing(true);
+        setClickedButton(button);
+        try {
+            for (const clicked of edits) {
+                if (Zotero.Beaver.account?.getGeneration() !== generation) break;
+                const action = actionInSession(chat, clicked.id);
+                if (!action || action.run_id !== runId) break;
+                if (sessionStoreOf(chat).get(agentActionsInProgressAtom).has(action.id)) break;
+
+                // A completed step is safe to skip. A conflicting decision can
+                // invalidate every later step, even when both statuses are 'error'.
+                const undo = isUndoable(clicked);
+                if (action.status === (undo ? 'undone' : 'applied')) continue;
+                if (action.status !== clicked.status || isUndoable(action) !== undo) break;
+                if (button === 'retry' && !isRetryableEdit(action)) break;
+                if (button === 'applyAnyway' && !isStaleProposal(action)) break;
+
+                // A return to this chat gets a new port with a cold citation cache.
+                const inputs = getSessionPort() === chat ? undefined : captured;
+                if (undo) {
+                    const result = await undoAgentActions({ actions: [action], chat, inputs });
+                    if (result.inProgress?.includes(action.id)) break;
+                    if (action.toolcall_id) {
+                        handleChildUndoErrorChange(action.toolcall_id, result.failed[0]?.error ?? null);
+                    }
+                } else {
+                    const result = await applyAgentActions({
+                        actions: [action], runId, chat, inputs, skipStaleCheck: button === 'applyAnyway',
+                    });
+                    if (result.inProgress?.includes(action.id)) break;
+                    if (wasRefusedAsStale(result)) setExpanded({ key: expansionKey, expanded: true });
+                }
+            }
+        } finally {
+            release();
+            setIsLocallyProcessing(false);
+            setClickedButton(null);
+        }
+    }, [isProcessing, store, runId, undoAgentActions, handleChildUndoErrorChange, applyAgentActions, setExpanded, expansionKey]);
+
+    const handleApplyAll = useCallback(() => {
+        if (isProcessing) return;
+        if (hasPendingApprovals) return answerGroup('approve');
+        return runEdits('approve', reapplicableActions);
+    }, [isProcessing, hasPendingApprovals, answerGroup, runEdits, reapplicableActions]);
+
+    const handleApplyAnyway = () => runEdits('applyAnyway', staleProposalActions);
+    const handleUndoAll = () => runEdits('undo', allActions.filter((action) => action.status === 'applied').reverse());
+    const handleRetryAll = () => {
+        const { undoActions, applyActions } = getEditNoteRetryOrder(errorActions);
+        return runEdits('retry', [...undoActions, ...applyActions]);
+    };
+
+    const handleRunPermissionChange = useCallback((mode: RunPermissionMode) => {
+        if (isProcessing) return;
+        if (mode === 'full_access') return answerGroup('full_access');
+        setRunPermissionMode({ runId, fullAccess: false });
+    }, [isProcessing, answerGroup, setRunPermissionMode, runId]);
+
+    const handleRejectAll = useCallback(() => {
+        if (isProcessing) return;
+        if (hasPendingApprovals) return answerGroup('reject');
+        // Stored edits are rejected in a single session operation.
+        const toReject = [...reapplicableActions, ...staleProposalActions];
+        rejectAgentActions({ actions: toReject });
+        logger(`EditNoteGroupView: Rejected ${toReject.length} edit_note actions for ${noteKeyLabel}`, 1);
+    }, [isProcessing, hasPendingApprovals, answerGroup, noteKeyLabel, reapplicableActions, staleProposalActions, rejectAgentActions]);
+
     useEffect(() => {
         setPerEditUndoErrors((prev) => {
             const keys = Object.keys(prev);
             if (keys.length === 0) return prev;
             const stillUndoable = new Set(
                 allActions
-                    .filter((a) => a.toolcall_id && (a.status === 'applied' || hasFailedUndo([a])))
+                    .filter((a) => a.toolcall_id && isUndoable(a))
                     .map((a) => a.toolcall_id as string),
             );
             let changed = false;
@@ -700,6 +561,9 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
         const edits = hasPendingApprovals
             ? buildPreviewableEditOperations(pendingApprovalsForGroup.map((pending) => pending.actionData))
             : buildPreviewableEditOperations(reapplicableActions.map((action) => action.proposed_data));
+        const actionIds = hasPendingApprovals
+            ? pendingApprovalsForGroup.map((pending) => pending.actionId)
+            : reapplicableActions.map((action) => action.id);
         if (edits.length === 0) {
             logger(`EditNoteGroupView: handlePreviewInEditor — no previewable edits for ${noteKeyLabel}`, 1);
             return;
@@ -712,7 +576,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
                 } else {
                     handleRejectAll();
                 }
-            });
+            }, actionIds);
         } catch (error: any) {
             const errorMessage = error?.message || 'Unknown error';
             const stackTrace = error?.stack || '';

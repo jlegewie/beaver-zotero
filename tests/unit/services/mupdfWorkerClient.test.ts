@@ -13,6 +13,7 @@
  *     clears it.
  *   - Spawn posts a `configure` frame as the first message before any op.
  */
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configurePDFForTests } from '../../helpers/configurePDFForTests';
 import {
@@ -36,6 +37,7 @@ import {
     __resetIdleTimeoutForTest,
     __setModuleWindowForTest,
     __resetModuleWindowForTest,
+    markPdfBytesFixed,
     type WorkerCallTiming,
 } from '../../../src/beaver-extract/MuPDFWorkerClient';
 import {
@@ -1440,6 +1442,196 @@ describe('MuPDFWorkerClient', () => {
             code: ExtractionErrorCode.WASM_ERROR,
         });
         expect(MockWorker.instances).toHaveLength(2);
+    });
+
+    describe('resident PDF references', () => {
+        const notResident = {
+            ok: false,
+            error: { name: 'DocumentNotResidentError', message: 'not open' },
+        };
+
+        it('sends an unmarked buffer whole every time, so overwriting it in place is safe', async () => {
+            const client = getMuPDFWorkerClient();
+            const pdfData = new Uint8Array([1, 2, 3]);
+
+            const first = client.getPageCount(pdfData);
+            const worker = MockWorker.instances[0];
+            worker.replyToLast({ ok: true, result: { count: 2 }, residentKey: 'k-old' });
+            await first;
+
+            pdfData.set([7, 8, 9]);
+            const second = client.getPageCount(pdfData);
+            expect(worker.opCall(1)[0].args.pdfData).toBe(pdfData);
+            worker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k-new' });
+            await expect(second).resolves.toBe(3);
+            expect(client.getStats().residentRefCount).toBe(0);
+        });
+
+        it('sends the bytes once, then a reference while the worker holds the document', async () => {
+            const client = getMuPDFWorkerClient();
+            const pdfData = markPdfBytesFixed(new Uint8Array([1, 2, 3]));
+
+            const first = client.getPageCount(pdfData);
+            const worker = MockWorker.instances[0];
+            expect(worker.opCall(0)[0].args.pdfData).toBe(pdfData);
+            worker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await first;
+
+            const second = client.getMetadata(pdfData);
+            expect(worker.opCall(1)[0].args.pdfData).toEqual({ residentKey: 'k1' });
+            worker.replyToLast({ ok: true, result: { title: 't' }, residentKey: 'k1' });
+            await expect(second).resolves.toEqual({ title: 't' });
+
+            // Identity, not content: another buffer with the same bytes is sent whole.
+            const other = client.getPageCount(new Uint8Array([1, 2, 3]));
+            expect(worker.opCall(2)[0].args.pdfData).toBeInstanceOf(Uint8Array);
+            worker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await other;
+
+            expect(client.getStats().residentRefCount).toBe(1);
+        });
+
+        it('neither copies nor loses track of an array from another realm', async () => {
+            const client = getMuPDFWorkerClient();
+            const pdfData = markPdfBytesFixed(runInNewContext('new Uint8Array([1, 2, 3])') as Uint8Array);
+            expect(pdfData instanceof Uint8Array).toBe(false);
+
+            const first = client.getPageCount(pdfData);
+            const worker = MockWorker.instances[0];
+            expect(worker.opCall(0)[0].args.pdfData).toBe(pdfData);
+            worker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await first;
+
+            const second = client.getMetadata(pdfData);
+            expect(worker.opCall(1)[0].args.pdfData).toEqual({ residentKey: 'k1' });
+            worker.replyToLast({ ok: true, result: {}, residentKey: 'k1' });
+            await second;
+        });
+
+        it('resends the bytes under the same id when the worker no longer holds the document', async () => {
+            const client = getMuPDFWorkerClient();
+            const pdfData = markPdfBytesFixed(new Uint8Array([1, 2, 3]));
+
+            const first = client.getPageCount(pdfData);
+            const worker = MockWorker.instances[0];
+            worker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await first;
+
+            const second = client.analyzeOCRNeeds(pdfData, { maxPagesToCheck: 2 });
+            const refCall = worker.opCall(1)[0];
+            expect(refCall.args.pdfData).toEqual({ residentKey: 'k1' });
+            worker.replyToLast(notResident);
+
+            expect(worker.posted).toHaveLength(3);
+            const resent = worker.opCall(2)[0];
+            expect(resent.id).toBe(refCall.id);
+            expect(resent.op).toBe('analyzeOCRNeeds');
+            expect(resent.args).toMatchObject({ pdfData, options: { maxPagesToCheck: 2 } });
+            expect(client.inFlight).toBe(1);
+
+            worker.replyToLast({ ok: true, result: { needsOCR: false }, residentKey: 'k1' });
+            await expect(second).resolves.toEqual({ needsOCR: false });
+
+            const stats = client.getStats();
+            expect(stats.residentRefMissCount).toBe(1);
+            expect(stats.dispatchCounts.analyzeOCRNeeds).toBe(1);
+            expect(stats.completedDataOperationsSinceSpawn).toBe(2);
+        });
+
+        it('keeps a separate reference for each view of one buffer', async () => {
+            const client = getMuPDFWorkerClient();
+            const buffer = markPdfBytesFixed(new Uint8Array([1, 2, 3, 4, 5, 6]).buffer);
+            const left = new Uint8Array(buffer, 0, 3);
+            const right = new Uint8Array(buffer, 3, 3);
+
+            const first = client.getPageCount(left);
+            const worker = MockWorker.instances[0];
+            worker.replyToLast({ ok: true, result: { count: 1 }, residentKey: 'left' });
+            await first;
+            const second = client.getPageCount(right);
+            expect(worker.opCall(1)[0].args.pdfData).toBe(right);
+            worker.replyToLast({ ok: true, result: { count: 1 }, residentKey: 'right' });
+            await second;
+
+            const third = client.getPageCount(left);
+            expect(worker.opCall(2)[0].args.pdfData).toEqual({ residentKey: 'left' });
+            worker.replyToLast({ ok: true, result: { count: 1 }, residentKey: 'left' });
+            await third;
+            const fourth = client.getPageCount(right);
+            expect(worker.opCall(3)[0].args.pdfData).toEqual({ residentKey: 'right' });
+            worker.replyToLast({ ok: true, result: { count: 1 }, residentKey: 'right' });
+            await fourth;
+        });
+
+        it('sends the bytes again after a reply reports the document is no longer held', async () => {
+            const client = getMuPDFWorkerClient();
+            const pdfData = markPdfBytesFixed(new Uint8Array([1, 2, 3]));
+
+            const first = client.getPageCount(pdfData);
+            const worker = MockWorker.instances[0];
+            worker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await first;
+
+            const failing = client.renderPages(pdfData, { pageIndices: [0] });
+            expect(worker.opCall(1)[0].args.pdfData).toEqual({ residentKey: 'k1' });
+            worker.replyToLast({
+                ok: false,
+                error: { name: 'ExtractionError', code: ExtractionErrorCode.PAGE_OUT_OF_RANGE, message: 'x' },
+            });
+            await expect(failing).rejects.toMatchObject({ code: ExtractionErrorCode.PAGE_OUT_OF_RANGE });
+
+            const third = client.getPageCount(pdfData);
+            expect(worker.opCall(2)[0].args.pdfData).toBe(pdfData);
+            worker.replyToLast({ ok: true, result: { count: 3 } });
+            await third;
+        });
+
+        it('sends the bytes to a replacement worker', async () => {
+            const client = getMuPDFWorkerClient();
+            const pdfData = markPdfBytesFixed(new Uint8Array([1, 2, 3]));
+
+            const first = client.getPageCount(pdfData);
+            const firstWorker = MockWorker.instances[0];
+            firstWorker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await first;
+
+            const exhausted = client.getPageCount(new Uint8Array([4]));
+            firstWorker.replyToLast({
+                ok: false,
+                error: { name: 'ExtractionError', code: ExtractionErrorCode.HEAP_EXHAUSTION, message: 'heap' },
+            });
+            await expect(exhausted).rejects.toMatchObject({ code: ExtractionErrorCode.HEAP_EXHAUSTION });
+
+            const again = client.getPageCount(pdfData);
+            const secondWorker = MockWorker.instances[1];
+            expect(secondWorker).toBeDefined();
+            expect(secondWorker.opCall(0)[0].args.pdfData).toBe(pdfData);
+            secondWorker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await again;
+        });
+
+        it('keeps fatal suppression keyed by the bytes when a reference crashed the worker', async () => {
+            const client = getMuPDFWorkerClient();
+            const pdfData = markPdfBytesFixed(new Uint8Array([1, 2, 3]));
+
+            const first = client.getPageCount(pdfData);
+            const worker = MockWorker.instances[0];
+            worker.replyToLast({ ok: true, result: { count: 3 }, residentKey: 'k1' });
+            await first;
+
+            const crash = client.getMetadata(pdfData);
+            expect(worker.opCall(1)[0].args.pdfData).toEqual({ residentKey: 'k1' });
+            worker.replyToLast({
+                ok: false,
+                error: { name: 'ExtractionError', code: ExtractionErrorCode.WASM_ERROR, message: 'crash' },
+            });
+            await expect(crash).rejects.toMatchObject({ code: ExtractionErrorCode.WASM_ERROR });
+
+            await expect(client.getMetadata(new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+                code: ExtractionErrorCode.WASM_ERROR,
+            });
+            expect(MockWorker.instances).toHaveLength(1);
+        });
     });
 
     // -----------------------------------------------------------------------

@@ -23,7 +23,6 @@ import { resolveClientIdentity } from './clientIdentity';
 import {
     AgentDataProviderMap,
     resolveDefaultAgentDataProvider,
-    notifySyncPauseOwnerSettled,
     unknownDataRequestErrorResponse,
     NOOP_KEEPALIVE,
     REQUEST_KEEPALIVE_INTERVAL_MS,
@@ -550,11 +549,6 @@ export class ProviderConnection {
                             keepalive.stop();
                             logger(`ProviderConnection: ${eventName} failed: ${err}`, 1);
                             this.send(entry.errorResponse(event, err));
-                        })
-                        .finally(() => {
-                            if (entry.syncPauseOwner) {
-                                notifySyncPauseOwnerSettled(entry.syncPauseOwner);
-                            }
                         });
                 };
                 if (entry.serialize) {

@@ -7,7 +7,7 @@ import type {
     MergeItemsProposedData,
     MergeItemsResultData,
 } from '@beaver/agent-core/protocol/duplicates';
-import { inFlightAgentActionIdsAtom } from '../agentActionExecution';
+import { agentActionsInProgressAtom } from '../agentActionExecution';
 import { mergeItemsChoicesAtom, updateMergeItemsChoices } from '../../../atoms/mergeItemsChoices';
 import { formatFieldName } from '../../../utils/fieldLabels';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
@@ -269,7 +269,7 @@ export const MergeItemsPreview: React.FC<{
 }> = ({ action, actionId, data, result, editable, compact = false }) => {
     const radioGroupId = useId();
     const [openField, setOpenField] = useState<string | null>(null);
-    const inFlight = useAtomValue(inFlightAgentActionIdsAtom);
+    const inFlight = useAtomValue(agentActionsInProgressAtom);
     const [drafts, setDrafts] = useAtom(mergeItemsChoicesAtom);
     const group = inProposalOrder(result?.preview, data.preview) ?? data.preview;
     if (!group)

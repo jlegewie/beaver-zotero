@@ -5,11 +5,6 @@
 import { AgentAction, isAnnotationAgentAction, isCreateNoteAgentAction, hasAppliedZoteroItem } from '../agents/agentActions';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { loadFullItemDataWithAllTypes } from '../../src/utils/zoteroUtils';
-import { getPref } from '../../src/utils/prefs';
-import { store } from '../store';
-import { currentReaderAttachmentKeyAtom } from '../atoms/messageComposition';
-import { toolAnnotationApplyBatcher, filterAnnotationAgentActions } from './toolAnnotationApplyBatcher';
-import { logger } from '@beaver/agent-core/platform/logger';
 import { parseZoteroId } from '@beaver/agent-core/citations/citationGrammar';
 import { hasLibraryIdentity, libraryKeyToken, resolveItemReference, UNRESOLVED_LIBRARY_ID } from '../../src/utils/libraryIdentity';
 
@@ -108,61 +103,4 @@ export async function loadItemDataForAgentActions(actions: AgentAction[]): Promi
     }
 
     return items;
-}
-
-/**
- * Auto-apply annotation agent actions if enabled in settings.
- * 
- * Checks if auto-apply is enabled, filters annotations for the current reader,
- * and enqueues them for batch application.
- * 
- * @param runId - The run ID for the actions
- * @param actions - Array of agent actions to process
- */
-export function autoApplyAnnotationAgentActions(runId: string, actions: AgentAction[]): void {
-    // Check if auto-apply is enabled
-    if (!getPref('autoApplyAnnotations')) {
-        return;
-    }
-
-    // Check if there's a current reader
-    const currentReaderKey = store.get(currentReaderAttachmentKeyAtom);
-    if (!currentReaderKey) {
-        return;
-    }
-
-    // Filter to annotation actions only
-    const annotationActions = filterAnnotationAgentActions(actions);
-    if (annotationActions.length === 0) {
-        return;
-    }
-
-    // Only auto-apply annotations for the current reader
-    const actionsForCurrentReader = annotationActions.filter(
-        (action) => action.proposed_data.attachment_key === currentReaderKey
-    );
-
-    if (actionsForCurrentReader.length === 0) {
-        return;
-    }
-
-    // Group by toolcall_id and enqueue for batch application
-    const actionsByToolcall = new Map<string, typeof actionsForCurrentReader>();
-    for (const action of actionsForCurrentReader) {
-        const toolcallId = action.toolcall_id || 'unknown';
-        if (!actionsByToolcall.has(toolcallId)) {
-            actionsByToolcall.set(toolcallId, []);
-        }
-        actionsByToolcall.get(toolcallId)!.push(action);
-    }
-
-    // Enqueue each group
-    for (const [toolcallId, groupActions] of actionsByToolcall) {
-        logger(`autoApplyAnnotationAgentActions: Enqueueing ${groupActions.length} annotations for toolcall ${toolcallId}`, 1);
-        toolAnnotationApplyBatcher.enqueue({
-            runId,
-            toolcallId,
-            actions: groupActions,
-        });
-    }
 }

@@ -44,6 +44,12 @@ interface RunStatusIndicatorProps {
      * spins for the same wait.
      */
     hideIcon?: boolean;
+    /**
+     * A caption about the tool calls above it rather than a line of its own:
+     * no spinner slot, so it starts under their icons, in smaller type. For
+     * the OCR wait, whose calls already spin.
+     */
+    caption?: boolean;
 }
 
 /**
@@ -74,7 +80,7 @@ function useElapsedSeconds(since: number | null | undefined): number {
  * connection.
  * Note: Errors are displayed separately by RunErrorDisplay.
  */
-export const RunStatusIndicator: React.FC<RunStatusIndicatorProps> = ({ status, runId, lastMessageHasToolCall, followsText, waitingSince, idleLabel = 'Generating', hideIcon = false }) => {
+export const RunStatusIndicator: React.FC<RunStatusIndicatorProps> = ({ status, runId, lastMessageHasToolCall, followsText, waitingSince, idleLabel = 'Generating', hideIcon = false, caption = false }) => {
     const retryState = useAtomValue(wsRetryAtom);
     const reconnectState = useVisibleReconnect();
     const elapsedSeconds = useElapsedSeconds(waitingSince);
@@ -113,12 +119,14 @@ export const RunStatusIndicator: React.FC<RunStatusIndicatorProps> = ({ status, 
                     aria-busy="true"
                 >
                     <div className="display-flex flex-row px-3 gap-2">
-                        <div
-                            className="flex-1 display-flex mt-010"
-                            style={hideIcon ? { visibility: 'hidden' } : undefined}
-                        >
-                            <Icon icon={Spinner} />
-                        </div>
+                        {!caption && (
+                            <div
+                                className="flex-1 display-flex mt-010"
+                                style={hideIcon ? { visibility: 'hidden' } : undefined}
+                            >
+                                <Icon icon={Spinner} />
+                            </div>
+                        )}
                         <div className="display-flex shimmer-text" aria-hidden="true">
                             {text}
                         </div>

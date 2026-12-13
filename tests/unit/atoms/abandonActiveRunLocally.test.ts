@@ -3,6 +3,7 @@
  * the shutdown path (plain close).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatStore, shownSession } from '../../helpers/localRunSession';
 
 const {
     cancelMock,
@@ -29,8 +30,6 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
         connect: connectMock,
         isConnected: isConnectedMock,
         cancelHandoff: () => null,
-        canLeaveRun: () => false,
-        leaveRun: () => false,
         isReattaching: () => false,
         sendPark: sendParkMock,
     },
@@ -87,7 +86,6 @@ import { sessionAtom } from '../../../react/atoms/auth';
 import { AgentConnectionError } from '@beaver/agent-core/transport/agentService';
 import {
     abandonActiveRunLocallyAtom,
-    clearClientShutDownLatch,
     approvalResponseIntentsAtom,
     closeWSConnectionAtom,
     closeWSConnectionForShutdownAtom,
@@ -98,7 +96,6 @@ import {
     streamingDoneRunIdsAtom,
     wsErrorAtom,
 } from '../../../react/atoms/agentRunAtoms';
-import { chatStore } from '../../helpers/runSession';
 
 function makeRun(overrides: Partial<AgentRun> = {}): AgentRun {
     return {
@@ -296,7 +293,7 @@ describe('closing the connection because the client is going away', () => {
         vi.clearAllMocks();
         // clearAllMocks keeps implementations; cases below replace `close`.
         closeMock.mockReset();
-        clearClientShutDownLatch();
+        shownSession().clientShutDown = false;
         isConnectedMock.mockReturnValue(true);
         chatStore().set(activeRunAtom, null);
         chatStore().set(threadRunsAtom, []);
@@ -435,13 +432,10 @@ describe('closing the connection because the client is going away', () => {
 });
 
 describe('remembering the chat a shutdown interrupted', () => {
-    /** What the caller passes when this is the last window going away. */
-    const REMEMBER = { rememberInterruptedThread: true };
-
     beforeEach(() => {
         vi.clearAllMocks();
         closeMock.mockReset();
-        clearClientShutDownLatch();
+        shownSession().clientShutDown = false;
         isConnectedMock.mockReturnValue(true);
         chatStore().set(activeRunAtom, null);
         chatStore().set(threadRunsAtom, []);
@@ -455,7 +449,7 @@ describe('remembering the chat a shutdown interrupted', () => {
         chatStore().set(currentThreadIdAtom, 'thread-1');
         chatStore().set(currentThreadNameAtom, 'Protein folding');
 
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting');
 
         expect(saveInterruptedThreadMock).toHaveBeenCalledExactlyOnceWith({
             threadId: 'thread-1',
@@ -472,7 +466,7 @@ describe('remembering the chat a shutdown interrupted', () => {
             actionId: 'action-1', toolcallId: 'call-1', actionType: 'edit_metadata', actionData: {},
         } as any]]));
 
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting');
 
         expect(sendParkMock).toHaveBeenCalledWith('run-1');
         expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
@@ -482,7 +476,7 @@ describe('remembering the chat a shutdown interrupted', () => {
     it('falls back to the run\'s thread when the store has no current thread', () => {
         chatStore().set(activeRunAtom, makeRun({ thread_id: 'thread-from-run' }));
 
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting');
 
         expect(saveInterruptedThreadMock).toHaveBeenCalledExactlyOnceWith({
             threadId: 'thread-from-run',
@@ -492,22 +486,10 @@ describe('remembering the chat a shutdown interrupted', () => {
         });
     });
 
-    it('records nothing when the caller keeps the window\'s run on screen', () => {
-        chatStore().set(activeRunAtom, makeRun());
-        chatStore().set(currentThreadIdAtom, 'thread-1');
-
-        // Another main window remains: no options, so no record.
-        store.set(closeWSConnectionForShutdownAtom, 'Main window closed');
-
-        expect(closeMock).toHaveBeenCalledOnce();
-        expect(store.get(activeRunAtom)).toBeNull();
-        expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
-    });
-
     it('records nothing when no run was live', () => {
         chatStore().set(currentThreadIdAtom, 'thread-1');
 
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting');
 
         expect(closeMock).toHaveBeenCalledOnce();
         expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
@@ -517,7 +499,7 @@ describe('remembering the chat a shutdown interrupted', () => {
         chatStore().set(activeRunAtom, makeRun({ status: 'completed' }));
         chatStore().set(currentThreadIdAtom, 'thread-1');
 
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting');
 
         expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
     });
@@ -525,7 +507,7 @@ describe('remembering the chat a shutdown interrupted', () => {
     it('records nothing before the backend has assigned a thread id', () => {
         chatStore().set(activeRunAtom, makeRun({ thread_id: undefined as any }));
 
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting');
 
         expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
     });
@@ -535,7 +517,7 @@ describe('remembering the chat a shutdown interrupted', () => {
         chatStore().set(activeRunAtom, makeRun());
         chatStore().set(currentThreadIdAtom, 'thread-1');
 
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting');
 
         expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
     });
@@ -545,7 +527,7 @@ describe('remembering the chat a shutdown interrupted', () => {
         chatStore().set(activeRunAtom, makeRun());
         chatStore().set(currentThreadIdAtom, 'thread-1');
 
-        store.set(closeWSConnectionForShutdownAtom, 'Main window closed', REMEMBER);
+        store.set(closeWSConnectionForShutdownAtom, 'Main window closed');
 
         expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
     });
@@ -565,7 +547,7 @@ describe('after the client has been told to go away', () => {
         vi.clearAllMocks();
         closeMock.mockReset();
         connectMock.mockReset();
-        clearClientShutDownLatch();
+        shownSession().clientShutDown = false;
         chatStore().set(activeRunAtom, null);
         chatStore().set(threadRunsAtom, []);
         chatStore().set(isWSChatPendingAtom, false);

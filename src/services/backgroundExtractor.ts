@@ -23,7 +23,9 @@ import type {
 } from './backgroundQueue/jobExecutor';
 import { MuPDFSerialLane } from './backgroundQueue/muPDFSerialLane';
 import { InteractiveOverflow, type InteractiveOverflowStats } from './backgroundQueue/interactiveOverflow';
-import { isLibraryInScope, isLibraryScopeKnown } from './libraryScope';
+import { canSendIndexCleanup, isLibraryInScope, isLibraryScopeKnown } from './libraryScope';
+import { hasOcrAccessFor } from './ocr/enqueueOcr';
+import { ocrJobSettlement } from './ocr/ocrOnRead';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { createAbortController } from '../utils/abortController';
 import { UNRESOLVED_LIBRARY_ID } from '../utils/libraryIdentity';
@@ -100,13 +102,14 @@ type LaneEntry = {
     /** Library of the running job, so a scope change can target its abort. */
     libraryId: number;
     zoteroKey: string;
+    /** An OCR ticket a read waits on, which needs the OCR entitlement only. */
+    ocrOnRead: boolean;
 };
 
 type ExecutorRegistration = {
     executor: JobExecutor;
     maxInFlight: number;
     activeMaxInFlight?: number;
-    survivesLibraryExclusion: boolean;
     pauseUntil?: number;
     pauseReason?: string;
 };
@@ -254,7 +257,7 @@ export class BackgroundExtractor {
     /** Register a queue executor and activate its lane. */
     registerExecutor(
         executor: JobExecutor,
-        options: LaneCapacity & { survivesLibraryExclusion?: boolean },
+        options: LaneCapacity,
     ): void {
         // Releasing a replaced executor stops any background work it owns (e.g.
         // slot-free trackers behind a `defer`). The lane re-registers on window
@@ -266,7 +269,6 @@ export class BackgroundExtractor {
         this.executors.set(executor.jobType, {
             executor,
             ...normalizeLaneCapacity(options),
-            survivesLibraryExclusion: options.survivesLibraryExclusion ?? false,
         });
         if (!this.laneInFlight.has(executor.jobType)) {
             this.laneInFlight.set(executor.jobType, new Map());
@@ -511,10 +513,15 @@ export class BackgroundExtractor {
      * again once a scope is published.
      */
     abortJobsWithoutAccess(): void {
+        // Reads waiting on OCR in a library that left the scope stop waiting;
+        // exclusion cleanup can delete their tickets without an outcome.
+        Zotero.Beaver?.ocrCompletions?.settleOutOfScope(
+            isLibraryInScope,
+            { kind: 'ended', reason: 'library_excluded' },
+        );
         for (const [jobType, lane] of this.laneInFlight) {
             for (const [id, entry] of lane) {
-                if (isLibraryScopeKnown() && this.executors.get(jobType)?.survivesLibraryExclusion) continue;
-                const deniedEntitlement = (jobType === 'document_ocr' && Zotero.Beaver?.hasOcrAccess === false)
+                const deniedEntitlement = (jobType === 'document_ocr' && !hasOcrAccessFor(entry.ocrOnRead))
                     || (jobType === 'fulltext_upsert' && Zotero.Beaver?.hasSearchIndexAccess === false);
                 if (!deniedEntitlement && entry.libraryId === UNRESOLVED_LIBRARY_ID) continue;
                 if (!deniedEntitlement && isLibraryInScope(entry.libraryId)) continue;
@@ -654,7 +661,10 @@ export class BackgroundExtractor {
         let launched = 0;
         const waits: Promise<void>[] = [];
         for (const [jobType, registration] of this.executors) {
-            if (jobType === 'document_ocr' && Zotero.Beaver?.hasOcrAccess !== true) continue;
+            // Without the cloud-preparation consent, the OCR lane runs only the
+            // tickets reads wait on, which need the entitlement alone.
+            const ocrOnReadOnly = jobType === 'document_ocr' && !hasOcrAccessFor(false);
+            if (ocrOnReadOnly && !hasOcrAccessFor(true)) continue;
             if (jobType === 'fulltext_upsert' && Zotero.Beaver?.hasSearchIndexAccess !== true) continue;
             // Lanes with an active-use capacity keep draining their backlog
             // while the user works, at that reduced width. Every other lane
@@ -677,6 +687,7 @@ export class BackgroundExtractor {
                     VISIBILITY_TIMEOUT_MS,
                     maxPriority,
                     [jobType],
+                    { onReadOnly: ocrOnReadOnly, pausedLibraryIds: Zotero.Beaver?.account?.testPausedLibraryIds },
                 );
                 if (!record) break;
                 if (this.stopRequested) {
@@ -696,7 +707,7 @@ export class BackgroundExtractor {
                     if (!this.shouldSkipDbWrites()) await options.db.releaseBackgroundJob(record.id, Date.now());
                     return launched;
                 }
-                if (!isLibraryScopeKnown()) {
+                if (!isLibraryScopeKnown() || Zotero.Beaver?.account?.testPausedLibraryIds?.includes(record.libraryId)) {
                     // The scope went unknown (logout / account switch) while the
                     // claim was in flight. Release rather than retire: the row is
                     // not excluded, it is unverifiable right now, and completing
@@ -756,6 +767,9 @@ export class BackgroundExtractor {
         notifyOnSettle: boolean,
     ): Promise<void> {
         const abort = createAbortController();
+        if (record.jobType === 'document_ocr') {
+            Zotero.Beaver?.ocrCompletions?.attemptStarted(record.libraryId, record.zoteroKey);
+        }
         const lane = this.laneInFlight.get(record.jobType) ?? new Map<number, LaneEntry>();
         this.laneInFlight.set(record.jobType, lane);
         this.setWorkerRunning(true);
@@ -785,7 +799,13 @@ export class BackgroundExtractor {
                     this.notify();
                 }
             });
-        lane.set(record.id, { promise, abort, libraryId: record.libraryId, zoteroKey: record.zoteroKey });
+        lane.set(record.id, {
+            promise,
+            abort,
+            libraryId: record.libraryId,
+            zoteroKey: record.zoteroKey,
+            ocrOnRead: record.payload?.on_read === true,
+        });
         return promise;
     }
 
@@ -838,9 +858,14 @@ export class BackgroundExtractor {
             outcome = { kind: 'retry', error: `unexpected: ${message}` };
         }
 
-        if (isIndexJob
+        // A fixture can interrupt an already claimed extraction or OCR job.
+        // Keep its row even if the restriction was reset as the job settled.
+        const paused = outcome.kind === 'complete' && outcome.reason === 'library_excluded'
+            && (Zotero.Beaver?.account?.testPausedLibraryIds?.includes(record.libraryId)
+                || isLibraryInScope(record.libraryId));
+        if (paused || (isIndexJob
             && (externalAbortSignal.aborted || !accountIsCurrent()
-                || this.executors.get(record.jobType)?.executor !== executor)) {
+                || this.executors.get(record.jobType)?.executor !== executor))) {
             outcome = { kind: 'release', reason: 'access_changed' };
         }
         await this.persistOutcome(record, executor, outcome, db, attemptedAt);
@@ -854,6 +879,25 @@ export class BackgroundExtractor {
         attemptedAt: number,
     ): Promise<void> {
         if (this.shouldSkipDbWrites()) return;
+        await this.persistOutcomeRows(record, executor, outcome, db, attemptedAt);
+        // Reads waiting on this attachment's OCR learn the result once the
+        // queue and ledger reflect it.
+        if (record.jobType === 'document_ocr') {
+            const settlement = ocrJobSettlement(outcome);
+            if (settlement) {
+                Zotero.Beaver?.ocrCompletions?.settle(record.libraryId, record.zoteroKey, settlement);
+            }
+        }
+    }
+
+    /** Write the outcome to the queue. */
+    private async persistOutcomeRows(
+        record: BackgroundJobRecord,
+        executor: JobExecutor,
+        outcome: JobOutcome,
+        db: QueueDB,
+        attemptedAt: number,
+    ): Promise<void> {
 
         switch (outcome.kind) {
             case 'complete': {
@@ -1096,7 +1140,7 @@ export class BackgroundExtractor {
      * (`UNRESOLVED_LIBRARY_ID`) are left to the executor's own handling.
      */
     private isOutOfScope(record: BackgroundJobRecord): boolean {
-        if (this.executors.get(record.jobType)?.survivesLibraryExclusion) return false;
+        if (record.jobType === 'fulltext_untag') return !canSendIndexCleanup(record);
         return record.libraryId !== UNRESOLVED_LIBRARY_ID
             && !isLibraryInScope(record.libraryId);
     }

@@ -21,7 +21,7 @@ vi.mock('@beaver/agent-ui/primitives/Button', () => ({
     default: ({ children, onClick, disabled }: any) => React.createElement('button', { onClick, disabled, 'data-view-all': true }, children),
 }));
 
-import RecentTables from '../../../react/components/tableList/RecentTables';
+import RecentTables, { useRecentTableRows } from '../../../react/components/tableList/RecentTables';
 
 const entry = (key: string) => ({ libraryID: 1, key, itemID: 1, title: `Table ${key}`, modified: 0, fileModified: 0 });
 const TABLES = ['A', 'B', 'C', 'D'].map(entry);
@@ -31,13 +31,19 @@ let container: HTMLDivElement;
 const onKindChange = vi.fn();
 const onViewAll = vi.fn();
 
-const render = (lookup: { libraryId: number; keys: string[] } | null, contextNoun: 'file' | 'note' | 'table' | null = lookup ? 'file' : null) => {
+type Lookup = { libraryId: number; keys: string[] } | null;
+
+/** Renders the view as the home footer does: rows from the hook, then the view. */
+const Harness: React.FC<{ lookup: Lookup; contextNoun: 'file' | 'note' | 'table' | null; spacerRows: number }> = ({ lookup, contextNoun, spacerRows }) => {
+    const selection = useRecentTableRows(TABLES, lookup, 3);
+    return React.createElement(RecentTables, { selection, limit: 3, spacerRows, contextNoun, onKindChange, onViewAll });
+};
+
+const render = (lookup: Lookup, contextNoun: 'file' | 'note' | 'table' | null = lookup ? 'file' : null, spacerRows = 0) => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
-    act(() => root.render(React.createElement(RecentTables, {
-        tables: TABLES, limit: 3, lookup, contextNoun, onKindChange, onViewAll,
-    })));
+    act(() => root.render(React.createElement(Harness, { lookup, contextNoun, spacerRows })));
 };
 
 const shownKeys = () => Array.from(container.querySelectorAll('[data-table-key]')).map(el => el.getAttribute('data-table-key'));
@@ -97,6 +103,35 @@ describe('RecentTables', () => {
         expect(container.querySelector<HTMLButtonElement>('[data-view-all]')!.disabled).toBe(true);
         // Nor whether the rows will be the paper's own.
         expect(context()).toBeNull();
+    });
+
+    it('adds hidden spacer rows after its own, to keep the Chats view’s height', () => {
+        mocks.related = [entry('C')];
+        render({ libraryId: 1, keys: ['PDF1'] }, 'file', 2);
+        expect(shownKeys()).toEqual(['C']);
+        const spacer = container.querySelector('.recent-rows-spacer');
+        expect(spacer?.getAttribute('aria-hidden')).toBe('true');
+        expect(spacer?.querySelectorAll('.history-row-placeholder')).toHaveLength(2);
+        // A spacer is not a loading list.
+        expect(container.querySelector('[role="status"]')).toBeNull();
+    });
+
+    it('adds no spacer when it is the longer view', () => {
+        render(null);
+        expect(container.querySelector('.recent-rows-spacer')).toBeNull();
+    });
+
+    it('does not look up the paper’s tables when there are none', () => {
+        const NoTables: React.FC = () => {
+            const selection = useRecentTableRows([], { libraryId: 1, keys: ['PDF1'] }, 3);
+            return React.createElement('div', { 'data-looking-up': String(selection.lookingUp) });
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        act(() => root.render(React.createElement(NoTables)));
+        expect(mocks.lookups).toEqual([null]);
+        expect(container.querySelector('[data-looking-up]')!.getAttribute('data-looking-up')).toBe('false');
     });
 
     it('switches back to chats from the toggle', () => {

@@ -39,7 +39,7 @@ export function importStatus(action: ItemCreatingAgentAction): ImportStatus {
         default:
             if (action.error_details?.error_code === 'already_in_library') return 'in_library';
             if (isUnconfirmedAction(action)) return 'unconfirmed';
-            // An error that kept its result is an undo that failed: the item is still there.
+            // A failed undo or an unrecorded import leaves the item in the library.
             return action.result_data?.zotero_key ? 'imported' : 'failed';
     }
 }
@@ -134,7 +134,7 @@ export function countImports(actions: ItemCreatingAgentAction[], matches?: Reado
         const status = importStatus(action);
         if (unavailable?.has(action.id)) {
             counts.unavailable += 1;
-        } else if (status === 'pending' && matches?.has(action.id)) {
+        } else if ((status === 'pending' || status === 'skipped') && matches?.has(action.id)) {
             counts.inLibrary += 1;
         } else if (status === 'pending') {
             counts.pending += 1;

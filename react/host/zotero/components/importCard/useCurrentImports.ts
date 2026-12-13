@@ -30,7 +30,7 @@ export function pdfStateKey(ref: ZoteroItemReference | null): string | null {
 }
 
 /**
- * Pending citations follow the shared library match. An applied action
+ * Pending and skipped citations follow the shared library match. An applied action
  * always describes its exact item, including when it is missing or in Trash.
  */
 export function useCurrentImports(actions: ItemCreatingAgentAction[], includePdfs = false) {
@@ -39,7 +39,8 @@ export function useCurrentImports(actions: ItemCreatingAgentAction[], includePdf
     const citations = useMemo(() => {
         const records = new Map<string, ReturnType<typeof referenceFor>>();
         for (const action of actions) {
-            if (action.status !== 'pending' || action.toolcall_id !== CITATIONS_TOOLCALL_ID) continue;
+            if (action.toolcall_id !== CITATIONS_TOOLCALL_ID) continue;
+            if (action.status !== 'pending' && importStatus(action) !== 'skipped') continue;
             const record = isImportItemAgentAction(action)
                 ? importActionReference(action.proposed_data, {}) : referenceFor(action);
             if (record.source_id) records.set(action.id, record);

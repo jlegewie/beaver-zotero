@@ -311,6 +311,58 @@ describe('InteractiveOverflow routing', () => {
         expect(onDrained).toHaveBeenCalledTimes(1);
         expect(overflow.blocksBackgroundJobs()).toBe(false);
     });
+
+    describe('prewarmBackground', () => {
+        it('warms a cold background worker so the next busy-hot request overflows at once', async () => {
+            const background = backgroundClient(false);
+            background.prewarm.mockImplementation(async () => { background.warm = true; });
+            workers.background = background;
+            let warmWhenDrained: boolean | undefined;
+            onDrained.mockImplementation(() => { warmWhenDrained = background.warm; });
+
+            overflow.prewarmBackground();
+            expect(background.prewarm).toHaveBeenCalledTimes(1);
+            // Job claims wait for the warm-up, as for one a request started.
+            expect(overflow.blocksBackgroundJobs()).toBe(true);
+            await vi.waitFor(() => expect(overflow.getStats().prewarming).toBe(false));
+            expect(onDrained).toHaveBeenCalledTimes(1);
+            expect(warmWhenDrained).toBe(true);
+
+            const hot = await overflow.acquire();
+            const route = await overflow.acquire();
+            expect(route.slot).toBe('background');
+            expect(overflow.getStats().decisions).toMatchObject({ overflow: 1, bg_not_warm: 0 });
+            route.release();
+            hot.release();
+        });
+
+        it('restarts the idle timeout of a warm idle background worker', () => {
+            overflow.prewarmBackground();
+
+            expect(workers.background!.prewarm).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the worker alone while overflow is off or the worker is in use', () => {
+            const background = workers.background!;
+            setOverflowPref(false);
+            overflow.prewarmBackground();
+            setOverflowPref(undefined);
+
+            available = false;
+            overflow.prewarmBackground();
+            available = true;
+
+            jobInFlight = true;
+            overflow.prewarmBackground();
+            jobInFlight = false;
+
+            background.inFlight = 1;
+            overflow.prewarmBackground();
+
+            expect(background.prewarm).not.toHaveBeenCalled();
+            expect(overflow.getStats().prewarming).toBe(false);
+        });
+    });
 });
 
 describe('MuPDFSerialLane.tryAcquire', () => {

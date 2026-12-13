@@ -19,7 +19,7 @@ vi.mock('../../../react/runtime/windowRuntime', () => ({
 vi.mock('../../../src/services/backgroundProcessing/statusSnapshot', () => ({ collectProcessingStatus: collect }));
 vi.mock('../../../react/atoms/profile', async () => {
     const { atom } = await import('jotai');
-    return { accountGenerationAtom: atom(1), hasOcrAccessAtom: atom(false), hasSearchIndexAccessAtom: atom(true) };
+    return { accountGenerationAtom: atom(1), hasSearchIndexAccessAtom: atom(true) };
 });
 function Consumer() {
     useBackgroundProcessingStatus({ includeCoverage: true, includeFailures: true, pollIntervalMs: 1000 });

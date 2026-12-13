@@ -325,4 +325,12 @@ describe("readFailureCode", () => {
         expect(readFailureCode("no_text_layer", "epub")).toBe("no_text");
         expect(readFailureCode("encrypted", "pdf")).toBe("encrypted");
     });
+
+    it("names a scan's failure by why OCR gave no text", () => {
+        expect(readFailureCode("no_text_layer", "pdf", "off")).toBe("ocr_off");
+        expect(readFailureCode("no_text_layer", "pdf", "not_available")).toBe("ocr_unavailable");
+        expect(readFailureCode("no_text_layer", "pdf", "too_many_pages")).toBe("ocr_unavailable");
+        expect(readFailureCode("no_text_layer", "pdf", "failed")).toBe("ocr_failed");
+        expect(readFailureCode("no_text_layer", "epub", "failed")).toBe("no_text");
+    });
 });

@@ -24,16 +24,18 @@ const context = () => ({ signal: new AbortController().signal, timeoutSeconds: 6
 const request = (action_data: any) => ({ request_id: 'test', action_data } as any);
 const action = (action_type: string, proposed_data: any, result_data?: any) => toAgentAction({ action_type, proposed_data, result_data });
 
-function collection(libraryID: number, key: string, name: string) {
+/** A collection; `registered` false for a new one, which exists once saved (as Zotero registers it). */
+function collection(libraryID: number, key: string, name: string, registered = true) {
     const row: any = { libraryID, key, name, id: collections.length + 10, parentKey: null, deleted: false,
         saveTx: vi.fn(async () => row.id),
+        save: vi.fn(async () => { if (!collections.includes(row)) collections.push(row); return row.id; }),
         eraseTx: vi.fn(async () => { collections = collections.filter(entry => entry !== row); }),
         hasChildCollections: () => collections.some(entry => entry.parentKey === key && !entry.deleted),
         getChildCollections: () => collections.filter(entry => entry.parentKey === key && !entry.deleted),
         getDescendents: () => collections.filter(entry => entry.parentKey === key),
-        getChildItems: () => [], addItems: vi.fn(),
+        getChildItems: () => [], addItems: vi.fn(), loadDataType: vi.fn(async () => undefined),
     };
-    collections.push(row);
+    if (registered) collections.push(row);
     return row;
 }
 function item(libraryID: number, key: string) {
@@ -62,7 +64,7 @@ beforeEach(() => {
             getByLibraryAndKey: (id: number, key: string) => collections.find(c => c.libraryID === id && c.key === key),
             getByLibraryAndKeyAsync: async (id: number, key: string) => collections.find(c => c.libraryID === id && c.key === key),
         },
-        Collection: function (params: any) { return Object.assign(collection(params.libraryID, 'NEWCOLL1', params.name), params); },
+        Collection: function (params: any) { return Object.assign(collection(params.libraryID, 'NEWCOLL1', params.name, false), params); },
         Items: { getByLibraryAndKeyAsync: async (id: number, key: string) => items.find(i => i.libraryID === id && i.key === key), loadDataTypes: vi.fn() },
         DB: { executeTransaction: async (fn: () => unknown) => fn() },
     });
@@ -94,7 +96,7 @@ describe('collection mutation identity lifecycle', () => {
             .rejects.toMatchObject({ code: 'library_collection_mismatch' });
     });
 
-    it.each(['automatic', 'manual'])('erases the new collection when adding its items fails (%s)', async route => {
+    it.each(['automatic', 'manual'])('keeps no new collection when adding its items fails (%s)', async route => {
         const target = item(7, 'ITEMKEY1');
         const data = { library_ref: 'g12345', name: 'New', item_ids: ['g12345-ITEMKEY1'] };
         Zotero.DB.executeTransaction = async () => { throw new Error('database is locked'); };

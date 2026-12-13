@@ -5,7 +5,7 @@ import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ context: undefined as any, updateUI: vi.fn() }));
-vi.mock('../../../react/runtime/windowRuntime', () => ({ getContextWindow: () => mocks.context }));
+vi.mock('../../../react/runtime/windowRuntime', () => ({ getContextWindow: () => mocks.context, tryGetWindowRuntime: () => undefined }));
 vi.mock('../../../react/ui/UIManager', () => ({ uiManager: { updateUI: mocks.updateUI } }));
 vi.mock('../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
