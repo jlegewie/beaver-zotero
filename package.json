@@ -33,6 +33,8 @@
         "test:live": "vitest run --config vitest.live.config.ts",
         "test:integration": "vitest run --config vitest.integration.config.ts",
         "test:all": "npm test && npm run test:live && npm run test:integration",
+        "bench:streaming": "node tests/performance/streaming/run.mjs",
+        "bench:streaming:release": "node tests/performance/streaming/run.mjs --release",
         "bench:pdf": "BEAVER_BENCH=1 vitest run --config vitest.live.config.ts tests/live/markdownEnginesBench.live.test.ts",
         "test:watch": "vitest",
         "update-deps": "npm update --save",
@@ -106,6 +108,7 @@
         "vitest": "^3.2.4",
         "webpack": "^5.112.2",
         "webpack-cli": "^6.0.1",
+        "ws": "^8.18.3",
         "zotero-plugin-scaffold": "^0.9.4",
         "zotero-types": "^4.1.3"
     },
