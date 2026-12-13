@@ -26,6 +26,7 @@ import { agentActionsService, type AckActionLink } from '@beaver/agent-core/tran
 import type { Getter, Setter } from 'jotai/vanilla';
 import type { OperationContext } from '../agentDataProvider/operationContext';
 import { checkLibraryExcluded } from '../agentDataProvider/utils';
+import { excludedLibraryUserMessage } from '../../utils/libraryMessages';
 import type { LibraryOperationMap, LibraryOperationName } from '../libraryOperations';
 import type { MutationOptions } from '../libraryMutations';
 import type { UndoResult } from '../manualActions/editMetadataActions';
@@ -594,9 +595,9 @@ async function writeInReader(scope: OperationScope, actions: AgentAction[]): Pro
     const failures: BatchApplyResult['failures'] = [];
     const allowed = actions.filter((action) => {
         const libraryId = resolveLibraryRef(action.proposed_data ?? {});
-        const excluded = libraryId != null ? checkLibraryExcluded(libraryId) : null;
-        if (excluded) failures.push({ action, error: excluded.message, errorDetails: { error_code: 'library_excluded' } });
-        return !excluded;
+        if (libraryId == null || !checkLibraryExcluded(libraryId)) return true;
+        failures.push({ action, error: excludedLibraryUserMessage(libraryId), errorDetails: { error_code: 'library_excluded' } });
+        return false;
     });
     if (allowed.length === 0) return { successes: [], failures };
     const written = await scope.session.host.writeAnnotations(scope.windowId, allowed);

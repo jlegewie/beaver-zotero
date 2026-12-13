@@ -207,7 +207,7 @@ describe('another chat\'s card', () => {
         mount();
         expect(latest).toMatchObject({ kind: 'batch' });
         act(() => { (latest as Extract<RunStatusPopupCard, { kind: 'batch' }>).onStop!(); });
-        expect(stopChat).toHaveBeenCalledExactlyOnceWith('thread-2');
+        expect(stopChat).toHaveBeenCalledExactlyOnceWith('thread-2', 'run-2');
     });
 
     it('closes as its summary does', () => {

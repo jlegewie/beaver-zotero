@@ -44,9 +44,9 @@ function useOtherChatSource(sessionId: string, threadId: string): ChatCardSource
         store: reached.store,
         port: () => reached.port,
         // A window stops a chat it does not show through the instance.
-        stop: () => {
+        stop: (runId: string) => {
             logger(`RunStatusPopup: Stopping chat ${threadId}`);
-            void Zotero.Beaver?.agentRuns?.stopChat(threadId).catch((error: unknown) => {
+            void Zotero.Beaver?.agentRuns?.stopChat(threadId, runId).catch((error: unknown) => {
                 logger(`RunStatusPopup: stopping chat ${threadId} failed: ${error}`, 1);
             });
         },

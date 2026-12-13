@@ -175,6 +175,19 @@ export function beginAgentActionsRead(get: Getter, set: Setter): AgentActionsRea
 /** `beginAgentActionsRead`, for a window's load. */
 export const beginAgentActionsReadAtom = sessionAction('beginAgentActionsRead', (get, set): AgentActionsRead => beginAgentActionsRead(get, set));
 
+/** A failed or abandoned read never supersedes a snapshot another viewer can still use. */
+export function historyReadSuperseded(get: Getter, ticket: AgentActionsRead): boolean {
+    return ticket.read < get(actionReadsAtom).shown;
+}
+
+/** A blocked refresh publishes only admission, but that too supersedes older history. */
+export function markHistoryReadShown(set: Setter, ticket: AgentActionsRead): void {
+    set(actionReadsAtom, (prev) => ({ ...prev, shown: ticket.read }));
+}
+
+export const historyReadSupersededAtom = sessionAction('historyReadSuperseded',
+    (get, _set, ticket: AgentActionsRead) => historyReadSuperseded(get, ticket));
+
 /**
  * The actions a load of `loaded` would show: the loaded actions with kept
  * results overlaid (`withUnrecordedResults`). An action the session changed
@@ -182,8 +195,9 @@ export const beginAgentActionsReadAtom = sessionAction('beginAgentActionsRead', 
  * including one of `runIds` the server has no row for yet. A read older than
  * the last one shown returns the current actions.
  */
-function asLoaded(get: Getter, loaded: AgentAction[], { read, since }: AgentActionsRead, runIds: string[]): AgentAction[] {
-    if (read < get(actionReadsAtom).shown) return get(threadAgentActionsAtom);
+function asLoaded(get: Getter, loaded: AgentAction[], ticket: AgentActionsRead, runIds: string[]): AgentAction[] {
+    if (historyReadSuperseded(get, ticket)) return get(threadAgentActionsAtom);
+    const { since } = ticket;
     const shownRuns = new Set(runIds);
     const { at, sending } = get(actionChangesAtom);
     const changedSince = (id: string) => sending.has(id) || (at.get(id) ?? 0) > since;
@@ -205,9 +219,9 @@ function asLoaded(get: Getter, loaded: AgentAction[], { read, since }: AgentActi
  */
 export const applyLoadedAgentActionsAtom = sessionAction('applyLoadedAgentActions',
     (get, set, loaded: AgentAction[], ticket: AgentActionsRead, runIds: string[]) => {
-        if (ticket.read < get(actionReadsAtom).shown) return;
+        if (historyReadSuperseded(get, ticket)) return;
         set(threadAgentActionsAtom, asLoaded(get, loaded, ticket, runIds));
-        set(actionReadsAtom, (prev) => ({ ...prev, shown: ticket.read }));
+        markHistoryReadShown(set, ticket);
         const results = unrecordedResults();
         results.forget(loaded.filter((action) => !awaitsRecord(action) && !!results.get(action.id)).map((action) => action.id));
     });
@@ -336,14 +350,19 @@ export const setAgentActionsToErrorAtom = atom(null,
             }
             : action);
         const unrecorded = unrecordedResults();
+        // Exclusion errors can name a private library in both the user
+        // message and the exception stack. Send a generic message and code.
+        const code = errorDetails?.error_code;
+        const failure = code === 'library_excluded' || code === 'library_not_searchable'
+            ? { error_message: 'This library is excluded from Beaver.', error_details: { error_code: code } }
+            : { error_message: errorMessage, error_details: errorDetails };
         // Skip actions with a kept result (e.g. a failed undo): their pending
         // acknowledgement records the result that a retried undo needs, and
         // an error recorded first would leave the server without it.
         return Promise.all(actionIds.filter((actionId) => !unrecorded.get(actionId)).map((actionId) =>
             sendChange(set, [actionId], () => agentActionsService.updateAction(actionId, {
                 status: 'error',
-                error_message: errorMessage,
-                error_details: errorDetails,
+                ...failure,
             }, { assertDispatch })).catch((error) => {
                 logger(`setAgentActionsToError: failed to persist error status for action ${actionId}: ${error}`, 1);
             })));

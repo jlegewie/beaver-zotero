@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
     subscribers: new Map<string, (detail: unknown) => void>(),
     focusToggleButton: vi.fn(),
-    newThread: vi.fn(async (_options?: unknown) => {}),
+    newThread: vi.fn(async (_options?: unknown) => 0),
 }));
 
 vi.mock('../../../../react/events/eventManager', () => ({

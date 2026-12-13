@@ -12,7 +12,7 @@ import {
 } from "./ui";
 
 import { citationsAtom, citationMapAtom, resetCitationMarkersAtom, mergePageLabelsByAttachmentIdAtom, processCitationsAtom } from "@beaver/agent-core/citations/atoms";
-import { applyLoadedAgentActionsAtom, beginAgentActionsReadAtom, loadedAgentActionsAtom, undoRevertedAgentActionAtom, type AgentActionsRead } from '../../src/services/agentRuns/chatAgentActions';
+import { applyLoadedAgentActionsAtom, beginAgentActionsReadAtom, historyReadSupersededAtom, loadedAgentActionsAtom, undoRevertedAgentActionAtom, type AgentActionsRead } from '../../src/services/agentRuns/chatAgentActions';
 import { runSessionStore, sessionStoreOf } from '../runtime/runSessionStore';
 import { prepareChatSession, showChatSession, type PendingChatSession } from '../runtime/windowRunSession';
 import { maybeShowCitationTipAtom } from "./citationTip";
@@ -447,6 +447,8 @@ export const loadThreadAtom = atom(
          * place, with Retry, in the loaded history.
          */
         let holdsChat = chat.get(currentThreadIdAtom) === threadId;
+        // Runs, cards and admission share the read order of their agent actions.
+        let actionsRead: AgentActionsRead = { read: 0, since: 0 };
         /**
          * The session has had work since the load began, so it is the
          * authority for the chat and the load fills in only window state.
@@ -456,7 +458,8 @@ export const loadThreadAtom = atom(
         let observing = false;
         let writerSeq = port.writerSeq();
         const writeChat = ((...args: any[]) => {
-            if (observing || port.isBusy() || port.writerSeq() !== writerSeq) {
+            if (observing || port.isBusy() || port.writerSeq() !== writerSeq ||
+                (actionsRead.read > 0 && chat.set(historyReadSupersededAtom, actionsRead))) {
                 observing = true;
                 return undefined;
             }
@@ -560,12 +563,6 @@ export const loadThreadAtom = atom(
             chatSet(activeRunAtom, (active: AgentRun | null) =>
                 isRunActive(active) || (holdsChat && isUnsavedFailure(active, savedIds)) ? active : null);
         };
-        /**
-         * Ticket taken when the history read begins (`beginAgentActionsRead`):
-         * actions the session changed since keep the session's copy, and a read
-         * older than the last one shown changes nothing.
-         */
-        let actionsRead: AgentActionsRead = { read: 0, since: 0 };
         /**
          * Apply the loaded actions to the session (on commit for a staged
          * load), and resume results the server has yet to record at once,
@@ -671,9 +668,8 @@ export const loadThreadAtom = atom(
             // Set the current thread ID and name
             chatSet(currentThreadIdAtom, threadId);
             chatSet(currentThreadNameAtom, resolvedName);
-            // Reset the chat's shown state. Opening another chat resets at
-            // once, so nothing of the previous chat shows; a refresh waits for
-            // the history, so a failed read leaves everything as it was.
+            // Reset only this window. The destination's cards and drafts may
+            // already be in use in another window.
             const startOver = () => {
                 set(clearExternalReferenceCacheAtom);
                 if (!preserveDraft) set(isWebSearchEnabledAtom, false);
@@ -681,12 +677,6 @@ export const loadThreadAtom = atom(
                 // Numbers the session's citations: a load that only observes a
                 // running chat writes none, so nothing else would number them.
                 set(processCitationsAtom);
-                chatSet(clearAllPendingApprovalsAtom);
-                chatSet(clearAllPendingQuestionsAtom);
-                chatSet(clearAllPendingCreditConfirmationsAtom);
-                chatSet(clearAllPendingBatchApprovalsAtom);
-                chatSet(clearAllPendingTableCardsAtom);
-                chatSet(clearParkedAnswersAtom);
             };
             if (leaving) startOver();
             // Legacy non-stateful path: fetch the name from the local DB when
@@ -739,8 +729,20 @@ export const loadThreadAtom = atom(
                 await confirmChatExists(threadId);
                 if (!isCurrent()) return false;
             }
-            setAdmission(chatSet, threadId, tailRunId, activity);
-            chatSet(threadConflictAtom, null);
+            // Publish the tail, runs, cards and actions together after item
+            // hydration. An intervening refresh may have won in another window.
+            const publishHistory = (runs: AgentRun[], actions: AgentAction[]) => {
+                // A staged open uses its final admission check below.
+                if (!canCommit) setAdmission(chatSet, threadId, tailRunId, activity);
+                chatSet(threadConflictAtom, null);
+                chatSet(citationsAtom, citationMetadata);
+                if (canCommit) staged.push(resetThreadSelectorCaches);
+                else resetThreadSelectorCaches();
+                setLoadedRuns(runs);
+                chatSet(clearAllPendingCreditConfirmationsAtom);
+                chatSet(syncParkedCardsAtom);
+                setLoadedActions(actions, runs);
+            };
             // Protocol deep-links can request a run that does not exist in the target thread.
             // Clear the pending scroll target deterministically once thread data is loaded.
             const pendingRunId = get(pendingScrollToRunAtom);
@@ -791,8 +793,8 @@ export const loadThreadAtom = atom(
                 if (!isCurrent()) return false;
                 const runs = processedRuns.map((run) => withAttachmentStubs(run, refToItem));
 
-                // Update citation state (synchronous: markers + citation tip)
-                chatSet(citationsAtom, citationMetadata);
+                const agent_actions = loadedAgentActions && reconcileToolcallIds(runs, loadedAgentActions);
+                publishHistory(runs, agent_actions || []);
                 set(maybeShowCitationTipAtom);
 
                 // Preload PDF page labels in the background so subsequent
@@ -804,20 +806,6 @@ export const loadThreadAtom = atom(
                     .catch((err) =>
                         logger(`loadThreadAtom: Failed to preload page labels: ${err}`, 1)
                     );
-
-                // Set agent runs. The scoped run selectors are dropped in the
-                // same breath: reset any earlier and the old thread's runs, still
-                // in the store while this load ran, would populate them again.
-                if (canCommit) staged.push(resetThreadSelectorCaches);
-                else resetThreadSelectorCaches();
-                setLoadedRuns(runs);
-                // The cards of a run that parked waiting on the user.
-                chatSet(syncParkedCardsAtom);
-
-                // Reconcile toolcall_id mismatches between REST API and model messages
-                const agent_actions = loadedAgentActions && reconcileToolcallIds(runs, loadedAgentActions);
-
-                setLoadedActions(agent_actions || [], runs);
 
                 if (!(await checkShownActions(shownActions(agent_actions || [], runs)))) return false;
                 
@@ -846,12 +834,7 @@ export const loadThreadAtom = atom(
                     set(checkExternalReferencesAtom, references);
                 }
             } else {
-                // No runs found, clear state
-                if (canCommit) staged.push(resetThreadSelectorCaches);
-                else resetThreadSelectorCaches();
-                setLoadedRuns([]);
-                setLoadedActions([], []);
-                chatSet(citationsAtom, []);
+                publishHistory([], []);
                 if (!(await checkShownActions(shownActions([], [])))) return false;
             }
 
@@ -866,6 +849,7 @@ export const loadThreadAtom = atom(
             if (canCommit && !observing) {
                 const latest = await readAdmission(threadId);
                 if (!isCurrent() || latest.tailRunId !== tailRunId) return false;
+                setAdmission(chatSet, threadId, tailRunId, latest.activity);
             }
             loaded = true;
         } catch (error) {

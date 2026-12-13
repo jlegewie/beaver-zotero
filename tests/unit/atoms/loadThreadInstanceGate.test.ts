@@ -144,15 +144,6 @@ vi.mock('../../../react/atoms/agentRunAtoms', async (importOriginal) => {
     };
 });
 
-vi.mock('../../../src/services/agentRuns/parkedRuns', async (importOriginal) => {
-    const { atom } = await import('jotai');
-    return {
-        ...(await importOriginal<object>()),
-        clearParkedAnswersAtom: atom(null, () => {}),
-        syncParkedCardsAtom: atom(null, () => {}),
-    };
-});
-
 const validateAppliedAgentActionMock = vi.hoisted(() => vi.fn(async () => 'valid' as const));
 const undoAgentActionWriteMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../react/agents/agentActions', async () => {
@@ -225,6 +216,9 @@ import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { currentMessageContentAtom, readerActionContextAtom } from '../../../react/atoms/messageComposition';
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
+import { initialTableCardDraft } from '@beaver/agent-core/run-state/tableCardDraft';
+import { threadAdmissionAtom } from '../../../src/services/agentRuns/threadAdmission';
+import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import { attachNewLocalWindow, localRuns, windowChatStore } from '../../helpers/localRunSession';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
@@ -563,6 +557,13 @@ describe('finished-chat staged loading', () => {
         expect(await store.set(loadThreadAtom, target)).toBe(true);
         expect(store.get(currentThreadIdAtom)).toBe(target.threadId);
     });
+    it('uses the latest activity when a run starts without changing the tail during a staged load', async () => {
+        const store = destination();
+        const activity = { state: 'active', run_id: 'new-run' };
+        getThreadRunsMock.mockResolvedValueOnce(history).mockResolvedValueOnce({ ...history, activity });
+        expect(await store.set(loadThreadAtom, request())).toBe(true);
+        expect(store.get(threadAdmissionAtom)?.activity).toEqual(activity);
+    });
     it('rechecks the history tail after hydration before committing', async () => {
         const store = destination();
         getThreadRunsMock.mockResolvedValueOnce(history).mockResolvedValueOnce({ ...history, tail_run_id: 'new' });
@@ -718,7 +719,7 @@ describe('finished-chat staged loading', () => {
 });
 
 
-describe('committed hydration while replacement navigation is pending', () => {
+describe('overlapping history loads', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         getThreadMock.mockReset();
@@ -731,6 +732,66 @@ describe('committed hydration while replacement navigation is pending', () => {
         runs: [{ id: `run-${threadId}`, thread_id: threadId, status: 'completed', user_prompt: { attachments: [] }, model_messages: [], metadata: { citations: [{ id: `citation-${threadId}` }] } }],
         agent_actions: [], tail_run_id: `run-${threadId}`, activity: { state: 'idle', run_id: null },
     });
+    it('keeps the newer history, citations and admission tail when another viewer finishes first', async () => {
+        attachNewLocalWindow();
+        const first = withThreads(windowChatStore);
+        const threadId = nextThreadId();
+        const request = { user_id: 'u1', threadId, threadIdentity: CURRENT };
+        const previous = historyFor(threadId);
+        const latest = historyFor(threadId);
+        latest.tail_run_id = 'newest';
+        latest.runs[0].id = 'newest';
+        latest.runs[0].metadata.citations = [{ id: 'new-citation' }];
+        latest.runs.unshift(...previous.runs);
+        let finish!: (value: unknown) => void;
+        getThreadRunsMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        const loading = first.set(loadThreadAtom, request);
+        await vi.waitFor(() => expect(getThreadRunsMock).toHaveBeenCalledOnce());
+
+        // A separate renderer has its own navigation sequence but loads into the same session.
+        getThreadRunsMock.mockResolvedValueOnce(latest);
+        expect(await createStore().set(loadThreadAtom, request)).toBe(true);
+        finish(previous);
+        await loading;
+
+        expect(first.get(threadRunsAtom).map(run => run.id)).toEqual([previous.tail_run_id, 'newest']);
+        expect(first.get(citationsAtom).at(-1)?.run_id).toBe('newest');
+        expect(first.get(threadAdmissionAtom)?.tailRunId).toBe('newest');
+    });
+
+    it.each([true, false])('keeps edits to an open table proposal across a second viewer load (success %s)', async (success) => {
+        attachNewLocalWindow();
+        const first = withThreads(windowChatStore);
+        const threadId = nextThreadId();
+        const request = { user_id: 'u1', threadId, threadIdentity: CURRENT };
+        const history = historyFor(threadId);
+        const card = {
+            event: 'table_card_request', card_id: 'card', toolcall_id: 'call', scope: 'create', destination: {},
+            merge: {}, row_cap: 500, total: 3, sources: [], columns: [], title: 'Suggested', description: '', criteria: [],
+        };
+        Object.assign(history.runs[0], {
+            status: 'parked', parked: {
+                version: 1, reason: 'timeout', parked_at: new Date().toISOString(),
+                requests: [{ kind: 'table_card', tool_call_id: 'call', tool_name: 'create_table', correlation_id: 'card', request: card }],
+            },
+        });
+        getThreadRunsMock.mockResolvedValue(history);
+        expect(await first.set(loadThreadAtom, request)).toBe(true);
+        const port = getSessionPort();
+        const edits = { ...initialTableCardDraft(port.get('pendingTableCards').get('card')), title: 'My edits', fillNow: false };
+        port.set('tableCardDrafts', new Map([['card', edits]]));
+
+        if (!success) getThreadRunsMock.mockRejectedValueOnce(new Error('offline'));
+        expect(await createStore().set(loadThreadAtom, request)).toBe(success);
+
+        expect(port.get('pendingTableCards').has('card')).toBe(true);
+        expect(port.get('tableCardDrafts').get('card')).toEqual(edits);
+        getThreadRunsMock.mockResolvedValueOnce(historyFor(threadId));
+        await first.set(loadThreadAtom, request);
+        expect(port.get('tableCardDrafts').size).toBe(0);
+        expect(port.get('pendingTableCards').size).toBe(0);
+    });
+
     const identityFor = (id: string, foreign = false) => ({
         id, name: id,
         zotero_user_id: (foreign ? FOREIGN : CURRENT).zoteroUserId,
