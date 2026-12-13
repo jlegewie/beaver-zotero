@@ -12,6 +12,10 @@ export const RUN_ACTIVITY_EVENT = 'agent-runs:activity';
 /** The event windows subscribe to for `addon.agentRuns.listUnseen()`. */
 export const UNSEEN_CHATS_EVENT = 'agent-runs:unseen';
 
+/** Outstanding updates since history was checked, keyed by chat. Versions are local to this instance. */
+export type HistoryUpdates = Readonly<Record<string, number>>;
+export const HISTORY_UPDATES_EVENT = 'agent-runs:history-updates';
+
 /** The event the registry publishes as a chat's response ends (`RunEnded`). */
 export const RUN_ENDED_EVENT = 'agent-runs:ended';
 

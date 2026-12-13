@@ -1,8 +1,9 @@
 import React from 'react';
+import { useAtomValue } from 'jotai';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import { useChatAttention } from '../hooks/useChatAttention';
-import { chatAttentionSummary } from '../atoms/runActivity';
+import { chatAttentionSummary, historyUpdatesAtom } from '../atoms/runActivity';
 
 interface ChatActivityButtonProps {
     icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
@@ -33,7 +34,8 @@ const ChatActivityButton: React.FC<ChatActivityButtonProps> = ({
     ariaPressed,
     showActivity = true,
 }) => {
-    const { counts } = useChatAttention();
+    const { counts, attentionIds } = useChatAttention();
+    const updates = useAtomValue(historyUpdatesAtom);
     const working = showActivity && counts.responding > 0;
     const attention = showActivity && counts.needsInput + counts.newResponses > 0;
     const summary = showActivity ? chatAttentionSummary(counts) : '';
@@ -42,6 +44,7 @@ const ChatActivityButton: React.FC<ChatActivityButtonProps> = ({
         'chat-activity-button',
         working ? 'chat-activity-working' : '',
         attention ? 'chat-activity-attention' : '',
+        attention && attentionIds.some(id => updates[id]) ? 'chat-activity-fresh' : '',
     ].filter(Boolean).join(' ');
     return (
         <Tooltip
@@ -55,7 +58,7 @@ const ChatActivityButton: React.FC<ChatActivityButtonProps> = ({
                 icon={icon}
                 onClick={onClick}
                 className={classes}
-                ariaLabel={summary ? `${ariaLabel}, ${summary.replace(' · ', ', ')}` : ariaLabel}
+                ariaLabel={summary ? `${ariaLabel}, ${summary.replace(/ · /g, ', ')}` : ariaLabel}
                 ariaPressed={ariaPressed}
             />
         </Tooltip>

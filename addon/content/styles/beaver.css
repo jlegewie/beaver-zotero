@@ -4905,6 +4905,11 @@
     pointer-events: none;
 }
 
+/* Keep the dot until the chat is dealt with. Only the glyph quiets on checking history. */
+[id^="beaver-pane-"] .chat-activity-fresh svg {
+    color: var(--accent-blue);
+}
+
 /* Another chat is responding: the two bubbles of the history glyph take
    turns fading, like a conversation going on. Stops at once with the class. */
 [id^="beaver-pane-"] .chat-activity-working svg path {

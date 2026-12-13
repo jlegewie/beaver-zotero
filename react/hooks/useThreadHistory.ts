@@ -74,6 +74,8 @@ export interface ThreadHistory {
     rows: ThreadData[];
     /** The rows on screen: pinned group plus date groups. */
     visibleRows: ThreadData[];
+    /** Chats counted by the header, including those beyond the loaded pages. */
+    attentionIds: string[];
     /** Whether the Pinned group is shown. Off while searching or filtering by item. */
     showPinnedGroup: boolean;
     /** Pinned chats; empty when the group is not shown. */
@@ -253,6 +255,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable, enabled =
         scope,
         rows,
         visibleRows,
+        attentionIds: attention.attentionIds,
         showPinnedGroup,
         pinnedThreads,
         groups,

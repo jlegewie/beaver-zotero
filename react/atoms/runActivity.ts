@@ -6,7 +6,7 @@
  */
 
 import { atom, useAtomValue } from 'jotai';
-import type { ScanReadWithoutOcr, RunActivity, UnseenChats, UnseenOutcome } from '../../src/services/agentRuns/runActivity';
+import type { HistoryUpdates, ScanReadWithoutOcr, RunActivity, UnseenChats, UnseenOutcome } from '../../src/services/agentRuns/runActivity';
 import { awaitingInputLabel, type AwaitingInput } from '../../src/services/threads/awaitingInput';
 import { sortThreadsByUpdatedAt } from '../../src/services/threads/threadRepository';
 
@@ -16,6 +16,8 @@ export const runActivityAtom = atom<readonly RunActivity[]>([]);
 export const runAtCapacityAtom = atom(false);
 
 export const scanReadsWithoutOcrAtom = atom<readonly ScanReadWithoutOcr[]>([]);
+
+export const historyUpdatesAtom = atom<HistoryUpdates>({});
 
 export const unseenChatsAtom = atom<UnseenChats>({});
 
@@ -114,6 +116,8 @@ export interface ChatAttention<T> {
      * attention dot does: neither going nor waiting on the user.
      */
     counts: ChatAttentionCounts;
+    /** Chats contributing to the header dot, excluding the displayed chat. */
+    attentionIds: string[];
 }
 
 export interface ChatAttentionCounts {
@@ -139,6 +143,7 @@ export function deriveChatAttention<T extends AttentionThread>({ activity, entit
     const parked: T[] = [];
     const responding: T[] = [];
     const counts = { needsInput: 0, responding: 0, newResponses: 0 };
+    const attentionIds: string[] = [];
     const going = new Set<string>();
     for (const entry of [...activity].sort((a, b) => b.startedAt - a.startedAt)) {
         if (entry.threadId) going.add(entry.threadId);
@@ -147,7 +152,10 @@ export function deriveChatAttention<T extends AttentionThread>({ activity, entit
         const isShown = entry.sessionId === shown.sessionId || (!!entry.threadId && entry.threadId === shown.threadId);
         if (entry.awaiting) {
             if (thread) live.push(thread);
-            if (!isShown) counts.needsInput++;
+            if (!isShown) {
+                counts.needsInput++;
+                if (entry.threadId) attentionIds.push(entry.threadId);
+            }
         } else {
             if (thread) responding.push(thread);
             if (!isShown) counts.responding++;
@@ -156,15 +164,19 @@ export function deriveChatAttention<T extends AttentionThread>({ activity, entit
     for (const thread of entities.values()) {
         if (!thread.awaitingInput || going.has(thread.id) || !listed(thread)) continue;
         parked.push(thread);
-        if (thread.id !== shown.threadId) counts.needsInput++;
+        if (thread.id !== shown.threadId) {
+            counts.needsInput++;
+            attentionIds.push(thread.id);
+        }
     }
     for (const [id, outcome] of Object.entries(unseen)) {
         const thread = entities.get(id);
         if (outcome !== 'finished' || !thread || thread.awaitingInput || going.has(id) || !listed(thread) || id === shown.threadId) continue;
         counts.newResponses++;
+        attentionIds.push(id);
     }
     parked.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return { needsInput: [...live, ...parked], responding, counts };
+    return { needsInput: [...live, ...parked], responding, counts, attentionIds };
 }
 
 /**

@@ -2,6 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDefaultStore } from 'jotai';
+import { historyUpdatesAtom } from '../../../react/atoms/runActivity';
 import { useThreadHistoryScroll } from '../../../react/hooks/useThreadHistoryScroll';
 import type { ThreadHistory } from '../../../react/hooks/useThreadHistory';
 
@@ -46,11 +48,71 @@ beforeEach(() => {
 afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    getDefaultStore().set(historyUpdatesAtom, {});
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
 describe('continuous thread history', () => {
+    it('checks only listed chats when focused, including updates that arrive while the list stays open', () => {
+        const acknowledgeHistory = vi.fn();
+        vi.stubGlobal('Zotero', { Beaver: { agentRuns: { acknowledgeHistory } } });
+        const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+        history.attentionIds = ['chat', 'pin', 'filtered'];
+        history.groups = [{ label: 'Today', threads: [{ id: 'chat' }] }] as ThreadHistory['groups'];
+        history.pinnedThreads = [{ id: 'pin' }] as ThreadHistory['pinnedThreads'];
+        const store = getDefaultStore();
+        store.set(historyUpdatesAtom, { chat: 1, pin: 2, filtered: 3 });
+        render(false);
+        focus.mockReturnValue(true);
+        window.dispatchEvent(new Event('focus'));
+        expect(acknowledgeHistory).not.toHaveBeenCalled();
+        focus.mockReturnValue(false);
+        render(true);
+        expect(acknowledgeHistory).not.toHaveBeenCalled();
+        hidden.mockReturnValue(true);
+        focus.mockReturnValue(true);
+        window.dispatchEvent(new Event('focus'));
+        expect(acknowledgeHistory).not.toHaveBeenCalled();
+        hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(acknowledgeHistory).toHaveBeenCalledExactlyOnceWith({ chat: 1, pin: 2 });
+        act(() => store.set(historyUpdatesAtom, { chat: 4 }));
+        expect(acknowledgeHistory).toHaveBeenLastCalledWith({ chat: 4 });
+        render(false);
+        window.dispatchEvent(new Event('focus'));
+        expect(acknowledgeHistory).toHaveBeenCalledTimes(2);
+        render(true);
+        expect(acknowledgeHistory).toHaveBeenCalledTimes(3);
+    });
+
+    it('covers off-page attention only once the unfiltered list is ready and revealed', () => {
+        const acknowledgeHistory = vi.fn();
+        vi.stubGlobal('Zotero', { Beaver: { agentRuns: { acknowledgeHistory } } });
+        vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+        const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(0);
+        let resize: () => void;
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(callback: () => void) { resize = callback; }
+            observe() {}
+            disconnect() {}
+        });
+        history.attentionIds = ['beyond'];
+        history.groups = [];
+        history.pinnedThreads = [];
+        history.showPinnedGroup = true;
+        getDefaultStore().set(historyUpdatesAtom, { beyond: 1, excluded: 2 });
+        history.view.status = 'loading';
+        render();
+        history.view.status = 'ready';
+        render();
+        expect(acknowledgeHistory).not.toHaveBeenCalled();
+        height.mockReturnValue(400);
+        resize!();
+        expect(acknowledgeHistory).toHaveBeenCalledExactlyOnceWith({ beyond: 1 });
+    });
+
     it('prefetches inside its own viewport and admits only one request per page', () => {
         render();
         expect(observers[0].options.root).toBe(container.firstElementChild);

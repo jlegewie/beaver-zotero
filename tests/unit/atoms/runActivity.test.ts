@@ -130,6 +130,7 @@ describe('the chats that need the user and the chats responding', () => {
             unseen: { a: 'finished', b: 'finished', q: 'finished', 'parked-new': 'finished', foreign: 'finished', unknown: 'finished', 'parked-old': 'failed' },
         });
         expect(attention.counts).toEqual({ needsInput: 2, responding: 1, newResponses: 1 });
+        expect(attention.attentionIds.sort()).toEqual(['a', 'parked-new', 'parked-old']);
     });
 
     it('adds the active chats a list lacks in date order, each chat once, and leaves a complete list as it is', () => {

@@ -13,6 +13,8 @@ import { act } from 'react';
 
 const mocks = vi.hoisted(() => ({
     counts: { responding: 0, needsInput: 0, newResponses: 0 },
+    updates: {} as Record<string, number>,
+    historyUpdatesAtom: {},
     atCapacity: null as { working: number } | null,
     standalone: false,
     dispatch: vi.fn(),
@@ -25,18 +27,19 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('jotai', async (importOriginal) => ({
     ...(await importOriginal<object>()),
-    useAtomValue: (atom: unknown) => (atom === mocks.sendAtCapacityAtom ? mocks.atCapacity : null),
+    useAtomValue: (atom: unknown) => (atom === mocks.historyUpdatesAtom ? mocks.updates : atom === mocks.sendAtCapacityAtom ? mocks.atCapacity : null),
     useSetAtom: (atom: unknown) => {
         if (!mocks.setters.has(atom)) mocks.setters.set(atom, vi.fn());
         return mocks.setters.get(atom);
     },
 }));
 vi.mock('../../../react/hooks/useChatAttention', () => ({
-    useChatAttention: () => ({ needsInput: [], responding: [], counts: mocks.counts }),
+    useChatAttention: () => ({ needsInput: [], responding: [], counts: mocks.counts, attentionIds: ['a', 'b'] }),
 }));
 vi.mock('../../../react/atoms/runActivity', async (importOriginal) => ({
     ...(await importOriginal<object>()),
     sendAtCapacityAtom: mocks.sendAtCapacityAtom,
+    historyUpdatesAtom: mocks.historyUpdatesAtom,
 }));
 vi.mock('../../../react/atoms/historyKind', () => ({ historyKindAtom: mocks.historyKindAtom }));
 vi.mock('../../../react/events/eventManager', () => ({ eventManager: { dispatch: mocks.dispatch } }));
@@ -71,6 +74,7 @@ const button = (showActivity = true) => React.createElement(ChatActivityButton, 
 beforeEach(() => {
     mocks.counts = { responding: 0, needsInput: 0, newResponses: 0 };
     mocks.atCapacity = null;
+    mocks.updates = {};
     mocks.standalone = false;
     mocks.setters.clear();
     mocks.dispatch.mockClear();
@@ -103,9 +107,32 @@ describe('the chat-history button', () => {
         expect(el.getAttribute('aria-label')).toBe('Show chat history, 2 new responses');
     });
 
+    it('quiets just the glyph when history is checked, even while another chat responds', () => {
+        mocks.counts = { responding: 1, needsInput: 1, newResponses: 1 };
+        mocks.updates = { a: 1 };
+        render(button());
+        const el = container.querySelector('button')!;
+        expect(el.classList.contains('chat-activity-fresh')).toBe(true);
+        expect(el.getAttribute('aria-label')).toBe('Show chat history, 1 responding, 1 needs your input, 1 new response');
+        mocks.updates = { hidden: 2 };
+        act(() => root.render(button()));
+        expect(el.classList.contains('chat-activity-fresh')).toBe(false);
+        expect(el.classList.contains('chat-activity-attention')).toBe(true);
+        expect(el.classList.contains('chat-activity-working')).toBe(true);
+        mocks.updates = { b: 3 };
+        act(() => root.render(button()));
+        expect(el.classList.contains('chat-activity-fresh')).toBe(true);
+        mocks.counts = { responding: 1, needsInput: 0, newResponses: 0 };
+        act(() => root.render(button()));
+        expect(el.className).not.toMatch(/chat-activity-(fresh|attention)/);
+        expect(el.classList.contains('chat-activity-working')).toBe(true);
+    });
+
     it('stays plain where it does not carry the state (the separate window with its list open)', () => {
         mocks.counts = { responding: 1, needsInput: 1, newResponses: 1 };
+        mocks.updates = { a: 1 };
         render(button(false));
+        expect(container.querySelector('.chat-activity-fresh')).toBeNull();
         const el = container.querySelector('button')!;
         expect(el.classList.contains('chat-activity-working')).toBe(false);
         expect(el.classList.contains('chat-activity-attention')).toBe(false);

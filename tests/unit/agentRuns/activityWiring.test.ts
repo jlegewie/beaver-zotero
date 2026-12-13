@@ -23,7 +23,7 @@ import type { AgentRun } from '@beaver/agent-core/agents/types';
 import type { ZoteroDataProviderOptions } from '../../../src/services/zoteroDataProvider';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { attachRunActivityProjection } from '../../../react/runtime/runActivityProjection';
-import { scanReadsWithoutOcrAtom, deriveChatAttention, runActivityAtom, sendAtCapacityAtom, shownSessionIdAtom } from '../../../react/atoms/runActivity';
+import { historyUpdatesAtom, scanReadsWithoutOcrAtom, deriveChatAttention, runActivityAtom, sendAtCapacityAtom, shownSessionIdAtom } from '../../../react/atoms/runActivity';
 import { store } from '../../../react/store';
 import CapacityBar from '../../../react/components/input/CapacityBar';
 
@@ -66,6 +66,24 @@ describe('the limit on chats working at once, from the instance to the composer'
         act(() => root.unmount());
         container.remove();
         delete (globalThis as any).Zotero.Beaver.agentRuns;
+    });
+
+    it('hydrates the same updates in a newly attached window and projects an acknowledgement without changing activity', async () => {
+        attachRunActivityProjection({ id: 'sidebar', kind: 'main' } as any);
+        const port = runs.acquire('holder', 'background');
+        port.set('activeRun', streaming('run-1'));
+        await flush();
+        (runs as any).sessions.get(port.sessionId).session.admissions++;
+        port.set('pendingQuestions', new Map([['q', { toolcallId: 'q' }]]));
+        await flush();
+        const updates = store.get(historyUpdatesAtom);
+        expect(updates.background).toBeTruthy();
+        attachRunActivityProjection({ id: 'window', kind: 'standalone' } as any);
+        expect(store.get(historyUpdatesAtom)).toEqual(updates);
+        const activity = store.get(runActivityAtom);
+        runs.acknowledgeHistory(updates);
+        expect(store.get(historyUpdatesAtom)).toEqual({});
+        expect(store.get(runActivityAtom)).toBe(activity);
     });
 
     it('hydrates scans from background chats on attach and follows subsequent reads', () => {

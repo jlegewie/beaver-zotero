@@ -36,7 +36,7 @@ import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { ChatSurface, InputRequest, SystemNotifications } from '../systemNotifications';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
-import { RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type ScanReadWithoutOcr, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
+import { HISTORY_UPDATES_EVENT, type HistoryUpdates, RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type ScanReadWithoutOcr, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
 import { UnseenChatRecords, type UnseenRecordStorage } from './unseenChatRecords';
 import { RunSession } from './runSession';
 import { createSessionPort, sessionBusy, sessionOwner, type SessionPort } from './sessionPort';
@@ -142,6 +142,8 @@ interface SessionEntry {
     admissionsAtPark: number | null;
     /** When the session's chat began waiting on the user (`waitingOn`), as of its last refresh; null while it does not. */
     waitingSince: number | null;
+    /** Cards already offered during this work, including any carried into a resume. */
+    knownCards: Set<string>;
     /** What ended the session's work from outside, if anything did (`EndCause`). */
     endCause: EndCause | null;
     /** A window showed the session's chat when the instance began to shut down (`cutOff`). */
@@ -209,6 +211,22 @@ function awaitingOf(session: RunSession): AwaitingInput | null {
     add('table_card', get(pendingTableCardsAtom).size);
     add('credit_confirmation', get(pendingCreditConfirmationsAtom).size);
     return Object.keys(counts).length ? counts : null;
+}
+
+/** Stable across a live request parking, then being offered again by a resume. */
+function inputIds(session: RunSession): Set<string> {
+    const { get } = session.store;
+    if (!isRunActive(get(activeRunAtom))) {
+        const cards = get(openParkedRunAtom)?.deferrals ?? [];
+        return new Set(cards.filter(card => !isJobDeferral(card)).map(card => card.tool_call_id));
+    }
+    return new Set([
+        ...get(pendingQuestionsAtom).keys(),
+        ...[...get(pendingApprovalsAtom).values()].map(card => card.toolcallId),
+        ...[...get(pendingBatchApprovalsAtom).values()].map(card => card.toolcallId),
+        ...[...get(pendingTableCardsAtom).values()].map(card => card.toolcall_id),
+        ...get(pendingCreditConfirmationsAtom).keys(),
+    ]);
 }
 
 /** Open cards of the run a session parked, counted by kind; null when there are none. */
@@ -359,6 +377,9 @@ export class InstanceAgentRuns {
     private publishedActivity = '';
     /** Chats whose response ended while no window showed them, kept on the device. */
     private readonly unseen: UnseenChatRecords;
+    /** Only new background events in this instance. A null card set denotes a finished response. */
+    private readonly historyUpdates = new Map<string, { version: number; cards: Set<string> | null }>();
+    private historyVersion = 0;
 
     /** Creates each session's transport; its data provider runs the session's operations in `operationContext`. */
     private readonly transport?: (operationContext: () => OperationContext) => AgentService;
@@ -438,6 +459,11 @@ export class InstanceAgentRuns {
         const threads = Zotero.Beaver?.threads;
         if (threads) {
             this.cleanups.push(threads.subscribe(({ entities }) => {
+                // A parked request can be resolved elsewhere after its session has ended.
+                for (const [id, update] of this.historyUpdates) {
+                    const thread = entities.get(id);
+                    if (update.cards && !this.byThread.has(id) && thread && !thread.awaitingInput) this.clearHistoryUpdate(id);
+                }
                 for (const [threadId, { session }] of this.byThread) {
                     const entity = entities.get(threadId);
                     if (entity) session.store.set(currentThreadNameAtom, entity.name);
@@ -582,7 +608,10 @@ export class InstanceAgentRuns {
 
     /** Stop every session's run (account change, library scope loss). Sessions stay while viewed. */
     closeAll(reason: string, cause: StopCause = 'scope'): void {
-        if (cause === 'account') this.notifications?.clear();
+        if (cause === 'account') {
+            this.notifications?.clear();
+            this.acknowledgeHistory(this.listHistoryUpdates());
+        }
         if (this.scanReads.length) this.setScanReads([]);
         for (const entry of [...this.sessions.values()]) {
             const { session } = entry;
@@ -623,6 +652,7 @@ export class InstanceAgentRuns {
         if (!entry || !sessionBusy(entry.session)) return false;
         const { session } = entry;
         latchEndCause(entry, { kind: 'quiet' });
+        this.clearHistoryUpdate(threadId);
         logger(`agentRuns: stopping session ${session.id} from a chat list`, 3);
         if (parkedOnJob(session)) {
             session.store.set(stopParkedFillAtom);
@@ -679,6 +709,7 @@ export class InstanceAgentRuns {
      */
     chatDeleted(threadId: string, { deletedHere = false, name = null }: { deletedHere?: boolean; name?: string | null } = {}): void {
         this.notifications?.drop(threadId);
+        this.clearHistoryUpdate(threadId);
         if (this.unseen.clear(threadId)) this.publishUnseen();
         this.unrecorded.forgetChat(threadId);
         forgetInterruptedThread(threadId);
@@ -858,6 +889,34 @@ export class InstanceAgentRuns {
         return match[1] === 'run' ? owner !== sessionOwner(entry.session) : owner !== sessionClaimHolder(entry.session);
     }
 
+    listHistoryUpdates(): HistoryUpdates {
+        return Object.fromEntries([...this.historyUpdates].map(([id, update]) => [id, update.version]));
+    }
+
+    /** Only acknowledge the events the list rendered. A later update to the same chat survives. */
+    acknowledgeHistory(displayed: HistoryUpdates): void {
+        let changed = false;
+        for (const [id, version] of Object.entries(displayed)) {
+            if (this.historyUpdates.get(id)?.version !== version) continue;
+            this.historyUpdates.delete(id);
+            changed = true;
+        }
+        if (changed) this.publishHistoryUpdates();
+    }
+
+    private publishHistoryUpdates(): void {
+        Zotero.Beaver?.runtime?.publish(HISTORY_UPDATES_EVENT, this.listHistoryUpdates());
+    }
+
+    private clearHistoryUpdate(id: string): void {
+        if (this.historyUpdates.delete(id)) this.publishHistoryUpdates();
+    }
+
+    private noteHistoryUpdate(id: string, cards: Set<string> | null): void {
+        this.historyUpdates.set(id, { version: ++this.historyVersion, cards });
+        this.publishHistoryUpdates();
+    }
+
     /** The chats of the signed-in account whose response ended while no window showed them. */
     listUnseen(): UnseenChats {
         return this.unseen.forUser(Zotero.Beaver?.account?.getSnapshot().session?.user?.id);
@@ -969,6 +1028,7 @@ export class InstanceAgentRuns {
             generation: Zotero.Beaver?.account?.getGeneration(),
             admissionsAtPark: null,
             waitingSince: null,
+            knownCards: new Set(),
             endCause: null,
             shownAtShutdown: false,
             syncPause: null,
@@ -1088,6 +1148,8 @@ export class InstanceAgentRuns {
         if (busy && !entry.busy) {
             entry.startedAt = Date.now();
             entry.admissionsAtStart = session.admissions;
+            entry.knownCards = new Set(session.store.get(openParkedRunAtom)?.toolCallIds);
+            if (threadId && this.shown(entry)) this.clearHistoryUpdate(threadId);
             entry.generation = Zotero.Beaver?.account?.getGeneration();
             entry.admissionsAtPark = null;
             // New work: what ended the last is no longer its cause.
@@ -1103,6 +1165,11 @@ export class InstanceAgentRuns {
         if (began && entry.threadId && this.responded(entry)) Zotero.Beaver?.threads?.touchThread(entry.threadId);
         if (began) entry.waitingSince = Date.now();
         else if (!waiting) entry.waitingSince = null;
+        // While reconnecting or applying an answer, a parked card may be
+        // temporarily absent. Reconcile it once the run waits or ends.
+        if (threadId && !entry.endCause && this.responded(entry) && (waiting || ended)) {
+            this.updateInputAttention(entry, threadId);
+        }
         if (ended) this.responseEnded(entry);
         // A running agent-action operation keeps the session, and so does a
         // Stop still waiting for the stopped answer's citations.
@@ -1110,6 +1177,20 @@ export class InstanceAgentRuns {
         if (!busy && !writingActions && session.stopsSettling === 0 && entry.holders.size === 0) {
             this.messages.sessionEnds(entry);
             this.end(entry);
+        }
+    }
+
+    private updateInputAttention(entry: SessionEntry, threadId: string): void {
+        const pending = this.historyUpdates.get(threadId)?.cards;
+        const ids = inputIds(entry.session);
+        // Resolving just the new card leaves any earlier, acknowledged cards quiet.
+        if (pending) for (const id of pending) if (!ids.has(id)) pending.delete(id);
+        const added = [...ids].filter(id => !entry.knownCards.has(id));
+        for (const id of added) entry.knownCards.add(id);
+        if (added.length && !this.shown(entry)) {
+            this.noteHistoryUpdate(threadId, new Set([...(pending ?? []), ...added]));
+        } else if (pending?.size === 0) {
+            this.clearHistoryUpdate(threadId);
         }
     }
 
@@ -1125,7 +1206,12 @@ export class InstanceAgentRuns {
     }
 
     private publishUnseen(): void {
-        Zotero.Beaver?.runtime?.publish(UNSEEN_CHATS_EVENT, this.listUnseen());
+        const unseen = this.listUnseen();
+        // The underlying records are bounded and can age out or be evicted.
+        for (const [id, update] of this.historyUpdates) {
+            if (!update.cards && unseen[id] !== 'finished') this.clearHistoryUpdate(id);
+        }
+        Zotero.Beaver?.runtime?.publish(UNSEEN_CHATS_EVENT, unseen);
     }
 
     /** Whether a window shows the session's chat, or showed it when the instance began to shut down (`cutOff`). */
@@ -1137,7 +1223,10 @@ export class InstanceAgentRuns {
     private markSeenIfShown(entry: SessionEntry): void {
         const { store } = entry.session;
         const threadId = store.get(currentThreadIdAtom);
-        if (!threadId || !store.get(historyLoadedAtom) || !this.shown(entry)) return;
+        if (!threadId || !this.shown(entry)) return;
+        const loaded = store.get(historyLoadedAtom);
+        if (entry.waitingSince !== null || loaded) this.clearHistoryUpdate(threadId);
+        if (!loaded) return;
         if (this.unseen.clear(threadId)) this.publishUnseen();
     }
 
@@ -1145,7 +1234,10 @@ export class InstanceAgentRuns {
         // A chat deleted meanwhile is not marked again.
         if (Zotero.Beaver?.presence?.isDeleted(threadId)) return;
         const userId = Zotero.Beaver?.account?.getSnapshot().session?.user?.id;
-        if (userId && this.unseen.mark(userId, threadId, outcome)) this.publishUnseen();
+        if (!userId) return;
+        if (this.unseen.mark(userId, threadId, outcome)) this.publishUnseen();
+        if (outcome === 'finished') this.noteHistoryUpdate(threadId, null);
+        else this.clearHistoryUpdate(threadId);
     }
 
     /**

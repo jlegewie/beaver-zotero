@@ -1629,10 +1629,10 @@ describe('the instance\'s run sessions', () => {
             model_messages: [],
             parked: { version: 1, requests: [{ kind, tool_call_id: 'call-1', tool_name: 'tool', correlation_id: 'c-1', request: {} }] },
         }) as unknown as AgentRun;
-        let threads: { rememberNewChat: ReturnType<typeof vi.fn>; setAwaitingInput: ReturnType<typeof vi.fn>; touchThread: ReturnType<typeof vi.fn>; subscribe: () => () => void };
+        let threads: { rememberNewChat: ReturnType<typeof vi.fn>; setAwaitingInput: ReturnType<typeof vi.fn>; touchThread: ReturnType<typeof vi.fn>; subscribe: ReturnType<typeof vi.fn> };
 
         beforeEach(() => {
-            threads = { rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn(), subscribe: () => () => {} };
+            threads = { rememberNewChat: vi.fn(), setAwaitingInput: vi.fn(), touchThread: vi.fn(), subscribe: vi.fn(() => () => {}) };
             beaver().threads = threads;
             onTestFinished(() => { delete beaver().threads; });
         });
@@ -1647,6 +1647,110 @@ describe('the instance\'s run sessions', () => {
             await flush();
             return port;
         }
+
+        it('acknowledges only the displayed update and re-arms on a replacement question at the same count', async () => {
+            const port = await background();
+            const ask = async (...ids: string[]) => {
+                port.set('pendingQuestions', new Map(ids.map(id => [id, { toolcallId: id }])));
+                await flush();
+            };
+            await ask('old');
+            const first = runs.listHistoryUpdates();
+            expect(first['thread-1']).toBeTruthy();
+            runs.acknowledgeHistory(first);
+            expect(runs.activitySnapshot().entries[0].awaiting).toEqual({ ask_user_question: 1 });
+            await ask('old');
+            expect(runs.listHistoryUpdates()).toEqual({});
+            await ask('new');
+            runs.acknowledgeHistory(first);
+            expect(runs.listHistoryUpdates()['thread-1']).toBeGreaterThan(first['thread-1']);
+            await ask('old', 'new');
+            await ask('old');
+            expect(runs.listHistoryUpdates()).toEqual({});
+        });
+
+        it('keeps a checked wait quiet across parking, and a fresh one accented until viewed or deleted', async () => {
+            for (const checked of [true, false]) {
+                const port = await background();
+                port.set('pendingQuestions', new Map([['call-1', { toolcallId: 'call-1' }]]));
+                await flush();
+                if (checked) runs.acknowledgeHistory(runs.listHistoryUpdates());
+                const updates = runs.listHistoryUpdates();
+                port.set('threadRuns', [parkedRun()]);
+                port.set('activeRun', null);
+                await flush();
+                expect(runs.listHistoryUpdates()).toEqual(updates);
+                expect(!!updates['thread-1']).toBe(!checked);
+            }
+            runs.chatDeleted('thread-1');
+            expect(runs.listHistoryUpdates()).toEqual({});
+        });
+
+        it('keeps an unchecked parked request through a cache miss and a background resume', async () => {
+            runs.start(fakeAccount().account);
+            const refreshThreads = threads.subscribe.mock.calls[0][0];
+            const port = await background();
+            port.set('threadRuns', [parkedRun()]);
+            port.set('activeRun', null);
+            await flush();
+            const updates = runs.listHistoryUpdates();
+            expect(updates['thread-1']).toBeTruthy();
+            refreshThreads({ entities: new Map() });
+            expect(runs.listHistoryUpdates()).toEqual(updates);
+            const resume = runs.acquire('resume', 'thread-1');
+            resume.set('threadRuns', [parkedRun()]);
+            resume.set('activeRun', streaming('resume'));
+            await flush();
+            admitted(runs, resume);
+            resume.set('pendingQuestions', new Map([['call-1', { toolcallId: 'call-1' }]]));
+            await flush();
+            expect(runs.listHistoryUpdates()).toEqual(updates);
+            resume.set('activeRun', null);
+            runs.release('resume', resume.sessionId);
+            await flush();
+            refreshThreads({ entities: new Map([['thread-1', { awaitingInput: null }]]) });
+            expect(runs.listHistoryUpdates()).toEqual({});
+        });
+
+        it('does not revive a request after leaving a chat that showed it or resuming its other cards', async () => {
+            runs.attachWindow('window-1', viewer());
+            const port = await background();
+            runs.view('window-1', port.sessionId);
+            port.set('pendingQuestions', new Map([['call-1', { toolcallId: 'call-1' }]]));
+            await flush();
+            runs.open('window-1', null);
+            expect(runs.listHistoryUpdates()).toEqual({});
+            port.set('threadRuns', [parkedRun()]);
+            port.set('activeRun', null);
+            await flush();
+            const resume = runs.acquire('resume', 'thread-1');
+            resume.set('threadRuns', [parkedRun()]);
+            resume.set('activeRun', streaming('resume'));
+            await flush();
+            admitted(runs, resume);
+            resume.set('pendingQuestions', new Map([['call-1', { toolcallId: 'call-1' }]]));
+            await flush();
+            expect(runs.listHistoryUpdates()).toEqual({});
+        });
+
+        it('keeps checking history independent of unseen records, and drops updates on account change', async () => {
+            const port = await background();
+            port.set('activeRun', { ...streaming(), status: 'completed' });
+            await flush();
+            const updates = runs.listHistoryUpdates();
+            expect(updates['thread-1']).toBeTruthy();
+            const other = await background('thread-2');
+            other.set('pendingQuestions', new Map([['q', { toolcallId: 'q' }]]));
+            await flush();
+            runs.acknowledgeHistory(updates);
+            expect(Object.keys(runs.listHistoryUpdates())).toEqual(['thread-2']);
+            expect(runs.listUnseen()).toEqual({ 'thread-1': 'finished' });
+            const restored = new InstanceAgentRuns({ unseenStorage: { read: () => unseenStorage, write: vi.fn() } });
+            expect(restored.listUnseen()).toEqual(runs.listUnseen());
+            expect(restored.listHistoryUpdates()).toEqual({});
+            runs.closeAll('Account changed', 'account');
+            expect(runs.listHistoryUpdates()).toEqual({});
+        });
 
         it('says which chats count toward the limit, and when the limit is reached, by the rule that refuses a send', async () => {
             runs.setCapacity(2);
