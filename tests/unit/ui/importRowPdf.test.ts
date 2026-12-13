@@ -80,12 +80,32 @@ it('shows the reason without hover and reports an unavailable article in place',
     expect(articleLink).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+    ['no_direct_link', 'No university sign-in link'],
+    ['not_set_up', 'Publisher didn’t start sign-in'],
+] as const)('opens the DOI directly for %s', async (detail, label) => {
+    const launchURL = vi.fn();
+    vi.stubGlobal('Zotero', {
+        Items: { getByLibraryAndKeyAsync: async () => ({ loadDataType: vi.fn() }) },
+        launchURL,
+    });
+    await render(rowPdfView({ recovery: {
+        paper: { ...paper, needsPdf: false, library: { waiting: false, outcome: 'no_pdf', detail } },
+        state: 'library_ended', actionable: true,
+    } }));
+    expect(status().textContent).toBe(label);
+    await act(async () => button().click());
+    expect(launchURL).toHaveBeenCalledWith('https://doi.org/10.1234/example');
+});
+
 it('keeps the labels consistent with the group action for VPN, retries and sign-in', async () => {
     await render({ kind: 'get', paper }, true);
     expect(button().textContent).toBe('Get PDF');
     await render({ kind: 'retry', paper }, true);
     expect(button().textContent).toBe('Try again');
     await render({ kind: 'retry', paper }, false, true);
+    expect(button().textContent).toBe('Sign in');
+    await render({ kind: 'get', paper: { ...paper, library: { waiting: false, outcome: 'needs_sign_in' } } });
     expect(button().textContent).toBe('Sign in');
 });
 

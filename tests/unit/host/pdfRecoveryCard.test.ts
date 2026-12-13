@@ -328,6 +328,12 @@ describe("the card's library papers", () => {
         expect(pdfRecoveryCardModel([libPaper('A')], null, { ...live, state: 'unknown' })).toMatchObject({ button: 'sign_in' });
     });
 
+    it('asks for a publisher sign-in even when another publisher is live', () => {
+        const papers = [libPaper('A', { waiting: false, outcome: 'needs_sign_in' })];
+        expect(pdfRecoveryCardModel(papers, null, live)).toMatchObject({ button: 'sign_in' });
+        expect(pdfRecoveryCardModel(papers, job('done', ['failed'], {}, ['library']), live)).toMatchObject({ button: 'sign_in' });
+    });
+
     it('offers sites and the library together with one Get button', () => {
         expect(pdfRecoveryCardModel([paper('S'), libPaper('A')], null, signedOut)).toMatchObject({
             state: 'offer', text: 'ScienceDirect blocked 1 PDF · 1 through Harvard Library', button: 'get',

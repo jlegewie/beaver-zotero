@@ -4,7 +4,7 @@ import { ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from 
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../../../src/utils/prefs';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
-import type { LibraryState, SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
+import type { LibraryKind, LibraryState, SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
     lookupFailure,
     lookupLibrary,
@@ -18,7 +18,7 @@ import { ExternalLink, SectionDescription, SectionLabel } from '../components/Se
 import InstitutionSearch from './InstitutionSearch';
 import LookupResult, { type LookupState } from './LookupResult';
 import ManualLinkSetup from './ManualLinkSetup';
-import { lookupView, optionView, type InstitutionView } from './lookupView';
+import { lookupView, optionView } from './lookupView';
 import { libraryLinkPlace } from '../../../../src/services/pdfRecovery/library/link';
 import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 
@@ -30,11 +30,13 @@ import { useInstitutionSuggestions } from './useInstitutionSuggestions';
  */
 type ConnectStatus = 'idle' | 'connecting' | 'signing_in' | SignInOutcome;
 
-const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'>, string> = {
+const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'> | 'unconfirmed_saml', string> = {
     connecting: 'Sign in if prompted in the library window. It closes when you\'re done.',
     // From the import card, the window stays open afterwards to get the PDFs.
     signing_in: 'Signing in to your library in its window.',
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
+    // A university sign-in's Connect opens Springer Nature's direct link, which didn't go to the university.
+    unconfirmed_saml: 'Your university sign-in didn\'t open. Select Connect to try again, or select Remove library to look up a different sign-in.',
     not_enabled: 'OpenAthens disabled this library link. Check with your library or select Remove library to set up another link or VPN.',
     closed: 'The window closed before sign-in finished. Select Connect to try again.',
     timed_out: 'Sign-in timed out. Select Connect to try again.',
@@ -76,17 +78,19 @@ const SavedLibrary: React.FC<{
     connected: boolean;
     state: LibraryState;
     fromCard: boolean;
-    vpn: boolean;
+    kind: LibraryKind | null;
     status: ConnectStatus;
     onConnect(): void;
     onRemove(): void;
-}> = ({ name, connected, state, fromCard, vpn, status, onConnect, onRemove }) => {
+}> = ({ name, connected, state, fromCard, kind, status, onConnect, onRemove }) => {
     const prefix = String(getPref('libraryAccessLink') ?? '');
+    const vpn = kind === 'vpn';
     const connecting = status === 'connecting' || status === 'signing_in';
     const active = connected && state === 'live';
     const label = vpn ? 'VPN' : connecting ? 'Signing in…' : active ? 'Connected'
         : !connected ? 'Not connected' : state === 'needs_sign_in' ? 'Sign-in required' : 'Library saved';
     const message = vpn ? VPN_TEXT
+        : status === 'unconfirmed' && kind === 'saml' ? CONNECT_TEXT.unconfirmed_saml
         : status !== 'idle' && status !== 'signed_in' ? CONNECT_TEXT[status]
         : active && fromCard ? RETURN_TO_CHAT
         : connected && !active ? 'Use the import card in your chat to sign in when needed.' : null;
@@ -285,7 +289,7 @@ const LibraryAccessSection: React.FC = () => {
                         connected={library.connected}
                         state={library.state}
                         fromCard={fromCard}
-                        vpn={library.kind === 'vpn'}
+                        kind={library.kind}
                         status={shownStatus}
                         onConnect={reconnect}
                         onRemove={remove}
@@ -306,7 +310,7 @@ const LibraryAccessSection: React.FC = () => {
                             <LookupResult
                                 lookup={lookup}
                                 disabled={connecting}
-                                onConnect={(view: Extract<InstitutionView, { kind: 'found' }>) => void connect(view.prefix, view.name)}
+                                onConnect={(prefix, name) => void connect(prefix, name)}
                                 onChoose={choose}
                             />
                         </div>

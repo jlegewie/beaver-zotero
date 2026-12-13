@@ -183,6 +183,8 @@ export function pdfRecoveryCardModel(
         };
     }
 
+    const needsSignIn = (batch: PdfRecoveryPaper[]) => !library.vpn && batch.every(isLibraryPaper)
+        && (library.state !== 'live' || batch.some((paper) => paper.library?.outcome === 'needs_sign_in'));
     // A failed paper the card can no longer get (attached by hand since, or
     // its library excluded) is not counted or fetched.
     const retryable = failed.filter((row) => row.paper.needsPdf).map((row) => row.paper);
@@ -196,8 +198,7 @@ export function pdfRecoveryCardModel(
         const vpnOnly = !!library.vpn && viaLibrary.length > 0 && atSites.length === 0;
         const fetch = [...unchecked, ...(vpnOnly ? retryable.filter(isLibraryPaper) : retryable)];
         // Label the whole batch, including retries from earlier jobs.
-        const libraryOnly = fetch.every(isLibraryPaper);
-        const signIn = libraryOnly && library.state !== 'live' && !library.vpn;
+        const signIn = needsSignIn(fetch);
         const retryOnly = unchecked.every((paper) => paper.library?.outcome === 'no_pdf');
         let line: string;
         if (viaLibrary.length > 0 && atSites.length > 0) {
@@ -237,7 +238,7 @@ export function pdfRecoveryCardModel(
     // The receipt of the papers the card's jobs tried. A failed paper that has
     // its PDF now (attached by hand since) no longer counts as missing.
     const missing = failed.filter((row) => !row.paper.hasPdf);
-    const signIn = !library.vpn && library.state !== 'live' && retryable.every(isLibraryPaper);
+    const signIn = needsSignIn(retryable);
     const retry = retryable.length > 0 ? { button: signIn ? 'sign_in' as const : 'retry' as const, fetch: retryable } : {};
     if (limited) {
         const text = retryable.length ? `${limitLine} You can retry the other sites now.` : limitLine;

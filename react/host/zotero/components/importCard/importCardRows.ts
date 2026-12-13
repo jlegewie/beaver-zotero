@@ -317,6 +317,7 @@ function libraryEndedText(paper: PdfRecoveryPaper, libraryName: string): string 
 /** Short enough to read alongside the action in a narrow sidebar. */
 function libraryReason(paper: PdfRecoveryPaper): string {
     const attempt = paper.library;
+    if (attempt?.detail === 'not_set_up' && attempt.outcome !== 'daily_limit') return 'Publisher didn’t start sign-in';
     switch (attempt?.outcome) {
         case 'daily_limit': return 'Daily limit reached';
         case 'sign_in_failed': return 'Sign-in loop';
@@ -324,6 +325,7 @@ function libraryReason(paper: PdfRecoveryPaper): string {
         case 'needs_check': return attempt.detail === 'consent_page' ? 'Review consent' : 'Site check needed';
     }
     switch (attempt?.detail) {
+        case 'no_direct_link': return 'No university sign-in link';
         case 'not_provided': return 'Not offered by library';
         case 'no_pdf_link': return 'No PDF link found';
         case 'not_article': return 'Article not found';
@@ -358,7 +360,7 @@ export function rowPdfStatus(
             const { paper } = view;
             if (paper.siteHost === LIBRARY_TARGET_ID) {
                 if (vpn) return { status: 'VPN needed', action: view.kind === 'retry' ? 'Try again' : 'Get PDF' };
-                if (needsSignIn) return { status: 'Sign-in needed', action: 'Sign in' };
+                if (needsSignIn || paper.library?.outcome === 'needs_sign_in') return { status: 'Sign-in needed', action: 'Sign in' };
                 if (paper.library?.outcome === 'no_pdf') return { status: libraryReason(paper), action: 'Try again' };
                 if (paper.library?.outcome === 'needs_check') return { status: libraryReason(paper), action: 'Get PDF' };
             }

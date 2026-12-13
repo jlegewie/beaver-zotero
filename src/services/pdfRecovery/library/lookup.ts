@@ -38,6 +38,15 @@ export interface LibraryLinkCandidate {
      * is their library's before connecting.
      */
     confirmed: boolean;
+    /**
+     * University sign-in (`kind: "saml"`, whose `prefix` is empty): the
+     * institution's identity provider, from federation metadata.
+     */
+    entity_id?: string | null;
+    /** The hosts its sign-in starts on. */
+    sso_hosts?: string[] | null;
+    display_name?: string | null;
+    federation?: string | null;
 }
 
 export interface LibraryInstitutionMatch {

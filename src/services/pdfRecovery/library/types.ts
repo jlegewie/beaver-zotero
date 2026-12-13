@@ -54,6 +54,11 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  *   this session;
  * - `not_provided`: the library's EZproxy server didn't pass the link on: it
  *   doesn't proxy the publisher's site;
+ * - `not_set_up`: a university sign-in's direct link stayed with the publisher
+ *   (its institution picker, an error page) and never reached the university:
+ *   the publisher isn't set up for that sign-in;
+ * - `no_direct_link`: not tried, Beaver has no university sign-in link for the
+ *   paper's publisher;
  * - `not_article`: the chain settled on a page that isn't the paper's;
  * - `no_pdf_link`: the article has no PDF link;
  * - `pdf_link_not_pdf`, `pdf_link_refused`, `pdf_link_no_answer`: what the
@@ -70,6 +75,8 @@ export type LibraryFailureDetail =
     | 'consent_page'
     | 'check_site'
     | 'not_provided'
+    | 'not_set_up'
+    | 'no_direct_link'
     | 'not_article'
     | 'no_pdf_link'
     | 'pdf_link_not_pdf'

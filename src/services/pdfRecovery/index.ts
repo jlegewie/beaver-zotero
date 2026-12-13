@@ -15,7 +15,6 @@ import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindo
 import { itemDoi, itemPageUrl } from './itemPage';
 import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess } from './library/access';
 import { runLibraryAttempt } from './library/attempt';
-import { LIBRARY_TARGET_ID } from './library/link';
 import { createLibraryAccess } from './library/zotero';
 import { siteBrowserSource, storeFile, windowSiteBrowser } from './siteBrowserSource';
 import {
@@ -28,10 +27,11 @@ import { pdfRecoverySite, type PdfRecoverySite } from './sites';
 
 /**
  * The page the user passes the check on: the paper's page on the site, else
- * its DOI link or URL; for the library, the paper's link through it. Null
- * once the item is gone or its library is out of scope.
+ * its DOI link or URL. For library jobs this only checks that the item still
+ * has a page. The attempt itself resolves the library link and records why
+ * a publisher couldn't be reached.
  */
-async function checkUrl(ref: PdfRecoveryJobItem, library: LibraryAccess): Promise<string | null> {
+async function checkUrl(ref: PdfRecoveryJobItem): Promise<string | null> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     try {
         assertAccess();
@@ -39,10 +39,6 @@ async function checkUrl(ref: PdfRecoveryJobItem, library: LibraryAccess): Promis
         if (!item || item.deleted) return null;
         if (!ref.pageUrl) await item.loadDataType('itemData');
         assertAccess();
-        if (ref.siteHost === LIBRARY_TARGET_ID) {
-            const doi = itemDoi(item);
-            return doi ? await library.articleLink(doi) : null;
-        }
         return ref.pageUrl ?? itemPageUrl(item);
     } catch {
         return null;
@@ -82,6 +78,7 @@ async function fetchLibraryPdf(
         const result = await library.attemptHere(ref, { doi, title, signal, assertAccess }, async (input) => {
             const found = await runLibraryAttempt(browser, {
                 url: input.url,
+                next: input.next,
                 gateway: input.gateway,
                 doi: input.doi,
                 targetBase: input.targetBase,
@@ -165,7 +162,7 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
     const library = createLibraryAccess();
     return new InstancePdfRecovery({
         generation: () => Zotero.Beaver.account?.getGeneration(),
-        checkUrl: (ref) => checkUrl(ref, library),
+        checkUrl,
         openCheck: openCheckWindow,
         fetch: fetchRecoveryPdf,
         library,

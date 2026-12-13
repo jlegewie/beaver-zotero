@@ -9,6 +9,7 @@ import {
     LIBRARY_TEST_URL,
     LibraryAccess,
     type LibraryAccessDeps,
+    type LibraryAttemptInput,
     type LibraryAttemptResult,
     type LibraryConfig,
     type LibraryWindow,
@@ -31,8 +32,13 @@ import {
     libraryLinkKind,
     libraryLinkPlace,
     libraryNameFromDomain,
+    libraryPaperLink,
     parseLibraryLink,
+    parseSamlLink,
+    parseSavedLink,
+    samlLink,
 } from '../../../src/services/pdfRecovery/library/link';
+import { samlDirectLink } from '../../../src/services/pdfRecovery/library/saml';
 import { LIBRARY_DAILY_LIMIT, LIBRARY_RUN_LIMIT, type LibraryAccessSnapshot } from '../../../src/services/pdfRecovery/library/types';
 import type { CheckWindow } from '../../../src/services/pdfRecovery/checkWindow';
 
@@ -813,6 +819,39 @@ describe('LibraryAccess', () => {
         expect(attempts.map((a) => a.at)).toEqual([0, 0]);
     });
 
+    it.each([
+        { kind: 'openathens', prefix: PREFIX },
+        { kind: 'ezproxy', prefix: 'https://ezproxy.lib.example.edu/login?url=' },
+    ] as const)('keeps imports queued before and during a $kind sign-in handoff in the window', async ({ kind, prefix }) => {
+        const { library, attempts, setConfig } = setup();
+        setConfig({ kind, prefix, name: 'Example Library', confirmed: true });
+        await library.fetch(ref('warm'), fetchOptions({ doi: '10.1000/warm' }));
+        expect(library.state()).toBe('live');
+
+        let step!: LibraryAttemptInput['onStep'];
+        let finish!: () => void;
+        const running = library.exclusive(() => library.attemptHere(ref('A'), clickOptions(), ({ onStep }) =>
+            new Promise<LibraryAttemptResult>((resolve) => {
+                step = onStep;
+                finish = () => resolve({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' });
+            })));
+        const before = library.fetch(ref('B'), fetchOptions({ doi: '10.1000/b' }));
+        await flush();
+        expect(library.snapshot().waiting).toEqual(['1-B']);
+        step('sign_in', { host: null });
+        const during = library.fetch(ref('C'), fetchOptions({ doi: '10.1000/c' }));
+        await flush();
+        expect(library.snapshot().waiting).toEqual(['1-B', '1-C']);
+        expect(attempts).toHaveLength(1);
+
+        step('opening', { host: 'www.publisher.com' });
+        finish();
+        const results = await Promise.all([running, before, during]);
+        expect(results.map((result) => result.status)).toEqual(['pdf', 'pdf', 'pdf']);
+        expect(attempts.map((attempt) => attempt.doi)).toEqual(['10.1000/warm', '10.1000/b', '10.1000/c']);
+        expect(library.snapshot().outcomes).toMatchObject({ '1-B': 'added', '1-C': 'added' });
+    });
+
     it('ends every waiting paper when an attempt reaches the sign-in, and refuses new ones', async () => {
         const { library, setRespond, attempts } = setup();
         setRespond(async () => ({ status: 'failed', reason: 'needs_sign_in', host: null }));
@@ -839,6 +878,28 @@ describe('LibraryAccess', () => {
         expect((await library.fetch(ref('OTHER-RUN'), fetchOptions({ runId: 'run-2' }))).status).toBe('pdf');
         expect((await library.fetch(ref('CLICK'), clickOptions())).status).toBe('pdf');
         expect(attempts).toHaveLength(LIBRARY_RUN_LIMIT + 2);
+    });
+
+    it('keeps a publisher on its check list when the window never heard from it', async () => {
+        const { library, setRespond, attempts } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com', detail: 'check_not_cleared' }));
+        await library.fetch(ref('A'), fetchOptions());
+        const browse = vi.fn(async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: null, detail: 'load_stalled' as const }));
+        await library.exclusive(() => library.attemptHere(ref('B'), { doi: DOI, signal: new AbortController().signal }, browse));
+        expect(await library.fetch(ref('C'), fetchOptions())).toMatchObject({ detail: 'check_site' });
+        expect(attempts).toHaveLength(1);
+    });
+
+    it('lets unattended attempts try a publisher again once the window got past its check, PDF or not', async () => {
+        const { library, setRespond, attempts } = setup();
+        setRespond(async () => ({ status: 'failed', reason: 'needs_check', host: 'www.publisher.com', detail: 'check_not_cleared' }));
+        await library.fetch(ref('A'), fetchOptions());
+        expect(await library.fetch(ref('B'), fetchOptions())).toMatchObject({ detail: 'check_site' });
+        const browse = vi.fn(async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: 'www.publisher.com', detail: 'pdf_link_not_pdf' as const }));
+        await library.exclusive(() => library.attemptHere(ref('B'), { doi: DOI, signal: new AbortController().signal }, browse));
+        setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'www.publisher.com' }));
+        expect((await library.fetch(ref('C'), fetchOptions())).status).toBe('pdf');
+        expect(attempts).toHaveLength(2);
     });
 
     it('sends a publisher\'s later papers to the window once its check stopped a hidden attempt, until the window gets one', async () => {
@@ -1347,6 +1408,7 @@ describe('LibraryAccess', () => {
             await flush();
             windows[0].visit(['https://www.nature.com/a', 'https://login.openathens.net/x', 'https://www.nature.com/a']);
             expect(await signingIn).toBe('signed_in');
+            expect(library.outcome(ref('A'))).toBeUndefined();
             expect((await library.fetch(ref('B'), fetchOptions())).status).toBe('pdf');
         });
 
@@ -1446,5 +1508,425 @@ describe('LibraryAccess', () => {
         await library.fetch(ref('A'), fetchOptions());
         expect(published.some((s) => s.running === '1-A')).toBe(true);
         expect(published[published.length - 1]).toMatchObject({ connected: true, name: 'Example Library', state: 'live', outcomes: { '1-A': 'added' } });
+    });
+});
+
+describe('university sign-in (SAML)', () => {
+    const IDP = 'https://shib-idp.cms.hu-berlin.de/idp/shibboleth';
+    const SSO = 'shib-idp.cms.hu-berlin.de';
+    const LINK = `saml:${SSO}|${IDP}`;
+    const enc = encodeURIComponent;
+
+    describe('saved link', () => {
+        it('is saved as one string, and never accepted from the manual link field', () => {
+            expect(samlLink({ entityId: IDP, ssoHosts: [' SHIB-IDP.cms.hu-berlin.de ', SSO] })).toBe(LINK);
+            expect(parseSamlLink(LINK)).toEqual({ entityId: IDP, ssoHosts: [SSO] });
+            expect(parseLibraryLink(LINK)).toMatchObject({ ok: false });
+            expect(parseSavedLink(LINK)).toMatchObject({ ok: true, kind: 'saml', prefix: LINK });
+            expect(libraryLinkKind(LINK)).toBe('saml');
+            expect(libraryLinkPlace(LINK)).toBe(SSO);
+        });
+
+        it('refuses an IdP it could not store', () => {
+            expect(samlLink({ entityId: IDP, ssoHosts: ['not a host'] })).toBeNull();
+            expect(samlLink({ entityId: 'has space', ssoHosts: [SSO] })).toBeNull();
+            expect(parseSamlLink('saml:|x')).toBeNull();
+        });
+    });
+
+    describe('direct links', () => {
+        const link = (doi: string, target?: string | null) => samlDirectLink(IDP, doi, target);
+
+        it('sends Elsevier papers to ScienceDirect through Elsevier\'s institution login', () => {
+            expect(link('10.1016/j.x.2026.1', 'https://linkinghub.elsevier.com/retrieve/pii/S0001234526000012')).toEqual({
+                site: 'elsevier',
+                article: 'https://www.sciencedirect.com/science/article/pii/S0001234526000012',
+                url: `https://auth.elsevier.com/ShibAuth/institutionLogin?entityID=${enc(IDP)}&appReturnURL=${
+                    enc('https://www.sciencedirect.com/science/article/pii/S0001234526000012')}`,
+            });
+        });
+
+        it('uses Atypon\'s sign-on start on the publisher\'s own site', () => {
+            expect(link('10.1111/a.1', 'https://onlinelibrary.wiley.com/doi/10.1111/a.1')?.url)
+                .toBe(`https://onlinelibrary.wiley.com/action/ssostart?idp=${enc(IDP)}&redirectUri=${enc('/doi/10.1111/a.1')}`);
+            expect(link('10.1029/x', 'https://agupubs.onlinelibrary.wiley.com/doi/10.1029/x')).toMatchObject({ site: 'wiley' });
+            expect(link('10.1177/1', 'https://journals.sagepub.com/doi/10.1177/1')?.url)
+                .toBe(`https://journals.sagepub.com/action/ssostart?idp=${enc(IDP)}&redirectUri=${enc('https://journals.sagepub.com/doi/10.1177/1')}`);
+            // Without a registered target, from the DOI where its address is predictable.
+            expect(link('10.1080/0001', null)?.url)
+                .toBe(`https://www.tandfonline.com/action/ssostart?idp=${enc(IDP)}&redirectUri=${enc('/doi/full/10.1080/0001')}`);
+        });
+
+        it('covers Springer Nature, OUP, JSTOR and IEEE in their own forms', () => {
+            expect(link('10.1038/s41586-020-2649-2', null)?.url)
+                .toBe(`https://fsso.springer.com/saml/login?idp=${enc(IDP)}&targetUrl=${enc('https://www.nature.com/articles/s41586-020-2649-2')}`);
+            const oup = link('10.1093/x', 'https://academic.oup.com/j/article/1/2/3/456');
+            expect(oup?.url.startsWith(`https://oup-sp.sams-sigma.com/Shibboleth.sso/Login?entityID=${enc(IDP)}&target=`)).toBe(true);
+            expect(decodeURIComponent(decodeURIComponent(decodeURIComponent(oup!.url.split('target=')[1])))).toContain('dest=/j/article/1/2/3/456');
+            expect(link('10.2307/1', 'https://www.jstor.org/stable/1?origin=crossref')?.url)
+                .toBe(`https://shibbolethsp.jstor.org/start?entityID=${enc(IDP)}&site=jstor&dest=${enc('/stable/1')}`);
+            expect(link('10.1109/x', 'https://ieeexplore.ieee.org/document/1/')?.url)
+                .toBe(`https://ieeexplore.ieee.org/servlet/wayf.jsp?entityId=${enc(IDP)}&url=${enc('https://ieeexplore.ieee.org/document/1/')}`);
+        });
+
+        it('loads a Cambridge article after its sign-in returns to the homepage', () => {
+            const article = 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article';
+            expect(link('10.1017/S1', article)).toMatchObject({ site: 'cambridge', next: article });
+        });
+
+        it('has no link at a publisher without a direct link', () => {
+            expect(link('10.1000/xyz123', 'https://www.publisher.com/x')).toBeNull();
+            expect(link('10.1000/xyz123', null)).toBeNull();
+            expect(libraryPaperLink(LINK, '10.1000/xyz123', null)).toBeNull();
+            expect(libraryPaperLink(PREFIX, '10.1000/xyz123', null)).toEqual({ url: libraryArticleLink(PREFIX, '10.1000/xyz123'), site: null });
+        });
+    });
+
+    describe('redirect chain', () => {
+        const push = (chain: RedirectChain, urls: string[]) => urls.map((url) => chain.push(url));
+
+        it('reads the publisher, the university\'s sign-in and the return', () => {
+            const chain = new RedirectChain(libraryGateway(LINK));
+            expect(push(chain, [
+                'https://fsso.springer.com/saml/login?idp=x',
+                `https://${SSO}/idp/profile/SAML2/Redirect/SSO`,
+                'https://fsso.springer.com/saml/acs',
+                'https://www.nature.com/articles/x',
+            ])).toEqual(['before', 'idp', 'returned', 'returned']);
+            expect(chain.signedIn).toBe(true);
+        });
+
+        it('takes Wiley\'s account service on the way as the publisher\'s', () => {
+            const chain = new RedirectChain(libraryGateway(LINK));
+            expect(push(chain, [
+                'https://onlinelibrary.wiley.com/action/ssostart', 'https://wiley.scienceconnect.io/api/oauth/authorize',
+                'https://onlinelibrary.wiley.com/action/oidcCallback',
+            ])).toEqual(['before', 'before', 'before']);
+        });
+
+        it('fails closed: any other host before the return is the university\'s', () => {
+            const chain = new RedirectChain(libraryGateway(LINK));
+            expect(push(chain, ['https://auth.elsevier.com/ShibAuth/institutionLogin', 'https://cas.hu-berlin.de/login']))
+                .toEqual(['before', 'idp']);
+            expect(chain.reachedIdp).toBe(true);
+        });
+
+        it('takes only a university press\'s own host as the publisher\'s, not the rest of its university\'s domain', () => {
+            const chain = new RedirectChain(libraryGateway('saml:shibboleth.uchicago.edu|urn:mace:incommon:uchicago.edu'));
+            expect(push(chain, ['https://www.journals.uchicago.edu/action/ssostart', 'https://login.uchicago.edu/cas'])).toEqual(['before', 'idp']);
+            expect(chain.blocksRequest('login.uchicago.edu', true)).toBe(true);
+        });
+
+        it('takes an IdP on a publisher\'s domain as the sign-in, and only a redirect elsewhere after the return as the publisher\'s', () => {
+            const chain = new RedirectChain(libraryGateway('saml:shibboleth.uchicago.edu|urn:mace:incommon:uchicago.edu'));
+            expect(push(chain, [
+                'https://www.journals.uchicago.edu/action/ssostart',
+                'https://shibboleth.uchicago.edu/idp/profile/SAML2/POST/SSO',
+                'https://www.journals.uchicago.edu/action/saml2post',
+            ])).toEqual(['before', 'idp', 'returned']);
+            expect(chain.push('https://pdf.cdn.example.net/x', { status: 302 })).toBe('returned');
+            // A page elsewhere may be the university's sign-in on a host the saved sign-in doesn't know.
+            expect(chain.push('https://sso.university.example.edu/new', { status: 200 })).toBe('idp');
+            expect(chain.push('https://shibboleth.uchicago.edu/idp/profile/SAML2/POST/SSO')).toBe('idp');
+        });
+
+        it('never lets an unattended request reach the IdP, and reports no university host', () => {
+            const gateway = libraryGateway(LINK);
+            const chain = new RedirectChain(gateway);
+            expect(chain.blocksRequest(SSO)).toBe(true);
+            expect(chain.blocksRequest('challenges.cloudflare.com')).toBe(false);
+            // A sign-in host the metadata didn't list must not receive a redirect either.
+            chain.push('https://auth.elsevier.com/ShibAuth/institutionLogin');
+            expect(chain.blocksRequest('cas.hu-berlin.de', true)).toBe(true);
+            expect(chain.blocksRequest('cdn.example.net', false)).toBe(false);
+            expect(chain.blocksRequest('www.sciencedirect.com', true)).toBe(false);
+            for (const url of [`https://${SSO}/sso`, 'https://www.sciencedirect.com/science/article/pii/X']) chain.push(url);
+            chain.reachedArticle();
+            expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(false);
+            expect(chain.blocksRequest(SSO, true)).toBe(true);
+            expect(gateway.publisherHost(SSO)).toBeNull();
+            expect(gateway.publisherHost('cas.hu-berlin.de')).toBeNull();
+            expect(gateway.publisherHost('www.sciencedirect.com')).toBe('www.sciencedirect.com');
+        });
+
+        it('allows only Oxford’s exact PDF host after reaching its article, and never a configured sign-in host', () => {
+            const pdf = 'watermark.silverchair.com';
+            const chain = new RedirectChain(libraryGateway(LINK));
+            chain.push('https://academic.oup.com/journal/article/1');
+            expect(chain.blocksRequest(pdf, true)).toBe(true);
+            chain.reachedArticle();
+            expect(chain.blocksRequest(pdf, true)).toBe(false);
+            expect(chain.blocksRequest('watermark.silverchair.com.example', true)).toBe(true);
+            expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(true);
+            const signIn = new RedirectChain(libraryGateway(`saml:${pdf}|urn:example:university`));
+            signIn.push('https://academic.oup.com/journal/article/1');
+            signIn.reachedArticle();
+            expect(signIn.blocksRequest(pdf, true)).toBe(true);
+        });
+
+        it('lets the publisher load its PDF from elsewhere once its own session reached the article', () => {
+            const chain = new RedirectChain(libraryGateway(LINK));
+            chain.push('https://auth.elsevier.com/ShibAuth/institutionLogin');
+            chain.push('https://www.sciencedirect.com/science/article/pii/X');
+            expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(true);
+            chain.reachedArticle();
+            expect(chain.blocksRequest('login.unlisted.example', true)).toBe(true);
+            expect(chain.blocksRequest('pdf.sciencedirectassets.com.example', true)).toBe(true);
+            expect(chain.blocksRequest('pdf.sciencedirectassets.com', true)).toBe(false);
+            expect(chain.push('https://pdf.sciencedirectassets.com/x', { status: 302 })).toBe('returned');
+            expect(chain.blocksRequest(SSO, true)).toBe(true);
+        });
+
+        it('counts a sign-in that starts at Microsoft as the university\'s, and the publisher after it as the return', () => {
+            const chain = new RedirectChain(libraryGateway('saml:login.microsoftonline.com|https://sts.windows.net/x/'));
+            expect([
+                'https://fsso.springer.com/saml/login', 'https://login.microsoftonline.com/x/saml2', 'https://www.nature.com/articles/x',
+            ].map((url) => chain.push(url))).toEqual(['before', 'idp', 'returned']);
+            expect(chain.signedIn).toBe(true);
+        });
+
+        it('knows a publisher page reached without the sign-in', () => {
+            const chain = new RedirectChain(libraryGateway(LINK));
+            chain.push('https://www.science.org/action/ssostart?idp=x');
+            expect(chain.bypassedSignIn('www.science.org')).toBe(true);
+            chain.push(`https://${SSO}/sso`);
+            expect(chain.bypassedSignIn('www.science.org')).toBe(false);
+        });
+    });
+
+    describe('LibraryAccess', () => {
+        beforeEach(() => vi.clearAllMocks());
+        const WILEY = '10.1111/a';
+        const SPRINGER = '10.1007/b';
+        const connected = (overrides: Partial<LibraryAccessDeps> = {}) => {
+            const harness = setup(overrides);
+            harness.setConfig({ kind: 'saml', prefix: LINK, name: 'HU Berlin', confirmed: true });
+            return harness;
+        };
+
+        it('ends a paper Beaver has no direct link for at once, uncounted', async () => {
+            const { library, attempts, daily } = connected();
+            expect(await library.fetch(ref('A'), fetchOptions())).toEqual({ status: 'failed', reason: 'no_pdf', host: null, detail: 'no_direct_link' });
+            expect(attempts).toHaveLength(0);
+            expect(daily()).toBeNull();
+            expect(library.outcome(ref('A'))).toBe('no_pdf');
+            expect(await library.articleLink(DOI)).toBeNull();
+        });
+
+        it('releases queued imports and turns away new ones only while a paper is signing in', async () => {
+            const { library } = connected();
+            const options = { ...clickOptions(), doi: WILEY };
+            const other = fetchOptions({ doi: SPRINGER });
+            let step!: LibraryAttemptInput['onStep'];
+            let finish!: () => void;
+            const running = library.exclusive(() => library.attemptHere(ref('A'), options, ({ onStep }) =>
+                new Promise<LibraryAttemptResult>((resolve) => {
+                    step = onStep;
+                    finish = () => resolve({ status: 'failed', reason: 'no_pdf', host: null });
+                })));
+            const queued = library.fetch(ref('B'), other);
+            await flush();
+            expect(library.snapshot().waiting).toEqual(['1-B']);
+            step('sign_in', { host: null });
+            expect(library.snapshot().waiting).toEqual([]);
+            expect(await queued).toMatchObject({ reason: 'needs_sign_in' });
+            expect(await library.fetch(ref('C'), other)).toMatchObject({ reason: 'needs_sign_in' });
+            step('article', { host: 'onlinelibrary.wiley.com' });
+            const resumed = library.fetch(ref('D'), other);
+            await flush();
+            expect(library.snapshot().waiting).toEqual(['1-D']);
+            finish();
+            await running;
+            expect((await resumed).status).toBe('pdf');
+        });
+
+        it('tries the direct link, and leaves only that publisher to the window once it reached the sign-in', async () => {
+            const { library, attempts, setRespond, deps } = connected();
+            setRespond(async ({ doi }) => (doi === WILEY
+                ? { status: 'failed', reason: 'needs_sign_in', host: null }
+                : { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'link.springer.com' }));
+            expect(await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_sign_in' });
+            expect((deps.attempt as any).mock.calls[0][0]).toMatchObject({
+                url: `https://onlinelibrary.wiley.com/action/ssostart?idp=${enc(IDP)}&redirectUri=${enc(`/doi/${WILEY}`)}`,
+            });
+            expect(library.state()).not.toBe('needs_sign_in');
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_sign_in' });
+            expect(attempts).toHaveLength(1);
+            expect((await library.fetch(ref('C'), fetchOptions({ doi: SPRINGER }))).status).toBe('pdf');
+            expect(attempts).toHaveLength(2);
+            expect(library.snapshot().outcomes).toMatchObject({ '1-A': 'needs_sign_in', '1-B': 'needs_sign_in' });
+
+            // The window gets one there: unattended attempts use the publisher's session again.
+            const browse = vi.fn(async () => ({ status: 'pdf' as const, bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }));
+            expect((await library.exclusive(() => library.attemptHere(ref('B'), { doi: WILEY, signal: new AbortController().signal }, browse))).status).toBe('pdf');
+            expect(library.outcome(ref('A'))).toBeUndefined();
+            setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }));
+            expect((await library.fetch(ref('D'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+        });
+
+        it('keeps a timed-out sign-in actionable even with a live session at a different publisher', async () => {
+            const { library, windows, deps } = connected();
+            await library.fetch(ref('A'), fetchOptions({ doi: SPRINGER }));
+            const { window } = library.openWindow('about:blank');
+            const result = await library.attemptHere(ref('B'), { doi: WILEY, signal: window.signal }, async ({ onStep }) => {
+                onStep('sign_in', { host: null });
+                windows[0].end('timeout');
+                return { status: 'failed', reason: 'no_pdf', host: null, detail: 'timed_out' };
+            });
+            expect(result.status).toBe('cancelled');
+            expect(library.signInTimedOut()).toBe(true);
+            expect(library.snapshot()).toMatchObject({ state: 'live', outcomes: { '1-B': 'needs_sign_in' } });
+            await library.fetch(ref('C'), fetchOptions({ doi: SPRINGER }));
+            expect(library.outcome(ref('B'))).toBe('needs_sign_in');
+            expect(await library.fetch(ref('D'), fetchOptions({ doi: '10.1111/d' }))).toMatchObject({ status: 'pdf' });
+            expect(vi.mocked(deps.attempt).mock.calls.at(-1)?.[0].url).toContain('/action/ssostart');
+            expect(library.outcome(ref('B'))).toBeUndefined();
+        });
+
+        it('still uses the saved publisher session after a different paper times out in the window', async () => {
+            const { library, windows, deps } = connected();
+            await library.fetch(ref('A'), fetchOptions({ doi: WILEY }));
+            const { window } = library.openWindow('about:blank');
+            await library.attemptHere(ref('B'), { doi: '10.1111/b', signal: window.signal }, async ({ onStep }) => {
+                onStep('sign_in', { host: null });
+                windows[0].end('timeout');
+                return { status: 'failed', reason: 'no_pdf', host: null, detail: 'timed_out' };
+            });
+            expect(library.outcome(ref('B'))).toBe('needs_sign_in');
+            expect(await library.fetch(ref('C'), fetchOptions({ doi: '10.1111/c' }))).toMatchObject({ status: 'pdf' });
+            expect(vi.mocked(deps.attempt).mock.calls.at(-1)?.[0].url).toBe('https://onlinelibrary.wiley.com/doi/10.1111/c');
+            expect(library.outcome(ref('B'))).toBeUndefined();
+            expect(library.snapshot().details['1-B']).toBeUndefined();
+        });
+
+        it('keeps prompts for a publisher that needs sign-in when another publisher finishes signing in', async () => {
+            const { library, setRespond, deps } = connected();
+            await library.fetch(ref('D'), fetchOptions({ doi: '10.1038/d' }));
+            setRespond(async () => ({ status: 'failed', reason: 'needs_sign_in', host: null }));
+            await library.fetch(ref('A'), fetchOptions({ doi: WILEY }));
+            await library.attemptHere(ref('B'), { ...clickOptions(), doi: SPRINGER }, async ({ onStep }) => {
+                onStep('sign_in', { host: null });
+                await library.fetch(ref('C'), fetchOptions({ doi: '10.1111/c' }));
+                await library.fetch(ref('E'), fetchOptions({ doi: '10.1038/e' }));
+                return { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'link.springer.com' };
+            });
+            expect(deps.targetBase).toHaveBeenCalledTimes(3);
+            expect(library.snapshot().outcomes).toMatchObject({ '1-A': 'needs_sign_in', '1-B': 'added', '1-C': 'needs_sign_in' });
+            expect(library.outcome(ref('E'))).toBeUndefined();
+        });
+
+        it('opens the article in the publisher\'s own session once it gave a PDF, and starts the sign-in only when that fails', async () => {
+            const { library, setRespond, deps } = connected();
+            const urls = () => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);
+            const direct = `https://onlinelibrary.wiley.com/action/ssostart?idp=${enc(IDP)}&redirectUri=${enc(`/doi/${WILEY}`)}`;
+            expect((await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+            expect(urls()).toEqual([direct]);
+            // Signed in at Wiley: the article itself, no sign-in round trip.
+            expect((await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+            expect(urls()[1]).toBe(`https://onlinelibrary.wiley.com/doi/${WILEY}`);
+            // The session ended: no PDF there, so the direct link, which stops at the university.
+            setRespond(async ({ url }: any) => (url === direct
+                ? { status: 'failed', reason: 'needs_sign_in', host: null }
+                : { status: 'failed', reason: 'no_pdf', host: 'onlinelibrary.wiley.com', detail: 'pdf_link_not_pdf' }));
+            expect(await library.fetch(ref('C'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_sign_in' });
+            expect(urls().slice(2)).toEqual([`https://onlinelibrary.wiley.com/doi/${WILEY}`, direct]);
+        });
+
+        it('falls back to the direct link when a lapsed publisher session goes round in a loop, and forgets that session', async () => {
+            const { library, setRespond, deps } = connected();
+            const urls = () => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);
+            expect((await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+            setRespond(async ({ url }: any) => (url.includes('/action/ssostart')
+                ? { status: 'failed', reason: 'needs_sign_in', host: null }
+                : { status: 'failed', reason: 'sign_in_failed', host: null }));
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_sign_in' });
+            expect(urls().slice(1).map((url) => url.includes('/action/ssostart'))).toEqual([false, true]);
+        });
+
+        it('keeps Springer Link\'s session when a Nature paper behind the same sign-in finds none', async () => {
+            const { library, setRespond, deps } = connected();
+            const urls = () => (deps.attempt as any).mock.calls.map((call: any[]) => call[0].url as string);
+            expect((await library.fetch(ref('A'), fetchOptions({ doi: SPRINGER }))).status).toBe('pdf');
+            setRespond(async ({ url }: any) => (url.startsWith('https://fsso.springer.com')
+                ? { status: 'failed', reason: 'needs_sign_in', host: null }
+                : { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'link.springer.com' }));
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: '10.1038/x' }))).toMatchObject({ reason: 'needs_sign_in' });
+            // Springer Link's own session still serves its next paper.
+            expect((await library.fetch(ref('C'), fetchOptions({ doi: '10.1007/c' }))).status).toBe('pdf');
+            expect(urls().at(-1)).toBe('https://link.springer.com/10.1007/c');
+        });
+
+        it.each(['no_pdf_link', 'pdf_link_refused', 'pdf_link_no_answer'] as const)(
+            'keeps the publisher session after one article reports %s', async (detail) => {
+                const { library, setRespond, attempts } = connected();
+                await library.fetch(ref('A'), fetchOptions({ doi: WILEY }));
+                setRespond(async () => ({ status: 'failed', reason: 'no_pdf', host: 'onlinelibrary.wiley.com', detail }));
+                expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ detail });
+                expect(attempts).toHaveLength(2);
+                setRespond(async () => ({ status: 'pdf', bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' }));
+                await library.fetch(ref('C'), fetchOptions({ doi: WILEY }));
+                expect(attempts[2]).toMatchObject({ url: `https://onlinelibrary.wiley.com/doi/${WILEY}` });
+            },
+        );
+
+        it('lets a click recover a publisher whose sign-in did not start, then resumes unattended attempts', async () => {
+            const { library, attempts, setRespond } = connected();
+            setRespond(async () => ({ status: 'failed', reason: 'no_pdf', host: null, detail: 'not_set_up' }));
+            expect(await library.fetch(ref('A'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_check', detail: 'not_set_up' });
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'needs_check', detail: 'not_set_up' });
+            expect(attempts).toHaveLength(1);
+            const pdf = async () => ({ status: 'pdf' as const, bytes: new Uint8Array([1]), url: 'https://x/pdf', host: 'onlinelibrary.wiley.com' });
+            expect(await library.exclusive(() => library.attemptHere(ref('A'), { ...clickOptions(), doi: WILEY }, pdf)))
+                .toMatchObject({ status: 'pdf' });
+            setRespond(pdf);
+            expect((await library.fetch(ref('D'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
+            expect(attempts).toHaveLength(2);
+        });
+
+        it('spaces Springer Link and Nature papers as one publisher\'s', async () => {
+            const targetBase = vi.fn(async (doi: string) => (doi.startsWith('10.1038') ? 'nature.com' : 'springer.com'));
+            const { library, attempts } = connected({ targetBase });
+            await Promise.all([library.fetch(ref('A'), fetchOptions({ doi: SPRINGER })), library.fetch(ref('B'), fetchOptions({ doi: '10.1038/x' }))]);
+            expect(attempts.map((a) => a.at)).toEqual([0, LIBRARY_PACE_MS]);
+        });
+
+        it('passes the article to load after a sign-in that returns to the homepage', async () => {
+            const article = 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article';
+            const { library, deps } = connected({ targetUrl: () => article });
+            await library.fetch(ref('A'), fetchOptions({ doi: '10.1017/S1' }));
+            expect((deps.attempt as any).mock.calls[0][0]).toMatchObject({ next: article, gateway: expect.objectContaining({ kind: 'saml' }) });
+        });
+
+        it('connects on the test article\'s Springer Nature direct link, signed in once the window returns from the IdP', async () => {
+            const { library, deps, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(LINK, 'HU Berlin');
+            await flush();
+            expect(deps.clearContainer).toHaveBeenCalled();
+            expect((deps.openWindow as any).mock.calls[0][0]).toBe(samlDirectLink(IDP, LIBRARY_TEST_DOI, LIBRARY_TEST_URL)!.url);
+            windows[0].visit([
+                (deps.openWindow as any).mock.calls[0][0], `https://${SSO}/idp/profile/SAML2/Redirect/SSO`,
+                'https://fsso.springer.com/saml/acs', LIBRARY_TEST_URL,
+            ]);
+            expect(await connecting).toBe('signed_in');
+            expect(library.connected()).toBe(true);
+            expect(library.snapshot().kind).toBe('saml');
+        });
+
+        it('leaves the sign-in unconfirmed when Springer Nature keeps the window on its own pages', async () => {
+            const { library, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(LINK, 'HU Berlin');
+            await flush();
+            // Three quiet seconds are not enough: a publisher's hand-off can take longer to reach the university.
+            let ended = false;
+            void connecting.then(() => { ended = true; });
+            windows[0].visit(['https://fsso.springer.com/saml/login', 'https://wayf.springernature.com/error'], 3_000);
+            await flush();
+            expect(ended).toBe(false);
+            windows[0].state.quiet = 15_000;
+            expect(await connecting).toBe('unconfirmed');
+            expect(library.connected()).toBe(false);
+        });
     });
 });

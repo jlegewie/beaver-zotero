@@ -1,18 +1,53 @@
 /**
  * The user's library link: OpenAthens's redirector, or an EZproxy server's
  * login link. Either signs the user in through their institution and
- * forwards them to the article.
+ * forwards them to the article. Or the university's own sign-in (SAML),
+ * which has no such link: each publisher's direct link names the university's
+ * identity provider (`saml.ts`).
  *
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
+import { samlDirectLink, scienceDirectArticle } from './saml';
+
+export { scienceDirectArticle };
+
 /** The library's id in a recovery job (`siteHost`), beside the sites' hosts. */
 export const LIBRARY_TARGET_ID = 'library';
 
-export type LibraryLinkKind = 'openathens' | 'ezproxy';
+export type LibraryLinkKind = 'openathens' | 'ezproxy' | 'saml';
 
-/** The sign-in services by name, for the user. */
-export const LIBRARY_SERVICE_NAMES: Record<LibraryLinkKind, string> = { openathens: 'OpenAthens', ezproxy: 'EZproxy' };
+/** The kinds of library link Beaver can sign in with. */
+export const LIBRARY_LINK_KINDS: ReadonlySet<string> = new Set<LibraryLinkKind>(['openathens', 'ezproxy', 'saml']);
+
+/** A university sign-in as saved: its identity provider's entityID and the hosts its sign-in starts on. */
+export interface SamlIdentityProvider {
+    entityId: string;
+    ssoHosts: string[];
+}
+
+const SAML_LINK = /^saml:([a-z0-9.,-]+)\|(\S{1,1024})$/i;
+const HOST = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * A university sign-in in the form the library's link is saved in,
+ * `saml:<sso host>,<sso host>|<entityID>`, so it is saved, connected and
+ * compared like a link. Null when it can't be one.
+ */
+export function samlLink(idp: SamlIdentityProvider): string | null {
+    const hosts = [...new Set(idp.ssoHosts.map((host) => host.trim().toLowerCase()))].filter((host) => HOST.test(host));
+    const entityId = idp.entityId.trim();
+    if (!hosts.length || !entityId || /\s/.test(entityId) || entityId.length > 1024) return null;
+    return `saml:${hosts.join(',')}|${entityId}`;
+}
+
+/** The identity provider a saved university sign-in names; null for any other link. */
+export function parseSamlLink(link: string): SamlIdentityProvider | null {
+    const match = SAML_LINK.exec(link.trim());
+    if (!match) return null;
+    const ssoHosts = match[1].toLowerCase().split(',').filter((host) => HOST.test(host));
+    return ssoHosts.length ? { entityId: match[2], ssoHosts } : null;
+}
 
 /** A library link that was understood, or why it was not. */
 export type ParsedLibraryLink =
@@ -100,36 +135,36 @@ export function parseLibraryLink(input: string): ParsedLibraryLink {
     return { ok: false, reason: 'invalid' };
 }
 
+/**
+ * A saved library link: one the user could paste, or a university sign-in
+ * (which is never pasted, only connected from a lookup).
+ */
+export function parseSavedLink(saved: string): ParsedLibraryLink {
+    const idp = parseSamlLink(saved);
+    if (idp) return { ok: true, kind: 'saml', prefix: samlLink(idp)!, name: 'Your university' };
+    return parseLibraryLink(saved);
+}
+
 /** What kind of link a saved prefix is. */
 export function libraryLinkKind(prefix: string): LibraryLinkKind {
-    return REDIRECTOR.test(prefix) ? 'openathens' : 'ezproxy';
+    return REDIRECTOR.test(prefix) ? 'openathens' : parseSamlLink(prefix) ? 'saml' : 'ezproxy';
 }
 
 /**
  * Where a link's sign-in takes place, to show the user: an OpenAthens
  * link's organisation (`harvard.edu`), an EZproxy server's host and port
- * (`ezproxy.lib.example.edu`).
+ * (`ezproxy.lib.example.edu`), a university sign-in's first host.
  */
 export function libraryLinkPlace(prefix: string): string {
     const domain = REDIRECTOR.exec(prefix)?.[1];
     if (domain) return domain.toLowerCase();
+    const idp = parseSamlLink(prefix);
+    if (idp) return idp.ssoHosts[0];
     try {
         return new URL(prefix).host;
     } catch {
         return prefix;
     }
-}
-
-/**
- * Elsevier's article on ScienceDirect, for a DOI registered to Elsevier's
- * link resolver (`linkinghub.elsevier.com/retrieve/pii/<PII>`). The resolver
- * sends a reader on to a journal's own site (cell.com, thelancet.com), where
- * a library's ScienceDirect licence often doesn't reach; ScienceDirect holds
- * every Elsevier article.
- */
-export function scienceDirectArticle(target: string | null | undefined): string | null {
-    const pii = target && /^https?:\/\/linkinghub\.elsevier\.com\/retrieve\/pii\/([A-Z0-9]+)\/?$/i.exec(target)?.[1];
-    return pii ? `https://www.sciencedirect.com/science/article/pii/${pii.toUpperCase()}` : null;
 }
 
 /**
@@ -157,4 +192,20 @@ export function libraryArticleLink(prefix: string, doi: string, target?: string 
         return `${prefix}${url.href}`;
     }
     return `${prefix}${encodeURIComponent(article)}`;
+}
+
+/**
+ * A paper's link through the library, and for a university sign-in the
+ * publisher whose sign-in it starts (`site`) and where to go once it returned
+ * (`next`). Null when the library has no link for the paper: a university
+ * sign-in at a publisher without a direct link.
+ */
+export function libraryPaperLink(
+    prefix: string,
+    doi: string,
+    target?: string | null,
+): { url: string; site: string | null; next?: string; article?: string } | null {
+    const idp = parseSamlLink(prefix);
+    if (idp) return samlDirectLink(idp.entityId, doi, target);
+    return { url: libraryArticleLink(prefix, doi, target), site: null };
 }

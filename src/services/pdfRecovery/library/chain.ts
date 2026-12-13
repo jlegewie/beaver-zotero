@@ -19,13 +19,18 @@
  *    managed proxy; for EZproxy, a publisher's page served on a proxied host.
  *    The service hands back only once the identity provider is done.
  *
+ * A university sign-in (SAML) has no service between the publisher and the
+ * university: the publisher's direct link goes straight to the identity
+ * provider. Its chain goes `before` → `idp` → `returned` (`samlGateway`).
+ *
  * The service is the library link's `LibraryGateway`, which also maps a
  * proxied host back to the publisher's.
  *
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
-import type { LibraryLinkKind } from './link';
+import { parseSamlLink, type LibraryLinkKind } from './link';
+import { SAML_PUBLISHER_BASES, SAML_PUBLISHERS } from './saml';
 
 export type ChainPhase = 'before' | 'service' | 'idp' | 'returned';
 
@@ -142,6 +147,8 @@ export interface LibraryGateway {
      * null for the service's own hosts and a proxied host that can't be read.
      */
     publisherHost(host: string | null): string | null;
+    /** University sign-in only: whether `host` is on a publisher's side of the sign-in. */
+    isPublisherSide?(host: string): boolean;
 }
 
 /** OpenAthens: its sign-in service, and the hosts of its managed proxy. */
@@ -200,8 +207,37 @@ export function ezproxyGateway(linkHost: string): LibraryGateway {
     };
 }
 
-/** The gateway of a library link: OpenAthens's redirector, or an EZproxy server's login link. */
+/**
+ * A university's identity provider (SAML), from the hosts its metadata says
+ * its sign-in starts on (`ssoHosts`).
+ *
+ * - The service's hosts are the IdP's sign-on hosts: the university's sign-in
+ *   itself, so its chain phase is `idp`.
+ * - A host on a publisher's side (`SAML_PUBLISHER_BASES`: the publishers Beaver
+ *   has direct links for, and doi.org) is the publisher's: before the sign-in,
+ *   and once it returned.
+ * - Any other host before the publisher has the browser back is the
+ *   university's too, wherever it is hosted (CAS, ADFS, a federation hub,
+ *   Microsoft): the chain fails closed. An SSO host comes first, so an IdP on
+ *   a publisher's domain (a university press's own university) is the sign-in.
+ * - `publisherHost` is null off the publisher's side: no university host is reported.
+ */
+export function samlGateway(ssoHosts: readonly string[]): LibraryGateway {
+    const sso = new Set(ssoHosts.map((host) => host.toLowerCase()));
+    const publisherSide = (host: string) => !sso.has(host) && [...SAML_PUBLISHER_BASES].some((domain) => isUnder(host, domain));
+    return {
+        kind: 'saml',
+        isServiceHost: (host) => sso.has(host),
+        isProxiedHost: () => false,
+        isPublisherSide: publisherSide,
+        publisherHost: (host) => (host && publisherSide(host) ? host : null),
+    };
+}
+
+/** The gateway of a library link: OpenAthens's redirector, an EZproxy server's login link, or a university sign-in. */
 export function libraryGateway(link: string): LibraryGateway {
+    const idp = parseSamlLink(link);
+    if (idp) return samlGateway(idp.ssoHosts);
     const host = hostOf(link);
     return !host || host === OPENATHENS_REDIRECTOR_HOST ? OPENATHENS_GATEWAY : ezproxyGateway(host);
 }
@@ -249,6 +285,7 @@ export class RedirectChain {
     private seen = new Map<string, number>();
     private count = 0;
     private last: string | null = null;
+    private pdfHosts: readonly string[] = [];
     /** The chain went through the library's sign-in service. */
     enteredService = false;
     /** An EZproxy server started a session in this chain: it set its session cookie. */
@@ -286,12 +323,33 @@ export class RedirectChain {
      * attempt that asks nothing of the user never contacts. The proxy's hosts
      * are known from its link, so this holds before any request is sent, also
      * for a form the proxy's own page submits.
+     *
+     * Block a university's sign-in hosts on every request. A top-level
+     * redirect can go to an unlisted sign-in host even after the article
+     * loads. Only allow known off-site PDF delivery on the return trip.
      */
-    blocksRequest(host: string): boolean {
+    blocksRequest(host: string, topLevel = false): boolean {
+        if (this.gateway.kind === 'saml') {
+            if (this.gateway.isServiceHost(host)) return true;
+            if (!topLevel || this.gateway.isPublisherSide?.(host)) return false;
+            return this.phase !== 'returned' || !this.pdfHosts.includes(host);
+        }
         if (this.gateway.kind !== 'ezproxy' || this.sessionStarted) return false;
         // From the link's first request, until the proxy hands over or the link leaves it for the paper's site.
         if (this.enteredService && this.phase !== 'service' && this.phase !== 'idp') return false;
         return !this.gateway.isServiceHost(host) && !this.gateway.isProxiedHost(host) && !this.isExit(host);
+    }
+
+    /**
+     * The paper's article loaded: the publisher has the browser, signed in
+     * already (its own session skipped the university), so what it loads next
+     * (a PDF on another host) is its own. A university sign-in only.
+     */
+    reachedArticle(url = this.last): void {
+        if (this.gateway.kind !== 'saml' || this.phase === 'idp') return;
+        this.phase = 'returned';
+        const host = url && hostOf(url);
+        this.pdfHosts = Object.values(SAML_PUBLISHERS).find((publisher) => host && publisher.articleHost(host))?.pdfHosts ?? [];
     }
 
     /** Whether `url` loaded as a document in this chain. */
@@ -311,10 +369,12 @@ export class RedirectChain {
 
     /**
      * Whether a page on `host` that stays put shows that the link led to the
-     * article without the library's sign-in: OpenAthens never entered. An
+     * article without the library's sign-in: OpenAthens never entered, or a
+     * publisher kept a university sign-in's direct link on its own pages. An
      * EZproxy server's chain starts at the service, so it can't tell.
      */
     bypassedSignIn(host: string): boolean {
+        if (this.gateway.kind === 'saml') return !this.enteredService && !!this.gateway.isPublisherSide?.(host);
         return this.gateway.kind === 'openathens' && !this.enteredService && !isOpenAthensHost(host);
     }
 
@@ -337,8 +397,13 @@ export class RedirectChain {
         if (!host) return this.phase;
         this.phase = isTwoFactorHost(host) ? 'idp'
             : this.gateway.kind === 'openathens' ? this.openAthensPhase(host)
+            : this.gateway.kind === 'saml' ? this.samlPhase(host, response)
             : this.ezproxyPhase(host, response, url);
-        if (this.phase === 'idp') this.reachedIdp = true;
+        if (this.phase === 'idp') {
+            this.reachedIdp = true;
+            // A university sign-in may start on a two-factor host (Microsoft, Okta): it entered the sign-in all the same.
+            if (this.gateway.kind === 'saml') this.enteredService = true;
+        }
         return this.phase;
     }
 
@@ -359,6 +424,21 @@ export class RedirectChain {
         if (isOpenAthensHost(host)) return this.phase === 'returned' ? 'returned' : 'service';
         // After the return, the publisher's pages are its own, sign-in or not.
         return this.phase === 'returned' ? 'returned' : 'idp';
+    }
+
+    private samlPhase(host: string, response: ChainResponse): ChainPhase {
+        if (this.gateway.isServiceHost(host)) {
+            this.enteredService = true;
+            return 'idp';
+        }
+        if (this.gateway.isPublisherSide?.(host)) return this.enteredService || this.phase === 'returned' ? 'returned' : 'before';
+        // Once the publisher has the browser, a redirect elsewhere is on the way to its PDF (a
+        // file, which the chain doesn't read); a page elsewhere may be a university's sign-in on
+        // a host the saved sign-in doesn't know (one it moved to since).
+        const status = response.status ?? 0;
+        if (this.phase === 'returned' && status >= 300 && status < 400) return 'returned';
+        this.enteredService = true;
+        return 'idp';
     }
 
     private ezproxyPhase(host: string, response: ChainResponse, url: string): ChainPhase {
