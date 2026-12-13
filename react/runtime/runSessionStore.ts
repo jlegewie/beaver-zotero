@@ -15,8 +15,6 @@ import { sessionAtomName } from '../../src/services/agentRuns/sessionState';
 
 type Store = ReturnType<typeof createStore>;
 
-let cached: { port: SessionPort; store: Store } | null = null;
-
 /** The chat state of `port`'s session, as a store. */
 export function sessionStoreOf(port: SessionPort): Store {
     return {
@@ -28,8 +26,5 @@ export function sessionStoreOf(port: SessionPort): Store {
 
 /** The chat state of the session this window shows, as a store. */
 export function runSessionStore(): Store {
-    const port = getSessionPort();
-    if (cached?.port === port) return cached.store;
-    cached = { port, store: sessionStoreOf(port) };
-    return cached.store;
+    return sessionStoreOf(getSessionPort());
 }

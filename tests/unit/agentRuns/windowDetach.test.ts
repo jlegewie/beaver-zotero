@@ -457,6 +457,18 @@ describe('a window that closes', () => {
             expect(sender.messageNotSent).not.toHaveBeenCalled();
         });
 
+        it('keeps the edit when preparation finishes after close while its chat is busy', async () => {
+            runs.attachWindow('window-1', viewer());
+            const port = runs.open('window-1', 'thread-1');
+            const token = port.beginEdit(edit);
+            port.set('activeRun', { id: 'busy', status: 'in_progress', model_messages: [] });
+            closeWindow();
+            expect(port.sendNotInstalled(token, true, { silent: true }).inMessageBox).toBe(false);
+            port.set('activeRun', null);
+            await flush();
+            expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: edit.content })]);
+        });
+
         it('follows the edit as sent once its run is installed, and keeps nothing when its window closes after', async () => {
             runs.attachWindow('window-1', viewer());
             const port = runs.open('window-1', 'thread-1');

@@ -154,7 +154,13 @@ export class BeaverUIFactory {
             }
             // The renderer marks readiness after its command subscriptions mount.
         }, (error) => {
-            if (win.__beaverRuntime === runtime) {
+            if (runtime && win.__beaverRuntime === runtime && Zotero.Beaver.runtime.markClosing(win)) {
+                // Initialization may have attached a viewer before a surface failed to mount.
+                try {
+                    Zotero.Beaver.agentRuns?.detachWindow(runtime.id);
+                } catch (e) {
+                    Zotero.logError(e as Error);
+                }
                 this.removeChatPanel(win);
                 Zotero.Beaver.runtime.detachWindow(win);
             }
