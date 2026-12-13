@@ -579,7 +579,7 @@ describe('RunStatusPopup stack', () => {
         // Front card last (nearest the corner); the next newest right above it.
         expect(titles()).toEqual(['Chat c', 'Chat b', 'Chat a', 'Test']);
         const chips = Array.from(container.querySelectorAll('.beaver-run-status-popup__stack-chip')).map((chip) => chip.textContent);
-        expect(chips).toEqual(['1 more needs input', '1 more finished', '1 more responding']);
+        expect(chips).toEqual(['1 more needs your input', '1 more finished', '1 more responding']);
         expect(container.querySelector('.beaver-run-status-popup__stack-head')?.textContent).toContain('7 chats');
         // Keyboard focus moves to the control that folds it.
         expect(document.activeElement?.textContent).toContain('Show less');
@@ -625,7 +625,7 @@ describe('RunStatusPopup stack', () => {
         mocks.others = [other('a'), other('b'), other('c'), other('d', 'needs-input')];
         render();
         act(() => toggle()!.click());
-        act(() => button('more needs input')!.click());
+        act(() => button('more needs your input')!.click());
         expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true, skipAutoPopulate: true, keepDraft: true });
         expect(store.get(isThreadListViewAtom)).toBe(true);
         expect(store.get(historyKindAtom)).toBe('chats');

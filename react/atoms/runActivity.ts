@@ -64,9 +64,9 @@ export function threadRunStatusLabel(status: ThreadRunStatus | null): string {
 export function unseenLabel(outcome: UnseenOutcome): string {
     switch (outcome) {
         case 'failed':
-            return "Couldn't finish";
+            return "Response failed";
         case 'interrupted':
-            return 'Stopped before it finished';
+            return 'Response interrupted';
         default:
             return 'New response';
     }

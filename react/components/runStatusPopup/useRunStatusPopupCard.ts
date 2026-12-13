@@ -13,6 +13,7 @@ import {
     resumeChainAtom,
 } from '@beaver/agent-core/run-state/atoms';
 import { getRunErrorTitle, stripRunErrorTypePrefix } from '@beaver/agent-core/run-state/runErrorCopy';
+import { isInterruptedRun } from '@beaver/agent-core/run-state/runResumeHelpers';
 import { isUndoable } from '@beaver/agent-core/agents/agentActionTypes';
 import { useReattachResolutionView } from '../agentRuns/RunResolutionNotices';
 import { REATTACH_CHECKING_SHORT, REATTACH_STILL_RUNNING_SHORT } from '@beaver/agent-core/transport/connectionFailure';
@@ -263,8 +264,9 @@ function useLiveCard(): RunStatusPopupCard | null {
             onDismiss,
             kind: 'completed',
             outcome,
-            // The same title the run error display puts on its header.
-            detail: endedDetail(outcome, run.error?.type),
+            detail: isInterruptedRun(run)
+                ? unseenLabel('interrupted')
+                : endedDetail(outcome, run.error?.type),
             errorMessage: outcome === 'error'
                 ? stripRunErrorTypePrefix(run.error?.message ?? '', run.error?.type)
                 : undefined,
@@ -280,13 +282,10 @@ function useLiveCard(): RunStatusPopupCard | null {
     return null;
 }
 
-/**
- * How a response ended, in the words another chat's card uses for it, or the
- * run error display's title for an error.
- */
+/** A cancellation without an interruption reason is a deliberate stop. */
 function endedDetail(outcome: CompletedCard['outcome'], errorType: string | undefined): string {
     if (outcome === 'error') return getRunErrorTitle(errorType);
-    return unseenLabel(outcome === 'canceled' ? 'interrupted' : 'finished');
+    return outcome === 'canceled' ? 'Response stopped' : unseenLabel('finished');
 }
 
 /** A card built from the dev preview; its decisions only clear the preview. */

@@ -722,7 +722,7 @@ const StackChips: React.FC<{ chips: StackChip[] }> = ({ chips }) => (
                 type="button"
                 className="beaver-run-status-popup__stack-chip"
                 onClick={openChatHistory}
-                title="Show the chat history"
+                title="Show chat history"
             >
                 {chip.attention && <AttentionDot />}
                 {chip.label}

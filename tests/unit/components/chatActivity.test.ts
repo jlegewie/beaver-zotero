@@ -149,7 +149,7 @@ describe('the composer at the limit', () => {
     it('says how many other chats respond, and opens the history to show them', () => {
         mocks.atCapacity = { working: 4 };
         render(React.createElement(CapacityBar));
-        expect(container.textContent).toContain('4 other chats are responding. Send once one finishes.');
+        expect(container.textContent).toContain('4 chats are responding. You can send when one finishes.');
         act(() => container.querySelector('button')!.click());
         expect(mocks.setters.get(mocks.historyKindAtom)).toHaveBeenCalledWith('chats');
         expect(mocks.setters.get(mocks.isThreadListViewAtom)).toHaveBeenCalledWith(true);
@@ -158,7 +158,7 @@ describe('the composer at the limit', () => {
     it('only says why in the quick prompt, which cannot open the history without starting its message over', () => {
         mocks.atCapacity = { working: 2 };
         render(React.createElement(CapacityBar, { showChatsLink: false }));
-        expect(container.textContent).toContain('2 other chats are responding.');
+        expect(container.textContent).toContain('2 chats are responding.');
         expect(container.querySelector('button')).toBeNull();
     });
 
@@ -166,7 +166,7 @@ describe('the composer at the limit', () => {
         mocks.atCapacity = { working: 1 };
         mocks.standalone = true;
         render(React.createElement(CapacityBar));
-        expect(container.textContent).toContain('1 other chat is responding.');
+        expect(container.textContent).toContain('Another chat is responding. You can send when it finishes.');
         act(() => container.querySelector('button')!.click());
         expect(mocks.setters.get(mocks.historyKindAtom)).toHaveBeenCalledWith('chats');
         expect(mocks.dispatch).toHaveBeenCalledWith('showAllChats', {});

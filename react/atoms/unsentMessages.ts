@@ -110,7 +110,7 @@ export async function hydrateDraft(draft: UnsentDraft): Promise<HydratedDraft> {
     };
 }
 
-/** Id of the single "back in the message box" notice, shared by every restore path. */
+/** Shared by all draft recovery notices. */
 export const MESSAGE_BACK_NOTICE_ID = 'message-back-in-box';
 
 /**
@@ -118,18 +118,24 @@ export const MESSAGE_BACK_NOTICE_ID = 'message-back-in-box';
  * identical), its attachments beside the box's. Every restore path goes
  * through here, and this is where the user is told: when the draft carries a
  * notice (`UnsentDraft.notice`), or when the box now combines several
- * messages' text.
+ * messages' text. Returns the merge warning for the deletion notice.
  */
-export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft): void => {
+export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: found, readerItem }: HydratedDraft): string | null => {
     const content = get(currentMessageContentAtom);
-    const joined = !!draft.content.trim() && (!!draft.merged || (!!content.trim() && content.trim() !== draft.content.trim()));
-    if (content.trim() !== draft.content.trim()) {
+    const different = content.trim() !== draft.content.trim();
+    const mergeNotice = draft.merged
+        ? 'Your unsent messages were combined. Review your draft before sending.'
+        : different && content.trim() && draft.content.trim()
+            ? 'Your unsent message was added to your draft. Review it before sending.'
+            : null;
+    if (different) {
         set(currentMessageContentAtom, [content, draft.content].filter((text) => text.trim()).join('\n\n'));
         set(currentMessagePillsAtom, [...get(currentMessagePillsAtom), ...(draft.pills as SlashCommandDescriptor[])]);
     }
     const notice = restoredNotice(draft);
-    if (joined || notice !== undefined) {
-        set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Message not sent', text: `${notice ?? ''}Your message is back in the message box.`, expire: true });
+    if (mergeNotice || notice !== undefined) {
+        const text = mergeNotice ?? 'Your draft has been restored.';
+        set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Message not sent', text: (notice ?? '') + text, expire: true });
     }
 
     const items = get(currentMessageItemsAtom);
@@ -171,6 +177,7 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
             ...(readerAction.location ? { location: readerAction.location as never } : {}),
         });
     }
+    return mergeNotice;
 });
 
 /**
@@ -179,39 +186,39 @@ export const restoreUnsentDraftAtom = atom(null, (get, set, { draft, items: foun
  * the window still shows the chat afterwards. A new-chat message goes only
  * into the unnamed chat it was typed in (`UnsentDraft.sessionId`) or into an
  * empty new chat with nothing in flight; a deleted chat's message only into
- * the latter. Resolves to whether a message was restored.
+ * the latter. Returns the details needed for the deletion notice, or null if nothing was restored.
  */
-export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: string | null): Promise<boolean> => {
+export const takeUnsentMessageAtom = atom(null, async (get, set, threadId: string | null) => {
     const runtime = tryGetWindowRuntime();
     const registry = Zotero.Beaver?.agentRuns;
-    if (!runtime || !registry) return false;
+    if (!runtime || !registry) return null;
     const navigation = get(threadNavigationSeqAtom);
     // A chat still opening clears its box when it lands, and takes the message then.
-    if (navigation !== get(threadNavigationSettledAtom) || get(currentThreadIdAtom) !== threadId) return false;
+    if (navigation !== get(threadNavigationSettledAtom) || get(currentThreadIdAtom) !== threadId) return null;
     // Retry if another message was kept during the lookup.
     for (let attempt = 0; attempt < 3; attempt++) {
         const draft = registry.peekUnsentMessage(runtime.id, threadId);
-        if (!draft) return false;
+        if (!draft) return null;
         const hydrated = await hydrateDraft(draft);
         // Leave it kept if the window is closing or now shows another chat (a
         // new chat named by a later message changes id without a navigation).
-        if (runtime.status === 'closing' || get(threadNavigationSeqAtom) !== navigation) return false;
-        if (get(currentThreadIdAtom) !== threadId) return false;
+        if (runtime.status === 'closing' || get(threadNavigationSeqAtom) !== navigation) return null;
+        if (get(currentThreadIdAtom) !== threadId) return null;
         if (!threadId) {
             const shown = getSessionPort().sessionId;
             const ownChat = !draft.fromDeletedChat && draft.sessionId === shown;
             const emptyNewChat = !get(activeRunAtom) && get(threadRunsAtom).length === 0 && !get(messagesOnTheirWayAtom).has(shown);
-            if (!ownChat && !emptyNewChat) return false;
+            if (!ownChat && !emptyNewChat) return null;
         }
         if (registry.peekUnsentMessage(runtime.id, threadId) !== draft) continue;
         registry.takeUnsentMessage(runtime.id, threadId);
         logger(`unsentMessages: restoring a message that was not sent in ${threadId ?? 'a new chat'}`, 1);
-        set(restoreUnsentDraftAtom, hydrated);
+        const mergeNotice = set(restoreUnsentDraftAtom, hydrated);
         set(removePopupMessageAtom, unsentNoticeId(threadId));
         followMessageBox(getSessionPort(), getCredentialGeneration());
-        return true;
+        return { mergeNotice, fromDeletedChat: draft.fromDeletedChat };
     }
-    return false;
+    return null;
 });
 
 /** The message box text currently followed (`followMessageBox`). */

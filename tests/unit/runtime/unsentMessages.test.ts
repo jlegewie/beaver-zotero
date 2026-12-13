@@ -81,7 +81,7 @@ describe('a message that was not sent', () => {
         await tick();
         expect(store.get(currentMessageContentAtom)).toBe('hello');
         expect(store.get(popupMessagesAtom)).toEqual([
-            expect.objectContaining({ title: 'Message not sent', text: 'Your message is back in the message box.' }),
+            expect.objectContaining({ title: 'Message not sent', text: 'Your draft has been restored.' }),
         ]);
         expect(store.get(popupMessagesAtom)[0].button).toBeUndefined();
         expect(kept.list()).toEqual([]);
@@ -93,9 +93,9 @@ describe('a message that was not sent', () => {
         it('is put after it, and the user is told, when a window opens its chat and takes it', async () => {
             store.set(currentMessageContentAtom, 'typed meanwhile');
             kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft() });
-            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
             expect(store.get(currentMessageContentAtom)).toBe('typed meanwhile\n\nhello');
-            expect(backNotices()).toEqual([expect.objectContaining({ text: 'Your message is back in the message box.' })]);
+            expect(backNotices()).toEqual([expect.objectContaining({ text: 'Your unsent message was added to your draft. Review it before sending.' })]);
         });
 
         it('is told also when it comes back quietly (the user saw it fail)', async () => {
@@ -104,7 +104,7 @@ describe('a message that was not sent', () => {
             publish(kept);
             await tick();
             expect(store.get(currentMessageContentAtom)).toBe('typed meanwhile\n\nhello');
-            expect(backNotices()).toHaveLength(1);
+            expect(backNotices()).toEqual([expect.objectContaining({ text: 'Your unsent message was added to your draft. Review it before sending.' })]);
         });
 
         it('is told once when the window that sent it shows its chat', async () => {
@@ -114,21 +114,21 @@ describe('a message that was not sent', () => {
             createWindowRunViewer(store).messageNotSent({ threadId: 'thread-1', threadName: null, reason: 'This chat is busy' });
             await tick();
             expect(store.get(currentMessageContentAtom)).toBe('typed meanwhile\n\nhello');
-            expect(backNotices()).toEqual([expect.objectContaining({ text: 'This chat is busy. Your message is back in the message box.' })]);
+            expect(backNotices()).toEqual([expect.objectContaining({ text: 'This chat is busy. Your unsent message was added to your draft. Review it before sending.' })]);
         });
 
         it('is told when two messages kept for the chat come back together into an empty box', async () => {
             kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft({ content: 'first' }) });
             kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft({ content: 'second' }) });
-            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
             expect(store.get(currentMessageContentAtom)).toBe('first\n\nsecond');
-            expect(backNotices()).toHaveLength(1);
+            expect(backNotices()).toEqual([expect.objectContaining({ text: 'Your unsent messages were combined. Review your draft before sending.' })]);
         });
 
         it('says nothing more when the box holds the same text already', async () => {
             store.set(currentMessageContentAtom, 'hello');
             kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft() });
-            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
             expect(store.get(currentMessageContentAtom)).toBe('hello');
             expect(backNotices()).toEqual([]);
         });
@@ -136,13 +136,13 @@ describe('a message that was not sent', () => {
 
     it('is named in a notice of a window that shows another chat, whose button opens it', async () => {
         kept.keep({ threadId: 'thread-2', windowId: 'window-1', draft: draft() });
-        createWindowRunViewer(store).messageNotSent({ threadId: 'thread-2', threadName: 'Methods', reason: 'Too many responses at once' });
+        createWindowRunViewer(store).messageNotSent({ threadId: 'thread-2', threadName: 'Methods', reason: 'Chat limit reached' });
         await tick();
         expect(store.get(currentMessageContentAtom)).toBe('');
         expect(store.get(popupMessagesAtom)[0]).toMatchObject({
             type: 'warning',
             title: 'Message not sent',
-            text: 'Too many responses at once. Your message in “Methods” is back in that chat\'s message box.',
+            text: 'Chat limit reached. Your draft is in “Methods”.',
             expire: false,
             button: { text: 'Open chat' },
         });
@@ -158,7 +158,7 @@ describe('a message that was not sent', () => {
             expect(store.get(currentMessageContentAtom)).toBe('');
             expect(store.get(popupMessagesAtom)[0]).toMatchObject({
                 title: 'Message not sent',
-                text: '“Methods” was deleted on another device. Your message is in the message box of your next new chat.',
+                text: '“Methods” was deleted on another device. Start a new chat to recover your draft.',
                 button: { text: 'New chat' },
             });
             expect(kept.list()).toMatchObject([{ threadId: null }]);
@@ -197,7 +197,7 @@ describe('a message that was not sent', () => {
                 end('deleted');
                 await tick();
                 // The delete went through by the time the notice shows: it names the chat.
-                expect(notices()).toEqual([expect.objectContaining({ text: '“Methods” was deleted. Your message is in the message box of your next new chat.', button: expect.objectContaining({ text: 'New chat' }) })]);
+                expect(notices()).toEqual([expect.objectContaining({ text: '“Methods” was deleted. Start a new chat to recover your draft.', button: expect.objectContaining({ text: 'New chat' }) })]);
             });
 
             it('says where the message is once the delete failed and the window stays on the chat', async () => {
@@ -207,7 +207,7 @@ describe('a message that was not sent', () => {
                 end('failed');
                 await tick();
                 // The delete was under way when the message was kept, and failed: nothing says it was deleted.
-                expect(notices()).toEqual([expect.objectContaining({ text: 'Your message is in the message box of your next new chat.', button: expect.objectContaining({ text: 'New chat' }) })]);
+                expect(notices()).toEqual([expect.objectContaining({ text: 'Start a new chat to recover your draft.', button: expect.objectContaining({ text: 'New chat' }) })]);
             });
         });
 
@@ -215,12 +215,12 @@ describe('a message that was not sent', () => {
             kept.keep({ threadId: null, windowId: 'window-1', draft: draft() });
             createWindowRunViewer(store).messageNotSent({ threadId: null, threadName: null, reason: null, deletedChat: { threadId: 'thread-deleted', name: 'Methods', deletedHere: true, unconfirmed: true } });
             await tick();
-            expect(store.get(popupMessagesAtom)[0]).toMatchObject({ text: 'Your message is in the message box of your next new chat.', button: { text: 'New chat' } });
+            expect(store.get(popupMessagesAtom)[0]).toMatchObject({ text: 'Start a new chat to recover your draft.', button: { text: 'New chat' } });
         });
 
         it.each([
-            ['went through', true, '“Methods” was deleted. Your message is back in the message box.'],
-            ['failed', false, 'Your message is back in the message box.'],
+            ['went through', true, '“Methods” was deleted. Your draft has been restored.'],
+            ['failed', false, 'Your draft has been restored.'],
         ])('names the deletion when put back in a new chat only if the delete under way as it was kept %s', async (_case, deleted, text) => {
             (globalThis as any).Zotero.Beaver.presence = { isDeleted: () => deleted };
             onTestFinished(() => { delete (globalThis as any).Zotero.Beaver.presence; });
@@ -230,7 +230,7 @@ describe('a message that was not sent', () => {
                 notice: '',
                 deletedChat: { threadId: 'thread-deleted', name: 'Methods', deletedHere: true, unconfirmed: true },
             }) });
-            expect(await store.set(takeUnsentMessageAtom, null)).toBe(true);
+            expect(await store.set(takeUnsentMessageAtom, null)).toBeTruthy();
             expect(store.get(popupMessagesAtom)).toEqual([expect.objectContaining({ title: 'Message not sent', text })]);
         });
 
@@ -242,7 +242,7 @@ describe('a message that was not sent', () => {
             await tick();
             expect(store.get(currentMessageContentAtom)).toBe('hello');
             expect(store.get(popupMessagesAtom)).toEqual([
-                expect.objectContaining({ title: 'Message not sent', text: 'The chat was deleted. Your message is back in the message box.' }),
+                expect.objectContaining({ title: 'Message not sent', text: 'The chat was deleted. Your draft has been restored.' }),
             ]);
             expect(kept.list()).toEqual([]);
         });
@@ -254,9 +254,9 @@ describe('a message that was not sent', () => {
         onTestFinished(() => store.set(messagesOnTheirWayAtom, new Map()));
         kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ fromDeletedChat: true }) });
         store.set(messagesOnTheirWayAtom, new Map([[getSessionPort().sessionId, {} as any]]));
-        expect(await store.set(takeUnsentMessageAtom, null)).toBe(false);
+        expect(await store.set(takeUnsentMessageAtom, null)).toBeNull();
         store.set(messagesOnTheirWayAtom, new Map([['another-session', {} as any]]));
-        expect(await store.set(takeUnsentMessageAtom, null)).toBe(true);
+        expect(await store.set(takeUnsentMessageAtom, null)).toBeTruthy();
         expect(store.get(currentMessageContentAtom)).toBe('hello');
     });
 
@@ -306,11 +306,11 @@ describe('a message that was not sent', () => {
         onTestFinished(() => chatStore().set(activeRunAtom, null));
         kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ content: 'first', sessionId: 'an-earlier-new-chat' }) });
         kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ content: 'second', sessionId: getSessionPort().sessionId }) });
-        expect(await store.set(takeUnsentMessageAtom, null)).toBe(false);
+        expect(await store.set(takeUnsentMessageAtom, null)).toBeNull();
         expect(store.get(currentMessageContentAtom)).toBe('');
         // Once the window shows an empty new chat, it goes there.
         chatStore().set(activeRunAtom, null);
-        expect(await store.set(takeUnsentMessageAtom, null)).toBe(true);
+        expect(await store.set(takeUnsentMessageAtom, null)).toBeTruthy();
         expect(store.get(currentMessageContentAtom)).toBe('first\n\nsecond');
     });
 
@@ -337,7 +337,7 @@ describe('a message that was not sent', () => {
         expect(kept.list()).toMatchObject([{ threadId: 'thread-1' }]);
         // The chat it opens takes it once there.
         store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
-        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
         expect(store.get(currentMessageContentAtom)).toBe('hello');
     });
 
@@ -398,7 +398,7 @@ describe('a message that was not sent', () => {
         it('is kept for its chat when the window opens another chat before the user sends or edits it', async () => {
             const keep = keptForChat();
             kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft({ content: 'refused by the server' }) });
-            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+            expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
             navigate(true);
             expect(keep).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: 'refused by the server' }), null, { silent: true });
         });
@@ -469,7 +469,7 @@ describe('a message that was not sent', () => {
         zotero.Items = { getByLibraryAndKeyAsync: async () => { runtime.status = 'closing'; return false; } };
         onTestFinished(() => { zotero.Items = items; });
         kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft({ items: [{ libraryId: 1, key: 'ITEM0001' }] }) });
-        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(false);
+        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeNull();
         expect(store.get(currentMessageContentAtom)).toBe('');
         expect(kept.list()).toMatchObject([{ threadId: 'thread-1' }]);
     });
@@ -543,7 +543,7 @@ describe('a message that was not sent', () => {
         beaver.db = { getExternalFileByKey: async (key: string) => (key === 'EXTFILE1' ? record : null) };
         onTestFinished(() => { delete beaver.db; store.set(currentMessageExternalFilesAtom, []); });
         kept.keep({ threadId: 'thread-1', windowId: 'window-1', draft: draft({ content: 'rewritten', fileKeys: ['EXTFILE1', 'GONE0001'] }) });
-        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
         expect(store.get(currentMessageExternalFilesAtom)).toEqual([record]);
     });
 
@@ -554,7 +554,7 @@ describe('a message that was not sent', () => {
         zotero.Items = { getByLibraryAndKeyAsync: async () => { chatStore().set(currentThreadIdAtom, 'thread-2'); return false; } };
         onTestFinished(() => { zotero.Items = items; });
         kept.keep({ threadId: null, windowId: 'window-1', draft: draft({ content: 'first question', items: [{ libraryId: 1, key: 'ITEM0001' }] }) });
-        expect(await store.set(takeUnsentMessageAtom, null)).toBe(false);
+        expect(await store.set(takeUnsentMessageAtom, null)).toBeNull();
         expect(store.get(currentMessageContentAtom)).toBe('');
         expect(kept.list()).toMatchObject([{ threadId: null, draft: { content: 'first question' } }]);
     });
@@ -595,10 +595,10 @@ describe('the "Message not sent" notice', () => {
         expect(notices()).toEqual(['unsent-message:thread-1']);
         // The load ends and takes the message into the box.
         store.set(threadNavigationSettledAtom, store.get(threadNavigationSeqAtom));
-        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBe(true);
+        expect(await store.set(takeUnsentMessageAtom, 'thread-1')).toBeTruthy();
         expect(store.get(currentMessageContentAtom)).toBe('hello');
         expect(store.get(popupMessagesAtom)).toEqual([
-            expect.objectContaining({ title: 'Message not sent', text: 'This chat is busy. Your message is back in the message box.' }),
+            expect.objectContaining({ title: 'Message not sent', text: 'This chat is busy. Your draft has been restored.' }),
         ]);
     });
 
@@ -620,6 +620,10 @@ describe('the "Message not sent" notice', () => {
         viewerOf.messageNotSent({ threadId: 'thread-3', threadName: null, reason: null });
         await tick();
         expect(notices().sort()).toEqual(['unsent-message:thread-2', 'unsent-message:thread-3']);
+        expect(store.get(popupMessagesAtom)[0]).toMatchObject({
+            text: 'Open the original chat to recover your draft.',
+            button: { text: 'Open chat' },
+        });
         kept.keep({ threadId: null, windowId: 'window-2', draft: draft() }, 'thread-3');
         expect(notices()).toEqual(['unsent-message:thread-2']);
         kept.clear();
@@ -677,8 +681,8 @@ describe('a notice about a chat', () => {
         vi.useFakeTimers();
         onTestFinished(() => { vi.useRealTimers(); });
         chatStore().set(currentThreadIdAtom, 'thread-2');
-        createWindowRunViewer(store).notify(gate, { type: 'warning', title: 'Chat changed elsewhere', text: '', expire: false, threadId: 'thread-1' });
-        expect(store.get(popupMessagesAtom)).toEqual([expect.objectContaining({ title: 'Chat changed elsewhere', chatId: 'thread-1', expire: true })]);
+        createWindowRunViewer(store).notify(gate, { type: 'warning', title: 'This chat was updated elsewhere', text: '', expire: false, threadId: 'thread-1' });
+        expect(store.get(popupMessagesAtom)).toEqual([expect.objectContaining({ title: 'This chat was updated elsewhere', chatId: 'thread-1', expire: true })]);
         await vi.advanceTimersByTimeAsync(POPUP_MESSAGE_DURATION);
         expect(store.get(popupMessagesAtom)).toEqual([]);
     });

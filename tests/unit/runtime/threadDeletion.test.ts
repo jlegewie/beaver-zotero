@@ -64,7 +64,7 @@ describe('deleting a chat from a window', () => {
         expect(await confirmAndDeleteThread('thread-1', win)).toBe(true);
 
         expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
-            text: 'This chat is still responding. Deleting it stops the response and cannot be undone.',
+            text: 'Deleting this chat will stop the response. This can\'t be undone.',
             button0: 'Stop and delete',
             button1: 'Cancel',
             defaultButton: 1,
@@ -229,9 +229,11 @@ describe('a message box in a chat another device deleted', () => {
             kept.keep({ threadId: null, windowId: 'window-1', draft: draftOf('Sent just before the deletion') });
             listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: false });
             await vi.waitFor(() => expect(kept.list()).toEqual([]));
-            await vi.waitFor(() => expect(notices()).toHaveLength(1));
+            await vi.waitFor(() => expect(store.get(popupMessagesAtom)).toEqual([expect.objectContaining({
+                title: 'Chat deleted',
+                text: 'This chat was deleted on another device. Your unsent message was added to your draft. Review it before sending.',
+            })]));
             expect(store.get(currentMessageContentAtom)).toBe('Typed meanwhile\n\nSent just before the deletion');
-            expect(store.get(popupMessagesAtom)).toHaveLength(1);
         });
 
         it('takes one whose window closed, for the next new chat', async () => {
@@ -262,7 +264,7 @@ describe('a message box in a chat another device deleted', () => {
             // The instance says why with the message it keeps (`UnsentDraft.notice`).
             kept.keep({ threadId: null, windowId: 'window-1', draft: { ...draftOf('Sent just before the deletion'), notice: '“Methods” was deleted. ' } });
             listeners.get('threads:deleted')!({ threadId: 'thread-1', deletedHere: true });
-            await vi.waitFor(() => expect(store.get(popupMessagesAtom).map((message) => message.text)).toContain('“Methods” was deleted. Your message is back in the message box.'));
+            await vi.waitFor(() => expect(store.get(popupMessagesAtom).map((message) => message.text)).toContain('“Methods” was deleted. Your draft has been restored.'));
             expect(store.get(currentMessageContentAtom)).toBe('Sent just before the deletion');
             expect(notices()).toHaveLength(0);
         });

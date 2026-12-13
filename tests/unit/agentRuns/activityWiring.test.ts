@@ -119,7 +119,7 @@ describe('the limit on chats working at once, from the instance to the composer'
         if (published) {
             await act(flush);
             expect(store.get(sendAtCapacityAtom)).toEqual({ working: 2 });
-            expect(container.textContent).toContain('2 other chats are responding. Send once one finishes.');
+            expect(container.textContent).toContain('2 chats are responding. You can send when one finishes.');
         }
         store.set(addPopupMessageAtom, { id: 'other-warning', type: 'warning', title: 'Other', text: 'Keep me' });
         act(() => {

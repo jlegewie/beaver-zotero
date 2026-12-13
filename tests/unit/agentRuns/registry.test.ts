@@ -427,13 +427,13 @@ describe('the instance\'s run sessions', () => {
         expect(session(next).hooks.capacityRefusal('message')).toBeNull();
         // Once the fill is done the run works again, and counts.
         fill = { state: 'done' };
-        expect(session(next).hooks.capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
+        expect(session(next).hooks.capacityRefusal('message')).toMatchObject({ title: 'Chat limit reached' });
 
         // An answered card puts its chat back to work.
         fill = { state: 'running' };
         waiting[0].set('pendingApprovals', new Map());
         await flush();
-        expect(session(next).hooks.capacityRefusal('message')?.text).toContain('Another chat is responding');
+        expect(session(next).hooks.capacityRefusal('message')?.text).toContain('when another chat finishes');
     });
 
     it('counts a resume that still applies its answers, though the parked run\'s other cards show', async () => {
@@ -444,7 +444,7 @@ describe('the instance\'s run sessions', () => {
         resume.set('parkedAnswersInFlight', new Set(['call-1']));
         const next = (runs as any).sessions.get(runs.acquire('holder-2', 'thread-2').sessionId).session;
         await flush();
-        expect(next.hooks.capacityRefusal('message')).toMatchObject({ title: 'Too many chats are responding' });
+        expect(next.hooks.capacityRefusal('message')).toMatchObject({ title: 'Chat limit reached' });
         // Its answer applied, it waits on the card again: it holds no slot.
         resume.set('activeRun', {
             ...streaming('resume-1'),
@@ -461,11 +461,10 @@ describe('the instance\'s run sessions', () => {
         working.set('activeRun', streaming());
         const refused = (runs as any).sessions.get(runs.acquire('holder-2', 'thread-2').sessionId).session;
         await flush();
-        expect(refused.hooks.capacityRefusal('message').text).toContain('Your message is kept.');
-        expect(refused.hooks.capacityRefusal('retry').text).toContain('this response was not retried');
-        expect(refused.hooks.capacityRefusal('retry').text).not.toContain('message is kept');
-        expect(refused.hooks.capacityRefusal('edit').text).toContain('Your edit is kept.');
-        expect(refused.hooks.capacityRefusal('continue').text).toContain('this response was not continued');
+        expect(refused.hooks.capacityRefusal('message').text).toBe('Your message is saved. Send it when another chat finishes.');
+        expect(refused.hooks.capacityRefusal('retry').text).toBe('Wait for another chat to finish or stop it, then try again.');
+        expect(refused.hooks.capacityRefusal('edit').text).toBe('Your edit is saved. Send it when another chat finishes.');
+        expect(refused.hooks.capacityRefusal('continue').text).toBe('You can continue when another chat finishes.');
     });
 
     it('says which run-session owners can no longer act: an ended session\'s, and those a stop replaced', () => {
@@ -502,11 +501,11 @@ describe('the instance\'s run sessions', () => {
 
         // A message, a Retry, an edit, a Continue: refused for the limit.
         await windows[0].port.withThreadWriter(async () => undefined);
-        expect(told()).toEqual([['Too many chats are responding'], [], []]);
+        expect(told()).toEqual([['Chat limit reached'], [], []]);
         expect(windows[1].port.refuseAtCapacity()).toBe(true);
-        expect(told()).toEqual([['Too many chats are responding'], ['Too many chats are responding'], []]);
+        expect(told()).toEqual([['Chat limit reached'], ['Chat limit reached'], []]);
         await windows[2].port.set('regenerateFromRun', { runId: 'run-0' });
-        expect(told()[2]).toEqual(['Too many chats are responding']);
+        expect(told()[2]).toEqual(['Chat limit reached']);
         expect(told()[0]).toHaveLength(1);
         expect(told()[1]).toHaveLength(1);
     });
@@ -527,11 +526,11 @@ describe('the instance\'s run sessions', () => {
         const secondToken = secondPort.beginSend(draftOf('second'))!;
         await secondPort.withThreadWriter(async () => undefined, { sendToken: secondToken });
         const refusal = (token: string) => messageRecords(runs).get(token)?.refusal ?? null;
-        expect(refusal(secondToken)).toBe('Too many chats are responding');
+        expect(refusal(secondToken)).toBe('Chat limit reached');
         // Not the first window's reason, whatever command comes next.
         expect(refusal(firstToken)).toBeNull();
         await firstPort.withThreadWriter(async () => undefined);
-        expect(refusal(secondToken)).toBe('Too many chats are responding');
+        expect(refusal(secondToken)).toBe('Chat limit reached');
         // Read once, with the message, as it ends.
         expect(secondPort.sendNotInstalled(secondToken, true)).toEqual({ inMessageBox: true, refused: true });
 
@@ -539,7 +538,7 @@ describe('the instance\'s run sessions', () => {
         runs.open('window-2', 'thread-3');
         const session = (runs as any).sessions.get(firstPort.sessionId).session;
         session.host.notify(session.store.set, { type: 'error', title: 'Retry failed', text: 'x', expire: true }, 'window-2');
-        expect((second.notify as ReturnType<typeof vi.fn>).mock.calls.map(([, notice]) => notice.title)).toEqual(['Too many chats are responding', 'Retry failed']);
+        expect((second.notify as ReturnType<typeof vi.fn>).mock.calls.map(([, notice]) => notice.title)).toEqual(['Chat limit reached', 'Retry failed']);
         // Only its own refusal.
         expect(first.notify).toHaveBeenCalledOnce();
     });
@@ -1418,7 +1417,7 @@ describe('the instance\'s run sessions', () => {
         waiting.set('pendingApprovals', new Map([['a1', { actionId: 'a1' }]]));
         await flush();
         // A retry or a message in the waiting chat starts a new response: it needs a slot.
-        expect(session(waiting).hooks.capacityRefusal('retry')).toMatchObject({ title: 'Too many chats are responding' });
+        expect(session(waiting).hooks.capacityRefusal('retry')).toMatchObject({ title: 'Chat limit reached' });
         // The working chat holds its slot already.
         expect(session(other).hooks.capacityRefusal('retry')).toBeNull();
     });
@@ -1921,7 +1920,7 @@ describe('the instance\'s run sessions', () => {
             port.set('threadRuns', [{ ...streaming('run-1'), status: 'completed' }]);
             await flush();
             runs.open('window-1', 'thread-2');
-            session.hooks.messages.refusedByServer('This chat changed elsewhere');
+            session.hooks.messages.refusedByServer('This chat was updated elsewhere');
             await flush();
             expect(runs.listUnseen()).toEqual({});
             expect(runs.listUnsentMessages()).toEqual([expect.objectContaining({ threadId: 'thread-1', content: 'not sent' })]);
@@ -1980,7 +1979,7 @@ describe('the instance\'s run sessions', () => {
             runs.attachWindow('window-1', viewer());
             const { session } = sentMessage('window-1', 'thread-1', 'not sent', 'run-2');
             await flush();
-            session.hooks.messages.refusedByServer('This chat changed elsewhere');
+            session.hooks.messages.refusedByServer('This chat was updated elsewhere');
             await flush();
             expect(threads.touchThread).not.toHaveBeenCalled();
         });

@@ -882,7 +882,7 @@ export const loadThreadAtom = atom(
                 // A staged switch keeps the source chat on screen, so the
                 // destination's retry panel cannot report this failure.
                 if (draft && window && !window.closed && !deleted) {
-                    window.alert('Could not open that chat. Your draft is still in this chat. Select the other chat again to retry.');
+                    window.alert("Couldn't open that chat. Your draft is safe. Please try again.");
                 }
                 // Show a load failure rather than an empty chat a message could
                 // be sent into, unless the session has loaded or shows the

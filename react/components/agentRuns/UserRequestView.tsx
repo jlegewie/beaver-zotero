@@ -580,7 +580,7 @@ export const UserRequestView: React.FC<UserRequestViewProps> = ({
             addPopupMessage({
                 type: 'warning',
                 title: 'Edited message not sent',
-                text: 'You opened another chat before it was sent. Your edit is kept in its message.',
+                text: 'You switched chats. Your edit is still in the original chat.',
                 expire: true,
             });
             return;

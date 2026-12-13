@@ -125,7 +125,11 @@ describe("applyAnnotation write registry", () => {
     expect(add).not.toHaveBeenCalled();
   });
 
-  it.each(["account", "access", "attachment"])("rechecks %s after awaiting page geometry", async change => {
+  it.each([
+    ["account", "Account changed"],
+    ["access", "Beaver can't add annotations to this library."],
+    ["attachment", "Reader changed to another attachment"],
+  ])("rechecks %s after awaiting page geometry", async (change, message) => {
     const add = syncAddAnnotation("OTHERKEY");
     const reader = mockReader(READER_LIBRARY_ID, add);
     let generation = 1;
@@ -136,7 +140,7 @@ describe("applyAnnotation write registry", () => {
       if (change === "attachment") reader._item.key = "OTHERPDF";
       return { viewBox: [0, 0, 400, 600], width: 400, height: 600, rotation: 0 };
     });
-    await expect(applyAnnotation(noteAction, reader)).rejects.toThrow(/Account changed|unavailable|another attachment/);
+    await expect(applyAnnotation(noteAction, reader)).rejects.toThrow(message);
     expect(add).not.toHaveBeenCalled();
   });
 

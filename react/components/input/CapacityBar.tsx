@@ -11,7 +11,9 @@ import { tryGetWindowRuntime } from '../../runtime/windowRuntime';
 import { BAR_BUTTON_STYLE } from './ThreadPresenceBar';
 
 function capacityText(working: number): string {
-    return `${working} other ${working === 1 ? 'chat is' : 'chats are'} responding. Send once one finishes.`;
+    return working === 1
+        ? 'Another chat is responding. You can send when it finishes.'
+        : `${working} chats are responding. You can send when one finishes.`;
 }
 
 /**

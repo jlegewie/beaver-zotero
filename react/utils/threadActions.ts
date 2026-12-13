@@ -21,7 +21,7 @@ export async function confirmAndDeleteThread(threadId: string, win: Window): Pro
         window: win,
         title: 'Delete chat?',
         text: responding
-            ? 'This chat is still responding. Deleting it stops the response and cannot be undone.'
+            ? 'Deleting this chat will stop the response. This can\'t be undone.'
             : 'Are you sure you want to delete this chat? This action cannot be undone.',
         button0: responding ? 'Stop and delete' : Zotero.Prompt.BUTTON_TITLE_YES,
         button1: responding ? Zotero.Prompt.BUTTON_TITLE_CANCEL : Zotero.Prompt.BUTTON_TITLE_NO,

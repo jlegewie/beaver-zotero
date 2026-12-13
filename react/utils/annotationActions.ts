@@ -301,7 +301,7 @@ export async function applyAnnotation(
                 throw new Error('Reader changed to another attachment');
             }
             if (!isLibrarySearchable(resolvedLibraryId) || !isLibraryEditable(resolvedLibraryId)) {
-                throw new Error('This library is unavailable for annotation writes');
+                throw new Error("Beaver can't add annotations to this library.");
             }
         };
         assertWritable();

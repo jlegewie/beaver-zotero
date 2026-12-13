@@ -118,9 +118,8 @@ export interface CompletedCard extends RunStatusCardBase {
     kind: 'completed';
     outcome: 'completed' | 'error' | 'canceled';
     /**
-     * How it ended: the chat lists' words for a clean finish or a stop ("New
-     * response", "Stopped before it finished"), the run error display's title
-     * for an error.
+     * How the response ended, distinguishing a stop from an interruption.
+     * Errors use the run error display's title.
      */
     detail: string;
     /** Full error text, clipped by the popup when needed. */

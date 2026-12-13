@@ -20,7 +20,7 @@ import {
 } from "../atoms/threadList";
 
 /** Shown when another device deleted the chat and the window's message moved to a new chat. */
-export const DELETED_ELSEWHERE_NOTICE = "This chat was deleted on another device. Your message is in a new chat.";
+export const DELETED_ELSEWHERE_NOTICE = "This chat was deleted on another device. Your draft is in a new chat.";
 
 export const threadPresenceAtom = atom<ThreadPresenceSnapshot>({
     claims: [],
@@ -81,12 +81,14 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
             if (typeof navigation !== 'number') return;
             // Only a message from the deleted chat is news, not one already
             // kept for a new chat (which is taken all the same).
-            const moved = !!instance.agentRuns?.peekUnsentMessage(runtime.id, null)?.fromDeletedChat;
-            const taken = await store.set(takeUnsentMessageAtom, null) && moved;
+            const restored = await store.set(takeUnsentMessageAtom, null);
             if (detail.deletedHere || runtime.status === 'closing' || store.get(threadNavigationSeqAtom) !== navigation) return;
             // Replaces the notice the restore shows.
-            if (typed || taken) {
-                store.set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Chat deleted', text: DELETED_ELSEWHERE_NOTICE, expire: true });
+            if (typed || restored?.fromDeletedChat) {
+                const text = restored?.mergeNotice
+                    ? `This chat was deleted on another device. ${restored.mergeNotice}`
+                    : DELETED_ELSEWHERE_NOTICE;
+                store.set(addPopupMessageAtom, { id: MESSAGE_BACK_NOTICE_ID, type: 'warning', title: 'Chat deleted', text, expire: true });
             }
         });
     });

@@ -245,7 +245,10 @@ export function foldStack(behind: readonly StackCard[]): StackCard[] {
  */
 export function hasAttentionDot(card: Pick<StackCard, 'group' | 'card'>): boolean {
     if (card.group === 'needs-input') return true;
-    const { card: shown } = card;
+    return hasNewResponse(card);
+}
+
+function hasNewResponse({ card: shown }: Pick<StackCard, 'card'>): boolean {
     return (shown.kind === 'background' && shown.state === 'finished')
         || (shown.kind === 'completed' && shown.outcome === 'completed');
 }
@@ -269,9 +272,11 @@ export function fanStack(behind: readonly StackCard[]): { drawn: StackCard[]; ch
         const cards = rest.filter((card) => card.group === group);
         const count = cards.length;
         if (count === 0) return [];
-        const label = group === 'needs-input'
-            ? `${count} more ${count === 1 ? 'needs' : 'need'} input`
-            : group === 'ended' ? `${count} more finished` : `${count} more responding`;
+        let label: string;
+        if (group === 'needs-input') label = `${count} more ${count === 1 ? 'needs' : 'need'} your input`;
+        else if (group === 'responding') label = `${count} more responding`;
+        else if (cards.every(hasNewResponse)) label = `${count} more finished`;
+        else label = `${count} more ${count === 1 ? 'chat' : 'chats'}`;
         return [{ group, count, label, attention: cards.some(hasAttentionDot) }];
     });
     return { drawn, chips };

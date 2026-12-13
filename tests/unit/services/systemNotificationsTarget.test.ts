@@ -121,7 +121,7 @@ describe('chat alerts', () => {
         host.notifyCreditConfirmation({ event: 'credit_confirmation_request', message: '5 credits' } as any);
         host.notifyBatchApproval({ event: 'batch_approval_request', message: 'Edit 10 items' } as any);
         expect(alerts.map(a => [a.title, a.body])).toEqual([
-            ['Chat A', 'Confirm credit use. 5 credits'], ['Chat A', 'Approve a batch of changes. Edit 10 items'],
+            ['Chat A', 'Confirm credit use. 5 credits'], ['Chat A', 'Review a batch of changes. Edit 10 items'],
         ]);
     });
 
@@ -147,7 +147,7 @@ describe('chat alerts', () => {
         a.port.set('activeRun', { id: 'run', status: 'error' });
         a.port.set('isWSChatPending', false);
         await Promise.resolve();
-        expect(alerts.map(a => a.title)).toEqual(["Couldn't finish: Chat A"]);
+        expect(alerts.map(a => a.title)).toEqual(["Response failed: Chat A"]);
     });
 
     it('stays silent after a user Stop, including a queued approval', async () => {
@@ -171,14 +171,14 @@ describe('chat alerts', () => {
         await b.begin();
         b.port.set('activeRun', { id: 'run', status: 'canceled', error: { reason_code: 'server_shutdown' } });
         await Promise.resolve();
-        expect(alerts.map(a => a.title)).toEqual(["Couldn't finish: Chat B"]);
+        expect(alerts.map(a => a.title)).toEqual(["Response interrupted: Chat B"]);
     });
 
     it('reports a response interrupted by lost library access', async () => {
         const { alerts, chat, runs } = setup();
         await chat('A').begin();
         runs.closeAll('Library access changed');
-        expect(alerts.map(a => a.title)).toEqual(["Couldn't finish: Chat A"]);
+        expect(alerts.map(a => a.title)).toEqual(["Response interrupted: Chat A"]);
     });
 
     it.each(['account change', 'deletion', 'shutdown'])('revokes posted and queued alerts on %s', action => {
@@ -204,7 +204,7 @@ describe('chat alerts', () => {
         prefs.set('enableSystemNotifications', true);
         prefs.set('enableResponseCompleteNotifications', false);
         chat('D').ask(); await chat('E').end('completed'); await chat('F').end('error');
-        expect(alerts.map(a => a.title)).toEqual(['Chat D', "Couldn't finish: Chat F"]);
+        expect(alerts.map(a => a.title)).toEqual(['Chat D', "Response failed: Chat F"]);
     });
 });
 

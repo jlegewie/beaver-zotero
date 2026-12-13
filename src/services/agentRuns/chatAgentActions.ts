@@ -285,7 +285,7 @@ export const ACK_NOT_RECORDED = 'ack_not_recorded';
  * from any device. Resolves once the server answered.
  */
 export function showNotRecorded(get: Getter, set: Setter, links: AckActionLink[], assertDispatch: (() => void) | undefined): Promise<unknown> {
-    const message = 'Added to your library, but Beaver could not record it';
+    const message = "The change was made in Zotero, but Beaver couldn't save its status.";
     const details = { error_code: ACK_NOT_RECORDED };
     const results = new Map(links.map((link) => [link.action_id, link.result_data]));
     changeEach(get, set, (action) => results.has(action.id)

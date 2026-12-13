@@ -381,7 +381,7 @@ describe('a chat whose response ended while no window showed it', () => {
 
         expect(row().querySelector('.thread-unseen-mark')).not.toBeNull();
         expect(row().querySelector('.thread-new-response')).toBeNull();
-        expect(rowButton().getAttribute('aria-label')).toBe("Reading list, couldn't finish");
+        expect(rowButton().getAttribute('aria-label')).toBe("Reading list, response failed");
     });
 
     it('carries the new-response dot when it finished', () => {

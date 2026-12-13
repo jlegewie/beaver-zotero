@@ -359,10 +359,10 @@ function reportTruncateConflict(
     if (outcome === 'busy') setAdmission(set, threadId, tailRunId, 'unknown');
     session.host.notify(set, {
         type: 'warning',
-        title: !automatic && outcome === 'busy' ? 'Response still settling' : 'Chat changed elsewhere',
+        title: !automatic && outcome === 'busy' ? 'Beaver is still responding' : 'This chat was updated elsewhere',
         text: automatic
-            ? 'The response was not retried automatically. Refresh the chat and retry explicitly. Your draft and attachments are preserved.'
-            : 'The retry was not sent. Your draft and attachments are preserved. Refresh the chat and retry explicitly.',
+            ? 'Beaver couldn\'t retry automatically. Refresh the chat and try again. Your draft and attachments are safe.'
+            : 'Refresh the chat and try again. Your draft and attachments are safe.',
         expire: false,
     }, retriedBy ?? undefined);
 }
@@ -2437,7 +2437,7 @@ function refusalReason(event: WSErrorEvent): string {
     if (event.type === 'thread_busy') return 'This chat is busy';
     // The server cannot admit messages safely: its own message says what to do.
     if (event.type === 'thread_admission_unavailable' && event.message) return event.message.replace(/\.$/, '');
-    return 'This chat changed elsewhere';
+    return 'This chat was updated elsewhere';
 }
 
 /**
@@ -4167,8 +4167,8 @@ async function startRegenerateRun(session: RunSession, get: Getter, set: Setter,
             logger(`${options.logPrefix}: Refused — an action of a run it would remove is being written`, 1);
             refuseWriter(session, set, {
                 type: 'info',
-                title: 'Changes still being applied',
-                text: 'Try again once Beaver has finished applying or undoing the changes of this response.',
+                title: 'Changes in progress',
+                text: 'Try again when Beaver finishes making changes.',
                 expire: true,
             }, retriedBy);
             return 'refused';

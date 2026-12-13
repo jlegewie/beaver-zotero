@@ -431,18 +431,18 @@ async function messageNotSent(view: Store, { threadId, threadName, reason, delet
     const runtime = tryGetWindowRuntime(true);
     if (runtime && !Zotero.Beaver?.agentRuns?.peekUnsentMessage(runtime.id, threadId)) return;
     const why = unsentWhy(reason, deletedChat && deletionAsKnownNow(deletedChat));
-    const name = threadName?.trim() ? `“${threadName.trim()}”` : 'that chat';
+    const name = threadName?.trim();
     view.set(addPopupMessageAtom, {
         // One per chat; closed once the message is back in any window's box
         // (`attachUnsentNoticeProjection`).
         id: unsentNoticeId(threadId),
         type: 'warning',
         title: 'Message not sent',
-        text: threadId
-            ? `${why}Your message in ${name} is back in that chat's message box.`
-            : deletedChat
-                ? `${why}Your message is in the message box of your next new chat.`
-                : `${why}Your message for a new chat is back in the message box of your next new chat.`,
+        text: !threadId
+            ? `${why}Start a new chat to recover your draft.`
+            : name
+                ? `${why}Your draft is in “${name}”.`
+                : `${why}Open the original chat to recover your draft.`,
         expire: false,
         button: {
             text: threadId ? 'Open chat' : 'New chat',

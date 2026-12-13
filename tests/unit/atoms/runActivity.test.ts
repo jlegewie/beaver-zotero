@@ -41,7 +41,7 @@ describe('a chat\'s mark in a thread list', () => {
 
     it('labels the one mark the row shows: the run over how an unseen response ended', () => {
         expect(threadRowMarks(activity('t', 1), 'failed').words).toEqual(['responding']);
-        expect(threadRowMarks(undefined, 'failed').words).toEqual(["couldn't finish"]);
+        expect(threadRowMarks(undefined, 'failed').words).toEqual(["response failed"]);
         expect(threadRowMarks(undefined, undefined).words).toEqual([]);
     });
 
@@ -56,8 +56,8 @@ describe('a chat\'s mark in a thread list', () => {
 
     it('says how a response no window showed ended', () => {
         expect(unseenLabel('finished')).toBe('New response');
-        expect(unseenLabel('failed')).toBe("Couldn't finish");
-        expect(unseenLabel('interrupted')).toBe('Stopped before it finished');
+        expect(unseenLabel('failed')).toBe("Response failed");
+        expect(unseenLabel('interrupted')).toBe('Response interrupted');
     });
 });
 

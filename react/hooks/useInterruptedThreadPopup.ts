@@ -86,8 +86,8 @@ export function useInterruptedThreadPopup() {
             type: 'info',
             title: 'Beaver chat was interrupted',
             text: interrupted.threadName
-                ? `Beaver closed before it finished working on “${interrupted.threadName}”.`
-                : 'Beaver closed before it finished working on your last chat.',
+                ? `Beaver closed before finishing its response in “${interrupted.threadName}”.`
+                : 'Beaver closed before finishing its response in your last chat.',
             expire: false,
             button: {
                 text: 'Open chat',

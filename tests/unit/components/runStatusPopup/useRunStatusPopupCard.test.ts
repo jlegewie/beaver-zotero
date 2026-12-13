@@ -480,6 +480,16 @@ describe('while a run waits on the user', () => {
 });
 
 describe('when a run finishes', () => {
+    it.each([
+        ['client_cancel', 'Response stopped'],
+        ['server_shutdown', 'Response interrupted'],
+    ])('labels a canceled response with reason %s as %s', (reason, detail) => {
+        store.set(activeRunAtom, run());
+        mount();
+        set(activeRunAtom, run({ status: 'canceled', error: { type: 'canceled', message: '', reason_code: reason } }));
+        expect(latest).toMatchObject({ kind: 'completed', outcome: 'canceled', detail });
+    });
+
     it('reports a run that finished while the sidebar was closed, until Beaver opens', () => {
         store.set(activeRunAtom, run());
         mount();

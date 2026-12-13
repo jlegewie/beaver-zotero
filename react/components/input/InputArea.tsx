@@ -25,6 +25,7 @@ import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import PendingActionsBar from './PendingActionsBar';
 import ThreadPresenceBar from './ThreadPresenceBar';
 import CapacityBar from './CapacityBar';
+import { CAPACITY_TITLE } from '../../../src/services/agentRuns/runActivity';
 import { sendAtCapacityAtom } from '../../atoms/runActivity';
 import BatchProgressPanel from './BatchProgressPanel';
 import HighTokenUsageWarningBar from './HighTokenUsageWarningBar';
@@ -1017,7 +1018,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                         </Tooltip>
                     ) : (
                         <Tooltip
-                            content={sendBlock?.hint ?? (atCapacity ? 'Too many chats are responding' : '')}
+                            content={sendBlock?.hint ?? (atCapacity ? CAPACITY_TITLE : '')}
                             disabled={!sendBlock && !atCapacity}
                             showArrow
                             singleLine

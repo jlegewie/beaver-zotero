@@ -683,7 +683,7 @@ describe('retry via synchronous truncation', () => {
             expect(session.retryCommit).toBeNull();
             expect(store.get(retryPendingRunIdAtom)).toBeNull();
             expect(connectMock).not.toHaveBeenCalled();
-            expect(popupTitles()).not.toContain("Chat changed elsewhere");
+            expect(popupTitles()).not.toContain("This chat was updated elsewhere");
             expect(popupTitles()).not.toContain("Retry failed");
             session.chatGoneOnServer = null;
         });
@@ -1040,7 +1040,7 @@ describe('retry via synchronous truncation', () => {
         expect(store.get(citationsAtom)).toEqual([]);
         expect(sentRequest().user_prompt.content).toBe('prompt for a');
         expect(loadThreadRunsMock).not.toHaveBeenCalled();
-        expect(popupTitles()).not.toContain('Chat changed elsewhere');
+        expect(popupTitles()).not.toContain('This chat was updated elsewhere');
         expect(promptConfirmMock).toHaveBeenCalledOnce();
     });
 
@@ -1103,7 +1103,7 @@ describe('retry via synchronous truncation', () => {
         await store.set(regenerateFromRunAtom, { runId: 'b' });
 
         expect(connectMock).not.toHaveBeenCalled();
-        expect(popupTitles()).toContain('Chat changed elsewhere');
+        expect(popupTitles()).toContain('This chat was updated elsewhere');
         // The thread was reloaded rather than truncated.
         expect(loadThreadRunsMock).not.toHaveBeenCalled();
         expect(threadRunIds()).toEqual(['a', 'b', 'c']);
@@ -1121,7 +1121,7 @@ describe('retry via synchronous truncation', () => {
         await store.set(regenerateFromRunAtom, { runId: 'b' });
 
         expect(connectMock).not.toHaveBeenCalled();
-        expect(popupTitles()).toContain('Chat changed elsewhere');
+        expect(popupTitles()).toContain('This chat was updated elsewhere');
         expect(loadThreadRunsMock).not.toHaveBeenCalled();
         expect(threadRunIds()).toEqual(['a', 'b']);
     });
@@ -1383,7 +1383,7 @@ describe('retry via synchronous truncation', () => {
 
             expect(await store.set(resumeFromRunAtom, { runId: 'continued' })).toBe('refused');
             expect(truncateMock).not.toHaveBeenCalled();
-            expect(popupTitles()).toContain('Changes still being applied');
+            expect(popupTitles()).toContain('Changes in progress');
 
             chatStore().set(agentActionsInProgressAtom, new Set(['act-parked']));
             expect(await store.set(resumeFromRunAtom, { runId: 'continued' })).toBe('done');
@@ -1661,7 +1661,7 @@ describe('retry via synchronous truncation', () => {
 
             expect(connectMock).not.toHaveBeenCalled();
             expect(store.get(wsErrorAtom)).toBeNull();
-            expect(popupTitles()).toContain('Chat changed elsewhere');
+            expect(popupTitles()).toContain('This chat was updated elsewhere');
             expect(loadThreadRunsMock).not.toHaveBeenCalled();
             expect(store.get(isWSChatPendingAtom)).toBe(false);
             expect(store.get(retryPendingRunIdAtom)).toBeNull();
@@ -1749,7 +1749,7 @@ describe('retry via synchronous truncation', () => {
             expect(threadRunIds()).toEqual(['a', 'b']);
             expect(store.get(retryPendingRunIdAtom)).toBeNull();
             expect(store.get(isWSChatPendingAtom)).toBe(false);
-            expect(popupTitles()).toContain('Changes still being applied');
+            expect(popupTitles()).toContain('Changes in progress');
 
             chatStore().set(agentActionsInProgressAtom, new Set());
             expect(await retry()).toBe('done');

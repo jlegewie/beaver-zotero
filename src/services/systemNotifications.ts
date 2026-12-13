@@ -1,6 +1,7 @@
 /** Instance-owned OS alerts. A click can outlive both the run and every window that showed it. */
 import { config } from "../../package.json";
 import { logger } from "@beaver/agent-core/platform/logger";
+import type { UnseenOutcome } from "./agentRuns/runActivity";
 import { getPref } from "../utils/prefs";
 import type {
     WSAskUserQuestionRequest,
@@ -84,7 +85,7 @@ function describeRequest(request: Exclude<InputRequest, WSDeferredApprovalReques
         case "credit_confirmation_request":
             return `Confirm credit use. ${request.message}`;
         case "batch_approval_request":
-            return `Approve a batch of changes. ${request.message}`;
+            return `Review a batch of changes. ${request.message}`;
     }
 }
 
@@ -108,7 +109,7 @@ export class SystemNotifications {
         private readonly policy: VisibilityPolicy = VISIBILITY_POLICY,
     ) {}
 
-    notify(chat: Chat, event: InputRequest | "finished" | "failed"): void {
+    notify(chat: Chat, event: InputRequest | UnseenOutcome): void {
         const { threadId } = chat;
         if (!current(chat)) return;
         if (typeof event === "string" || event.event !== "deferred_approval_request") this.cancelPending(threadId);
@@ -118,8 +119,9 @@ export class SystemNotifications {
         }
         if (event === "finished") {
             this.show(chat, `Finished: ${chat.name}`, "Your response is ready.");
-        } else if (event === "failed") {
-            this.show(chat, `Couldn't finish: ${chat.name}`, "Open the chat for details.");
+        } else if (event === "failed" || event === "interrupted") {
+            const title = event === "failed" ? "Response failed" : "Response interrupted";
+            this.show(chat, `${title}: ${chat.name}`, "Open the chat for details.");
         } else if (event.event === "deferred_approval_request") {
             const queued = this.pending.get(threadId);
             if (queued) {

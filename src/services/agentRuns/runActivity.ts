@@ -8,6 +8,7 @@ import type { AwaitingInput } from '../threads/awaitingInput';
 
 /** The refusal notice becomes obsolete as soon as a slot opens. */
 export const CAPACITY_NOTICE_ID = 'chat-capacity';
+export const CAPACITY_TITLE = 'Chat limit reached';
 
 /** The event windows subscribe to for `addon.agentRuns.activitySnapshot()`. */
 export const RUN_ACTIVITY_EVENT = 'agent-runs:activity';

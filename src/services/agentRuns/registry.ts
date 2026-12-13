@@ -36,7 +36,7 @@ import type { OperationContext } from '../agentDataProvider/operationContext';
 import type { ChatSurface, InputRequest, SystemNotifications } from '../systemNotifications';
 import type { InstanceAccount } from '../instanceAccount';
 import type { AwaitingInput } from '../threads/awaitingInput';
-import { HISTORY_UPDATES_EVENT, type HistoryUpdates, RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type ScanReadWithoutOcr, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
+import { CAPACITY_TITLE, HISTORY_UPDATES_EVENT, type HistoryUpdates, RUN_ACTIVITY_EVENT, RUN_ENDED_EVENT, SCAN_READS_EVENT, UNSEEN_CHATS_EVENT, type ScanReadWithoutOcr, type RunActivity, type RunActivitySnapshot, type RunEnded, type UnseenChats, type UnseenOutcome } from './runActivity';
 import { UnseenChatRecords, type UnseenRecordStorage } from './unseenChatRecords';
 import { RunSession } from './runSession';
 import { createSessionPort, sessionBusy, sessionOwner, type SessionPort } from './sessionPort';
@@ -320,21 +320,16 @@ function latchEndCause(entry: SessionEntry, cause: EndCause | null): void {
     }
 }
 
-/** Title of a capacity refusal; the Send button's tooltip uses the same words. */
-const CAPACITY_TITLE = 'Too many chats are responding';
-
-/** Text of a capacity refusal for `purpose`. */
-function capacityText(running: number, purpose: WriterPurpose): string {
-    const others = running === 1 ? 'Another chat is responding' : `${running} other chats are responding`;
+function capacityText(purpose: WriterPurpose): string {
     switch (purpose) {
         case 'retry':
-            return `${others}, so this response was not retried. Wait for one to finish, or stop one, then retry.`;
+            return 'Wait for another chat to finish or stop it, then try again.';
         case 'edit':
-            return `${others}, so your edited message was not sent. Wait for one to finish, or stop one, then send it again. Your edit is kept.`;
+            return 'Your edit is saved. Send it when another chat finishes.';
         case 'continue':
-            return `${others}, so this response was not continued. Wait for one to finish, or stop one, then continue.`;
+            return 'You can continue when another chat finishes.';
         default:
-            return `${others}. Wait for one to finish, or stop one, then send again. Your message is kept.`;
+            return 'Your message is saved. Send it when another chat finishes.';
     }
 }
 
@@ -1295,7 +1290,7 @@ export class InstanceAgentRuns {
         const run = lastResponse(entry.session);
         const stopped = outcome === 'interrupted' ? !isInterruptedRun(run) : run?.error?.type === 'canceled';
         if (stopped && entry.endCause?.kind !== 'scope') this.notifications?.drop(threadId);
-        else this.notifyChat(entry, outcome === 'finished' ? 'finished' : 'failed');
+        else this.notifyChat(entry, outcome);
         const ended: RunEnded = { threadId, sessionId: entry.session.id, outcome, at: Date.now() };
         Zotero.Beaver?.runtime?.publish(RUN_ENDED_EVENT, ended);
         if (!this.shown(entry)) this.markUnseen(threadId, outcome);
@@ -1396,10 +1391,10 @@ export class InstanceAgentRuns {
         // A slot can be taken and released before the next scheduled refresh.
         // Publish the limit now so that release also clears the refusal notice.
         this.publishActivity();
-        return { title: CAPACITY_TITLE, text: capacityText(running, purpose) };
+        return { title: CAPACITY_TITLE, text: capacityText(purpose) };
     }
 
-    private notifyChat(entry: SessionEntry, event: InputRequest | 'finished' | 'failed'): void {
+    private notifyChat(entry: SessionEntry, event: InputRequest | UnseenOutcome): void {
         const { session, generation } = entry;
         if (!this.notifications || this.stopped || session.ended || session.chatGoneOnServer || generation === undefined) return;
         const threadId = session.store.get(currentThreadIdAtom);

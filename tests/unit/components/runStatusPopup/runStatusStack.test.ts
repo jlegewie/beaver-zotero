@@ -195,7 +195,7 @@ describe('the status popup stack', () => {
         expect(backgroundLabel('responding')).toBe('Responding');
         expect(backgroundLabel('needs-input', { agent_action_approval: 2 })).toBe('Waiting for 2 approvals');
         expect(backgroundLabel('finished')).toBe('New response');
-        expect(backgroundLabel('failed')).toBe("Couldn't finish");
+        expect(backgroundLabel('failed')).toBe("Response failed");
     });
 });
 
@@ -216,17 +216,19 @@ describe('folding and fanning the stack', () => {
     const card = (id: string, key: number, group: StackCard['group'] = 'responding'): StackCard =>
         ({ id, key, group, shown: false, card: {} as StackCard['card'] });
 
+    const ended = (id: string, state: 'finished' | 'failed' | 'interrupted'): StackCard => ({ ...card(id, 1, 'ended'), card: { kind: 'background', state } as StackCard['card'] });
+
     it('puts the shown chat\'s card at its time among the others, ahead on a tie', () => {
         const shown = { ...card('shown', 5), shown: true };
         expect(orderStack(shown, [card('a', 9), card('b', 5), card('c', 1)]).map((entry) => entry.id)).toEqual(['a', 'shown', 'b', 'c']);
     });
 
     it('folds the cards behind the front one into two edges, and fans out three with chips by kind for the rest', () => {
-        const behind = [card('b', 6), card('c', 5), card('d', 4, 'needs-input'), card('e', 3, 'needs-input'), card('f', 2, 'ended'), card('g', 1)];
+        const behind = [card('b', 6), card('c', 5), card('d', 4, 'needs-input'), card('e', 3, 'needs-input'), ended('f', 'finished'), card('g', 1)];
         expect(foldStack(behind).map((entry) => entry.id)).toEqual(['b', 'c']);
         const { drawn, chips } = fanStack(behind);
         expect(drawn.map((entry) => entry.id)).toEqual(['b', 'c', 'd']);
-        expect(chips.map((chip) => chip.label)).toEqual(['1 more needs input', '1 more finished', '1 more responding']);
+        expect(chips.map((chip) => chip.label)).toEqual(['1 more needs your input', '1 more finished', '1 more responding']);
     });
 
     it('names the button that opens another chat for what waits there', () => {
@@ -241,7 +243,6 @@ describe('folding and fanning the stack', () => {
     });
 
     it('dots the cards of chats that wait on the user or have a new response, and the chips that hold one', () => {
-        const ended = (id: string, state: 'finished' | 'failed'): StackCard => ({ ...card(id, 1, 'ended'), card: { kind: 'background', state } as StackCard['card'] });
         expect(hasAttentionDot(card('a', 1, 'needs-input'))).toBe(true);
         expect(hasAttentionDot(ended('b', 'finished'))).toBe(true);
         expect(hasAttentionDot(ended('c', 'failed'))).toBe(false);
@@ -253,8 +254,10 @@ describe('folding and fanning the stack', () => {
         expect(hasAttentionDot(completed('canceled'))).toBe(false);
 
         const fill = [card('x', 9), card('y', 8), card('z', 7)];
-        expect(fanStack([...fill, ended('c', 'failed')]).chips).toEqual([{ group: 'ended', count: 1, label: '1 more finished', attention: false }]);
-        expect(fanStack([...fill, ended('c', 'failed'), ended('b', 'finished')]).chips[0].attention).toBe(true);
+        expect(fanStack([...fill, ended('c', 'failed')]).chips).toEqual([{ group: 'ended', count: 1, label: '1 more chat', attention: false }]);
+        expect(fanStack([...fill, ended('c', 'failed'), ended('b', 'finished')]).chips[0]).toMatchObject({ label: '2 more chats', attention: true });
+        expect(fanStack([...fill, ended('c', 'interrupted'), completed('error')]).chips[0].label).toBe('2 more chats');
+        expect(fanStack([...fill, ended('b', 'finished'), completed('completed')]).chips[0].label).toBe('2 more finished');
     });
 
     it('keeps a frozen order, dropping cards that left and adding new ones behind', () => {

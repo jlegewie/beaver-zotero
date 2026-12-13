@@ -21,9 +21,9 @@ export const BAR_BUTTON_STYLE: React.CSSProperties = { padding: '2px 8px', fontS
 function conflictMessage(conflict: string): string {
     switch (conflict) {
         case 'thread_tail_mismatch':
-            return 'This chat has newer messages on the server';
+            return 'This chat has new messages';
         case 'thread_busy':
-            return 'The server is still finishing a response in this chat';
+            return 'Beaver is still responding';
         default:
             // The server lost the chat's reservation, or could not admit the
             // write: its history may differ from what is shown.

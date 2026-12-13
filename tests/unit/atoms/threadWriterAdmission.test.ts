@@ -847,7 +847,7 @@ describe("a message sent just before the window opens another chat", () => {
         expect(store.get(activeRunAtom)).toBeNull();
         await settle();
         expect(store.get(currentMessageContentAtom)).toBe("my draft");
-        expect(store.get(popupMessagesAtom)[0]).toMatchObject({ title: "Message not sent", text: "This chat is busy. Your message is back in the message box." });
+        expect(store.get(popupMessagesAtom)[0]).toMatchObject({ title: "Message not sent", text: "This chat is busy. Your draft has been restored." });
     });
 
     it("gives a message back to its chat, with no card, when the chat's admission changed before it connected", async () => {
@@ -886,7 +886,7 @@ describe("a message sent just before the window opens another chat", () => {
         // The retry holds the chat while its run goes.
         acquireWriter(shownSession(), "t", getCredentialGeneration());
         createWSCallbacks(chatStore().set, shownSession()).onError({ event: "error", type: "thread_tail_mismatch", run_id: "run-2", message: "Changed" });
-        expect(refused).toHaveBeenCalledExactlyOnceWith("This chat changed elsewhere");
+        expect(refused).toHaveBeenCalledExactlyOnceWith("This chat was updated elsewhere");
         expect(messages.pendingRunId()).toBeNull();
     });
 
@@ -1014,7 +1014,7 @@ describe("a message sent just before the window opens another chat", () => {
             expect(await store.set(sendWSMessageAtom, "my draft")).toBe(false);
             expect(connectMock).not.toHaveBeenCalled();
             expect(store.get(currentMessageContentAtom)).toBe("next question\n\nmy draft");
-            expect(store.get(popupMessagesAtom)[0]).toMatchObject({ title: "Message not sent", text: "Your message is back in the message box." });
+            expect(store.get(popupMessagesAtom)[0]).toMatchObject({ title: "Message not sent", text: "Your unsent message was added to your draft. Review it before sending." });
         });
     });
 
@@ -1061,7 +1061,7 @@ describe("a message sent just before the window opens another chat", () => {
 
     it("says the message is back when it joined text typed meanwhile, also when its refusal said why", async () => {
         const { sendFromTicket, captureSend } = await import("../../../react/atoms/agentRunAtoms");
-        const capacity = vi.spyOn(shownSession().hooks!, "capacityRefusal").mockReturnValue({ title: "Too many chats are responding", text: "Another chat is responding." });
+        const capacity = vi.spyOn(shownSession().hooks!, "capacityRefusal").mockReturnValue({ title: "Chat limit reached", text: "Another chat is responding." });
         onTestFinished(() => { capacity.mockRestore(); });
         store.set(currentMessageContentAtom, "my draft");
         const ticket = captureSend(store.get, "my draft");
@@ -1072,7 +1072,7 @@ describe("a message sent just before the window opens another chat", () => {
         });
         expect(sent).toBe(false);
         expect(store.get(currentMessageContentAtom)).toBe("next question\n\nmy draft");
-        expect(store.get(popupMessagesAtom).map((popup) => popup.title)).toEqual(expect.arrayContaining(["Too many chats are responding", "Message not sent"]));
+        expect(store.get(popupMessagesAtom).map((popup) => popup.title)).toEqual(expect.arrayContaining(["Chat limit reached", "Message not sent"]));
     });
 
     it("stops exactly the run of its message once installed, whatever run the Stop button showed", async () => {
