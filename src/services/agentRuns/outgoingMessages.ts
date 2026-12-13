@@ -496,7 +496,9 @@ export class OutgoingMessages {
         const result: NotInstalled = { inMessageBox: false, refused: false };
         if (message?.phase === 'preparing') {
             result.refused = message.refusal !== null;
-            result.inMessageBox = inMessageBox && !chatGoing(chat.session, message.chat.threadId);
+            // A late callback can still claim the box after its window closed
+            // while a busy session was waiting to return the draft.
+            result.inMessageBox = message.windowId !== null && inMessageBox && !chatGoing(chat.session, message.chat.threadId);
             if (result.inMessageBox) this.records.delete(token);
             else void this.giveBack(message, !silent, message.refusal);
         }

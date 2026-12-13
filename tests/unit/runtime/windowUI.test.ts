@@ -134,6 +134,32 @@ describe('mount teardown', () => {
         expect(dispose).toHaveBeenCalledOnce();
     });
 
+    it('drops the window viewer before disposing a renderer that failed to mount', async () => {
+        const { BeaverUIFactory } = await import('../../../src/ui/ui');
+        const instance = new BeaverInstance();
+        const detachWindow = vi.fn();
+        const failure = new Error('mount failed');
+        const logError = vi.fn();
+        Zotero.logError = logError;
+        (Zotero as any).Beaver = { runtime: instance, agentRuns: { detachWindow } };
+        const win = makeWindow();
+        const runtime = instance.attachWindow(win);
+        BeaverUIFactory.registerChatPanel(win as any);
+        const disposeRuntime = vi.fn();
+        (win as any).BeaverReact = {
+            initializeRuntime: vi.fn(),
+            renderSidebar: vi.fn(),
+            renderGlobalInitializer: () => { throw failure; },
+            unmountFromElement: vi.fn(),
+            disposeRuntime,
+        };
+        win.document.querySelector('script')!.dispatchEvent(new win.Event('load'));
+        expect(logError).toHaveBeenCalledWith(failure);
+        expect(detachWindow).toHaveBeenCalledWith(runtime.id);
+        expect(detachWindow).toHaveBeenCalledBefore(disposeRuntime);
+        expect(instance.getWindow(win)).toBeUndefined();
+    });
+
     it('ignores a late bundle load after its window was detached', async () => {
         const { BeaverUIFactory } = await import('../../../src/ui/ui');
         const instance = new BeaverInstance();

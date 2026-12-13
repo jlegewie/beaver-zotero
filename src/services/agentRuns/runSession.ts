@@ -213,10 +213,15 @@ export class RunSession {
 let installedPort: SessionPort | null = null;
 
 /** Make `port` the session window code in this realm talks to. Returns the port it replaces. */
-export function installSessionPort(port: SessionPort): SessionPort | null {
+export function installSessionPort(port: SessionPort | null): SessionPort | null {
     const previous = installedPort;
     installedPort = port;
     return previous;
+}
+
+/** Late window callbacks can outlive the renderer's session. */
+export function tryGetSessionPort(): SessionPort | null {
+    return installedPort;
 }
 
 /** The port of the session this realm's window code talks to. */
