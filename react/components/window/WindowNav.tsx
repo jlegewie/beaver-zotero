@@ -4,6 +4,7 @@ import { newThreadAtom } from '../../atoms/threads';
 import { userAtom } from '../../atoms/auth';
 import { creditPlanAtom, hasCreditPlanAtom } from '../../atoms/profile';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
+import { useEventSubscription } from '../../hooks/useEventSubscription';
 import { useThreadHistory } from '../../hooks/useThreadHistory';
 import { useThreadHistoryScroll } from '../../hooks/useThreadHistoryScroll';
 import { useAccountMenuItems } from '../ui/buttons/UserAccountMenuButton';
@@ -48,6 +49,10 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
         enabled: historyKind.kind === 'chats' ? true : 'narrowed',
     });
     const { searchQuery, setSearchQuery } = history;
+    useEventSubscription('showAllChats', () => {
+        setSearchQuery('');
+        setFilter(null);
+    }, [setSearchQuery]);
     const { hasTables, tables, combined, tabKind, selectTab, showChats, showTables } =
         useHistoryListMode(!!searchQuery.trim() || !!filter, historyKind);
     // Paging follows the chats list.

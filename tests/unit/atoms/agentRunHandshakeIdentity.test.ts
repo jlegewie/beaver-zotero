@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chatStore } from '../../helpers/localRunSession';
 
 // agentRunAtoms.ts transitively imports the WS transport layer. Mock it wholesale
 // (rather than pulling in agentDataProvider's handler graph) since this test only
@@ -18,7 +19,7 @@ const { connectMock, resolveClientIdentityMock } = vi.hoisted(() => ({
     resolveClientIdentityMock: vi.fn(),
 }));
 vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentService: { connect: connectMock, close: vi.fn(), cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
+    agentService: { connect: connectMock, close: vi.fn(), cancelHandoff: () => null, isReattaching: () => false },
     AgentConnectionError: class AgentConnectionError extends Error {},
 }));
 vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
@@ -58,7 +59,6 @@ import { store } from '../../../react/store';
 import { isWSChatPendingAtom, sendWSMessageAtom } from '../../../react/atoms/agentRunAtoms';
 import { sessionAtom } from '../../../react/atoms/auth';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
-import { chatStore } from '../../helpers/runSession';
 
 describe('sendWSMessageAtom connect() identity', () => {
     beforeEach(() => {
@@ -134,7 +134,7 @@ describe('preferred language on the chat request', () => {
     it('keeps it off the run shown in the chat', async () => {
         (Zotero as any).locale = 'de';
         await store.set(sendWSMessageAtom, 'hello');
-        expect(store.get(activeRunAtom)!.user_prompt).not.toHaveProperty('action_language');
+        expect(chatStore().get(activeRunAtom)!.user_prompt).not.toHaveProperty('action_language');
     });
 
     it('passes the reader_explain origin through to the request', async () => {

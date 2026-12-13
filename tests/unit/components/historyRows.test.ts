@@ -8,6 +8,10 @@ import { act } from 'react';
 
 const mocks = vi.hoisted(() => ({
     details: null as any,
+    loadThread: vi.fn(),
+    current: null as string | null,
+    unavailable: vi.fn(),
+    deleted: [] as string[],
     confirm: vi.fn(),
     deleteTable: vi.fn(),
     showTableInLibrary: vi.fn(),
@@ -19,18 +23,23 @@ const mocks = vi.hoisted(() => ({
     isMac: true,
     logError: vi.fn(),
     Prompt: { confirm: mocks.confirm, BUTTON_TITLE_CANCEL: 1 },
-    Beaver: { presence: { getSnapshot: () => ({ deleted: [] }) } },
+    Beaver: { presence: { getSnapshot: () => ({ deleted: mocks.deleted }) } },
 };
 
-vi.mock('jotai', () => ({
-    atom: () => ({}),
-    useAtomValue: () => null,
-    useSetAtom: () => vi.fn(),
-}));
+vi.mock('jotai', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('jotai')>();
+    const store = actual.createStore();
+    return {
+        ...actual,
+        useAtomValue: (atom: any) => typeof atom?.read === 'function' ? store.get(atom) : null,
+        useSetAtom: () => mocks.loadThread,
+        useStore: () => ({ get: () => mocks.current }),
+    };
+});
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
 vi.mock('../../../src/ui/ui', () => ({ BeaverUIFactory: { commandBeaverWindow: vi.fn() } }));
 vi.mock('../../../react/utils/clipboard', () => ({ copyToClipboard: vi.fn() }));
-vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
+vi.mock('../../../react/atoms/auth', async () => ({ userAtom: (await import('jotai')).atom({ id: 'user-1' }) }));
 vi.mock('../../../react/atoms/threads', () => ({ loadThreadAtom: {} }));
 vi.mock('@beaver/agent-core/run-state/atoms', () => ({ currentThreadIdAtom: {} }));
 vi.mock('../../../react/runtime/threadProjection', () => ({ threadPresenceAtom: {} }));
@@ -39,7 +48,7 @@ vi.mock('../../../react/hooks/useTableList', () => ({ useTableDetails: () => moc
 vi.mock('../../../react/components/tables/TableFillControl', () => ({ useTableFillJob: () => null }));
 vi.mock('../../../react/components/tables/tableWindowActions', () => ({ showTableInLibrary: mocks.showTableInLibrary }));
 vi.mock('../../../react/host/zotero/tables', () => ({ openTableForUser: mocks.openTableForUser }));
-vi.mock('../../../react/host/zotero/sourceActions', () => ({ notifyTableChatUnavailable: vi.fn() }));
+vi.mock('../../../react/host/zotero/sourceActions', () => ({ notifyTableChatUnavailable: mocks.unavailable }));
 vi.mock('../../../src/services/artifacts/tableStore', () => ({ deleteTable: mocks.deleteTable }));
 vi.mock('../../../src/runtime/navigation', () => ({ isMainWindow: () => false }));
 vi.mock('../../../src/ui/tableDocumentActions', () => ({ tableActionErrorMessage: (error: any) => String(error?.message ?? error) }));
@@ -92,7 +101,11 @@ const clickMenuItem = (label: string) => {
     act(() => container.querySelector<HTMLElement>(`[role="menu"] [aria-label="${label}"]`)!.click());
 };
 
-beforeEach(() => { mocks.details = null; });
+beforeEach(() => {
+    mocks.details = null;
+    mocks.current = null;
+    mocks.deleted = [];
+});
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
 
 describe('ChatHistoryRow', () => {
@@ -155,6 +168,30 @@ describe('ChatHistoryRow', () => {
 
 describe('TableHistoryRow', () => {
     const entry = { libraryID: 1, key: 'TABLE1', itemID: 7, title: 'Knee OA trajectories', modified: Date.now(), fileModified: Date.now() };
+
+    it.each([
+        ['loaded', true, null, true],
+        ['retry', false, 'thread-9', true],
+        ['declined', false, null, false],
+        ['other chat failed', false, 'other', false],
+        ['deleted', false, null, true],
+        ['identity failed', false, null, true],
+    ] as const)('handles Open original chat from the overlay (%s)', async (scenario, loaded, shownId, closes) => {
+        const onDone = vi.fn();
+        mocks.details = { available: true, rows: 3, threadId: 'thread-9' };
+        mocks.loadThread.mockImplementationOnce(async ({ onIdentityError }) => {
+            mocks.current = shownId;
+            if (scenario === 'identity failed') onIdentityError();
+            if (scenario === 'deleted') mocks.deleted.push('thread-9');
+            return loaded;
+        });
+        mount(React.createElement(TableHistoryRow, { entry, density: 'detailed', actions: 'inline', onDone }));
+        await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open original chat"]')!.click());
+        expect(mocks.loadThread).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'thread-9' }));
+        expect(onDone).toHaveBeenCalledTimes(closes ? 1 : 0);
+        if (scenario === 'identity failed') expect(mocks.unavailable).toHaveBeenCalledWith('load');
+        else expect(mocks.unavailable).toHaveBeenCalledTimes(scenario === 'deleted' ? 1 : 0);
+    });
 
     it('offers the table menu, with the chat that made it only when there is one', () => {
         mount(React.createElement(TableHistoryRow, { entry, density: 'compact' }));

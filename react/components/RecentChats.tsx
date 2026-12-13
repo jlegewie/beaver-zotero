@@ -10,7 +10,9 @@ import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { isThreadInstanceMismatch } from '../../src/services/threads/threadMatches';
 import { useChatRowActions } from '../hooks/useThreadHistory';
 import ChatHistoryRow from './history/ChatHistoryRow';
-import { currentZoteroInstanceRef } from '../../src/utils/zoteroUtils';
+import { useChatAttention, useZoteroInstanceRef } from '../hooks/useChatAttention';
+import { withActiveChats } from '../atoms/runActivity';
+import type { ThreadData } from '../atoms/threads';
 import { libraryRefForLibraryID } from '../../src/utils/libraryIdentity';
 import { getReaderOrNoteContextItem } from '../utils/zoteroTabContext';
 import { buildThreadItemFilter } from '../utils/threadItemFilter';
@@ -54,15 +56,17 @@ const RecentChats: React.FC = () => {
         () => (lookup ? { libraryId: lookup.libraryId, keys: lookup.zoteroKeys } : null),
         [lookup],
     );
-    const instance = currentZoteroInstanceRef();
-    const scope = useMemo(() => instance ?? undefined, [instance?.zoteroUserId, instance?.zoteroLocalId]);
+    const scope = useZoteroInstanceRef() ?? undefined;
+    const attention = useChatAttention();
     const pageKey = threadViewKey({ userId: user?.id ?? '', showAll: false, scope });
     const itemKey = filter ? threadViewKey({ userId: user?.id ?? '', showAll: false, filter }) : null;
     const itemView = itemKey ? views.get(itemKey) ?? EMPTY_THREAD_VIEW : EMPTY_THREAD_VIEW;
-    const itemRows = resolveThreadView(itemView, entities).filter(thread => !isThreadInstanceMismatch(scope ?? null, thread));
+    const inScope = (thread: ThreadData) => !isThreadInstanceMismatch(scope ?? null, thread);
+    const itemRows = resolveThreadView(itemView, entities).filter(inScope);
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
     const activeView = useItems ? itemView : views.get(pageKey) ?? EMPTY_THREAD_VIEW;
-    const threads = (useItems ? itemRows : resolveThreadView(activeView, entities)).slice(0, MAX_RECENT);
+    const active = [...attention.needsInput, ...attention.responding].filter(inScope);
+    const threads = (useItems ? itemRows : withActiveChats(resolveThreadView(activeView, entities), active)).slice(0, MAX_RECENT);
     /** What the open tab is, when its chats or tables could be listed: the rows say whether they are its own. */
     const contextNoun: ContextNoun | null = !ctx ? null : ctx.source === 'reader' ? 'file' : ctx.source;
     const fetchError = activeView.error;

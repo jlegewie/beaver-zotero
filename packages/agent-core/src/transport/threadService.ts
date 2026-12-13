@@ -169,6 +169,13 @@ const TRUNCATE_TIMEOUT_MS = 15000;
  */
 const PIN_TIMEOUT_MS = 15000;
 
+/**
+ * Rename and delete hold the chat's queue of metadata writes, and a delete
+ * also its deletion reservation, until they settle: a connection that never
+ * answers would leave the chat undeletable and refuse sends into it.
+ */
+const THREAD_WRITE_TIMEOUT_MS = 20000;
+
 /** Leave enough room inside PIN_LOCK_TTL_MS for an ambiguous PATCH to be read back. */
 export const PIN_RECONCILE_TIMEOUT_MS = 10000;
 
@@ -208,7 +215,7 @@ export class ThreadService extends ApiService {
      * @returns Promise with the updated thread data
      */
     async renameThread(threadId: string, newName: string): Promise<ThreadModel> {
-        return this.patch<ThreadModel>(`/api/v1/threads/${threadId}/rename`, { new_name: newName });
+        return this.patch<ThreadModel>(`/api/v1/threads/${threadId}/rename`, { new_name: newName }, { timeoutMs: THREAD_WRITE_TIMEOUT_MS });
     }
 
     /**
@@ -217,7 +224,7 @@ export class ThreadService extends ApiService {
      * @returns Promise that resolves when the thread is deleted
      */
     async deleteThread(threadId: string): Promise<void> {
-        return this.delete(`/api/v1/threads/${threadId}`);
+        return this.delete(`/api/v1/threads/${threadId}`, { timeoutMs: THREAD_WRITE_TIMEOUT_MS });
     }
 
     /**

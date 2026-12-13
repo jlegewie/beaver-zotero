@@ -82,7 +82,7 @@ import {
     sendBatchApprovalResponseAtom,
 } from '../../../react/atoms/agentRunAtoms';
 import { store } from '../../../react/store';
-import { installWindowStoreRunSession } from '../../helpers/windowRunSession';
+import { openChatSession } from '../../helpers/windowRunSession';
 
 class MockWebSocket {
     static CONNECTING = 0;
@@ -359,8 +359,7 @@ describe('AgentService batch approval transport', () => {
 
 describe('pendingBatchApprovals atoms', () => {
     it('adds a pending approval keyed by approvalId', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         store.set(addPendingBatchApprovalAtom, approvalEvent());
 
         const map = store.get(pendingBatchApprovalsAtom);
@@ -386,8 +385,7 @@ describe('pendingBatchApprovals atoms', () => {
     });
 
     it('removes a pending approval by id (the stale-notice path)', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         store.set(addPendingBatchApprovalAtom, approvalEvent());
         store.set(addPendingBatchApprovalAtom, approvalEvent({ approval_id: 'appr-2' }));
 
@@ -399,8 +397,7 @@ describe('pendingBatchApprovals atoms', () => {
     });
 
     it('remove is a no-op for an unknown approvalId', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         store.set(addPendingBatchApprovalAtom, approvalEvent());
         const before = store.get(pendingBatchApprovalsAtom);
 
@@ -411,8 +408,7 @@ describe('pendingBatchApprovals atoms', () => {
     });
 
     it('clears all pending approvals (run end / disconnect / thread switch)', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         store.set(addPendingBatchApprovalAtom, approvalEvent());
         store.set(addPendingBatchApprovalAtom, approvalEvent({ approval_id: 'appr-2' }));
 
@@ -428,8 +424,7 @@ describe('sendBatchApprovalResponseAtom', () => {
     });
 
     it('sends the decision and retires the card', () => {
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         const send = vi.spyOn(agentService, 'sendBatchApprovalResponse').mockReturnValue(true);
         store.set(addPendingBatchApprovalAtom, approvalEvent());
 
@@ -447,8 +442,7 @@ describe('sendBatchApprovalResponseAtom', () => {
     it('retires the card even when the decision never left the client', () => {
         // The run can no longer be told, so keeping the card up would strand the
         // user on a card that can never be answered.
-        const store = createStore();
-        installWindowStoreRunSession(store);
+        const store = openChatSession().store;
         vi.spyOn(agentService, 'sendBatchApprovalResponse').mockReturnValue(false);
         store.set(addPendingBatchApprovalAtom, approvalEvent());
 
@@ -479,11 +473,14 @@ function toolReturnEvent(toolCallId: string): WSToolReturnEvent {
 }
 
 describe('batch approval WebSocket callbacks', () => {
+    let store: ReturnType<typeof createStore>;
+
     let callbacks: ReturnType<typeof createWSCallbacks>;
 
     beforeEach(() => {
-        installWindowStoreRunSession(store);
-        callbacks = createWSCallbacks(store.set);
+        const session = openChatSession();
+        store = session.store;
+        callbacks = createWSCallbacks(store.set, session);
         store.set(clearAllPendingBatchApprovalsAtom);
     });
 
@@ -537,8 +534,10 @@ describe('batch approval WebSocket callbacks', () => {
 });
 
 describe('stopping a run with a batch approval pending', () => {
+    let store: ReturnType<typeof createStore>;
+
     beforeEach(() => {
-        installWindowStoreRunSession(store);
+        store = openChatSession().store;
     });
 
     afterEach(() => {
@@ -560,8 +559,10 @@ describe('stopping a run with a batch approval pending', () => {
 });
 
 describe('run-lifecycle clear sites', () => {
+    let store: ReturnType<typeof createStore>;
+
     beforeEach(() => {
-        installWindowStoreRunSession(store);
+        store = openChatSession().store;
         store.set(clearAllPendingBatchApprovalsAtom);
     });
 

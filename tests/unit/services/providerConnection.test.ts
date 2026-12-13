@@ -5,19 +5,10 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
     getWSAuthToken: vi.fn().mockResolvedValue('token'),
 }));
 // Busy context resolves to `{}` by default (no provider registered in this
-// test environment), so it needs no mock. The sync-pause resume seam does
-// need a mock, since asserting on it is the point of the tests below.
-vi.mock('@beaver/agent-core/transport/agentDataDispatch', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@beaver/agent-core/transport/agentDataDispatch')>();
-    return {
-        ...actual,
-        notifySyncPauseOwnerSettled: vi.fn(),
-    };
-});
+// test environment), so it needs no mock.
 
 import { ProviderConnection } from '@beaver/agent-core/transport/providerConnection';
 import { setTransportConfig } from '@beaver/agent-core/transport/config';
-import { notifySyncPauseOwnerSettled } from '@beaver/agent-core/transport/agentDataDispatch';
 import { setClientIdentityProvider } from '@beaver/agent-core/transport/clientIdentity';
 import type { ClientIdentity } from '@beaver/agent-core/transport/clientIdentity';
 
@@ -110,7 +101,7 @@ describe('ProviderConnection', () => {
         expect((conn as any).getWebSocketUrl()).toBe('wss://api.example.com/api/v1/agents/beaver/provider');
     });
 
-    it('schedules sync resume with the mutating entry owner after a provider action settles', async () => {
+    it('answers a serialized provider action once it settles', async () => {
         const dataProvider = {
             agent_action_execute: {
                 handle: vi.fn().mockResolvedValue({
@@ -120,7 +111,6 @@ describe('ProviderConnection', () => {
                 }),
                 errorResponse: vi.fn(),
                 serialize: true,
-                syncPauseOwner: 'custom-owner',
             },
         };
         const conn = new ProviderConnection('https://api.example.com', dataProvider);
@@ -132,7 +122,6 @@ describe('ProviderConnection', () => {
         });
 
         expect(dataProvider.agent_action_execute.handle).toHaveBeenCalledTimes(1);
-        expect(notifySyncPauseOwnerSettled).toHaveBeenCalledWith('custom-owner');
         expect(JSON.parse(sent[0])).toMatchObject({
             type: 'agent_action_execute_response',
             request_id: 'req-1',
@@ -140,7 +129,7 @@ describe('ProviderConnection', () => {
         });
     });
 
-    it('does not schedule sync resume for non-mutating provider requests', async () => {
+    it('answers a provider request that is not serialized', async () => {
         const dataProvider = {
             list_items_request: {
                 handle: vi.fn().mockResolvedValue({
@@ -162,7 +151,6 @@ describe('ProviderConnection', () => {
         await Promise.resolve();
 
         expect(dataProvider.list_items_request.handle).toHaveBeenCalledTimes(1);
-        expect(notifySyncPauseOwnerSettled).not.toHaveBeenCalled();
         expect(JSON.parse(sent[0])).toMatchObject({
             type: 'list_items',
             request_id: 'req-1',

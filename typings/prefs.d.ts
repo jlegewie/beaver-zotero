@@ -29,7 +29,6 @@ declare namespace _ZoteroTypes {
       "debugImeTrace": boolean;
       "accessRemoteFiles": boolean;
       "dataProviderEnabled": boolean;
-      "autoApplyAnnotations": boolean;
       "autoImportItems": boolean;
       "confirmExtractionCosts": boolean;
       "confirmExternalSearchCosts": boolean;
@@ -81,6 +80,8 @@ declare namespace _ZoteroTypes {
       "onboardingSignInTextShown": boolean;
       "tableNoCreditsNoticeDismissed": boolean;
       "interruptedThread": string;
+      "unseenChats": string;
+      "unrecordedResults": string;
       "beaverTabsToRestore": string;
       "tableWindowsToRestore": string;
       "threadsClaimKey": string;

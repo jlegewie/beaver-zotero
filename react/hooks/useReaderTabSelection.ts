@@ -24,12 +24,7 @@ import { wasWrittenByBeaver } from '../../src/services/annotations/beaverAnnotat
 import { getItemValidationAtom, isRejectedItemValidation } from '../atoms/itemValidation';
 import type { CreatedAnnotationResult } from '@beaver/agent-core/types/agentActions/createAnnotations';
 import { isActiveReaderTabType } from '../utils/zoteroTabTypes';
-
-/**
- * Module-level variable to track the Zotero notifier observer ID.
- * This persists across hot-reloads to ensure proper cleanup.
- */
-let moduleReaderTabNotifierId: string | null = null;
+import { registerWindowNotifierObserver } from '../utils/windowNotifierObserver';
 
 /**
  * Resolve the reader instance for a freshly selected tab.
@@ -519,22 +514,10 @@ export function useReaderTabSelection() {
             }
         };
 
-        // Unregister any existing observer before registering a new one
-        // This handles hot-reload scenarios where cleanup may not have run
-        if (moduleReaderTabNotifierId) {
-            try {
-                Zotero.Notifier.unregisterObserver(moduleReaderTabNotifierId);
-                logger("useReaderTabSelection: Unregistered stale observer before re-registering", 4);
-            } catch (e) {
-                // Ignore errors if observer was already unregistered
-            }
-            moduleReaderTabNotifierId = null;
-        }
-
         logger("useReaderTabSelection: Registering tab selection observer");
-
-        const myObserverId = Zotero.Notifier.registerObserver(readerObserver, ['tab', 'item'], 'beaver-readerSidebarTabObserver');
-        moduleReaderTabNotifierId = myObserverId;
+        // Each mount unregisters its own observer; the window's detach does
+        // it too, should this cleanup never run.
+        const unregisterObserver = registerWindowNotifierObserver(readerObserver, ['tab', 'item'], 'beaver-readerSidebarTabObserver');
 
         // Cleanup function on unmount
         return () => {
@@ -547,15 +530,8 @@ export function useReaderTabSelection() {
             const readerToClean = detachActiveReader();
             clearReaderAttachment();
 
-            if (moduleReaderTabNotifierId && moduleReaderTabNotifierId === myObserverId) {
-                logger("useReaderTabSelection: Unregistering tab observer.");
-                try {
-                    Zotero.Notifier.unregisterObserver(myObserverId);
-                } catch (e) {
-                    logger(`useReaderTabSelection: Error during unregisterObserver: ${e}`);
-                }
-                moduleReaderTabNotifierId = null;
-            }
+            logger("useReaderTabSelection: Unregistering tab observer.");
+            unregisterObserver();
 
             // Clean up any remaining temporary annotations on unmount
             BeaverTemporaryAnnotations.cleanupAll(readerToClean as ZoteroReader).catch(error => {

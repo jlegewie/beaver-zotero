@@ -27,7 +27,9 @@ import { createZToolkit } from "./utils/ztoolkit";
 class Addon {
     public localEndpoints?: import("./services/instanceLocalEndpoints").InstanceLocalEndpoints;
     public threads = new ThreadRepository();
-    public presence = new ThreadPresence();
+    // A run session's holders and owners end with the session, which the
+    // registry knows: neither service keeps a record of each ended session.
+    public presence = new ThreadPresence((holder) => this.agentRuns?.ownerEnded(holder) ?? false);
     public documents?: import("./services/instanceDocuments").InstanceDocuments;
     public background?: import("./services/instanceBackground").InstanceBackground;
     public backgroundTasks = createBackgroundTaskSource();
@@ -47,6 +49,7 @@ class Addon {
             this.notePreviews.setMutationActive(false);
             this.syncPause.scheduleResumeAfterRun(token);
         },
+        (owner) => this.agentRuns?.ownerEnded(owner) ?? false,
     );
     public libraryOperations = new LibraryOperations();
     public deferredCommits = new DeferredCommits();

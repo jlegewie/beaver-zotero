@@ -23,17 +23,3 @@ export async function createZoteroItem(reference: Parameters<typeof itemImport.c
     const resolved = await resolveOptions(options);
     return runWindowOperation('createZoteroItem', [reference, resolved], owner);
 }
-
-export async function applyCreateItemData(data: Parameters<typeof itemImport.applyCreateItemData>[0], options?: itemImport.ImportItemOptions) {
-    const owner = captureWindowMutationOptions();
-    const resolved = await resolveOptions(options);
-    return runWindowOperation('applyCreateItemData', [data, resolved], owner);
-}
-
-export async function applyCreateItem(action: Parameters<typeof itemImport.applyCreateItem>[0]) {
-    return applyCreateItemData(action.proposed_data);
-}
-
-export function deleteAddedItem(...args: Parameters<typeof itemImport.deleteAddedItem>) {
-    return runWindowOperation('deleteAddedItem', args);
-}

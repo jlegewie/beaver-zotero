@@ -73,6 +73,13 @@ export interface CreateItemResultData {
     attachment_status: AttachmentStatus;
     attachment_key?: string;          // library_id-zotero_key of the PDF once available
     attachment_resolved_at?: string;  // ISO 8601 timestamp, populated when status becomes terminal
+
+    /**
+     * The item was already in the library and the action took it as its
+     * result; nothing was created, so an undo never erases it
+     * (`isLinkedCreateItemResult`).
+     */
+    linked?: boolean;
 }
 
 export type CreateItemProposedAction = ProposedAction & {

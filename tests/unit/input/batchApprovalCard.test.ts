@@ -607,7 +607,7 @@ describe('BatchApprovalCard while the run reconnects', () => {
         findOne(tree, byAriaLabel('Approve batch job')).props.onClick();
         expect(onSubmit).not.toHaveBeenCalled();
 
-        const stop = findOne(tree, byAriaLabel('Stop generating'));
+        const stop = findOne(tree, byAriaLabel('Stop response'));
         expect(stop.props.disabled).toBeFalsy();
         stop.props.onClick();
         expect(onStop).toHaveBeenCalledTimes(1);
@@ -616,6 +616,6 @@ describe('BatchApprovalCard while the run reconnects', () => {
     it('offers no Stop while both answers are available', () => {
         const tree = renderHeld(vi.fn(), vi.fn(), false);
 
-        expect(findAll(tree, byAriaLabel('Stop generating'))).toHaveLength(0);
+        expect(findAll(tree, byAriaLabel('Stop response'))).toHaveLength(0);
     });
 });

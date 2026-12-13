@@ -8,6 +8,7 @@ import { useIsOpenParkedCard } from '../../hooks/useIsOpenParkedCard';
 import BatchApprovalCard from '@beaver/agent-ui/chat/BatchApprovalCard';
 import { RECONNECT_HELD_CAPTION } from '@beaver/agent-core/transport/connectionFailure';
 import { useRunReconnectShown } from '../../hooks/useVisibleReconnect';
+import type { SessionPort } from '../../../src/services/agentRuns/sessionPort';
 
 interface BatchApprovalPanelProps {
     approval: PendingBatchApproval;
@@ -17,19 +18,26 @@ interface BatchApprovalPanelProps {
  * Sends a batch approval decision over the run's connection, correlated on
  * the approval id. Shared by every surface that draws the card — this panel
  * and the closed-sidebar status popup — so the wire binding exists once.
- * A no-op without an id, for a surface whose card may not be up.
+ * A no-op without an id, for a surface whose card may not be up. `port`
+ * names the chat's session at the click (the popup's card of another chat);
+ * without it, the decision goes to the chat the window shows.
  */
-export function useBatchApprovalSubmit(approvalId: string | null): (decision: BatchApprovalDecision) => void {
+export function useBatchApprovalSubmit(
+    approvalId: string | null,
+    port?: () => SessionPort | null,
+): (decision: BatchApprovalDecision) => void {
     const sendResponse = useSetAtom(sendBatchApprovalResponseAtom);
     return useCallback((decision: BatchApprovalDecision) => {
         if (!approvalId) return;
-        sendResponse({
+        const response = {
             approvalId,
             approved: decision.approved,
             mode: decision.mode,
             userInstructions: decision.user_instructions,
-        });
-    }, [sendResponse, approvalId]);
+        };
+        if (port) port()?.set('sendBatchApprovalResponse', response);
+        else sendResponse(response);
+    }, [sendResponse, approvalId, port]);
 }
 
 /**

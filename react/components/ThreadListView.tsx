@@ -66,7 +66,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow = false }) => 
         view,
         instanceRef,
         rows,
-        visibleRows,
+        pinnedThreads,
         groups,
     } = history;
 
@@ -115,7 +115,7 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow = false }) => 
     );
 
     const displayedCount = groups.reduce((n, group) => n + group.threads.length, 0);
-    const hasVisibleRows = visibleRows.length > 0;
+    const hasVisibleRows = groups.length > 0 || pinnedThreads.length > 0;
 
     // Threads hidden by instance scoping: exact client-side count when
     // item-filtered, the backend-reported count otherwise. Only a scoped first

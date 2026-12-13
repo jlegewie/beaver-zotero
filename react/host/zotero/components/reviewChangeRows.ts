@@ -1,4 +1,4 @@
-import { isUnconfirmedAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isUnconfirmedAction, isUndoable, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { textAnnotationStyle } from '@beaver/agent-core/types/agentActions/createAnnotations';
 import { getActionToolGroup } from '../../../../src/services/agentRuns/runApprovalPolicy';
 import { isStaleProposal } from '../../../../src/services/manualActions/staleProposal';
@@ -104,8 +104,7 @@ export function getExportNoteTarget(row: ReviewRow): OpenNoteTarget | null {
 
 /** The note a `create_note` action's Export reads; see `getExportNoteTarget`. */
 export function getCreatedNoteExportTarget(action: AgentAction): OpenNoteTarget | null {
-    return createdNoteTarget(action, candidate => candidate.status === 'applied'
-        || (candidate.status === 'error' && candidate.result_data != null));
+    return createdNoteTarget(action, isUndoable);
 }
 
 function createdNoteTarget(action: AgentAction, hasNote: (action: AgentAction) => boolean): OpenNoteTarget | null {
@@ -154,8 +153,7 @@ function countNoteEdits(action: AgentAction): { applied: number; pending: number
     const isBatch = action.action_type === 'edit_note_batch';
     const proposed = isBatch ? Math.max((action.proposed_data as any)?.edits?.length ?? 0, 1) : 1;
     if (action.status === 'pending') return { applied: 0, pending: proposed };
-    const inEffect = action.status === 'applied' || (action.status === 'error' && action.result_data != null);
-    if (!inEffect) return { applied: 0, pending: 0 };
+    if (!isUndoable(action)) return { applied: 0, pending: 0 };
     const applied = isBatch ? (action.result_data as any)?.applied?.length ?? proposed : 1;
     return { applied, pending: 0 };
 }
@@ -595,7 +593,7 @@ export function getChangesCardHeading(rows: ReviewRow[]): { lead: string; trail?
     // rest, one without a result never landed, so the change is not in the
     // library; one with a result is in it, either because an undo failed or
     // because an apply succeeded and only its acknowledgement failed (see
-    // `hasFailedUndo`). The copy must not name the failed operation, since the
+    // `errorKeepsChange`). The copy must not name the failed operation, since the
     // record cannot tell those two apart — only that the change is applied and
     // something went wrong. Reporting them under one word would misstate what
     // the library holds, and none is counted among the clean applies.

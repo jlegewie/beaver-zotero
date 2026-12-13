@@ -10,7 +10,8 @@
  * Citation-derived actions carry no item yet (`pending_resolution`): they are
  * resolved here, at the user's click, and fail with `already_in_library` if
  * the work is already there — nothing is adopted, so undo can never erase a
- * pre-existing item. An external record among them is first prepared afresh
+ * pre-existing item. A resolved proposal is checked again before it is
+ * written, since the work may have been added after it was proposed. An external record among them is first prepared afresh
  * by the backend (`importProposals`); if that fails, the import fails.
  *
  * Files a proposal names (`attachments`) are attached in order
@@ -42,7 +43,7 @@ import { assertLibraryWritable, recheckExistingCollections } from '../collection
 import { coordinateLibraryMutation } from '../libraryMutations';
 import { runCommittedTransaction } from '../committedTransaction';
 import { isPdfDocument } from '../../utils/attachmentFiles';
-import { WEB_CONTENT_ITEM_TYPES } from './duplicates';
+import { findExistingItems, WEB_CONTENT_ITEM_TYPES } from './duplicates';
 import { ImportItemError } from './errors';
 import { filterPdfAttachments, schedulePdfFetchTask } from './pdfFetch';
 import { scheduleAttachInOrderTask } from './attachInOrder';
@@ -512,15 +513,35 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
         json = plan.item;
     }
     let snapshotUrl = plan.snapshot_url;
+    let resolvedNow = false;
     let pdfCandidates = plan.pdf_candidates;
     if (!json && plan.pending_resolution) {
         const resolved = await track(options.timing, 'resolve_ms', () => resolvePending(plan, libraryID, options.threadId));
+        resolvedNow = true;
         json = resolved.item;
         method = resolved.method;
         warnings = resolved.warnings;
         snapshotUrl = resolved.snapshot_url;
         // Translator PDF links first, then the record's candidates.
         pdfCandidates = mergePdfCandidates(translatorPdfCandidates(resolved.attachment_urls), plan.pdf_candidates);
+    }
+
+    // A proposal was checked for duplicates when it was made, but the work may
+    // have been added since (by the user, or by an earlier import). Resolution
+    // just checked a citation.
+    if (json && !resolvedNow) {
+        const existing = (await findExistingItems([{ key: 'item', json }], libraryID)).get('item');
+        // A match from a library excluded during the check must not be reported.
+        assertWriteAccess(libraryID);
+        if (existing) {
+            throw new ImportItemError('already_in_library', 'This work is already in your library.', {
+                existing_item: {
+                    library_id: existing.library_id,
+                    zotero_key: existing.zotero_key,
+                    ...(existing.library_ref ? { library_ref: existing.library_ref } : {}),
+                },
+            });
+        }
     }
 
     options.assertCurrent?.();

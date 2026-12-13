@@ -11,18 +11,18 @@ import {
     reattachResolutionAtom,
     runReplacementNotesAtom,
 } from "@beaver/agent-core/run-state/runResolution";
-import { threadNavigationSeqAtom } from "../atoms/threads";
+import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 import { accountGenerationAtom } from "../atoms/profile";
 import { store } from "../store";
 import type { WindowRuntime } from "../../src/runtime/instance";
 import { getSessionPort } from "../../src/services/agentRuns/runSession";
+import { beginAgentActionsReadAtom } from "../../src/services/agentRuns/chatAgentActions";
 import { runSessionStore } from "./runSessionStore";
 import {
     admissionUnreachableThreadAtom,
-    currentReason,
     readAdmission,
     serverThreadBlockedAtom,
-    setAdmission,
+    updateActiveAdmissionAtom,
     threadAdmissionAtom,
     threadConflictAtom,
     type AdmissionSnapshot,
@@ -128,21 +128,14 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
                 // Poll the cheap activity read, and load the history only
                 // once the server no longer reports the thread active.
                 if (!getSessionPort().hasWriter() && id) {
+                    const ticket = runSessionStore().set(beginAgentActionsReadAtom);
                     const snapshot = await readAdmission(id, POLL_TIMEOUT_MS);
                     const port = getSessionPort();
                     const chat = runSessionStore();
                     if (current() && !port.hasWriter()) {
-                        if (snapshot.activity.state === "active")
-                            setAdmission(
-                                chat.set,
-                                id,
-                                snapshot.tailRunId,
-                                snapshot.activity,
-                                undefined,
-                                currentReason(chat.get, id),
-                            );
-                        else
-                            await port.reconcileThread(current);
+                        if (snapshot.activity.state === "active") {
+                            chat.set(updateActiveAdmissionAtom, snapshot, ticket);
+                        } else await port.reconcileThread();
                     }
                     if (current()) {
                         failures = 0;
@@ -195,10 +188,19 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
         delay = 500;
         return poll(capture());
     };
-    const reset = () => {
+    /** Restart this window's polling for the chat it now shows. */
+    const restart = () => {
         stop();
         delay = 500;
         failures = 0;
+    };
+    /**
+     * On an account change, also reset the shown session's admission state.
+     * Navigation only restarts polling: the state of a chat left behind
+     * belongs to its session and the other windows showing it.
+     */
+    const reset = () => {
+        restart();
         getSessionPort().clearSettlingThreads();
         const chat = runSessionStore();
         chat.set(threadAdmissionAtom, null);
@@ -209,7 +211,7 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
     };
     const removers = [
         store.sub(threadAdmissionAtom, schedule),
-        store.sub(threadNavigationSeqAtom, reset),
+        store.sub(threadNavigationSeqAtom, restart),
         store.sub(accountGenerationAtom, reset),
     ];
     Zotero.Beaver.runtime.addWindowCleanup(runtime, () => {

@@ -27,6 +27,7 @@ import {
     isCheckingReferenceObjectAtom,
 } from '@beaver/agent-core/citations/externalReferences';
 import { ButtonVariant } from '@beaver/agent-ui/primitives/Button';
+import { ACK_NOT_RECORDED } from '../../../../src/services/agentRuns/chatAgentActions';
 import { ItemCreatingAgentAction } from '../../../agents/agentActions';
 import { trialDetails, workDetails, type ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { isOpenAlexWorkId, webPageId } from '@beaver/agent-core/citations/externalRecords';
@@ -36,6 +37,11 @@ import { isUnconfirmedAction } from './reviewChangeRows';
 import { UNCONFIRMED_FALLBACK_MESSAGE, shortenActionError } from './agentActionViewHelpers';
 
 const CITED_BY_URL = 'https://openalex.org/works?page=1&filter=cites:';
+
+/** Statuses in which the item is not in the library through the action, so the row offers to add it unless the library has it already. */
+function offersToAdd(status: string): boolean {
+    return status === 'pending' || status === 'rejected' || status === 'undone';
+}
 
 interface AgentActionItemButtonsProps {
     action: ItemCreatingAgentAction;
@@ -100,10 +106,15 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const [existingItemRef, setExistingItemRef] = useState<ZoteroItemReference | null>(null);
     const [isCheckingLibrary, setIsCheckingLibrary] = useState(false);
 
+    // An error that kept its result: the item is in the library (an undo that
+    // failed, or a write whose result was not recorded). Undo removes it; it
+    // is never created a second time.
+    const keptResult = action.status === 'error' && !!action.result_data?.zotero_key;
+
     // Determine effective item reference based on action status
     const getEffectiveItemRef = useCallback((): ZoteroItemReference | null => {
-        // If applied (or an undo failed and kept the item), use result_data
-        if ((action.status === 'applied' || action.status === 'error') && action.result_data?.zotero_key) {
+        // If applied (or failed with the item in the library), use result_data
+        if ((action.status === 'applied' || keptResult) && action.result_data?.zotero_key) {
             return {
                 library_id: action.result_data.library_id,
                 zotero_key: action.result_data.zotero_key,
@@ -112,18 +123,20 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
         }
         // Otherwise use existing library match if found
         return existingItemRef ?? existingFromError;
-    }, [action.status, action.result_data, existingItemRef, existingFromError]);
+    }, [action.status, action.result_data, existingItemRef, existingFromError, keptResult]);
 
     const effectiveItemRef = getEffectiveItemRef();
 
     /**
-     * Check if item already exists in library when pending
-     * If found, notify parent for auto-acknowledge
+     * While the item is not in the library through this action (pending,
+     * rejected or undone), look for it there: an item the library has is
+     * revealed, never added a second time. A pending match is reported to the
+     * parent, which may record the action as that item.
      */
     useEffect(() => {
+        const offered = offersToAdd(action.status);
         const checkExistingItem = async () => {
-            // Only check for pending items
-            if (action.status !== 'pending' || !findInLibrary) return;
+            if (!offered || !findInLibrary) return;
             
             const refId = item.source_id;
             if (!refId) return;
@@ -132,13 +145,10 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
             const cached = getCachedReference(item);
             
             if (cached !== undefined) {
-                // Already checked
-                if (cached !== null) {
-                    setExistingItemRef(cached);
-                    // Notify parent for auto-acknowledge
-                    if (onExistingMatch) {
-                        onExistingMatch(cached);
-                    }
+                // Already checked; a reference marked deleted since is no match.
+                setExistingItemRef(cached);
+                if (cached !== null && action.status === 'pending' && onExistingMatch) {
+                    onExistingMatch(cached);
                 }
                 return;
             }
@@ -148,12 +158,9 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 setIsCheckingLibrary(true);
                 try {
                     const result = await checkReference(item);
-                    if (result) {
-                        setExistingItemRef(result);
-                        // Notify parent for auto-acknowledge
-                        if (onExistingMatch) {
-                            onExistingMatch(result);
-                        }
+                    setExistingItemRef(result ?? null);
+                    if (result && action.status === 'pending' && onExistingMatch) {
+                        onExistingMatch(result);
                     }
                 } finally {
                     setIsCheckingLibrary(false);
@@ -190,15 +197,14 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     const showCitedBy = item.citation_count !== undefined && item.citation_count !== null && isOpenAlexWorkId(item.source_id);
 
     // Determine which buttons to show based on status
-    // An error that kept its result is an undo that failed: the item is still
-    // there, and Undo tries again.
-    const keptResult = action.status === 'error' && !!action.result_data?.zotero_key;
-    const showRevealButton = action.status === 'applied' || keptResult || (action.status === 'pending' && existingItemRef) || !!existingFromError;
-    const showAddButton = (action.status === 'pending' && !existingItemRef && !isCheckingLibrary) 
-        || action.status === 'rejected' 
-        || action.status === 'undone';
+    const inLibraryAlready = offersToAdd(action.status) && !!existingItemRef;
+    const showRevealButton = action.status === 'applied' || keptResult || inLibraryAlready || !!existingFromError;
+    const showAddButton = offersToAdd(action.status) && !existingItemRef && !isCheckingLibrary;
     const showRejectButton = action.status === 'pending' && !existingItemRef;
     const showUndoButton = !!onUndo && (action.status === 'applied' || keptResult);
+    const notRecorded = keptResult && action.error_details?.error_code === ACK_NOT_RECORDED;
+    const undoLabel = notRecorded ? 'Remove from library' : 'Undo import';
+    const undoFailed = keptResult && !notRecorded;
     const failureLabel = action.error_message ? `${shortenActionError(action.error_message)} · Try again` : 'Import failed · Try again';
 
     return (
@@ -295,7 +301,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 </Tooltip>
             )}
 
-            {/* Import button: shown for pending (no match), rejected, or undone */}
+            {/* Import button: pending, rejected or undone, and not in the library */}
             {showAddButton && !isLoading && (
                 <Tooltip content="Import" singleLine>
                     <IconButton
@@ -313,20 +319,20 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
 
             {/* Applied: Undo import (erases the item) */}
             {showUndoButton && !isLoading && (
-                <Tooltip content={keptResult ? 'Undo failed · Try again' : 'Undo import'} singleLine>
+                <Tooltip content={undoFailed ? 'Undo failed · Try again' : undoLabel} singleLine>
                     <IconButton
                         variant={buttonVariant}
                         icon={keptResult ? AlertIcon : DeleteIcon}
                         className={`font-color-secondary ${className}`}
                         iconClassName="scale-90"
-                        ariaLabel={keptResult ? 'Undo failed, try again' : 'Undo import'}
+                        ariaLabel={undoFailed ? 'Undo failed, try again' : undoLabel}
                         onClick={onUndo!}
                         style={{ padding: '2px' }}
                     />
                 </Tooltip>
             )}
 
-            {/* Pending with existing match OR Applied: Reveal button */}
+            {/* Applied, kept by a failed undo, or already in the library: Reveal button */}
             {showRevealButton && !isLoading && (
                 <Tooltip content={action.status === 'applied' || keptResult ? 'Reveal in Zotero' : 'Already in library - click to reveal'} singleLine>
                     <Button

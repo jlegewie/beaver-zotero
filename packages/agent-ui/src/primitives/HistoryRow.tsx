@@ -53,7 +53,7 @@ export interface HistoryRowProps {
     /** An action on the row is in flight: the actions give way to a spinner and the menu is unavailable. */
     busy?: boolean;
     /** While set, the title is an inline rename field. */
-    rename?: { onCommit: (name: string) => void; onCancel: () => void } | null;
+    rename?: Omit<RenameFieldProps, 'name' | 'ariaLabel'> | null;
     /** Double-clicking the title starts a rename. */
     onStartRename?: () => void;
     /** Extra attributes on the row element, such as `data-thread-id`. */
@@ -70,6 +70,12 @@ const ACTION_GAP = 2;
 const ACTION_INSET = 4;
 
 interface RenameFieldProps {
+    /** A grouped list keeps the draft and caret when a row changes groups. */
+    field?: {
+        draft: string;
+        ref: (input: HTMLInputElement | null) => void;
+        track: (input: HTMLInputElement) => void;
+    };
     name: string;
     ariaLabel: string;
     onCommit: (name: string) => void;
@@ -81,8 +87,8 @@ interface RenameFieldProps {
  * An unchanged or empty name cancels. Keys an IME is composing with are left
  * to the IME.
  */
-const HistoryRenameField: React.FC<RenameFieldProps> = ({ name, ariaLabel, onCommit, onCancel }) => {
-    const [draft, setDraft] = useState(name);
+const HistoryRenameField: React.FC<RenameFieldProps> = ({ name, ariaLabel, onCommit, onCancel, field }) => {
+    const [draft, setDraft] = useState(field?.draft ?? name);
     const inputRef = useRef<HTMLInputElement | null>(null);
     // Enter and Escape end the edit; the blur that follows must not end it again.
     const doneRef = useRef(false);
@@ -102,14 +108,25 @@ const HistoryRenameField: React.FC<RenameFieldProps> = ({ name, ariaLabel, onCom
 
     return (
         <input
-            ref={inputRef}
+            ref={field?.ref ?? inputRef}
             type="text"
             className="history-row-rename"
             value={draft}
             aria-label={ariaLabel}
             dir="auto"
-            onChange={e => setDraft(e.target.value)}
-            onBlur={() => finish(true)}
+            onChange={e => {
+                field?.track(e.currentTarget);
+                setDraft(e.target.value);
+            }}
+            onSelect={e => field?.track(e.currentTarget)}
+            onBlur={e => {
+                if (!field) return finish(true);
+                // A row moving to another group remounts its field there.
+                const input = e.currentTarget;
+                input.ownerDocument.defaultView?.setTimeout(() => {
+                    if (input.isConnected) finish(true);
+                }, 0);
+            }}
             onClick={e => e.stopPropagation()}
             onKeyDown={e => {
                 e.stopPropagation();
@@ -226,7 +243,7 @@ const HistoryRow: React.FC<HistoryRowProps> = ({
     const titleLine = (
         <span className="history-row-line">
             {rename ? (
-                <HistoryRenameField name={name} ariaLabel="Name" onCommit={rename.onCommit} onCancel={rename.onCancel} />
+                <HistoryRenameField name={name} ariaLabel="Name" {...rename} />
             ) : (
                 <span className="history-row-name" ref={nameRef}>
                     <span className="history-row-name-text" dir="auto">{nameContent ?? name}</span>

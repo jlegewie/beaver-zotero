@@ -452,8 +452,10 @@ export function resetRunSelectorCaches(): void {
  * canonical messageAttachmentKey. Saved searches and views are left out. Identity comparison falls back to numeric IDs when a
  * pre-library_ref record is involved, while distinct portable refs stay apart.
  */
-export const allUserAttachmentsAtom = atom((get) => {
-    const runs = get(allRunsAtom);
+export const allUserAttachmentsAtom = atom((get) => userAttachmentsOf(get(allRunsAtom)));
+
+/** The attachments of `runs`, as `allUserAttachmentsAtom` collects them. */
+export function userAttachmentsOf(runs: readonly AgentRun[]): Map<string, MessageAttachment> {
     const attachmentsMap = new Map<string, MessageAttachment>();
 
     for (const run of runs) {
@@ -487,13 +489,15 @@ export const allUserAttachmentsAtom = atom((get) => {
     }
 
     return attachmentsMap;
-});
+}
+
+/** The canonical identity keys of attachments collected by `userAttachmentsOf`. */
+export function userAttachmentKeysOf(attachments: ReadonlyMap<string, MessageAttachment>): Set<string> {
+    return new Set(Array.from(attachments.values()).map(messageAttachmentKey));
+}
 
 /** Set of canonical identity keys for all deduplicated thread attachments. */
-export const allUserAttachmentKeysAtom = atom((get) => {
-    const attachmentsMap = get(allUserAttachmentsAtom);
-    return new Set(Array.from(attachmentsMap.values()).map(messageAttachmentKey));
-});
+export const allUserAttachmentKeysAtom = atom((get) => userAttachmentKeysOf(get(allUserAttachmentsAtom)));
 
 
 // =============================================================================
