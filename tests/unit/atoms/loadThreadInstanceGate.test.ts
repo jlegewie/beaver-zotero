@@ -659,6 +659,81 @@ describe('finished-chat staged loading', () => {
         expect(session.store.get(externalReferenceItemMappingAtom).W1).toEqual(expected);
     });
 
+    it.each([
+        { deleted: false, expected: { library_id: 12, library_ref: 'g42', zotero_key: 'GROUP002' } },
+        { deleted: true, expected: null },
+    ])('maps a citation to the group copy an import found already in the library, once verified (deleted: $deleted)', async ({ deleted, expected }) => {
+        const store = destination();
+        vi.stubGlobal('Zotero', {
+            ...Zotero,
+            Libraries: { ...Zotero.Libraries, userLibraryID: 1 },
+            Groups: { getLibraryIDFromGroupID: (id: number) => id === 42 && 12 },
+        });
+        onTestFinished(() => vi.unstubAllGlobals());
+        // No window or session holds the match: only the failed action names the item.
+        const existing = { library_id: 12, library_ref: 'g42', zotero_key: 'GROUP002' };
+        vi.mocked(resolveItemReference).mockResolvedValueOnce({
+            status: 'found', item: { libraryID: 12, key: existing.zotero_key, deleted } as Zotero.Item,
+        });
+        const run = searchRun({ source: 'openalex', source_id: 'W1', title: 'Group paper', library_items: [] });
+        getThreadRunsMock.mockResolvedValue({
+            ...history, runs: [run], tail_run_id: run.id,
+            agent_actions: [{
+                id: 'a', run_id: run.id, toolcall_id: 'citations', action_type: 'import_item', status: 'error',
+                proposed_data: { source: { kind: 'external', external_id: 'W1', provider: 'openalex' } },
+                error_details: { error_code: 'already_in_library', existing_item: existing },
+            }],
+        });
+
+        expect(await store.set(loadThreadAtom, request())).toBe(true);
+        await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom).W1).toEqual(expected));
+        expect(resolveItemReference).toHaveBeenCalledWith(existing);
+    });
+
+    const duplicateAction = (runId: string, existing: object) => ({
+        id: 'a', run_id: runId, toolcall_id: 'citations', action_type: 'import_item', status: 'error',
+        proposed_data: { source: { kind: 'external', external_id: 'W1', provider: 'openalex' } },
+        error_details: { error_code: 'already_in_library', existing_item: existing },
+    });
+
+    it('searches the personal library again instead of trusting a recorded personal duplicate', async () => {
+        const store = destination();
+        vi.stubGlobal('Zotero', { ...Zotero, Libraries: { ...Zotero.Libraries, userLibraryID: 1 } });
+        onTestFinished(() => vi.unstubAllGlobals());
+        // The recorded item still exists, but no longer matches the cited work.
+        vi.mocked(resolveItemReference).mockResolvedValue({ status: 'found', item: { libraryID: 1, key: 'PERSON02' } as Zotero.Item });
+        onTestFinished(() => { vi.mocked(resolveItemReference).mockResolvedValue({ status: 'not_found' } as any); });
+        const run = searchRun({ source: 'openalex', source_id: 'W1', title: 'Personal paper', library_items: [] });
+        getThreadRunsMock.mockResolvedValue({
+            ...history, runs: [run], tail_run_id: run.id,
+            agent_actions: [duplicateAction(run.id, { library_id: 1, library_ref: 'u', zotero_key: 'PERSON02' })],
+        });
+
+        expect(await store.set(loadThreadAtom, request())).toBe(true);
+        await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom).W1).toBeNull());
+        expect(resolveItemReference).not.toHaveBeenCalled();
+    });
+
+    it('keeps the newer group copy a background session found over the recorded duplicate', async () => {
+        const { store, target, port } = backgroundChat();
+        const session = sessionIn(localRuns, port.sessionId)!;
+        const newer = { library_id: 12, library_ref: 'g42', zotero_key: 'GROUP003' };
+        session.host.markExternalReferenceImported(session.store.set, 'W1', newer);
+        vi.mocked(resolveItemReference).mockImplementation(async (ref: any) => ref.zotero_key === newer.zotero_key
+            ? { status: 'found', item: { libraryID: 12, key: newer.zotero_key } as Zotero.Item }
+            : { status: 'not_found' } as any);
+        onTestFinished(() => { vi.mocked(resolveItemReference).mockImplementation(async () => ({ status: 'not_found' }) as any); });
+        const run = searchRun({ source: 'openalex', source_id: 'W1', title: 'Group paper', library_items: [] });
+        getThreadRunsMock.mockResolvedValue({
+            ...history, runs: [run], tail_run_id: run.id,
+            agent_actions: [duplicateAction(run.id, { library_id: 12, library_ref: 'g42', zotero_key: 'GROUP002' })],
+        });
+
+        expect(await store.set(loadThreadAtom, target)).toBe(true);
+        await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom).W1).toEqual(newer));
+        expect(resolveItemReference).not.toHaveBeenCalledWith(expect.objectContaining({ zotero_key: 'GROUP002' }));
+    });
+
     it.each(['ordinary', 'guarded'])('preserves chat and draft after %s history fetch failure', async kind => {
         const store = destination();
         getThreadRunsMock.mockRejectedValue(new Error('offline'));

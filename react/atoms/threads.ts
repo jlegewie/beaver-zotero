@@ -350,12 +350,34 @@ export const newThreadAtom = atom(
     },
 );
 
+/** Personal matches are rechecked by metadata on load; only group copies need their key. */
+function isGroupCopy(item: ZoteroItemReference): boolean {
+    const ref = item.library_ref ?? libraryRefForLibraryID(item.library_id);
+    return !!ref && parseLibraryRef(ref)?.type === 'group';
+}
+
 // A finished chat stages its writes. Choose display fallbacks when they run,
 // after the incoming chat's tool results have populated the mapping.
-const restoreActionReferencesAtom = atom(null, (get, set, references: ExternalReference[]) => {
+// An import that found the paper in a group library names that copy, which the
+// personal-library search cannot find. The check verifies it first.
+const restoreActionReferencesAtom = atom(null, (
+    get, set, references: ExternalReference[], groupCopies: Map<string, ZoteroItemReference>,
+) => {
     const mapping = get(externalReferenceMappingAtom);
     const missing = references.filter((ref) => ref.source_id && !mapping[ref.source_id]);
     if (missing.length) set(addExternalReferencesToMappingAtom, missing);
+    if (groupCopies.size) {
+        set(externalReferenceChecksAtom, (current) => {
+            const checks = new Map(current);
+            for (const [id, knownItem] of groupCopies) {
+                // A copy the session knows is newer. Without a ref, the check
+                // below starts over with the item as a hint.
+                const prior = checks.get(id);
+                if (prior?.status !== 'found' && !prior?.knownItem) checks.set(id, { status: 'checking', knownItem });
+            }
+            return checks;
+        });
+    }
     // Even an action with a tool result may supply another identifier or copy.
     void set(checkExternalReferencesAtom, references);
 });
@@ -702,11 +724,7 @@ export const loadThreadAtom = atom(
                 set(externalReferenceChecksAtom, () => {
                     const checks = new Map<string, ReferenceCheck>();
                     for (const [id, knownItem] of Object.entries(port.citationItems())) {
-                        if (!knownItem) continue;
-                        const ref = knownItem.library_ref ?? libraryRefForLibraryID(knownItem.library_id);
-                        if (ref && parseLibraryRef(ref)?.type === 'group') {
-                            checks.set(id, { status: 'checking', knownItem });
-                        }
+                        if (knownItem && isGroupCopy(knownItem)) checks.set(id, { status: 'checking', knownItem });
                     }
                     return checks;
                 });
@@ -849,14 +867,21 @@ export const loadThreadAtom = atom(
                 
                 if (!isCurrent()) return false;
                 const references: ExternalReference[] = [];
+                const groupCopies = new Map<string, ZoteroItemReference>();
                 for (const action of agent_actions ?? []) {
                     if (isCreateItemAgentAction(action) && action.proposed_data?.item?.source_id) {
                         references.push(action.proposed_data.item);
                     } else if (isImportItemAgentAction(action) && action.proposed_data?.source?.external_id) {
                         references.push(importActionReference(action.proposed_data, {}));
                     }
+                    const externalId = itemActionExternalId(action);
+                    const existing = action.error_details?.existing_item as ZoteroItemReference | undefined;
+                    if (externalId && action.status === 'error' && action.error_details?.error_code === 'already_in_library'
+                        && existing?.zotero_key && isGroupCopy(existing)) {
+                        groupCopies.set(externalId, existing);
+                    }
                 }
-                if (references.length) set(restoreActionReferencesAtom, references);
+                if (references.length) set(restoreActionReferencesAtom, references, groupCopies);
             } else {
                 publishHistory([], []);
                 if (!(await checkShownActions(shownActions([], [])))) return false;
