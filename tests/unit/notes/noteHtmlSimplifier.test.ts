@@ -1232,6 +1232,111 @@ describe('expandToRawHtml', () => {
         expect(expandToRawHtml(simplified, metadata, 'old')).toBe(saved);
     });
 
+    describe('table cell and row citations', () => {
+        const table = {
+            key: 'TABLE123', libraryID: 1, parentID: false, deleted: false,
+            isAttachment: () => true, isFileAttachment: () => true, isPDFAttachment: () => false,
+            isTopLevelItem: () => true, attachmentContentType: 'text/html', attachmentLinkMode: 1,
+            getField: (field: string) => field === 'url' ? 'beaver://table/TABLE123' : 'Study comparison',
+        };
+        const paper = {
+            key: 'PAPER123', libraryID: 1, deleted: false,
+            isAttachment: () => false, isNote: () => false, isRegularItem: () => true,
+            getField: () => 'Paper title',
+        };
+        const tableLink = '(<a href="zotero://open/library/items/TABLE123" rel="noopener noreferrer nofollow">Study comparison</a>)';
+
+        function lookup(items: Record<string, any>) {
+            vi.mocked(Zotero.Items.getByLibraryAndKey).mockImplementation(((_library: number, key: string) => items[key] ?? false) as any);
+            (Zotero.Libraries as any).get = vi.fn(() => ({ isGroup: false }));
+        }
+
+        it.each([
+            'loc="cell:u-PAPER123/design"',
+            'loc="row:u-PAPER123"',
+        ])('stores a table %s citation as a citation of the row\'s item', (loc) => {
+            lookup({ TABLE123: table, PAPER123: paper });
+            const html = expandToRawHtml(`<citation id="u-TABLE123" ${loc}/>`, { elements: new Map() }, 'new');
+            expect(createCitationHTML).toHaveBeenCalledWith(
+                expect.objectContaining({ key: 'PAPER123' }), undefined, undefined, undefined,
+            );
+            expect(html).not.toContain('TABLE123');
+            const { simplified } = simplifyNoteHtml(wrap(`<p>${html}</p>`), 1);
+            expect(simplified).toContain('<citation id="u-PAPER123" ref="c_PAPER123_0"/>');
+        });
+
+        it('rebuilds an existing table link read back from a note when edited to name a cell', () => {
+            lookup({ TABLE123: table, PAPER123: paper });
+            const { simplified, metadata } = simplifyNoteHtml(wrap(`<p>${tableLink}</p>`), 1);
+            expect(simplified).toContain('<citation id="u-TABLE123" ref="c_TABLE123_0"/>');
+
+            const unchanged = expandToRawHtml(simplified, metadata, 'new');
+            expect(unchanged).toContain(tableLink);
+            const edited = expandToRawHtml(
+                simplified.replace(' ref=', ' loc="cell:u-PAPER123/design" ref='), metadata, 'new',
+            );
+            expect(edited).not.toContain('TABLE123');
+            expect(createCitationHTML).toHaveBeenCalledWith(
+                expect.objectContaining({ key: 'PAPER123' }), undefined, undefined, undefined,
+            );
+        });
+
+        it('keeps an unchanged native citation that recorded a table cell as its locator', () => {
+            lookup({ PAPER123: paper });
+            const citationData = {
+                citationItems: [{ uris: ['http://zotero.org/users/1/items/PAPER123'], beaver: { v: 1, loc: 'cell:u-PAPER123/design' } }],
+            };
+            const raw = `<span class="citation" data-citation="${encodeURIComponent(JSON.stringify(citationData))}">`
+                + '<span class="citation-item">Author, 2024</span></span>';
+            const { simplified, metadata } = simplifyNoteHtml(wrap(`<p>${raw}</p>`), 1);
+            expect(simplified).toContain('<citation id="u-PAPER123" loc="cell:u-PAPER123/design" ref="c_PAPER123_0"/>');
+
+            const stored = metadata.elements.get('c_PAPER123_0')!.rawHtml;
+            expect(expandToRawHtml(simplified, metadata, 'old')).toContain(`<p>${stored}</p>`);
+            expect(createCitationHTML).not.toHaveBeenCalled();
+        });
+
+        it('cites each row of a table by its own item', () => {
+            const other = { ...paper, key: 'PAPER456' };
+            lookup({ TABLE123: table, PAPER123: paper, PAPER456: other });
+            expandToRawHtml(
+                '<citation id="u-TABLE123" loc="cell:u-PAPER123/design"/><citation id="u-TABLE123" loc="cell:u-PAPER456/design"/>',
+                { elements: new Map() }, 'new',
+            );
+            expect(vi.mocked(createCitationHTML).mock.calls.map(([item]) => (item as any).key)).toEqual(['PAPER123', 'PAPER456']);
+        });
+
+        it.each([
+            ['a row that is not a library item', 'cell:r-7/design', {}],
+            ['a row whose item is missing', 'cell:u-PAPER123/design', {}],
+            ['a row whose item is in the trash', 'cell:u-PAPER123/design', { PAPER123: { ...paper, deleted: true } }],
+        ])('keeps the table link for %s', (_label, loc, extra) => {
+            lookup({ TABLE123: table, ...extra });
+            const html = expandToRawHtml(`<citation id="u-TABLE123" loc="${loc}"/>`, { elements: new Map() }, 'new');
+            expect(html).toBe(tableLink);
+            expect(createCitationHTML).not.toHaveBeenCalled();
+        });
+
+        it('keeps the table link for a row in a library excluded from Beaver', () => {
+            lookup({ TABLE123: table, PAPER123: { ...paper, libraryID: 7 } });
+            vi.mocked(checkLibraryExcluded).mockImplementation((libraryId: number) => libraryId === 7 ? { message: 'excluded' } as any : null);
+            try {
+                const html = expandToRawHtml('<citation id="u-TABLE123" loc="cell:g7-PAPER123/design"/>', { elements: new Map() }, 'new');
+                expect(html).toBe(tableLink);
+                expect(createCitationHTML).not.toHaveBeenCalled();
+            } finally {
+                vi.mocked(checkLibraryExcluded).mockImplementation(() => null);
+            }
+        });
+
+        it('keeps a link to an ordinary snapshot that is not a table', () => {
+            lookup({ TABLE123: { ...table, getField: (field: string) => field === 'url' ? 'https://example.org' : 'Saved page' }, PAPER123: paper });
+            const html = expandToRawHtml('<citation id="u-TABLE123" loc="cell:u-PAPER123/design"/>', { elements: new Map() }, 'new');
+            expect(html).toContain('zotero://open/library/items/TABLE123');
+            expect(createCitationHTML).not.toHaveBeenCalled();
+        });
+    });
+
     it('adds a physical-page locator to an existing standalone attachment link', () => {
         const labels = { 5: '4', 7: '6' };
         const item = {

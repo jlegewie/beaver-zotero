@@ -37,6 +37,7 @@ import {
 import { getBestPDFAttachment, getBestPDFAttachmentAsync } from './zoteroItemHelpers';
 import { getAttachmentFileStatus, checkLibraryExcluded } from '../services/agentDataProvider/utils';
 import { isRemoteFilePath, makeRemoteFilePath } from '../services/documentFileIdentity';
+import { isTableAttachment } from '../services/artifacts/tableItemIdentity';
 import { logger } from '@beaver/agent-core/platform/logger';
 import {
     escapeAttr,
@@ -63,6 +64,7 @@ import {
     normalizeCitationTag,
     parseLoc,
     parseRawCitationAttributes,
+    parseTableLocator,
     requestedCitationKey,
     type CitationRef,
     type Locator,
@@ -192,7 +194,12 @@ export async function ensureCitedLibrariesLoaded(
         while ((match = tagRegex.exec(text)) !== null) {
             const attrs = parseRawCitationAttributes(match[1]);
             const normalized = normalizeCitationTag(attrs);
-            if (normalized.ok && normalized.ref.kind === 'zotero') add(normalized.ref.library_id);
+            if (normalized.ok && normalized.ref.kind === 'zotero') {
+                add(normalized.ref.library_id);
+                // A table cell or row is stored as a citation of its row's item.
+                const rowId = parseTableLocator(normalized.ref.loc)?.rowId;
+                if (rowId) add(resolveObjectId(rowId)?.library_id);
+            }
             if (normalized.ok && normalized.ref.kind === 'external') {
                 const mapped = externalItemMapping?.[normalized.ref.external_id];
                 if (mapped) add(resolveLibraryRef(mapped));
@@ -542,8 +549,9 @@ export async function preloadStructuralLocatorPages(str: string): Promise<Struct
         const normalized = normalizeCitationTag(parseRawCitationAttributes(attrStr));
         if (!normalized.ok) continue;
         const loc = normalized.ref.loc;
-        // Page locators and locator-less citations are handled elsewhere.
-        if (!loc || loc.kind === 'page') continue;
+        // Page locators and locator-less citations are handled elsewhere, and
+        // a table cell or row names no page.
+        if (!loc || loc.kind === 'page' || parseTableLocator(loc)) continue;
 
         const citationKey = requestedCitationKey(normalized.ref);
         if (seen.has(citationKey)) continue;
@@ -844,6 +852,9 @@ function attrsChanged(
     if (!original) return true;
     if (original.item_id !== current.item_id) return true;
     if (original.loc !== undefined) return !matchesStoredLocator(original.loc, current.loc);
+    // A table link records no locator, so naming a table cell or row on one
+    // rebuilds it (as a citation of the row's item).
+    if (parseTableLocator(current.loc)) return true;
     return original.page !== current.page;
 }
 
@@ -913,6 +924,8 @@ function buildCitation({
     if (!item) {
         throw new Error(`${attrName === 'att_id' ? 'Attachment' : 'Item'} not found: ${item_id}`);
     }
+    const rowItemId = tableRowCitationItemId(item, loc);
+    if (rowItemId) return buildCitation({ item_id: rowItemId, attrName, pageLabels });
     if (item.isAnnotation?.() === true) {
         const annotationCitation = buildAnnotationNoteCitation(item, citationOptions);
         if (annotationCitation) return stripInlineItemDataFromDataCitations(noteCitationHTML(annotationCitation));
@@ -960,6 +973,24 @@ function buildCitation({
         att: item.isAttachment() ? item.key : undefined,
     });
     return stripInlineItemDataFromDataCitations(createCitationHTML(item, resolvedPage, citationOptions, meta));
+}
+
+/**
+ * The item a table cell or row citation stands for in a note: its row's
+ * library item, cited as that work, the way an exported answer names the
+ * row's paper. A link to the table alone would not say which answer was
+ * cited. Null, so the table's link is kept, when the citation names no table
+ * row, or the row is not a library item a note may cite (missing, another
+ * table, or in a library excluded from Beaver).
+ */
+function tableRowCitationItemId(item: Zotero.Item, loc: Locator | undefined): string | null {
+    const rowId = parseTableLocator(loc)?.rowId;
+    if (!rowId || !isTableAttachment(item)) return null;
+    const row = resolveObjectId(rowId);
+    if (!row || row.library_id === UNRESOLVED_LIBRARY_ID || checkLibraryExcluded(row.library_id)) return null;
+    const rowItem = Zotero.Items.getByLibraryAndKey(row.library_id, row.zotero_key);
+    if (!rowItem || rowItem.deleted || isTableAttachment(rowItem)) return null;
+    return modelObjectId(row.library_id, row.zotero_key);
 }
 
 /**
