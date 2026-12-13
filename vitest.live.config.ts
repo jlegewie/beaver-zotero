@@ -10,10 +10,7 @@ export default defineConfig({
         globals: true,
         environment: 'node',
         include: ['tests/live/**/*.live.test.ts'],
-        // No stubs — live tests run against live Zotero. These two only
-        // normalize the instance's excluded-libraries set (see
-        // tests/helpers/liveExclusions.ts): once per run, and again at the
-        // start of each file so a leak stays contained to its own file.
+        // Scope fixtures share a single Zotero instance across files.
         globalSetup: ['tests/helpers/liveGlobalSetup.ts'],
         setupFiles: ['tests/helpers/liveSetupFile.ts'],
         testTimeout: 15000,

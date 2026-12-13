@@ -25,6 +25,7 @@ import {
     type AttachmentDataResult,
     type AttachmentFileSource,
 } from '../documentExtraction/attachmentSource';
+import { isLibraryInScope } from '../libraryScope';
 import { ExternalAbortError } from '../agentDataProvider/timeout';
 import { extractPdfBytesAndCacheAsOriginalAttachment } from '../documentExtraction/ocrReextract';
 import { computeStructuredDocumentHash } from '../documentExtraction/structuredDocumentHash';
@@ -347,6 +348,7 @@ export class OcrExecutor implements JobExecutor {
         logger(`OcrExecutor: ${job.sourceKey} requesting OCR (pages=${job.pageCount})`, 3);
         const requestResult = await ocrApiClient.requestOcr(
             job.fileHash, job.pageCount, requestContext, this.onReadJobs.has(ctx),
+            () => this.throwIfLibraryUnavailable(job.item.libraryID, ctx),
         );
         this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
         return this.resolveToReadyGetUrl(requestResult, job, ctx, recordId);
@@ -364,7 +366,7 @@ export class OcrExecutor implements JobExecutor {
     ): Promise<{ getUrl: string } | { outcome: JobOutcome } | { fallback: true }> {
         let status: OcrStatusResponse;
         try {
-            status = await ocrApiClient.status(jobId);
+            status = await ocrApiClient.status(jobId, () => this.throwIfLibraryUnavailable(job.item.libraryID, ctx));
         } catch (error) {
             if (isApiError(error) && error.status === 404) {
                 // Missing rows are re-created or rejoined through /ocr/request.
@@ -691,7 +693,8 @@ export class OcrExecutor implements JobExecutor {
                 await this.markAdmitted(job, ctx);
                 await this.upload(request.put_url, job, ctx);
                 logger(`OcrExecutor: ${job.sourceKey} marking OCR upload complete for backend job ${request.job_id}`, 3);
-                await ocrApiClient.markUploaded(request.job_id);
+                await ocrApiClient.markUploaded(request.job_id,
+                    () => this.throwIfLibraryUnavailable(job.item.libraryID, ctx));
                 this.throwIfLibraryUnavailable(job.item.libraryID, ctx);
                 return this.defer(request.job_id, job, recordId);
             }
@@ -769,7 +772,7 @@ export class OcrExecutor implements JobExecutor {
         const deadline = Date.now() + OCR_TRACK_BUDGET_MS;
         logger(`OcrExecutor: ${job.sourceKey} tracking OCR backend job ${jobId}`, 3);
         const promise = this.poller
-            .poll(jobId, { deadline, signal: abort.signal })
+            .poll(jobId, { deadline, signal: abort.signal, inScope: () => isLibraryInScope(job.item.libraryID) })
             .then((result) => this.wakeOnSettle(job, recordId, result))
             // Dispose/shutdown aborts the poll; there is no row to wake.
             .catch(() => undefined)
@@ -899,7 +902,7 @@ export class OcrExecutor implements JobExecutor {
                         expectedExtractStatus: ledgerGuard?.extractStatus ?? null,
                     });
                     if (!applied) return { kind: 'complete', reason: 'stale_completion_ignored' };
-                    this.reportTerminalOutcome(job, 'ocr_extracted');
+                    this.reportTerminalOutcome(job, ctx, 'ocr_extracted');
                     if (
                         applied
                         && previous?.structuredDocumentHash !== structuredDocumentHash
@@ -926,12 +929,12 @@ export class OcrExecutor implements JobExecutor {
             case 'no_text':
                 // OCR ran but produced no usable text; terminal for this engine.
                 logger(`OcrExecutor: ${job.sourceKey} OCR re-extract found no usable text`, 2);
-                this.reportTerminalOutcome(job, OCR_TERMINAL_NO_TEXT);
+                this.reportTerminalOutcome(job, ctx, OCR_TERMINAL_NO_TEXT);
                 return this.terminal(job, OCR_TERMINAL_NO_TEXT, 'OCR produced no usable text layer');
             case 'geometry_mismatch':
                 // Geometry mismatches would misplace coordinate-based highlights.
                 logger(`OcrExecutor: ${job.sourceKey} geometry mismatch: ${result.detail}`, 1);
-                this.reportTerminalOutcome(job, OCR_TERMINAL_GEOMETRY, result.detail);
+                this.reportTerminalOutcome(job, ctx, OCR_TERMINAL_GEOMETRY, result.detail);
                 return this.terminal(job, OCR_TERMINAL_GEOMETRY, `OCR geometry mismatch: ${result.detail}`);
             case 'aborted':
                 return { kind: 'release', reason: 'aborted' };
@@ -994,7 +997,7 @@ export class OcrExecutor implements JobExecutor {
     }
 
     /** Best-effort telemetry after local validation and ledger publication. */
-    private reportTerminalOutcome(job: ResolvedJob, outcomeCode: string, detail?: string): void {
+    private reportTerminalOutcome(job: ResolvedJob, ctx: JobExecutionContext, outcomeCode: string, detail?: string): void {
         void ocrApiClient
             .reportOutcome({
                 file_hash: job.fileHash,
@@ -1006,7 +1009,7 @@ export class OcrExecutor implements JobExecutor {
                 engine_version: OCR_ENGINE_VERSION,
                 page_count: job.pageCount,
                 detail: detail?.slice(0, OCR_OUTCOME_DETAIL_MAX),
-            })
+            }, () => this.throwIfLibraryUnavailable(job.item.libraryID, ctx))
             .catch((error) => {
                 logger(`OcrExecutor: failed to report ${outcomeCode} for ${job.sourceKey}: ${error}`, 2);
             });

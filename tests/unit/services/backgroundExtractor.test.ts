@@ -643,6 +643,39 @@ describe('BackgroundExtractor', () => {
             });
         };
 
+        it('leaves paused fixture jobs queued and processes other libraries', async () => {
+            Zotero.Beaver.account = { testPausedLibraryIds: [2] };
+            Zotero.Beaver.searchableLibraryIds = [1];
+            await enqueueJob(2);
+            await enqueueJob(1);
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            await proc.processOnce({ awaitLaunchedJobs: true });
+            expect(await db.peekBackgroundJobs()).toMatchObject([{ libraryId: 2 }]);
+            expect(mockState.extractCalls).toHaveLength(1);
+        });
+
+        it.each([false, true])('releases a job interrupted by a fixture pause (already reset: %s)', async reset => {
+            await db.enqueueBackgroundJob({
+                jobType: 'document_ocr', libraryId: 1, zoteroKey: 'BBBBBBBB',
+                contentKind: 'pdf', payloadKind: 'structured', payload: null, now: 0,
+            });
+            const { BackgroundExtractor } = await loadProcessor();
+            const proc = new BackgroundExtractor();
+            proc.registerExecutor(ocrExecutor(async () => {
+                Zotero.Beaver.account = { testPausedLibraryIds: [1] };
+                Zotero.Beaver.searchableLibraryIds = [];
+                proc.abortJobsWithoutAccess();
+                if (reset) {
+                    Zotero.Beaver.account.testPausedLibraryIds = [];
+                    Zotero.Beaver.searchableLibraryIds = [1];
+                }
+                return { kind: 'complete', reason: 'library_excluded' };
+            }), { maxInFlight: 1 });
+            await proc.processOnce({ awaitLaunchedJobs: true });
+            expect(await db.peekBackgroundJobs()).toMatchObject([{ libraryId: 1, attemptCount: 0 }]);
+        });
+
         it('claims nothing while the library scope is unknown', async () => {
             (Zotero as any).Beaver.libraryScopeInitialized = false;
             (Zotero as any).Beaver.searchableLibraryIds = undefined;
@@ -685,7 +718,7 @@ describe('BackgroundExtractor', () => {
             const cleanup = vi.fn(async () => ({ kind: 'complete', reason: 'index_untagged' } as const));
             const other = vi.fn(async () => ({ kind: 'complete', reason: 'unexpected' } as const));
             for (const jobType of ['document_ocr', 'fulltext_upsert', 'fulltext_untag'] as const) {
-                proc.registerExecutor({ jobType, execute: jobType === 'fulltext_untag' ? cleanup : other }, { maxInFlight: 1, survivesLibraryExclusion: jobType === 'fulltext_untag' });
+                proc.registerExecutor({ jobType, execute: jobType === 'fulltext_untag' ? cleanup : other }, { maxInFlight: 1 });
             }
             expect((await proc.processOnce({ awaitLaunchedJobs: true })).processed).toBe(false);
             expect(cleanup).not.toHaveBeenCalled();
@@ -696,7 +729,7 @@ describe('BackgroundExtractor', () => {
             expect(proc.isBacklogGateOpen()).toBe(false);
         });
 
-        it('runs authenticated cleanup for an excluded library once scope is known', async () => {
+        it('retires excluded cleanup jobs without dispatching them', async () => {
             Zotero.Beaver.account = { getGeneration: () => 1, getSnapshot: () => ({ session: { user: { id: 'owner' } } }) };
             Zotero.Beaver.libraryScopeInitialized = true;
             Zotero.Beaver.searchableLibraryIds = [];
@@ -705,9 +738,9 @@ describe('BackgroundExtractor', () => {
             const { BackgroundExtractor } = await loadProcessor();
             const proc = new BackgroundExtractor();
             const cleanup = vi.fn(async () => ({ kind: 'complete', reason: 'index_untagged' } as const));
-            proc.registerExecutor({ jobType: 'fulltext_untag', execute: cleanup }, { maxInFlight: 1, survivesLibraryExclusion: true });
+            proc.registerExecutor({ jobType: 'fulltext_untag', execute: cleanup }, { maxInFlight: 1 });
             await proc.processOnce({ awaitLaunchedJobs: true });
-            expect(cleanup).toHaveBeenCalledTimes(1);
+            expect(cleanup).not.toHaveBeenCalled();
             expect(await db.peekBackgroundJobs()).toEqual([]);
         });
 

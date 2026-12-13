@@ -44,7 +44,7 @@ describe('startFulltextUpsertLane', () => {
 
         expect(registerExecutor).toHaveBeenCalledTimes(1);
         expect(registerExecutor).toHaveBeenCalledWith(expect.objectContaining({ jobType: 'fulltext_untag' }),
-            { maxInFlight: 200, activeMaxInFlight: 100, survivesLibraryExclusion: true });
+            { maxInFlight: 200, activeMaxInFlight: 100 });
         await stop();
     });
 });

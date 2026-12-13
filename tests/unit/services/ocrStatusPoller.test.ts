@@ -30,6 +30,21 @@ afterEach(() => {
 });
 
 describe('OcrStatusPoller', () => {
+    it('cancels revoked jobs during authentication and keeps polling allowed jobs', async () => {
+        const poller = new OcrStatusPoller();
+        let allowed = true;
+        api.statusBatch.mockImplementationOnce(async (_, guard) => {
+            allowed = false;
+            guard();
+        }).mockResolvedValue({ jobs: [] });
+        const denied = expect(poller.poll('a', { deadline: FAR, signal: signal(), inScope: () => allowed })).resolves.toEqual({ kind: 'out_of_scope' });
+        const current = poller.poll('b', { deadline: FAR, signal: signal() });
+        await vi.advanceTimersByTimeAsync(10000);
+        await denied;
+        await expect(current).resolves.toEqual({ kind: 'gone' });
+        expect(api.statusBatch.mock.calls[1][0]).toEqual(['b']);
+    });
+
     it('batches all in-flight jobs into one statusBatch call and maps each result', async () => {
         const poller = new OcrStatusPoller();
         api.statusBatch.mockResolvedValue({
@@ -47,7 +62,7 @@ describe('OcrStatusPoller', () => {
         await vi.advanceTimersByTimeAsync(OCR_POLL_INITIAL_MS);
 
         expect(api.statusBatch).toHaveBeenCalledTimes(1);
-        expect(api.statusBatch).toHaveBeenCalledWith(['a', 'b', 'c']);
+        expect(api.statusBatch).toHaveBeenCalledWith(['a', 'b', 'c'], expect.any(Function));
         await expect(pa).resolves.toEqual({ kind: 'completed', getUrl: 'urlA' });
         await expect(pb).resolves.toMatchObject({ kind: 'failed', error: { code: 'x' } });
         await expect(pc).resolves.toEqual({ kind: 'gone' });
@@ -105,7 +120,7 @@ describe('OcrStatusPoller', () => {
 
         await vi.advanceTimersByTimeAsync(OCR_POLL_INITIAL_MS);
 
-        expect(api.statusBatch).toHaveBeenCalledWith(['dup']); // one id, not two
+        expect(api.statusBatch).toHaveBeenCalledWith(['dup'], expect.any(Function)); // one id, not two
         await expect(p1).resolves.toEqual({ kind: 'completed', getUrl: 'u' });
         await expect(p2).resolves.toEqual({ kind: 'completed', getUrl: 'u' });
     });

@@ -506,13 +506,14 @@ export class ApiService {
     async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
         return withDeadline(options, async (deadline) => {
             if (!options?.etagCache) {
-                const response = await this.request(endpoint, 'GET', undefined, deadline);
+                const response = await this.request(endpoint, 'GET', undefined, deadline, { assertDispatch: options?.assertDispatch });
                 return await this.parseJsonResponse<T>(response, 'GET');
             }
             const generation = getCredentialGeneration();
             const cacheKey = `${this.baseUrl}${endpoint}`;
             const cached = this.readEtagCache(generation, cacheKey);
             const response = await this.request(endpoint, 'GET', undefined, deadline, {
+                assertDispatch: options.assertDispatch,
                 ...(cached ? { headers: { 'If-None-Match': cached.etag }, acceptNotModified: true } : {}),
             });
             if (response.status === 304 && cached) {

@@ -348,6 +348,19 @@ describe('EmbeddingsService compact encoding and gzip requests', () => {
         expect(fetchMock.mock.calls[2][1].headers['Content-Encoding']).toBeUndefined();
     });
 
+    it('cancels metadata retries when the indexing generation loses access', async () => {
+        const service = new EmbeddingsService('http://127.0.0.1:1');
+        let cancelled = false;
+        fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+        mockSupabase.auth.refreshSession.mockImplementationOnce(async () => {
+            cancelled = true;
+            return { data: { session: { access_token: 'new' } }, error: null };
+        });
+        await expect(service.generateEmbeddingsWithRetry(['x'.repeat(2000)], [1], 3, () => cancelled))
+            .rejects.toMatchObject({ name: 'AbortError' });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it('aborts generateEmbeddingsWithRetry without retrying when account generation changes during async gzip compression', async () => {
         let generation = 1;
         setCredentialAdapter({ auth: mockSupabase.auth as any, getGeneration: () => generation });

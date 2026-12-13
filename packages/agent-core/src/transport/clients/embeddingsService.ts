@@ -224,6 +224,7 @@ export class EmbeddingsService extends ApiService {
         texts: string[],
         itemIds: number[],
         expectedGeneration?: number,
+        isCancelled?: () => boolean,
     ): Promise<GenerateEmbeddingsResponse> {
         if (texts.length !== itemIds.length) {
             throw new Error('texts and item_ids must have the same length');
@@ -239,7 +240,10 @@ export class EmbeddingsService extends ApiService {
 
         const generation = expectedGeneration ?? getCredentialGeneration();
         assertCredentialGeneration(generation);
-        const assertDispatch = () => assertCredentialGeneration(generation);
+        const assertDispatch = () => {
+            assertCredentialGeneration(generation);
+            if (isCancelled?.()) throw Object.assign(new Error('Indexing cancelled'), { name: 'AbortError' });
+        };
         const requestBody: GenerateEmbeddingsRequest = {
             texts,
             item_ids: itemIds,
@@ -289,15 +293,17 @@ export class EmbeddingsService extends ApiService {
     async generateEmbeddingsWithRetry(
         texts: string[],
         itemIds: number[],
-        maxRetries: number = DEFAULT_MAX_RETRIES
+        maxRetries: number = DEFAULT_MAX_RETRIES,
+        isCancelled?: () => boolean,
     ): Promise<GenerateEmbeddingsResponse> {
         const generation = getCredentialGeneration();
         let lastError: Error | null = null;
         
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                return await this.generateEmbeddings(texts, itemIds, generation);
+                return await this.generateEmbeddings(texts, itemIds, generation, isCancelled);
             } catch (error) {
+                if (isCancelled?.()) throw error;
                 lastError = error as Error;
                 
                 // Don't retry non-transient errors

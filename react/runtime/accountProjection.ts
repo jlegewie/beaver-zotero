@@ -28,6 +28,7 @@ import {
     isProfileLoadedAtom,
     profileSyncStatusAtom,
     localZoteroLibrariesAtom,
+    testExcludedLibraryIdsAtom,
     localZoteroLibrariesInitializedAtom,
     isMigratingDataAtom,
     requiredDataVersionAtom,
@@ -113,6 +114,7 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
         store.set(accountGenerationAtom, generation);
         store.set(accountRevisionAtom, revision);
         store.set(profileProjectionAtom, snapshot.data?.profile ?? null);
+        store.set(testExcludedLibraryIdsAtom, snapshot.testExcludedLibraryIds ?? []);
         store.set(localZoteroLibrariesAtom, snapshot.libraries);
         store.set(localZoteroLibrariesInitializedAtom, snapshot.scopeReady);
         store.set(isProfileLoadedAtom, !!snapshot.data);

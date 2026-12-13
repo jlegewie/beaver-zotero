@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+    cleanup: vi.fn(async () => ({ librariesRemoved: 0 })),
     index: vi.fn(),
     diff: vi.fn(),
     deleteEmbeddings: vi.fn(),
@@ -10,7 +11,7 @@ vi.mock("../../../src/services/embeddingIndexer", () => ({
     INDEX_BATCH_SIZE: 100,
     mergeIndexingErrors: vi.fn(),
     EmbeddingIndexer: class {
-        cleanupUnsyncedLibraries = async () => ({ librariesRemoved: 0 });
+        cleanupUnsyncedLibraries = mocks.cleanup;
         shouldRunFullDiff = mocks.diff;
         getItemsReadyForRetry = async () => [];
         getFailedStats = async () => ({ permanentlyFailed: 0 });
@@ -113,6 +114,19 @@ describe("instance embedding events across background generations", () => {
         await service.dispose();
         vi.useRealTimers();
         delete (Zotero as any).Beaver;
+    });
+
+    it("preserves a paused fixture's embeddings while purging a newly excluded library", async () => {
+        owner.account.testPausedLibraryIds = [2];
+        owner.searchableLibraryIds = [1];
+        reconcile(snapshot);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(mocks.cleanup).toHaveBeenLastCalledWith([1, 2]);
+        expect(mocks.diff).toHaveBeenCalledExactlyOnceWith(1);
+        owner.account.testPausedLibraryIds = [];
+        reconcile(snapshot);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(mocks.cleanup).toHaveBeenLastCalledWith([1]);
     });
 
     it("retains debounced modifications and deletions when entitlements change", async () => {

@@ -37,7 +37,7 @@ describe('UntagBatcher', () => {
         await vi.advanceTimersByTimeAsync(100);
 
         expect(api.untag).toHaveBeenCalledTimes(1);
-        expect(api.untag).toHaveBeenCalledWith('LOCAL123', [ref(0), ref(1), ref(2)]);
+        expect(api.untag).toHaveBeenCalledWith('LOCAL123', [ref(0), ref(1), ref(2)], expect.any(Function));
         expect((await results).map(({ result }) => result?.outcome)).toEqual(['untagged', 'busy', 'untagged']);
     });
 
@@ -191,7 +191,7 @@ describe('UntagBatcher', () => {
 
         expect(await dropped).toMatchObject({ name: 'AbortError' });
         expect((await kept).result?.outcome).toBe('untagged');
-        expect(api.untag).toHaveBeenCalledWith('LOCAL123', [ref(0)]);
+        expect(api.untag).toHaveBeenCalledWith('LOCAL123', [ref(0)], expect.any(Function));
 
         const alone = batcher.untag('account-a', 'LOCAL123', ref(2), () => true).catch((error) => error);
         await vi.advanceTimersByTimeAsync(100);

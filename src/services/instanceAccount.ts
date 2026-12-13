@@ -47,6 +47,8 @@ export interface AccountSnapshot {
     data: ProfileResponse | null;
     libraries: ZoteroLibrary[];
     scopeReady: boolean;
+    /** Additional local restrictions for dev fixtures. Never part of the saved profile. */
+    testExcludedLibraryIds?: number[];
     migrating: boolean;
     /**
      * Set while the saved session is still being restored and the first
@@ -130,13 +132,6 @@ export class InstanceAccount {
     private commands: Promise<unknown> = Promise.resolve();
     private pendingAuth = 0;
     private settingsPending: number | null = null;
-    /**
-     * Development only: the exclusion set the live-test harness put in place,
-     * for the account generation it was set under. Profile reads keep it until
-     * the harness drops it or the user saves exclusions; otherwise a background
-     * lane that the cleared set re-enables would reload the saved set mid-run.
-     */
-    private testExclusions: { generation: number; entries: ExcludedLibrary[] } | null = null;
     private nextSettingsOperation = 0;
     private signedOut = false;
     private tokenRefresh?: Promise<any>;
@@ -463,16 +458,31 @@ export class InstanceAccount {
         this.publish();
     }
 
+    /** Only pause work that would otherwise be allowed by the saved profile. */
+    get testPausedLibraryIds(): number[] | undefined {
+        const ids = this.snapshot.testExcludedLibraryIds;
+        if (!ids) return undefined;
+        const allowed = this.savedSearchableLibraryIds();
+        return ids.filter(id => allowed.includes(id));
+    }
+
+    private savedSearchableLibraryIds(): number[] {
+        if (!this.snapshot.scopeReady || !this.snapshot.session) return [];
+        const excluded = new Set(
+            (this.snapshot.data?.profile.excluded_libraries ?? []).map((entry) =>
+                entry.type === "group" ? `group:${entry.group_id}` : "user",
+            ),
+        );
+        return this.snapshot.libraries
+            .filter(lib => !excluded.has(lib.is_group ? `group:${lib.group_id}` : "user"))
+            .map(lib => lib.library_id);
+    }
+
     private publishAccess(): void {
         const beaver = Zotero.Beaver;
         if (!beaver) return;
         const profile = this.snapshot.data?.profile;
         const previousSearchAccess = beaver.hasSearchIndexAccess;
-        const excluded = new Set(
-            (profile?.excluded_libraries ?? []).map((entry) =>
-                entry.type === "group" ? `group:${entry.group_id}` : "user",
-            ),
-        );
         const previous = JSON.stringify([
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
@@ -482,19 +492,8 @@ export class InstanceAccount {
             beaver.hasSearchIndexAccess,
         ]);
         const previouslySearchable = beaver.searchableLibraryIds ?? [];
-        beaver.searchableLibraryIds =
-            this.snapshot.scopeReady && this.snapshot.session
-                ? this.snapshot.libraries
-                      .filter(
-                          (lib) =>
-                              !excluded.has(
-                                  lib.is_group
-                                      ? `group:${lib.group_id}`
-                                      : "user",
-                              ),
-                      )
-                      .map((lib) => lib.library_id)
-                : [];
+        beaver.searchableLibraryIds = this.savedSearchableLibraryIds()
+            .filter(id => !this.snapshot.testExcludedLibraryIds?.includes(id));
         const consent = readCloudConsent(this.snapshot.session?.user.id);
         this.snapshot.cloudConsent = consent;
         const accepted = consent === "accepted";
@@ -544,6 +543,7 @@ export class InstanceAccount {
         this.snapshot = {
             ...this.snapshot,
             generation: this.snapshot.generation + 1,
+            testExcludedLibraryIds: undefined,
             session: null,
             data: null,
             libraries: [],
@@ -773,8 +773,6 @@ export class InstanceAccount {
                 if (data.profile.user_id !== this.snapshot.session?.user.id)
                     throw new Error("Profile identity mismatch");
                 this.snapshot.data = copy(data);
-                if (this.testExclusions?.generation === generation)
-                    this.snapshot.data.profile.excluded_libraries = copy(this.testExclusions.entries);
                 this.snapshot.libraries = copy(libraries);
                 this.snapshot.scopeReady = true;
                 this.snapshot.status = { kind: "ok" };
@@ -878,32 +876,32 @@ export class InstanceAccount {
         const operation = ++this.nextSettingsOperation;
         this.settingsPending = operation;
         const generation = this.snapshot.generation;
-        const previous = copy(
-            this.snapshot.data.profile.excluded_libraries ?? [],
-        );
         const next = copy(entries);
+        // Revoke immediately. Keep existing restrictions until the server
+        // confirms a grant, even if it saves the change but loses the reply.
+        const previous = this.snapshot.data.profile.excluded_libraries ?? [];
+        const retained = previous.filter(old => !next.some(entry =>
+            entry.type === old.type && (entry.type === "user" || entry.group_id === old.group_id),
+        ));
         this.updateProfile(
-            { ...this.snapshot.data.profile, excluded_libraries: next },
+            { ...this.snapshot.data.profile, excluded_libraries: [...next, ...retained] },
             generation,
         );
         try {
             await accountService.updateExcludedLibraries(next);
-            if (generation === this.snapshot.generation) this.testExclusions = null;
-        } catch (error) {
-            if (generation === this.snapshot.generation && this.snapshot.data) {
+            if (retained.length && generation === this.snapshot.generation && this.snapshot.data) {
                 this.updateProfile(
-                    {
-                        ...this.snapshot.data.profile,
-                        excluded_libraries: previous,
-                    },
+                    { ...this.snapshot.data.profile, excluded_libraries: next },
                     generation,
                 );
             }
-            throw error;
         } finally {
             if (this.settingsPending === operation) this.settingsPending = null;
-            if (generation === this.snapshot.generation)
+            if (generation === this.snapshot.generation) {
+                // A read started during the write cannot resolve an uncertain save.
+                ++this.mutationRevision;
                 void this.refresh(true);
+            }
         }
     }
     async updatePreference(
@@ -970,25 +968,13 @@ export class InstanceAccount {
         if (this.snapshot.status.kind !== "ok")
             throw new Error(this.snapshot.status.message);
     }
-    /** Development only: override the exclusion set until `clearExcludedLibrariesForTesting`. */
-    setExcludedLibrariesForTesting(entries: ExcludedLibrary[]): void {
+    /** Restrict the current account locally without editing its preferences. */
+    setExcludedLibrariesForTesting(ids: number[]): void {
         if (process.env.NODE_ENV !== "development" || !this.snapshot.data)
             throw new Error("Test access override unavailable");
-        this.testExclusions = { generation: this.snapshot.generation, entries: copy(entries) };
-        this.updateProfile(
-            {
-                ...this.snapshot.data.profile,
-                excluded_libraries: copy(entries),
-            },
-            this.snapshot.generation,
-        );
-    }
-    /** Development only: drop the test override and reload the saved profile. */
-    async clearExcludedLibrariesForTesting(): Promise<void> {
-        if (process.env.NODE_ENV !== "development")
-            throw new Error("Test access override unavailable");
-        this.testExclusions = null;
-        await this.invalidateProfile();
+        if (!ids.length && !this.snapshot.testExcludedLibraryIds) return;
+        this.snapshot.testExcludedLibraryIds = ids.length ? [...ids] : undefined;
+        this.publish();
     }
     /** Apply an account-matching profile update synchronously to every renderer. */
     private updateProfile(

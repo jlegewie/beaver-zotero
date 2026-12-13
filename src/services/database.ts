@@ -4898,7 +4898,7 @@ export class BeaverDB {
     }
 
     /** Replay only the authenticated account's unacknowledged cleanup identities. */
-    public async restoreIndexCleanup(accountId: string): Promise<number> {
+    public async restoreIndexCleanup(accountId: string, allowed?: (job: BackgroundJobInput) => boolean): Promise<number> {
         let restored = 0;
         // Acknowledgment takes the same transaction lock, so a selected
         // identity cannot be acknowledged before its queue entry is restored.
@@ -4912,7 +4912,9 @@ export class BeaverDB {
                     AND dedupe_key = index_cleanup_outbox.identity
             ) FROM index_cleanup_outbox WHERE account_id = ?`, [accountId], {
                 onRow: (row: any) => {
-                    if (!row.getResultByIndex(1)) jobs.push(JSON.parse(row.getResultByIndex(0)));
+                    if (row.getResultByIndex(1)) return;
+                    const job: BackgroundJobInput = JSON.parse(row.getResultByIndex(0));
+                    if (!allowed || allowed(job)) jobs.push(job);
                 },
             });
             for (const job of jobs) {
@@ -5127,7 +5129,7 @@ export class BeaverDB {
         visibilityTimeoutMs: number,
         maxPriority?: number,
         jobTypes?: BackgroundJobType[],
-        options: { onReadOnly?: boolean } = {},
+        options: { onReadOnly?: boolean; pausedLibraryIds?: number[] } = {},
     ): Promise<BackgroundJobRecord | null> {
         const params: unknown[] = [now + visibilityTimeoutMs, now];
         let priorityClause = '';
@@ -5137,6 +5139,10 @@ export class BeaverDB {
         }
         if (options.onReadOnly) {
             priorityClause += ` AND json_extract(payload_json, '$.on_read') = 1`;
+        }
+        if (options.pausedLibraryIds?.length) {
+            priorityClause += ' AND library_id NOT IN (SELECT value FROM json_each(?))';
+            params.push(JSON.stringify(options.pausedLibraryIds));
         }
         let jobTypesClause = '';
         if (jobTypes && jobTypes.length > 0) {
