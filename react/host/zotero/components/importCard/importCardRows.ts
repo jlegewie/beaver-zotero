@@ -10,7 +10,7 @@ import {
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
 import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
 import { LIBRARY_FALLBACK_NAME } from '../../../../../src/services/pdfRecovery/library/types';
-import type { PaperPdfState, PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
+import { paperNeedsSignIn, type PaperPdfState, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { ItemPdf } from './useImportedPdfs';
 
 /** Tool-call id of the imports an answer offers for the works it cited. */
@@ -326,6 +326,7 @@ function libraryReason(paper: PdfRecoveryPaper): string {
     }
     switch (attempt?.detail) {
         case 'no_direct_link': return 'No university sign-in link';
+        case 'doi_lookup_failed': return 'DOI lookup failed';
         case 'not_provided': return 'Not offered by library';
         case 'no_pdf_link': return 'No PDF link found';
         case 'not_article': return 'Article not found';
@@ -360,7 +361,7 @@ export function rowPdfStatus(
             const { paper } = view;
             if (paper.siteHost === LIBRARY_TARGET_ID) {
                 if (vpn) return { status: 'VPN needed', action: view.kind === 'retry' ? 'Try again' : 'Get PDF' };
-                if (needsSignIn || paper.library?.outcome === 'needs_sign_in') return { status: 'Sign-in needed', action: 'Sign in' };
+                if (paperNeedsSignIn(paper, needsSignIn)) return { status: 'Sign-in needed', action: 'Sign in' };
                 if (paper.library?.outcome === 'no_pdf') return { status: libraryReason(paper), action: 'Try again' };
                 if (paper.library?.outcome === 'needs_check') return { status: libraryReason(paper), action: 'Get PDF' };
             }

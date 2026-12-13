@@ -285,6 +285,8 @@ export class RedirectChain {
     private seen = new Map<string, number>();
     private count = 0;
     private last: string | null = null;
+    /** A SAML callback can redirect or fail before the publisher serves a page. */
+    private samlPage = false;
     private pdfHosts: readonly string[] = [];
     /** The chain went through the library's sign-in service. */
     enteredService = false;
@@ -364,6 +366,7 @@ export class RedirectChain {
      * at a sign-in.
      */
     get signedIn(): boolean {
+        if (this.gateway.kind === 'saml') return this.reachedIdp && this.phase === 'returned' && this.samlPage;
         return this.phase === 'returned' || (this.phase !== 'idp' && this.sessionStarted);
     }
 
@@ -393,6 +396,7 @@ export class RedirectChain {
             if (repeats >= MAX_REPEATS || this.count > MAX_DOCUMENTS) this.looping = true;
         }
         this.sessionPage = null;
+        this.samlPage = false;
         const host = hostOf(url);
         if (!host) return this.phase;
         this.phase = isTwoFactorHost(host) ? 'idp'
@@ -431,7 +435,11 @@ export class RedirectChain {
             this.enteredService = true;
             return 'idp';
         }
-        if (this.gateway.isPublisherSide?.(host)) return this.enteredService || this.phase === 'returned' ? 'returned' : 'before';
+        if (this.gateway.isPublisherSide?.(host)) {
+            this.samlPage = response.status === 200 && !response.challenged
+                && Object.values(SAML_PUBLISHERS).some((publisher) => publisher.articleHost(host));
+            return this.enteredService || this.phase === 'returned' ? 'returned' : 'before';
+        }
         // Once the publisher has the browser, a redirect elsewhere is on the way to its PDF (a
         // file, which the chain doesn't read); a page elsewhere may be a university's sign-in on
         // a host the saved sign-in doesn't know (one it moved to since).

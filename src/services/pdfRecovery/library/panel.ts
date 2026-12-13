@@ -25,6 +25,7 @@ import { getSystemTimers } from '../../../utils/systemTimers';
 import type { PageWindow } from '../checkWindow';
 import { watchPageResponses, type PageResponse } from '../pageResponses';
 import { windowSiteBrowser } from '../siteBrowserSource';
+import { isLibraryTestArticle } from './access';
 import { libraryPanelView, type LibraryPanelView } from './panelView';
 import type { LibraryAccessSnapshot } from './types';
 
@@ -423,11 +424,13 @@ export class LibraryPanel {
                     this.element = element;
                     this.followAddress(element);
                     // The page's responses, by container: the browser may change process as pages load.
-                    this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response) => {
+                    this.stopWatching = watchPageResponses({ userContextId: this.deps.userContextId }, (response, _channel, cached) => {
+                        // Only the destination may come from cache. The sign-in itself must be observed on the network.
+                        if (cached && (this.state().kind !== 'saml' || !isLibraryTestArticle(response.url))) return;
                         this.lastResponse = response;
                         this.changedAt = Date.now();
                         this.current?.options.onResponse?.(response);
-                    });
+                    }, { cached: true });
                     this.render();
                     this.activate();
                     this.startTicking();

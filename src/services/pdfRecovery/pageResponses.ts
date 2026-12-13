@@ -110,11 +110,11 @@ function loadsInto(channel: any, target: PageTarget): boolean {
  */
 export function watchPageResponses(
     target: PageTarget,
-    onResponse: (response: PageResponse, channel: any) => void,
+    onResponse: (response: PageResponse, channel: any, cached: boolean) => void,
     options: { cached?: boolean } = {},
 ): () => void {
     const observer = {
-        observe(subject: any) {
+        observe(subject: any, topic: string) {
             let channel: any;
             let response: PageResponse;
             try {
@@ -131,7 +131,7 @@ export function watchPageResponses(
             } catch {
                 return;
             }
-            onResponse(response, channel);
+            onResponse(response, channel, topic === 'http-on-examine-cached-response' || topic === 'http-on-examine-merged-response');
         },
     };
     const topics = ['http-on-examine-response', ...(options.cached ? ['http-on-examine-cached-response', 'http-on-examine-merged-response'] : [])];

@@ -40,7 +40,6 @@ import {
 } from '../../../src/services/pdfRecovery/library/link';
 import { samlDirectLink } from '../../../src/services/pdfRecovery/library/saml';
 import { LIBRARY_DAILY_LIMIT, LIBRARY_RUN_LIMIT, type LibraryAccessSnapshot } from '../../../src/services/pdfRecovery/library/types';
-import type { CheckWindow } from '../../../src/services/pdfRecovery/checkWindow';
 
 const PREFIX = 'https://go.openathens.net/redirector/example.edu?url=';
 const OA: LibraryGateway = OPENATHENS_GATEWAY;
@@ -706,7 +705,7 @@ function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
         endedBy: () => ended,
         focus: vi.fn(),
         close: vi.fn(() => { ended ??= 'beaver'; gone.abort(); }),
-    } as unknown as CheckWindow;
+    } as unknown as LibraryWindow['window'];
     const chain = new RedirectChain(gateway);
     const libraryWindow: LibraryWindow = { window, chain };
     return {
@@ -719,6 +718,7 @@ function signInWindow(gateway: LibraryGateway = OPENATHENS_GATEWAY) {
             }
             const last = urls[urls.length - 1];
             state.location = typeof last === 'string' ? last : last[0];
+            state.response = typeof last === 'string' ? null : { url: last[0], status: 0, ...last[1] };
             state.quiet = quiet;
         },
         end(by: 'user' | 'timeout') { ended = by; gone.abort(); },
@@ -1591,9 +1591,12 @@ describe('university sign-in (SAML)', () => {
                 'https://fsso.springer.com/saml/login?idp=x',
                 `https://${SSO}/idp/profile/SAML2/Redirect/SSO`,
                 'https://fsso.springer.com/saml/acs',
-                'https://www.nature.com/articles/x',
-            ])).toEqual(['before', 'idp', 'returned', 'returned']);
+            ])).toEqual(['before', 'idp', 'returned']);
+            expect(chain.signedIn).toBe(false);
+            chain.push(LIBRARY_TEST_URL, { status: 200 });
             expect(chain.signedIn).toBe(true);
+            chain.push(LIBRARY_TEST_URL, { status: 302 });
+            expect(chain.signedIn).toBe(false);
         });
 
         it('takes Wiley\'s account service on the way as the publisher\'s', () => {
@@ -1681,7 +1684,7 @@ describe('university sign-in (SAML)', () => {
             const chain = new RedirectChain(libraryGateway('saml:login.microsoftonline.com|https://sts.windows.net/x/'));
             expect([
                 'https://fsso.springer.com/saml/login', 'https://login.microsoftonline.com/x/saml2', 'https://www.nature.com/articles/x',
-            ].map((url) => chain.push(url))).toEqual(['before', 'idp', 'returned']);
+            ].map((url) => chain.push(url, { status: 200 }))).toEqual(['before', 'idp', 'returned']);
             expect(chain.signedIn).toBe(true);
         });
 
@@ -1897,20 +1900,64 @@ describe('university sign-in (SAML)', () => {
             expect((deps.attempt as any).mock.calls[0][0]).toMatchObject({ next: article, gateway: expect.objectContaining({ kind: 'saml' }) });
         });
 
-        it('connects on the test article\'s Springer Nature direct link, signed in once the window returns from the IdP', async () => {
+        const idp = `https://${SSO}/idp/profile/SAML2/Redirect/SSO`;
+        const callback = 'https://fsso.springer.com/saml/acs';
+
+        it('waits through redirects and checks until the test article appears, without requiring PDF access', async () => {
             const { library, deps, windows, setConfig } = setup();
             setConfig(null);
             const connecting = library.connect(LINK, 'HU Berlin');
             await flush();
             expect(deps.clearContainer).toHaveBeenCalled();
             expect((deps.openWindow as any).mock.calls[0][0]).toBe(samlDirectLink(IDP, LIBRARY_TEST_DOI, LIBRARY_TEST_URL)!.url);
-            windows[0].visit([
-                (deps.openWindow as any).mock.calls[0][0], `https://${SSO}/idp/profile/SAML2/Redirect/SSO`,
-                'https://fsso.springer.com/saml/acs', LIBRARY_TEST_URL,
-            ]);
+            const page = windows[0];
+            page.visit([idp, [callback, { status: 302 }]], 60_000);
+            await flush();
+            expect(page.libraryWindow.chain.signedIn).toBe(false);
+            expect(library.snapshot()).toMatchObject({ connected: false, activity: { step: 'sign_in' } });
+            page.visit([[callback, { status: 200 }]], 30_000);
+            await flush();
+            expect(library.snapshot()).toMatchObject({ connected: false, activity: { step: 'sign_in' } });
+            page.visit([[LIBRARY_TEST_URL, { status: 403, challenged: true }]]);
+            await flush();
+            expect(library.connected()).toBe(false);
+            const localized = LIBRARY_TEST_URL.replace('/articles/', '/de/articles/');
+            page.visit([[`${localized}/?via=login`, { status: 200 }]]);
+            page.state.location = callback;
+            await flush();
+            expect(library.connected()).toBe(false);
+            page.state.location = page.state.response!.url;
+            page.state.html = '<p>Purchase this article</p>';
             expect(await connecting).toBe('signed_in');
-            expect(library.connected()).toBe(true);
-            expect(library.snapshot().kind).toBe('saml');
+            expect(library.snapshot()).toMatchObject({ connected: true, state: 'live', kind: 'saml', session: { signedIn: true } });
+        });
+
+        it.each([403, 500])('keeps a failed HTTP %i callback unconfirmed and lets Connect retry', async (status) => {
+            const { library, deps, windows, published } = setup();
+            const connecting = library.connect(LINK, 'Example');
+            await flush();
+            windows[0].visit([idp, [callback, { status }]], 16_000);
+            expect(await connecting).toBe('return_failed');
+            expect(windows[0].libraryWindow.chain.signedIn).toBe(false);
+            expect(deps.config()).toMatchObject({ prefix: LINK, confirmed: false });
+            expect(library.snapshot()).toMatchObject({ connected: false, state: 'unknown', connectOutcome: 'return_failed' });
+            expect(published.some((s) => s.connected || s.state === 'live' || s.session.signedIn)).toBe(false);
+            const retry = library.connect(LINK, 'Example');
+            await flush();
+            windows[1].visit([idp, [callback, { status: 302 }], [LIBRARY_TEST_URL, { status: 200 }]]);
+            expect(await retry).toBe('signed_in');
+            expect(library.snapshot()).toMatchObject({ connected: true, state: 'live', connectOutcome: null });
+        });
+
+        it.each(['timeout', 'user'] as const)('leaves an unfinished redirect disconnected on %s', async (by) => {
+            const { library, windows } = setup();
+            const connecting = library.connect(LINK, 'Example');
+            await flush();
+            windows[0].visit([idp, [callback, { status: 302 }]], 60_000);
+            await flush();
+            windows[0].end(by);
+            expect(await connecting).toBe(by === 'timeout' ? 'timed_out' : 'closed');
+            expect(library.snapshot()).toMatchObject({ connected: false, state: 'unknown', activity: null });
         });
 
         it('leaves the sign-in unconfirmed when Springer Nature keeps the window on its own pages', async () => {
@@ -1921,7 +1968,7 @@ describe('university sign-in (SAML)', () => {
             // Three quiet seconds are not enough: a publisher's hand-off can take longer to reach the university.
             let ended = false;
             void connecting.then(() => { ended = true; });
-            windows[0].visit(['https://fsso.springer.com/saml/login', 'https://wayf.springernature.com/error'], 3_000);
+            windows[0].visit(['https://fsso.springer.com/saml/login', ['https://wayf.springernature.com/error', { status: 400 }]], 3_000);
             await flush();
             expect(ended).toBe(false);
             windows[0].state.quiet = 15_000;

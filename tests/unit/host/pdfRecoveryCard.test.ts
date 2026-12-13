@@ -328,6 +328,15 @@ describe("the card's library papers", () => {
         expect(pdfRecoveryCardModel([libPaper('A')], null, { ...live, state: 'unknown' })).toMatchObject({ button: 'sign_in' });
     });
 
+    it('offers another DOI lookup after restart and still flags a batch that includes a sign-in', () => {
+        const saved = { ...live, state: 'unknown' as const };
+        const retry = libPaper('A', { waiting: false, outcome: 'no_pdf', detail: 'doi_lookup_failed' });
+        expect(pdfRecoveryCardModel([retry], null, saved)).toMatchObject({ button: 'retry' });
+        expect(pdfRecoveryCardModel([retry], job('done', ['failed'], {}, ['library']), saved)).toMatchObject({ button: 'retry' });
+        const signIn = libPaper('B', { waiting: false, outcome: 'needs_sign_in' });
+        expect(pdfRecoveryCardModel([retry, signIn], null, saved)).toMatchObject({ button: 'sign_in' });
+    });
+
     it('asks for a publisher sign-in even when another publisher is live', () => {
         const papers = [libPaper('A', { waiting: false, outcome: 'needs_sign_in' })];
         expect(pdfRecoveryCardModel(papers, null, live)).toMatchObject({ button: 'sign_in' });

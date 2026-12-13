@@ -34,6 +34,7 @@ const CONNECT_TEXT: Record<Exclude<ConnectStatus, 'idle' | 'signed_in'> | 'uncon
     connecting: 'Sign in if prompted in the library window. It closes when you\'re done.',
     // From the import card, the window stays open afterwards to get the PDFs.
     signing_in: 'Signing in to your library in its window.',
+    return_failed: "Beaver couldn't confirm your university sign-in with the publisher. Select Connect to try again.",
     unconfirmed: 'Couldn\'t confirm sign-in with this link. Try again, or check the link with your library.',
     // A university sign-in's Connect opens Springer Nature's direct link, which didn't go to the university.
     unconfirmed_saml: 'Your university sign-in didn\'t open. Select Connect to try again, or select Remove library to look up a different sign-in.',

@@ -81,7 +81,7 @@ afterEach(async () => {
 const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
 const options = () => Array.from(container.querySelectorAll('[role="option"]'));
 const confirmBox = () => container.querySelector<HTMLInputElement>('.library-access-confirm input[type="checkbox"]');
-const button = (label: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === label)!;
+const button = (label: string) => Array.from(container.querySelectorAll('button')).find((b) => b?.textContent?.trim() === label) as HTMLButtonElement;
 
 async function type(text: string) {
     await act(async () => {
@@ -261,6 +261,17 @@ describe('LibraryAccessSection', () => {
             expect(mocks.connect).toHaveBeenCalledWith(
                 'saml:auth.medizin.uni-tuebingen.de|https://auth.medizin.uni-tuebingen.de', 'University Hospital Tuebingen',
             );
+        });
+
+        it('keeps Connect available when the publisher could not confirm the return', async () => {
+            mocks.prefs.libraryAccessLink = 'saml:idp.example.edu|urn:example:university';
+            mocks.snapshot = { connected: false, kind: 'saml', name: 'Example', activity: null, connectOutcome: 'return_failed' };
+            await act(async () => root.render(React.createElement(LibraryAccessSection)));
+            expect(container.textContent).toContain('Not connected · idp.example.edu');
+            expect(container.textContent).toContain("couldn't confirm your university sign-in");
+            expect(container.textContent).not.toContain("didn't open");
+            await act(async () => button('Connect').click());
+            expect(mocks.connect).toHaveBeenCalledWith(mocks.prefs.libraryAccessLink, 'Example');
         });
 
         it('explains how to retry or choose another university sign-in with a library saved', async () => {

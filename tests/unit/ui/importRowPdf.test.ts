@@ -80,6 +80,18 @@ it('shows the reason without hover and reports an unavailable article in place',
     expect(articleLink).toHaveBeenCalledTimes(2);
 });
 
+it.each([false, true])('offers another attempt for a DOI lookup failure (sign-in prompt %s)', async (needsSignIn) => {
+    const view = rowPdfView({ recovery: {
+        paper: { ...paper, library: { waiting: false, outcome: 'no_pdf', detail: 'doi_lookup_failed' } },
+        state: 'failed', actionable: true,
+    } });
+    await render(view, false, needsSignIn);
+    expect(status().textContent).toBe('DOI lookup failed');
+    expect(button().textContent).toBe('Try again');
+    await act(async () => button().click());
+    expect(onFetch).toHaveBeenLastCalledWith(view);
+});
+
 it.each([
     ['no_direct_link', 'No university sign-in link'],
     ['not_set_up', 'Publisher didn’t start sign-in'],

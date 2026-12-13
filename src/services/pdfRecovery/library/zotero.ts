@@ -66,23 +66,28 @@ const targets = new Map<string, { url: string; base: string } | null>();
  * The base domain of the DOI's registered target, from doi.org's handle API,
  * which does not contact the publisher; for an Elsevier article,
  * ScienceDirect's, where its library link leads (`scienceDirectArticle`).
- * Null when doi.org doesn't say.
+ * Cache a completed lookup, including a missing handle. Let a failed
+ * request reject so a later attempt can look up the same DOI again.
  */
 async function targetBase(doi: string): Promise<string | null> {
     const key = doi.toLowerCase();
     if (targets.has(key)) return targets.get(key)?.base ?? null;
-    let target: { url: string; base: string } | null = null;
-    try {
-        const xhr = await Zotero.HTTP.request('GET', `https://doi.org/api/handles/${doi.split("/").map(encodeURIComponent).join("/")}?type=URL`, {
-            responseType: 'json',
-            timeout: 10_000,
-            successCodes: [200],
-        } as any);
-        const values = (xhr as any).response?.values;
-        const url = Array.isArray(values) ? values.find((value: any) => value?.type === 'URL')?.data?.value : null;
-        const host = typeof url === 'string' && /^https?:\/\//i.test(url) ? hostOf(url) : null;
-        target = host ? { url, base: baseDomain(hostOf(scienceDirectArticle(url) ?? url) ?? host) } : null;
-    } catch { /* recognised by its DOI alone */ }
+    const xhr = await Zotero.HTTP.request('GET', `https://doi.org/api/handles/${doi.split("/").map(encodeURIComponent).join("/")}?type=URL`, {
+        responseType: 'json',
+        timeout: 10_000,
+        anon: true,
+        // Handle statuses here so Zotero can't retry without a fresh access check.
+        successCodes: false,
+    } as any);
+    if (xhr.status !== 200 && xhr.status !== 400 && xhr.status !== 404) throw new Error('DOI lookup failed');
+    const body = (xhr as any).response;
+    // Handle protocol code 200 means "Values Not Found" even though the HTTP request succeeded.
+    const missing = xhr.status === 400 || xhr.status === 404 || body?.responseCode === 200;
+    const values = missing ? [] : body?.values;
+    if (!Array.isArray(values)) throw new Error('Invalid DOI lookup response');
+    const url = values.find((value: any) => value?.type === 'URL')?.data?.value;
+    const host = typeof url === 'string' && /^https?:\/\//i.test(url) ? hostOf(url) : null;
+    const target = host ? { url, base: baseDomain(hostOf(scienceDirectArticle(url) ?? url) ?? host) } : null;
     targets.set(key, target);
     return target?.base ?? null;
 }

@@ -28,8 +28,9 @@ export type LibraryState = 'unknown' | 'live' | 'needs_sign_in';
 /**
  * How a sign-in window ended. `not_enabled`: OpenAthens turned the link away
  * (its redirector isn't enabled for the organisation in the link).
+ * `return_failed`: the publisher didn't complete the return from the university.
  */
-export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'not_enabled' | 'closed' | 'timed_out';
+export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'return_failed' | 'not_enabled' | 'closed' | 'timed_out';
 
 /**
  * Why a library attempt gave no PDF (`failure_reason` on the wire):
@@ -59,6 +60,7 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  *   the publisher isn't set up for that sign-in;
  * - `no_direct_link`: not tried, Beaver has no university sign-in link for the
  *   paper's publisher;
+ * - `doi_lookup_failed`: the DOI lookup failed and the link needs its result;
  * - `not_article`: the chain settled on a page that isn't the paper's;
  * - `no_pdf_link`: the article has no PDF link;
  * - `pdf_link_not_pdf`, `pdf_link_refused`, `pdf_link_no_answer`: what the
@@ -77,6 +79,7 @@ export type LibraryFailureDetail =
     | 'not_provided'
     | 'not_set_up'
     | 'no_direct_link'
+    | 'doi_lookup_failed'
     | 'not_article'
     | 'no_pdf_link'
     | 'pdf_link_not_pdf'
@@ -93,7 +96,7 @@ export type LibraryItemOutcome = LibraryFailure | 'daily_limit' | 'added';
 /** A temporary failure still allows an explicit retry, never an automatic one. */
 export function libraryAttemptEnded(outcome?: LibraryItemOutcome, detail?: LibraryFailureDetail): boolean {
     if (outcome !== 'no_pdf') return outcome === 'sign_in_failed' || outcome === 'daily_limit';
-    return detail !== 'timed_out' && detail !== 'load_stalled' && detail !== 'page_not_loaded'
+    return detail !== 'doi_lookup_failed' && detail !== 'timed_out' && detail !== 'load_stalled' && detail !== 'page_not_loaded'
         && detail !== 'pdf_link_no_answer' && detail !== 'not_saved';
 }
 

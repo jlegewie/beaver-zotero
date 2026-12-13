@@ -100,6 +100,11 @@ function libraryEnded(paper: PdfRecoveryPaper): boolean {
     return !paper.hasPdf && !!paper.library && libraryAttemptEnded(paper.library.outcome, paper.library.detail);
 }
 
+/** A failed DOI lookup alone says nothing about the library's sign-in. */
+export function paperNeedsSignIn(paper: PdfRecoveryPaper, libraryNeedsSignIn: boolean): boolean {
+    return paper.library?.outcome === 'needs_sign_in' || (libraryNeedsSignIn && paper.library?.detail !== 'doi_lookup_failed');
+}
+
 /** "Wiley", "Wiley and SSRN", "ScienceDirect, Wiley and SSRN". */
 function joinNames(names: string[]): string {
     return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
@@ -184,7 +189,7 @@ export function pdfRecoveryCardModel(
     }
 
     const needsSignIn = (batch: PdfRecoveryPaper[]) => !library.vpn && batch.every(isLibraryPaper)
-        && (library.state !== 'live' || batch.some((paper) => paper.library?.outcome === 'needs_sign_in'));
+        && batch.some((paper) => paperNeedsSignIn(paper, library.state !== 'live'));
     // A failed paper the card can no longer get (attached by hand since, or
     // its library excluded) is not counted or fetched.
     const retryable = failed.filter((row) => row.paper.needsPdf).map((row) => row.paper);

@@ -132,6 +132,8 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
             return `The publisher didn't send Beaver on to ${library}'s sign-in.`;
         case 'no_direct_link':
             return `Beaver can't use ${library}'s sign-in at this publisher yet.`;
+        case 'doi_lookup_failed':
+            return "Beaver couldn't look up the article's DOI. Try again from the import card.";
         case 'not_article':
             return "The link didn't lead to the article.";
         case 'no_pdf_link':

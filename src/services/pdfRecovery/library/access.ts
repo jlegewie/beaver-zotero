@@ -109,6 +109,27 @@ export interface LibraryAttemptInput {
     onStep(step: LibraryStep, details: LibraryStepDetails): void;
 }
 
+/** The test article, including localized paths and tracking parameters on the return. */
+export function isLibraryTestArticle(url: string): boolean {
+    const page = url.split(/[?#]/)[0].replace(/\/$/, '');
+    return page.replace(/^(https:\/\/www\.nature\.com)\/[a-z]{2}(-[a-z]{2})?\//i, '$1/') === LIBRARY_TEST_URL;
+}
+
+/** Connect waits for the test article after the university hand-off. PDF access is a separate question. */
+function samlSignInOutcome(window: LibraryWindowHandle, chain: RedirectChain, quiet: number): SignInOutcome | null {
+    if (quiet < SIGNED_IN_QUIET_MS || chain.phase === 'idp') return null;
+    const response = window.lastResponse();
+    if (!response || response.file || (response.status >= 300 && response.status < 400)) return null;
+    // A response can arrive while the previous page is still visible.
+    const location = window.location();
+    const page = response.url.split(/[?#]/)[0];
+    if (page !== location.split(/[?#]/)[0] || isCheckPage(response, location, window.title())) return null;
+    if (chain.signedIn && isLibraryTestArticle(page)) return 'signed_in';
+    // A successful intermediate page may need the user to review consent.
+    if (chain.reachedIdp) return response.status >= 400 ? 'return_failed' : null;
+    return quiet >= SAML_UNCONFIRMED_QUIET_MS ? 'unconfirmed' : null;
+}
+
 /**
  * The library as saved: its kind, and for a link kind, the link, `confirmed`
  * once a sign-in through it was. A VPN has no link (`prefix` is empty) and
@@ -260,9 +281,10 @@ export class LibraryAccess {
     async articleLink(doi: string): Promise<string | null> {
         const config = this.deps.config();
         if (!config?.confirmed) return null;
+        const session = this.session;
         if (!this.deps.targetUrl?.(doi)) await this.targetBase(doi);
-        const current = this.deps.config();
-        const link = current?.confirmed ? this.paperLink(current.prefix, doi) : null;
+        if (session !== this.session || !this.connected()) return null;
+        const link = this.paperLink(config.prefix, doi);
         // A sign-in that returns to the publisher's homepage: the article itself.
         return link ? link.next ?? link.url : null;
     }
@@ -354,9 +376,10 @@ export class LibraryAccess {
         const refused = this.refusal(options, null, true);
         // A limit waits for the publisher: one whose check stopped an attempt goes to the window instead.
         if (refused && !(refused.status === 'failed' && refused.reason === 'library_limit')) return this.refuse(key, refused, options.doi);
-        if (!this.allowed(options)) return { status: 'cancelled' };
+        if (options.signal.aborted || !this.allowed(options)) return { status: 'cancelled' };
+        const session = this.session;
         const targetBase = await this.targetBase(options.doi);
-        if (options.signal.aborted) return { status: 'cancelled' };
+        if (options.signal.aborted || session !== this.session || !this.allowed(options)) return { status: 'cancelled' };
         const config = this.deps.config();
         const refusedLater = this.refusal(options, targetBase, true, config ? this.paperLink(config.prefix, options.doi) : undefined);
         if (refusedLater) return this.refuse(key, refusedLater, options.doi);
@@ -403,8 +426,10 @@ export class LibraryAccess {
     ): Promise<LibraryFetchResult> {
         this.lastStep = null;
         const key = refKey(ref);
-        if (!this.allowed(options)) return { status: 'cancelled' };
+        if (!this.connected() || options.signal.aborted || !this.allowed(options)) return { status: 'cancelled' };
+        const session = this.session;
         const targetBase = await this.targetBase(options.doi);
+        if (session !== this.session || !this.allowed(options)) return { status: 'cancelled' };
         const result = await this.attemptAtTurn(key, options, targetBase, browse, false);
         this.record(key, result, options.doi);
         this.publish();
@@ -597,6 +622,7 @@ export class LibraryAccess {
     /** End the running attempt: the link it used is gone. */
     private endSession(): void {
         this.session += 1;
+        this.sessionSignedIn = false;
         this.signInHolds.clear();
         this.checkSites.clear();
         this.signInSites.clear();
@@ -647,12 +673,14 @@ export class LibraryAccess {
      */
     private refusal(
         options: LibraryFetchOptions,
-        targetBase: string | null,
+        targetBase: string | null | undefined,
         hidden: boolean,
         link?: PaperLink | null,
     ): LibraryFetchResult | null {
         if (!this.connected()) return { status: 'cancelled' };
-        if (link === null) return { status: 'failed', reason: 'no_pdf', host: null, detail: 'no_direct_link' };
+        if (link === null) {
+            return { status: 'failed', reason: 'no_pdf', host: null, detail: targetBase === undefined ? 'doi_lookup_failed' : 'no_direct_link' };
+        }
         // An earlier hand-off may have stalled. Let the user try this paper in the window.
         if (hidden && link?.site && this.notSetUp.has(link.site)) return { status: 'failed', reason: 'needs_check', host: null, detail: 'not_set_up' };
         const signingIn = this.signInHolds.size > 0 || this.samlSignInActive();
@@ -677,7 +705,7 @@ export class LibraryAccess {
     private async attemptAtTurn(
         key: string,
         options: LibraryFetchOptions,
-        targetBase: string | null,
+        targetBase: string | null | undefined,
         browse: (input: LibraryAttemptInput) => Promise<LibraryAttemptResult>,
         hidden: boolean,
     ): Promise<LibraryFetchResult> {
@@ -712,7 +740,11 @@ export class LibraryAccess {
             this.publish();
         }
         const windowSession = this.windowSession;
-        const result = await this.attemptIn(options, targetBase, browse, hidden, config.prefix, link, session);
+        let result = await this.attemptIn(options, targetBase ?? null, browse, hidden, config.prefix, link, session);
+        // A DOI-only fallback may have reached the article without its registered domain to identify it.
+        if (targetBase === undefined && link.site && result.status === 'failed' && result.detail === 'not_article') {
+            result = { ...result, detail: 'doi_lookup_failed' };
+        }
         if (hidden) return result;
         if (this.activityKey === key) {
             this.lastStep = this.activity?.step ?? null;
@@ -848,6 +880,12 @@ export class LibraryAccess {
         for (;;) {
             if (window.signal.aborted) return window.endedBy() === 'timeout' ? 'timed_out' : 'closed';
             const quiet = window.quietFor();
+            if (chain.gateway.kind === 'saml') {
+                const outcome = samlSignInOutcome(window, chain, quiet);
+                if (outcome) return outcome;
+                await this.deps.delay(POLL_MS);
+                continue;
+            }
             if (chain.signedIn && quiet >= SIGNED_IN_QUIET_MS) return 'signed_in';
             // The redirector's own refusal: no sign-in follows it.
             if (quiet >= SIGNED_IN_QUIET_MS && isRedirectorRefusal(window.lastResponse())
@@ -866,8 +904,7 @@ export class LibraryAccess {
             }
             const host = hostOf(window.location());
             // Only a page this sign-in loaded: a reused window may still show the previous one.
-            const unconfirmedAfter = chain.gateway.kind === 'saml' ? SAML_UNCONFIRMED_QUIET_MS : UNCONFIRMED_QUIET_MS;
-            if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= unconfirmedAfter
+            if (host && chain.bypassedSignIn(host) && chain.saw(window.location()) && quiet >= UNCONFIRMED_QUIET_MS
                 && !isCheckPage(window.lastResponse(), window.location(), window.title())) {
                 return 'unconfirmed';
             }
@@ -875,12 +912,12 @@ export class LibraryAccess {
         }
     }
 
-    /** The base domain of the DOI's registered target; null when it isn't known. */
-    private async targetBase(doi: string): Promise<string | null> {
+    /** Null for a completed lookup with no target, undefined for a failed request. */
+    private async targetBase(doi: string): Promise<string | null | undefined> {
         try {
             return await this.deps.targetBase(doi);
         } catch {
-            return null; // recognised by its DOI alone
+            return undefined; // A DOI-only link can still be used.
         }
     }
 

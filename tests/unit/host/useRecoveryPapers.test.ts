@@ -211,7 +211,7 @@ describe('useRecoveryPapers', () => {
         expect(card).toMatchObject({ linkDisabled: true, connectLibrary: 1, model: null });
     });
 
-    it.each(['timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved'])('offers an explicit retry after %s', async (detail) => {
+    it.each(['doi_lookup_failed', 'timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved'])('offers an explicit retry after %s', async (detail) => {
         libraryAccess = { snapshot: () => snapshot({ outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': detail } }) };
         await renderCard([closedImport('AAAA1111')]);
         expect(card?.model).toMatchObject({ button: 'retry', fetch: [{ itemKey: 'AAAA1111' }] });

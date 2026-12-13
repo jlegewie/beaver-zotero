@@ -16,8 +16,10 @@ vi.mock('../../../src/utils/systemTimers', () => ({
         clearTimeout: (id: number) => cleared.add(id),
     }),
 }));
-vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({ watchPageResponses: () => () => {} }));
+vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({ watchPageResponses: vi.fn(() => () => {}) }));
 
+import { watchPageResponses } from '../../../src/services/pdfRecovery/pageResponses';
+import { LIBRARY_TEST_URL } from '../../../src/services/pdfRecovery/library/access';
 import { LibraryPanel } from '../../../src/services/pdfRecovery/library/panel';
 
 /** A chrome window as `Services.ww.openWindow` gives it: blank at first, its own document once loaded. */
@@ -63,6 +65,7 @@ describe('LibraryPanel', () => {
     const saved = { Services: (globalThis as any).Services, Zotero: (globalThis as any).Zotero };
 
     beforeEach(() => {
+        vi.clearAllMocks();
         timeouts.length = 0;
         delays.length = 0;
         cleared.clear();
@@ -76,11 +79,11 @@ describe('LibraryPanel', () => {
         (globalThis as any).Zotero = saved.Zotero;
     });
 
-    const panel = (results: Array<{ title: string; outcome: 'added' | 'no_pdf' }> = []) => new LibraryPanel({
+    const panel = (results: Array<{ title: string; outcome: 'added' | 'no_pdf' }> = [], kind: 'saml' | 'ezproxy' = 'ezproxy') => new LibraryPanel({
         userContextId: 4_000_001,
         userAgent: () => 'UA',
         snapshot: () => ({
-            connected: true, name: 'Example Library', service: 'ezproxy', state: 'live', waiting: [], running: null, outcomes: {}, details: {},
+            connected: true, name: 'Example Library', kind, state: 'live', waiting: [], running: null, outcomes: {}, details: {},
             dailyLimitReached: false, connectOutcome: null, activity: null, session: { total: results.length || 1, results, signedIn: false },
         }),
         resetSession: vi.fn(),
@@ -94,6 +97,18 @@ describe('LibraryPanel', () => {
         win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
         expect(hold.signal.aborted).toBe(false);
         expect(await hold.browser()).not.toBeNull();
+    });
+
+    it.each(['saml', 'ezproxy'] as const)('allows only a SAML destination from cache during %s sign-in', (kind) => {
+        const hold = panel([], kind).hold({ timeoutMs: 60_000 });
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        const [, respond, options] = vi.mocked(watchPageResponses).mock.calls[0];
+        expect(options?.cached).toBe(true);
+        const page = { status: 200, file: false, challenged: false, cookies: { sent: [], set: [] } };
+        respond({ ...page, url: 'https://idp.example.edu/login' }, {}, true);
+        expect(hold.lastResponse()).toBeNull();
+        respond({ ...page, url: LIBRARY_TEST_URL }, {}, true);
+        expect(hold.lastResponse()?.url).toBe(kind === 'saml' ? LIBRARY_TEST_URL : undefined);
     });
 
     it('closes the window, without a summary, when its hold gives up waiting', () => {
