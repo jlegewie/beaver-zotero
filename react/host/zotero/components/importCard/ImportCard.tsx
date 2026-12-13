@@ -7,10 +7,10 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { webPageDetails, type ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
-import { DocumentValidationIcon, PlusSignIcon, RepeatIcon } from '../../../../components/icons/icons';
+import { DocumentValidationIcon, Icon, PlusSignIcon, RepeatIcon, TagIcon } from '../../../../components/icons/icons';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import { formatAuthors } from '../../../../components/externalReferences/utils';
+import { formatExternalAuthorYear } from '@beaver/agent-core/citations/externalReferences';
 import { revealSource } from '../../../../utils/sourceUtils';
 import { UNCONFIRMED_FALLBACK_MESSAGE } from '../agentActionViewHelpers';
 import { ToolDisplayFooter } from '../../../../components/messages/ToolDisplayFooter';
@@ -82,6 +82,16 @@ async function selectInLibrary(ref: ZoteroItemReference): Promise<void> {
     if (item && pane) pane.selectItem(item.id);
 }
 
+const ImportTags: React.FC<{ tags: string[]; shared?: boolean }> = ({ tags, shared }) => (
+    <div className="import-card-tags" role="group" aria-label="Tags">
+        <Icon icon={TagIcon} aria-hidden />
+        <span dir="auto">
+            {shared && <strong>Shared tags </strong>}
+            {tags.map((tag) => tag.includes(',') ? `“${tag}”` : tag).join(', ')}
+        </span>
+    </div>
+);
+
 interface ImportRowProps {
     action: ItemCreatingAgentAction;
     reference: ExternalReference;
@@ -97,7 +107,7 @@ interface ImportRowProps {
     onImport: (action: ItemCreatingAgentAction) => void;
     onSkip: (action: ItemCreatingAgentAction) => void;
     onUndo?: (action: ItemCreatingAgentAction) => void;
-    unavailable?: string;
+    unavailable: boolean;
     onRecheck?: () => void;
 }
 
@@ -107,14 +117,14 @@ const ImportRow: React.FC<ImportRowProps> = ({ action, reference, isBusy, librar
     const title = reference.title || 'Untitled item';
     const page = webPageDetails(reference);
     const publication = reference.journal?.name || reference.venue || page?.site_name || page?.site;
-    const authors = formatAuthors(reference.authors);
-    const citation = [authors, reference.year, publication].filter(Boolean).join(' · ');
+    const authorYear = formatExternalAuthorYear(reference);
     const status = importStatus(action);
     const batchPaper = inBatch && (pdf?.kind === 'get' || pdf?.kind === 'retry') ? pdf.paper : null;
 
     return (
         <div className="import-card-item" onContextMenu={libraryItem ? (event) => openItemMenu(libraryItem, event) : undefined}>
             {itemMenu}
+            {destination && <DestinationBar destination={destination} compact />}
             {libraryItem ? (
                 <button
                     type="button"
@@ -134,19 +144,18 @@ const ImportRow: React.FC<ImportRowProps> = ({ action, reference, isBusy, librar
                 item={reference}
                 onFetchPdf={batchPaper ? () => fetchRecoveryPdfs(cardKey, [batchPaper]) : undefined}
                 isBusy={isBusy}
-                unavailable={!!unavailable}
+                unavailable={unavailable}
                 onApply={() => !isBusy && onImport(action)}
                 onReject={() => !isBusy && onSkip(action)}
                 onUndo={onUndo && (() => !isBusy && onUndo(action))}
             />
-            {citation && (
-                <div className="import-item-citation" title={citation}>
-                    {authors && <span className="truncate" dir="auto">{authors}</span>}
-                    {reference.year && <span>{reference.year}</span>}
-                    {publication && <i className="truncate" dir="auto">{publication}</i>}
+            {(authorYear || publication) && (
+                <div className="import-item-citation" dir="auto">
+                    {authorYear}
+                    {authorYear && publication && ', '}
+                    {publication && <i>{publication}</i>}
                 </div>
             )}
-            {destination && <DestinationBar destination={destination} />}
             {status === 'unconfirmed' && (
                 <Tooltip content={action.error_message || UNCONFIRMED_FALLBACK_MESSAGE}>
                     <span className="font-color-orange text-sm">Not confirmed</span>
@@ -156,11 +165,12 @@ const ImportRow: React.FC<ImportRowProps> = ({ action, reference, isBusy, librar
                 view={pdf}
                 onRecheck={onRecheck}
                 inBatch={!!batchPaper}
-                fallback={unavailable ?? (!libraryItem && (status === 'pending' || status === 'failed') ? 'PDF not checked' : undefined)}
+                fallback={!libraryItem && (status === 'pending' || status === 'failed') ? 'PDF not checked' : undefined}
                 vpn={vpn}
                 needsSignIn={needsSignIn}
                 onFetch={(view) => fetchRecoveryPdfs(cardKey, [view.paper])}
             />
+            {!!destination?.tags.length && <ImportTags tags={destination.tags} />}
         </div>
     );
 };
@@ -177,7 +187,7 @@ const SkippedRow: React.FC<{ title: string; destination?: Destination; isBusy: b
 }) => (
     <div className="import-card-skipped-row">
         <span className="import-card-skipped-title truncate" title={title} dir="auto">{title}</span>
-        <Tooltip content={destination ? `Import to ${destinationLabel(destination)}` : 'Import'} singleLine>
+        <Tooltip content={destination ? `Import to ${destinationLabel(destination, true)}` : 'Import'}>
             <IconButton
                 variant="surface-light"
                 icon={PlusSignIcon}
@@ -249,12 +259,12 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const listedActions = orderedActions.filter((action) => !isSkipped(action));
     const skippedActions = orderedActions.filter(isSkipped);
 
-    // Where tool imports write: one bar over the list when every row (skipped
-    // ones included) goes to the same named place, otherwise on each row that
-    // names one, in a skipped row's Import tooltip.
+    // Show a common destination once for multiple rows or a lone skipped
+    // item. A single listed paper keeps its destination and tags in its row.
     const destinations = new Map(orderedActions.map((action) => [action.id, namedDestination(action)]));
     const named = [...destinations.values()];
-    const sharedDestination = named.length > 0 && named.every((entry) => entry && entry.key === named[0]?.key)
+    const sharedDestination = (named.length > 1 || skippedActions.length > 0)
+        && named.every((entry) => entry && entry.key === named[0]?.key)
         ? named[0]!.destination
         : null;
 
@@ -266,12 +276,11 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const batch = new Set(line === 'tray' && recovery?.button
         ? recovery.fetch?.map((paper) => `${paper.libraryId}-${paper.itemKey}`) : []);
     const tray = line === 'tray' && recovery?.text && pdfRecovery && !(expanded && recovery.detailsOnly)
-        ? <ImportPdfTray cardKey={pdfRecovery.cardKey} model={recovery} expanded={expanded} />
+        ? <ImportPdfTray cardKey={pdfRecovery.cardKey} model={recovery} />
         : line === 'connect' && pdfRecovery
             ? <ImportLibraryPrompt
                 count={pdfRecovery.connectLibrary}
                 linkDisabled={pdfRecovery.linkDisabled}
-                expanded={expanded}
             />
             : null;
     const busy = importing > 0;
@@ -343,11 +352,12 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     }, [surfaceWindow, undoAgentActions]);
 
     // The card's one button: what is left to import. PDFs have the tray.
+    const hasImportAction = toDecide.length > 0 || failed.length > 0;
     const headerActions = (
         <>
-            {(toDecide.length > 0 || failed.length > 0) && (
+            {hasImportAction && (
                 <Button
-                    variant={tray ? 'outline' : 'solid'}
+                    variant="outline"
                     rightIcon={toDecide.length > 0 ? PlusSignIcon : RepeatIcon}
                     ariaLabel={toDecide.length > 0
                         ? `Import ${toDecide.length + failed.length} ${toDecide.length + failed.length === 1 ? 'item' : 'items'}`
@@ -363,10 +373,13 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
         </>
     );
 
+    // The border encloses just the summary when collapsed, and the entire
+    // list when expanded. Keep the tray mounted between the two.
+    const frame = 'border-card rounded-card overflow-hidden';
     return (
-        <div className="import-card-dock">
-            <div className="import-card-surface border-card rounded-card overflow-hidden">
-                <div className={`import-card-head${tray ? ' with-tray' : ''}${pdfRecovery ? ' has-recovery' : ''}`}>
+        <div className="import-card-dock" data-has-import={hasImportAction || undefined}>
+            <div className={expanded ? frame : 'import-card-closed'}>
+                <div className={expanded ? 'bg-senary' : `bg-senary ${frame}`}>
                     <RunArtifactCard
                         icon={busy ? (Spinner as unknown as typeof DocumentValidationIcon) : DocumentValidationIcon}
                         headline={heading.headline}
@@ -377,17 +390,19 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                         expanded={expanded}
                         actions={headerActions}
                     />
-                    {tray}
                 </div>
+                {tray}
                 {expanded && (
                     <div className="import-card-list display-flex flex-col border-top-quinary">
                         {sharedDestination && (
-                            <div className="px-3 pt-1">
-                                <DestinationBar destination={sharedDestination} />
+                            <div className="px-3 pt-2">
+                                <DestinationBar destination={sharedDestination} compact />
                             </div>
                         )}
                         {listedActions.map((action) => {
                             const libraryItem = items.get(action.id) ?? null;
+                            const reason = unavailable.get(action.id);
+                            const checkingItem = verifying.has(action.id);
                             const key = pdfStateKey(libraryItem);
                             const reference = referenceFor(action);
                             return (
@@ -396,15 +411,15 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                                     action={action}
                                     reference={reference}
                                     libraryItem={libraryItem}
-                                    unavailable={unavailable.get(action.id)}
+                                    unavailable={!!reason}
                                     onRecheck={retryable.has(action.id) ? () => recheck(action) : undefined}
                                     // Every row waits while the card imports, so none is
                                     // decided under a batch still to reach it.
-                                    isBusy={busy || verifying.has(action.id) || inFlight.has(action.id)}
+                                    isBusy={busy || checkingItem || inFlight.has(action.id)}
                                     inBatch={!!key && batch.has(key)}
                                     vpn={!!pdfRecovery?.vpn}
                                     needsSignIn={!!pdfRecovery?.needsSignIn}
-                                    pdf={unavailable.has(action.id) ? null : rowPdfView({
+                                    pdf={reason ? { kind: 'status', label: reason, busy: checkingItem } : rowPdfView({
                                         recovery: key ? pdfStates.get(key) : undefined,
                                         library: key ? importedPdfs?.byItem.get(key) : undefined,
                                         onlineUrl: reference.open_access_url,
@@ -418,6 +433,9 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                                 />
                             );
                         })}
+                        {!!sharedDestination?.tags.length && (
+                            <ImportTags tags={sharedDestination.tags} shared={actions.length > 1} />
+                        )}
                         {skippedActions.length > 0 && (
                             <>
                                 {/* With nothing else listed, the headline already says it. */}

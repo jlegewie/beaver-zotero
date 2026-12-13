@@ -18,8 +18,10 @@ import {
     CSSItemTypeIcon,
     FileIcon,
     Icon,
+    MoreHorizontalIcon,
     TagIcon,
 } from '../../../components/icons/icons';
+import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
 import { useItemContextMenu } from '@beaver/agent-ui/chat/useItemContextMenu';
@@ -380,8 +382,10 @@ export function destinationOf(data: ImportItemProposedData | undefined): Destina
     const path: Zotero.Collection[] = [];
     let others: Zotero.Collection[] = [];
     if (collections.length === 1) {
-        // A nested collection is shown under its parents, like a breadcrumb.
-        for (let current: Zotero.Collection | null = collections[0]; current && path.length < 8;) {
+        // Keep every parent available in the menu, even for deeply nested targets.
+        const seen = new Set<string>();
+        for (let current: Zotero.Collection | null = collections[0]; current && !seen.has(current.key);) {
+            seen.add(current.key);
             path.unshift(current);
             current = current.parentID ? ((Zotero.Collections.get(current.parentID) as Zotero.Collection | false) || null) : null;
         }
@@ -392,14 +396,15 @@ export function destinationOf(data: ImportItemProposedData | undefined): Destina
 }
 
 /** "Group › Collection › Subcollection", for a place too small for the bar. */
-export function destinationLabel({ libraryName, path, others }: Destination): string {
+export function destinationLabel({ libraryName, path, others }: Destination, compact = false): string {
+    if (compact && path.length > 2) return `${libraryName} › … › ${path[path.length - 1].name}`;
     return [libraryName, ...[...path, ...others].map((collection) => collection.name)].join(' › ');
 }
 
-const Crumb: React.FC<{ icon: string; label: string; title?: string; onClick?: () => void }> = ({ icon, label, title, onClick }) => (
-    <button type="button" className="import-crumb" title={title ?? label} onClick={onClick} disabled={!onClick}>
+const Crumb: React.FC<{ icon: string; label: string; iconOnly?: boolean; title?: string; onClick?: () => void }> = ({ icon, label, iconOnly, title, onClick }) => (
+    <button type="button" className="import-crumb" aria-label={label} title={title ?? label} onClick={onClick} disabled={!onClick}>
         <CSSIcon name={icon} className="icon-16 import-crumb-icon" />
-        <span className="truncate">{label}</span>
+        {!iconOnly && <span className="truncate">{label}</span>}
     </button>
 );
 
@@ -407,9 +412,33 @@ const CrumbSeparator: React.FC = () => (
     <Icon icon={ArrowRightIcon} className="import-crumb-separator" aria-hidden />
 );
 
-/** Library › collection breadcrumb, with the tags the items get beside it. */
-export const DestinationBar: React.FC<{ destination: Destination }> = ({ destination }) => {
+/** Folders hidden from the compact path still reveal their collections in Zotero. */
+const CollectionMenu: React.FC<{ collections: Zotero.Collection[]; parents?: boolean }> = ({ collections, parents }) => {
+    const label = parents ? 'Parent collections' : 'Other collections';
+    return (
+        <MenuButton
+            variant="ghost-secondary"
+            icon={parents ? MoreHorizontalIcon : undefined}
+            buttonLabel={parents ? undefined : `+${collections.length}`}
+            align={parents ? 'start' : 'end'}
+            ariaLabel={label}
+            menuKey={collections.map((collection) => collection.key).join('/')}
+            tooltipContent={label}
+            menuItems={collections.map((collection) => ({
+                label: collection.name,
+                onClick: () => { void selectCollection(collection); },
+            }))}
+        />
+    );
+};
+
+/** The tool preview includes tags here. The import card shows them after the PDF status. */
+export const DestinationBar: React.FC<{ destination: Destination; compact?: boolean }> = ({ destination, compact }) => {
     const { library, libraryName, path, others, tags } = destination;
+    const parents = compact ? path.slice(0, -1) : [];
+    // Show at most eight collections inline in the tool preview.
+    const visible = path.slice(compact ? -1 : -8);
+    const extra = compact ? others.slice(1) : [];
     const isGroup = (library as any)?.libraryType === 'group';
     return (
         <div className="import-destination">
@@ -417,20 +446,33 @@ export const DestinationBar: React.FC<{ destination: Destination }> = ({ destina
                 <Crumb
                     icon={isGroup ? 'library-group' : 'library'}
                     label={libraryName}
+                    iconOnly={compact && (path.length > 0 || others.length > 0)}
                     onClick={library ? () => { void selectLibrary(library); } : undefined}
                 />
-                {path.map((collection) => (
+                {parents.length > 0 && (
+                    <>
+                        <CrumbSeparator />
+                        <CollectionMenu collections={parents} parents />
+                    </>
+                )}
+                {visible.map((collection) => (
                     <React.Fragment key={collection.key}>
                         <CrumbSeparator />
-                        <Crumb icon="collection" label={collection.name} onClick={() => { void selectCollection(collection); }} />
+                        <Crumb
+                            icon="collection"
+                            label={collection.name}
+                            title={compact ? destinationLabel(destination) : undefined}
+                            onClick={() => { void selectCollection(collection); }}
+                        />
                     </React.Fragment>
                 ))}
                 {others.length > 0 && <CrumbSeparator />}
-                {others.map((collection) => (
+                {(compact ? others.slice(0, 1) : others).map((collection) => (
                     <Crumb key={collection.key} icon="collection" label={collection.name} onClick={() => { void selectCollection(collection); }} />
                 ))}
+                {extra.length > 0 && <CollectionMenu collections={extra} />}
             </div>
-            {tags.length > 0 && (
+            {!compact && tags.length > 0 && (
                 <div className="import-destination-tags">
                     {tags.map((tag) => (
                         <span key={tag} className="import-tag" title={`Tag: ${tag}`}>

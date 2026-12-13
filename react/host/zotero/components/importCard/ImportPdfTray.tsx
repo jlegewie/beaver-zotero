@@ -14,8 +14,7 @@ import { getPdfsLabel, signInLabel, type PdfRecoveryCardModel } from '../pdfReco
 export const ImportPdfTray: React.FC<{
     cardKey: string;
     model: PdfRecoveryCardModel;
-    expanded: boolean;
-}> = ({ cardKey, model, expanded }) => {
+}> = ({ cardKey, model }) => {
     if (!model.text) return null;
     const recovery = () => Zotero.Beaver.pdfRecovery;
     const fetch = model.button ? model.fetch ?? [] : [];
@@ -25,17 +24,17 @@ export const ImportPdfTray: React.FC<{
     const progress = model.progress && model.progress.total > 0 ? model.progress.done / model.progress.total : null;
     return (
         <div className="import-card-tray">
-            <span className="import-card-tray-text" role="status" title={model.text}>
-                {expanded ? model.expandedText ?? model.text : model.text}
+            <span className="import-card-tray-text" role="status">
+                {model.text}
             </span>
             {model.state === 'checking' && (
-                <Button variant="solid" onClick={() => recovery()?.focus(cardKey)} className="flex-none whitespace-nowrap">
+                <Button variant="outline" onClick={() => recovery()?.focus(cardKey)} className="flex-none whitespace-nowrap">
                     Show window
                 </Button>
             )}
             {fetch.length > 0 && (
                 <Button
-                    variant="solid"
+                    variant="outline"
                     rightIcon={model.button === 'retry' ? RepeatIcon : model.button === 'get' ? DownloadIcon : undefined}
                     onClick={() => recovery()?.start(cardKey, fetch)}
                     className="flex-none whitespace-nowrap"

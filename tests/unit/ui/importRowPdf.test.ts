@@ -45,7 +45,7 @@ it('preserves the status and action nodes from request through progress and comp
     await render(rowPdfView({ recovery: { paper, state: 'failed', actionable: true }, library: { attachmentId: 7, fetching: false } }));
     expect(button()).toBe(action);
     expect(status()).toBe(label);
-    expect(label.textContent).toBe('Saved in Zotero');
+    expect(label.textContent).toBe('PDF saved');
     expect(action.textContent).toBe('Open PDF');
     await act(async () => action.click());
     expect(viewAttachment).toHaveBeenCalledWith(7);

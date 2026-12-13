@@ -178,15 +178,8 @@ export const getCachedReferenceForObjectAtom = atom(
     }
 );
 
-/**
- * Format the compact label used when an external work is cited inline.
- *
- * External citations embedded in agent-action arguments can be rendered before
- * the run's resolved citation metadata arrives. The external-reference record
- * is already available at that point, so keep the fallback here rather than
- * requiring every renderer to reconstruct an author/year label independently.
- */
-export function formatExternalReferenceLabel(ref: ExternalReference): string {
+/** Author and year only, for places that already display the title. */
+export function formatExternalAuthorYear(ref: ExternalReference): string {
     const lastNames = authorLastNames(ref);
     const author = lastNames.length
         ? `${lastNames[0]}${lastNames.length > 1 ? ' et al.' : ''}`
@@ -196,7 +189,19 @@ export function formatExternalReferenceLabel(ref: ExternalReference): string {
         : ref.publication_date?.match(/^\d{4}/)?.[0] ?? '';
 
     if (author && year) return `${author}, ${year}`;
-    return author || year || ref.title || ref.source_id || '';
+    return author || year;
+}
+
+/**
+ * Format the compact label used when an external work is cited inline.
+ *
+ * External citations embedded in agent-action arguments can be rendered before
+ * the run's resolved citation metadata arrives. The external-reference record
+ * is already available at that point, so keep the fallback here rather than
+ * requiring every renderer to reconstruct an author/year label independently.
+ */
+export function formatExternalReferenceLabel(ref: ExternalReference): string {
+    return formatExternalAuthorYear(ref) || ref.title || ref.source_id || '';
 }
 
 /** Pick the most useful stable link available for an external work. */

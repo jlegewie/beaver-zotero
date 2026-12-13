@@ -349,7 +349,7 @@ export function rowPdfStatus(
 ): { status: string; action?: string; description?: string } {
     if (!view) return { status: 'PDF status unknown' };
     switch (view.kind) {
-        case 'open': return { status: 'Saved in Zotero', action: 'Open PDF' };
+        case 'open': return { status: 'PDF saved', action: 'Open PDF' };
         case 'online': return { status: 'Available online', action: 'Open online', description: 'Open PDF online' };
         case 'status': return { status: view.label };
         case 'article': return { status: libraryReason(view.paper), action: 'Open article', description: view.label };

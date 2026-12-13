@@ -337,7 +337,7 @@ describe("the card's library papers", () => {
     it('labels the full batch when a site retry accompanies a library sign-in', () => {
         const interrupted = job('interrupted', ['waiting', 'failed'], {}, ['library', SD]);
         const model = pdfRecoveryCardModel([libPaper('A'), paper('B')], interrupted, signedOut);
-        expect(model).toMatchObject({ expandedText: 'Sites and library', button: 'get' });
+        expect(model).toMatchObject({ text: 'Try Harvard Library for 1 paper · no PDF for 1', button: 'get' });
         expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['A', 'B']);
     });
 
@@ -453,6 +453,13 @@ describe("the card's papers through a VPN", () => {
         expect(pdfRecoveryCardModel([paper('S'), vpnPaper('A')], null, vpn)).toMatchObject({
             state: 'offer', text: 'ScienceDirect blocked 1 PDF · for 1, connect to your VPN first', button: 'get',
         });
+    });
+
+    it('keeps the VPN instruction when the only library paper is a retry', () => {
+        const earlier = job('done', ['failed', 'failed'], {}, ['library', SD]);
+        const model = pdfRecoveryCardModel([vpnPaper('A'), paper('B'), paper('C')], earlier, vpn);
+        expect(model?.text).toBe(`ScienceDirect blocked 1 PDF · no PDF for 2. ${VPN_HINT}`);
+        expect(model?.fetch?.map((entry) => entry.itemKey)).toEqual(['C', 'A', 'B']);
     });
 
     it("keeps a failed site paper out of the VPN's Get PDFs", () => {

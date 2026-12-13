@@ -13,15 +13,13 @@ import { dismissLibraryPrompt, openLibrarySettings } from '../pdfRecovery/librar
 export const ImportLibraryPrompt: React.FC<{
     count: number;
     linkDisabled: boolean;
-    expanded: boolean;
-}> = ({ count, linkDisabled, expanded }) => (
+}> = ({ count, linkDisabled }) => (
     <div className="import-card-tray">
         <span className="import-card-tray-text">
-            {expanded ? (linkDisabled ? 'Library link disabled' : 'University access?')
-                : linkDisabled ? 'OpenAthens disabled this library link.'
+            {linkDisabled ? 'OpenAthens disabled this library link.'
                 : `Your university may have ${count === 1 ? 'this PDF' : 'these PDFs'}.`}
         </span>
-        <Button variant="solid" onClick={openLibrarySettings} className="flex-none whitespace-nowrap">
+        <Button variant="outline" onClick={openLibrarySettings} className="flex-none whitespace-nowrap">
             {linkDisabled ? 'Library settings' : 'Connect library'}
         </Button>
         {!linkDisabled && <Tooltip content="Don't show again" singleLine openOnFocus>

@@ -67,7 +67,7 @@ export const ImportRowPdf: React.FC<ImportRowPdfProps> = ({ view, fallback, onRe
     };
     const statusIcon = opening || (view?.kind === 'status' && view.busy) ? Spinner
         : view?.kind === 'open' ? CheckmarkCircleSolidIcon
-        : view?.kind === 'article' || view?.kind === 'retry' ? AlertCircleIcon : PdfIcon;
+        : onRecheck || view?.kind === 'article' || view?.kind === 'retry' ? AlertCircleIcon : PdfIcon;
     const actionIcon = action === 'Sign in' ? undefined : action === 'Try again' || onRecheck ? RepeatIcon
         : action === 'Get PDF' ? DownloadIcon : ArrowUpRightIcon;
     return (

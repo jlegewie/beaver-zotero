@@ -1792,92 +1792,41 @@
     color: var(--fill-tertiary);
 }
 
-/* The import header and its PDF action share one surface, open or closed. */
+/* Keep the import summary on the standard artifact surface. The PDF tray
+   docks underneath when closed and stays above the items when open. */
 [id^="beaver-pane-"] .import-card-dock {
     min-width: 0;
     container: import-card / inline-size;
 }
 
-[id^="beaver-pane-"] .import-card-surface {
-    background: var(--material-background);
-    color: var(--fill-primary);
-}
-
-[id^="beaver-pane-"] .import-card-dock .run-artifact-body {
-    padding: 0.7rem 0.95rem;
-}
-
-[id^="beaver-pane-"] .import-card-dock .run-artifact-target {
-    gap: 0.55rem;
-}
-
 [id^="beaver-pane-"] .import-card-dock .run-artifact-headline {
-    font-size: 1rem;
     white-space: normal;
     overflow-wrap: anywhere;
-}
-
-[id^="beaver-pane-"] .import-card-head {
-    background: var(--fill-senary);
-    min-height: 5.05rem;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-}
-
-[id^="beaver-pane-"] .import-card-head.with-tray .run-artifact-body {
-    padding-bottom: 0;
-}
-
-[id^="beaver-pane-"] .import-card-head.with-tray .run-artifact-lines {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: baseline;
-    column-gap: 0.65rem;
-}
-
-[id^="beaver-pane-"] .import-card-head:not(.with-tray) .run-artifact-body,
-[id^="beaver-pane-"] .import-card-head:not(.with-tray) .run-artifact-target {
-    align-items: flex-start;
-}
-
-[id^="beaver-pane-"] .import-card-head:not(.with-tray) .run-artifact-condition {
-    margin-top: 0.35rem;
-}
-
-[id^="beaver-pane-"] .import-card-head .run-artifact-body:hover {
-    background: transparent;
-}
-
-[id^="beaver-pane-"] .import-card-head .run-artifact-body:hover .run-artifact-glyph {
-    transform: scale(1.08);
 }
 
 [id^="beaver-pane-"] .import-card-tray {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 0.45rem;
-    padding: 0 0.95rem 0.6rem;
-    padding-inline-start: calc(0.95rem + 16px + 0.55rem);
-    min-height: 2.25rem;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 6px 0.75rem;
+    background-color: var(--beaver-fill-chip);
+    overflow: hidden;
+}
+
+[id^="beaver-pane-"] .import-card-closed > .import-card-tray {
+    margin-inline: 10px;
+    border-radius: 0 0 var(--beaver-radius-card) var(--beaver-radius-card);
 }
 
 [id^="beaver-pane-"] .import-card-tray-text {
     flex: 1;
     min-width: 0;
-    font-size: 0.89rem;
-    line-height: 1.12rem;
+    font-size: 0.85rem;
+    line-height: 1.35;
     color: var(--fill-secondary);
     overflow-wrap: anywhere;
-}
-
-[id^="beaver-pane-"] .import-card-tray > button:not(.icon-only) {
-    padding: 0.29rem 0.62rem;
-    border-radius: 0.5rem;
-    font-size: 0.87rem;
-    font-weight: 500;
-    gap: 0.35rem;
 }
 
 [id^="beaver-pane-"] .import-card-tray-progress {
@@ -1894,8 +1843,8 @@
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: start;
     column-gap: 0.55rem;
-    margin-inline: 0.95rem;
-    padding-block: 0.8rem 0.6rem;
+    margin-inline: 0.75rem;
+    padding-block: 0.65rem 0.5rem;
 }
 
 [id^="beaver-pane-"] .import-card-item + .import-card-item {
@@ -1908,7 +1857,7 @@
 
 [id^="beaver-pane-"] .import-item-title {
     font: inherit;
-    font-size: 0.97rem;
+    font-size: 1rem;
     font-weight: 550;
     line-height: 1.35;
     text-align: start;
@@ -1942,20 +1891,29 @@
     height: 1.2rem;
 }
 
-[id^="beaver-pane-"] .import-item-citation {
-    display: flex;
-    align-items: baseline;
-    min-width: 0;
-    color: var(--fill-secondary);
-    font-size: 0.87rem;
-    margin-top: 0.22rem;
-    line-height: 1.4;
+[id^="beaver-pane-"] .import-card-list .import-destination {
+    margin-bottom: 0.2rem;
+    font-size: 0.82rem;
 }
 
-[id^="beaver-pane-"] .import-item-citation > * + *::before {
-    content: '·';
-    margin-inline: 0.4rem;
-    color: var(--fill-tertiary);
+[id^="beaver-pane-"] .import-card-list .import-crumb:last-child {
+    color: var(--fill-secondary);
+}
+
+[id^="beaver-pane-"] .import-card-list .import-crumb:first-child:not(:last-child) {
+    flex: none;
+}
+
+[id^="beaver-pane-"] .import-card-list .import-crumbs [aria-haspopup="menu"] {
+    flex: none;
+    padding: 2px;
+}
+
+[id^="beaver-pane-"] .import-item-citation {
+    color: var(--fill-secondary);
+    font-size: 1rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
 }
 
 /* The status, its glyph and the action retain their columns while the PDF changes. */
@@ -1964,8 +1922,7 @@
     grid-template-columns: 1rem minmax(0, 1fr) 7rem;
     align-items: center;
     gap: 0.4rem;
-    margin-top: 0.32rem;
-    height: 2.15rem;
+    height: 1.8rem;
     line-height: 1.05rem;
     font-size: 0.86rem;
     color: var(--fill-secondary);
@@ -1974,7 +1931,7 @@
 [id^="beaver-pane-"] .import-row-pdf > svg {
     width: 1rem;
     height: 1rem;
-    color: var(--fill-tertiary);
+    color: inherit;
 }
 
 [id^="beaver-pane-"] .import-row-pdf[data-kind="open"] > svg {
@@ -2004,25 +1961,51 @@
     color: var(--accent-blue);
 }
 
-/* Allow a second line for the PDF count throughout a narrow card's download. */
-@container import-card (max-width: 22rem) {
-    [id^="beaver-pane-"] .import-card-head.has-recovery {
-        min-height: 6.2rem;
+[id^="beaver-pane-"] .import-card-tags {
+    display: flex;
+    gap: 0.4rem;
+    color: var(--fill-secondary);
+    font-size: 0.86rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+[id^="beaver-pane-"] .import-card-tags > svg {
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    margin-top: 0.1rem;
+}
+
+[id^="beaver-pane-"] .import-card-list > .import-card-tags {
+    margin-inline: 0.75rem;
+    padding-block: 0.5rem;
+    border-top: 1px solid var(--fill-quinary);
+}
+
+/* Keep room for two lines of status on narrow cards, even while loading. */
+@container import-card (max-width: 24rem) {
+    [id^="beaver-pane-"] .import-row-pdf {
+        height: 2.15rem;
     }
 }
 
-/* A narrow sidebar or large text leaves less room beside the controls. */
-@container import-card (max-width: 17rem) {
+@container import-card (max-width: 19rem) {
+    [id^="beaver-pane-"] .import-card-dock[data-has-import] .run-artifact-condition {
+        line-height: 1.2;
+        min-height: 2.4em;
+    }
+
     [id^="beaver-pane-"] .import-card-tray {
-        padding-inline-start: 0.95rem;
         flex-wrap: wrap;
-        padding-top: 0.25rem;
     }
 
     [id^="beaver-pane-"] .import-card-tray-text {
-        flex-basis: 7rem;
+        flex-basis: 100%;
     }
+}
 
+@container import-card (max-width: 17rem) {
     [id^="beaver-pane-"] .import-row-pdf {
         grid-template-columns: 1rem minmax(0, 1fr) 5.7rem;
         gap: 0.25rem;
