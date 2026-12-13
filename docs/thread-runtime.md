@@ -22,11 +22,16 @@ answer or a fill's result always continues its run. Only starting a new response
 (a send, retry, edit or continuation) is refused at the limit,
 and a refused send keeps the draft.
 
-Thread lists and the chat-history button follow the sessions' activity
-(`agent-runs:activity`): a chat that works is listed under "Responding", with
-Stop; one that waits on the user, live or parked, under "Needs your input". A
-chat whose response ended while no window showed it is marked "not seen yet"
-until a window opens it (`agent-runs:unseen`, kept in a preference per account).
+Activity does not move a chat out of its usual place in the list. Each row
+shows at most one mark. A chat waiting for input, live or parked, gets an
+attention dot. A responding chat gets a spinner. Stop is available in the
+chat and on live cards in the closed-sidebar popup.
+If a response ends while no window shows the chat, its row shows a dot for a
+new response or an alert for a failure or interruption until the chat is
+opened. The row tooltip and accessible label describe the mark. The lists
+and history button follow session activity (`agent-runs:activity`) and unseen
+responses (`agent-runs:unseen`, kept in a preference per account).
+
 The account changing, or a library leaving the searchable scope, stops every
 session's run; the cause stays on the session until it works again, so a session
 that settles late is told apart: nothing of a previous account's chats is listed,
@@ -36,7 +41,7 @@ or updating Beaver parks runs that wait only on cards a person can answer later
 (not a credit confirmation) and closes the others, recording them as
 interrupted; the chats the closing windows showed are not marked unseen, and a
 chat whose run or fill was cut off with no window showing it is marked
-"stopped before it finished". One routine does it for every entry point
+"Response interrupted". One routine does it for every entry point
 (`endRuns` in `src/hooks.ts`): the sockets close at once (with 1000, so the
 server ends each run while the network is up), except the socket of a run
 whose library write is executing, which closes once that write settled; each

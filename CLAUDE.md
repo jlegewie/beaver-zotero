@@ -222,9 +222,10 @@ effects of a run go through the viewers (`RunViewer`), to every window that show
 and once-only effects (opening a created table) to the window that sent the message, or
 pressed Retry, only. The chat lists, the chat-history button and the composer's limit notice
 read the instance's activity and its "finished, not seen" marks (`agent-runs:activity`,
-`agent-runs:unseen`, kept in a preference), each window projecting them: a chat that counts
-toward the limit is "Responding", one waiting on the user "Needs your input". A window stops a
-chat it does not show with `addon.agentRuns.stopChat(threadId)`. A chat deleted here or found
+`agent-runs:unseen`, kept in a preference). Each chat row shows at most one mark, a spinner
+while responding, a dot for pending input or an unseen response, or an alert for a failure
+or interruption. The popup stops another chat's displayed run with
+`addon.agentRuns.stopChat(threadId, runId)`. A chat deleted here or found
 deleted on the server goes down one path (`threads.markThreadDeleted`). Engine code under `src/services/agentRuns/` must stay free of
 `react/` and agent-ui (`providerClosure.test.ts`).
 
