@@ -14,6 +14,11 @@ import { BEAVER_WINDOW_NAME, findBeaverWindow } from "./beaverWindowLookup";
 
 let keyboardManager: KeyboardManager | null = null;
 
+function onToolbarCommand(event: Event) {
+    const win = (event.currentTarget as Element).ownerDocument.defaultView;
+    if (win) triggerToggleChat(win);
+}
+
 /**
  * The main window a keyboard shortcut acts on. Shortcut listeners are installed
  * on every reader tab's own window as well as on main windows, so the event's
@@ -182,7 +187,7 @@ export class BeaverUIFactory {
         chatToggleBtn.setAttribute("aria-pressed", "false");
         chatToggleBtn.setAttribute("tabindex", "0");
         chatToggleBtn.setAttribute("style", "-moz-user-focus: normal;");
-        chatToggleBtn.addEventListener("command", () => triggerToggleChat(win));
+        chatToggleBtn.addEventListener("command", onToolbarCommand);
 
         const syncButton = toolbar.querySelector("#zotero-tb-sync");
         const separator = toolbar.querySelector("div.zotero-tb-separator");
@@ -427,6 +432,9 @@ export class BeaverUIFactory {
                     this.removeToolbarFocusHandler(win);
                     detachViewRowDrag(win);
 
+                    // Zotero can retain the last activated button after removal.
+                    win.document.getElementById("zotero-beaver-tb-chat-toggle")
+                        ?.removeEventListener("command", onToolbarCommand);
                     const elementIds = [
                         SIDEBAR_MOUNT_ID,
                         "zotero-beaver-tb-chat-toggle",

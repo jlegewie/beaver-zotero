@@ -89,6 +89,7 @@ import { BeaverTemporaryAnnotations } from './utils/annotationUtils';
 import { undoEditNoteOrBatchAction } from './utils/editNoteActions';
 import { addPopupMessageAtom } from './utils/popupMessageUtils';
 import { selectItemById } from './utils/selectItem';
+import { disposeRemoteAttachmentCache } from '../src/services/documentExtraction/attachmentSource';
 import { watchChatFills } from './atoms/tableChatFills';
 
 // Configure the PDF package (webpack bundle copy). The esbuild bundle
@@ -403,12 +404,15 @@ export function initializeRuntime(runtime: WindowRuntime) {
 }
 
 export function disposeRuntime() {
-    try {
-        eventManager.dispose();
-        unmountAllSurfaces();
-        uiManager.cleanup();
-    } finally {
-        disposeWindowRunSession();
+    // A failing cleanup must not strand the remaining window resources.
+    for (const cleanup of [
+        () => eventManager.dispose(),
+        unmountAllSurfaces,
+        () => uiManager.cleanup(),
+        disposeWindowRunSession,
+        disposeRemoteAttachmentCache,
+    ]) {
+        try { cleanup(); } catch (error) { Zotero.logError(error as Error); }
     }
 }
 
