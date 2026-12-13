@@ -30,7 +30,7 @@ vi.mock("@beaver/agent-core/platform/logger", () => ({
 }));
 
 import { checkExternalReferencesAtom } from "../../../react/atoms/externalReferences";
-import { externalReferenceItemMappingAtom } from "@beaver/agent-core/citations/externalReferences";
+import { addExternalReferencesToMappingAtom, clearExternalReferenceCacheAtom, externalReferenceChecksAtom, externalReferenceItemMappingAtom } from "@beaver/agent-core/citations/externalReferences";
 import type { ExternalReference } from "@beaver/agent-core/types/externalReferences";
 
 describe("checkExternalReferencesAtom", () => {
@@ -53,6 +53,22 @@ describe("checkExternalReferencesAtom", () => {
       },
     }));
     mocks.loadFullItemDataWithAllTypes.mockResolvedValue(undefined);
+  });
+
+  it("skips trashed candidates and keeps looking for a live copy", async () => {
+    const store = createStore();
+    mocks.resolveItemReference.mockResolvedValueOnce({
+      status: "found", item: { libraryID: 7, key: "TRASHED1", deleted: true },
+    });
+    await store.set(checkExternalReferencesAtom, [{
+      source: "openalex", source_id: "W123", title: "Work",
+      library_items: [
+        { item_id: "first", library_id: 7, library_ref: "u", zotero_key: "TRASHED1" },
+        { item_id: "second", library_id: 12, library_ref: "g42", zotero_key: "LIVEITEM" },
+      ],
+    }]);
+    expect(store.get(externalReferenceItemMappingAtom).W123?.zotero_key).toBe("LIVEITEM");
+    expect(mocks.loadFullItemDataWithAllTypes).toHaveBeenCalledWith([expect.objectContaining({ key: "LIVEITEM" })]);
   });
 
   it("lets library_ref win over a stale numeric id when prioritizing personal items", async () => {
@@ -113,6 +129,223 @@ describe("checkExternalReferencesAtom", () => {
     mocks.findExistingReference.mockClear();
     await store.set(checkExternalReferencesAtom, [openalex]);
     expect(mocks.findExistingReference).not.toHaveBeenCalled();
+  });
+
+  it("withdraws an old miss during a group check and keeps it withdrawn on failure", async () => {
+    const store = createStore();
+    const ref = { source_id: "W1", source: "openalex", title: "Work", library_items: [] };
+    mocks.findExistingReference.mockResolvedValue(null);
+    await store.set(checkExternalReferencesAtom, [ref]);
+    expect(store.get(externalReferenceItemMappingAtom).W1).toBeNull();
+    mocks.resolveItemReference.mockRejectedValueOnce(new Error("unavailable"));
+    const checking = store.set(checkExternalReferencesAtom, [{
+      ...ref, library_items: [{ item_id: "group", library_id: 12, library_ref: "g42", zotero_key: "GROUP123" }],
+    }]);
+    expect(store.get(externalReferenceItemMappingAtom).W1).toBeUndefined();
+    await checking;
+    expect(store.get(externalReferenceItemMappingAtom).W1).toBeUndefined();
+    expect(store.get(externalReferenceChecksAtom).get("W1")?.status).toBe("failed");
+  });
+
+  it("lets a new group copy supersede a pending personal-library search", async () => {
+    const store = createStore();
+    let finish!: (value: null) => void;
+    mocks.findExistingReference.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const ref = { source_id: "W1", source: "openalex", title: "Work", library_items: [] };
+    const initial = store.set(checkExternalReferencesAtom, [ref]);
+    await store.set(checkExternalReferencesAtom, [{
+      ...ref, library_items: [{ item_id: "group", library_id: 12, library_ref: "g42", zotero_key: "GROUP123" }],
+    }]);
+    finish(null);
+    await initial;
+    expect(store.get(externalReferenceItemMappingAtom).W1).toMatchObject({ zotero_key: "GROUP123" });
+  });
+
+  it("keeps a failed group read distinct from a confirmed miss", async () => {
+    const store = createStore();
+    mocks.resolveItemReference.mockRejectedValueOnce(new Error("group unavailable"));
+    mocks.findExistingReference.mockResolvedValue(null);
+    await store.set(checkExternalReferencesAtom, [{
+      source_id: "W1", source: "openalex", title: "Work",
+      library_items: [{ item_id: "copy", library_id: 12, library_ref: "g42", zotero_key: "GROUP123" }],
+    }]);
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({});
+    expect(store.get(externalReferenceChecksAtom).get("W1")?.status).toBe("failed");
+  });
+
+  it.each(["import", "clear"])("drops a late match after a newer %s", async (mode) => {
+    const store = createStore();
+    let finish!: (item: unknown) => void;
+    mocks.findExistingReference.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const checking = store.set(checkExternalReferencesAtom, [{
+      source_id: "W1", source: "openalex", title: "Work", library_items: [],
+    }]);
+    const newer = { W1: { library_id: 12, zotero_key: "GROUP123" } };
+    if (mode === "import") store.set(externalReferenceItemMappingAtom, newer);
+    else store.set(clearExternalReferenceCacheAtom);
+    finish({ libraryID: 7, key: "PERSONAL" });
+    await checking;
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual(mode === "import" ? newer : {});
+  });
+
+  it("retains identifiers while a newer group copy supersedes a pending lookup", async () => {
+    const store = createStore();
+    const ref = { source_id: "W1", source: "openalex", title: "Work", library_items: [] };
+    const doi = "10.1234/paper";
+    let finish!: (value: null) => void;
+    mocks.findExistingReference.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockImplementation(async (_, data) => data.DOI === doi ? { libraryID: 7, key: "PERSONAL" } : null);
+    const initial = store.set(checkExternalReferencesAtom, [{ ...ref, identifiers: { doi } }]);
+    mocks.resolveItemReference.mockResolvedValueOnce({ status: "not_found" });
+    await store.set(checkExternalReferencesAtom, [{
+      ...ref, source: "pubmed", identifiers: { pmid: "1234" },
+      library_items: [{ item_id: "g", library_id: 12, library_ref: "g42", zotero_key: "GONE1234" }],
+    }]);
+    finish(null);
+    await initial;
+    expect(mocks.findExistingReference).toHaveBeenLastCalledWith(7, expect.objectContaining({ DOI: doi, PMID: "1234" }));
+    expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe("PERSONAL");
+  });
+
+  it("retries from an older snapshot with the latest library check, including a newer empty list", async () => {
+    const store = createStore();
+    const old = { source_id: "W1", source: "openalex", title: "Work", library_checked_at: "2026-01-01T00:00:00Z",
+      library_items: [{ item_id: "g", library_id: 12, library_ref: "g42", zotero_key: "STALE123" }] };
+    const latest = { ...old, library_checked_at: "2026-02-01T00:00:00Z", library_items: [], identifiers: { doi: "10.1234/new" } };
+    store.set(addExternalReferencesToMappingAtom, [latest]);
+    mocks.findExistingReference.mockResolvedValue(null);
+    await store.set(checkExternalReferencesAtom, [old]);
+    expect(mocks.resolveItemReference).not.toHaveBeenCalled();
+    expect(mocks.findExistingReference).toHaveBeenCalledWith(7, expect.objectContaining({ DOI: "10.1234/new" }));
+    expect(store.get(externalReferenceItemMappingAtom).W1).toBeNull();
+  });
+
+  it("can retry a failed group lookup even if the triggering row was the only source of the copy", async () => {
+    const store = createStore();
+    const old = { source_id: "W1", source: "openalex", title: "Work", library_items: [] };
+    mocks.resolveItemReference.mockRejectedValueOnce(new Error("group read failed"));
+    mocks.findExistingReference.mockResolvedValue(null);
+    await store.set(checkExternalReferencesAtom, [{
+      ...old, library_items: [{ item_id: "g", library_id: 12, library_ref: "g42", zotero_key: "GROUP123" }],
+    }]);
+    await store.set(checkExternalReferencesAtom, [old]);
+    expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe("GROUP123");
+  });
+
+  it("uses a newer confirmed copy in place of a previously recorded one", async () => {
+    const store = createStore();
+    const old = { source_id: "W1", source: "openalex", library_checked_at: "2026-01-01T00:00:00Z",
+      library_items: [{ item_id: "g", library_ref: "g42", library_id: 12, zotero_key: "FIRSTKEY" }] };
+    await store.set(checkExternalReferencesAtom, [old]);
+    await store.set(checkExternalReferencesAtom, [{
+      ...old, library_checked_at: "2026-02-01T00:00:00Z", library_items: [{ ...old.library_items[0], zotero_key: "NEWERKEY" }],
+    }]);
+    await store.set(checkExternalReferencesAtom, [old]);
+    expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe("NEWERKEY");
+    expect(mocks.resolveItemReference).toHaveBeenCalledTimes(2);
+  });
+
+  it("reuses a confirmed personal miss until the search changes", async () => {
+    const store = createStore();
+    const ref = { source_id: "W1", source: "openalex", title: "Work", library_items: [], identifiers: { doi: "10.1234/paper" } };
+    mocks.findExistingReference.mockResolvedValue(null);
+    await store.set(checkExternalReferencesAtom, [ref]);
+    await store.set(checkExternalReferencesAtom, [{ ...ref, citation_count: 2 }]);
+    expect(mocks.findExistingReference).toHaveBeenCalledTimes(1);
+    expect(store.get(externalReferenceItemMappingAtom).W1).toBeNull();
+    await store.set(checkExternalReferencesAtom, [{ ...ref, identifiers: { pmid: "123" } }]);
+    expect(mocks.findExistingReference).toHaveBeenCalledTimes(2);
+    expect(mocks.findExistingReference).toHaveBeenLastCalledWith(7, expect.objectContaining({ DOI: "10.1234/paper", PMID: "123" }));
+  });
+
+  it("publishes later rows while the first lookup is still pending", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      const refs = Array.from({ length: 12 }, (_, i) => ({
+        source_id: 'W' + i, source: "openalex", title: "Work", library_items: [],
+      }));
+      let finish!: (value: null) => void;
+      mocks.findExistingReference.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })).mockResolvedValue(null);
+      const done = store.set(checkExternalReferencesAtom, refs);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(store.get(externalReferenceItemMappingAtom).W0).toBeUndefined();
+      expect(store.get(externalReferenceItemMappingAtom).W11).toBeNull();
+      finish(null);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts stronger evidence at the instant a miss is published", async () => {
+    const store = createStore();
+    const ref = { source_id: "W1", source: "openalex", title: "Work", library_items: [] };
+    mocks.findExistingReference.mockResolvedValue(null);
+    const unsubscribe = store.sub(externalReferenceChecksAtom, () => {
+      if (store.get(externalReferenceChecksAtom).get("W1")?.status === "miss") {
+        void store.set(checkExternalReferencesAtom, [{
+          ...ref, library_items: [{ item_id: "g", library_id: 12, library_ref: "g42", zotero_key: "LIVEITEM" }],
+        }]);
+      }
+    });
+    await store.set(checkExternalReferencesAtom, [ref]);
+    unsubscribe();
+    expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe("LIVEITEM");
+  });
+
+  it("lets an exact identifier improve a completed title match", async () => {
+    const store = createStore();
+    const ref = { source_id: "W1", source: "openalex", title: "Work", library_items: [] };
+    mocks.findExistingReference.mockImplementation(async (_, data) => ({
+      libraryID: 7, key: data.DOI ? "DOIITEM1" : "FUZZY001",
+    }));
+    await store.set(checkExternalReferencesAtom, [ref]);
+    expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe("FUZZY001");
+    await store.set(checkExternalReferencesAtom, [{ ...ref, identifiers: { doi: "10.1234/work" } }]);
+    expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe("DOIITEM1");
+  });
+
+  it("shares the limit across separate calls and drops queued work on reset", async () => {
+    const store = createStore();
+    let release!: (item: null) => void;
+    const slow = new Promise((resolve) => { release = resolve; });
+    mocks.findExistingReference.mockReturnValue(slow);
+    const jobs = Array.from({ length: 20 }, (_, n) => store.set(checkExternalReferencesAtom, [{
+      source_id: "W" + n, source: "openalex", title: "Paper", library_items: [],
+    }]));
+    expect(mocks.findExistingReference).toHaveBeenCalledTimes(6);
+    store.set(clearExternalReferenceCacheAtom);
+    release(null);
+    await Promise.all(jobs);
+    expect(mocks.findExistingReference).toHaveBeenCalledTimes(6);
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({});
+  });
+
+  it("starts the timeout when a lookup gets a turn in a large batch", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      let active = 0;
+      let peak = 0;
+      mocks.findExistingReference.mockImplementation(async () => {
+        peak = Math.max(++active, peak);
+        await new Promise((resolve) => setTimeout(resolve, 10_000));
+        active--;
+        return null;
+      });
+      const refs = Array.from({ length: 40 }, (_, i) => ({
+        source_id: 'W' + i, source: "openalex", title: "Work", library_items: [],
+      }));
+      const done = store.set(checkExternalReferencesAtom, refs);
+      await vi.runAllTimersAsync();
+      await done;
+      expect(peak).toBe(6);
+      expect(Object.keys(store.get(externalReferenceItemMappingAtom))).toHaveLength(40);
+      expect([...store.get(externalReferenceChecksAtom).values()].every((check) => check.status === "miss")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Reopening a thread starts the search and maps its applied imports while it

@@ -204,10 +204,33 @@ describe('useRecoveryPapers', () => {
         expect(card).toMatchObject({ connectLibrary: 1 });
     });
 
+    it('shows a disabled saved link even when the discovery prompt was dismissed', async () => {
+        promptDismissed = true;
+        libraryAccess = { snapshot: () => snapshot({ connected: false, connectOutcome: 'not_enabled' }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card).toMatchObject({ linkDisabled: true, connectLibrary: 1, model: null });
+    });
+
+    it.each(['timed_out', 'load_stalled', 'page_not_loaded', 'pdf_link_no_answer', 'not_saved'])('offers an explicit retry after %s', async (detail) => {
+        libraryAccess = { snapshot: () => snapshot({ outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': detail } }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card?.model).toMatchObject({ button: 'retry', fetch: [{ itemKey: 'AAAA1111' }] });
+        filesEditable = false;
+        await render([closedImport('AAAA1111')]);
+        expect(latest?.[0]?.needsPdf).toBe(false);
+    });
+
+    it('directs readers to the article after a missing link', async () => {
+        libraryAccess = { snapshot: () => snapshot({ outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': 'no_pdf_link' } }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card?.model).toMatchObject({ detailsOnly: true, text: expect.stringContaining('article links') });
+        expect(card?.model?.fetch).toBeUndefined();
+    });
+
     it('offers papers through a VPN instead of the line about connecting a library', async () => {
         libraryAccess = { snapshot: () => snapshot({ connected: false, kind: 'vpn', name: 'Example University', state: 'unknown' }) };
         await renderCard([closedImport('AAAA1111')]);
-        expect(card).toMatchObject({ connectLibrary: 0, model: { state: 'offer', button: 'retry' } });
+        expect(card).toMatchObject({ connectLibrary: 0, model: { state: 'offer', button: 'get' } });
         expect(card?.model?.fetch?.map((paper) => paper.itemKey)).toEqual(['AAAA1111']);
         // The in-stream card lists them too, without library outcomes.
         await render([closedImport('BBBB2222')]);

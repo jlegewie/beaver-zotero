@@ -29,7 +29,7 @@ import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atom
 import { getPendingApprovalIdsCoveredByFullAccess } from '../../src/services/agentRuns/runApprovalPolicy';
 import { pendingApprovalsAtom } from '../../src/services/agentRuns/pendingApprovals';
 import { findPendingApprovalForToolcall } from '../components/agentRuns/editNoteShared';
-import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
+import { citationWriter } from '../atoms/externalReferences';
 
 export * from '@beaver/agent-core/agents/agentActionTypes';
 // The approvals are run session state; window code reaches them here.
@@ -512,7 +512,8 @@ export const ackAgentActionsAtom = atom(
  */
 export const withoutActionsAppliedElsewhereAtom = atom(
     null,
-    async (_, set, runId: string, actions: AgentAction[]): Promise<AgentAction[]> => {
+    async (get, set, runId: string, actions: AgentAction[],
+        writeCitation: ReturnType<typeof citationWriter> = citationWriter(get, set)): Promise<AgentAction[]> => {
         if (actions.length === 0) return actions;
         let serverActions: Awaited<ReturnType<typeof agentActionsService.getActionsForRun>>;
         try {
@@ -544,7 +545,7 @@ export const withoutActionsAppliedElsewhereAtom = atom(
             const externalId = itemActionExternalId(action);
             const result = serverAction.result_data;
             if (externalId && typeof result?.zotero_key === 'string') {
-                set(markExternalReferenceImportedAtom, externalId, {
+                writeCitation(externalId, {
                     library_id: result.library_id,
                     zotero_key: result.zotero_key,
                     library_ref: result.library_ref,

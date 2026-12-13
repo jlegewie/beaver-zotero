@@ -27,7 +27,7 @@ vi.mock('@beaver/agent-core/transport/threadService', () => ({
 
 const currentZoteroInstanceRefMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/utils/zoteroUtils', () => ({
-    loadFullItemDataWithAllTypes: vi.fn(),
+    loadFullItemDataWithAllTypes: vi.fn(async () => {}),
     currentZoteroInstanceRef: (...args: unknown[]) => currentZoteroInstanceRefMock(...args),
 }));
 
@@ -110,22 +110,18 @@ vi.mock('../../../react/atoms/messageUIState', async (importOriginal) => {
 });
 
 const markExternalReferenceImportedMock = vi.fn();
-vi.mock('../../../react/atoms/externalReferences', async () => {
+vi.mock('../../../react/utils/findExistingReference', () => ({
+    findExistingReference: vi.fn(async (_libraryId, data) =>
+        data.DOI === '10.1234/tool' ? { libraryID: 1, key: 'MATCH001' } : null),
+}));
+
+vi.mock('../../../react/atoms/externalReferences', async (importOriginal) => {
     const { atom } = await import('jotai');
     return {
-        checkExternalReferencesAtom: atom(null, () => {}),
+        ...(await importOriginal<object>()),
         markExternalReferenceImportedAtom: atom(null, (_get: unknown, _set: unknown, sourceId: string, item: unknown) => {
             markExternalReferenceImportedMock(sourceId, item);
         }),
-    };
-});
-
-vi.mock('@beaver/agent-core/citations/externalReferences', async () => {
-    const { atom } = await import('jotai');
-    return {
-        clearExternalReferenceCacheAtom: atom(null, () => {}),
-        addExternalReferencesToMappingAtom: atom(null, () => {}),
-        externalReferenceMappingAtom: atom({}),
     };
 });
 
@@ -157,8 +153,7 @@ vi.mock('../../../react/agents/agentActions', async () => {
     const { atom } = await import('jotai');
     return {
         threadAgentActionsAtom: atom<unknown[]>([]),
-        isCreateItemAgentAction: vi.fn(() => false),
-        isImportItemAgentAction: vi.fn(() => false),
+        ...(await import('@beaver/agent-core/agents/agentActionTypes')),
         validateAppliedAgentAction: (...args: unknown[]) => validateAppliedAgentActionMock(...args),
         undoAgentActionAtom: atom(null, (_get: unknown, _set: unknown, actionId: string) => {
             undoAgentActionWriteMock(actionId);
@@ -175,10 +170,6 @@ vi.mock('@beaver/agent-core/run-state/pendingQuestions', async (importOriginal) 
     const { atom } = await import('jotai');
     return { ...(await importOriginal<object>()), clearAllPendingQuestionsAtom: atom(null, () => {}) };
 });
-
-vi.mock('../../../react/agents/toolResultProcessing', () => ({
-    processToolReturnResults: vi.fn(async () => {}),
-}));
 
 vi.mock('../../../react/compat/legacyToolResults', () => ({
     upgradeToolReturn: vi.fn(),
@@ -200,8 +191,10 @@ vi.mock('@beaver/agent-core/types/attachments/apiTypes', () => ({
     zoteroReferenceKey: vi.fn(() => 'key'),
 }));
 
-vi.mock('../../../src/utils/libraryIdentity', () => ({
+vi.mock('../../../src/utils/libraryIdentity', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     resolveItemReference: vi.fn(async () => ({ status: 'not_found' })),
+    libraryRefForLibraryID: () => 'u',
 }));
 
 import {
@@ -214,6 +207,7 @@ import {
 } from '../../../react/atoms/threads';
 import { currentMessageContentAtom, readerActionContextAtom } from '../../../react/atoms/messageComposition';
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import { installStoreRunSession } from '../../helpers/runSession';
@@ -500,6 +494,35 @@ describe('finished-chat staged loading', () => {
         store.set(currentMessageContentAtom, 'keep me');
         return store;
     };
+    it('chooses fallback citations against the incoming chat and matches the tool DOI', async () => {
+        const store = destination();
+        const reference = { source: 'openalex', source_id: 'W1', title: 'Search result', identifiers: { doi: '10.1234/tool' }, library_items: [] };
+        const fallback = { source: 'openalex', source_id: 'W2', title: 'Action only', library_items: [] };
+        store.set(externalReferenceMappingAtom, { W2: { ...fallback, title: 'Previous chat' } });
+        const view = { view_type: 'external_reference_list', tool_name: 'search_external', references: [reference] };
+        const run = {
+            id: 'run-1', status: 'completed', user_prompt: { attachments: [] },
+            model_messages: [{ kind: 'request', parts: [{
+                part_kind: 'tool-return', tool_name: 'search_external', tool_call_id: 'call', content: 'ok', metadata: { view },
+            }] }],
+        };
+        const pending = { run_id: run.id, status: 'pending', toolcall_id: 'citations' };
+        getThreadRunsMock.mockResolvedValue({
+            ...history, runs: [run], tail_run_id: run.id,
+            agent_actions: [
+                { ...pending, id: 'a', action_type: 'import_item', proposed_data: {
+                    source: { kind: 'external', external_id: 'W1', provider: 'openalex' },
+                    item: { itemType: 'journalArticle', title: 'Fallback', DOI: '10.1234/action' },
+                } },
+                { ...pending, id: 'b', action_type: 'create_item', proposed_data: { item: fallback } },
+            ],
+        });
+
+        expect(await store.set(loadThreadAtom, request())).toBe(true);
+        expect(store.get(externalReferenceMappingAtom)).toMatchObject({ W1: reference, W2: fallback });
+        await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe('MATCH001'));
+    });
+
     it('preserves chat and draft after history fetch failure', async () => {
         const store = destination();
         getThreadRunsMock.mockRejectedValue(new Error('offline'));

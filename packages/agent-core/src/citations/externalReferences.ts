@@ -1,4 +1,5 @@
 import { atom } from 'jotai/vanilla';
+import { selectAtom } from 'jotai/vanilla/utils';
 import { ExternalReference, authorCreators, authorLastNames } from '../types/externalReferences';
 import { ZoteroItemReference } from '../types/zotero';
 import { logger } from '../platform/logger';
@@ -43,19 +44,45 @@ export const externalReferenceMappingAtom = atom<Record<string, ExternalReferenc
 const externalReferenceSnapshotsAtom = atom<Record<string, SnapshotsBySource>>({});
 
 /**
- * Cache mapping external reference source IDs to Zotero item references
- * Format: { sourceId: ZoteroItemReference | null }
- * Key is the source_id (e.g., Semantic Scholar ID, OpenAlex ID)
- * null indicates the reference was checked but doesn't exist in Zotero
+ * One local decision per source id. The search inputs are separate from the
+ * recorded snapshots. Only a confirmed match may be used for navigation.
  */
-export const externalReferenceItemMappingAtom = atom<Record<string, ZoteroItemReference | null>>({});
+export interface ReferenceCheck {
+    status: 'checking' | 'failed' | 'miss' | 'found';
+    /** Keep an already verified link usable during background revalidation. */
+    refreshing?: true;
+    ref?: ExternalReference;
+    item?: ZoteroItemReference;
+    /** An import or a restored snapshot can name an item a metadata search cannot find. */
+    knownItem?: ZoteroItemReference;
+}
+export const externalReferenceChecksAtom = atom(new Map<string, ReferenceCheck>());
+export const externalReferenceGenerationAtom = atom(0);
 
-/**
- * Atom tracking which external references are currently being checked
- * Used to prevent duplicate checks and show loading states
- * Keyed by source_id
- */
-export const checkingExternalReferencesAtom = atom<Set<string>>(new Set<string>());
+type ItemMapping = Record<string, ZoteroItemReference | null>;
+
+// Search progress alone must not trigger every citation and export consumer.
+const resolvedItemsAtom = selectAtom(externalReferenceChecksAtom, (checks): ItemMapping => {
+    const result: ItemMapping = {};
+    for (const [id, check] of checks) {
+        if (check.status === 'found' && check.item) result[id] = check.item;
+        if (check.status === 'miss') result[id] = null;
+    }
+    return result;
+}, (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((id) => a[id] === b[id]));
+
+/** Portable projection for citations and export. Isolated renderers can seed a snapshot. */
+export const externalReferenceItemMappingAtom = atom(
+    (get) => get(resolvedItemsAtom),
+    (_get, set, snapshot: ItemMapping) => {
+        set(externalReferenceGenerationAtom, (generation) => generation + 1);
+        const checks = new Map<string, ReferenceCheck>();
+        for (const [id, item] of Object.entries(snapshot)) {
+            checks.set(id, item ? { status: 'found', item, knownItem: item } : { status: 'miss' });
+        }
+        set(externalReferenceChecksAtom, checks);
+    },
+);
 
 /**
  * Clear all cached mappings
@@ -66,8 +93,8 @@ export const clearExternalReferenceCacheAtom = atom(
     (get, set) => {
         set(externalReferenceMappingAtom, {});
         set(externalReferenceSnapshotsAtom, {});
-        set(externalReferenceItemMappingAtom, {});
-        set(checkingExternalReferencesAtom, new Set());
+        set(externalReferenceGenerationAtom, (generation) => generation + 1);
+        set(externalReferenceChecksAtom, new Map());
         logger('clearExternalReferenceCache: all mappings cleared', 1);
     }
 );
@@ -176,29 +203,6 @@ export function formatExternalReferenceLabel(ref: ExternalReference): string {
 export function getExternalReferenceUrl(ref: ExternalReference): string | undefined {
     return primaryExternalUrl(ref);
 }
-
-/**
- * Check if an external reference is currently being checked
- * Uses source_id as the lookup key
- */
-export const isCheckingReferenceAtom = atom(
-    (get) => (sourceId: string): boolean => {
-        return get(checkingExternalReferencesAtom).has(sourceId);
-    }
-);
-
-/**
- * Check if an external reference object is currently being checked
- * Uses source_id from the object as the lookup key
- */
-export const isCheckingReferenceObjectAtom = atom(
-    (get) => (externalRef: ExternalReference): boolean => {
-        const refId = externalRef.source_id;
-        if (!refId) return false;
-        return get(checkingExternalReferencesAtom).has(refId);
-    }
-);
-
 
 /**
  * Format a single author name

@@ -426,6 +426,16 @@ export const newThreadAtom = atom(
     },
 );
 
+// A finished chat stages its writes. Choose display fallbacks when they run,
+// after the incoming chat's tool results have populated the mapping.
+const restoreActionReferencesAtom = atom(null, (get, set, references: ExternalReference[]) => {
+    const mapping = get(externalReferenceMappingAtom);
+    const missing = references.filter((ref) => ref.source_id && !mapping[ref.source_id]);
+    if (missing.length) set(addExternalReferencesToMappingAtom, missing);
+    // Even an action with a tool result may supply another identifier or copy.
+    void set(checkExternalReferencesAtom, references);
+});
+
 /**
  * Atom to load a thread
  */
@@ -786,29 +796,15 @@ export const loadThreadAtom = atom(
                 }
                 
                 if (!isCurrent()) return false;
-                // Check for create_item agent actions and populate external reference cache
-                const createItemActions = (agent_actions || []).filter(isCreateItemAgentAction);
-                // import_item actions carry no ExternalReference; the mapping is filled
-                // from search results, and only references missing from it are derived
-                // from the action's own metadata so citation cards can render.
-                const mapping = get(externalReferenceMappingAtom);
-                const importReferences = (agent_actions || [])
-                    .filter(isImportItemAgentAction)
-                    .filter((action) => action.proposed_data?.source?.external_id
-                        && !mapping[action.proposed_data.source.external_id])
-                    .map((action) => importActionReference(action.proposed_data, mapping));
-                // Action payloads are derived copies, not source snapshots: they
-                // only stand in for ids no search result supplied.
-                const createItemReferences = (createItemActions
-                    .map((action: AgentAction) => action.proposed_data?.item)
-                    .filter(Boolean) as ExternalReference[])
-                    .filter((reference) => !reference.source_id || !mapping[reference.source_id]);
-                if (createItemReferences.length > 0 || importReferences.length > 0) {
-                    logger(`loadThreadAtom: Adding external references from agent actions to mapping`, 1);
-                    const references = [...createItemReferences, ...importReferences];
-                    set(addExternalReferencesToMappingAtom, references);
-                    set(checkExternalReferencesAtom, references);
+                const references: ExternalReference[] = [];
+                for (const action of agent_actions ?? []) {
+                    if (isCreateItemAgentAction(action) && action.proposed_data?.item?.source_id) {
+                        references.push(action.proposed_data.item);
+                    } else if (isImportItemAgentAction(action) && action.proposed_data?.source?.external_id) {
+                        references.push(importActionReference(action.proposed_data, {}));
+                    }
                 }
+                if (references.length) set(restoreActionReferencesAtom, references);
             } else {
                 // No runs found, clear state
                 if (canCommit) staged.push(resetThreadSelectorCaches);

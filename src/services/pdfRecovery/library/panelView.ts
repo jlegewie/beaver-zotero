@@ -46,9 +46,9 @@ export interface LibraryPanelSegment {
 export interface LibraryPanelView {
     /**
      * `attention` when the user has something to do in the window; once nothing
-     * is left, `done` when it got a PDF or signed in, `done_empty` when not.
+     * is left, report success, mixed results or no PDFs.
      */
-    mode: 'working' | 'attention' | 'done' | 'done_empty';
+    mode: 'working' | 'attention' | 'done' | 'partial' | 'done_empty';
     /** The window's job. */
     headline: string;
     /** "1 of 5 done": the papers that ended, PDF or not, as the card counts them; null when nothing is counted. */
@@ -89,14 +89,14 @@ function now(activity: LibraryActivity, library: string, kind: LibraryAccessSnap
             };
         case 'sign_in':
             // The sign-in page may let the user through without asking.
-            return { status: `Signing in to ${library}`, ask: 'Sign in in the page below if it asks. Beaver goes on by itself once you are signed in.' };
+            return { status: `Signing in to ${library}`, ask: 'Sign in below if prompted. Beaver continues automatically.' };
         case 'check':
             return {
                 status: 'The publisher is checking this browser…',
                 ask: at - activity.since >= CHECK_ATTENTION_MS ? 'If a box appears in the page below, tick it. Otherwise this usually clears by itself.' : null,
             };
         case 'consent':
-            return { status: 'The publisher asks you to confirm first', ask: 'Confirm in the page below. Beaver goes on by itself.' };
+            return { status: 'The publisher asks you to confirm first', ask: 'Review the request below. Continue only if you agree.' };
         case 'article':
             return { status: 'Looking for the PDF on the article page…', ask: null };
         case 'pdf':
@@ -116,7 +116,8 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
     if (outcome === 'added') return 'Got the PDF.';
     if (outcome === 'needs_sign_in') return `${library} needs you to sign in.`;
     if (outcome === 'sign_in_failed') return `The sign-in to ${library} went round in a loop.`;
-    if (outcome === 'library_limit' || outcome === 'daily_limit') return `Not tried: Beaver's daily limit for ${library} is reached.`;
+    if (outcome === 'library_limit') return 'Automatic attempts paused. Use the import card to get this PDF.';
+    if (outcome === 'daily_limit') return `Not tried: Beaver's daily limit for ${library} is reached.`;
     switch (detail) {
         case 'check_not_cleared':
         case 'check_on_pdf_link':
@@ -163,7 +164,7 @@ function summary(results: readonly LibraryResult[], added: number, library: stri
     const status = added === 0
         ? `No PDF for ${done === 1 ? 'the paper' : `these ${done} papers`}.`
         : `Got PDFs for ${added} of ${plural(done, 'paper')}.`;
-    if (failed > 1) return { status, detail: 'Point at a paper in the bar above to see how it ended.' };
+    if (failed > 1) return { status, detail: 'See each result on the import card in your chat.' };
     const only = results.find((result) => result.outcome !== 'added')!;
     const why = lastText(only.outcome, only.detail, library);
     // The reason first: a long title is what gets cut off.
@@ -194,18 +195,17 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
         : signInOnly ? plural(total, 'paper')
         : `${done} of ${total} done`;
     // A sign-in with no papers to try is the window's whole job.
-    const headline = total > 0 ? `Getting PDFs through ${library}` : `Signing in to ${library}`;
+    const headline = total > 0 ? `Getting PDFs through ${library}` : library;
 
     // Nothing left to do: the window says how it went, and closes.
     if (timers.closingIn !== null && !activity) {
         const { signedIn } = session;
         const { status, detail } = summary(results, added, library, signedIn);
         return {
-            mode: added > 0 || (done === 0 && signedIn) ? 'done' : 'done_empty',
-            // Nothing tried and no sign-in: the window has no job to name.
-            headline: total > 0 || signedIn ? headline : library,
+            mode: added > 0 && added < done ? 'partial' : added > 0 || (done === 0 && signedIn) ? 'done' : 'done_empty',
+            headline,
             count,
-            tally: done > 0 ? plural(added, 'PDF') : null,
+            tally: null,
             segments,
             subject: null,
             status,
@@ -234,7 +234,7 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
         subject,
         status,
         detail: current?.ask ?? null,
-        footer: 'Closing this window stops getting PDFs.',
+        footer: total === 0 ? 'Closing this window cancels sign-in.' : 'Closing this window stops getting PDFs.',
         timer: showTimer ? `Closes in ${countdown(timers.givesUpIn!)} if no new page loads.` : null,
     };
 }

@@ -160,8 +160,8 @@ const refKey = (ref: { libraryId: number; itemKey: string }) => `${ref.libraryId
 
 export class LibraryAccess {
     private libraryState: LibraryState = 'unknown';
-    /** A sign-in window is open: papers don't queue behind it. */
-    private signingIn = false;
+    /** A queued or open sign-in blocks unattended fetches until its own turn ends. */
+    private readonly signInHolds = new Set<symbol>();
     /** Settles when the latest queued turn ends. */
     private turn: Promise<void> = Promise.resolve();
     private waiting: Waiting[] = [];
@@ -199,6 +199,11 @@ export class LibraryAccess {
     private expected = new Set<string>();
 
     constructor(private readonly deps: LibraryAccessDeps) {}
+
+    /** Identifies the library configuration for work that waits for a browser turn. */
+    get connectionVersion(): number {
+        return this.session;
+    }
 
     /** Whether a library is connected: its link saved and a sign-in through it confirmed. */
     connected(): boolean {
@@ -376,17 +381,17 @@ export class LibraryAccess {
      * Stop papers from queueing: a sign-in is about to hold the queue. Papers
      * already waiting end as `needs_sign_in`. Ends when `signInHere` does.
      */
-    holdForSignIn(): void {
-        this.signingIn = true;
+    holdForSignIn(): symbol {
+        const hold = Symbol();
+        this.signInHolds.add(hold);
         this.endWaiting('needs_sign_in');
         this.publish();
+        return hold;
     }
 
     /** Let papers queue again after `holdForSignIn`, when no sign-in followed. */
-    releaseSignIn(): void {
-        if (!this.signingIn) return;
-        this.signingIn = false;
-        this.publish();
+    releaseSignIn(hold: symbol): void {
+        if (this.signInHolds.delete(hold)) this.publish();
     }
 
     /**
@@ -395,8 +400,9 @@ export class LibraryAccess {
      * window, or its time runs out. The window stays open after a sign-in,
      * for the caller to use and close; otherwise it is closed.
      */
-    async signInHere(url: string): Promise<{ outcome: SignInOutcome; window: LibraryWindow | null }> {
-        this.holdForSignIn();
+    async signInHere(url: string, hold = this.holdForSignIn()): Promise<{ outcome: SignInOutcome; window: LibraryWindow | null }> {
+        const session = this.session;
+        if (!this.signInHolds.has(hold)) return { outcome: 'closed', window: null };
         let opened: LibraryWindow | null = null;
         try {
             this.activity = { title: null, step: 'sign_in', since: this.deps.now(), host: null };
@@ -404,7 +410,18 @@ export class LibraryAccess {
             this.publish();
             opened = this.openWindow(url);
             const outcome = await this.waitForSignIn(opened);
-            if (outcome === 'signed_in') {
+            if (session !== this.session) {
+                opened.window.close();
+                return { outcome: 'closed', window: null };
+            }
+            // A previously confirmed link can be disabled between sign-ins.
+            // Keep it in Settings for inspection, but stop sending papers to it.
+            if (outcome === 'not_enabled') {
+                const saved = this.deps.config();
+                if (saved?.confirmed) this.deps.saveConfig({ ...saved, confirmed: false });
+                this.connectOutcome = outcome;
+                this.setState('unknown');
+            } else if (outcome === 'signed_in') {
                 this.setState('live');
                 this.sessionSignedIn = true;
             }
@@ -416,7 +433,7 @@ export class LibraryAccess {
             opened?.window.close();
             throw error;
         } finally {
-            this.signingIn = false;
+            this.signInHolds.delete(hold);
             if (!this.activityKey) this.activity = null;
             this.publish();
         }
@@ -424,9 +441,9 @@ export class LibraryAccess {
 
     /** Sign in through the library in a window on `url`, in the queue's next turn; the window closes when it ends. */
     signIn(url: string): Promise<SignInOutcome> {
-        this.holdForSignIn();
+        const hold = this.holdForSignIn();
         return this.exclusive(async () => {
-            const { outcome, window } = await this.signInHere(url);
+            const { outcome, window } = await this.signInHere(url, hold);
             window?.window.close();
             return outcome;
         });
@@ -525,6 +542,7 @@ export class LibraryAccess {
     /** End the running attempt: the link it used is gone. */
     private endSession(): void {
         this.session += 1;
+        this.signInHolds.clear();
         this.checkSites.clear();
         this.active?.abort();
     }
@@ -552,7 +570,7 @@ export class LibraryAccess {
      */
     private refusal(options: LibraryFetchOptions, targetBase: string | null, hidden: boolean): LibraryFetchResult | null {
         if (!this.connected()) return { status: 'cancelled' };
-        if (this.libraryState === 'needs_sign_in' || this.signingIn) return { status: 'failed', reason: 'needs_sign_in', host: null };
+        if (this.libraryState === 'needs_sign_in' || (hidden && this.signInHolds.size > 0)) return { status: 'failed', reason: 'needs_sign_in', host: null };
         if (hidden && targetBase && this.checkSites.has(targetBase)) {
             return { status: 'failed', reason: 'needs_check', host: null, detail: 'check_site' };
         }
@@ -620,7 +638,7 @@ export class LibraryAccess {
         // A new list, so snapshots already published keep theirs.
         this.sessionResults = [...this.sessionResults, {
             title,
-            outcome: result.status === 'pdf' ? 'added' : result.reason,
+            outcome: result.status === 'pdf' ? 'added' : this.failureOutcome(result.reason),
             ...(result.status === 'failed' && result.detail ? { detail: result.detail } : {}),
         }];
     }
@@ -730,15 +748,16 @@ export class LibraryAccess {
         }
     }
 
+    /** The window and the import card distinguish the daily cap from the unattended run cap. */
+    private failureOutcome(reason: LibraryFailure): LibraryItemOutcome {
+        return reason === 'library_limit' && this.dailyLimitReached() ? 'daily_limit' : reason;
+    }
+
     /** Note a paper's outcome; the caller publishes. */
     private record(key: string, result: LibraryFetchResult): LibraryFetchResult {
         if (result.status === 'pdf') this.outcomes.set(key, 'added');
-        // The library gave the PDF; Zotero couldn't save it: the paper may be tried again.
-        else if (result.status === 'failed' && result.detail === 'not_saved') this.outcomes.delete(key);
-        else if (result.status === 'failed') {
-            this.outcomes.set(key, result.reason === 'library_limit' && this.dailyLimitReached() ? 'daily_limit' : result.reason);
-        }
-        if (result.status === 'failed' && result.detail && result.detail !== 'not_saved') this.details.set(key, result.detail);
+        else if (result.status === 'failed') this.outcomes.set(key, this.failureOutcome(result.reason));
+        if (result.status === 'failed' && result.detail) this.details.set(key, result.detail);
         else if (result.status !== 'cancelled') this.details.delete(key);
         return result;
     }

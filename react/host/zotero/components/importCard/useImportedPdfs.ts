@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import { atom, useAtomValue } from 'jotai';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
+import { withTimeout } from '../../../../../src/services/itemImport/zoteroApis';
 import { isPdfDocument } from '../../../../../src/utils/attachmentFiles';
 import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { getTasksForItem } from '../../../../runtime/backgroundTasks';
@@ -15,66 +17,105 @@ export interface ItemPdf {
     fetching: boolean;
 }
 
-export interface ImportedPdfsRead {
-    /** The card's count, for its second line. Absent while the items changed and are read again. */
+/** A user-initiated retry refreshes the popup and card together. */
+export const importCheckRevisionAtom = atom(0);
+
+type Candidates = Map<string, ZoteroItemReference>;
+type Presence = 'trashed' | 'missing' | 'unknown' | { item: Zotero.Item; ref: ZoteroItemReference };
+
+interface ImportedPdfsRead {
     summary?: ImportedPdfs;
-    /** Each item found in the library, by `${libraryId}-${itemKey}`. */
     byItem: Map<string, ItemPdf>;
+    presence: Map<string, Presence>;
 }
 
-async function readImportedPdfs(refs: ZoteroItemReference[]): Promise<ImportedPdfsRead> {
-    const summary: ImportedPdfs = { items: 0, withPdf: 0, fetching: false };
-    const byItem = new Map<string, ItemPdf>();
-    for (const ref of refs) {
-        const libraryId = resolveLibraryRef(ref);
-        if (libraryId == null) continue;
-        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, ref.zotero_key);
-        if (!item || item.deleted || !item.isRegularItem()) continue;
-        // `itemData`: Zotero's ranking prefers the attachment from the item's own URL.
-        await Zotero.Items.loadDataTypes([item], ['itemData', 'childItems']);
-        summary.items += 1;
-        // Zotero 7 ranks attachments from the item cache, which a library not opened yet lacks.
-        await Zotero.Items.getAsync(item.getAttachments());
-        // Zotero's best PDF, so a supplement listed first does not stand for the article.
-        const pdf = (await item.getBestAttachments()).find((attachment) => !attachment.deleted && isPdfDocument(attachment));
-        const fetching = !pdf && getTasksForItem(libraryId, ref.zotero_key)
-            .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
-        if (pdf) summary.withPdf += 1;
-        if (fetching) summary.fetching = true;
-        byItem.set(`${libraryId}-${ref.zotero_key}`, { attachmentId: pdf?.id, fetching });
-    }
-    return { summary, byItem };
+async function findPresent(ref: ZoteroItemReference): Promise<Presence> {
+    const libraryId = resolveLibraryRef(ref);
+    if (!libraryId) return 'unknown';
+    const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, ref.zotero_key);
+    if (item && item.deleted) return 'trashed';
+    if (!item || !item.isRegularItem()) return 'missing';
+    return { item, ref: { ...ref, library_id: libraryId } };
 }
 
-/**
- * Whether the items an answer imported (or found already in the library) have
- * a PDF, as the library has them now: read again when one of them or its
- * attachments changes, or a PDF download for one of them changes state. Null
- * until first read, and when there are no items.
- */
-export function useImportedPdfs(refs: ZoteroItemReference[]): ImportedPdfsRead | null {
-    // Kept identical while the items are the same, so a re-render does not re-read the library.
-    const signature = refs.map((ref) => `${ref.library_ref ?? ref.library_id}:${ref.zotero_key}`).join(',');
-    const stableRefs = useMemo(() => refs, [signature]);
-    const keys = useMemo(() => stableRefs.map((ref) => ref.zotero_key), [stableRefs]);
+async function readPdf({ item, ref }: Extract<Presence, object>): Promise<ItemPdf> {
+    await Zotero.Items.loadDataTypes([item], ['itemData', 'childItems']);
+    await Zotero.Items.getAsync(item.getAttachments());
+    const pdf = (await item.getBestAttachments()).find((attachment) => !attachment.deleted && isPdfDocument(attachment));
+    const fetching = !pdf && getTasksForItem(ref.library_id, ref.zotero_key)
+        .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
+    return { attachmentId: pdf?.id, fetching };
+}
+
+function itemKey(ref: ZoteroItemReference) {
+    return `${resolveLibraryRef(ref)}-${ref.library_ref}-${ref.zotero_key}`;
+}
+
+/** Inspect specific items and their attachments. The citation matcher chooses the item. */
+export function useImportedPdfs(candidates: Candidates, includePdfs: boolean): ImportedPdfsRead | null {
+    const signature = JSON.stringify([...candidates].map(([id, ref]) => [id, itemKey(ref)]));
+    const stable = useMemo(() => candidates, [signature]);
+    const keys = useMemo(() => [...stable.values()].map((ref) => ref.zotero_key), [stable]);
     const revision = useItemsRevision(keys);
-    const [pdfs, setPdfs] = useState<{ read: ImportedPdfsRead; signature: string } | null>(null);
+    const retry = useAtomValue(importCheckRevisionAtom);
+    const [result, setResult] = useState<{ candidates: Candidates; read: ImportedPdfsRead } | null>(null);
 
     useEffect(() => {
-        if (stableRefs.length === 0) {
-            setPdfs(null);
+        if (!stable.size) {
+            setResult(null);
             return;
         }
         let cancelled = false;
-        readImportedPdfs(stableRefs)
-            .then((read) => { if (!cancelled) setPdfs({ read, signature }); })
-            .catch((error) => logger(`useImportedPdfs: ${error}`, 2));
+        const read = async () => {
+            const presence = new Map<string, Presence>();
+            await Promise.all([...stable].map(async ([id, ref]) => {
+                const match = await withTimeout(findPresent(ref), 15_000, 'Zotero item').catch(() => 'unknown' as const);
+                presence.set(id, match);
+            }));
+            if (cancelled) return;
+            // Publish eligibility separately, retaining the previous PDF labels on refresh.
+            setResult((last) => ({
+                candidates: stable,
+                read: {
+                    presence,
+                    byItem: last?.read.byItem ?? new Map(),
+                    summary: last?.candidates === stable && [...presence].every(([id, value]) =>
+                        (typeof value === 'object') === (typeof last.read.presence.get(id) === 'object')) ? last.read.summary : undefined,
+                },
+            }));
+            if (!includePdfs) return;
+            const byItem = new Map<string, ItemPdf>();
+            const summary: ImportedPdfs = { items: 0, withPdf: 0, fetching: false };
+            let complete = true;
+            for (const match of presence.values()) {
+                if (cancelled) return;
+                if (typeof match === 'string') continue;
+                try {
+                    const pdf = await withTimeout(readPdf(match), 15_000, 'Zotero PDF');
+                    byItem.set(`${match.ref.library_id}-${match.ref.zotero_key}`, pdf);
+                    summary.items++;
+                    if (pdf.attachmentId != null) summary.withPdf++;
+                    if (pdf.fetching) summary.fetching = true;
+                } catch {
+                    complete = false;
+                    logger('Could not read an imported item’s attachments', 2);
+                }
+            }
+            if (!cancelled) setResult({ candidates: stable, read: { presence, byItem, summary: complete ? summary : undefined } });
+        };
+        void read();
         return () => { cancelled = true; };
-    }, [stableRefs, revision]);
-
+    }, [stable, revision, retry, includePdfs]);
     return useMemo(() => {
-        if (stableRefs.length === 0 || !pdfs) return null;
-        // A read of other items still lets their rows show their PDFs, but its count is not this set's.
-        return pdfs.signature === signature ? pdfs.read : { byItem: pdfs.read.byItem };
-    }, [stableRefs, pdfs, signature]);
+        if (!result || !stable.size) return null;
+        if (result.candidates === stable) return result.read;
+        // Keep unaffected rows interactive while a new import is being checked.
+        const presence = new Map<string, Presence>();
+        for (const [id, ref] of stable) {
+            const previous = result.read.presence.get(id);
+            const old = result.candidates.get(id);
+            if (previous && old && itemKey(old) === itemKey(ref)) presence.set(id, previous);
+        }
+        return { presence, byItem: result.read.byItem };
+    }, [stable, result]);
 }

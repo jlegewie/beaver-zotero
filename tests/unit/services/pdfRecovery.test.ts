@@ -920,7 +920,7 @@ describe('InstancePdfRecovery: library papers', () => {
             name: () => 'Example Library',
             state: vi.fn(() => state),
             outcome: (ref: PdfRecoveryItemRef) => outcomes.get(ref.itemKey),
-            holdForSignIn: vi.fn(),
+            holdForSignIn: vi.fn(() => Symbol()),
             releaseSignIn: vi.fn(),
             expect: vi.fn(),
             unexpect: vi.fn(),
@@ -988,7 +988,7 @@ describe('InstancePdfRecovery: library papers', () => {
         expect(t.library.openWindow).not.toHaveBeenCalled();
         expect(t.signInWindow.window.keepOpen).toHaveBeenCalled();
         expect(t.signInWindow.window.close).toHaveBeenCalled();
-        expect(t.library.releaseSignIn).toHaveBeenCalled();
+        expect(t.library.releaseSignIn).toHaveBeenCalledWith(t.library.holdForSignIn.mock.results[0].value);
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'added' }, { state: 'added' }] });
     });
 
@@ -1005,6 +1005,21 @@ describe('InstancePdfRecovery: library papers', () => {
         expect(t.libraryCalls()).toEqual([]);
     });
 
+    it('does not open a replacement library or release its sign-in when a queued job was live', async () => {
+        const t = libraryJob('live');
+        let release!: () => void;
+        void t.library.exclusive(() => new Promise<void>((resolve) => { release = resolve; }));
+        t.service.start('answer-1', [lib('A')]);
+        await flush();
+        t.library.connectionVersion = 1;
+        t.library.state.mockReturnValue('unknown');
+        release();
+        await flush();
+        expect(t.library.signInHere).not.toHaveBeenCalled();
+        expect(t.library.releaseSignIn).not.toHaveBeenCalled();
+        expect(t.last().phase).toBe('interrupted');
+    });
+
     it('lets go of its sign-in hold at its turn when an import ahead of it signed the library in', async () => {
         const t = libraryJob('unknown');
         let release!: () => void;
@@ -1016,7 +1031,7 @@ describe('InstancePdfRecovery: library papers', () => {
         release();
         await flush();
         expect(t.library.signInHere).not.toHaveBeenCalled();
-        expect(t.library.releaseSignIn).toHaveBeenCalled();
+        expect(t.library.releaseSignIn).toHaveBeenCalledWith(t.library.holdForSignIn.mock.results[0].value);
         expect(t.libraryCalls()).toEqual(['A@window']);
     });
 
@@ -1040,7 +1055,7 @@ describe('InstancePdfRecovery: library papers', () => {
         await flush();
         expect(t.libraryCalls()).toEqual([]);
         expect(t.last()).toMatchObject({ phase: 'interrupted', signInTimedOut: true, items: [{ itemKey: 'A', state: 'waiting' }] });
-        expect(t.library.releaseSignIn).toHaveBeenCalled();
+        expect(t.library.releaseSignIn).toHaveBeenCalledWith(t.library.holdForSignIn.mock.results[0].value);
     });
 
     it('starts no job for library papers when no library is connected', async () => {

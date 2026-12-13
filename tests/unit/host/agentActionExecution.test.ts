@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createStore } from 'jotai';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 
@@ -41,6 +41,7 @@ import { executeMergeItemsAction, refreshMergeItemsProposal } from '../../../rea
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { threadAgentActionsAtom } from '../../../react/agents/agentActions';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { citationWriter } from '../../../react/atoms/externalReferences';
 import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { isStaleProposal, staleProposalError } from '../../../src/services/manualActions/staleProposal';
 import { mergeItemsChoicesAtom } from '../../../react/atoms/mergeItemsChoices';
@@ -359,7 +360,9 @@ describe('applying a stored action from a stale view', () => {
         });
     });
 
-    it('shows an import applied elsewhere as in the library wherever it is listed', async () => {
+    it.each([false, true])('records imports applied elsewhere only in the chat that requested them (switched: %s)', async (switched) => {
+        vi.stubGlobal('Zotero', { ...Zotero, Libraries: { userLibraryID: 1 } });
+        onTestFinished(() => vi.unstubAllGlobals());
         const store = createStore();
         const stale: AgentAction = {
             ...action(),
@@ -374,9 +377,12 @@ describe('applying a stored action from a stale view', () => {
             created_at: '', updated_at: '',
         }]);
 
-        await store.set(applyAgentActionsAtom, { actions: [stale], runId: 'run-1' });
+        const writeCitation = citationWriter(store.get, store.set);
+        const other = { library_id: 1, zotero_key: 'NEWITEM1' };
+        if (switched) store.set(externalReferenceItemMappingAtom, { W123: other });
+        await store.set(applyAgentActionsAtom, { actions: [stale], runId: 'run-1', writeCitation });
 
-        expect(store.get(externalReferenceItemMappingAtom).W123).toEqual({
+        expect(store.get(externalReferenceItemMappingAtom).W123).toEqual(switched ? other : {
             library_id: 1, zotero_key: 'ITEMKEY1', library_ref: 'u',
         });
     });

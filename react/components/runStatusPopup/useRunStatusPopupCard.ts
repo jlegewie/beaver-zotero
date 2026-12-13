@@ -84,7 +84,8 @@ import {
 } from '../../host/zotero/components/reviewChangeRows';
 import { useArtifactRows, useChangesRows } from '../../host/zotero/components/reviewChanges/useRunActionRows';
 import { useImportActions } from '../../host/zotero/components/importCard/useImportActions';
-import { countImports, importCardHeading } from '../../host/zotero/components/importCard/importCardRows';
+import { useCurrentImports } from '../../host/zotero/components/importCard/useCurrentImports';
+import { importCardHeading } from '../../host/zotero/components/importCard/importCardRows';
 import { usePdfRecoveryCard, useRecoveryPapers } from '../../host/zotero/components/pdfRecovery/usePdfRecoveryCard';
 import { importCardLine } from '../../host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 import type { RunPermissionMode } from '../ui/buttons/RunPermissionButton';
@@ -374,14 +375,14 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
     const artifactRows = useArtifactRows(runIds);
     const changesRows = useChangesRows(runIds);
     const importActions = useImportActions(runIds);
+    const { counts, checking } = useCurrentImports(importActions);
     // The line under the collapsed import card, as the card works it out.
     const pdfCard = usePdfRecoveryCard(chain[0]?.id, useRecoveryPapers(importActions, { libraryProspects: true }));
-    const importLine = importCardLine(pdfCard?.model ?? null, pdfCard?.connectLibrary ?? 0);
+    const importLine = importCardLine(pdfCard?.model ?? null, pdfCard?.connectLibrary ?? 0, pdfCard?.linkDisabled);
 
     return useMemo(() => {
         const run = chain.length > 0 ? chain[chain.length - 1] : null;
         const shown = artifactRows.slice(0, MAX_COMPLETED_ARTIFACTS);
-        const counts = countImports(importActions);
         return {
             run,
             artifacts: shown.map((row) => ({
@@ -392,11 +393,11 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
             })),
             hiddenArtifactCount: artifactRows.length - shown.length,
             changes: changesRows.length > 0 ? (getChangesCardHeading(changesRows).trail ?? '') : null,
-            imports: importActions.length > 0 ? importCardHeading(counts).headline : null,
+            imports: importActions.length > 0 ? importCardHeading(counts, { checking }).headline : null,
             expandImports: counts.pending + counts.failed + counts.unconfirmed > 0 || importLine === null,
             firstRunId: chain[0]?.id ?? null,
         };
-    }, [chain, artifactRows, changesRows, importActions, importLine]);
+    }, [chain, artifactRows, changesRows, importActions, importLine, counts, checking]);
 }
 
 /**

@@ -14,7 +14,7 @@ import {
 import { mayRecoverOaStatus, recoverableImportCopies } from '../../../../../src/services/pdfRecovery/sites';
 import { itemDoi } from '../../../../../src/services/pdfRecovery/itemPage';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
-import { LIBRARY_ENDED_OUTCOMES, LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
+import { libraryAttemptEnded, LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
 import { useLibraryAccess } from './useLibraryAccess';
 import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
 import { useItemsRevision } from '../importCard/useItemsRevision';
@@ -48,6 +48,9 @@ export interface PdfRecoveryCardData {
     connectLibrary: number;
     /** The connected library's name, as the card's rows say it. */
     libraryName: string;
+    linkDisabled: boolean;
+    vpn: boolean;
+    needsSignIn: boolean;
 }
 
 const isLibraryPaper = (paper: { siteHost: string }) => paper.siteHost === LIBRARY_TARGET_ID;
@@ -159,11 +162,11 @@ function withLibrary(papers: PdfRecoveryPaper[], library: LibraryAccessSnapshot)
         const key = `${paper.libraryId}-${paper.itemKey}`;
         const recorded = library.outcomes[key];
         // The daily limit stops only a paper Beaver would otherwise get: not one in a library it may not write.
-        const limited = library.dailyLimitReached && paper.needsPdf && !LIBRARY_ENDED_OUTCOMES.has(recorded);
-        const ended = LIBRARY_ENDED_OUTCOMES.has(recorded) || limited;
+        const ended = libraryAttemptEnded(recorded, library.details[key]);
+        const limited = library.dailyLimitReached && paper.needsPdf && !ended;
         return {
             ...paper,
-            needsPdf: paper.needsPdf && !ended,
+            needsPdf: paper.needsPdf && !ended && !limited,
             library: {
                 outcome: limited ? 'daily_limit' : recorded,
                 detail: library.details[key],
@@ -200,7 +203,7 @@ export function useRecoveryPapers(
     // Read only by the import card, which shows the line.
     const [promptDismissed] = usePreference(() => libraryProspects && getPref('libraryAccessPromptDismissed') === true);
     // Library papers: through the connected library or the user's VPN, or as prospects for connecting one.
-    const libraryConnected = library.connected || library.kind === 'vpn' || (libraryProspects && !promptDismissed);
+    const libraryConnected = library.connected || library.kind === 'vpn' || (libraryProspects && (!promptDismissed || library.connectOutcome === 'not_enabled'));
     const watchedKeys = useMemo(() => new Set(actions.flatMap((action) => (
         isImportItemAgentAction(action) && action.status === 'applied' && action.result_data?.zotero_key
         && (libraryConnected || mayRecoverOaStatus(importOaStatus(action)))
@@ -264,7 +267,7 @@ export function useRecoveryPapers(
 export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryPaper[] | null): PdfRecoveryCardData | null {
     const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
     const hasPapers = papers !== null;
-    const { name: libraryName, state: libraryState, connected, kind } = useLibraryAccess();
+    const { name: libraryName, state: libraryState, connected, kind, connectOutcome } = useLibraryAccess();
 
     // The job, from the plugin's published snapshots.
     useEffect(() => {
@@ -289,6 +292,9 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
         const offered = connected || vpn ? papers : papers.filter((paper) => !isLibraryPaper(paper));
         const connectLibrary = connected || vpn ? 0 : papers.filter((paper) => isLibraryPaper(paper) && paper.needsPdf).length;
         const model = pdfRecoveryCardModel(offered, job, library);
-        return model || connectLibrary > 0 ? { cardKey: key, model, connectLibrary, libraryName: name } : null;
-    }, [key, papers, job, libraryName, libraryState, connected, kind]);
+        return model || connectLibrary > 0 ? {
+            cardKey: key, model, connectLibrary, libraryName: name,
+            linkDisabled: connectOutcome === 'not_enabled', vpn, needsSignIn: connected && libraryState !== 'live',
+        } : null;
+    }, [key, papers, job, libraryName, libraryState, connected, kind, connectOutcome]);
 }

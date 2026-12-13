@@ -82,6 +82,7 @@ import { captureOperationContext } from './runtime/operationContext';
 import { getContextWindow, getWindowRuntime, initializeWindowRuntime } from './runtime/windowRuntime';
 import { seedHistoryKind } from './atoms/historyKind';
 import { store } from './store';
+import { citationMatchesAtom } from './atoms/externalReferences';
 import { renderSidebar } from './ui/sidebarMount';
 import { uiManager } from './ui/UIManager';
 import { mountedSurfaceCount, mountSurface, unmountAllSurfaces, unmountFromElement } from './ui/surfaceRoots';
@@ -405,6 +406,7 @@ export function initializeRuntime(runtime: WindowRuntime) {
     });
     // A table window shows one table: it has no chat, so it follows no thread.
     if (runtime.kind === "table") return;
+    Zotero.Beaver.runtime.addWindowCleanup(runtime, store.sub(citationMatchesAtom, () => {}));
     seedHistoryKind(store);
     attachThreadProjection(runtime);
     attachDeferredDiffPreview(runtime);

@@ -949,7 +949,8 @@ describe('LibraryAccess', () => {
         const { library } = setup();
         const browse = vi.fn(async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: null, detail: 'not_saved' as const }));
         await library.exclusive(() => library.attemptHere(ref('S'), { doi: DOI, signal: new AbortController().signal }, browse));
-        expect(library.outcome(ref('S'))).toBeUndefined();
+        expect(library.outcome(ref('S'))).toBe('no_pdf');
+        expect(library.snapshot().details['1-S']).toBe('not_saved');
     });
 
     it('stops at the daily limit, clicked or not, and starts again the next day', async () => {
@@ -1098,7 +1099,7 @@ describe('LibraryAccess', () => {
         // The window counts both: the refused paper with why it wasn't tried; each without a title goes by its DOI.
         expect(library.snapshot().session.results).toEqual([
             { title: DOI, outcome: 'added' },
-            { title: DOI, outcome: 'library_limit' },
+            { title: DOI, outcome: 'daily_limit' },
         ]);
     });
 
@@ -1183,6 +1184,53 @@ describe('LibraryAccess', () => {
             windows[0].visit([`${PREFIX}x`, 'https://www.nature.com/articles/x'], 3_000);
             expect(await connecting).toBe('unconfirmed');
             expect(library.connected()).toBe(false);
+        });
+
+        it('stops using a previously confirmed link when the redirector disables it', async () => {
+            const { library, windows, attempts } = setup();
+            const signingIn = library.signIn(library.signInLink()!);
+            await flush();
+            windows[0].visit([`${PREFIX}x`], 2_000);
+            windows[0].state.response = { url: `${PREFIX}x`, status: 403 };
+            expect(await signingIn).toBe('not_enabled');
+            expect(library.snapshot()).toMatchObject({ connected: false, connectOutcome: 'not_enabled', state: 'unknown' });
+            expect(library.signInLink()).toBeNull();
+            expect(await library.fetch(ref('A'), fetchOptions())).toMatchObject({ status: 'cancelled' });
+            expect(attempts).toHaveLength(0);
+            library.disconnect();
+            expect(library.snapshot().connectOutcome).toBeNull();
+        });
+
+        it('drops a queued sign-in when the saved library changes before the window opens', async () => {
+            const { library, windows } = setup();
+            const signingIn = library.signIn(library.signInLink()!);
+            library.saveVpn('New University');
+            expect(await signingIn).toBe('closed');
+            expect(windows).toHaveLength(0);
+            expect(library.snapshot()).toMatchObject({ kind: 'vpn', connectOutcome: null });
+        });
+
+        it('releasing an older job never admits papers behind a newer queued sign-in', async () => {
+            const { library } = setup();
+            const older = library.holdForSignIn();
+            const newer = library.holdForSignIn();
+            library.releaseSignIn(older);
+            library.releaseSignIn(older);
+            expect(await library.fetch(ref('A'), clickOptions())).toMatchObject({ status: 'failed', reason: 'needs_sign_in' });
+            library.releaseSignIn(newer);
+            expect((await library.fetch(ref('B'), fetchOptions())).status).toBe('pdf');
+        });
+
+        it('keeps a replacement sign-in on hold while the stale one leaves the queue', async () => {
+            const { library, windows } = setup();
+            const first = library.signIn(library.signInLink()!);
+            const next = library.connect(PREFIX, 'New library');
+            expect(await first).toBe('closed');
+            await flush();
+            expect(windows).toHaveLength(1);
+            windows[0].end('timeout');
+            expect(await next).toBe('timed_out');
+            expect(library.snapshot()).toMatchObject({ name: 'New library', connectOutcome: 'timed_out' });
         });
 
         it('ends a Connect that OpenAthens\'s redirector turns away, and keeps that result', async () => {

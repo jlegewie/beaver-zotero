@@ -469,25 +469,27 @@ export class InstancePdfRecovery {
             return;
         }
         const fetchLibrary = this.deps.fetchLibrary;
+        const version = library.connectionVersion;
         const name = library.name() ?? LIBRARY_FALLBACK_NAME;
         const papers = waiting();
         job.signInTimedOut = undefined;
         // Counted in the window's progress from the start, not as each one's turn comes.
         library.expect(papers);
         // Held from now, so no import queues behind a sign-in already due.
-        if (library.state() !== 'live') library.holdForSignIn();
+        const hold = library.state() !== 'live' ? library.holdForSignIn() : undefined;
         try {
             await library.exclusive(async () => {
                 let window: PageWindow | null = null;
                 try {
-                    if (!this.current(job)) return;
+                    if (!this.current(job) || version !== library.connectionVersion) return;
                     // At its turn: an import ahead of it may have found the sign-in expired, or got through.
-                    if (library.state() === 'live') library.releaseSignIn();
-                    else {
+                    if (library.state() === 'live') {
+                        if (hold) library.releaseSignIn(hold);
+                    } else {
                         const url = library.signInLink();
                         if (!url) return;
                         this.setChecking(job, { host: LIBRARY_TARGET_ID, name, index: 1, count: 1, signIn: true });
-                        const { outcome, window: opened } = await library.signInHere(url);
+                        const { outcome, window: opened } = await library.signInHere(url, hold);
                         window = opened?.window ?? null;
                         if (window) this.windows.set(job.key, window);
                         if (outcome === 'closed' || outcome === 'timed_out') {
@@ -505,6 +507,7 @@ export class InstancePdfRecovery {
                         if (!this.current(job)) return;
                         if (entry.state !== 'waiting') continue;
                         const url = await this.deps.checkUrl(entry);
+                        if (!this.current(job) || version !== library.connectionVersion) return;
                         if (!url) {
                             this.fail(job, entry);
                             continue;
@@ -532,7 +535,7 @@ export class InstancePdfRecovery {
                         }
                     }
                 } finally {
-                    library.releaseSignIn();
+                    if (hold) library.releaseSignIn(hold);
                     window?.close();
                     if (window && this.windows.get(job.key) === window) this.windows.delete(job.key);
                     if (this.current(job)) {

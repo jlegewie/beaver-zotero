@@ -10,18 +10,17 @@ import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions
 import { DocumentValidationIcon, PlusSignIcon, RepeatIcon } from '../../../../components/icons/icons';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import ReferenceMetadataDisplay from '../../../../components/externalReferences/ReferenceMetadataDisplay';
+import { formatAuthors } from '../../../../components/externalReferences/utils';
+import { revealSource } from '../../../../utils/sourceUtils';
+import { UNCONFIRMED_FALLBACK_MESSAGE } from '../agentActionViewHelpers';
 import { ToolDisplayFooter } from '../../../../components/messages/ToolDisplayFooter';
 import { setToolExpandedAtom, toolExpandedAtom } from '../../../../atoms/messageUIState';
-import { markExternalReferenceImportedAtom } from '../../../../atoms/externalReferences';
 import { useSurfaceWindow } from '../../../../runtime/SurfaceWindowContext';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
-import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
+import { citationWriter } from '../../../../atoms/externalReferences';
 import { captureImportTarget } from '../../../../utils/importItemActions';
 import {
-    ackAgentActionsAtom,
     isImportItemAgentAction,
-    itemActionExternalId,
     threadAgentActionsAtom,
     type ItemCreatingAgentAction,
 } from '../../../../agents/agentActions';
@@ -37,32 +36,11 @@ import { DestinationBar, destinationLabel, destinationOf, type Destination } fro
 import { RunArtifactCard, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
 import { importCardLine, paperPdfStates, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
 import type { PdfRecoveryCardData } from '../pdfRecovery/usePdfRecoveryCard';
-import { CITATIONS_TOOLCALL_ID, countImports, importCardHeading, importStatus, rowPdfView, type RowPdfView } from './importCardRows';
+import { CITATIONS_TOOLCALL_ID, importCardHeading, importStatus, rowPdfView, type RowPdfView } from './importCardRows';
 import { ImportLibraryPrompt } from './ImportLibraryPrompt';
 import { ImportPdfTray } from './ImportPdfTray';
 import { ImportRowPdf } from './ImportRowPdf';
-import { useImportReference } from './useImportActions';
-import { useImportedPdfs } from './useImportedPdfs';
-
-/** The library item an import stands for: the one it created, or the one that was already there. */
-function importedItemRef(action: ItemCreatingAgentAction): ZoteroItemReference | null {
-    const status = importStatus(action);
-    if (status === 'imported' && action.result_data?.zotero_key) {
-        const { library_id, zotero_key, library_ref } = action.result_data;
-        return { library_id, zotero_key, library_ref };
-    }
-    if (status === 'in_library') {
-        const existing = action.error_details?.existing_item as ZoteroItemReference | undefined;
-        return existing?.zotero_key ? existing : null;
-    }
-    return null;
-}
-
-/** `${libraryId}-${itemKey}` of a library item, as the PDF states are keyed. */
-function pdfStateKey(ref: ZoteroItemReference | null): string | null {
-    const libraryId = ref ? resolveLibraryRef(ref) : null;
-    return ref && libraryId != null ? `${libraryId}-${ref.zotero_key}` : null;
-}
+import { pdfStateKey, useCurrentImports } from './useCurrentImports';
 
 /**
  * A cited work's import from an older client (`create_item`). One whose work
@@ -108,52 +86,80 @@ interface ImportRowProps {
     action: ItemCreatingAgentAction;
     reference: ExternalReference;
     isBusy: boolean;
+    libraryItem: ZoteroItemReference | null;
     pdf: RowPdfView | null;
+    inBatch: boolean;
+    vpn: boolean;
+    needsSignIn: boolean;
     /** Where this row writes, when the card does not show one place for all rows. */
     destination?: Destination;
     cardKey: string;
     onImport: (action: ItemCreatingAgentAction) => void;
     onSkip: (action: ItemCreatingAgentAction) => void;
     onUndo?: (action: ItemCreatingAgentAction) => void;
-    onExistingMatch?: (action: ItemCreatingAgentAction, itemRef: ZoteroItemReference) => void;
+    unavailable?: string;
+    onRecheck?: () => void;
 }
 
-/** One item: its reference and its buttons, its PDF among them. */
-const ImportRow: React.FC<ImportRowProps> = ({ action, reference, isBusy, pdf, destination, cardKey, onImport, onSkip, onUndo, onExistingMatch }) => {
-    const [hovered, setHovered] = useState(false);
+/** One item: its reference, PDF status and item controls. */
+const ImportRow: React.FC<ImportRowProps> = ({ action, reference, isBusy, libraryItem, pdf, inBatch, vpn, needsSignIn, destination, cardKey, onImport, onSkip, onUndo, unavailable, onRecheck }) => {
     const { openItemMenu, itemMenu } = useItemContextMenu();
-    const libraryItem = importedItemRef(action);
-    const dimmed = ['failed', 'unconfirmed'].includes(importStatus(action));
-    const handleExistingMatch = useCallback((itemRef: ZoteroItemReference) => onExistingMatch?.(action, itemRef), [action, onExistingMatch]);
+    const title = reference.title || 'Untitled item';
+    const page = webPageDetails(reference);
+    const publication = reference.journal?.name || reference.venue || page?.site_name || page?.site;
+    const authors = formatAuthors(reference.authors);
+    const citation = [authors, reference.year, publication].filter(Boolean).join(' · ');
+    const status = importStatus(action);
+    const batchPaper = inBatch && (pdf?.kind === 'get' || pdf?.kind === 'retry') ? pdf.paper : null;
 
     return (
-        <div
-            className={`px-3 py-2 display-flex flex-col gap-1 rounded-sm transition user-select-none ${hovered ? 'bg-quinary' : ''}`}
-            onContextMenu={libraryItem ? (event) => openItemMenu(libraryItem, event) : undefined}
-            onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => setHovered(false)}
-        >
+        <div className="import-card-item" onContextMenu={libraryItem ? (event) => openItemMenu(libraryItem, event) : undefined}>
             {itemMenu}
-            <div className={`display-flex flex-col gap-2 min-w-0 ${dimmed ? 'opacity-60' : ''}`}>
-                <ReferenceMetadataDisplay
-                    title={reference.title}
-                    authors={reference.authors}
-                    publicationTitle={reference.journal?.name || reference.venue || webPageDetails(reference)?.site_name || webPageDetails(reference)?.site || undefined}
-                    year={reference.year}
-                />
-                {destination && <DestinationBar destination={destination} />}
-            </div>
+            {libraryItem ? (
+                <button
+                    type="button"
+                    className="import-item-title"
+                    dir="auto"
+                    title="Reveal in Zotero"
+                    aria-label={`Reveal in Zotero · ${title}`}
+                    disabled={isBusy}
+                    onClick={() => revealSource(libraryItem)}
+                >
+                    {title}
+                </button>
+            ) : <span className="import-item-title" dir="auto">{title}</span>}
             <AgentActionItemButtons
                 action={action}
+                libraryItem={libraryItem}
                 item={reference}
+                onFetchPdf={batchPaper ? () => fetchRecoveryPdfs(cardKey, [batchPaper]) : undefined}
                 isBusy={isBusy}
+                unavailable={!!unavailable}
                 onApply={() => !isBusy && onImport(action)}
                 onReject={() => !isBusy && onSkip(action)}
                 onUndo={onUndo && (() => !isBusy && onUndo(action))}
-                onExistingMatch={onExistingMatch && handleExistingMatch}
-                // A tool call names its library: a match elsewhere must not hide its buttons.
-                findInLibrary={action.toolcall_id === CITATIONS_TOOLCALL_ID}
-                pdf={<ImportRowPdf view={pdf} onFetch={(view) => fetchRecoveryPdfs(cardKey, [view.paper])} />}
+            />
+            {citation && (
+                <div className="import-item-citation" title={citation}>
+                    {authors && <span className="truncate" dir="auto">{authors}</span>}
+                    {reference.year && <span>{reference.year}</span>}
+                    {publication && <i className="truncate" dir="auto">{publication}</i>}
+                </div>
+            )}
+            {destination && <DestinationBar destination={destination} />}
+            {status === 'unconfirmed' && (
+                <Tooltip content={action.error_message || UNCONFIRMED_FALLBACK_MESSAGE}>
+                    <span className="font-color-orange text-sm">Not confirmed</span>
+                </Tooltip>
+            )}
+            <ImportRowPdf
+                view={pdf}
+                onRecheck={onRecheck}
+                inBatch={!!batchPaper}
+                fallback={unavailable ?? (!libraryItem && (status === 'pending' || status === 'failed') ? 'PDF not checked' : undefined)}
+                vpn={vpn}
+                needsSignIn={needsSignIn}
+                onFetch={(view) => fetchRecoveryPdfs(cardKey, [view.paper])}
             />
         </div>
     );
@@ -201,7 +207,7 @@ interface ImportCardProps {
  * calls proposed or added, and the cited works it offers. Imports from all
  * of the answer's runs share the card; each write goes through the shared
  * executor under its own run. The card imports; the PDFs a site's check
- * kept from the imported items have a tray under the collapsed card
+ * kept from the imported items share a tray below the header
  * (`ImportPdfTray`), and each row of the open card one PDF element
  * (`rowPdfView`).
  *
@@ -218,8 +224,6 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
     const undoAgentActions = useSetAtom(undoAgentActionsAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
-    const ackAgentActions = useSetAtom(ackAgentActionsAtom);
-    const markExternalReferenceImported = useSetAtom(markExternalReferenceImportedAtom);
     const [importing, setImporting] = useState(0);
 
     const expansionKey = `imports:${cardKey}`;
@@ -227,7 +231,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const setExpanded = useSetAtom(setToolExpandedAtom);
     const toggle = () => setExpanded({ key: expansionKey, expanded: !expanded });
 
-    const referenceFor = useImportReference();
+    const { counts, referenceFor, items, unavailable, checking, verifying, retryable, recheck, toDecide, failed, importedPdfs } = useCurrentImports(actions, true);
 
     // The order rows had when first seen; see the component's doc.
     const order = useRef(new Map<string, number>());
@@ -254,22 +258,22 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
         ? named[0]!.destination
         : null;
 
-    // A pending cited work its row found in the library, by action id: the row
-    // shows that item's PDF, though nothing is imported.
-    const [matches, setMatches] = useState<ReadonlyMap<string, ZoteroItemReference>>(new Map());
-    const libraryItemFor = (action: ItemCreatingAgentAction) => importedItemRef(action)
-        ?? (importStatus(action) === 'pending' ? matches.get(action.id) ?? null : null);
-
-    const counts = countImports(actions);
-    const itemRefs = useMemo(() => actions.map(importedItemRef).filter((ref): ref is ZoteroItemReference => !!ref), [actions]);
-    const importedPdfs = useImportedPdfs(itemRefs);
-    // Read apart from the imported items: they are not in the card's PDF count.
-    const matchedPdfs = useImportedPdfs(useMemo(() => [...matches.values()], [matches]));
     const recovery = pdfRecovery?.model ?? null;
-    const heading = importCardHeading(counts, { importing, pdfs: importedPdfs?.summary });
+    const heading = importCardHeading(counts, { importing, checking, pdfs: importedPdfs?.summary });
     const pdfStates = useMemo(() => paperPdfStates(recovery), [recovery]);
-    const line = importCardLine(recovery, pdfRecovery?.connectLibrary ?? 0);
+    const line = importCardLine(recovery, pdfRecovery?.connectLibrary ?? 0, pdfRecovery?.linkDisabled);
     const libraryName = pdfRecovery?.libraryName;
+    const batch = new Set(line === 'tray' && recovery?.button
+        ? recovery.fetch?.map((paper) => `${paper.libraryId}-${paper.itemKey}`) : []);
+    const tray = line === 'tray' && recovery?.text && pdfRecovery && !(expanded && recovery.detailsOnly)
+        ? <ImportPdfTray cardKey={pdfRecovery.cardKey} model={recovery} expanded={expanded} />
+        : line === 'connect' && pdfRecovery
+            ? <ImportLibraryPrompt
+                count={pdfRecovery.connectLibrary}
+                linkDisabled={pdfRecovery.linkDisabled}
+                expanded={expanded}
+            />
+            : null;
     const busy = importing > 0;
 
     /**
@@ -293,6 +297,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
             groups.set(key, [...(groups.get(key) ?? []), action]);
         }
         // Each run's thread, before any await: the view may move to another chat meanwhile.
+        const writeCitation = citationWriter(store.get, store.set);
         const threadIds = new Map(toImport.map((action) => [action.run_id, getThreadIdForRun(store.get, action.run_id)]));
         try {
             const target = await captureImportTarget();
@@ -312,17 +317,10 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                     actions: group,
                     runId,
                     threadId: threadIds.get(runId),
+                    writeCitation,
                     target: usesTarget ? target : undefined,
                 });
                 applied.push(...result.applied);
-                for (const failure of result.failed) {
-                    const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
-                    const action = group.find((candidate) => candidate.id === failure.actionId);
-                    const externalId = action ? itemActionExternalId(action) : undefined;
-                    if (failure.errorDetails?.error_code === 'already_in_library' && existing && externalId) {
-                        markExternalReferenceImported(externalId, existing);
-                    }
-                }
             }
             if (applied.length === 1) {
                 const action = store.get(threadAgentActionsAtom).find((candidate) => candidate.id === applied[0]);
@@ -334,7 +332,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
         } finally {
             setImporting(0);
         }
-    }, [applyAgentActions, busy, markExternalReferenceImported, store]);
+    }, [applyAgentActions, busy, store]);
 
     const skip = useCallback((toSkip: ItemCreatingAgentAction[]) => {
         rejectAgentActions({ actions: toSkip.filter((action) => action.status === 'pending') });
@@ -344,31 +342,12 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
         void undoAgentActions({ actions: [action], window: surfaceWindow });
     }, [surfaceWindow, undoAgentActions]);
 
-    // A cited work already in the library: its row shows that item. A legacy
-    // one is also acknowledged with that item, once. An import_item never
-    // adopts an existing item: its row shows it as already in the library,
-    // and nothing is acknowledged.
-    const acknowledged = useRef(new Set<string>());
-    const handleExistingMatch = useCallback((action: ItemCreatingAgentAction, itemRef: ZoteroItemReference) => {
-        setMatches((current) => (current.get(action.id)?.zotero_key === itemRef.zotero_key
-            ? current
-            : new Map(current).set(action.id, itemRef)));
-        if (!isLegacyCitation(action) || acknowledged.current.has(action.id)) return;
-        acknowledged.current.add(action.id);
-        const externalId = itemActionExternalId(action);
-        if (externalId) markExternalReferenceImported(externalId, itemRef);
-        const result: CreateItemResultData = { ...itemRef, attachment_status: 'none' };
-        void ackAgentActions(action.run_id, [{ action_id: action.id, result_data: result }]);
-    }, [ackAgentActions, markExternalReferenceImported]);
-
-    const toDecide = actions.filter((action) => importStatus(action) === 'pending');
-    const failed = actions.filter((action) => importStatus(action) === 'failed');
     // The card's one button: what is left to import. PDFs have the tray.
     const headerActions = (
         <>
             {(toDecide.length > 0 || failed.length > 0) && (
                 <Button
-                    variant="outline"
+                    variant={tray ? 'outline' : 'solid'}
                     rightIcon={toDecide.length > 0 ? PlusSignIcon : RepeatIcon}
                     ariaLabel={toDecide.length > 0
                         ? `Import ${toDecide.length + failed.length} ${toDecide.length + failed.length === 1 ? 'item' : 'items'}`
@@ -386,46 +365,56 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
 
     return (
         <div className="import-card-dock">
-            <div className="border-card rounded-card bg-senary overflow-hidden display-flex flex-col min-w-0">
-                <RunArtifactCard
-                    icon={busy ? (Spinner as unknown as typeof DocumentValidationIcon) : DocumentValidationIcon}
-                    headline={heading.headline}
-                    condition={heading.condition}
-                    warning={heading.warning}
-                    onActivate={toggle}
-                    activateLabel={`${expanded ? 'Hide' : 'Show'} the items`}
-                    expanded={expanded}
-                    actions={headerActions}
-                />
+            <div className="import-card-surface border-card rounded-card overflow-hidden">
+                <div className={`import-card-head${tray ? ' with-tray' : ''}${pdfRecovery ? ' has-recovery' : ''}`}>
+                    <RunArtifactCard
+                        icon={busy ? (Spinner as unknown as typeof DocumentValidationIcon) : DocumentValidationIcon}
+                        headline={heading.headline}
+                        condition={heading.condition}
+                        warning={heading.warning}
+                        onActivate={toggle}
+                        activateLabel={`${expanded ? 'Hide' : 'Show'} the items`}
+                        expanded={expanded}
+                        actions={headerActions}
+                    />
+                    {tray}
+                </div>
                 {expanded && (
-                    <div className="display-flex flex-col border-top-quinary pt-1">
+                    <div className="import-card-list display-flex flex-col border-top-quinary">
                         {sharedDestination && (
                             <div className="px-3 pt-1">
                                 <DestinationBar destination={sharedDestination} />
                             </div>
                         )}
                         {listedActions.map((action) => {
-                            const key = pdfStateKey(libraryItemFor(action));
+                            const libraryItem = items.get(action.id) ?? null;
+                            const key = pdfStateKey(libraryItem);
+                            const reference = referenceFor(action);
                             return (
                                 <ImportRow
                                     key={action.id}
                                     action={action}
-                                    reference={referenceFor(action)}
+                                    reference={reference}
+                                    libraryItem={libraryItem}
+                                    unavailable={unavailable.get(action.id)}
+                                    onRecheck={retryable.has(action.id) ? () => recheck(action) : undefined}
                                     // Every row waits while the card imports, so none is
                                     // decided under a batch still to reach it.
-                                    isBusy={busy || inFlight.has(action.id)}
-                                    pdf={rowPdfView({
+                                    isBusy={busy || verifying.has(action.id) || inFlight.has(action.id)}
+                                    inBatch={!!key && batch.has(key)}
+                                    vpn={!!pdfRecovery?.vpn}
+                                    needsSignIn={!!pdfRecovery?.needsSignIn}
+                                    pdf={unavailable.has(action.id) ? null : rowPdfView({
                                         recovery: key ? pdfStates.get(key) : undefined,
-                                        library: key ? importedPdfs?.byItem.get(key) ?? matchedPdfs?.byItem.get(key) : undefined,
-                                        onlineUrl: referenceFor(action).open_access_url,
+                                        library: key ? importedPdfs?.byItem.get(key) : undefined,
+                                        onlineUrl: reference.open_access_url,
                                         libraryName,
                                     })}
                                     destination={sharedDestination ? undefined : destinations.get(action.id)?.destination}
                                     cardKey={cardKey}
                                     onImport={(row) => void importItems([row])}
                                     onSkip={(row) => skip([row])}
-                                    onUndo={isLegacyCitation(action) ? undefined : undo}
-                                    onExistingMatch={handleExistingMatch}
+                                    onUndo={!libraryItem || isLegacyCitation(action) ? undefined : undo}
                                 />
                             );
                         })}
@@ -444,19 +433,10 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                                 ))}
                             </>
                         )}
-                        <ToolDisplayFooter toggleContent={toggle} />
+                        {actions.length > 3 && <ToolDisplayFooter toggleContent={toggle} />}
                     </div>
                 )}
             </div>
-            {/* Rows show each PDF while the card is open; a running check keeps
-                the tray, whose Show window brings its window back. */}
-            {line === 'tray' && (!expanded || recovery?.state === 'checking') && recovery && pdfRecovery && (
-                <ImportPdfTray cardKey={pdfRecovery.cardKey} model={recovery} />
-            )}
-            {/* Without a library connected: one line offering to connect one, in the tray's place. */}
-            {line === 'connect' && !expanded && pdfRecovery && (
-                <ImportLibraryPrompt count={pdfRecovery.connectLibrary} />
-            )}
         </div>
     );
 };

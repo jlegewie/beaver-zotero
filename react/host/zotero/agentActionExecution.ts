@@ -12,7 +12,7 @@ import {
     updateAgentActionsAtom,
     withoutActionsAppliedElsewhereAtom,
 } from '../../agents/agentActions';
-import { markExternalReferenceImportedAtom, markExternalReferenceDeletedAtom } from '../../atoms/externalReferences';
+import { citationWriter } from '../../atoms/externalReferences';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import type { ManualApplyOptions } from '../../../src/services/manualActions/staleProposal';
 import { executeEditMetadataAction, undoEditMetadataAction, UndoResult } from '../../utils/editMetadataActions';
@@ -249,13 +249,15 @@ export const applyAgentActionsAtom = atom(
     async (
         get,
         set,
-        { actions, runId, skipStaleCheck = false, target, threadId: clickedThreadId }: {
+        { actions, runId, skipStaleCheck = false, target, threadId: clickedThreadId, writeCitation = citationWriter(get, set) }: {
             actions: AgentAction[];
             runId: string;
             skipStaleCheck?: boolean;
             target?: ImportTarget;
             /** The run's thread, when the caller resolved it at the click (before awaiting anything). */
             threadId?: string;
+            /** Shared by all groups of a batch, captured before resolving the destination. */
+            writeCitation?: ReturnType<typeof citationWriter>;
         },
     ): Promise<ApplyAgentActionsResult> => {
         if (actions.length === 0) return { applied: [], failed: [] };
@@ -269,7 +271,7 @@ export const applyAgentActionsAtom = atom(
         const threadId = clickedThreadId ?? getThreadIdForRun(get, runId);
         const generation = Zotero.Beaver?.account?.getGeneration();
         try {
-            const current = await set(withoutActionsAppliedElsewhereAtom, runId, claimed);
+            const current = await set(withoutActionsAppliedElsewhereAtom, runId, claimed, writeCitation);
             if (current.length === 0) return { applied: [], failed: [] };
             // The write takes the account it starts under: one that changed
             // while the server was read must not receive the click.
@@ -277,7 +279,7 @@ export const applyAgentActionsAtom = atom(
                 logger('agentActionExecution: apply skipped, the account changed', 1);
                 return { applied: [], failed: [] };
             }
-            return await applyClaimedActions(get, set, current, runId, { threadId, skipStaleCheck, target });
+            return await applyClaimedActions(get, set, writeCitation, current, runId, { threadId, skipStaleCheck, target });
         } finally {
             releaseActions(get, set, claimed);
         }
@@ -293,6 +295,7 @@ function recordedIds(actionIds: string[], response: { skipped?: Array<{ action_i
 async function applyClaimedActions(
     get: Getter,
     set: Setter,
+    writeCitation: ReturnType<typeof citationWriter>,
     claimed: AgentAction[],
     runId: string,
     { threadId, skipStaleCheck, target }: { threadId: string | undefined; skipStaleCheck: boolean; target?: ImportTarget },
@@ -340,7 +343,7 @@ async function applyClaimedActions(
                     applied.push(success.action.id);
                     const externalId = itemActionExternalId(success.action);
                     if (externalId) {
-                        set(markExternalReferenceImportedAtom, externalId, {
+                        writeCitation(externalId, {
                             library_id: success.result.library_id,
                             zotero_key: success.result.zotero_key,
                             library_ref: success.result.library_ref,
@@ -350,6 +353,9 @@ async function applyClaimedActions(
             }
 
             for (const failure of batchResult.failures) {
+                const id = itemActionExternalId(failure.action);
+                const existing = failure.errorDetails?.existing_item;
+                if (id && existing && failure.errorDetails?.error_code === 'already_in_library') writeCitation(id, existing);
                 set(setAgentActionsToErrorAtom, [failure.action.id], failure.error, failure.errorDetails);
                 failed.push({ actionId: failure.action.id, error: failure.error, errorDetails: failure.errorDetails });
             }
@@ -401,14 +407,14 @@ export const undoAgentActionsAtom = atom(
             return { undone: [], failed: [] };
         }
         try {
-            return await undoClaimedActions(set, claimed, window);
+            return await undoClaimedActions(set, citationWriter(get, set), claimed, window);
         } finally {
             releaseActions(get, set, claimed);
         }
     }
 );
 
-async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: Window): Promise<UndoAgentActionsResult> {
+async function undoClaimedActions(set: Setter, writeCitation: ReturnType<typeof citationWriter>, actions: AgentAction[], window?: Window): Promise<UndoAgentActionsResult> {
     const undone: string[] = [];
     const failed: AgentActionFailure[] = [];
     const action = actions[0];
@@ -435,7 +441,7 @@ async function undoClaimedActions(set: Setter, actions: AgentAction[], window?: 
                 const undoneAction = actionsToUndo.find((candidate) => candidate.id === actionId);
                 const externalId = undoneAction ? itemActionExternalId(undoneAction) : undefined;
                 if (externalId) {
-                    set(markExternalReferenceDeletedAtom, externalId);
+                    writeCitation(externalId, null);
                 }
             }
             for (const failure of batchResult.failures) {

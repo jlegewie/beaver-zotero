@@ -1,7 +1,6 @@
 import { Setter } from "jotai";
 import { checkExternalReferencesAtom } from "../atoms/externalReferences";
 import { addExternalReferencesToMappingAtom } from "@beaver/agent-core/citations/externalReferences";
-import { combineSnapshotList } from "@beaver/agent-core/citations/externalRecords";
 import type { ExternalReference } from "@beaver/agent-core/types/externalReferences";
 import { loadFullItemDataWithAllTypes } from "../../src/utils/zoteroUtils";
 import { resolveItemReference } from "../../src/utils/libraryIdentity";
@@ -43,9 +42,7 @@ export async function processToolReturnResults(
         if (snapshots.length > 0) {
             logger(`processToolReturnResults: Adding ${snapshots.length} external reference snapshots from view`, 1);
             set(addExternalReferencesToMappingAtom, snapshots);
-            // The library check matches on every identifier the tool's
-            // snapshots carry, so it runs on their combination per id.
-            set(checkExternalReferencesAtom, [...combineSnapshotList(snapshots).values()]);
+            set(checkExternalReferencesAtom, snapshots);
         }
     } else if (
         part.metadata &&
