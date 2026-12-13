@@ -25,6 +25,8 @@ import {
     wsReconnectingAtom,
     wsRetryAtom,
 } from '@beaver/agent-core/run-state/atoms';
+import { externalReferenceChecksAtom, externalReferenceMappingAtom, externalReferenceGenerationAtom, clearExternalReferenceCacheAtom } from '@beaver/agent-core/citations/externalReferences';
+import { restoreCitationRecordsAtom } from './citationMatches';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { clearAllPendingQuestionsAtom, pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { clearAllPendingBatchApprovalsAtom, pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
@@ -87,6 +89,9 @@ export function sessionStateAtoms(): ReadonlyArray<readonly [string, SessionStat
         threadRuns: threadRunsAtom,
         activeRun: activeRunAtom,
         citations: citationsAtom,
+        externalReferences: externalReferenceMappingAtom,
+        citationChecks: externalReferenceChecksAtom,
+        citationGeneration: externalReferenceGenerationAtom,
         // The chat's agent actions, and those an operation is writing.
         threadAgentActions: threadAgentActionsAtom,
         agentActionsInProgress: agentActionsInProgressAtom,
@@ -145,6 +150,8 @@ let writeEntries: ReadonlyArray<readonly [string, SessionWriteAtom]> | null = nu
  */
 function sessionWriteAtoms(): ReadonlyArray<readonly [string, SessionWriteAtom]> {
     writeEntries ??= Object.entries({
+        clearExternalReferenceCache: clearExternalReferenceCacheAtom,
+        restoreCitationRecords: restoreCitationRecordsAtom,
         clearAllPendingApprovals: clearAllPendingApprovalsAtom,
         removePendingApproval: removePendingApprovalAtom,
         removePendingApprovals: removePendingApprovalsAtom,

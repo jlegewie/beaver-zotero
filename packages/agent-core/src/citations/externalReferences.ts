@@ -22,7 +22,7 @@ import { primaryExternalUrl } from './externalRecordDisplay';
  *
  * Populating the second map requires searching the user's library, which is
  * inherently client-specific; that resolution half stays in the client (for the
- * Zotero plugin, `react/atoms/externalReferences.ts`) and writes back here. What
+ * Zotero plugin, `src/services/agentRuns/citationMatches.ts`) and writes back here. What
  * lives in this module is the state, its client-agnostic mutators, the read-only
  * derivations over it, and the display formatter — everything a shared render
  * component needs.

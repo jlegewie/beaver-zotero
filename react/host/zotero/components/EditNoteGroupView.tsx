@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom, useStore } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { AgentRunStatus, ToolCallPart } from '@beaver/agent-core/agents/types';
 import { getToolCallStatus, toolResultsForCallsAtom } from '@beaver/agent-core/run-state/atoms';
 import {
@@ -73,12 +73,10 @@ import { StaleProposalNote } from './StaleProposalNote';
 import {
     actionInSession,
     applyAgentActionsAtom,
-    captureActionInputs,
     agentActionsInProgressAtom,
     rejectAgentActionsAtom,
     undoAgentActionsAtom,
 } from '../agentActionExecution';
-import { getSessionPort } from '../../../../src/services/agentRuns/runSession';
 import { holdShownSession } from '../../../runtime/windowRunSession';
 import { sessionStoreOf } from '../../../runtime/runSessionStore';
 import {
@@ -133,7 +131,6 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     const groupPendingApprovals = useAtomValue(
         useMemo(() => pendingApprovalsForToolcallsAtom(toolcallIds), [toolcallIds]),
     );
-    const store = useStore();
     const isRunPending = useAtomValue(isWSChatPendingAtom);
     const rejectAgentActions = useSetAtom(rejectAgentActionsAtom);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
@@ -457,7 +454,6 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
     const runEdits = useCallback(async (button: 'approve' | 'applyAnyway' | 'undo' | 'retry', edits: AgentAction[]) => {
         if (isProcessing || edits.length === 0) return;
         const generation = Zotero.Beaver.account?.getGeneration();
-        const captured = captureActionInputs(store.get, edits);
         const { port: chat, release } = holdShownSession();
         setIsLocallyProcessing(true);
         setClickedButton(button);
@@ -476,17 +472,15 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
                 if (button === 'retry' && !isRetryableEdit(action)) break;
                 if (button === 'applyAnyway' && !isStaleProposal(action)) break;
 
-                // A return to this chat gets a new port with a cold citation cache.
-                const inputs = getSessionPort() === chat ? undefined : captured;
                 if (undo) {
-                    const result = await undoAgentActions({ actions: [action], chat, inputs });
+                    const result = await undoAgentActions({ actions: [action], chat });
                     if (result.inProgress?.includes(action.id)) break;
                     if (action.toolcall_id) {
                         handleChildUndoErrorChange(action.toolcall_id, result.failed[0]?.error ?? null);
                     }
                 } else {
                     const result = await applyAgentActions({
-                        actions: [action], runId, chat, inputs, skipStaleCheck: button === 'applyAnyway',
+                        actions: [action], runId, chat, skipStaleCheck: button === 'applyAnyway',
                     });
                     if (result.inProgress?.includes(action.id)) break;
                     if (wasRefusedAsStale(result)) setExpanded({ key: expansionKey, expanded: true });
@@ -497,7 +491,7 @@ export const EditNoteGroupView: React.FC<EditNoteGroupViewProps> = ({
             setIsLocallyProcessing(false);
             setClickedButton(null);
         }
-    }, [isProcessing, store, runId, undoAgentActions, handleChildUndoErrorChange, applyAgentActions, setExpanded, expansionKey]);
+    }, [isProcessing, runId, undoAgentActions, handleChildUndoErrorChange, applyAgentActions, setExpanded, expansionKey]);
 
     const handleApplyAll = useCallback(() => {
         if (isProcessing) return;

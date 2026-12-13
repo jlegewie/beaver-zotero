@@ -860,7 +860,7 @@ describe('a refused apply on the action card', () => {
         });
     });
 
-    it("edits a note on behalf of the run's thread, with the window's citation mappings", async () => {
+    it("edits a note on behalf of the run's thread, with the session's citation mappings", async () => {
         const pending = action();
         const store = chatWith([pending]);
         store.set(threadRunsAtom, [{ id: 'run-1', thread_id: 'thread-of-run' } as any]);

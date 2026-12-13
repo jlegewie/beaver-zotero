@@ -112,21 +112,10 @@ vi.mock('../../../react/atoms/messageUIState', async (importOriginal) => {
     return { ...actual, resetMessageUIStateAtom: atom(null, () => {}) };
 });
 
-const markExternalReferenceImportedMock = vi.fn();
-vi.mock('../../../react/utils/findExistingReference', () => ({
+vi.mock('../../../src/utils/findExistingReference', () => ({
     findExistingReference: vi.fn(async (_libraryId, data) =>
         data.DOI === '10.1234/tool' ? { libraryID: 1, key: 'MATCH001' } : null),
 }));
-
-vi.mock('../../../react/atoms/externalReferences', async (importOriginal) => {
-    const { atom } = await import('jotai');
-    return {
-        ...(await importOriginal<object>()),
-        markExternalReferenceImportedAtom: atom(null, (_get: unknown, _set: unknown, sourceId: string, item: unknown) => {
-            markExternalReferenceImportedMock(sourceId, item);
-        }),
-    };
-});
 
 vi.mock('@beaver/agent-core/run-state/atoms', async (importOriginal) => ({
     ...(await importOriginal<object>()),
@@ -219,7 +208,7 @@ import { ApiError } from '@beaver/agent-core/types/apiErrors';
 import { attachNewLocalWindow, localRuns, windowChatStore } from '../../helpers/localRunSession';
 import { sessionIn } from '../../helpers/runSession';
 import { resolveItemReference } from '../../../src/utils/libraryIdentity';
-import { findExistingReference } from '../../../react/utils/findExistingReference';
+import { findExistingReference } from '../../../src/utils/findExistingReference';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 
 const CURRENT = { zoteroUserId: '111', zoteroLocalId: 'CURKEY' };
@@ -332,6 +321,11 @@ describe('loadThreadAtom instance-mismatch gate', () => {
     // A library search can miss what an import created: an imported PDF link's
     // item keeps the landing page as its URL. The applied action names the item.
     it('maps an applied import to the item it created, and skips one that was undone in Zotero', async () => {
+        vi.stubGlobal('Zotero', { ...Zotero, Libraries: { ...Zotero.Libraries, userLibraryID: 1 } });
+        onTestFinished(() => vi.unstubAllGlobals());
+        vi.mocked(resolveItemReference).mockResolvedValueOnce({
+            status: 'found', item: { libraryID: 1, key: 'KX5JEL2Z' } as Zotero.Item,
+        });
         const importAction = (id: string, externalId: string, key: string) => ({
             id,
             action_type: 'import_item',
@@ -360,10 +354,10 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         });
 
         expect(loaded).toBe(true);
-        expect(markExternalReferenceImportedMock).toHaveBeenCalledTimes(1);
-        expect(markExternalReferenceImportedMock).toHaveBeenCalledWith(
-            'web-NR67MTOGP2', { library_id: 1, library_ref: 'u', zotero_key: 'KX5JEL2Z' },
-        );
+        await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom)['web-NR67MTOGP2']).toEqual({
+            library_id: 1, library_ref: 'u', zotero_key: 'KX5JEL2Z',
+        }));
+        expect(store.get(externalReferenceItemMappingAtom)['web-MJNNMKH4ED']).toBeFalsy();
     });
 
     it('does not map an import another window undid while the load checked it', async () => {
@@ -400,7 +394,7 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         });
 
         expect(loaded).toBe(true);
-        expect(markExternalReferenceImportedMock).not.toHaveBeenCalled();
+        expect(store.get(externalReferenceItemMappingAtom)['web-UNDONE0001']).toBeFalsy();
     });
 
     it('matching and unattributed identities load without a confirm', async () => {
@@ -616,7 +610,7 @@ describe('finished-chat staged loading', () => {
         expect(await store.set(loadThreadAtom, target)).toBe(true);
         await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe(item.key));
         await store.set(newThreadAtom, { skipAutoPopulate: true });
-        expect(port.citationItems().W1?.zotero_key).toBe(item.key);
+        expect(sessionIn(localRuns, port.sessionId)!.store.get(externalReferenceItemMappingAtom).W1?.zotero_key).toBe(item.key);
 
         // The key still resolves, but a fresh search no longer matches the title.
         vi.mocked(findExistingReference).mockClear();
@@ -627,7 +621,27 @@ describe('finished-chat staged loading', () => {
         expect(findExistingReference).toHaveBeenCalledWith(Zotero.Libraries.userLibraryID, expect.objectContaining({ title: 'Original title' }));
         expect(resolveItemReference).not.toHaveBeenCalled();
         await store.set(newThreadAtom, { skipAutoPopulate: true });
-        expect(port.citationItems().W1).toBeNull();
+        expect(sessionIn(localRuns, port.sessionId)!.store.get(externalReferenceItemMappingAtom).W1).toBeNull();
+    });
+
+    it.each([false, true])('verifies a direct personal import with a different URL on reload (disposed: %s)', async disposed => {
+        const { store, target, port } = backgroundChat();
+        const item = { library_id: 1, library_ref: 'u', zotero_key: 'PERSON01' };
+        localRuns.recordCitationImport(port.sessionId, target.threadId, 'W1', item);
+        if (disposed) {
+            // A later duplicate report for the very same item must not lose its import key.
+            localRuns.recordCitationImport(port.sessionId, target.threadId, 'W1', item, false);
+            localRuns.release('background', port.sessionId);
+        }
+        const run = searchRun({ source: 'openalex', source_id: 'W1', url: 'https://example.org/paper.pdf', library_items: [] });
+        getThreadRunsMock.mockResolvedValue({ ...history, runs: [run], tail_run_id: run.id });
+        vi.mocked(resolveItemReference).mockResolvedValueOnce({
+            status: 'found', item: { libraryID: 1, key: item.zotero_key } as Zotero.Item,
+        });
+        expect(await store.set(loadThreadAtom, target)).toBe(true);
+        expect(resolveItemReference).toHaveBeenCalledWith(item);
+        await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom).W1).toEqual(item));
+        expect(findExistingReference).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -642,7 +656,7 @@ describe('finished-chat staged loading', () => {
         // A duplicate found while no window showed this chat. The search result
         // predates the import and cannot lead a personal-library search to it.
         const known = legacy ? { library_id: 12, zotero_key: groupItem.zotero_key } : groupItem;
-        session.host.markExternalReferenceImported(session.store.set, 'W1', known);
+        localRuns.recordCitationImport(port.sessionId, target.threadId, 'W1', known);
         vi.mocked(resolveItemReference).mockResolvedValueOnce({
             status: 'found', item: { libraryID: 12, key: groupItem.zotero_key, deleted: trashed } as Zotero.Item,
         });
@@ -716,9 +730,8 @@ describe('finished-chat staged loading', () => {
 
     it('keeps the newer group copy a background session found over the recorded duplicate', async () => {
         const { store, target, port } = backgroundChat();
-        const session = sessionIn(localRuns, port.sessionId)!;
         const newer = { library_id: 12, library_ref: 'g42', zotero_key: 'GROUP003' };
-        session.host.markExternalReferenceImported(session.store.set, 'W1', newer);
+        localRuns.recordCitationImport(port.sessionId, target.threadId, 'W1', newer);
         vi.mocked(resolveItemReference).mockImplementation(async (ref: any) => ref.zotero_key === newer.zotero_key
             ? { status: 'found', item: { libraryID: 12, key: newer.zotero_key } as Zotero.Item }
             : { status: 'not_found' } as any);
@@ -829,7 +842,7 @@ describe('finished-chat staged loading', () => {
         });
 
         expect(await store.set(loadThreadAtom, target)).toBe(true);
-        expect(markExternalReferenceImportedMock).not.toHaveBeenCalled();
+        expect(store.get(externalReferenceItemMappingAtom)['web-UNDONE0002']).toBeFalsy();
     });
 
     it('keeps an edit made during an ordinary switch and releases the loading indicator', async () => {

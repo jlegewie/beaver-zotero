@@ -3,7 +3,7 @@
  * of the window is still on its way there: that message goes out in its own
  * chat, never in the one the user opens next.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
@@ -18,9 +18,43 @@ vi.mock('../../../src/services/systemNotifications', () => ({
 
 import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
-import { attachWindowRunSession, holdShownSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import { attachTableCitations, attachWindowRunSession, holdShownSession, showChatSession } from '../../../react/runtime/windowRunSession';
+import { accountGenerationAtom } from '../../../react/atoms/profile';
+import { citationPortAtom } from '../../../react/atoms/externalReferences';
+import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { messagesOnTheirWayAtom, withMessageOnItsWay } from '../../../react/atoms/messagesOnTheirWay';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
+
+it('keeps standalone table imports working across accounts and releases both sessions', () => {
+    const runs = new InstanceAgentRuns({ unseenStorage: { read: () => '', write: () => {} } });
+    const cleanup = vi.fn();
+    let generation = 1;
+    (globalThis as any).Zotero.Beaver = {
+        agentRuns: runs,
+        account: { getGeneration: () => generation, getSnapshot: () => ({}) },
+        runtime: { publish: vi.fn(), addWindowCleanup: cleanup },
+        mutations: { cancelOwner: vi.fn() },
+        syncPause: { releaseOwnerRuns: vi.fn(), scheduleResumeAfterRun: vi.fn(), cancelScheduledResume: vi.fn() },
+    };
+    store.set(accountGenerationAtom, generation);
+    attachTableCitations({ id: 'table', kind: 'table', hostWindow: {} } as any);
+    onTestFinished(() => {
+        cleanup.mock.calls[0][1]();
+        expect(runs.portOf(store.get(citationPortAtom)!.sessionId)).toBeNull();
+    });
+    const old = store.get(citationPortAtom)!;
+    const item = { library_id: 1, zotero_key: 'CITED001' };
+    runs.recordCitationImport(old.sessionId, undefined, 'W1', item);
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({ W1: item });
+    generation++;
+    runs.closeAll('Account changed', 'account');
+    store.set(accountGenerationAtom, generation);
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({});
+    const current = store.get(citationPortAtom)!;
+    runs.recordCitationImport(current.sessionId, undefined, 'W2', item);
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({ W2: item });
+    expect(runs.portOf(old.sessionId)).toBeNull();
+});
 
 describe('a new chat in a window', () => {
     beforeEach(() => {
@@ -40,6 +74,15 @@ describe('a new chat in a window', () => {
     it('reuses the empty new chat the window shows', () => {
         const shown = getSessionPort().sessionId;
         expect(showChatSession(null)!.sessionId).toBe(shown);
+    });
+
+    it('does not reuse the previous account’s empty chat for table imports', () => {
+        const runs = Zotero.Beaver.agentRuns!;
+        runs.closeAll('Account changed', 'account');
+        const next = showChatSession(null)!;
+        const item = { library_id: 1, zotero_key: 'CITED001' };
+        runs.recordCitationImport(next.sessionId, undefined, 'W1', item);
+        expect(store.get(externalReferenceItemMappingAtom)).toEqual({ W1: item });
     });
 
     it('opens no session once the instance shuts down, and tells its caller so', () => {

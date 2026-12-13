@@ -24,8 +24,16 @@ execution within the selected library even when access changes after validation.
 
 Background PDF tasks publish their state through `addon.backgroundTasks`. Renderer hooks
 read snapshots and subscribe to that plugin-owned source, releasing subscriptions when
-unmounted. Manual imports carry guarded completion callbacks and explicit thread/action
-identities; completion can outlive a run but cannot cross account replacement or window closure.
+unmounted. Manual imports carry the originating session and thread IDs. The plugin records
+the imported item for that chat even if its window leaves. Attachment callbacks to the
+window stop when it closes or the account changes.
+
+The chat session owns external reference metadata, library lookups and their results
+(`src/services/agentRuns/citationMatches.ts`). Windows submit observations and render
+the projected results. A single plugin observer refreshes affected matches, including
+for runs with no viewers. When an idle session ends, the instance retains only keys of
+created items, explicit links and group copies until account change, deletion or shutdown.
+Reopening verifies these keys against Zotero and searches again for personal matches.
 
 Closing a window cancels that window's waiting jobs. A chat run's operations are owned
 by its session (`run:<sessionId>`), not by a window: they go on when windows close, and
@@ -41,8 +49,9 @@ before disposing shared resources; the account is disposed only after.
 A chat's agent actions belong to its run session (`src/services/agentRuns/chatAgentActions.ts`).
 Apply, Undo, Reject and a merge refresh run as operations of that session
 (`src/services/agentRuns/agentActionOperations.ts`): the window that starts one passes data
-(the merge choices it reviewed, an item's target, its citation mappings), and the
-operation writes the library and records the result in the plugin realm. Every surface
+(the merge choices it reviewed and an item's target). Each note write reads its
+citation mappings from the session. The operation writes the library and records
+the result in the plugin realm. Every surface
 that applies, undoes or rejects an action goes through them; the only write a window
 makes is the one the older per-annotation types need from its PDF reader, which the
 operation asks of the window that pressed Apply (`RunHost.writeAnnotations`) while it

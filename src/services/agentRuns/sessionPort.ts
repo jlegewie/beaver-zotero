@@ -23,8 +23,8 @@ import type { MessageAttachment } from '@beaver/agent-core/types/attachments/api
 import type { NotInstalled, WindowMessages } from './outgoingMessages';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
-import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import type { ExternalRefContext } from '../../utils/noteCitationExpand';
+import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
+import { checkExternalReferencesAtom, type CheckReason } from './citationMatches';
 import { isRunActive, type AgentRun } from '@beaver/agent-core/agents/types';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import { copyIn } from './copyIn';
@@ -79,8 +79,8 @@ export interface SessionPort {
     sub(name: string, listener: () => void): () => void;
 
     // --- Queries -----------------------------------------------------------
-    /** The chat's last library matches, for a window to verify as it loads the chat. */
-    citationItems(): ExternalRefContext['externalItemMapping'];
+    /** Submit evidence without changing which window issued the last command. */
+    checkCitations(rows: ExternalReference[], reason?: CheckReason): Promise<void>;
     /** Whether this session produced the snapshot by appending to existing response text. */
     isTextAppend(run: AgentRun): boolean;
     /** Whether the session holds its chat's writer lease. */
@@ -234,7 +234,8 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         },
         sub: (name, listener) => store.sub(sessionAtomByName(name), listener),
 
-        citationItems: () => store.get(externalReferenceItemMappingAtom),
+        checkCitations: (rows, reason) => session.ended || detached()
+            ? Promise.resolve() : store.set(checkExternalReferencesAtom, copyIn(rows), reason),
         isTextAppend: (run) => session.textAppends.has(run),
         hasWriter: () => !!currentWriter(session),
         isBusy: () => sessionBusy(session),

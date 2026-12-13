@@ -19,7 +19,7 @@ import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import { ZOTERO_ICONS } from '../../../components/icons/ZoteroIcon';
 import { ZoteroIcon } from '../../../components/icons/ZoteroIcon';
 import { revealSource } from '../../../utils/sourceUtils';
-import { citationWriter } from '../../../atoms/externalReferences';
+import { citationPortAtom } from '../../../atoms/externalReferences';
 import { useCitationMatch } from '../../../hooks/useCitationMatches';
 import { createZoteroItem, stampBeaverProvenanceExtra } from '../../../utils/addItemActions';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -101,7 +101,6 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
     const handleImport = useCallback(async () => {
         if (importing || isLoading || checkFailed) return;
 
-        const markExternalReferenceImported = citationWriter(store.get, store.set);
         setIsImporting(true);
         setImportError(null);
         try {
@@ -130,18 +129,12 @@ const ActionButtons: React.FC<ExternalReferenceActionsProps> = ({
             if (item.source_id) {
                 let result;
                 try {
-                    result = await importExternalReference(item.source_id, { threadId });
+                    result = await importExternalReference(item.source_id, { threadId, sessionId: store.get(citationPortAtom)?.sessionId });
                 } catch (error: any) {
-                    const existing = error?.details?.existing_item as ZoteroItemReference | undefined;
-                    if (error?.code === 'already_in_library' && existing) {
-                        markExternalReferenceImported(item.source_id, existing);
-                        return;
-                    }
+                    if (error?.code === 'already_in_library' && error?.details?.existing_item) return;
                     setImportError(error?.message || 'The item could not be imported. Try again.');
                     throw error;
                 }
-                const ref = { library_id: result.library_id, zotero_key: result.zotero_key, library_ref: result.library_ref };
-                markExternalReferenceImported(item.source_id, ref);
                 const imported = await Zotero.Items.getByLibraryAndKeyAsync(result.library_id, result.zotero_key);
                 if (imported) {
                     const contextWindow = tryGetWindowRuntime()?.contextWindow;

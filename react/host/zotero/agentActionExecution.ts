@@ -1,7 +1,6 @@
 import { isImportActionType } from '@beaver/agent-core/agents/agentActionTypes';
 import { atom, type Getter } from 'jotai';
 import type { MergeItemsChoices } from '@beaver/agent-core/protocol/duplicates';
-import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import type { AgentAction } from '../../agents/agentActions';
 import { mergeItemsChoicesAtom } from '../../atoms/mergeItemsChoices';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
@@ -41,13 +40,9 @@ export { agentActionsInProgressAtom } from '../../../src/services/agentRuns/chat
  * the click (`agentActionOperations.ts`): the window adds what only it knows
  * and leaves the rest to the session, which goes on with it if the window
  * shows another chat or closes meanwhile. `chat` names that session for an
- * operation that is one of several started by one click. Apply and undo
- * accept `inputs` from `captureActionInputs` for those actions when the
- * window no longer shows their chat.
+ * operation that is one of several started by one click. A bulk apply
+ * captures the reviewed merge choices before the window can navigate.
  */
-
-const isNoteAction = (actionType: string) =>
-    actionType === 'edit_note' || actionType === 'edit_note_batch' || actionType === 'create_note';
 
 /** The reviewed merge choices of `actions`, by id. */
 function mergeChoicesOf(choices: Record<string, MergeItemsChoices>, actions: AgentAction[]): Record<string, MergeItemsChoices> {
@@ -57,38 +52,25 @@ function mergeChoicesOf(choices: Record<string, MergeItemsChoices>, actions: Age
 const isItemAction = (actionType: string) =>
     isImportActionType(actionType) || actionType === 'create_item' || actionType === 'create_items';
 
-/**
- * The choices and citation mappings of this chat at the click, before a
- * bulk apply can move on to another row in a different window state.
- */
-export function captureActionInputs(get: Getter, actions: AgentAction[]): Pick<ActionWindowInputs, 'mergeChoices' | 'references'> {
-    return {
-        mergeChoices: mergeChoicesOf(get(mergeItemsChoicesAtom), actions),
-        ...(actions.some(action => isNoteAction(action.action_type)) ? {
-            references: {
-                externalRefs: get(externalReferenceMappingAtom),
-                externalItemMapping: get(externalReferenceItemMappingAtom),
-            },
-        } : {}),
-    };
+/** Keep the reviewed merge choices even if the window moves to another chat. */
+export function captureActionInputs(get: Getter, actions: AgentAction[]): Pick<ActionWindowInputs, 'mergeChoices'> {
+    return { mergeChoices: mergeChoicesOf(get(mergeItemsChoicesAtom), actions) };
 }
 
 async function windowInputs(
     get: Getter,
     actions: AgentAction[],
-    apply: boolean,
     importTarget?: ImportTarget | null,
     captured?: ReturnType<typeof captureActionInputs>,
 ): Promise<ActionWindowInputs> {
     const actionType = actions[0]?.action_type ?? '';
     const inputs = captured ?? captureActionInputs(get, actions);
-    const target = apply && isItemAction(actionType)
+    const target = isItemAction(actionType)
         ? (importTarget === undefined ? await captureImportTarget() : importTarget)
         : null;
     return {
-        ...(apply ? { mergeChoices: inputs.mergeChoices } : {}),
+        ...inputs,
         ...(target ? { importTarget: target } : {}),
-        ...(isNoteAction(actionType) ? { references: inputs.references } : {}),
     };
 }
 
@@ -116,7 +98,7 @@ export const applyAgentActionsAtom = atom(
     ): Promise<ApplyAgentActionsResult> => {
         if (actions.length === 0) return { applied: [], failed: [] };
         const port = chat ?? getSessionPort();
-        const inputs = await windowInputs(get, actions, true, importTarget, captured);
+        const inputs = await windowInputs(get, actions, importTarget, captured);
         return sessionStoreOf(port).set(sessionApplyAgentActionsAtom, { actions, runId, skipStaleCheck, ...inputs });
     },
 );
@@ -127,15 +109,13 @@ export const applyAgentActionsAtom = atom(
  */
 export const undoAgentActionsAtom = atom(
     null,
-    async (get, _set, { actions, chat, inputs: captured }: {
+    async (_get, _set, { actions, chat }: {
         actions: AgentAction[];
         chat?: SessionPort;
-        inputs?: ReturnType<typeof captureActionInputs>;
     }): Promise<UndoAgentActionsResult> => {
         if (actions.length === 0) return { undone: [], failed: [] };
         const port = chat ?? getSessionPort();
-        const inputs = await windowInputs(get, actions, false, undefined, captured);
-        return sessionStoreOf(port).set(sessionUndoAgentActionsAtom, { actions, ...inputs });
+        return sessionStoreOf(port).set(sessionUndoAgentActionsAtom, { actions });
     },
 );
 

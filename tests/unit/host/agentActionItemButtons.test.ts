@@ -12,7 +12,6 @@ const linkExisting = vi.hoisted(() => vi.fn());
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/utils/sourceUtils', () => ({ revealSource: vi.fn() }));
 vi.mock('../../../react/runtime/navigation', () => ({ viewAttachment: vi.fn() }));
-vi.mock('../../../react/utils/findExistingReference', () => ({ findExistingReference: async () => null }));
 vi.mock('../../../src/utils/zoteroUtils', () => ({ loadFullItemDataWithAllTypes: async () => {} }));
 vi.mock('../../../react/runtime/backgroundTasks', () => ({
     subscribeToTasks: () => () => {}, getTasksForItem: () => [],

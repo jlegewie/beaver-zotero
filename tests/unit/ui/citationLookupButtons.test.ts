@@ -4,15 +4,15 @@ import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { addExternalReferencesToMappingAtom, clearExternalReferenceCacheAtom, externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
-import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { checkExternalReferencesAtom } from '../../../react/atoms/externalReferences';
-import { findExistingReference } from '../../../react/utils/findExistingReference';
+import { citationPortAtom } from '../../../react/atoms/externalReferences';
+import { checkExternalReferencesAtom } from '../../../src/services/agentRuns/citationMatches';
+import { findExistingReference } from '../../../src/utils/findExistingReference';
 import { importExternalReference } from '../../../react/utils/importItemActions';
 import { revealSource } from '../../../react/utils/sourceUtils';
 import ActionButtons from '../../../react/host/zotero/components/ActionButtons';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
-vi.mock('../../../react/utils/findExistingReference', () => ({ findExistingReference: vi.fn() }));
+vi.mock('../../../src/utils/findExistingReference', () => ({ findExistingReference: vi.fn() }));
 vi.mock('../../../react/utils/sourceUtils', () => ({ revealSource: vi.fn() }));
 vi.mock('../../../src/utils/zoteroUtils', () => ({ loadFullItemDataWithAllTypes: async () => {} }));
 vi.mock('../../../react/host/zotero/agentActionExecution', async () => {
@@ -58,6 +58,9 @@ beforeEach(() => {
     container = document.createElement('div');
     root = createRoot(container);
     store = createStore();
+    store.set(citationPortAtom, {
+        sessionId: 'first-chat', checkCitations: (rows, reason) => store.set(checkExternalReferencesAtom, rows, reason),
+    });
     vi.mocked(findExistingReference).mockResolvedValue(null);
 });
 afterEach(() => {
@@ -137,24 +140,10 @@ it('restarts a retired lookup after a cache reset even when the row stays mounte
     expect(button('Reveal')).toBeUndefined();
 });
 
-it.each([false, true])('publishes a delayed import only in its original chat (returned: %s)', async (returned) => {
-    store.set(currentThreadIdAtom, 'original');
-    let finish!: () => void;
-    vi.mocked(importExternalReference).mockReturnValueOnce(new Promise((resolve) => {
-        finish = () => resolve({ library_id: 7, zotero_key: 'PERSONAL' } as Awaited<ReturnType<typeof importExternalReference>>);
-    }));
+it('passes the original chat to a direct import without writing the window cache', async () => {
+    vi.mocked(importExternalReference).mockResolvedValueOnce({ library_id: 7, zotero_key: 'PERSONAL' } as any);
     await mountOldRow();
     await act(async () => button('Import')!.click());
-    expect(importExternalReference).toHaveBeenCalledTimes(1);
-    await act(async () => root.render(null));
-    store.set(currentThreadIdAtom, 'other');
-    store.set(clearExternalReferenceCacheAtom);
-    if (returned) {
-        store.set(currentThreadIdAtom, 'original');
-        store.set(clearExternalReferenceCacheAtom);
-    }
-    await act(async () => finish());
-    expect(store.get(externalReferenceItemMappingAtom)).toEqual(returned ? {
-        W1: { library_id: 7, zotero_key: 'PERSONAL' },
-    } : {});
+    expect(importExternalReference).toHaveBeenCalledWith('W1', { threadId: 'first-thread', sessionId: 'first-chat' });
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({ W1: null });
 });

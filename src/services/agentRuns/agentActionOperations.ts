@@ -35,7 +35,7 @@ import { withMergeChoices } from '../duplicates/mergeChoices';
 import { isTransientNetworkError } from '../threads/isTransientNetworkError';
 import { getUserFacingErrorMessage } from '../../utils/userFacingError';
 import { resolveLibraryRef } from '../../utils/libraryIdentity';
-import type { ExternalRefContext } from '../../utils/noteCitationExpand';
+import { citationContext, markExternalReferenceDeletedAtom, markExternalReferenceImportedAtom } from './citationMatches';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import {
     ACK_NOT_RECORDED,
@@ -91,8 +91,6 @@ export interface ActionWindowInputs {
     mergeChoices?: Record<string, MergeItemsChoices>;
     /** Where an import that names no library goes: the library and collection the window shows. */
     importTarget?: { libraryId: number; collectionId: number | null };
-    /** The window's external-reference mappings, for citations a note write renders. */
-    references?: Pick<ExternalRefContext, 'externalRefs' | 'externalItemMapping'>;
 }
 
 export interface ApplyAgentActionsInput extends ActionWindowInputs {
@@ -102,7 +100,7 @@ export interface ApplyAgentActionsInput extends ActionWindowInputs {
     skipStaleCheck?: boolean;
 }
 
-export interface UndoAgentActionsInput extends ActionWindowInputs {
+export interface UndoAgentActionsInput {
     actions: AgentAction[];
 }
 
@@ -126,7 +124,7 @@ interface OperationScope {
     /** The window that started the operation, while it is open. */
     windowId: string | null;
     inputs: ActionWindowInputs;
-    /** The context of a note write: the chat's thread (or `threadId`) and the window's citation mappings. */
+    /** The context of a note write: the chat's thread (or `threadId`) and its citation mappings. */
     noteContext(threadId?: string): OperationContext;
     /** Whether the account the operation started under is still signed in. */
     sameAccount(): boolean;
@@ -161,8 +159,7 @@ function operationScope(get: Getter, set: Setter, inputs: ActionWindowInputs): O
         inputs,
         noteContext: (threadId) => ({
             threadId: threadId ?? get(currentThreadIdAtom),
-            externalRefs: { ...(inputs.references?.externalRefs ?? {}) },
-            externalItemMapping: { ...(inputs.references?.externalItemMapping ?? {}) },
+            ...citationContext(get),
         }),
         run: (name, args) => Zotero.Beaver.libraryOperations.run(name, args, mutation),
         sameAccount: current,
@@ -396,11 +393,11 @@ async function withoutActionsAppliedElsewhere(get: Getter, set: Setter, runId: s
         const externalId = itemActionExternalId(action);
         const result = record.result_data;
         if (externalId && typeof result?.zotero_key === 'string') {
-            sessionOf(get).host.markExternalReferenceImported(set, externalId, {
+            set(markExternalReferenceImportedAtom, externalId, {
                 library_id: result.library_id,
                 zotero_key: result.zotero_key,
                 library_ref: result.library_ref,
-            });
+            }, 'remote');
         }
     }
     showActionStates(get, set, appliedElsewhere.map((action) => records.get(action.id)!));
@@ -497,7 +494,7 @@ async function applyClaimed(
                 for (const success of batchResult.successes) {
                     const externalId = itemActionExternalId(success.action);
                     if (externalId) {
-                        session.host.markExternalReferenceImported(set, externalId, {
+                        set(markExternalReferenceImportedAtom, externalId, {
                             library_id: success.result.library_id,
                             zotero_key: success.result.zotero_key,
                             library_ref: success.result.library_ref,
@@ -519,7 +516,7 @@ async function applyClaimed(
                 const existing = failure.errorDetails?.existing_item as ZoteroItemReference | undefined;
                 const externalId = itemActionExternalId(failure.action);
                 if (failure.errorDetails?.error_code === 'already_in_library' && existing?.zotero_key && externalId) {
-                    session.host.markExternalReferenceImported(set, externalId, existing);
+                    set(markExternalReferenceImportedAtom, externalId, existing, 'duplicate');
                 }
             }
             if (batchResult.failures.length > 0) {
@@ -674,7 +671,7 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
             const current = (await withoutActionsAppliedElsewhere(get, set, runId, claimed.filter(stillPending))).filter(stillPending);
             if (current.length === 0) return false;
             const externalId = itemActionExternalId(action);
-            if (externalId) scope.session.host.markExternalReferenceImported(set, externalId, item);
+            if (externalId) set(markExternalReferenceImportedAtom, externalId, item);
             // The card still reveals an item in an excluded library; only the
             // server is not told about it, also when it is excluded while the
             // acknowledgement waits to be sent.
@@ -711,9 +708,9 @@ export const sessionLinkExistingItemAtom = sessionAction('linkExistingItem',
  * comes back as per-action failures.
  */
 export const sessionUndoAgentActionsAtom = sessionAction('undoAgentActions',
-    async (get, set, { actions, ...inputs }: UndoAgentActionsInput): Promise<UndoAgentActionsResult> => {
+    async (get, set, { actions }: UndoAgentActionsInput): Promise<UndoAgentActionsResult> => {
         if (actions.length === 0) return { undone: [], failed: [] };
-        const scope = operationScope(get, set, inputs);
+        const scope = operationScope(get, set, {});
         return withClaimed<UndoAgentActionsResult>(get, set, actions, (inProgress) => ({ undone: [], failed: [], inProgress }), async (claimed, persist) => {
             const current = await withoutActionsUndoneElsewhere(get, set, claimed);
             if (current.length === 0) return { undone: [], failed: [] };
@@ -768,7 +765,7 @@ async function undoClaimed(scope: OperationScope, actions: AgentAction[], persis
                 const externalId = undoneAction ? itemActionExternalId(undoneAction) : undefined;
                 // A linked item stays in the library, and so shown as there.
                 const kept = actionType === 'create_item' && isLinkedCreateItemResult(undoneAction?.result_data);
-                if (externalId && !kept) session.host.markExternalReferenceDeleted(set, externalId);
+                if (externalId && !kept) set(markExternalReferenceDeletedAtom, externalId);
             }
             for (const failure of batchResult.failures) {
                 persist(set(setAgentActionsToErrorAtom, [failure.actionId], failure.error, failure.errorDetails, scope.assertDispatch));

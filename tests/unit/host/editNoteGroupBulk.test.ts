@@ -7,6 +7,7 @@ import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/e
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { store } from '../../../react/store';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
+import * as matching from '../../../src/utils/findExistingReference';
 import { attachWindowRunSession, showChatSession } from '../../../react/runtime/windowRunSession';
 import { dismissActiveEditNotePreview } from '../../../react/host/zotero/editNotePreviewLifecycle';
 import EditNoteGroupView from '../../../react/host/zotero/components/EditNoteGroupView';
@@ -55,7 +56,8 @@ beforeEach(() => {
     vi.spyOn(agentActionsService, 'updateAction').mockResolvedValue({} as any);
     attachWindowRunSession({ id: 'window', status: 'ready', hostWindow: window } as any);
     first = showChatSession('first')!;
-    store.set(externalReferenceItemMappingAtom, citations);
+    // A personal duplicate must be matched by metadata again on reload.
+    runs.recordCitationImport(first.sessionId, 'first', 'W1', citations.W1, false);
     return () => {
         cleanup.mock.calls[0][1]();
         runs.shutdown('test ended');
@@ -105,7 +107,7 @@ it.each([
     await clickGroup(label, states);
     expect(write).toHaveBeenCalledOnce();
     const second = showChatSession('second')!;
-    store.set(externalReferenceItemMappingAtom, {});
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({});
     if (interrupt === 'account') generation++;
     if (interrupt === 'reject') {
         first.set('threadAgentActions', (first.get('threadAgentActions') as any[]).map(action =>
@@ -181,27 +183,39 @@ it('does not start apply retries when another window claimed the undo', async ()
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
 });
 
-it('keeps the original citations when returning before the cache has reloaded', async () => {
+it.each(['Apply All', 'Undo All'])('%s keeps verified citations during a history refresh between writes', async label => {
     const finish = pauseFirstWrite();
-    await clickGroup('Apply All', ['pending', 'pending']);
+    await clickGroup(label, label === 'Apply All' ? ['pending', 'pending'] : ['applied', 'applied']);
     showChatSession('second');
-    store.set(externalReferenceItemMappingAtom, {});
+    expect(store.get(externalReferenceItemMappingAtom)).toEqual({});
     expect(showChatSession('first')!.sessionId).toBe(first.sessionId);
+    let resolve!: (value: null) => void;
+    const lookup = vi.spyOn(matching, 'findExistingReference').mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const row = { source_id: 'W1', source: 'openalex', title: 'Paper', library_items: [] };
+    first.set('threadRuns', [{ id: 'run', model_messages: [{ kind: 'request', parts: [{
+        part_kind: 'tool-return', tool_name: 'search_external', tool_call_id: 'search', content: 'ok',
+        metadata: { view: { view_type: 'external_reference_list', tool_name: 'search_external', references: [row] } },
+    }] }] }]);
+    first.set('restoreCitationRecords', false);
+    expect(lookup).toHaveBeenCalledOnce();
     finish();
     await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
     expect(write.mock.calls[1][1][1].externalItemMapping).toEqual(citations);
+    resolve(null);
+    await vi.waitFor(() => expect(store.get(externalReferenceItemMappingAtom)).toEqual({ W1: null }));
     showChatSession('second');
     await vi.waitFor(() => expect(runs.commandPort('window', first.sessionId)).toBeNull());
 });
 
-it('uses citations that resolved during the first edit when still viewing the chat', async () => {
+it.each([false, true])('uses citations resolved during the first edit (left chat: %s)', async (left) => {
     const late = { W2: { library_id: 1, zotero_key: 'CITED002' } };
     write.mockImplementationOnce(async () => {
-        store.set(externalReferenceItemMappingAtom, late);
+        if (left) showChatSession('second');
+        runs.recordCitationImport(first.sessionId, 'first', 'W2', late.W2);
         return { zotero_key: 'NOTE0001' };
     });
     await clickGroup('Apply All', ['pending', 'pending']);
-    expect(write.mock.calls.map(([, [, context]]) => context.externalItemMapping)).toEqual([citations, late]);
+    expect(write.mock.calls.map(([, [, context]]) => context.externalItemMapping)).toEqual([citations, { ...citations, ...late }]);
 });
 
 it.each(['Apply All', 'Reject All', 'Full access'])('%s answers the clicked chat after preview teardown, then releases it', async label => {
