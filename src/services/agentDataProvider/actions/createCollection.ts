@@ -18,7 +18,7 @@ import type { ActionExecuteRequest, ActionValidateRequest } from '../operationCo
 import type { CreateCollectionResultData } from '@beaver/agent-core/types/agentActions/base';
 import { checkAborted, TimeoutContext, TimeoutError } from '../timeout';
 import { excludedLibraryMessage, getDeferredToolPreference } from '../utils';
-import { actionError, assertLibraryNotExcluded, toExecuteResponse } from './actionExecution';
+import { ActionExecutionError, actionError, assertLibraryNotExcluded, toExecuteResponse } from './actionExecution';
 
 
 /**
@@ -226,10 +226,16 @@ export async function applyCreateCollection(
     }
     const library_id = targetResolution.libraryID;
 
-    // TOCTOU guard: never create in a library the user excluded from Beaver,
-    // even if validation passed earlier or the action waited for approval.
+    const generation = Zotero.Beaver?.account?.getGeneration();
+    const checkWrite = (phase: string) => {
+        checkAborted(ctx, phase);
+        if (generation !== Zotero.Beaver?.account?.getGeneration()) {
+            throw actionError('account_changed', 'Account changed');
+        }
+        assertLibraryWritable(library_id);
+    };
     assertLibraryNotExcluded(library_id);
-    assertLibraryWritable(library_id);
+    checkWrite('create_collection:prepare');
 
     // Build collection params
     const collectionParams: { name: string; libraryID: number; parentID?: number } = {
@@ -262,9 +268,6 @@ export async function applyCreateCollection(
         // Create the collection
         collection = new Zotero.Collection(collectionParams);
 
-        // Checkpoint: abort before persisting collection
-        checkAborted(ctx, 'create_collection:before_save');
-
         let itemsAdded = 0;
         // Reported by id so the backend can settle each one; a bare count
         // cannot say which items were left out.
@@ -273,15 +276,16 @@ export async function applyCreateCollection(
         // The collection and its items are saved in one transaction: a
         // failure, or a stopped run, anywhere in it leaves nothing behind.
         await Zotero.DB.executeTransaction(async () => {
+            checkWrite('create_collection:before_save');
             await collection.save();
-            if (!item_ids || item_ids.length === 0) return;
+
             const itemsToAdd: Zotero.Item[] = [];
 
             // Accepts both the portable "<library_ref>-<zotero_key>"
             // grammar and the legacy numeric grammar; unresolved, missing
             // or child items are skipped.
-            for (const itemIdStr of item_ids) {
-                checkAborted(ctx, 'create_collection:resolve_item');
+            for (const itemIdStr of item_ids ?? []) {
+                checkWrite('create_collection:resolve_item');
                 const parsedRef = resolveObjectId(itemIdStr);
                 if (!parsedRef) {
                     skippedItemIds.push(itemIdStr);
@@ -305,7 +309,7 @@ export async function applyCreateCollection(
                 // run checked before each save, so a stopped run (Zotero
                 // quitting, say) ends the transaction within one save.
                 for (const item of itemsToAdd) {
-                    checkAborted(ctx, 'create_collection:add_item');
+                    checkWrite('create_collection:add_item');
                     touched.push(item);
                     item.addToCollection(collection.id);
                     await item.save({ skipDateModifiedUpdate: true });
@@ -313,6 +317,7 @@ export async function applyCreateCollection(
                 await collection.loadDataType('childItems');
                 itemsAdded = itemsToAdd.length;
             }
+            checkWrite('create_collection:before_commit');
         });
         logger(`applyCreateCollection: Created collection "${name}" with key ${collection.key}${itemsAdded ? `, with ${itemsAdded} items` : ''}`, 1);
 
@@ -336,7 +341,7 @@ export async function applyCreateCollection(
                 logger(`applyCreateCollection: Failed to reload the collections of item ${item.id}: ${reloadError}`, 1);
             }
         }
-        if (error instanceof TimeoutError) throw error;
+        if (error instanceof TimeoutError || error instanceof ActionExecutionError || error instanceof CollectionResolutionError) throw error;
         logger(`applyCreateCollection: Failed to create collection: ${error}`, 1);
         throw actionError('create_failed', `Failed to create collection: ${error}`,
             { userMessage: (error as Error)?.message || String(error) });

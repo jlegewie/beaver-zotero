@@ -218,6 +218,35 @@ const createItemAction = (id: string, overrides: Partial<AgentAction> = {}): Age
 } as AgentAction);
 
 describe('create_item undo retry', () => {
+    it.each([{ zotero_key: 'REPLACED' }, { library_id: 7 }, { linked: true }])(
+        'refreshes a changed result without deleting the old item or clearing the new result (%o)', async change => {
+            const displayed = createItemAction('a', { result_data: { library_id: 1, zotero_key: 'KEY-a', collection_ids: [] } });
+            const store = chatWith([displayed]);
+            const replacement = { ...displayed.result_data, ...change };
+            vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{ ...displayed, result_data: replacement }] as any);
+
+            const result = await store.set(undoAgentActionsAtom, { actions: [displayed] });
+
+            expect(result.undone).toEqual([]);
+            expect(operations.undoCreateItemActions).not.toHaveBeenCalled();
+            expect(agentActionsService.updateAction).not.toHaveBeenCalled();
+            expect(store.get(threadAgentActionsAtom)[0].result_data).toMatchObject(replacement);
+        },
+    );
+
+    it('accepts the same item stored with legacy field names and a portable library reference', async ({ onTestFinished }) => {
+        const libraries = Zotero.Libraries;
+        (Zotero as any).Libraries = { ...libraries, userLibraryID: 1 };
+        onTestFinished(() => { (Zotero as any).Libraries = libraries; });
+        const displayed = createItemAction('a', { result_data: { library_id: 1, zotero_key: 'KEY-a', collection_ids: [] } });
+        const store = chatWith([displayed]);
+        vi.mocked(agentActionsService.getActionsForRun).mockResolvedValueOnce([{
+            ...displayed, result_data: { itemKey: 'KEY-a', libraryRef: 'u', libraryId: 99, collection_ids: [] },
+        }] as any);
+        operations.undoCreateItemActions.mockResolvedValueOnce({ successes: ['a'], failures: [] });
+        expect((await store.set(undoAgentActionsAtom, { actions: [displayed] })).undone).toEqual(['a']);
+    });
+
     it('retries the items whose undo failed rather than skipping them', async () => {
         // A batch import where undoing the third item failed: it kept its
         // result_data because the item is still in the library.
@@ -1378,12 +1407,36 @@ describe('annotations of the older per-annotation types', () => {
     it('are not written in a library excluded from Beaver', async () => {
         const pending = highlight('h1');
         const store = chatWith([pending]);
+        (globalThis as any).Zotero.Libraries.get = () => ({ libraryID: 1, name: 'Private group' });
         (globalThis as any).Zotero.Beaver.searchableLibraryIds = [];
 
         const result = await store.set(applyAgentActionsAtom, { actions: [pending], runId: 'run-1' });
 
         expect(writeAnnotationsInReader).not.toHaveBeenCalled();
+        expect(agentActionsService.updateAction).toHaveBeenCalledWith('h1', {
+            status: 'error',
+            error_message: 'This library is excluded from Beaver.',
+            error_details: { error_code: 'library_excluded' },
+        }, expect.anything());
         expect(result.failed[0]).toMatchObject({ actionId: 'h1', errorDetails: { error_code: 'library_excluded' } });
+    });
+
+    it('keeps the library name and stack of a refused Undo on the device', async () => {
+        const applied = highlight('h1', { status: 'applied', result_data: { library_id: 1, zotero_key: 'ANNOT001', attachment_key: 'PDF12345' } });
+        const store = chatWith([applied]);
+        operations.undoCreateAnnotationsAction.mockRejectedValueOnce(Object.assign(
+            new Error('Cannot write to Private group'),
+            { code: 'library_not_searchable', userMessage: 'Private group is excluded from Beaver.' },
+        ));
+
+        const result = await store.set(undoAgentActionsAtom, { actions: [applied] });
+
+        expect(result.failed[0].error).toContain('Private group');
+        expect(agentActionsService.updateAction).toHaveBeenCalledWith('h1', {
+            status: 'error',
+            error_message: 'This library is excluded from Beaver.',
+            error_details: { error_code: 'library_not_searchable' },
+        }, expect.anything());
     });
 
     it('are undone in the plugin realm, by erasing the annotation the action created', async () => {

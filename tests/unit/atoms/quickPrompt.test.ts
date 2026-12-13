@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
 
 const mocks = vi.hoisted(() => ({
-    newThread: vi.fn(async (_options?: unknown) => {}),
+    newThread: vi.fn(async (_options?: unknown): Promise<number | undefined> => 0),
     addItems: vi.fn(async (_items: unknown) => {}),
     reader: null as any,
     annotationItems: new Map<string, any>(),
@@ -32,6 +32,7 @@ vi.mock('../../../react/atoms/ui', async () => {
     return {
         isSidebarVisibleAtom: atom(false),
         isThreadListViewAtom: atom(false),
+        selectedZoteroTabIdAtom: atom('reader-1'),
         quickPromptStateAtom,
         isQuickPromptOpenAtom: atom((get) => get(quickPromptStateAtom) !== null),
     };
@@ -50,8 +51,9 @@ import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 import { isWSChatPendingAtom } from '../../../react/atoms/agentRunAtoms';
 import { chatAccessGateAtom } from '../../../react/atoms/chatAccess';
-import { isSidebarVisibleAtom, isThreadListViewAtom } from '../../../react/atoms/ui';
+import { isSidebarVisibleAtom, isThreadListViewAtom, selectedZoteroTabIdAtom } from '../../../react/atoms/ui';
 import { currentReaderAttachmentAtom } from '../../../react/atoms/messageComposition';
+import { threadNavigationSeqAtom } from '../../../react/atoms/threadNavigation';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import {
     closeQuickPromptAtom,
@@ -125,6 +127,23 @@ describe('openQuickPromptAtom', () => {
         }
     });
 
+    it.each(['new chat', 'annotation lookup', 'reader tab switch'])('yields to navigation during %s', async (phase) => {
+        store.set(activeRunAtom, run('in_progress'));
+        store.set(currentReaderAttachmentAtom, attachment(82));
+        mocks.reader = { itemID: 82, _internalReader: { _state: { selectedAnnotationIDs: ['ANN1'] } } };
+        if (phase === 'new chat') mocks.newThread.mockResolvedValueOnce(undefined);
+        vi.spyOn(Zotero.Items, 'getByLibraryAndKeyAsync').mockImplementationOnce(async () => {
+            if (phase === 'annotation lookup') store.set(threadNavigationSeqAtom, 1);
+            if (phase === 'reader tab switch') store.set(selectedZoteroTabIdAtom, 'reader-2');
+            return annotation('ANN1');
+        });
+
+        await store.set(openQuickPromptAtom);
+
+        expect(mocks.addItems).not.toHaveBeenCalled();
+        expect(store.get(quickPromptStateAtom)).toBeNull();
+    });
+
     it('attaches the annotations selected in the open reader', async () => {
         const file = attachment(82);
         const selected = annotation('ANN1');
@@ -167,7 +186,7 @@ describe('toggleQuickPromptAtom', () => {
 
     it('treats a second press while the first is still opening as the same press', async () => {
         let finish: () => void = () => {};
-        mocks.newThread.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+        mocks.newThread.mockImplementationOnce(() => new Promise<number>((resolve) => { finish = () => resolve(0); }));
         const first = store.set(toggleQuickPromptAtom);
         const second = store.set(toggleQuickPromptAtom);
         finish();

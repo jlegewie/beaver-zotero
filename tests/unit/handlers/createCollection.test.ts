@@ -227,6 +227,20 @@ describe('executeCreateCollectionAction', () => {
         expect(res.result_data?.skipped_item_ids).toEqual([]);
     });
 
+    it.each(['stop', 'exclude'])('refuses an empty collection after a queued %s', async change => {
+        let stopped = false;
+        vi.mocked(Zotero.DB.executeTransaction as any).mockImplementationOnce(async fn => {
+            if (change === 'exclude') Zotero.Beaver.searchableLibraryIds = [];
+            else stopped = true;
+            return fn();
+        });
+        const result = await executeCreateCollectionAction(buildExecuteRequest({ name: 'New Collection' }), {
+            ...ctx, assertCurrent: () => { if (stopped) throw new Error('Stopped'); },
+        });
+        expect(result.success).toBe(false);
+        expect(vi.mocked(Zotero.Collection as any).mock.instances[0].save).not.toHaveBeenCalled();
+    });
+
     it('checks its run before each item it adds, so a stopped run ends the one transaction that also saves the collection within one save', async () => {
         let added = 0;
         const stopping: any = {
@@ -267,7 +281,7 @@ describe('a create_collection stopped after some of its item saves', () => {
     beforeEach(() => { previousZotero = (globalThis as any).Zotero; });
     afterEach(() => { (globalThis as any).Zotero = previousZotero; });
 
-    it('leaves every item, in the database and in memory, as it was before', async () => {
+    it.each([2, 5])('rolls back database and memory when stopped during save %i of five', async stopAfter => {
         const { MockDBConnection } = await import('../../mocks/mockDBConnection');
         const db = new MockDBConnection();
         await db.queryAsync('CREATE TABLE collectionItems (collectionID INTEGER, itemID INTEGER)');
@@ -312,10 +326,9 @@ describe('a create_collection stopped after some of its item saves', () => {
         };
         installMutationInstance();
         (Zotero as any).Beaver.searchableLibraryIds = [1];
-        // The run stops (a Stop, or Zotero quitting) after two of the five saves.
         const stopping: any = {
             signal: { aborted: false }, timeoutSeconds: 25, startTime: Date.now(),
-            assertCurrent: () => { if (saves >= 2) throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' }); },
+            assertCurrent: () => { if (saves >= stopAfter) throw Object.assign(new Error('Request connection closed'), { code: 'operation_cancelled' }); },
         };
 
         const res = await executeCreateCollectionAction({
@@ -324,7 +337,7 @@ describe('a create_collection stopped after some of its item saves', () => {
         } as any, stopping);
 
         expect(res.success).toBe(false);
-        expect(saves).toBe(2);
+        expect(saves).toBe(stopAfter);
         expect(await db.queryAsync('SELECT collectionID, itemID FROM collectionItems')).toEqual([{ collectionID: 9, itemID: 1 }]);
         expect(items.map((item) => item.collections)).toEqual(before);
     });

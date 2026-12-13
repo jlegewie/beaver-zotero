@@ -16,14 +16,13 @@ import { accountGenerationAtom } from "../atoms/profile";
 import { store } from "../store";
 import type { WindowRuntime } from "../../src/runtime/instance";
 import { getSessionPort } from "../../src/services/agentRuns/runSession";
+import { beginAgentActionsReadAtom } from "../../src/services/agentRuns/chatAgentActions";
 import { runSessionStore } from "./runSessionStore";
 import {
     admissionUnreachableThreadAtom,
-    currentReason,
-    isBlockedSnapshot,
     readAdmission,
     serverThreadBlockedAtom,
-    setAdmission,
+    updateActiveAdmissionAtom,
     threadAdmissionAtom,
     threadConflictAtom,
     type AdmissionSnapshot,
@@ -129,23 +128,13 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
                 // Poll the cheap activity read, and load the history only
                 // once the server no longer reports the thread active.
                 if (!getSessionPort().hasWriter() && id) {
+                    const ticket = runSessionStore().set(beginAgentActionsReadAtom);
                     const snapshot = await readAdmission(id, POLL_TIMEOUT_MS);
                     const port = getSessionPort();
                     const chat = runSessionStore();
                     if (current() && !port.hasWriter()) {
-                        // Only while still blocked: another window may have
-                        // settled the chat during this read, and a late
-                        // "active" must not block it again.
                         if (snapshot.activity.state === "active") {
-                            if (isBlockedSnapshot(chat.get(threadAdmissionAtom), id))
-                                setAdmission(
-                                    chat.set,
-                                    id,
-                                    snapshot.tailRunId,
-                                    snapshot.activity,
-                                    undefined,
-                                    currentReason(chat.get, id),
-                                );
+                            chat.set(updateActiveAdmissionAtom, snapshot, ticket);
                         } else await port.reconcileThread();
                     }
                     if (current()) {

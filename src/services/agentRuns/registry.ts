@@ -647,19 +647,25 @@ export class InstanceAgentRuns {
      * message or resume on its way). The chat is not opened and its end is not
      * marked unseen. Resolves with whether there was anything to stop.
      */
-    async stopChat(threadId: string): Promise<boolean> {
+    async stopChat(threadId: string, runId?: string): Promise<boolean> {
         const entry = this.byThread.get(threadId);
         if (!entry || !sessionBusy(entry.session)) return false;
         const { session } = entry;
+        // A card can still be visible after its run has been replaced.
+        const active = session.store.get(activeRunAtom);
+        const wait = session.store.get(jobWaitAtom);
+        // A fill can still be stopped while its resume awaits admission.
+        const parked = runId === undefined ? parkedOnJob(session) : !!wait && !isRunActive(active);
+        const currentId = parked ? wait?.runId : active?.id;
+        if (runId !== undefined && runId !== currentId) return false;
         latchEndCause(entry, { kind: 'quiet' });
         this.clearHistoryUpdate(threadId);
         logger(`agentRuns: stopping session ${session.id} from a chat list`, 3);
-        if (parkedOnJob(session)) {
-            session.store.set(stopParkedFillAtom);
-            return true;
+        if (parked) {
+            return session.store.set(stopParkedFillAtom, runId) === true;
         }
         try {
-            await session.store.set(closeWSConnectionAtom, null);
+            await session.store.set(closeWSConnectionAtom, runId ?? null);
         } catch (error) {
             logger(`agentRuns: stopping the run of chat ${threadId} failed: ${error}`, 1);
         }
@@ -1387,6 +1393,9 @@ export class InstanceAgentRuns {
         if (working(entry.session)) return null;
         const running = this.workingChats().size;
         if (running < this.capacity) return null;
+        // A slot can be taken and released before the next scheduled refresh.
+        // Publish the limit now so that release also clears the refusal notice.
+        this.publishActivity();
         return { title: CAPACITY_TITLE, text: capacityText(running, purpose) };
     }
 

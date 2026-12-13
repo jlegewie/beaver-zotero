@@ -12,7 +12,6 @@ import { addPopupMessageAtom, closeOtherChatNoticesAtom } from "../utils/popupMe
 import { MESSAGE_BACK_NOTICE_ID, takeUnsentMessageAtom } from "../atoms/unsentMessages";
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
 import { shownSessionIdAtom } from "../atoms/runActivity";
-import { runSessionStore } from './runSessionStore';
 import {
     threadEntitiesAtom,
     threadViewsAtom,
@@ -65,14 +64,8 @@ export function attachThreadProjection(runtime: WindowRuntime): void {
         if (runtime.status !== "closing")
             store.set(threadPresenceAtom, snapshot);
     });
-    const view = () => {
-        const id = store.get(currentThreadIdAtom);
-        store.set(closeOtherChatNoticesAtom, id);
-        runSessionStore().set(
-            viewedHistoryRevisionAtom,
-            id ? (instance.presence.getSnapshot().history[id] ?? 0) : 0,
-        );
-    };
+    // Opening a window does not refresh the session's saved history.
+    const view = () => store.set(closeOtherChatNoticesAtom, store.get(currentThreadIdAtom));
     const removeView = store.sub(currentThreadIdAtom, view);
     view();
     // When the shown chat is deleted (here or on another device), move the

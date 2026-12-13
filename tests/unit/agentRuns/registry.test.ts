@@ -2496,14 +2496,18 @@ describe('the instance\'s run sessions', () => {
             runs.release('holder-parked', parked.sessionId);
             await flush();
 
-            expect(await runs.stopChat('thread-2')).toBe(true);
+            expect(await runs.stopChat('thread-2', 'previous')).toBe(false);
+            expect(stopFill).not.toHaveBeenCalled();
+            expect(await runs.stopChat('thread-2', 'run-2')).toBe(true);
             expect(stopFill).toHaveBeenCalledExactlyOnceWith('job-1');
             expect(parked.get('jobWait')).toBeNull();
             expect(cancel).not.toHaveBeenCalled();
             // The other chat is untouched until it is stopped itself.
             expect(live.get('activeRun')).toMatchObject({ status: 'in_progress' });
 
-            expect(await runs.stopChat('thread-1')).toBe(true);
+            expect(await runs.stopChat('thread-1', 'previous')).toBe(false);
+            expect(cancel).not.toHaveBeenCalled();
+            expect(await runs.stopChat('thread-1', 'run-1')).toBe(true);
             expect(cancel).toHaveBeenCalledOnce();
             expect((live.get('threadRuns') as AgentRun[]).at(-1)).toMatchObject({ status: 'canceled' });
             await flush();

@@ -17,10 +17,13 @@ vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 const provider = vi.hoisted(() => ({ create: vi.fn((_options: ZoteroDataProviderOptions) => ({})) }));
 vi.mock('../../../src/services/zoteroDataProvider', () => ({ createZoteroDataProvider: provider.create }));
-vi.mock('../../../react/components/icons/icons', () => ({ Icon: () => null, AlertIcon: () => null }));
 
 import type { AgentRun } from '@beaver/agent-core/agents/types';
+import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import type { ZoteroDataProviderOptions } from '../../../src/services/zoteroDataProvider';
+import { popupMessagesAtom } from '../../../react/atoms/ui';
+import { addPopupMessageAtom } from '../../../react/utils/popupMessageUtils';
+import { createWindowRunViewer } from '../../../react/runtime/windowRunHost';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
 import { attachRunActivityProjection } from '../../../react/runtime/runActivityProjection';
 import { historyUpdatesAtom, scanReadsWithoutOcrAtom, deriveChatAttention, runActivityAtom, sendAtCapacityAtom, shownSessionIdAtom } from '../../../react/atoms/runActivity';
@@ -100,10 +103,12 @@ describe('the limit on chats working at once, from the instance to the composer'
         expect(store.get(scanReadsWithoutOcrAtom)).toEqual([]);
     });
 
-    it('holds Send with the notice in a chat that is not working, and lets go once a chat ends', async () => {
+    it.each([true, false])('clears the refusal when a slot opens (activity already published: %s)', async published => {
         runs.setCapacity(2);
         attachRunActivityProjection({ id: 'window-1' } as any);
-        const shown = runs.acquire('window-1', 'thread-shown');
+        runs.attachWindow('window-1', createWindowRunViewer(store));
+        const shown = runs.open('window-1', 'thread-shown');
+        store.set(currentThreadIdAtom, published ? 'thread-shown' : 'already-left');
         store.set(shownSessionIdAtom, shown.sessionId);
         act(() => root.render(React.createElement(Provider, { store }, React.createElement(CapacityBar))));
 
@@ -111,15 +116,24 @@ describe('the limit on chats working at once, from the instance to the composer'
         first.set('activeRun', streaming('run-1'));
         const second = runs.acquire('holder-2', 'thread-2');
         second.set('activeRun', streaming('run-2'));
-        await act(flush);
-
-        expect(store.get(sendAtCapacityAtom)).toEqual({ working: 2 });
-        expect(container.textContent).toContain('2 other chats are responding. Send once one finishes.');
-
+        if (published) {
+            await act(flush);
+            expect(store.get(sendAtCapacityAtom)).toEqual({ working: 2 });
+            expect(container.textContent).toContain('2 other chats are responding. Send once one finishes.');
+        }
+        store.set(addPopupMessageAtom, { id: 'other-warning', type: 'warning', title: 'Other', text: 'Keep me' });
+        act(() => {
+            expect(shown.refuseAtCapacity()).toBe(true);
+            expect(shown.refuseAtCapacity()).toBe(true);
+        });
+        expect(store.get(popupMessagesAtom)).toHaveLength(2);
         second.set('activeRun', { ...streaming('run-2'), status: 'completed' });
         await act(flush);
         expect(store.get(sendAtCapacityAtom)).toBeNull();
         expect(container.textContent).toBe('');
+        expect(store.get(popupMessagesAtom).map(message => message.id)).toEqual(['other-warning']);
+        store.set(popupMessagesAtom, []);
+        store.set(currentThreadIdAtom, null);
     });
 
     it('lists a chat that counts toward the limit under Responding, though its parked run\'s cards still show', async () => {

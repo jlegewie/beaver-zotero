@@ -38,6 +38,7 @@ vi.mock("@beaver/agent-core/transport/agentService", () => ({
     agentRunService: { getThreadActivity: state.activity },
 }));
 import { admissionUnreachableAtom, attachThreadAdmission, describeAdmissionWait, refreshThreadAdmission, UNREACHABLE_AFTER_FAILURES } from "../../../react/runtime/threadAdmission";
+import { beginAgentActionsReadAtom, historyReadSupersededAtom } from "../../../src/services/agentRuns/chatAgentActions";
 import { keepLocalFailuresOnSettle, threadAdmissionAtom, serverThreadBlockedAtom } from "../../../src/services/agentRuns/threadAdmission";
 import {
     activeRunAtom,
@@ -117,7 +118,8 @@ it("polls activity with backoff and loads the history once after settlement", as
     expect(state.activity).toHaveBeenCalledTimes(2);
     expect(state.history).toHaveBeenCalledTimes(1);
 });
-it("records the busy tail without loading history", async () => {
+it("records the busy tail without loading history and supersedes older reads", async () => {
+    const earlier = state.store.set(beginAgentActionsReadAtom);
     state.activity.mockResolvedValueOnce({ ...busy, tail_run_id: "running" });
     await vi.advanceTimersByTimeAsync(500);
     expect(state.store.get(threadAdmissionAtom)).toMatchObject({
@@ -126,6 +128,7 @@ it("records the busy tail without loading history", async () => {
         activity: { state: "active", run_id: "reserved" },
     });
     expect(state.history).not.toHaveBeenCalled();
+    expect(state.store.set(historyReadSupersededAtom, earlier)).toBe(true);
 });
 it("does not block a chat again with an active read that another window's settle overtook", async () => {
     let finish!: (data: any) => void;

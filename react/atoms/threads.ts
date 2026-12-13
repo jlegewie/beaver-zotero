@@ -2,7 +2,7 @@ import { setAdmission, readAdmission, threadConflictAtom, isUnsavedFailure, merg
 import { historyLoadedAtom, historyLoadFailureAtom, viewedHistoryRevisionAtom } from '../../src/services/agentRuns/threadAdmission';
 import { atom, type Setter } from "jotai";
 import { takeUnsentMessageAtom } from "./unsentMessages";
-import { readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
+import { composerDraftAtom, hasComposerDraftAtom, readerActionContextAtom, currentMessageItemsAtom, clearComposerAtom, currentMessageCollectionsAtom, currentMessageViewsAtom, currentMessageExternalFilesAtom, updateMessageItemsFromZoteroSelectionAtom, updateMessageCollectionsFromZoteroSelectionAtom, updateReaderAttachmentAtom } from "./messageComposition";
 import {
     isAtBottomAtom,
     isLibraryTabAtom,
@@ -12,7 +12,7 @@ import {
 } from "./ui";
 
 import { citationsAtom, citationMapAtom, resetCitationMarkersAtom, mergePageLabelsByAttachmentIdAtom, processCitationsAtom } from "@beaver/agent-core/citations/atoms";
-import { applyLoadedAgentActionsAtom, beginAgentActionsReadAtom, loadedAgentActionsAtom, undoRevertedAgentActionAtom, type AgentActionsRead } from '../../src/services/agentRuns/chatAgentActions';
+import { applyLoadedAgentActionsAtom, beginAgentActionsReadAtom, historyReadSupersededAtom, loadedAgentActionsAtom, undoRevertedAgentActionAtom, type AgentActionsRead } from '../../src/services/agentRuns/chatAgentActions';
 import { runSessionStore, sessionStoreOf } from '../runtime/runSessionStore';
 import { prepareChatSession, showChatSession, type PendingChatSession } from '../runtime/windowRunSession';
 import { maybeShowCitationTipAtom } from "./citationTip";
@@ -386,7 +386,7 @@ export const loadThreadAtom = atom(
     async (
         get,
         set,
-        { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit, onIdentityError }: {
+        { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit: externalGuard, onIdentityError }: {
             window?: Window;
             user_id: string;
             threadId: string;
@@ -409,13 +409,19 @@ export const loadThreadAtom = atom(
         },
     ): Promise<boolean> => {
         const held: { pending: PendingChatSession | null } = { pending: null };
+        const liveSet = set;
         /** The load changes nothing once its instance shuts down or is replaced. */
         const registry = Zotero.Beaver?.agentRuns;
         const instanceLive = () => Zotero.Beaver?.agentRuns === registry && !registry?.isShutDown();
-        const load = async (): Promise<boolean> => {
-        if (!instanceLive() || (canCommit && !canCommit())) return false;
+        if (!instanceLive() || (externalGuard && !externalGuard())) return false;
         // A run in the chat being left continues in its session.
         const leaving = threadId !== get(currentThreadIdAtom);
+
+        // Keep a draft bound to its source session until the destination
+        // loads. Another window may already have an editable view of it.
+        const hasDraft = () => get(hasComposerDraftAtom) || !!get(readerActionContextAtom);
+        const draft = leaving && !externalGuard && hasDraft() ? get(composerDraftAtom) : null;
+        const canCommit = externalGuard ?? (draft && (() => get(composerDraftAtom) === draft));
 
         // Preflight can still be cancelled. Keep the committed navigation generation
         // intact so in-flight retries are not abandoned unless a switch is accepted.
@@ -424,9 +430,9 @@ export const loadThreadAtom = atom(
         const request = get(threadLoadRequestSeqAtom) + 1;
         set(threadLoadRequestSeqAtom, request);
         // The new request owns loading presentation, including when it supersedes
-        // an ordinary preflight. A staged load shows none: the window's chat
-        // stays usable until the load commits.
-        set(isLoadingThreadAtom, !canCommit);
+        // an ordinary preflight. External requests keep the window usable.
+        set(isLoadingThreadAtom, !externalGuard);
+        const load = async (): Promise<boolean> => {
         const navigation = previousNavigation + 1;
         let committed = false;
         // A replacement preflight may be abandoned. Keep hydrating the displayed
@@ -435,7 +441,6 @@ export const loadThreadAtom = atom(
             ? get(threadNavigationSeqAtom) === navigation
             : get(threadLoadRequestSeqAtom) === request &&
                 (!canCommit || canCommit()) && get(threadNavigationSeqAtom) === previousNavigation);
-        const liveSet = set;
         // Chat state goes to the run session's store, window state to `set`. A
         // staged load prepares the chat's session and shows it only on success.
         const pending = held.pending = canCommit && leaving ? prepareChatSession(threadId) : null;
@@ -447,6 +452,8 @@ export const loadThreadAtom = atom(
          * place, with Retry, in the loaded history.
          */
         let holdsChat = chat.get(currentThreadIdAtom) === threadId;
+        // Runs, cards and admission share the read order of their agent actions.
+        let actionsRead: AgentActionsRead = { read: 0, since: 0 };
         /**
          * The session has had work since the load began, so it is the
          * authority for the chat and the load fills in only window state.
@@ -456,7 +463,8 @@ export const loadThreadAtom = atom(
         let observing = false;
         let writerSeq = port.writerSeq();
         const writeChat = ((...args: any[]) => {
-            if (observing || port.isBusy() || port.writerSeq() !== writerSeq) {
+            if (observing || port.isBusy() || port.writerSeq() !== writerSeq ||
+                (actionsRead.read > 0 && chat.set(historyReadSupersededAtom, actionsRead))) {
                 observing = true;
                 return undefined;
             }
@@ -501,8 +509,7 @@ export const loadThreadAtom = atom(
                 // actions are safe to validate against this library.
                 onIdentityError?.();
                 logger(`loadThreadAtom: Failed to fetch thread ${threadId}: ${error}`, 1);
-                set(pendingScrollToRunAtom, null);
-                if (!canCommit) liveSet(isLoadingThreadAtom, false);
+                liveSet(pendingScrollToRunAtom, null);
                 return false;
             }
         }
@@ -522,8 +529,7 @@ export const loadThreadAtom = atom(
             const confirmed = confirmOpenMismatchedThread(window);
             if (!isCurrent()) return false;
             if (!confirmed) {
-                set(pendingScrollToRunAtom, null);
-                if (!canCommit) liveSet(isLoadingThreadAtom, false);
+                liveSet(pendingScrollToRunAtom, null);
                 return false;
             }
             confirmedMismatchedThreadIds.add(threadId);
@@ -531,6 +537,11 @@ export const loadThreadAtom = atom(
 
         if (!isCurrent()) return false;
         if (!canCommit) {
+            // A refused send may have restored a draft during the identity lookup.
+            if (leaving && hasDraft()) {
+                liveSet(pendingScrollToRunAtom, null);
+                return false;
+            }
             committed = true;
             set(threadNavigationSeqAtom, navigation);
         }
@@ -560,12 +571,6 @@ export const loadThreadAtom = atom(
             chatSet(activeRunAtom, (active: AgentRun | null) =>
                 isRunActive(active) || (holdsChat && isUnsavedFailure(active, savedIds)) ? active : null);
         };
-        /**
-         * Ticket taken when the history read begins (`beginAgentActionsRead`):
-         * actions the session changed since keep the session's copy, and a read
-         * older than the last one shown changes nothing.
-         */
-        let actionsRead: AgentActionsRead = { read: 0, since: 0 };
         /**
          * Apply the loaded actions to the session (on commit for a staged
          * load), and resume results the server has yet to record at once,
@@ -671,9 +676,8 @@ export const loadThreadAtom = atom(
             // Set the current thread ID and name
             chatSet(currentThreadIdAtom, threadId);
             chatSet(currentThreadNameAtom, resolvedName);
-            // Reset the chat's shown state. Opening another chat resets at
-            // once, so nothing of the previous chat shows; a refresh waits for
-            // the history, so a failed read leaves everything as it was.
+            // Reset only this window. The destination's cards and drafts may
+            // already be in use in another window.
             const startOver = () => {
                 set(clearExternalReferenceCacheAtom);
                 if (!preserveDraft) set(isWebSearchEnabledAtom, false);
@@ -681,12 +685,6 @@ export const loadThreadAtom = atom(
                 // Numbers the session's citations: a load that only observes a
                 // running chat writes none, so nothing else would number them.
                 set(processCitationsAtom);
-                chatSet(clearAllPendingApprovalsAtom);
-                chatSet(clearAllPendingQuestionsAtom);
-                chatSet(clearAllPendingCreditConfirmationsAtom);
-                chatSet(clearAllPendingBatchApprovalsAtom);
-                chatSet(clearAllPendingTableCardsAtom);
-                chatSet(clearParkedAnswersAtom);
             };
             if (leaving) startOver();
             // Legacy non-stateful path: fetch the name from the local DB when
@@ -739,8 +737,20 @@ export const loadThreadAtom = atom(
                 await confirmChatExists(threadId);
                 if (!isCurrent()) return false;
             }
-            setAdmission(chatSet, threadId, tailRunId, activity);
-            chatSet(threadConflictAtom, null);
+            // Publish the tail, runs, cards and actions together after item
+            // hydration. An intervening refresh may have won in another window.
+            const publishHistory = (runs: AgentRun[], actions: AgentAction[]) => {
+                // An externally requested open rechecks admission just before commit.
+                if (!externalGuard) setAdmission(chatSet, threadId, tailRunId, activity);
+                chatSet(threadConflictAtom, null);
+                chatSet(citationsAtom, citationMetadata);
+                if (canCommit) staged.push(resetThreadSelectorCaches);
+                else resetThreadSelectorCaches();
+                setLoadedRuns(runs);
+                chatSet(clearAllPendingCreditConfirmationsAtom);
+                chatSet(syncParkedCardsAtom);
+                setLoadedActions(actions, runs);
+            };
             // Protocol deep-links can request a run that does not exist in the target thread.
             // Clear the pending scroll target deterministically once thread data is loaded.
             const pendingRunId = get(pendingScrollToRunAtom);
@@ -791,8 +801,8 @@ export const loadThreadAtom = atom(
                 if (!isCurrent()) return false;
                 const runs = processedRuns.map((run) => withAttachmentStubs(run, refToItem));
 
-                // Update citation state (synchronous: markers + citation tip)
-                chatSet(citationsAtom, citationMetadata);
+                const agent_actions = loadedAgentActions && reconcileToolcallIds(runs, loadedAgentActions);
+                publishHistory(runs, agent_actions || []);
                 set(maybeShowCitationTipAtom);
 
                 // Preload PDF page labels in the background so subsequent
@@ -804,20 +814,6 @@ export const loadThreadAtom = atom(
                     .catch((err) =>
                         logger(`loadThreadAtom: Failed to preload page labels: ${err}`, 1)
                     );
-
-                // Set agent runs. The scoped run selectors are dropped in the
-                // same breath: reset any earlier and the old thread's runs, still
-                // in the store while this load ran, would populate them again.
-                if (canCommit) staged.push(resetThreadSelectorCaches);
-                else resetThreadSelectorCaches();
-                setLoadedRuns(runs);
-                // The cards of a run that parked waiting on the user.
-                chatSet(syncParkedCardsAtom);
-
-                // Reconcile toolcall_id mismatches between REST API and model messages
-                const agent_actions = loadedAgentActions && reconcileToolcallIds(runs, loadedAgentActions);
-
-                setLoadedActions(agent_actions || [], runs);
 
                 if (!(await checkShownActions(shownActions(agent_actions || [], runs)))) return false;
                 
@@ -846,12 +842,7 @@ export const loadThreadAtom = atom(
                     set(checkExternalReferencesAtom, references);
                 }
             } else {
-                // No runs found, clear state
-                if (canCommit) staged.push(resetThreadSelectorCaches);
-                else resetThreadSelectorCaches();
-                setLoadedRuns([]);
-                setLoadedActions([], []);
-                chatSet(citationsAtom, []);
+                publishHistory([], []);
                 if (!(await checkShownActions(shownActions([], [])))) return false;
             }
 
@@ -863,9 +854,10 @@ export const loadThreadAtom = atom(
                     chatSet(currentThreadNameAtom, fetchedName);
                 }
             }
-            if (canCommit && !observing) {
+            if (externalGuard && !observing) {
                 const latest = await readAdmission(threadId);
                 if (!isCurrent() || latest.tailRunId !== tailRunId) return false;
+                setAdmission(chatSet, threadId, tailRunId, latest.activity);
             }
             loaded = true;
         } catch (error) {
@@ -875,7 +867,7 @@ export const loadThreadAtom = atom(
             if (deleted && instanceLive()) Zotero.Beaver.threads.markThreadDeleted(threadId);
             if (!isCurrent()) return false;
             // Load failed, so any pending deep-link target can no longer be fulfilled.
-            set(pendingScrollToRunAtom, null);
+            liveSet(pendingScrollToRunAtom, null);
 
             if (!canCommit && deleted) {
                 logger(`loadThreadAtom: Thread ${threadId} not found, resetting to empty thread state`, 1);
@@ -887,6 +879,11 @@ export const loadThreadAtom = atom(
                 chatSet(citationsAtom, []);
             } else {
                 logger(`loadThreadAtom: Failed to load thread ${threadId}: ${error}`, 1);
+                // A staged switch keeps the source chat on screen, so the
+                // destination's retry panel cannot report this failure.
+                if (draft && window && !window.closed && !deleted) {
+                    window.alert('Could not open that chat. Your draft is still in this chat. Select the other chat again to retry.');
+                }
                 // Show a load failure rather than an empty chat a message could
                 // be sent into, unless the session has loaded or shows the
                 // chat's history already (possibly via another window).
@@ -899,9 +896,6 @@ export const loadThreadAtom = atom(
                     });
                 }
             }
-        } finally {
-            if (!canCommit && get(threadLoadRequestSeqAtom) === request && isCurrent())
-                liveSet(isLoadingThreadAtom, false);
         }
         if (!isCurrent()) return false;
         if (canCommit) {
@@ -950,6 +944,9 @@ export const loadThreadAtom = atom(
         } finally {
             // Release the session prepared by a staged load that never showed it.
             held.pending?.cancel();
+            if (!externalGuard && get(threadLoadRequestSeqAtom) === request && instanceLive()) {
+                liveSet(isLoadingThreadAtom, false);
+            }
         }
     },
 );

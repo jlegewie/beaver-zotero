@@ -28,8 +28,9 @@ import {
     replacementNotes,
     runReplacementNotesAtom,
 } from "@beaver/agent-core/run-state/runResolution";
+import { sessionAction } from "./sessionActions";
 import { syncParkedCardsAtom } from "./parkedRuns";
-import { applyLoadedAgentActionsAtom, beginAgentActionsRead, type AgentActionsRead } from "./chatAgentActions";
+import { applyLoadedAgentActionsAtom, beginAgentActionsRead, historyReadSuperseded, markHistoryReadShown, type AgentActionsRead } from "./chatAgentActions";
 import { unrecordedResults } from "./unrecordedResults";
 import type { RunSession } from "./runSession";
 import type { ChatLoadError } from "../threads/chatLoadError";
@@ -180,7 +181,7 @@ export async function reconcileThread(
             if (isCurrent()) return session.host.upgradeToolReturn(part, args ?? null);
         },
     });
-    if (!isCurrent() || get(currentThreadIdAtom) !== id) return false;
+    if (!isCurrent() || get(currentThreadIdAtom) !== id || historyReadSuperseded(get, ticket)) return false;
     const { activity } = loaded;
     setAdmission(
         set,
@@ -190,8 +191,10 @@ export async function reconcileThread(
         undefined,
         currentReason(get, id),
     );
-    if (activity.state === "active" || activity.state === "unknown")
+    if (activity.state === "active" || activity.state === "unknown") {
+        markHistoryReadShown(set, ticket);
         return false;
+    }
     // A request whose connection failed before the server saved it exists
     // only here, and keeps its error card and Retry.
     const local = get(activeRunAtom);
@@ -270,6 +273,15 @@ export function settleBlockedThread(session: RunSession): Promise<boolean> {
     session.blockedSettle = settle;
     return settle;
 }
+
+/** A poll can update an existing wait, but never reinstate one that a newer read settled. */
+export const updateActiveAdmissionAtom = sessionAction("updateActiveAdmission",
+    (get, set, snapshot: AdmissionSnapshot, ticket: AgentActionsRead) => {
+        const { threadId, tailRunId, activity } = snapshot;
+        if (!isBlockedSnapshot(get(threadAdmissionAtom), threadId) || historyReadSuperseded(get, ticket)) return;
+        markHistoryReadShown(set, ticket);
+        setAdmission(set, threadId, tailRunId, activity, undefined, currentReason(get, threadId));
+    });
 
 /** Small admission updates share one shape; server activity retains its run id. */
 export function setAdmission(

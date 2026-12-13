@@ -3,6 +3,7 @@ import { getCurrentReader, getCurrentReaderAndWaitForView, navigateToPage } from
 import { ZoteroReader } from './annotationUtils';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPageViewportInfo, isPDFDocumentAvailable, waitForPDFDocument, applyRotationToBoundingBox } from './pdfUtils';
+import { isLibrarySearchable } from '../../src/services/agentDataProvider/utils';
 import { isLibraryEditable } from '../../src/utils/zoteroUtils';
 import { resolveBeaverAnnotationColor } from '../../src/constants/annotations';
 import { markBeaverAnnotationWriteByKey } from '../../src/services/annotations/beaverAnnotationRegistry';
@@ -18,16 +19,9 @@ function resolveHighlightColor(color?: string | null): string {
     return resolveBeaverAnnotationColor(color);
 }
 
-function isReaderForAttachmentKey(reader: ZoteroReader | null, attachmentKey: string): boolean {
-    if (!reader) return false;
-    if (!attachmentKey) return false;
-    return (reader as any)._item === undefined || (reader as any)._item?.key === attachmentKey;
-}
-
-/** The library the reader saves its annotations into, when it can be read. */
-function readerLibraryID(reader: ZoteroReader): number | undefined {
-    const libraryID = (reader as any)._item?.libraryID;
-    return typeof libraryID === 'number' ? libraryID : undefined;
+function matchesAttachment(reader: ZoteroReader | undefined, libraryId: number, key: string): boolean {
+    const item = (reader as any)?._item;
+    return !!key && item?.libraryID === libraryId && item.key === key;
 }
 
 /**
@@ -51,7 +45,7 @@ function addReaderAnnotation(reader: ZoteroReader, data: unknown, libraryId: num
         throw new Error('Failed to create annotation - annotation manager returned null');
     }
 
-    markBeaverAnnotationWriteByKey(readerLibraryID(reader) ?? libraryId, created.id);
+    markBeaverAnnotationWriteByKey(libraryId, created.id);
     return created.id;
 }
 
@@ -119,11 +113,10 @@ function generateSortIndex(pageIndex: number, rect: number[], viewBox: number[])
     return `${page}|${offset}|${top}`;
 }
 
-async function createHighlightAnnotation(
+async function prepareHighlightAnnotation(
     reader: ZoteroReader,
     annotation: AnnotationProposedAction,
-    libraryId: number
-): Promise<string> {
+) {
     if (
         !annotation.proposed_data.highlight_locations ||
         annotation.proposed_data.highlight_locations.length === 0
@@ -180,7 +173,7 @@ async function createHighlightAnnotation(
         dateModified: now,
     };
 
-    return addReaderAnnotation(reader, data, libraryId);
+    return data;
 }
 
 async function convertNotePositionToRect(
@@ -237,11 +230,10 @@ async function convertNotePositionToRect(
     };
 }
 
-async function createNoteAnnotation(
+async function prepareNoteAnnotation(
     reader: ZoteroReader,
     annotation: AnnotationProposedAction,
-    libraryId: number
-): Promise<string> {
+) {
     const { pageIndex, rect, viewBox } = await convertNotePositionToRect(reader, annotation);
     const sortIndex = generateSortIndex(pageIndex, rect, viewBox);
 
@@ -263,36 +255,27 @@ async function createNoteAnnotation(
         dateModified: now,
     };
 
-    return addReaderAnnotation(reader, data, libraryId);
+    return data;
 }
 
-async function createAnnotation(
+async function prepareAnnotation(
     reader: ZoteroReader,
     annotation: AnnotationProposedAction,
-    libraryId: number
-): Promise<string> {
+) {
     if (isNoteAnnotationAction(annotation)) {
-        return createNoteAnnotation(reader, annotation, libraryId);
+        return prepareNoteAnnotation(reader, annotation);
     } else if (isHighlightAnnotationAction(annotation)) {
-        return createHighlightAnnotation(reader, annotation, libraryId);
+        return prepareHighlightAnnotation(reader, annotation);
     } else {
         throw new Error('Invalid annotation type');
     }
 }
 
-/**
- * Applies an annotation to a given PDF reader instance.
- *
- * This function assumes the provided reader is open and corresponds to the
- * correct attachment for the annotation.
- *
- * @param reader - The active ZoteroReader instance.
- * @param annotation - The annotation to apply.
- * @returns An object indicating success ('applied') or failure ('error').
- */
+/** Prepare the geometry before the final synchronous reader and access check. */
 export async function applyAnnotation(
     annotation: AnnotationProposedAction,
-    reader?: ZoteroReader
+    reader?: ZoteroReader,
+    generation = Zotero.Beaver?.account?.getGeneration(),
 ): Promise<AnnotationResultData> {
     // Get the current reader if not provided, and wait for PDF document to be loaded
     reader = reader ?? (await getCurrentReaderAndWaitForView(undefined, true) as ZoteroReader | undefined);
@@ -312,16 +295,16 @@ export async function applyAnnotation(
     }
 
     try {
-        // Check if the library is editable before attempting to create annotations
-        if (!isLibraryEditable(resolvedLibraryId)) {
-            throw new Error('Cannot create annotations in a read-only library');
-        }
-
-        // Check if the reader is still correct
-        if (!isReaderForAttachmentKey(reader, annotation.proposed_data.attachment_key)) {
-            throw new Error('Reader changed to another attachment');
-        }
-        
+        const assertWritable = () => {
+            if (generation !== Zotero.Beaver?.account?.getGeneration()) throw new Error('Account changed');
+            if (!matchesAttachment(reader, resolvedLibraryId, annotation.proposed_data.attachment_key)) {
+                throw new Error('Reader changed to another attachment');
+            }
+            if (!isLibrarySearchable(resolvedLibraryId) || !isLibraryEditable(resolvedLibraryId)) {
+                throw new Error('This library is unavailable for annotation writes');
+            }
+        };
+        assertWritable();
         // Final check: ensure PDF document is available
         // (in case reader was provided directly without going through getCurrentReaderAndWaitForView)
         if (!isPDFDocumentAvailable(reader)) {
@@ -332,8 +315,9 @@ export async function applyAnnotation(
             }
         }
         
-        // Create the annotation
-        const annotationKey = await createAnnotation(reader, annotation, resolvedLibraryId);
+        const data = await prepareAnnotation(reader, annotation);
+        assertWritable();
+        const annotationKey = addReaderAnnotation(reader, data, resolvedLibraryId);
         return {
             zotero_key: annotationKey,
             library_id: resolvedLibraryId,
@@ -367,9 +351,11 @@ export async function writeAnnotationsInReader(actions: readonly AgentAction[]):
     const written: ReaderAnnotationWrite = { successes: [], failures: [] };
     const first = annotations[0];
     if (!first) return written;
+    const generation = Zotero.Beaver?.account?.getGeneration();
     const attachmentKey = first.proposed_data.attachment_key;
+    const libraryId = resolveLibraryRef(first.proposed_data);
     const shown = getCurrentReader() as ZoteroReader | undefined;
-    if ((shown as any)?._item?.key !== attachmentKey) {
+    if (libraryId == null || !matchesAttachment(shown, libraryId, attachmentKey)) {
         const attachment = await resolveItemReference({
             library_ref: first.proposed_data.library_ref,
             library_id: first.proposed_data.library_id,
@@ -395,7 +381,7 @@ export async function writeAnnotationsInReader(actions: readonly AgentAction[]):
     type Outcome = { success: ReaderAnnotationWrite['successes'][number] } | { failure: ReaderAnnotationWrite['failures'][number] };
     const outcomes = await Promise.all(annotations.map(async (annotation): Promise<Outcome> => {
         try {
-            return { success: { actionId: annotation.id, result: await applyAnnotation(annotation, reader) } };
+            return { success: { actionId: annotation.id, result: await applyAnnotation(annotation, reader, generation) } };
         } catch (error: any) {
             return { failure: {
                 actionId: annotation.id,

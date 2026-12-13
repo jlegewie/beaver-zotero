@@ -106,6 +106,7 @@ import {
 import { isJobDeferral, type WSJobWaitResponse } from '@beaver/agent-core/protocol/jobCallProtocol';
 import { addExternalReferencesToMappingAtom, externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
 import { externalReferencesOfToolReturn } from './toolReturnReferences';
+import { CAPACITY_NOTICE_ID } from './runActivity';
 import { jobWaitAtom, settleJobWait, type JobWait } from './jobWait';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
@@ -4228,7 +4229,7 @@ function settleWriter(session: RunSession, get: Getter, writer: WriterLease | un
 export function capacityRefusalFor(session: RunSession, purpose: WriterPurpose): RunNotice | null {
     if (!COUNTED_PURPOSES.has(purpose)) return null;
     const refusal = session.hooks?.capacityRefusal(purpose);
-    return refusal ? { type: 'warning', title: refusal.title, text: refusal.text, expire: true, duration: 6000 } : null;
+    return refusal ? { id: CAPACITY_NOTICE_ID, type: 'warning', title: refusal.title, text: refusal.text, expire: true, duration: 6000 } : null;
 }
 
 const COUNTED_PURPOSES = new Set<WriterPurpose>(['message', 'retry', 'edit', 'continue']);

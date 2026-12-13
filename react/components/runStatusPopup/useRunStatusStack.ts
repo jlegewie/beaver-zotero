@@ -3,7 +3,7 @@
  * atoms: the shown chat's card (`useRunStatusPopupCard`) among the other
  * chats' cards (`deriveStackEntries`), newest first.
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { isSidebarVisibleAtom } from '../../atoms/ui';
@@ -14,6 +14,7 @@ import {
     dismissRunStatusStackCardAtom,
     noteOpened,
     noteWait,
+    updateParkedWaits,
     runStatusStackCarriedAtom,
     runStatusStackDismissedAtom,
     runStatusStackMemoryAtom,
@@ -32,7 +33,6 @@ import {
     shownParkedWait,
     waitSignature,
     type StackCard,
-    type StackEntry,
 } from './runStatusStack';
 import type { RunStatusPopupCard } from './runStatusPopupModel';
 
@@ -41,18 +41,6 @@ function openChatInSidebar(threadId: string): void {
     void windowCommands['show-chat']({ threadId }).catch((error: unknown) => {
         logger(`RunStatusPopup: opening chat ${threadId} failed: ${error}`, 1);
     });
-}
-
-/**
- * A parked chat's entry with what its listed thread waits on now: its cards
- * may have changed since the wait was remembered (some answered on another
- * device, and the run parked again on others). A live chat's entry is
- * already current.
- */
-function withListedWait(entry: StackEntry, listedAwaitingInput: unknown): StackEntry {
-    if (entry.live || entry.state !== 'needs-input') return entry;
-    const listed = parseAwaitingInput(listedAwaitingInput);
-    return listed ? { ...entry, awaiting: listed } : entry;
 }
 
 /** The other chats' cards, newest first; none while the popup is turned off. */
@@ -67,6 +55,16 @@ function useBackgroundCards(enabled: boolean): StackCard[] {
     const unseen = useAtomValue(unseenChatsAtom);
     const dismiss = useSetAtom(dismissRunStatusStackCardAtom);
     const deleted = useAtomValue(threadPresenceAtom).deleted;
+    const setMemory = useSetAtom(runStatusStackMemoryAtom);
+
+    useEffect(() => {
+        if (!enabled) return;
+        setMemory(current => updateParkedWaits(current, activity, threadId => {
+            const row = entities.get(threadId);
+            // An answered wait followed by another of the same kind is new too.
+            return row ? parseAwaitingInput(row.awaitingInput) ?? {} : undefined;
+        }));
+    }, [enabled, activity, entities, setMemory]);
 
     return useMemo(() => {
         if (!enabled) return [];
@@ -90,7 +88,7 @@ function useBackgroundCards(enabled: boolean): StackCard[] {
             key: entry.key,
             group: groupOfState(entry.state),
             shown: false,
-            card: backgroundCard(withListedWait(entry, entities.get(entry.threadId)?.awaitingInput), entities.get(entry.threadId)?.name, {
+            card: backgroundCard(entry, entities.get(entry.threadId)?.name, {
                 onOpen: () => openChatInSidebar(entry.threadId),
                 onDismiss: () => dismiss(entry.signature),
             }),
@@ -137,7 +135,7 @@ function previewStack(preview: RunStatusPopupPreview, clear: () => void): StackC
  * - the sidebar closing on it means the user opened it: its end is no longer
  *   news, and its card comes to the front.
  */
-function useShownChatTracking(shownCard: RunStatusPopupCard | null): void {
+function useShownChatTracking(shownCard: RunStatusPopupCard | null): RunStatusPopupCard | null {
     const threadId = useAtomValue(currentThreadIdAtom);
     const shownSessionId = useAtomValue(shownSessionIdAtom);
     const isSidebarVisible = useAtomValue(isSidebarVisibleAtom);
@@ -150,19 +148,31 @@ function useShownChatTracking(shownCard: RunStatusPopupCard | null): void {
         setCarried((current) => (current.has(threadId) ? current : new Set(current).add(threadId)));
     }, [ended, isSidebarVisible, threadId, setCarried]);
 
-    const wasVisible = useRef(isSidebarVisible);
-    useEffect(() => {
-        const closed = wasVisible.current && !isSidebarVisible;
-        wasVisible.current = isSidebarVisible;
-        if (!closed || !threadId) return;
+    const forgetCompletion = useCallback((threadId: string) => {
         setCarried((current) => {
             if (!current.has(threadId)) return current;
             const next = new Set(current);
             next.delete(threadId);
             return next;
         });
+    }, [setCarried]);
+
+    const wasVisible = useRef(isSidebarVisible);
+    useEffect(() => {
+        const closed = wasVisible.current && !isSidebarVisible;
+        wasVisible.current = isSidebarVisible;
+        if (!closed || !threadId) return;
+        forgetCompletion(threadId);
         setMemory((current) => noteOpened(current, threadId, shownSessionId ? [shownSessionId] : []));
-    }, [isSidebarVisible, threadId, shownSessionId, setCarried, setMemory]);
+    }, [isSidebarVisible, threadId, shownSessionId, forgetCompletion, setMemory]);
+
+    return useMemo(() => !ended || !threadId ? shownCard : ({
+        ...shownCard,
+        onDismiss: () => {
+            forgetCompletion(threadId);
+            shownCard.onDismiss();
+        },
+    }), [ended, threadId, shownCard, forgetCompletion]);
 }
 
 /**
@@ -188,7 +198,7 @@ function useShownParkedCard(enabled: boolean): StackCard | null {
 
     useEffect(() => {
         if (!enabled || !threadId || live || parked || !listedAwaiting) return;
-        setMemory((current) => noteWait(current, `thread:${threadId}`, { threadId, awaiting: listedAwaiting, since: Date.now(), revision: 0 }));
+        setMemory((current) => noteWait(current, `thread:${threadId}`, { threadId, awaiting: listedAwaiting, since: Date.now(), revision: 0, listed: true }));
     }, [enabled, threadId, live, parked, listedAwaiting, setMemory]);
 
     return useMemo(() => {
@@ -211,7 +221,7 @@ function shownStackCard(card: RunStatusPopupCard, key: number): StackCard {
 
 /** Every card the popup stacks, newest first; empty when it has nothing to say. */
 export function useRunStatusStack(): StackCard[] {
-    const shownCard = useRunStatusPopupCard();
+    const shownCard = useShownChatTracking(useRunStatusPopupCard());
     const preview = useAtomValue(runStatusPopupPreviewAtom);
     const setPreview = useSetAtom(runStatusPopupPreviewAtom);
     const enabled = useAtomValue(runStatusPopupEnabledAtom);
@@ -219,7 +229,6 @@ export function useRunStatusStack(): StackCard[] {
     const shownSessionId = useAtomValue(shownSessionIdAtom);
     const background = useBackgroundCards(enabled && !preview);
     const parkedCard = useShownParkedCard(enabled && !preview && !shownCard);
-    useShownChatTracking(shownCard);
 
     return useMemo(() => {
         if (preview) {

@@ -11,11 +11,13 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { chatAccessGateAtom } from './chatAccess';
 import { addItemsToCurrentMessageItemsAtom, currentReaderAttachmentAtom } from './messageComposition';
 import { newThreadAtom } from './threads';
+import { threadNavigationSeqAtom } from './threadNavigation';
 import {
     isQuickPromptOpenAtom,
     isSidebarVisibleAtom,
     isThreadListViewAtom,
     quickPromptStateAtom,
+    selectedZoteroTabIdAtom,
     type QuickPromptMode,
     type QuickPromptState,
 } from './ui';
@@ -73,14 +75,17 @@ export const openQuickPromptAtom = atom(null, async (get, set) => {
         // No confirmation: a run in the chat being left goes on in its session
         // (it joins the stack behind the composer), and a hotkey must not
         // raise a modal.
-        await set(newThreadAtom, { preserveDraft: true });
+        const tab = get(selectedZoteroTabIdAtom);
+        const navigation = await set(newThreadAtom, { preserveDraft: true });
+        const current = () => navigation === get(threadNavigationSeqAtom) && tab === get(selectedZoteroTabIdAtom);
+        if (!current()) return;
         try {
             const annotations = await selectedReaderAnnotations(get(currentReaderAttachmentAtom));
-            if (annotations.length > 0) await set(addItemsToCurrentMessageItemsAtom, annotations);
+            if (current() && annotations.length > 0) await set(addItemsToCurrentMessageItemsAtom, annotations);
         } catch (error) {
             logger(`openQuickPromptAtom: could not attach the selected annotations: ${error}`, 1);
         }
-        set(quickPromptStateAtom, { mode: 'compose' });
+        if (current()) set(quickPromptStateAtom, { mode: 'compose' });
     })().finally(() => { openInFlight = null; });
     return openInFlight;
 });
