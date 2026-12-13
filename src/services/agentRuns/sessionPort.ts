@@ -23,7 +23,7 @@ import type { MessageAttachment } from '@beaver/agent-core/types/attachments/api
 import type { NotInstalled, WindowMessages } from './outgoingMessages';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
-import { isRunActive } from '@beaver/agent-core/agents/types';
+import { isRunActive, type AgentRun } from '@beaver/agent-core/agents/types';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import { copyIn } from './copyIn';
 import { jobWaitAtom } from './jobWait';
@@ -77,6 +77,8 @@ export interface SessionPort {
     sub(name: string, listener: () => void): () => void;
 
     // --- Queries -----------------------------------------------------------
+    /** Whether this session produced the snapshot by appending to existing response text. */
+    isTextAppend(run: AgentRun): boolean;
     /** Whether the session holds its chat's writer lease. */
     hasWriter(): boolean;
     /**
@@ -228,6 +230,7 @@ export function createSessionPort(session: RunSession, options: SessionPortOptio
         },
         sub: (name, listener) => store.sub(sessionAtomByName(name), listener),
 
+        isTextAppend: (run) => session.textAppends.has(run),
         hasWriter: () => !!currentWriter(session),
         isBusy: () => sessionBusy(session),
         writerSeq: () => session.writerSeq,

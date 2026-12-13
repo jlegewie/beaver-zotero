@@ -1466,7 +1466,16 @@ export function createWSCallbacks(
 
         onPartDelta: (event: WSPartDeltaEvent) => {
             session.streamActivity.noteActivity(event.run_id);
-            set(activeRunAtom, (prev) => prev ? updateRunWithPartDelta(prev, event) : prev);
+            set(activeRunAtom, (prev) => {
+                if (!prev) return prev;
+                const next = updateRunWithPartDelta(prev, event);
+                // A delta can also start a part. Show its first text at normal frame speed.
+                if (next !== prev && event.part_kind === 'text') {
+                    const part = prev.model_messages[event.message_index]?.parts[event.part_index];
+                    if (part?.part_kind === 'text' && part.content) session.textAppends.add(next);
+                }
+                return next;
+            });
         },
 
         onToolReturn: async (event: WSToolReturnEvent) => {
