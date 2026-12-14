@@ -33,19 +33,18 @@ interface ImportRowPdfProps {
     view: RowPdfView | null;
     fallback?: string;
     onRecheck?: () => void;
-    inBatch?: boolean;
     vpn: boolean;
     needsSignIn: boolean;
     onFetch: (view: Extract<RowPdfView, { kind: 'get' | 'retry' }>) => void;
 }
 
 /** One stable status line per paper. The action keeps its space even while unavailable. */
-export const ImportRowPdf: React.FC<ImportRowPdfProps> = ({ view, fallback, onRecheck, inBatch, vpn, needsSignIn, onFetch }) => {
+export const ImportRowPdf: React.FC<ImportRowPdfProps> = ({ view, fallback, onRecheck, vpn, needsSignIn, onFetch }) => {
     const [article, setArticle] = useState<{ state: 'opening' | 'failed' } | null>(null);
     const articleKey = view?.kind === 'article' ? `${view.paper.libraryId}-${view.paper.itemKey}-${view.label}` : null;
     useEffect(() => setArticle(null), [articleKey]);
     const { status, action: label, description } = rowPdfStatus(view, vpn, needsSignIn);
-    const action = onRecheck ? 'Check again' : inBatch ? undefined : label;
+    const action = onRecheck ? 'Check again' : label;
     const opening = view?.kind === 'article' && article?.state === 'opening';
     const text = !view && fallback ? fallback
         : opening ? 'Opening article…'
@@ -70,7 +69,7 @@ export const ImportRowPdf: React.FC<ImportRowPdfProps> = ({ view, fallback, onRe
         : view?.kind === 'open' ? CheckmarkCircleSolidIcon
         : onRecheck || view?.kind === 'article' || view?.kind === 'retry' ? AlertCircleIcon : PdfIcon;
     const actionIcon = action === 'Sign in' ? undefined : action === 'Try again' || onRecheck ? RepeatIcon
-        : action === 'Get PDF' ? DownloadIcon : ArrowUpRightIcon;
+        : action === 'Get PDF' || view?.kind === 'get' ? DownloadIcon : ArrowUpRightIcon;
     return (
         <div className="import-row-pdf" data-kind={view?.kind}>
             <Icon icon={statusIcon} aria-hidden="true" />

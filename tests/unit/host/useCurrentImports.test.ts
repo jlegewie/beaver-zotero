@@ -45,11 +45,11 @@ const observers = new Set<any>();
 let stopObserving: () => void;
 const getItem = vi.fn();
 const file = (id: number, attachmentContentType = 'application/pdf') => ({
-    id, key: 'FILE' + id, isAttachment: () => true, attachmentContentType,
+    id, fileExists: async () => true, key: 'FILE' + id, isAttachment: () => true, attachmentContentType,
 });
 const item = {
     key: ref.zotero_key, libraryID: 7, deleted: false, isRegularItem: () => true,
-    getAttachments: () => [], getBestAttachments: vi.fn(),
+    getField: () => '', getAttachments: () => [], getBestAttachments: vi.fn(),
 };
 
 async function mount(actions = [citation]) {
@@ -82,6 +82,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('Zotero', {
+        Utilities: { cleanDOI: () => false },
         Attachments: { LINK_MODE_LINKED_URL: 3 },
         Libraries: { userLibraryID: 7 },
         Items: { get: () => item, getByLibraryAndKeyAsync: getItem, loadDataTypes: vi.fn(), getAsync: vi.fn() },
@@ -323,6 +324,7 @@ describe('the current import card and run popup', () => {
         item.getBestAttachments.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
         await notify('refresh');
         expect(card.importedPdfs?.summary?.withPdf).toBe(1);
+        expect(card.importedPdfs?.byItem.get('1-CITED001')?.attachmentId).toBe(88);
         await act(async () => finish([]));
         expect(card.importedPdfs?.summary?.withPdf).toBe(0);
     });
@@ -376,5 +378,63 @@ describe('the current import card and run popup', () => {
         expectBoth('1 item unavailable', []);
         expect(card.unavailable.get('work')).toBe('In Zotero Trash');
         expect(card.items.size).toBe(0);
+    });
+});
+
+describe('opening attached files on this computer', () => {
+    const applied = { ...citation, status: 'applied', result_data: ref } as ItemCreatingAgentAction;
+    const missing = (id: number, stored: boolean) => ({
+        ...file(id), fileExists: async () => false, isStoredFileAttachment: () => stored, getFilePath: () => 'storage:file.pdf',
+    });
+    const pdf = () => card.importedPdfs?.byItem.get('1-CITED001');
+
+    it('rechecks the matched item after a citation lookup succeeded but a subsequent file check failed', async () => {
+        const lookup = vi.fn().mockRejectedValue(Error());
+        Zotero.Items.getByLibraryAndKeyAsync = lookup;
+        await mount([citation]);
+        expect(card.retryable.has(citation.id)).toBe(true);
+        lookup.mockResolvedValue(item);
+        item.getBestAttachments.mockResolvedValue([missing(1, false)]);
+        await act(async () => card.recheck(citation));
+        expect(pdf()?.problem).toBe('linked');
+        item.getBestAttachments.mockResolvedValue([file(1)]);
+        await act(async () => card.recheck(citation));
+        expect(pdf()?.attachmentId).toBe(1);
+    });
+
+    it('loads the attachment cache and keeps looking after an inaccessible path', async () => {
+        item.getBestAttachments.mockImplementation(async () => {
+            expect(Zotero.Items.getAsync).toHaveBeenCalled();
+            return [{ ...file(1), fileExists: async () => { throw Error(); } }, file(2)];
+        });
+        await mount([applied]);
+        expect(pdf()?.attachmentId).toBe(2);
+    });
+
+    it('leaves on-demand downloads to Zotero and prefers a locally available replacement', async () => {
+        const downloadFile = vi.fn();
+        Object.assign(Zotero, { Sync: { Storage: { Local: { getEnabledForLibrary: () => true } }, Runner: { downloadFile } } });
+        item.getBestAttachments.mockResolvedValue([missing(1, false), missing(2, true)]);
+        await mount([applied]);
+        expect(pdf()?.attachmentId).toBe(2);
+        item.getBestAttachments.mockResolvedValue([missing(2, true), file(3)]);
+        await notify();
+        expect(pdf()?.attachmentId).toBe(3);
+        expect(downloadFile).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('rechecks a missing file without treating it as a deleted attachment (stored %s)', async (stored) => {
+        item.getBestAttachments.mockResolvedValue([missing(1, stored)]);
+        await mount([applied]);
+        expect(pdf()?.problem).toBe(stored ? 'local' : 'linked');
+        expect(card.importedPdfs?.summary?.withPdf).toBe(1);
+        item.getBestAttachments.mockResolvedValue([file(1)]);
+        await act(async () => card.recheck(applied));
+        expect(pdf()?.attachmentId).toBe(1);
+        item.getBestAttachments.mockResolvedValue([]);
+        await notify();
+        expect(pdf()?.attachmentId).toBeUndefined();
+        expect(pdf()?.problem).toBeUndefined();
+        expect(card.importedPdfs?.summary?.withPdf).toBe(0);
     });
 });

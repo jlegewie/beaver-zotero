@@ -33,12 +33,12 @@ import AgentActionItemButtons from '../AgentActionItemButtons';
 import { DestinationBar, destinationLabel, destinationOf, type Destination } from '../ImportItemsPreview';
 import { RunArtifactCard, RunArtifactToggleButton } from '../reviewChanges/RunArtifactCard';
 import { importCardLine, paperPdfStates, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
-import type { PdfRecoveryCardData } from '../pdfRecovery/usePdfRecoveryCard';
+import { usePdfRecoveryCard, useRecoveryPapers } from '../pdfRecovery/usePdfRecoveryCard';
 import { CITATIONS_TOOLCALL_ID, importCardHeading, importStatus, rowPdfView, type RowPdfView } from './importCardRows';
 import { ImportLibraryPrompt } from './ImportLibraryPrompt';
 import { ImportPdfTray } from './ImportPdfTray';
 import { ImportRowPdf } from './ImportRowPdf';
-import { usePdfAttribution } from './usePdfAttribution';
+import { usePdfHistory } from './usePdfHistory';
 import { pdfStateKey, useCurrentImports } from './useCurrentImports';
 
 /**
@@ -110,7 +110,8 @@ const ImportRow: React.FC<ImportRowProps> = ({ action, reference, isBusy, librar
     const publication = reference.journal?.name || reference.venue || page?.site_name || page?.site;
     const authorYear = formatExternalAuthorYear(reference);
     const status = importStatus(action);
-    const batchPaper = inBatch && (pdf?.kind === 'get' || pdf?.kind === 'retry') ? pdf.paper : null;
+    // Keep an explicit retry in the menu when a previous attempt points to the article.
+    const batchPaper = inBatch && pdf?.kind === 'article' ? pdf.paper : null;
 
     return (
         <div className="import-card-item" onContextMenu={libraryItem ? (event) => openItemMenu(libraryItem, event) : undefined}>
@@ -155,7 +156,6 @@ const ImportRow: React.FC<ImportRowProps> = ({ action, reference, isBusy, librar
             <ImportRowPdf
                 view={pdf}
                 onRecheck={onRecheck}
-                inBatch={!!batchPaper}
                 fallback={!libraryItem && (status === 'pending' || status === 'failed') ? 'PDF not checked' : undefined}
                 vpn={vpn}
                 needsSignIn={needsSignIn}
@@ -199,8 +199,6 @@ interface ImportCardProps {
     cardKey: string;
     /** From `useImportActions`, in the card's order. */
     actions: ItemCreatingAgentAction[];
-    /** The PDFs a site's check kept from the imported items, and the job getting them. */
-    pdfRecovery: PdfRecoveryCardData | null;
 }
 
 /**
@@ -218,7 +216,7 @@ interface ImportCardProps {
  * sit under a Skipped heading at the end, one line each, and return to their
  * place when imported after all.
  */
-export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRecovery }) => {
+export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions }) => {
     // The actions an operation is writing, from this window or another one.
     const inFlight = useAtomValue(agentActionsInProgressAtom);
     const applyAgentActions = useSetAtom(applyAgentActionsAtom);
@@ -232,7 +230,8 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const toggle = () => setExpanded({ key: expansionKey, expanded: !expanded });
 
     const { counts, referenceFor, items, unavailable, checking, verifying, retryable, recheck, toDecide, failed, importedPdfs } = useCurrentImports(actions, true);
-    const attribution = usePdfAttribution(actions, expanded ? importedPdfs?.byItem : undefined);
+    const pdfRecovery = usePdfRecoveryCard(cardKey, useRecoveryPapers(actions, importedPdfs, { libraryProspects: true }));
+    const history = usePdfHistory(actions, expanded ? importedPdfs?.byItem : undefined, pdfRecovery?.libraryConfigId);
 
     // Only a pending legacy citation can adopt an existing item. The
     // session records it as linked so undo can never erase the user's copy.
@@ -409,6 +408,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                             const checkingItem = verifying.has(action.id);
                             const key = pdfStateKey(libraryItem);
                             const reference = referenceFor(action);
+                            const pdf = key ? importedPdfs?.byItem.get(key) : undefined;
                             return (
                                 <ImportRow
                                     key={action.id}
@@ -416,17 +416,19 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                                     reference={reference}
                                     libraryItem={libraryItem}
                                     unavailable={!!reason}
-                                    onRecheck={retryable.has(action.id) ? () => recheck(action) : undefined}
+                                    onRecheck={retryable.has(action.id) || pdf?.problem ? () => recheck(action) : undefined}
                                     // Every row waits while the card imports, so none is
                                     // decided under a batch still to reach it.
                                     isBusy={busy || checkingItem || inFlight.has(action.id)}
                                     inBatch={!!key && batch.has(key)}
                                     vpn={!!pdfRecovery?.vpn}
                                     needsSignIn={!!pdfRecovery?.needsSignIn}
-                                    pdf={reason ? { kind: 'status', label: reason, busy: checkingItem } : rowPdfView({
+                                    pdf={libraryItem && !pdf ? { kind: 'status', label: 'Checking PDF…', busy: true }
+                                        : reason ? { kind: 'status', label: reason, busy: checkingItem } : rowPdfView({
                                         recovery: key ? pdfStates.get(key) : undefined,
-                                        library: key ? importedPdfs?.byItem.get(key) : undefined,
-                                        retrievedThrough: attribution?.get(action.id),
+                                        library: pdf,
+                                        history: history?.get(action.id),
+                                        needsSignIn: pdfRecovery?.needsSignIn,
                                         onlineUrl: reference.open_access_url,
                                         libraryName,
                                     })}

@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { isImportItemAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
-import { logger } from '@beaver/agent-core/platform/logger';
-import { filterDocumentAttachments } from '../../../../../src/utils/attachmentFiles';
+import type { ImportedPdfsRead } from '../importCard/useImportedPdfs';
 import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { canOpenCheckWindow } from '../../../../../src/services/pdfRecovery/checkWindow';
 import {
@@ -11,13 +10,10 @@ import {
     type PdfRecoveryJobSnapshot,
     type PdfRecoverySiteCopy,
 } from '../../../../../src/services/pdfRecovery/service';
-import { mayRecoverOaStatus, recoverableImportCopies } from '../../../../../src/services/pdfRecovery/sites';
-import { itemDoi } from '../../../../../src/services/pdfRecovery/itemPage';
+import { recoverableImportCopies } from '../../../../../src/services/pdfRecovery/sites';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
 import { libraryAttemptEnded, LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
 import { useLibraryAccess } from './useLibraryAccess';
-import { getTasksForItem, subscribeToTasks } from '../../../../runtime/backgroundTasks';
-import { useItemsRevision } from '../importCard/useItemsRevision';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
 import { usePreference } from '../../../../hooks/usePreference';
@@ -53,6 +49,7 @@ export interface PdfRecoveryCardData {
     linkDisabled: boolean;
     vpn: boolean;
     needsSignIn: boolean;
+    libraryConfigId?: string;
 }
 
 const isLibraryPaper = (paper: { siteHost: string }) => paper.siteHost === LIBRARY_TARGET_ID;
@@ -127,32 +124,18 @@ function libraryAcceptsFiles(libraryId: number): boolean {
  * never does in a library Beaver may not write. Such an item is still
  * described: the import card shows what it has.
  */
-async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecoveryPaper[]> {
+function describePapers(candidates: RecoveryCandidate[], read: ImportedPdfsRead | null): PdfRecoveryPaper[] {
     const papers: PdfRecoveryPaper[] = [];
     for (const candidate of candidates) {
-        const libraryId = resolveLibraryRef({ library_ref: candidate.libraryRef, library_id: candidate.libraryId });
-        if (libraryId == null) continue;
-        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, candidate.itemKey);
-        if (!item || item.deleted || !item.isRegularItem()) continue;
-        const viaLibrary = candidate.siteHost === LIBRARY_TARGET_ID;
-        const checkedAt = Date.now();
-        await Zotero.Items.loadDataTypes([item], viaLibrary ? ['childItems', 'itemData'] : ['childItems']);
-        if (viaLibrary && !itemDoi(item)) continue;
-        const hasPdf = (await filterDocumentAttachments(item.getAttachments())).length > 0;
-        const fetching = getTasksForItem(libraryId, candidate.itemKey)
-            .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
+        const match = read?.presence.get(candidate.actionId);
+        if (!match || typeof match === 'string') continue;
+        const libraryId = match.ref.library_id;
+        const pdf = read?.byItem.get(`${libraryId}-${candidate.itemKey}`);
+        if (!pdf || pdf.problem || (isLibraryPaper(candidate) && !pdf.attachmentId && !pdf.hasDoi)) continue;
+        const hasPdf = pdf.attachmentId != null;
         papers.push({
-            actionId: candidate.actionId,
-            publisherHost: candidate.publisherHost,
-            libraryId,
-            itemKey: candidate.itemKey,
-            siteHost: candidate.siteHost,
-            pageUrl: candidate.pageUrl,
-            version: candidate.version,
-            fallbacks: candidate.fallbacks,
-            needsPdf: !hasPdf && !fetching && libraryAcceptsFiles(libraryId),
-            checkedAt,
-            hasPdf,
+            ...candidate, libraryId, hasPdf, checkedAt: pdf.checkedAt,
+            needsPdf: !hasPdf && !pdf.fetching && libraryAcceptsFiles(libraryId),
         });
     }
     return papers;
@@ -166,19 +149,20 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
 function withLibrary(papers: PdfRecoveryPaper[], library: LibraryAccessSnapshot): PdfRecoveryPaper[] {
     return papers.map((paper) => {
         // Without a connected library its papers are only prospects for connecting one: no attempts, no limit.
-        if (paper.siteHost !== LIBRARY_TARGET_ID || !library.connected) return paper;
+        if (paper.siteHost !== LIBRARY_TARGET_ID || !library.connected || paper.hasPdf) return paper;
         const key = `${paper.libraryId}-${paper.itemKey}`;
-        const recorded = library.outcomes[key];
+        const waiting = library.waiting.includes(key) || library.running === key;
+        const recorded = waiting ? undefined : library.outcomes[key];
         // The daily limit stops only a paper Beaver would otherwise get: not one in a library it may not write.
         const ended = libraryAttemptEnded(recorded, library.details[key]);
-        const limited = library.dailyLimitReached && paper.needsPdf && !ended;
+        const limited = paper.needsPdf && !waiting && library.dailyLimitReached && !ended;
         return {
             ...paper,
-            needsPdf: paper.needsPdf && !ended && !limited,
+            needsPdf: paper.needsPdf && !waiting && !ended && !limited,
             library: {
                 outcome: limited ? 'daily_limit' : recorded,
                 detail: library.details[key],
-                waiting: library.waiting.includes(key) || library.running === key,
+                waiting,
             },
         };
     });
@@ -197,69 +181,25 @@ function withLibrary(papers: PdfRecoveryPaper[], library: LibraryAccessSnapshot)
  */
 export function useRecoveryPapers(
     actions: AgentAction[],
+    read: ImportedPdfsRead | null,
     /**
      * Without a library connected, list the papers a library might give too,
      * for the import card's "Connect your library" line, until it is dismissed.
      */
     { libraryProspects = false }: { libraryProspects?: boolean } = {},
 ): PdfRecoveryPaper[] | null {
-    // A download that fails this session can make an import a candidate:
-    // re-derive when one of the answer's open-access imports finishes fetching,
-    // and once on subscribing, in case one finished before.
-    const [fetchesSettled, setFetchesSettled] = useState(0);
     const library = useLibraryAccess();
     // Read only by the import card, which shows the line.
     const [promptDismissed] = usePreference(() => libraryProspects && getPref('libraryAccessPromptDismissed') === true);
     // Library papers: through the connected library or the user's VPN, or as prospects for connecting one.
     const libraryConnected = library.connected || library.kind === 'vpn' || (libraryProspects && (!promptDismissed || library.connectOutcome === 'not_enabled'));
-    const watchedKeys = useMemo(() => new Set(actions.flatMap((action) => (
-        isImportItemAgentAction(action) && action.status === 'applied' && action.result_data?.zotero_key
-        && (libraryConnected || mayRecoverOaStatus(importOaStatus(action)))
-            ? [action.result_data.zotero_key]
-            : []
-    ))), [actions, libraryConnected]);
-    useEffect(() => {
-        if (watchedKeys.size === 0) return;
-        const unsubscribe = subscribeToTasks((task) => {
-            if (task.type === 'pdf_fetch' && task.itemKey && watchedKeys.has(task.itemKey)
-                && task.status !== 'pending' && task.status !== 'running') {
-                setFetchesSettled((value) => value + 1);
-            }
-        });
-        setFetchesSettled((value) => value + 1);
-        return unsubscribe;
-    }, [watchedKeys]);
-    const derived = useMemo(
-        () => (canOpenCheckWindow() ? recoveryCandidates(actions, blockedThisSession, libraryConnected) : []),
-        // `fetchesSettled`: re-read the session's blocked downloads when a fetch settles.
-        [actions, fetchesSettled, libraryConnected],
-    );
-    // Kept identical while nothing changed, so a settled fetch does not re-read the library.
-    const signature = JSON.stringify(derived);
-    const candidates = useMemo(() => derived, [signature]);
-    const [papers, setPapers] = useState<PdfRecoveryPaper[]>([]);
-    // A library leaving or rejoining the searchable scope changes which papers qualify.
-    const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
-    // Re-read the library when a candidate or one of its attachments changes,
-    // or a PDF download for a candidate settles.
-    const keys = useMemo(() => candidates.map((candidate) => candidate.itemKey), [candidates]);
-    const revision = useItemsRevision(keys);
-
-    useEffect(() => {
-        if (candidates.length === 0) {
-            setPapers([]);
-            return;
-        }
-        let cancelled = false;
-        describePapers(candidates)
-            .then((described) => { if (!cancelled) setPapers(described); })
-            .catch((error) => logger(`useRecoveryPapers: ${error}`, 2));
-        return () => { cancelled = true; };
-    }, [candidates, revision, searchableLibraryIds]);
-
-    // The library's queue and outcomes change often: they need no new look at Zotero.
-    const withAttempts = useMemo(() => withLibrary(papers, library), [papers, library]);
-    return candidates.length === 0 ? null : withAttempts;
+    const searchable = useAtomValue(searchableLibraryIdsAtom);
+    const papers = useMemo(() => {
+        if (!canOpenCheckWindow()) return null;
+        const candidates = recoveryCandidates(actions, blockedThisSession, libraryConnected);
+        return candidates.length ? describePapers(candidates, read) : null;
+    }, [actions, read, libraryConnected, searchable]);
+    return useMemo(() => papers && withLibrary(papers, library), [papers, library]);
 }
 
 /**
@@ -275,7 +215,7 @@ export function useRecoveryPapers(
 export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryPaper[] | null): PdfRecoveryCardData | null {
     const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
     const hasPapers = papers !== null;
-    const { name: libraryName, state: libraryState, connected, kind, connectOutcome } = useLibraryAccess();
+    const { name: libraryName, state: libraryState, connected, kind, connectOutcome, configId } = useLibraryAccess();
 
     // The job, from the plugin's published snapshots.
     useEffect(() => {
@@ -302,7 +242,8 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
         const model = pdfRecoveryCardModel(offered, job, library);
         return model || connectLibrary > 0 ? {
             cardKey: key, model, connectLibrary, libraryName: name,
-            linkDisabled: connectOutcome === 'not_enabled', vpn, needsSignIn: connected && libraryState !== 'live',
+            linkDisabled: connectOutcome === 'not_enabled', vpn, needsSignIn: connected && libraryState === 'needs_sign_in',
+            libraryConfigId: connected ? configId : undefined,
         } : null;
-    }, [key, papers, job, libraryName, libraryState, connected, kind, connectOutcome]);
+    }, [key, papers, job, libraryName, libraryState, connected, kind, connectOutcome, configId]);
 }

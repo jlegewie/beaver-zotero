@@ -159,9 +159,9 @@ function useCompletedDetails(runId: string | null): CompletedDetails {
     const artifactRows = useArtifactRows(runIds);
     const changesRows = useChangesRows(runIds);
     const importActions = useImportActions(runIds);
-    const { counts, checking } = useCurrentImports(importActions);
+    const { counts, checking, importedPdfs } = useCurrentImports(importActions, true);
     // The line under the collapsed import card, as the card works it out.
-    const pdfCard = usePdfRecoveryCard(chain[0]?.id, useRecoveryPapers(importActions, { libraryProspects: true }));
+    const pdfCard = usePdfRecoveryCard(chain[0]?.id, useRecoveryPapers(importActions, importedPdfs, { libraryProspects: true }));
     const importLine = importCardLine(pdfCard?.model ?? null, pdfCard?.connectLibrary ?? 0, pdfCard?.linkDisabled);
 
     return useMemo(() => {

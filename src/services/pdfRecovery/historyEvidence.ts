@@ -19,7 +19,7 @@ const temporary = new Set(['network_error', 'timeout', 'server_error', 'rate_lim
 export function pdfHistoryEvidence(paper: CurrentPaper, summary?: PdfFetchSummary) {
     const history = summary?.action_id === paper.id && summary.library_ref === paper.ref
         && summary.zotero_key === paper.item ? summary : undefined;
-    const saved = history?.saved_attachments.find(file => file.attachment_key === paper.key);
+    const saved = history?.saved_attachments.find(file => file?.attachment_key === paper.key);
     const attempt = history?.last_library_attempt;
     const sameRoute = !!paper.libraryConfigId && attempt?.library_config_id === paper.libraryConfigId;
     const tried = sameRoute && !attempt.skipped && attempt.outcome !== 'cancelled';
@@ -36,6 +36,9 @@ export function pdfHistoryEvidence(paper: CurrentPaper, summary?: PdfFetchSummar
             .some(value => value && temporary.has(value));
     return {
         known: !!history,
+        newRoute: !!newRoute,
+        // With no source identity, a library failure cannot describe the active route.
+        failure: !paper.session && !history?.saved_attachments.length && (!attempt || tried) ? failure : undefined,
         retrievedThrough: saved?.access_method === 'library' ? saved.library_name ?? undefined : undefined,
         tried: sameRoute ? tried : undefined,
         previous: paper.session ? undefined : prior,

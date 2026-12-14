@@ -45,7 +45,7 @@ async function render(row: ItemCreatingAgentAction, match: typeof MINE | null = 
     store.set(externalReferenceItemMappingAtom, { W123: match });
     store.set(setToolExpandedAtom, { key: 'imports:run-1', expanded: true });
     await act(async () => root.render(React.createElement(Provider, { store }, React.createElement(ImportCard, {
-        actions: [row], cardKey: 'run-1', pdfRecovery: null,
+        actions: [row], cardKey: 'run-1',
     }))));
 }
 
@@ -53,11 +53,13 @@ beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('Zotero', {
+        Utilities: { cleanDOI: () => false },
         Libraries: { userLibraryID: 1 },
+        Prefs: { get: () => false },
         Items: {
             getByLibraryAndKeyAsync: async () => ({
                 libraryID: 1, key: MINE.zotero_key, isRegularItem: () => true,
-                getAttachments: () => [], getBestAttachments: async () => [],
+                getField: () => '', getAttachments: () => [], getBestAttachments: async () => [],
             }),
             loadDataTypes: vi.fn(), getAsync: vi.fn(),
         },

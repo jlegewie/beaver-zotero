@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { agentActionsService, type PdfFetchSummary } from '@beaver/agent-core/transport/clients/agentActionsService';
 import type { ItemCreatingAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { pdfHistoryEvidence } from '../../../../../src/services/pdfRecovery/historyEvidence';
 import { PDF_FETCH_SAVED_EVENT } from '../../../../../src/services/pdfFetchHistory';
@@ -9,8 +9,8 @@ import { accountGenerationAtom, searchableLibraryIdsAtom } from '../../../../ato
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
 import type { ItemPdf } from './useImportedPdfs';
 
-/** Look up only the PDFs the expanded card can open. An attachment replacement invalidates its credit. */
-export function usePdfAttribution(actions: ItemCreatingAgentAction[], pdfs?: Map<string, ItemPdf>) {
+/** Read compact history only for the expanded card. Reinterpret it locally when the active library changes. */
+export function usePdfHistory(actions: ItemCreatingAgentAction[], pdfs?: Map<string, ItemPdf>, libraryConfigId?: string) {
     const generation = useAtomValue(accountGenerationAtom);
     const searchable = useAtomValue(searchableLibraryIdsAtom);
     const rows = actions.flatMap(action => {
@@ -19,18 +19,17 @@ export function usePdfAttribution(actions: ItemCreatingAgentAction[], pdfs?: Map
         const libraryId = resolveLibraryRef(result);
         if (!libraryId || !searchable.includes(libraryId)) return [];
         const ref = libraryRefForLibraryID(libraryId);
-        const key = pdfs.get(`${libraryId}-${result.zotero_key}`)?.attachmentKey;
-        return ref && key ? [{ id: action.id, libraryId, ref, item: result.zotero_key, key }] : [];
+        return ref ? [{ id: action.id, libraryId, ref, item: result.zotero_key }] : [];
     });
     const signature = JSON.stringify([generation, rows]);
     const stable = useMemo(() => rows, [signature]);
-    const [result, setResult] = useState<{ rows: typeof rows; names: Map<string, string> }>();
+    const [result, setResult] = useState<{ rows: typeof rows; history: Map<string, PdfFetchSummary> }>();
     useEffect(() => {
         if (!stable.length) return;
         let revision = 0;
         const refresh = async () => {
             const request = ++revision;
-            const names = new Map<string, string>();
+            const history = new Map<string, PdfFetchSummary>();
             for (let i = 0; i < stable.length; i += 100) {
                 const batch = stable.slice(i, i + 100);
                 const assertDispatch = () => {
@@ -44,11 +43,11 @@ export function usePdfAttribution(actions: ItemCreatingAgentAction[], pdfs?: Map
                 assertDispatch();
                 for (const row of batch) {
                     const summary = summaries.find(entry => entry.action_id === row.id);
-                    const { retrievedThrough } = pdfHistoryEvidence(row, summary);
-                    if (retrievedThrough) names.set(row.id, retrievedThrough);
+                    // Older responses lack a list of saved attachments.
+                    if (summary && Array.isArray(summary.saved_attachments)) history.set(row.id, summary);
                 }
             }
-            setResult({ rows: stable, names });
+            setResult({ rows: stable, history });
         };
         const read = () => { void refresh().catch(() => {}); };
         const runtime = tryGetWindowRuntime();
@@ -58,5 +57,16 @@ export function usePdfAttribution(actions: ItemCreatingAgentAction[], pdfs?: Map
         read();
         return () => { revision++; unsubscribe?.(); };
     }, [stable, generation]);
-    return result?.rows === stable ? result.names : undefined;
+    return useMemo(() => {
+        if (!pdfs || result?.rows !== stable) return;
+        const evidence = new Map<string, ReturnType<typeof pdfHistoryEvidence>>();
+        for (const row of stable) {
+            const pdf = pdfs.get(`${row.libraryId}-${row.item}`);
+            if (!pdf || pdf.problem) continue;
+            evidence.set(row.id, pdfHistoryEvidence({
+                ...row, key: pdf.attachmentKey ?? null, libraryConfigId, active: pdf.fetching,
+            }, result.history.get(row.id)));
+        }
+        return evidence;
+    }, [result, stable, pdfs, libraryConfigId]);
 }

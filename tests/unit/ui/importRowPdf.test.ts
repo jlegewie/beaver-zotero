@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { pdfHistoryEvidence } from '../../../src/services/pdfRecovery/historyEvidence';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImportRowPdf } from '../../../react/host/zotero/components/importCard/ImportRowPdf';
 import { ImportPdfTray } from '../../../react/host/zotero/components/importCard/ImportPdfTray';
 import { pdfRecoveryCardModel } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
@@ -147,15 +148,62 @@ it('keeps the same PDF area when a pending paper joins a group download', async 
     const control = button();
     expect(label.textContent).toBe('PDF not checked');
     await act(async () => root.render(React.createElement(ImportRowPdf, {
-        view: { kind: 'get', paper }, inBatch: true, vpn: false, needsSignIn: true, onFetch,
+        view: { kind: 'get', paper }, vpn: false, needsSignIn: true, onFetch,
     })));
     expect(status()).toBe(label);
     expect(label.textContent).toBe('Sign-in needed');
     expect(button()).toBe(control);
-    expect(control.disabled).toBe(true);
-    expect(control.style.visibility).toBe('hidden');
+    expect(control.disabled).toBe(false);
+    expect(control.textContent).toBe('Sign in');
     await render({ kind: 'open', attachmentId: 7 });
     expect(button()).toBe(control);
     expect(control.textContent).toBe('Open PDF');
     expect(control.disabled).toBe(false);
+});
+
+describe('expanded rows after reopening', () => {
+    const current = { id: 'a', ref: 'u', item: 'K', key: null, libraryConfigId: 'active', canRetry: true };
+    const summary = { action_id: 'a', library_ref: 'u', zotero_key: 'K', saved_attachments: [] };
+    const attempt = { library_config_id: 'active', outcome: 'no_pdf', detail: 'timed_out' };
+    const recovery = { paper, state: 'blocked', actionable: true } as const;
+
+    it.each([
+        [attempt, 'Request timed out', 'Try again'],
+        [{ ...attempt, detail: 'no_pdf_link' }, 'No PDF link found', 'Open article'],
+        [{ ...attempt, outcome: 'needs_check', detail: 'check_on_pdf_link' }, 'Site check needed', 'Get PDF'],
+        [{ ...attempt, library_config_id: 'previous' }, 'No PDF yet', 'Try MIT'],
+        [{ ...attempt, library_config_id: null }, 'No PDF yet', 'Get PDF'],
+        [{ ...attempt, skipped: true }, 'No PDF yet', 'Get PDF'],
+        [{ ...attempt, outcome: 'needs_sign_in', detail: null }, 'No PDF yet', 'Get PDF'],
+        [{ ...attempt, outcome: 'daily_limit', detail: null }, 'No PDF yet', 'Get PDF'],
+        [undefined, 'No PDF yet', 'Get PDF'],
+    ] as const)('uses the current route and ignores stale gates (%o)', async (last, reason, action) => {
+        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: last });
+        await render(rowPdfView({ recovery, history, libraryName: 'MIT' }));
+        expect([status().textContent, button().textContent]).toEqual([reason, action]);
+    });
+
+    it('names a long new library in the tooltip, and waits for explicit user action', async () => {
+        const libraryName = 'Massachusetts Institute of Technology';
+        const history = pdfHistoryEvidence(current, { ...summary, last_failure: { reason: 'no_pdf_found' } });
+        const view = rowPdfView({ recovery, history, libraryName });
+        onFetch.mockClear();
+        await render(view);
+        expect(onFetch).not.toHaveBeenCalled();
+        expect(button().textContent).toBe('Get PDF');
+        expect(button().title).toContain(libraryName);
+        await act(async () => button().click());
+        expect(onFetch).toHaveBeenCalledExactlyOnceWith(view);
+    });
+
+    it('lets a live sign-in, active download and a later save override a previous missing link', async () => {
+        const history = pdfHistoryEvidence(current, { ...summary, last_library_attempt: { ...attempt, detail: 'no_pdf_link' } });
+        await render(rowPdfView({ recovery, history, needsSignIn: true }), false, true);
+        expect(container.textContent).toBe('Sign-in neededSign in');
+        await render(rowPdfView({ recovery, history, library: { fetching: true } }));
+        expect(button().disabled).toBe(true);
+        await render(rowPdfView({ recovery, history, library: { fetching: false, attachmentId: 31 } }));
+        expect(container.textContent).toBe('PDF savedOpen PDF');
+        expect(status().title).toBe('PDF saved');
+    });
 });
