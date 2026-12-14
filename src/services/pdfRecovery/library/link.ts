@@ -20,6 +20,19 @@ export type LibraryLinkKind = 'openathens' | 'ezproxy' | 'saml';
 /** The kinds of library link Beaver can sign in with. */
 export const LIBRARY_LINK_KINDS: ReadonlySet<string> = new Set<LibraryLinkKind>(['openathens', 'ezproxy', 'saml']);
 
+/** The account stores a printable display name, never a link. */
+export function libraryName(input: string): string | null {
+    const name = input.trim().replace(/[^\S ]/gu, ' ');
+    return name && [...name].length <= 200 && !name.includes('://') && !/\p{C}/u.test(name) ? name : null;
+}
+
+/** Only a provider identifier can sync, never sign-in parameters or a session. */
+export function canSyncLink(prefix: string): boolean {
+    if ([...prefix].length > 4096) return false;
+    const provider = parseSamlLink(prefix);
+    return !provider || !/[@?#;=\\|\p{C}]/u.test(provider.entityId);
+}
+
 /** A university sign-in as saved: its identity provider's entityID and the hosts its sign-in starts on. */
 export interface SamlIdentityProvider {
     entityId: string;
@@ -102,7 +115,7 @@ function ezproxyPrefix(input: string): string | null {
     }
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
     const host = url.hostname.toLowerCase().replace(/\.$/, '');
-    if (!DOMAIN.test(host) || host.endsWith('openathens.net')) return null;
+    if (url.port === '0' || !DOMAIN.test(host) || host.endsWith('openathens.net')) return null;
     // `URL` drops a scheme's default port.
     const origin = `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}`;
     const path = url.pathname.replace(/\/+$/, '').toLowerCase();

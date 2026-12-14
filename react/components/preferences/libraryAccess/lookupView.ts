@@ -6,6 +6,8 @@
 import { isHttpUrl, webPageSiteName } from '@beaver/agent-core/identity/webPages';
 import {
     LIBRARY_LINK_KINDS,
+    canSyncLink,
+    libraryName,
     libraryLinkPlace,
     parseLibraryLink,
     parseSamlLink,
@@ -80,14 +82,14 @@ function signInChoice(candidate: LibraryLinkCandidate): SignInChoice | null {
     if (candidate.kind === 'saml') {
         if (typeof candidate.entity_id !== 'string' || !Array.isArray(candidate.sso_hosts)) return null;
         const prefix = samlLink({ entityId: candidate.entity_id, ssoHosts: candidate.sso_hosts.filter((host) => typeof host === 'string') });
-        if (!prefix) return null;
+        if (!prefix || !canSyncLink(prefix)) return null;
         const place = libraryLinkPlace(prefix);
-        const name = typeof candidate.display_name === 'string' && candidate.display_name.trim() || place;
+        const name = typeof candidate.display_name === 'string' && libraryName(candidate.display_name) || libraryName(place) || 'Your university';
         return { service: 'saml', prefix, name, place, verified: true, evidence: null };
     }
     if (typeof candidate.prefix !== 'string') return null;
     const parsed = parseLibraryLink(candidate.prefix);
-    if (!parsed.ok || parsed.kind !== candidate.kind) return null;
+    if (!parsed.ok || parsed.kind !== candidate.kind || !canSyncLink(parsed.prefix)) return null;
 
     let evidence = null;
     if (candidate.confirmed !== true) {
@@ -137,7 +139,7 @@ function institutionView(name: string | null, country: string | null, candidates
     }
     const institution = name?.trim() || null;
     if (!choices.length) return { kind: 'not_found', name: institution, country };
-    return { kind: 'found', name: institution ?? choices[0].name, country, choices };
+    return { kind: 'found', name: libraryName(institution ?? '') ?? choices[0].name, country, choices };
 }
 
 /** One of the institutions an ambiguous name could mean, as the user picked it. */

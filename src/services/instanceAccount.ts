@@ -1,7 +1,7 @@
 import { InstanceRealtime } from "./instanceRealtime";
 import { readCloudConsent, writeCloudConsent } from "./backgroundProcessing/cloudConsent";
 import { claimPreSyncThreads } from "./claimPreSyncThreads";
-import type { ExcludedLibrary } from "@beaver/agent-core/types/profile";
+import type { ExcludedLibrary, LibraryAccessSettings } from "@beaver/agent-core/types/profile";
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import type { SafeProfileWithPlan } from "@beaver/agent-core/types/profile";
 import type { ZoteroLibrary } from "@beaver/agent-core/types/zotero";
@@ -949,6 +949,31 @@ export class InstanceAccount {
             this.snapshot.generation,
         );
     }
+    /** Replace exactly the list the editor saw, including any other saved libraries. */
+    async updateLibraryAccess(settings: LibraryAccessSettings, generation: number): Promise<void> {
+        const { data, session } = this.snapshot;
+        if (this.disposed || generation !== this.snapshot.generation || !session ||
+            data?.library_access?.revision !== settings.revision) {
+            throw Object.assign(new Error("Library settings changed"), { status: 409 });
+        }
+        try {
+            const saved = await accountService.updateLibraryAccess(session.user.id, settings);
+            const current = this.snapshot.data;
+            if (this.disposed || generation !== this.snapshot.generation || !current ||
+                saved.revision !== settings.revision + 1 ||
+                (current.library_access && current.library_access.revision > saved.revision)) {
+                throw Object.assign(new Error("Library settings changed"), { status: 409 });
+            }
+            this.mutationRevision++;
+            current.library_access = copy(saved);
+            this.publish();
+        } catch (error) {
+            // A conflict or a lost reply can both mean the server has newer settings.
+            if (!this.disposed && generation === this.snapshot.generation) void this.refresh(true);
+            throw error;
+        }
+    }
+
     /** Invalidate any older read after a successful account mutation. */
     async invalidateProfile(): Promise<void> {
         const generation = this.getGeneration();

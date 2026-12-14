@@ -6,7 +6,7 @@
  * at a publisher without one has no link through the university.
  *
  * `entityId` is the IdP's SAML entityID, from federation metadata. A direct
- * link names it, so it never leaves the computer or appears in a log.
+ * link names it, so keep these links out of logs.
  *
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */

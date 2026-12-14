@@ -1,5 +1,19 @@
 import { ZoteroLibrary } from "./zotero";
 
+/** A portable access method. Only the device knows whether it has signed in. */
+export interface InstitutionLibrary {
+    id: string;
+    name: string;
+    kind: 'openathens' | 'ezproxy' | 'saml' | 'vpn';
+    prefix: string;
+}
+
+export interface LibraryAccessSettings {
+    revision: number;
+    /** In preference order, default first. */
+    libraries: InstitutionLibrary[];
+}
+
 export interface ExcludedLibrary {
     type: 'user' | 'group';
     group_id?: number | null;

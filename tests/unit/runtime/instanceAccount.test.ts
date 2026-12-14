@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
+    libraryAccess: vi.fn(),
     ocrConsent: vi.fn(),
     profile: vi.fn(),
     exclusion: vi.fn(),
@@ -11,6 +12,7 @@ vi.mock("@beaver/agent-core/transport/clients/accountService", () => ({
     accountService: {
         getProfileWithPlan: mocks.profile,
         updateExcludedLibraries: mocks.exclusion,
+        updateLibraryAccess: mocks.libraryAccess,
         updateOcrConsent: mocks.ocrConsent,
         updatePreference: mocks.preference,
     },
@@ -125,6 +127,40 @@ describe("instance account ownership", () => {
         event("INITIAL_SESSION", session());
         await account.refresh();
     };
+    it("does not let an earlier profile read replace a successful library edit", async () => {
+        const original = { revision: 0, libraries: [] };
+        const change = { ...original, libraries: [{ id: "one", kind: "vpn" as const, name: "East", prefix: "" }] };
+        mocks.profile.mockResolvedValue({ ...profile(), library_access: original });
+        await load();
+        const old = deferred<any>();
+        mocks.profile.mockReturnValueOnce(old.promise);
+        const reading = account.refresh();
+        const saved = { ...change, revision: 1 };
+        mocks.libraryAccess.mockResolvedValueOnce(saved);
+        await account.updateLibraryAccess(change, account.getGeneration());
+        expect(mocks.libraryAccess).toHaveBeenCalledWith("a", change);
+        old.resolve({ ...profile(), library_access: original });
+        await reading;
+        expect(account.getSnapshot().data?.library_access).toEqual(saved);
+        await expect(account.updateLibraryAccess(change, account.getGeneration())).rejects.toThrow();
+        expect(mocks.libraryAccess).toHaveBeenCalledOnce();
+    });
+
+    it("ignores a library save that returns after an account switch", async () => {
+        const original = { revision: 0, libraries: [] };
+        mocks.profile.mockResolvedValue({ ...profile(), library_access: original });
+        await load();
+        const pending = deferred<any>();
+        mocks.libraryAccess.mockReturnValueOnce(pending.promise);
+        const saving = account.updateLibraryAccess(original, account.getGeneration());
+        event("SIGNED_IN", session("b"));
+        mocks.profile.mockResolvedValue({ ...profile("b"), library_access: original });
+        await account.refresh();
+        pending.resolve({ ...original, revision: 1 });
+        await expect(saving).rejects.toThrow();
+        expect(account.getSnapshot().data?.library_access).toEqual(original);
+    });
+
     it("coalesces rejection verification and retains valid credentials", async () => {
         await load();
         const pending = deferred<any>();

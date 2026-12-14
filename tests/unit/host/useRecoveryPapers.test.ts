@@ -22,6 +22,19 @@ const mocks = vi.hoisted(() => ({
     pdfKeys: new Set<string>(),
 }));
 
+// A reopened library gets its method from the account and confirmation from this device.
+const library = { id: 'one', kind: 'saml', prefix: 'saml:idp.example.edu|urn:example:university', name: 'Example' };
+const userId = 'user-1';
+vi.mock('../../../src/utils/prefs', async (importOriginal) => {
+    const prefs = await importOriginal<typeof import('../../../src/utils/prefs')>();
+    return {
+        ...prefs,
+        getPref: (key: Parameters<typeof prefs.getPref>[0]) => key === 'libraryAccessConfirmation'
+            ? JSON.stringify([userId, library.id, library.kind, library.prefix, library.name])
+            : prefs.getPref(key),
+    };
+});
+
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/runtime/backgroundTasks', () => ({
     getTasksForItem: () => [],
@@ -121,6 +134,16 @@ beforeEach(() => {
         Beaver: {
             get libraryScopeInitialized() { return true; },
             get searchableLibraryIds() { return searchable; },
+            account: {
+                subscribe(listener: (snapshot: unknown) => void) {
+                    listener({
+                        generation: 1, session: { user: { id: userId } },
+                        data: { profile: { user_id: userId }, library_access: { revision: 1, libraries: [library] } },
+                    });
+                    return () => {};
+                },
+            },
+            runtime: { publish: vi.fn() },
             pdfRecovery: {
                 blockedHost: (libraryId: number, key: string) => blocked[`${libraryId}-${key}`],
                 job: () => null,
