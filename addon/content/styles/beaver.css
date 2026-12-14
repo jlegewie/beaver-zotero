@@ -8345,6 +8345,7 @@
 /* A settings card without the usual overflow clip: the suggestions open over
  * the rows below it. */
 .beaver-root .library-access-card {
+    overflow-wrap: anywhere;
     display: flex;
     flex-direction: column;
     border-radius: var(--beaver-radius-card);
@@ -8412,6 +8413,7 @@
     box-shadow: 0 0.375rem 0.75rem rgba(0, 0, 0, 0.15);
 }
 
+.beaver-root .library-access-body[hidden],
 .beaver-root .library-access-suggestions[hidden] {
     display: none;
 }
@@ -8493,10 +8495,14 @@
 }
 
 /* A library found by a lookup, or the one already set up. */
+.beaver-root .library-access-alternatives,
 .beaver-root .library-access-found {
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+
+.beaver-root .library-access-found {
     padding: 10px 12px;
     border-radius: var(--beaver-radius-md);
     background-color: var(--fill-senary);
@@ -8511,11 +8517,104 @@
     min-width: 0;
 }
 
+.beaver-root .library-access-submit {
+    flex-wrap: wrap;
+}
+
+.beaver-root .library-access-submit > [role="status"] {
+    flex: 1 1 230px;
+}
+
 .beaver-root .library-access-found-note {
     display: flex;
     flex-direction: column;
     gap: 2px;
     padding-inline-start: 38px;
+}
+
+.beaver-root .library-access-help {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    appearance: none;
+    padding: 3px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--fill-secondary);
+    cursor: help;
+}
+
+.beaver-root .library-access-help svg {
+    width: 16px;
+    height: 16px;
+}
+
+.beaver-root .library-access-options {
+    display: grid;
+    gap: 2px;
+}
+
+.beaver-root .library-access-option {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 9px;
+    border: 1px solid transparent;
+    border-radius: var(--beaver-radius-control);
+    cursor: pointer;
+}
+
+.beaver-root .library-access-option input {
+    align-self: flex-start;
+    font: inherit;
+    height: 1lh;
+    transform: translateY(1px);
+    margin: 0;
+    flex-shrink: 0;
+    accent-color: var(--accent-blue);
+}
+
+.beaver-root .library-access-option-title,
+.beaver-root .library-access-saved-line,
+.beaver-root .library-access-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+}
+
+.beaver-root .library-access-help:hover,
+.beaver-root .library-access-option:hover {
+    background: var(--fill-quinary);
+}
+
+.beaver-root .library-access-option:has(:checked) {
+    background: var(--tag-blue-quinary);
+    border-color: var(--tag-blue-tertiary);
+}
+
+.beaver-root .library-access-option:has(:disabled) {
+    cursor: default;
+}
+
+.beaver-root .library-access-option:has(:disabled:not(:checked)) {
+    background: transparent;
+}
+
+.beaver-root .library-access-change:focus-visible,
+.beaver-root .library-access-option:has(:focus-visible),
+.beaver-root .library-access-help:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 1px;
+}
+
+.beaver-root .library-access-recommended {
+    font-weight: 500;
+    color: var(--fill-primary);
+    background: var(--tag-blue-quarternary);
+    border-radius: var(--beaver-radius-control);
+    padding: 1px 6px;
 }
 
 /* A found link Beaver couldn't tie to the institution: its warning, and the confirmation Connect waits for. */
@@ -8574,13 +8673,50 @@
     height: 16px;
 }
 
+.beaver-root .library-access-saved-name {
+    flex: 1 1 160px;
+}
+
+.beaver-root .library-access-change {
+    appearance: none;
+    padding: 1px 0;
+    margin: 0;
+    font: inherit;
+    color: var(--accent-blue);
+    background: none;
+    border: none;
+    cursor: pointer;
+}
+
+.beaver-root .library-access-change:hover {
+    text-decoration: underline;
+}
+
+.beaver-root .library-access-saved + .library-access-body {
+    border-top: 1px solid var(--fill-quinary);
+}
+
+.beaver-root .library-access-actions {
+    margin-inline-start: auto;
+    justify-content: flex-end;
+}
+
 .beaver-root .library-access-saved {
+    flex-wrap: wrap;
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 10px;
     padding: 12px;
     min-width: 0;
+}
+
+.beaver-root .library-access-saved > .library-access-actions:has(.library-access-remove:only-child) {
+    align-self: flex-start;
+}
+
+.beaver-root .library-access-status {
+    font-weight: 500;
 }
 
 .beaver-root .library-access-saved-status {

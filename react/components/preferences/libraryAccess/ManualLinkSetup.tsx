@@ -13,14 +13,16 @@ function linkProblem(parsed: ParsedLibraryLink): string | null {
 }
 
 interface ManualLinkSetupProps {
+    open: boolean;
     disabled?: boolean;
     onConnect(prefix: string, name: string): void;
 }
 
-const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onConnect }) => {
+const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ open, disabled = false, onConnect }) => {
     const [link, setLink] = useState('');
     // Null until the user names it: the library is named from its link.
     const [nameOverride, setNameOverride] = useState<string | null>(null);
+    if (!open) return null;
     const parsed = parseLibraryLink(link);
     const problem = linkProblem(parsed);
     const name = nameOverride ?? (parsed.ok ? parsed.name : '');
@@ -56,7 +58,7 @@ const ManualLinkSetup: React.FC<ManualLinkSetupProps> = ({ disabled = false, onC
                 disabled={disabled}
                 className="library-access-input preference-input text-base"
             />
-            <div>
+            <div className="library-access-actions">
                 <Button
                     variant="outline"
                     disabled={disabled || !parsed.ok}

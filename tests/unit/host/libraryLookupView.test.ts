@@ -17,100 +17,61 @@ function response(overrides: Partial<LibraryLookupResponse>): LibraryLookupRespo
 }
 
 describe('lookupView', () => {
-    it('offers the first OpenAthens link of a found institution', () => {
-        expect(lookupView(response({
-            institution_name: 'Harvard University',
-            country: 'United States',
-            candidates: [OA('harvard.edu'), EZ('ezp.lib.harvard.edu')],
-        }))).toEqual({
-            kind: 'found',
-            name: 'Harvard University',
-            country: 'United States',
-            service: 'openathens',
-            prefix: 'https://go.openathens.net/redirector/harvard.edu?url=',
-            place: 'harvard.edu',
-            verified: true,
-            unconfirmedSite: null,
-            unconfirmedPage: null,
-            signIns: [],
-        });
+    function choices(...candidates: LibraryLookupResponse['candidates']) {
+        const view = lookupView(response({ institution_name: 'Example University', candidates }));
+        if (view.kind !== 'found') throw new Error('Expected sign-in choices');
+        return view.choices;
+    }
+
+    it('ranks all usable links and preserves server order for ties without mutating the response', () => {
+        const candidates = [
+            UNCONFIRMED('proxy.x.org', 'https://x.org/'), EZ('proxy.x.edu', false), EZ('z.x.edu'),
+            OA('x.edu', false), EZ('a.x.edu'), OA('lib.x.edu'), OA('x.org'),
+        ];
+        const view = lookupView(response({ institution_name: 'Example University', country: 'Canada', candidates }));
+        expect(view).toMatchObject({ kind: 'found', name: 'Example University', country: 'Canada' });
+        expect(view.kind === 'found' && view.choices.map((choice) => choice.place)).toEqual([
+            'lib.x.edu', 'x.org', 'z.x.edu', 'a.x.edu', 'x.edu', 'proxy.x.edu', 'proxy.x.org',
+        ]);
+        expect(candidates[0].confirmed).toBe(false);
     });
 
-    it('prefers OpenAthens among links equally checked, even when an EZproxy link comes first', () => {
-        const view = lookupView(response({ institution_name: 'X', candidates: [EZ('proxy.x.edu', false), OA('x.edu', false)] }));
-        expect(view).toMatchObject({ kind: 'found', service: 'openathens', place: 'x.edu', verified: false });
+    it('keeps distinct link formats, normalizes duplicates and takes the strongest attribution', () => {
+        const host = 'proxy.lib.umich.edu:2443';
+        const links = choices(
+            UNCONFIRMED(host, 'https://example.org/'),
+            EZ(host, false),
+            { ...EZ(host), prefix: 'https://PROXY.lib.umich.edu:2443/login?url=https://journal.example/' },
+            { ...EZ(host), prefix: 'https://proxy.lib.umich.edu:2443/login?qurl=' },
+        );
+        expect(links).toHaveLength(2);
+        expect(links[0]).toMatchObject({ service: 'ezproxy', place: host, verified: true, evidence: null, prefix: EZ(host).prefix });
+        expect(links[1].prefix).toBe('https://proxy.lib.umich.edu:2443/login?qurl=');
     });
 
-    it('prefers a checked EZproxy link to an unchecked OpenAthens one', () => {
-        const view = lookupView(response({ institution_name: 'X', candidates: [OA('x.edu', false), EZ('proxy.x.edu')] }));
-        expect(view).toMatchObject({ kind: 'found', service: 'ezproxy', place: 'proxy.x.edu', verified: true });
-    });
-
-    it("offers an EZproxy-only library, showing the proxy's host and port", () => {
-        expect(lookupView(response({ institution_name: 'University of Michigan', candidates: [{ ...EZ('proxy.lib.umich.edu:2443'), prefix: 'https://proxy.lib.umich.edu:2443/login?qurl=' }] })))
-            .toEqual({
-                kind: 'found',
-                name: 'University of Michigan',
-                country: null,
-                service: 'ezproxy',
-                prefix: 'https://proxy.lib.umich.edu:2443/login?qurl=',
-                place: 'proxy.lib.umich.edu:2443',
-                verified: true,
-                unconfirmedSite: null,
-                unconfirmedPage: null,
-                signIns: [],
-            });
-    });
-
-    it('offers an unconfirmed EZproxy link with the site of the page that named it', () => {
-        expect(lookupView(response({
-            institution_name: 'Salem Public Library',
-            candidates: [UNCONFIRMED('proxy7.noblenet.org', 'https://www.salempl.org/research/databases')],
-        }))).toEqual({
-            kind: 'found',
-            name: 'Salem Public Library',
-            country: null,
-            service: 'ezproxy',
-            prefix: 'https://proxy7.noblenet.org/login?url=',
-            place: 'proxy7.noblenet.org',
-            verified: true,
-            unconfirmedSite: 'salempl.org',
-            unconfirmedPage: 'https://www.salempl.org/research/databases',
-            signIns: [],
-        });
-    });
-
-    it('prefers a confirmed link to an unconfirmed one, whatever else ranks them', () => {
-        const view = lookupView(response({
-            institution_name: 'X',
-            candidates: [UNCONFIRMED('proxy.x.org', 'https://x.org/'), OA('x.org', false), EZ('ezp.x.org', false)],
-        }));
-        expect(view).toMatchObject({ kind: 'found', service: 'openathens', verified: false, unconfirmedSite: null });
-        expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy.x.org', 'https://x.org/'), EZ('ezp.x.org', false)] })))
-            .toMatchObject({ place: 'ezp.x.org', unconfirmedSite: null });
-    });
-
-    it('ranks unconfirmed links among themselves as before', () => {
-        const view = lookupView(response({
-            institution_name: 'X',
-            candidates: [UNCONFIRMED('a.x.org', 'https://x.org/', false), UNCONFIRMED('b.x.org', 'https://lib.x.org/')],
-        }));
-        expect(view).toMatchObject({ place: 'b.x.org', unconfirmedSite: 'lib.x.org' });
+    it('retains the source page only with its own unconfirmed link', () => {
+        const page = 'https://www.salempl.org/research/databases';
+        const [checked, first, second] = choices(
+            UNCONFIRMED('a.x.org', 'https://x.org/', false), UNCONFIRMED('proxy7.noblenet.org', page), OA('x.edu'),
+        );
+        expect(checked.evidence).toBeNull();
+        expect(first).toMatchObject({ place: 'proxy7.noblenet.org', evidence: { site: 'salempl.org', page } });
+        expect(second.evidence?.site).toBe('x.org');
     });
 
     it('skips an unconfirmed link without a web page that named it', () => {
         for (const page of [null, '', 'not a url', 'javascript:alert(1)', 'file:///etc/passwd']) {
             expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy.x.org', page)] })).kind).toBe('not_found');
         }
-        expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy.x.org', null), UNCONFIRMED('ezp.x.org', 'https://x.org/a')] })))
-            .toMatchObject({ place: 'ezp.x.org', unconfirmedSite: 'x.org' });
+        const valid = choices(UNCONFIRMED('proxy.x.org', null), UNCONFIRMED('ezp.x.org', 'https://x.org/a'));
+        expect(valid).toHaveLength(1);
+        expect(valid[0]).toMatchObject({ place: 'ezp.x.org', evidence: { site: 'x.org' } });
     });
 
     it('treats a link without an explicit confirmation as unconfirmed', () => {
         const { confirmed: _, ...unmarked } = EZ('proxy.x.org');
         expect(lookupView(response({ institution_name: 'X', candidates: [unmarked as any] })).kind).toBe('not_found');
-        expect(lookupView(response({ institution_name: 'X', candidates: [{ ...unmarked, evidence_url: 'https://x.org/' } as any] })))
-            .toMatchObject({ unconfirmedSite: 'x.org' });
+        expect(choices({ ...unmarked, evidence_url: 'https://x.org/' } as any)[0].evidence?.site).toBe('x.org');
     });
 
     it('skips a link whose kind is not what the backend says', () => {
@@ -145,7 +106,7 @@ describe('lookupView', () => {
         if (view.kind !== 'choose') return;
         expect(view.options.map((o) => {
             const option = optionView(o);
-            return [o.institution_name, option.kind, option.kind === 'found' ? option.unconfirmedSite : undefined];
+            return [o.institution_name, option.kind, option.kind === 'found' ? option.choices[0].evidence?.site ?? null : undefined];
         })).toEqual([
             ['Washington University in St. Louis', 'found', null],
             ['University of Washington', 'found', null],
@@ -173,23 +134,17 @@ describe('lookupView', () => {
         const HU = SAML('https://shib-idp.cms.hu-berlin.de/idp/shibboleth', ['shib-idp.cms.hu-berlin.de'], 'Humboldt-Universität zu Berlin');
         const MED = SAML('https://auth.medizin.uni-tuebingen.de', ['auth.medizin.uni-tuebingen.de'], 'University Hospital Tuebingen');
 
-        it('offers the institution\'s sign-ins in the backend\'s order, the first one picked', () => {
-            const view = lookupView(response({ institution_name: 'Humboldt-Universität zu Berlin', country: 'Germany', candidates: [HU, MED] }));
-            expect(view).toMatchObject({
-                kind: 'found',
-                service: 'saml',
-                name: 'Humboldt-Universität zu Berlin',
-                prefix: 'saml:shib-idp.cms.hu-berlin.de|https://shib-idp.cms.hu-berlin.de/idp/shibboleth',
-                place: 'shib-idp.cms.hu-berlin.de',
-            });
-            expect(view.kind === 'found' && view.signIns.map((choice) => choice.name)).toEqual(['Humboldt-Universität zu Berlin', 'University Hospital Tuebingen']);
-        });
-
-        it('prefers a checked link the institution owns, and a sign-in to anything else', () => {
-            expect(lookupView(response({ institution_name: 'X', candidates: [HU, OA('x.edu')] }))).toMatchObject({ service: 'openathens' });
-            expect(lookupView(response({ institution_name: 'X', candidates: [OA('x.edu', false), HU] }))).toMatchObject({ service: 'saml' });
-            expect(lookupView(response({ institution_name: 'X', candidates: [UNCONFIRMED('proxy7.noblenet.org', 'https://www.salempl.org/'), HU] })))
-                .toMatchObject({ service: 'saml' });
+        it('keeps distinct providers between verified links and unchecked ones, even with a shared sign-in host', () => {
+            const shared = SAML('urn:other', HU.sso_hosts, 'Other account');
+            const result = choices(
+                HU, MED, shared, { ...HU }, { ...HU, entity_id: null }, OA('x.edu'), EZ('proxy.x.edu'),
+                OA('a.x.edu', false), UNCONFIRMED('proxy.x.org', 'https://x.org/'),
+            );
+            expect(result.map((choice) => choice.service)).toEqual([
+                'openathens', 'ezproxy', 'saml', 'saml', 'saml', 'openathens', 'ezproxy',
+            ]);
+            expect(result.slice(2, 5).map((choice) => choice.name)).toEqual([HU.display_name, MED.display_name, shared.display_name]);
+            expect(result[2].prefix).toBe('saml:shib-idp.cms.hu-berlin.de|https://shib-idp.cms.hu-berlin.de/idp/shibboleth');
         });
 
         it('skips a sign-in it can\'t store', () => {
