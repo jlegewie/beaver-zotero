@@ -66,7 +66,7 @@ export function useCurrentImports(actions: ItemCreatingAgentAction[], includePdf
             const sourceId = citations.get(action.id)?.source_id;
             const match = sourceId ? matches.get(sourceId) : undefined;
             const exact = importedPdfs?.presence.get(action.id);
-            if (sourceId ? match?.status === 'failed' : exact === 'unknown') {
+            if (match?.status === 'failed' || exact === 'unknown' || (sourceId && typeof exact === 'string')) {
                 unavailable.set(action.id, 'Couldn’t verify in Zotero');
                 retryable.add(action.id);
             } else if (sourceId) {
@@ -86,7 +86,7 @@ export function useCurrentImports(actions: ItemCreatingAgentAction[], includePdf
         const failed = actions.filter((action) => importStatus(action) === 'failed');
         const recheck = (action: ItemCreatingAgentAction) => {
             const record = citations.get(action.id);
-            if (record) void retry([record]);
+            if (record?.source_id && matches.get(record.source_id)?.status === 'failed') void retry([record]);
             else refresh((value) => value + 1);
         };
         return { counts, referenceFor, items, unavailable, checking: verifying.size > 0, verifying,

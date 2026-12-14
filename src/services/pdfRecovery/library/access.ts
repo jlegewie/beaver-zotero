@@ -321,6 +321,7 @@ export class LibraryAccess {
         const config = this.deps.config();
         const limitReached = this.dailyLimitReached();
         return {
+            configId: this.settings?.activeId,
             connected: !this.disposed && !!config?.confirmed,
             name: config?.name ?? null,
             kind: config?.kind ?? null,

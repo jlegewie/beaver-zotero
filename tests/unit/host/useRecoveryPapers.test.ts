@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { paperPdfStates, type PdfRecoveryPaper } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 import { ImportRowPdf } from '../../../react/host/zotero/components/importCard/ImportRowPdf';
-import { usePdfAttribution } from '../../../react/host/zotero/components/importCard/usePdfAttribution';
+import { useImportedPdfs } from '../../../react/host/zotero/components/importCard/useImportedPdfs';
+import { usePdfHistory } from '../../../react/host/zotero/components/importCard/usePdfHistory';
 import { rowPdfView } from '../../../react/host/zotero/components/importCard/importCardRows';
 import { createLibraryAccess } from '../../../src/services/pdfRecovery/library/zotero';
 import { LIBRARY_DAILY_LIMIT } from '../../../src/services/pdfRecovery/library/types';
@@ -71,6 +72,7 @@ const item = (key: string) => ({
     deleted: false,
     isRegularItem: () => true,
     getAttachments: () => (mocks.pdfKeys.has(key) ? [key] : []),
+    getBestAttachments: async () => mocks.pdfKeys.has(key) ? [await Zotero.Items.getAsync(key as any)] : [],
     getDisplayTitle: () => `Paper ${key}`,
     getField: (field: string) => field === 'DOI' ? '10.8123/unknown' : '',
     loadDataType: async () => {},
@@ -86,14 +88,18 @@ function importAction(key: string, libraryId: number, overrides: Record<string, 
     } as unknown as AgentAction;
 }
 
+function useRead(actions: AgentAction[]) {
+    return useImportedPdfs(new Map(actions.map(action => [action.id, (action as any).result_data])), true);
+}
+
 const Harness: React.FC<{ actions: AgentAction[] }> = ({ actions }) => {
-    latest = useRecoveryPapers(actions);
+    latest = useRecoveryPapers(actions, useRead(actions));
     return null;
 };
 
 /** The import card's use: prospects for connecting a library included. */
 const CardHarness: React.FC<{ actions: AgentAction[] }> = ({ actions }) => {
-    card = usePdfRecoveryCard('run-1', useRecoveryPapers(actions, { libraryProspects: true }));
+    card = usePdfRecoveryCard('run-1', useRecoveryPapers(actions, useRead(actions), { libraryProspects: true }));
     return null;
 };
 
@@ -157,6 +163,7 @@ beforeEach(() => {
             getByLibraryAndKeyAsync: async (_libraryId: number, key: string) => item(key),
             loadDataTypes: async () => {},
             getAsync: async (key: string) => ({
+                id: 33, fileExists: async () => true,
                 isAttachment: () => true, attachmentContentType: key === 'EPUB2222' ? 'application/epub+zip' : 'application/pdf',
             }),
             get: () => false,
@@ -275,6 +282,36 @@ describe('useRecoveryPapers', () => {
         expect(card?.model?.fetch).toBeUndefined();
     });
 
+    it('withdraws the entire download offer on an inconclusive refresh until a recheck succeeds', async () => {
+        libraryAccess = { snapshot: () => snapshot({}) };
+        const actions = [closedImport('AAAA1111')];
+        await renderCard(actions);
+        expect(card?.model?.fetch).toHaveLength(1);
+        const lookup = vi.spyOn(Zotero.Items, 'getByLibraryAndKeyAsync');
+        lookup.mockResolvedValueOnce({ ...item('AAAA1111'), getBestAttachments: async () => { throw Error(); } } as any);
+        await fetchSettles('AAAA1111');
+        expect(card).toBeNull();
+        await fetchSettles('AAAA1111');
+        expect(card?.model?.fetch).toHaveLength(1);
+    });
+
+    it('retains the article link in a read-only library without offering another download', async () => {
+        filesEditable = false;
+        libraryAccess = { snapshot: () => snapshot({
+            outcomes: { '1-AAAA1111': 'no_pdf' }, details: { '1-AAAA1111': 'no_pdf_link' },
+        }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card?.model?.fetch).toBeUndefined();
+        expect(paperPdfStates(card!.model).get('1-AAAA1111')?.state).toBe('library_ended');
+    });
+
+    it('keeps a queued library attempt out of both download controls even after an earlier failure', async () => {
+        libraryAccess = { snapshot: () => snapshot({ waiting: ['1-AAAA1111'], outcomes: { '1-AAAA1111': 'no_pdf' } }) };
+        await renderCard([closedImport('AAAA1111')]);
+        expect(card?.model?.fetch).toBeUndefined();
+        expect(paperPdfStates(card!.model).get('1-AAAA1111')?.state).toBe('library_waiting');
+    });
+
     it('offers papers through a VPN instead of the line about connecting a library', async () => {
         libraryAccess = { snapshot: () => snapshot({ connected: false, kind: 'vpn', name: 'Example University', state: 'unknown' }) };
         await renderCard([closedImport('AAAA1111')]);
@@ -346,9 +383,9 @@ it('credits only the exact saved PDF on reopening and keeps Open PDF when attrib
     mocks.summaries.mockResolvedValue({ summaries: [summary, { ...summary, library_ref: 'g2' }] });
     function Row({ attachmentKey }: { attachmentKey: string }) {
         const pdf = { attachmentId: 33, attachmentKey, fetching: false };
-        const names = usePdfAttribution([action as any], new Map([['1-AAAAAAAA', pdf]]));
+        const names = usePdfHistory([action as any], new Map([['1-AAAAAAAA', pdf]]));
         return React.createElement(ImportRowPdf, {
-            view: rowPdfView({ library: pdf, retrievedThrough: names?.get(action.id) }),
+            view: rowPdfView({ library: pdf, history: names?.get(action.id) }),
             vpn: false, needsSignIn: false, onFetch: vi.fn(),
         });
     }
@@ -361,6 +398,11 @@ it('credits only the exact saved PDF on reopening and keeps Open PDF when attrib
     expect(await renderRow('CCCCCCCC')).toBe('PDF saved');
     await act(async () => root!.render(null));
     expect(await renderRow('BBBBBBBB')).toBe('Beaver retrieved the PDF through Example University');
+    mocks.summaries.mockResolvedValueOnce({ summaries: [{
+        action_id: action.id, library_ref: 'u', zotero_key: 'AAAAAAAA', attachment_key: 'BBBBBBBB', library_name: 'Example',
+    }] });
+    await act(async () => root!.render(null));
+    expect(await renderRow('BBBBBBBB')).toBe('PDF saved');
     mocks.summaries.mockRejectedValueOnce(new Error('older server'));
     await act(async () => root!.render(null));
     expect(await renderRow('BBBBBBBB')).toBe('PDF saved');

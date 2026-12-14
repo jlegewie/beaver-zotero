@@ -11,6 +11,7 @@ import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/libra
 import { lastText } from '../../../../../src/services/pdfRecovery/library/panelView';
 import { LIBRARY_FALLBACK_NAME } from '../../../../../src/services/pdfRecovery/library/types';
 import { paperNeedsSignIn, type PaperPdfState, type PdfRecoveryPaper } from '../pdfRecovery/pdfRecoveryCardModel';
+import type { pdfHistoryEvidence } from '../../../../../src/services/pdfRecovery/historyEvidence';
 import type { ItemPdf } from './useImportedPdfs';
 
 /** Tool-call id of the imports an answer offers for the works it cited. */
@@ -255,10 +256,10 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, checkin
 export type RowPdfView =
     | { kind: 'open'; attachmentId: number; retrievedThrough?: string }
     | { kind: 'online'; url: string }
-    | { kind: 'get'; paper: PdfRecoveryPaper; tooltip?: string }
-    | { kind: 'retry'; paper: PdfRecoveryPaper }
+    | { kind: 'get'; paper: PdfRecoveryPaper; tooltip?: string; action?: string; label?: string }
+    | { kind: 'retry'; paper: PdfRecoveryPaper; label?: string }
     /** The library gave no PDF: why, as the library's window says it, and the paper's article through the library. */
-    | { kind: 'article'; paper: PdfRecoveryPaper; label: string }
+    | { kind: 'article'; paper: PdfRecoveryPaper; label: string; status?: string }
     | { kind: 'status'; label: string; busy?: boolean };
 
 /**
@@ -268,18 +269,25 @@ export type RowPdfView =
  * library, the work links to its open-access copy, if it has one; an item in
  * the library with neither says "No PDF". Null: nothing to show.
  */
-export function rowPdfView({ recovery, library, onlineUrl, retrievedThrough, libraryName = LIBRARY_FALLBACK_NAME }: {
+export function rowPdfView({ recovery, library, onlineUrl, history, needsSignIn, libraryName = LIBRARY_FALLBACK_NAME }: {
     /** The paper's state in the PDF recovery, if a site's check stopped it or the library may have it. */
     recovery?: PaperPdfState;
     /** The item's PDF, when the item is in the library. */
     library?: ItemPdf;
-    retrievedThrough?: string;
+    history?: ReturnType<typeof pdfHistoryEvidence>;
+    needsSignIn?: boolean;
     /** The work's open-access PDF online. */
     onlineUrl?: string | null;
     /** The connected library's name. */
     libraryName?: string;
 }): RowPdfView | null {
-    if (library?.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId, retrievedThrough };
+    if (library?.problem) {
+        const label = library.problem === 'unknown' ? 'Couldn’t check PDF'
+            : library.problem === 'linked' ? 'Linked file missing' : 'File not on this device';
+        return { kind: 'status', label };
+    }
+    if (library?.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId, retrievedThrough: history?.retrievedThrough };
+    if (library?.fetching) return { kind: 'status', label: 'Getting PDF…', busy: true };
     switch (recovery?.state) {
         case 'added':
             // Keep the current progress label until Zotero's attachment refresh arrives.
@@ -294,18 +302,46 @@ export function rowPdfView({ recovery, library, onlineUrl, retrievedThrough, lib
         case 'library_ended':
             return { kind: 'article', paper: recovery.paper, label: libraryEndedText(recovery.paper, libraryName) };
         case 'blocked':
-            if (recovery.actionable) {
-                const viaLibrary = recovery.paper.library ? { tooltip: `Get the PDF through ${libraryName}` } : {};
-                return { kind: 'get', paper: recovery.paper, ...viaLibrary };
+        case 'failed': {
+            if (!recovery.actionable) break;
+            const { paper } = recovery;
+            const previous = history?.previous;
+            if (paper.library && !paper.library.outcome && !needsSignIn) {
+                const tooltip = `Get the PDF through ${libraryName}`;
+                if (history?.newRoute) {
+                    const action = /^[a-z0-9 ]{1,6}$/i.test(libraryName) ? `Try ${libraryName}` : 'Get PDF';
+                    return { kind: 'get', paper, tooltip, action };
+                }
+                if (previous?.detail === 'no_pdf_link') {
+                    return { kind: 'article', paper, status: 'No PDF link found', label: 'Beaver couldn’t find a PDF link on the article page.' };
+                }
+                if (previous?.outcome === 'needs_check') {
+                    return { kind: 'get', paper, tooltip, label: 'Site check needed' };
+                }
+                const label = failureText(previous?.detail ?? previous?.outcome) ?? failureText(history?.failure?.reason);
+                if (label) return { kind: 'retry', paper, label };
             }
-            break;
-        case 'failed':
-            if (recovery.actionable) return { kind: 'retry', paper: recovery.paper };
-            break;
+            if (recovery.state === 'failed') return { kind: 'retry', paper };
+            const viaLibrary = paper.library ? { tooltip: `Get the PDF through ${libraryName}` } : {};
+            return { kind: 'get', paper, ...viaLibrary };
+        }
     }
-    if (library?.fetching) return { kind: 'status', label: 'Getting PDF…', busy: true };
     if (onlineUrl) return { kind: 'online', url: onlineUrl };
-    return library ? { kind: 'status', label: 'No PDF' } : null;
+    return library ? { kind: 'status', label: failureText(history?.failure?.reason) ?? 'No PDF' } : null;
+}
+
+function failureText(reason?: string | null): string | undefined {
+    switch (reason) {
+        case 'timeout':
+        case 'pdf_link_no_answer':
+        case 'timed_out': return 'Request timed out';
+        case 'network_error': return 'Connection failed';
+        case 'server_error':
+        case 'load_stalled':
+        case 'page_not_loaded': return 'Page failed to load';
+        case 'not_saved': return 'Couldn’t save PDF';
+        case 'doi_lookup_failed': return 'DOI lookup failed';
+    }
 }
 
 /**
@@ -315,6 +351,7 @@ export function rowPdfView({ recovery, library, onlineUrl, retrievedThrough, lib
  */
 function libraryEndedText(paper: PdfRecoveryPaper, libraryName: string): string {
     const outcome = paper.library?.outcome;
+    if (paper.library?.detail === 'not_provided' && outcome !== 'daily_limit') return `The link through ${libraryName} didn’t reach the publisher`;
     if (!outcome || (outcome === 'no_pdf' && !paper.library?.detail)) return `Couldn't get the PDF through ${libraryName}`;
     return lastText(outcome, paper.library?.detail, libraryName).replace(/\.$/, '');
 }
@@ -331,22 +368,16 @@ function libraryReason(paper: PdfRecoveryPaper): string {
     }
     switch (attempt?.detail) {
         case 'no_direct_link': return 'No university sign-in link';
-        case 'doi_lookup_failed': return 'DOI lookup failed';
-        case 'not_provided': return 'Not offered by library';
+        case 'not_provided': return 'Library link failed';
         case 'no_pdf_link': return 'No PDF link found';
         case 'not_article': return 'Article not found';
         case 'check_site':
         case 'check_not_cleared':
         case 'check_on_pdf_link': return 'Site check blocked PDF';
         case 'consent_page': return 'Consent required';
-        case 'load_stalled':
-        case 'page_not_loaded': return 'Page failed to load';
-        case 'pdf_link_no_answer':
-        case 'timed_out': return 'Request timed out';
-        case 'not_saved': return 'Couldn’t save PDF';
         case 'pdf_link_refused':
         case 'pdf_link_not_pdf': return 'Publisher sent no PDF';
-        default: return 'No PDF from library';
+        default: return failureText(attempt?.detail) ?? 'No PDF from library';
     }
 }
 
@@ -363,7 +394,7 @@ export function rowPdfStatus(
         };
         case 'online': return { status: 'Available online', action: 'Open online', description: 'Open PDF online' };
         case 'status': return { status: view.label };
-        case 'article': return { status: libraryReason(view.paper), action: 'Open article', description: view.label };
+        case 'article': return { status: view.status ?? libraryReason(view.paper), action: 'Open article', description: view.label };
         case 'get':
         case 'retry': {
             const { paper } = view;
@@ -373,8 +404,11 @@ export function rowPdfStatus(
                 if (paper.library?.outcome === 'no_pdf') return { status: libraryReason(paper), action: 'Try again' };
                 if (paper.library?.outcome === 'needs_check') return { status: libraryReason(paper), action: 'Get PDF' };
             }
-            return view.kind === 'retry' ? { status: 'No PDF yet', action: 'Try again' }
-                : { status: paper.library ? 'No PDF yet' : 'Site check needed', action: 'Get PDF', description: view.tooltip };
+            if (view.kind === 'retry') return { status: view.label ?? 'No PDF yet', action: 'Try again' };
+            return {
+                status: view.label ?? (paper.library ? 'No PDF yet' : 'Site check needed'),
+                action: view.action ?? 'Get PDF', description: view.tooltip,
+            };
         }
     }
 }

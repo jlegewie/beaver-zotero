@@ -139,8 +139,8 @@ export function pdfRecoveryCardModel(
     const items = (job?.items ?? []).filter((item) => {
         if (running) return true;
         const paper = byKey.get(refKey(item));
-        // Offer a deleted PDF again, but never act on a read that predates the save.
-        if (item.state === 'added') return !paper?.needsPdf || (paper.checkedAt ?? 0) < (item.addedAt ?? 0);
+        // Only a check started strictly after the save can confirm a deletion.
+        if (item.state === 'added') return !paper?.needsPdf || (item.addedAt != null && (paper.checkedAt ?? 0) <= item.addedAt);
         return !isLibraryPaper(item) || !!paper;
     });
     const rows = items.map((item): PdfRecoveryPaperRow => {
@@ -201,7 +201,7 @@ export function pdfRecoveryCardModel(
         ? `To protect your access, Beaver paused library PDF downloads after ${LIBRARY_DAILY_LIMIT} attempts today. Open articles in your browser or retry tomorrow.`
         : undefined;
     const needsSignIn = (batch: PdfRecoveryPaper[]) => !library.vpn && batch.every(isLibraryPaper)
-        && batch.some((paper) => paperNeedsSignIn(paper, library.state !== 'live'));
+        && batch.some((paper) => paperNeedsSignIn(paper, library.state === 'needs_sign_in'));
     // A failed paper the card can no longer get (attached by hand since, or
     // its library excluded) is not counted or fetched.
     const retryable = failed.filter((row) => row.paper.needsPdf).map((row) => row.paper);

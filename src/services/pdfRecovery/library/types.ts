@@ -145,6 +145,8 @@ export interface LibrarySession {
 }
 
 export interface LibraryAccessSnapshot {
+    /** Identity of the selected access method, independent of its display name. */
+    configId?: string;
     /** A library link is saved and its sign-in was confirmed once (Zotero 9 and later only). */
     connected: boolean;
     /** The library's name, as the user set it. */

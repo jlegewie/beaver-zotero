@@ -1,7 +1,5 @@
 import React from 'react';
-import { useAtomValue } from 'jotai';
 import { AgentRun } from '@beaver/agent-core/agents/types';
-import { agentActionsForRunsAtom } from '../../../agents/agentActions';
 import ArtifactsList from './reviewChanges/ArtifactsList';
 import ChangesCard from './reviewChanges/ChangesCard';
 import { useArtifactRows, useChangesRows, useEditedNoteArtifacts } from './reviewChanges/useRunActionRows';
@@ -9,7 +7,6 @@ import { useTableArtifactRows } from './reviewChanges/useTableArtifactRows';
 import { toolCallOrder } from './reviewChanges/runArtifacts';
 import ImportCard from './importCard/ImportCard';
 import { useImportActions } from './importCard/useImportActions';
-import { usePdfRecoveryCard, useRecoveryPapers } from './pdfRecovery/usePdfRecoveryCard';
 
 interface AgentActionsReviewProps {
     /** The one or more runs that make up a single answer. */
@@ -30,9 +27,6 @@ interface AgentActionsReviewProps {
  */
 export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) => {
     const runIds = React.useMemo(() => runs.map((run) => run.id), [runs]);
-    // Scoped to these runs: an action written elsewhere in the thread leaves
-    // this answer's review block alone.
-    const actionsByRun = useAtomValue(React.useMemo(() => agentActionsForRunsAtom(runIds), [runIds]));
     const changesRows = useChangesRows(runIds);
     const artifactRows = useArtifactRows(runIds);
     // The order the answer made its tool calls in, for the artifact cards.
@@ -43,8 +37,6 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
     const lastRun = runs[runs.length - 1];
     // Keyed by the first run: a continued answer keeps its card and its PDF job.
     const cardKey = runs[0]?.id;
-    const answerActions = React.useMemo(() => actionsByRun.flat(), [actionsByRun]);
-    const pdfRecovery = usePdfRecoveryCard(cardKey, useRecoveryPapers(answerActions, { libraryProspects: true }));
 
     // Don't show during streaming
     if (!lastRun || lastRun.status === 'in_progress') {
@@ -74,7 +66,7 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
                 opened, and the answer above it has just finished describing it. */}
             <ArtifactsList rows={artifactRows} tableRows={tableRows} editedNotes={editedNotes} order={order} />
             {importActions.length > 0 && cardKey && (
-                <ImportCard cardKey={cardKey} actions={importActions} pdfRecovery={pdfRecovery} />
+                <ImportCard cardKey={cardKey} actions={importActions} />
             )}
             {showChangesCard && <ChangesCard runId={lastRun.id} rows={changesRows} />}
         </div>

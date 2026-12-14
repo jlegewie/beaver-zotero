@@ -131,6 +131,7 @@ describe('pdfRecoveryCardModel', () => {
         finished.items[0].addedAt = 20;
         const missing = { ...paper('A'), actionId: 'import-a' };
         expect(pdfRecoveryCardModel([{ ...missing, checkedAt: 10 }], finished)?.state).toBe('done');
+        expect(pdfRecoveryCardModel([{ ...missing, checkedAt: 20 }], finished)?.state).toBe('done');
         const current = { ...missing, checkedAt: 30 };
         expect(pdfRecoveryCardModel([current], finished)).toMatchObject({ state: 'offer', fetch: [current] });
         expect(pdfRecoveryCardModel([{ ...current, needsPdf: false }], finished)?.state).toBe('done');
@@ -335,7 +336,7 @@ describe("the card's library papers", () => {
         expect(pdfRecoveryCardModel([libPaper('A')], null, signedOut)).toMatchObject({
             state: 'offer', text: 'Try Harvard Library for 1 paper', button: 'sign_in',
         });
-        expect(pdfRecoveryCardModel([libPaper('A')], null, { ...live, state: 'unknown' })).toMatchObject({ button: 'sign_in' });
+        expect(pdfRecoveryCardModel([libPaper('A')], null, { ...live, state: 'unknown' })).toMatchObject({ button: 'get' });
     });
 
     it('offers another DOI lookup after restart and still flags a batch that includes a sign-in', () => {
