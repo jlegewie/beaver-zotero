@@ -168,6 +168,8 @@ describe('rowPdfView', () => {
         expect(rowPdfView({ recovery: { paper, state: 'waiting', actionable: false } })).toEqual({ kind: 'status', label: 'Waiting…' });
         expect(rowPdfView({ recovery: { paper, state: 'downloading', actionable: false } }))
             .toEqual({ kind: 'status', label: 'Getting PDF…', busy: true });
+        expect(rowPdfView({ recovery: { paper, state: 'added', actionable: false }, library: { fetching: false } }))
+            .toEqual({ kind: 'status', label: 'Getting PDF…', busy: true });
         expect(rowPdfView({ recovery: { paper, state: 'failed', actionable: true }, library: { fetching: false } }))
             .toEqual({ kind: 'retry', paper });
     });

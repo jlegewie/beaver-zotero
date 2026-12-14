@@ -13,6 +13,8 @@ export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
     needsPdf: boolean;
     /** The item has a PDF now. */
     hasPdf: boolean;
+    /** When the current attachment list was read from Zotero. */
+    checkedAt?: number;
     /**
      * A library paper: its last library outcome this session, what ended that
      * attempt (when known), and whether its import's attempt waits for its turn.
@@ -134,8 +136,13 @@ export function pdfRecoveryCardModel(
     const refKey = (ref: { libraryId: number; itemKey: string }) => `${ref.libraryId}-${ref.itemKey}`;
     const byKey = new Map(papers.map((paper) => [refKey(paper), paper]));
     const running = !!job && (job.phase === 'checking' || job.phase === 'downloading');
-    // A removed or disabled library no longer offers its earlier failed papers.
-    const items = (job?.items ?? []).filter((item) => running || item.state === 'added' || !isLibraryPaper(item) || byKey.has(refKey(item)));
+    const items = (job?.items ?? []).filter((item) => {
+        if (running) return true;
+        const paper = byKey.get(refKey(item));
+        // Offer a deleted PDF again, but never act on a read that predates the save.
+        if (item.state === 'added') return !paper?.needsPdf || (paper.checkedAt ?? 0) < (item.addedAt ?? 0);
+        return !isLibraryPaper(item) || !!paper;
+    });
     const rows = items.map((item): PdfRecoveryPaperRow => {
         const paper = byKey.get(refKey(item))
             ?? { libraryId: item.libraryId, itemKey: item.itemKey, siteHost: item.siteHost, needsPdf: false, hasPdf: false };

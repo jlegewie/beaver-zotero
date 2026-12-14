@@ -253,7 +253,7 @@ export function importCardHeading(counts: ImportCounts, { importing = 0, checkin
  * The source of a row’s PDF status and its possible action.
  */
 export type RowPdfView =
-    | { kind: 'open'; attachmentId: number }
+    | { kind: 'open'; attachmentId: number; retrievedThrough?: string }
     | { kind: 'online'; url: string }
     | { kind: 'get'; paper: PdfRecoveryPaper; tooltip?: string }
     | { kind: 'retry'; paper: PdfRecoveryPaper }
@@ -268,18 +268,23 @@ export type RowPdfView =
  * library, the work links to its open-access copy, if it has one; an item in
  * the library with neither says "No PDF". Null: nothing to show.
  */
-export function rowPdfView({ recovery, library, onlineUrl, libraryName = LIBRARY_FALLBACK_NAME }: {
+export function rowPdfView({ recovery, library, onlineUrl, retrievedThrough, libraryName = LIBRARY_FALLBACK_NAME }: {
     /** The paper's state in the PDF recovery, if a site's check stopped it or the library may have it. */
     recovery?: PaperPdfState;
     /** The item's PDF, when the item is in the library. */
     library?: ItemPdf;
+    retrievedThrough?: string;
     /** The work's open-access PDF online. */
     onlineUrl?: string | null;
     /** The connected library's name. */
     libraryName?: string;
 }): RowPdfView | null {
-    if (library?.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId };
+    if (library?.attachmentId != null) return { kind: 'open', attachmentId: library.attachmentId, retrievedThrough };
     switch (recovery?.state) {
+        case 'added':
+            // Keep the current progress label until Zotero's attachment refresh arrives.
+            if (recovery.paper.needsPdf) return { kind: 'status', label: 'Getting PDF…', busy: true };
+            break;
         case 'waiting':
             return { kind: 'status', label: 'Waiting…' };
         case 'downloading':
@@ -352,7 +357,10 @@ export function rowPdfStatus(
 ): { status: string; action?: string; description?: string } {
     if (!view) return { status: 'PDF status unknown' };
     switch (view.kind) {
-        case 'open': return { status: 'PDF saved', action: 'Open PDF' };
+        case 'open': return {
+            status: 'PDF saved', action: 'Open PDF',
+            description: view.retrievedThrough ? `Beaver retrieved the PDF through ${view.retrievedThrough}` : undefined,
+        };
         case 'online': return { status: 'Available online', action: 'Open online', description: 'Open PDF online' };
         case 'status': return { status: view.label };
         case 'article': return { status: libraryReason(view.paper), action: 'Open article', description: view.label };

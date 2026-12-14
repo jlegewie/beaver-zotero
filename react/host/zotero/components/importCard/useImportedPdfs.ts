@@ -3,16 +3,17 @@ import { atom, useAtomValue } from 'jotai';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { withTimeout } from '../../../../../src/services/itemImport/zoteroApis';
-import { isPdfDocument } from '../../../../../src/utils/attachmentFiles';
+import { attachmentDocumentType } from '../../../../../src/utils/attachmentFiles';
 import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { getTasksForItem } from '../../../../runtime/backgroundTasks';
 import type { ImportedPdfs } from './importCardRows';
 import { useItemsRevision } from './useItemsRevision';
 
-/** One item's PDF, as the library has it now. */
+/** One item's PDF or EPUB, as the library has it now. */
 export interface ItemPdf {
     /** The id of its PDF attachment, when it has one. */
     attachmentId?: number;
+    attachmentKey?: string;
     /** A PDF download for it is running. */
     fetching: boolean;
 }
@@ -41,10 +42,10 @@ async function findPresent(ref: ZoteroItemReference): Promise<Presence> {
 async function readPdf({ item, ref }: Extract<Presence, object>): Promise<ItemPdf> {
     await Zotero.Items.loadDataTypes([item], ['itemData', 'childItems']);
     await Zotero.Items.getAsync(item.getAttachments());
-    const pdf = (await item.getBestAttachments()).find((attachment) => !attachment.deleted && isPdfDocument(attachment));
-    const fetching = !pdf && getTasksForItem(ref.library_id, ref.zotero_key)
+    const file = (await item.getBestAttachments()).find(attachment => !attachment.deleted && attachmentDocumentType(attachment));
+    const fetching = !file && getTasksForItem(ref.library_id, ref.zotero_key)
         .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
-    return { attachmentId: pdf?.id, fetching };
+    return { attachmentId: file?.id, attachmentKey: file?.key, fetching };
 }
 
 function itemKey(ref: ZoteroItemReference) {

@@ -6,14 +6,16 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import { filterPdfAttachments } from '../../utils/attachmentFiles';
+import { filterDocumentAttachments } from '../../utils/attachmentFiles';
 
-export { filterPdfAttachments };
+export { filterDocumentAttachments };
 import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTasks';
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics, LIBRARY_ACCESS_METHOD, PdfFetchFailure, type PdfFailureOutcome } from '../pdfFetchDiagnostics';
+import { PdfFetchHistory } from '../pdfFetchHistory';
 import { itemDoi } from '../pdfRecovery/itemPage';
+import { hostOf } from '../pdfRecovery/library/chain';
 import type { LibraryFailure } from '../pdfRecovery/library/types';
 import { siteBrowserSource, storeFile } from '../pdfRecovery/siteBrowserSource';
 import { pdfRecoverySite, publisherFirst, siteCopyAmong, siteTakesOaStatus, type PdfRecoverySite } from '../pdfRecovery/sites';
@@ -44,12 +46,14 @@ function guardedPdfSource(candidates: PdfCandidate[]): PdfSource {
         const urls = candidates.map((candidate) => candidate.url).filter((url): url is string => !!url);
         for (const url of urls) {
             const staged = takeResolvedPdf(url);
-            if (staged) return staged;
+            if (staged) {
+                diagnostics?.recordSourceAttempt('web', hostOf(url) ?? '');
+                return staged;
+            }
         }
         for (const url of urls) {
             assertAccess();
-            let host = '';
-            try { host = new URL(url).hostname; } catch { /* recorded without a host */ }
+            const host = hostOf(url) ?? '';
             const download = await downloadPdfLink(url, PDF_LINK_BUDGET_MS);
             if (!download.ok) {
                 diagnostics?.recordSourceAttempt(candidates.find((candidate) => candidate.url === url)?.access_method ?? 'web', host, diagnosticError(download));
@@ -105,14 +109,16 @@ const LIBRARY_ATTEMPT_OUTCOMES: Record<LibraryFailure, PdfFailureOutcome> = {
  * unattended attempt, counted toward `runId`'s limit. `onFailure` learns
  * why it gave no PDF, which the task reports as its failure reason.
  */
-function librarySource(runId: string | undefined, onFailure: (reason: LibraryFailure) => void): PdfSource {
+function librarySource(history: PdfFetchHistory, runId: string | undefined, onFailure: (reason: LibraryFailure) => void): PdfSource {
     return async ({ item, signal, assertAccess, diagnostics }) => {
         const library = Zotero.Beaver?.pdfRecovery?.library;
         if (!library?.connected()) return null;
         await item.loadDataType('itemData');
         const doi = itemDoi(item);
         if (!doi) return null;
-        const result = await library.fetch({ libraryId: item.libraryID, itemKey: item.key }, { doi, runId, signal, assertAccess });
+        const attempt = history.library(library);
+        const result = await library.fetch({ libraryId: item.libraryID, itemKey: item.key }, { doi, runId, signal, assertAccess, ...attempt.hooks });
+        attempt.record(result);
         if (result.status === 'cancelled') return null;
         if (result.status === 'failed') {
             onFailure(result.reason);
@@ -158,6 +164,8 @@ export function schedulePdfFetchTask(
         'pdf_fetch',
         async (signal: AbortSignal) => {
             const startedAt = Date.now();
+            const history = new PdfFetchHistory({ actionId: options.actionId, libraryId, itemKey }, 'automatic', generation);
+            let started = false;
             let item: Zotero.Item | null = null;
             let attachedPdf: Zotero.Item | null = null;
             let accessMethod: string | undefined;
@@ -183,7 +191,7 @@ export function schedulePdfFetchTask(
                 // Check if cancelled or PDF was attached in the meantime
                 if (signal.aborted) return;
                 const attachmentIds = await item.getAttachments();
-                const pdfAttachments = await filterPdfAttachments(attachmentIds);
+                const pdfAttachments = await filterDocumentAttachments(attachmentIds);
                 if (pdfAttachments.length > 0) {
                     logger(`schedulePdfFetchTask: Item already has PDF, skipping`, 2);
                     // Capture for the finally so we emit `available`. The PDF
@@ -215,78 +223,60 @@ export function schedulePdfFetchTask(
                     : [zoteroResolverSource(resolvers), openSiteBrowserSource(options.oaStatus, candidates)];
                 if (options.oaStatus !== 'closed') sources.push(downloadServerPdf);
                 if (options.libraryAccess && !options.guardedOnly) {
-                    sources.push(librarySource(options.runId, (reason) => { libraryFailure = reason; }));
+                    sources.push(librarySource(history, options.runId, (reason) => { libraryFailure = reason; }));
                 }
+                started = true;
                 const outcome = await fetchPdfAttachment(item, sources, signal, assertAccess, diagnostics);
                 if (outcome.attachment) {
                     attachedPdf = outcome.attachment;
                     accessMethod = outcome.accessMethod;
-                    attachedByFetch = !!accessMethod;
+                    attachedByFetch = 'accessMethod' in outcome;
                     logger(`schedulePdfFetchTask: Attached PDF via ${accessMethod ?? 'existing'}`, 2);
                 }
-
-                if (signal.aborted) return;
-
-
-            } catch (e: any) {
-                // Early failure path (e.g. item lookup threw). attachedPdf
-                // stays null so finally emits `failed`.
+            } catch {
                 threw = true;
-                logger(
-                    `schedulePdfFetchTask: ${itemKey} task body threw: ${e?.message || e}`,
-                    1,
-                );
+                logger('schedulePdfFetchTask: PDF fetch failed', 1);
             } finally {
-                // Always emit the attachment_resolved ws event
-                if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
-                    && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
-                    // If we don't yet have a PDF, re-check attachments: a
-                    // translator can save one out of band.
-                    if (!attachedPdf && item) {
-                        try {
-                            const currentAttachmentIds = await item.getAttachments();
-                            const currentPdfs = await filterPdfAttachments(currentAttachmentIds);
-                            if (currentPdfs.length > 0) {
-                                attachedPdf = currentPdfs[0];
-                                logger(
-                                    `schedulePdfFetchTask: Re-check found PDF for ${itemKey} (key=${attachedPdf.key})`,
-                                    2,
-                                );
-                            }
-                        } catch (e: any) {
-                            logger(
-                                `schedulePdfFetchTask: Re-check getAttachments failed for ${itemKey}: ${e?.message || e}`,
-                                2,
-                            );
-                        }
+                const current = () => !signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
+                    && Zotero.Beaver.searchableLibraryIds?.includes(libraryId);
+                // A translator can save a PDF independently while our sources are running.
+                if (current() && !attachedPdf && item) {
+                    try {
+                        const pdfs = await filterDocumentAttachments(await item.getAttachments());
+                        attachedPdf = pdfs[0] ?? null;
+                    } catch {
+                        logger('schedulePdfFetchTask: could not re-check attachments', 2);
                     }
-
-                    if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
-                        && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
-                        const attempts = diagnostics.attempts();
-                        // For the PDF recovery card, before the thread reloads with `blocked_host`:
-                        // the first challenged site that may recover this work, publishers first,
-                        // else the first one.
-                        const challenged = attachedPdf ? []
-                            : publisherFirst([...diagnostics.challengedHosts()].flatMap((host) => pdfRecoverySite(host) ?? []));
-                        const blocked = (challenged.find((site) => siteTakesOaStatus(site, options.oaStatus)) ?? challenged[0])?.host;
-                        if (blocked) Zotero.Beaver.pdfRecovery?.noteBlocked(libraryId, itemKey, blocked);
-                        options.onAttachmentResolved?.({
-                            threadId: options.threadId,
-                            actionId: options.actionId,
-                            libraryId,
-                            zoteroKey: itemKey,
-                            attachmentStatus: attachedPdf ? 'available' : 'failed',
-                            attachmentKey: attachedPdf ? `${libraryId}-${attachedPdf.key}` : undefined,
-                            accessMethod: attachedByFetch ? accessMethod : undefined,
-                            elapsedMs: Date.now() - startedAt,
-                            failureReason: attachedPdf
-                                ? undefined
-                                : libraryFailure ?? diagnostics.failureReason({ resolverCount, threw }),
-                            attempts: attempts.length ? attempts : undefined,
-                            blockedHost: blocked,
-                        });
-                    }
+                }
+                if (started) {
+                    history.sources(diagnostics, threw);
+                    if (attachedPdf) history.attachment(attachedPdf, attachedByFetch, accessMethod);
+                    history.finish(signal.aborted);
+                }
+                if (current()) {
+                    const attempts = diagnostics.attempts();
+                    // For the PDF recovery card, before the thread reloads with `blocked_host`:
+                    // the first challenged site that may recover this work, publishers first,
+                    // else the first one.
+                    const challenged = attachedPdf ? []
+                        : publisherFirst([...diagnostics.challengedHosts()].flatMap((host) => pdfRecoverySite(host) ?? []));
+                    const blocked = (challenged.find((site) => siteTakesOaStatus(site, options.oaStatus)) ?? challenged[0])?.host;
+                    if (blocked) Zotero.Beaver.pdfRecovery?.noteBlocked(libraryId, itemKey, blocked);
+                    options.onAttachmentResolved?.({
+                        threadId: options.threadId,
+                        actionId: options.actionId,
+                        libraryId,
+                        zoteroKey: itemKey,
+                        attachmentStatus: attachedPdf ? 'available' : 'failed',
+                        attachmentKey: attachedPdf ? `${libraryId}-${attachedPdf.key}` : undefined,
+                        accessMethod: attachedByFetch ? accessMethod : undefined,
+                        elapsedMs: Date.now() - startedAt,
+                        failureReason: attachedPdf
+                            ? undefined
+                            : libraryFailure ?? diagnostics.failureReason({ resolverCount, threw }),
+                        attempts: attempts.length ? attempts : undefined,
+                        blockedHost: blocked,
+                    });
                 }
             }
         },

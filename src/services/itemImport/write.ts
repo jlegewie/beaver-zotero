@@ -42,10 +42,9 @@ import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { assertLibraryWritable, recheckExistingCollections } from '../collections/collectionMutations';
 import { coordinateLibraryMutation } from '../libraryMutations';
 import { runCommittedTransaction } from '../committedTransaction';
-import { isPdfDocument } from '../../utils/attachmentFiles';
 import { findExistingItems, WEB_CONTENT_ITEM_TYPES } from './duplicates';
 import { ImportItemError } from './errors';
-import { filterPdfAttachments, schedulePdfFetchTask } from './pdfFetch';
+import { filterDocumentAttachments, schedulePdfFetchTask } from './pdfFetch';
 import { scheduleAttachInOrderTask } from './attachInOrder';
 import { fetchImportProposal } from './importProposals';
 import type { PdfCandidate } from '@beaver/agent-core/types/agentActions/items';
@@ -589,7 +588,7 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
             fileAttachment = await track(options.timing, 'attach_file_ms', () => attachFile(item, file!));
         }
 
-        const pdfs = await filterPdfAttachments(item.getAttachments());
+        const pdfs = await filterDocumentAttachments(item.getAttachments());
         if (fileAttachment) {
             const primary = pdfs[0] ?? fileAttachment;
             return {
