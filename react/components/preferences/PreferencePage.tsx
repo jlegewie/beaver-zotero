@@ -3,7 +3,7 @@ import React, { useState, useCallback, useMemo } from "react";
 import { useAtom, useAtomValue } from 'jotai';
 import { logoutAtom, userAtom } from '../../atoms/auth';
 import { getPref, setPref } from '../../../src/utils/prefs';
-import { UserIcon, LogoutIcon, SettingsIcon, Icon, SearchIcon, LockIcon, KeyIcon, ZapIcon, ToolsIcon, DollarCircleIcon } from '../icons/icons';
+import { UserIcon, LogoutIcon, SettingsIcon, Icon, LibraryIcon, LockIcon, KeyIcon, ZapIcon, ToolsIcon, DollarCircleIcon } from '../icons/icons';
 import { useSetAtom } from 'jotai';
 import { runStatusPopupEnabledAtom } from '../../atoms/runStatusPopup';
 import { profileWithPlanAtom, creditPlanAtom, hasCreditPlanAtom } from "../../atoms/profile";
@@ -173,7 +173,7 @@ const PreferencePage: React.FC = () => {
     }
     const tabs = useMemo<PreferenceTabDefinition[]>(() => [
         { id: 'general', label: 'General', icon: SettingsIcon },
-        { id: 'sync', label: 'Search & Files', icon: SearchIcon },
+        { id: 'sync', label: 'Libraries & Files', icon: LibraryIcon },
         { id: 'permissions', label: 'Permissions', icon: LockIcon },
         { id: 'billing', label: 'Plan & Usage', icon: DollarCircleIcon },
         { id: 'models', label: 'API Keys', icon: KeyIcon },
@@ -549,16 +549,16 @@ const PreferencePage: React.FC = () => {
                     </>
                 )}
 
-                {/* ===== SEARCH & FILES TAB ===== */}
+                {/* ===== LIBRARIES & FILES TAB ===== */}
                 {effectiveActiveTab === 'sync' && (
                     <>
                         <CloudFeaturesBanner />
-                        <SectionLabel>Libraries</SectionLabel>
+                        <SectionLabel>Zotero Libraries</SectionLabel>
                         <LibraryAccessList />
 
-                        <BackgroundProcessingSection />
-
                         <LibraryAccessSection />
+
+                        <BackgroundProcessingSection />
                     </>
                 )}
 

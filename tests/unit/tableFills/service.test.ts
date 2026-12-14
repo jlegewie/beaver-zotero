@@ -435,7 +435,7 @@ describe("a fill", () => {
     });
 
     it.each([
-        ["off", "ocr_off", "Reading scanned PDFs is turned off. Turn it on in Beaver Settings → Search & Files."],
+        ["off", "ocr_off", "Enable Read scanned PDFs in Beaver Settings → Libraries & Files (or Search & Files)."],
         ["not_available", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
         ["too_many_pages", "ocr_unavailable", "This scanned PDF can't be read: OCR is not available for it."],
         ["failed", "ocr_failed", "OCR could not read this scanned PDF. Try again later."],

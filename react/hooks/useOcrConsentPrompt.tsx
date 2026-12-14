@@ -14,7 +14,7 @@ export const OCR_CONSENT_POPUP_ID = 'ocr-upload-consent';
  * Ask for the OCR upload consent in the Beaver panel, once per session, when
  * the account may OCR scans and the user has not answered yet. It waits until
  * the panel is open and no release note is showing, so the user sees one card
- * at a time. "Not now" is stored as declined; Search & Files can turn OCR on
+ * at a time. "Not now" is stored as declined; Libraries & Files can turn OCR on
  * later.
  *
  * A main window asks once its sidebar is open; the Beaver window asks once it
