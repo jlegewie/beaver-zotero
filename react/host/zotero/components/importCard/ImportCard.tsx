@@ -38,6 +38,7 @@ import { CITATIONS_TOOLCALL_ID, importCardHeading, importStatus, rowPdfView, typ
 import { ImportLibraryPrompt } from './ImportLibraryPrompt';
 import { ImportPdfTray } from './ImportPdfTray';
 import { ImportRowPdf } from './ImportRowPdf';
+import { usePdfAttribution } from './usePdfAttribution';
 import { pdfStateKey, useCurrentImports } from './useCurrentImports';
 
 /**
@@ -231,6 +232,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
     const toggle = () => setExpanded({ key: expansionKey, expanded: !expanded });
 
     const { counts, referenceFor, items, unavailable, checking, verifying, retryable, recheck, toDecide, failed, importedPdfs } = useCurrentImports(actions, true);
+    const attribution = usePdfAttribution(actions, expanded ? importedPdfs?.byItem : undefined);
 
     // Only a pending legacy citation can adopt an existing item. The
     // session records it as linked so undo can never erase the user's copy.
@@ -424,6 +426,7 @@ export const ImportCard: React.FC<ImportCardProps> = ({ cardKey, actions, pdfRec
                                     pdf={reason ? { kind: 'status', label: reason, busy: checkingItem } : rowPdfView({
                                         recovery: key ? pdfStates.get(key) : undefined,
                                         library: key ? importedPdfs?.byItem.get(key) : undefined,
+                                        retrievedThrough: attribution?.get(action.id),
                                         onlineUrl: reference.open_access_url,
                                         libraryName,
                                     })}

@@ -3,7 +3,7 @@ import { useAtomValue } from 'jotai';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { isImportItemAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { filterPdfAttachments } from '../../../../../src/utils/attachmentFiles';
+import { filterDocumentAttachments } from '../../../../../src/utils/attachmentFiles';
 import { resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { canOpenCheckWindow } from '../../../../../src/services/pdfRecovery/checkWindow';
 import {
@@ -29,6 +29,7 @@ import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper 
  * the first recovery site to get it from, and the sites to try after it.
  */
 export interface RecoveryCandidate extends PdfRecoverySiteCopy {
+    actionId: string;
     libraryRef?: string | null;
     libraryId?: number | null;
     itemKey: string;
@@ -95,6 +96,7 @@ export function recoveryCandidates(
         if (copies.length === 0 || !result?.zotero_key) continue;
         const [first, ...fallbacks] = copies;
         candidates.push({
+            actionId: action.id,
             libraryRef: result.library_ref ?? action.proposed_data.library_ref,
             libraryId: result.library_id ?? action.proposed_data.library_id,
             itemKey: result.zotero_key,
@@ -131,12 +133,14 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, candidate.itemKey);
         if (!item || item.deleted || !item.isRegularItem()) continue;
         const viaLibrary = candidate.siteHost === LIBRARY_TARGET_ID;
+        const checkedAt = Date.now();
         await Zotero.Items.loadDataTypes([item], viaLibrary ? ['childItems', 'itemData'] : ['childItems']);
         if (viaLibrary && !itemDoi(item)) continue;
-        const hasPdf = (await filterPdfAttachments(item.getAttachments())).length > 0;
+        const hasPdf = (await filterDocumentAttachments(item.getAttachments())).length > 0;
         const fetching = getTasksForItem(libraryId, candidate.itemKey)
             .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
         papers.push({
+            actionId: candidate.actionId,
             libraryId,
             itemKey: candidate.itemKey,
             siteHost: candidate.siteHost,
@@ -144,6 +148,7 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
             version: candidate.version,
             fallbacks: candidate.fallbacks,
             needsPdf: !hasPdf && !fetching && libraryAcceptsFiles(libraryId),
+            checkedAt,
             hasPdf,
         });
     }

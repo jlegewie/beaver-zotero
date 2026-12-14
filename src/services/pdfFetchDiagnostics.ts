@@ -70,6 +70,8 @@ export interface PdfFetchAttempt {
     host?: string;
     /** What happened; for the user's library (`LIBRARY_ACCESS_METHOD`), its own reason when it gave one. */
     outcome: PdfFetchOutcome | LibraryFailureDetail;
+    /** The request was held back by local pacing. */
+    skipped?: boolean;
     /** HTTP status of the error that decided the outcome, when it had one. */
     status?: number;
 }
@@ -100,15 +102,17 @@ export class PdfFetchFailure extends Error {
 }
 
 interface ClassifiedError {
+    skipped?: boolean;
     outcome: PdfFailureOutcome;
     status?: number;
 }
 
-/** The highest-priority error in `errors`, earliest first on ties. */
+/** Highest priority first. For equal outcomes prefer an actual response over a pacing skip. */
 function mostInformative<T extends ClassifiedError>(errors: T[]): T | undefined {
     let best: T | undefined;
     for (const error of errors) {
-        if (!best || PDF_FAILURE_PRIORITY.indexOf(error.outcome) < PDF_FAILURE_PRIORITY.indexOf(best.outcome)) {
+        if (!best || (best.skipped && !error.skipped && best.outcome === error.outcome)
+            || PDF_FAILURE_PRIORITY.indexOf(error.outcome) < PDF_FAILURE_PRIORITY.indexOf(best.outcome)) {
             best = error;
         }
     }
@@ -168,7 +172,7 @@ export function classifyRequestError(error: unknown): ClassifiedError {
     if (e?.name === 'PdfFetchFailure' && PDF_FAILURE_PRIORITY.includes(e.outcome)) return { outcome: e.outcome };
     if (e?.name === 'ChallengeUrlSkipped') return { outcome: 'captcha_skipped' };
     // Beaver's own pacing held the request back (`SiteBusySkipped`).
-    if (e?.name === 'SiteBusySkipped') return { outcome: 'rate_limited' };
+    if (e?.name === 'SiteBusySkipped') return { outcome: 'rate_limited', skipped: true };
     if (message.startsWith('BrowserRequest:')) return { outcome: 'bot_challenge' };
     if (message === PDF_FETCH_CANCELLED_MESSAGE) return { outcome: 'cancelled' };
 
@@ -325,6 +329,7 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
                 ...(entry.accessMethod ? { accessMethod: entry.accessMethod } : {}),
                 ...(host ? { host } : {}),
                 outcome: entry.libraryDetail ?? outcome,
+                ...(worst?.skipped ? { skipped: true } : {}),
                 ...(worst?.status !== undefined ? { status: worst.status } : {}),
             };
         });

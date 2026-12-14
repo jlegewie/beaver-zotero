@@ -16,7 +16,6 @@ vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/runtime/backgroundTasks', () => ({
     subscribeToTasks: () => () => {}, getTasksForItem: () => [],
 }));
-vi.mock('../../../src/utils/attachmentFiles', () => ({ isPdfDocument: () => true }));
 vi.mock('../../../src/utils/findExistingReference', () => ({ findExistingReference: vi.fn() }));
 vi.mock('../../../src/utils/libraryIdentity', () => ({
     resolveLibraryRef: (ref: any) => ref.library_ref === 'g999' ? null : ref.library_ref === 'g123' ? 12 : ref.library_id,
@@ -45,6 +44,9 @@ let popup: typeof card;
 const observers = new Set<any>();
 let stopObserving: () => void;
 const getItem = vi.fn();
+const file = (id: number, attachmentContentType = 'application/pdf') => ({
+    id, key: 'FILE' + id, isAttachment: () => true, attachmentContentType,
+});
 const item = {
     key: ref.zotero_key, libraryID: 7, deleted: false, isRegularItem: () => true,
     getAttachments: () => [], getBestAttachments: vi.fn(),
@@ -80,6 +82,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('Zotero', {
+        Attachments: { LINK_MODE_LINKED_URL: 3 },
         Libraries: { userLibraryID: 7 },
         Items: { get: () => item, getByLibraryAndKeyAsync: getItem, loadDataTypes: vi.fn(), getAsync: vi.fn() },
         Notifier: {
@@ -313,7 +316,7 @@ describe('the current import card and run popup', () => {
     });
 
     it('keeps the PDF summary during an attachment refresh for the same items', async () => {
-        item.getBestAttachments.mockResolvedValue([{ id: 88 }]);
+        item.getBestAttachments.mockResolvedValue([file(88)]);
         await mount();
         expect(card.importedPdfs?.summary?.withPdf).toBe(1);
         let finish!: (value: unknown[]) => void;
@@ -321,6 +324,17 @@ describe('the current import card and run popup', () => {
         await notify('refresh');
         expect(card.importedPdfs?.summary?.withPdf).toBe(1);
         await act(async () => finish([]));
+        expect(card.importedPdfs?.summary?.withPdf).toBe(0);
+    });
+
+    it('opens the saved EPUB and stops counting it once trashed, ignoring snapshots', async () => {
+        const book = { ...file(91, 'application/epub+zip'), deleted: false };
+        item.getBestAttachments.mockResolvedValue([file(90, 'text/html'), book]);
+        await mount([{ ...citation, status: 'applied', result_data: ref } as ItemCreatingAgentAction]);
+        expect(card.importedPdfs?.summary?.withPdf).toBe(1);
+        expect(card.importedPdfs?.byItem.get('1-CITED001')).toMatchObject({ attachmentId: 91, attachmentKey: book.key });
+        book.deleted = true;
+        await notify('refresh');
         expect(card.importedPdfs?.summary?.withPdf).toBe(0);
     });
 
@@ -353,7 +367,7 @@ describe('the current import card and run popup', () => {
         await mount([{ ...citation, toolcall_id: 'tool', status: 'applied', result_data: ref } as ItemCreatingAgentAction]);
         expectBoth('1 item imported', []);
         expect(card.importedPdfs?.summary?.withPdf).toBe(0);
-        item.getBestAttachments.mockResolvedValue([{ id: 25 }]);
+        item.getBestAttachments.mockResolvedValue([file(25)]);
         await notify('refresh');
         expect(card.importedPdfs?.summary?.withPdf).toBe(1);
         expect(createItemsFullTextSummary(recorded, true)).toBe('no full text');

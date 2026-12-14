@@ -126,6 +126,16 @@ describe('pdfRecoveryCardModel', () => {
         expect(pdfRecoveryCardModel([paper('A', true, 'www.thelancet.com')], interrupted)!.text).toBe('SSRN blocked 1 PDF');
     });
 
+    it('offers a removed PDF again only after a new attachment read confirms it is gone', () => {
+        const finished = job('done', ['added']);
+        finished.items[0].addedAt = 20;
+        const missing = { ...paper('A'), actionId: 'import-a' };
+        expect(pdfRecoveryCardModel([{ ...missing, checkedAt: 10 }], finished)?.state).toBe('done');
+        const current = { ...missing, checkedAt: 30 };
+        expect(pdfRecoveryCardModel([current], finished)).toMatchObject({ state: 'offer', fetch: [current] });
+        expect(pdfRecoveryCardModel([{ ...current, needsPdf: false }], finished)?.state).toBe('done');
+    });
+
     it('offers a paper that needs its PDF only since the job finished, instead of the receipt', () => {
         const finished = job('done', ['added']);
         expect(pdfRecoveryCardModel([paper('A', false)], finished)!.state).toBe('done');
@@ -244,7 +254,7 @@ describe('recoveryCandidates', () => {
             importAction({ id: 'pending', status: 'pending', result_data: { zotero_key: 'K4' } }),
             importAction({ id: 'none', result_data: null }),
         ]);
-        expect(result).toEqual([{ libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'www.sciencedirect.com' }]);
+        expect(result).toEqual([{ actionId: 'action-1', libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'www.sciencedirect.com' }]);
     });
 
     it("takes each import's site, in the answer's order", () => {
@@ -297,9 +307,9 @@ describe('recoveryCandidates', () => {
         ]);
         const ssrn = { siteHost: 'papers.ssrn.com', pageUrl: 'https://doi.org/10.2139/ssrn.4682996', version: 'submittedVersion' };
         expect(result).toEqual([
-            { libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'www.thelancet.com', fallbacks: [ssrn] },
-            { libraryRef: 'u', libraryId: 1, itemKey: 'K2', ...ssrn },
-            { libraryRef: 'u', libraryId: 1, itemKey: 'K3', siteHost: 'www.sciencedirect.com', fallbacks: [ssrn] },
+            { actionId: 'action-1', libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'www.thelancet.com', fallbacks: [ssrn] },
+            { actionId: 'old', libraryRef: 'u', libraryId: 1, itemKey: 'K2', ...ssrn },
+            { actionId: 'sd', libraryRef: 'u', libraryId: 1, itemKey: 'K3', siteHost: 'www.sciencedirect.com', fallbacks: [ssrn] },
         ]);
     });
 
@@ -447,7 +457,7 @@ describe("the card's library papers", () => {
         const closed = importAction({ proposed_data: { oa_status: 'closed', publisher_host: 'www.nature.com' } });
         expect(recoveryCandidates([closed])).toEqual([]);
         expect(recoveryCandidates([closed], () => undefined, true)).toEqual([
-            { libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'library', fallbacks: undefined },
+            { actionId: 'action-1', libraryRef: 'u', libraryId: 1, itemKey: 'KEY1', siteHost: 'library', fallbacks: undefined },
         ]);
         // A paper a recovery site can give goes to its site.
         expect(recoveryCandidates([importAction()], () => undefined, true).map((c) => c.siteHost)).toEqual([SD]);

@@ -182,6 +182,10 @@ export interface LibraryFetchOptions {
      * lookup and again when its turn comes.
      */
     assertAccess?: () => void;
+    /** Called only when the library browser is actually tried, after admission and pacing. */
+    onRequest?: () => void;
+    /** A warm publisher session failed and the library link will be tried next. */
+    onFallback?: (failure: Extract<LibraryAttemptResult, { status: 'failed' }>) => void;
 }
 
 /** A paper's link through the library (`libraryPaperLink`). */
@@ -797,16 +801,19 @@ export class LibraryAccess {
                 if (this.samlSignInActive()) this.endWaiting('needs_sign_in');
                 this.publish();
             };
-            const attempt = (url: string, next?: string) => browse({
-                url,
-                ...(next ? { next } : {}),
-                gateway: libraryGateway(prefix),
-                doi: options.doi,
-                targetBase,
-                signal: budget.signal,
-                mayLoad,
-                onStep,
-            });
+            const attempt = (url: string, next?: string) => {
+                options.onRequest?.();
+                return browse({
+                    url,
+                    ...(next ? { next } : {}),
+                    gateway: libraryGateway(prefix),
+                    doi: options.doi,
+                    targetBase,
+                    signal: budget.signal,
+                    mayLoad,
+                    onStep,
+                });
+            };
             // Unattended, a publisher signed in this session serves the article in its own session.
             const publisher = sessionKey(link);
             const viaSession = hidden && !!link.article && this.publisherSessions.has(publisher);
@@ -816,7 +823,10 @@ export class LibraryAccess {
             if (viaSession && result.status === 'failed' && (result.reason === 'sign_in_failed'
                 || result.detail === 'not_set_up' || result.detail === 'not_article' || result.detail === 'pdf_link_not_pdf')) {
                 this.publisherSessions.delete(publisher);
-                if (mayLoad()) result = await attempt(link.url, link.next);
+                if (mayLoad()) {
+                    options.onFallback?.(result);
+                    result = await attempt(link.url, link.next);
+                }
                 // Only the direct link can establish that the publisher doesn't support this sign-in.
                 else if (result.detail === 'not_set_up') result = { ...result, detail: 'timed_out' };
             }

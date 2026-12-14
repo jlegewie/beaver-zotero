@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { paperPdfStates, type PdfRecoveryPaper } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 import { ImportRowPdf } from '../../../react/host/zotero/components/importCard/ImportRowPdf';
+import { usePdfAttribution } from '../../../react/host/zotero/components/importCard/usePdfAttribution';
 import { rowPdfView } from '../../../react/host/zotero/components/importCard/importCardRows';
 import { createLibraryAccess } from '../../../src/services/pdfRecovery/library/zotero';
 import { LIBRARY_DAILY_LIMIT } from '../../../src/services/pdfRecovery/library/types';
@@ -18,6 +19,7 @@ import { LIBRARY_DAILY_LIMIT } from '../../../src/services/pdfRecovery/library/t
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const mocks = vi.hoisted(() => ({
+    summaries: vi.fn(),
     taskListeners: [] as Array<(task: any) => void>,
     pdfKeys: new Set<string>(),
 }));
@@ -35,6 +37,7 @@ vi.mock('../../../src/utils/prefs', async (importOriginal) => {
     };
 });
 
+vi.mock('@beaver/agent-core/transport/clients/agentActionsService', () => ({ agentActionsService: { pdfFetchSummaries: mocks.summaries } }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/runtime/backgroundTasks', () => ({
     getTasksForItem: () => [],
@@ -46,11 +49,8 @@ vi.mock('../../../react/runtime/backgroundTasks', () => ({
 vi.mock('../../../react/runtime/windowRuntime', () => ({ tryGetWindowRuntime: () => undefined }));
 vi.mock('../../../react/atoms/profile', async () => {
     const { atom } = await import('jotai');
-    return { searchableLibraryIdsAtom: atom([1, 2]) };
+    return { accountGenerationAtom: atom(1), searchableLibraryIdsAtom: atom([1, 2]) };
 });
-vi.mock('../../../src/utils/attachmentFiles', () => ({
-    filterPdfAttachments: async (ids: string[]) => ids.filter((id) => mocks.pdfKeys.has(id)),
-}));
 vi.mock('../../../src/utils/itemDisplayName', () => ({ getItemDisplayName: () => 'Kim 2025' }));
 vi.mock('../../../react/runtime/navigation', () => ({ viewAttachment: vi.fn() }));
 
@@ -128,6 +128,7 @@ beforeEach(() => {
     mocks.pdfKeys = new Set();
     latest = null;
     (globalThis as any).Zotero = {
+        Attachments: { LINK_MODE_LINKED_URL: 3 },
         VersionHeader: { getPlainFirefoxUA: () => 'Mozilla/5.0' },
         openInViewer: () => null,
         Utilities: { cleanDOI: (doi: string) => doi },
@@ -135,6 +136,7 @@ beforeEach(() => {
             get libraryScopeInitialized() { return true; },
             get searchableLibraryIds() { return searchable; },
             account: {
+                getGeneration: () => 1,
                 subscribe(listener: (snapshot: unknown) => void) {
                     listener({
                         generation: 1, session: { user: { id: userId } },
@@ -150,10 +152,13 @@ beforeEach(() => {
                 get library() { return libraryAccess; },
             },
         },
-        Libraries: { get: () => ({ editable: true, filesEditable }) },
+        Libraries: { userLibraryID: 1, get: () => ({ editable: true, filesEditable }) },
         Items: {
             getByLibraryAndKeyAsync: async (_libraryId: number, key: string) => item(key),
             loadDataTypes: async () => {},
+            getAsync: async (key: string) => ({
+                isAttachment: () => true, attachmentContentType: key === 'EPUB2222' ? 'application/epub+zip' : 'application/pdf',
+            }),
             get: () => false,
         },
         Notifier: { registerObserver: () => 'observer', unregisterObserver: () => {} },
@@ -192,6 +197,17 @@ describe('useRecoveryPapers', () => {
         // offered, but still described for the import card.
         expect(offered()).toEqual(['AAAA1111']);
         expect(latest?.map((paper) => [paper.itemKey, paper.hasPdf])).toEqual([['AAAA1111', false], ['BBBB2222', true], ['CCCC3333', false]]);
+    });
+
+    it('offers a recovered EPUB again only once it is removed', async () => {
+        const action = importAction('EPUB2222', 1, { blocked_host: 'www.sciencedirect.com' });
+        mocks.pdfKeys.add('EPUB2222');
+        await render([action]);
+        expect(offered()).toEqual([]);
+        expect(latest?.[0].hasPdf).toBe(true);
+        mocks.pdfKeys.clear();
+        await fetchSettles('EPUB2222');
+        expect(offered()).toEqual(['EPUB2222']);
     });
 
     it('says which site each paper waits on', async () => {
@@ -319,4 +335,33 @@ describe('useRecoveryPapers', () => {
         await render([closedImport('BBBB2222')]);
         expect(latest?.[0].library?.outcome).toBeUndefined();
     });
+});
+
+it('credits only the exact saved PDF on reopening and keeps Open PDF when attribution is unavailable', async () => {
+    const action = importAction('AAAAAAAA', 1);
+    const summary = {
+        action_id: action.id, library_ref: 'u', zotero_key: 'AAAAAAAA',
+        attachment_key: 'BBBBBBBB', library_name: 'Example University',
+    };
+    mocks.summaries.mockResolvedValue({ summaries: [summary, { ...summary, library_ref: 'g2', library_name: 'Other' }] });
+    function Row({ attachmentKey }: { attachmentKey: string }) {
+        const pdf = { attachmentId: 33, attachmentKey, fetching: false };
+        const names = usePdfAttribution([action as any], new Map([['1-AAAAAAAA', pdf]]));
+        return React.createElement(ImportRowPdf, {
+            view: rowPdfView({ library: pdf, retrievedThrough: names?.get(action.id) }),
+            vpn: false, needsSignIn: false, onFetch: vi.fn(),
+        });
+    }
+    const renderRow = async (attachmentKey: string) => {
+        await act(async () => root!.render(React.createElement(Row, { attachmentKey })));
+        expect(container.textContent).toBe('PDF savedOpen PDF');
+        return container.querySelector('[role="status"]')?.getAttribute('title');
+    };
+    expect(await renderRow('BBBBBBBB')).toBe('Beaver retrieved the PDF through Example University');
+    expect(await renderRow('CCCCCCCC')).toBe('PDF saved');
+    await act(async () => root!.render(null));
+    expect(await renderRow('BBBBBBBB')).toBe('Beaver retrieved the PDF through Example University');
+    mocks.summaries.mockRejectedValueOnce(new Error('older server'));
+    await act(async () => root!.render(null));
+    expect(await renderRow('BBBBBBBB')).toBe('PDF saved');
 });

@@ -106,8 +106,8 @@ it.each(['scope', 'account', 'deleted', 'cancelled'])('rechecks %s after waiting
     expect(remove).toHaveBeenCalled();
 });
 
-it('uses a PDF attached during download instead of saving a duplicate', async () => {
-    const existing = { key: 'EXISTING', deleted: false, isAttachment: () => true, attachmentContentType: 'application/pdf' };
+it.each(['application/pdf', 'application/epub+zip'])('uses a %s attached during download instead of saving a duplicate', async attachmentContentType => {
+    const existing = { key: 'EXISTING', deleted: false, isAttachment: () => true, attachmentContentType };
     parent.getAttachments.mockReturnValue([2]);
     vi.mocked(Zotero.Items.getAsync).mockResolvedValue(existing as any);
     await expect(fetchPdf()).resolves.toEqual({ attachment: existing });

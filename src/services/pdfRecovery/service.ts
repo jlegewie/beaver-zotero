@@ -49,7 +49,7 @@
  * up at a time and what a job learns about a site holds for the next. A job
  * belongs to the plugin, not to a window: closing the sidebar does not stop
  * it. Jobs are keyed by the answer whose card started them and kept for
- * the session, so the card can show its receipt; nothing is persisted.
+ * the session, so the card can show its receipt. Fetch history is separate from the job.
  * Progress is published through `addon.runtime`; nothing polls.
  */
 
@@ -101,6 +101,7 @@ export interface PdfRecoverySiteCopy {
  * to try next, in order, when that one does not give it (`recoverableImportCopies`).
  */
 export interface PdfRecoveryJobItem extends PdfRecoveryItemRef, PdfRecoverySiteCopy {
+    actionId?: string;
     fallbacks?: PdfRecoverySiteCopy[];
 }
 
@@ -108,6 +109,8 @@ export interface PdfRecoveryItemSnapshot extends PdfRecoveryJobItem {
     state: PdfRecoveryItemState;
     /** The PDF's key once it is attached. */
     attachmentKey?: string;
+    /** Ignore attachment reads made before this job saved the PDF. */
+    addedAt?: number;
     /** Asked for by the job's latest start; false for an earlier start's result kept in the receipt. */
     inRun: boolean;
 }
@@ -163,6 +166,8 @@ export interface PdfRecoveryDeps {
     library?: LibraryAccess;
     /** Get one paper's PDF through the library, in the library's window `window`. */
     fetchLibrary?(item: PdfRecoveryJobItem, signal: AbortSignal, options: { window: PageWindow }): Promise<PdfRecoveryFetchResult>;
+    /** Settle all sources tried for this paper, including any interrupted by closing a window. */
+    finishFetch?(item: PdfRecoveryJobItem, cancelled: boolean): void;
     publish(snapshot: PdfRecoveryJobSnapshot): void;
     now(): number;
     delay(ms: number): Promise<void>;
@@ -224,6 +229,7 @@ export class InstancePdfRecovery {
             if (copies.length === 0) return [];
             const [first, ...rest] = copies;
             const wantedItem: PdfRecoveryItemSnapshot = {
+                actionId: item.actionId,
                 libraryId: item.libraryId,
                 itemKey: item.itemKey,
                 ...first,
@@ -240,7 +246,7 @@ export class InstancePdfRecovery {
             if (again) {
                 wanted.delete(refKey(item));
                 // A paper left waiting resumes from the site it had moved on to.
-                return [item.state === 'waiting' ? { ...item, inRun: true } : again];
+                return [item.state === 'waiting' && item.actionId === again.actionId ? { ...item, inRun: true } : again];
             }
             return item.state === 'added' || item.state === 'failed' ? [{ ...item, inRun: false }] : [];
         });
@@ -399,9 +405,13 @@ export class InstancePdfRecovery {
         // After the jobs started before it: one window at a time, and what a
         // job learns about a site holds for the next.
         this.jobTurn = this.jobTurn.then(() => this.run(job)).catch((error) => {
-            logger(`pdfRecovery: job ${key} failed: ${error}`, 1);
+            logger('pdfRecovery: job failed', 1);
             for (const item of job.items) if (item.state !== 'added') item.state = 'failed';
             this.finish(job, 'done');
+        }).finally(() => {
+            // A site may still be challenging the paper when we offer it again.
+            // Only a stopped job or a closed window cancels unfinished downloads.
+            for (const item of job.items) this.deps.finishFetch?.(item, job.phase === 'cancelled' || !!job.checkLeft);
         });
         return this.snapshot(job);
     }
@@ -805,6 +815,8 @@ export class InstancePdfRecovery {
 
     private setItem(job: Job, entry: PdfRecoveryItemSnapshot, state: PdfRecoveryItemState): void {
         entry.state = state;
+        if (state === 'added') entry.addedAt = this.deps.now();
+        if (state === 'added' || state === 'failed') this.deps.finishFetch?.(entry, false);
         this.publish(job);
     }
 

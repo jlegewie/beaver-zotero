@@ -80,7 +80,7 @@ describe('attachInOrder', () => {
             .mockResolvedValueOnce({ attachment: sap, created: true });
         const result = await attachInOrder(parent, files, new AbortController().signal, () => {});
         expect(mocks.downloadAttachmentFile).toHaveBeenCalledWith(
-            [{ url: files[0].url, accessMethod: 'record' }], expect.anything(), expect.anything());
+            [{ url: files[0].url, accessMethod: 'record' }], expect.anything(), expect.anything(), undefined);
         expect(mocks.saveDownloadedAttachment.mock.calls.map((call) => call[2].title)).toEqual([files[0].title, files[1].title]);
         expect(result.primary).toBe(protocol);
         expect(result.attached).toEqual([protocol, sap]);
