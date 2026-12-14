@@ -8365,9 +8365,14 @@
 
 .beaver-root .library-access-search-field {
     display: flex;
-    flex-direction: row;
-    align-items: center;
     gap: 8px;
+}
+
+.beaver-root .library-access-search-field > button {
+    margin: 0;
+    padding-inline: 0.875rem;
+    font-size: 1rem;
+    white-space: nowrap;
 }
 
 .beaver-root .library-access-search-input-wrap {
