@@ -30,6 +30,7 @@ import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper 
  */
 export interface RecoveryCandidate extends PdfRecoverySiteCopy {
     actionId: string;
+    publisherHost?: string | null;
     libraryRef?: string | null;
     libraryId?: number | null;
     itemKey: string;
@@ -97,6 +98,7 @@ export function recoveryCandidates(
         const [first, ...fallbacks] = copies;
         candidates.push({
             actionId: action.id,
+            publisherHost: action.proposed_data.publisher_host,
             libraryRef: result.library_ref ?? action.proposed_data.library_ref,
             libraryId: result.library_id ?? action.proposed_data.library_id,
             itemKey: result.zotero_key,
@@ -141,6 +143,7 @@ async function describePapers(candidates: RecoveryCandidate[]): Promise<PdfRecov
             .some((task) => task.type === 'pdf_fetch' && (task.status === 'pending' || task.status === 'running'));
         papers.push({
             actionId: candidate.actionId,
+            publisherHost: candidate.publisherHost,
             libraryId,
             itemKey: candidate.itemKey,
             siteHost: candidate.siteHost,

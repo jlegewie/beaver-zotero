@@ -95,7 +95,7 @@ export type PdfFetchFailureReason =
  */
 export class PdfFetchFailure extends Error {
     /** @param url The page that answered this way, when it says more than the site's host (a check on another host). */
-    constructor(readonly outcome: PdfFailureOutcome, message: string, readonly url?: string) {
+    constructor(readonly outcome: PdfFailureOutcome, message: string, readonly url?: string, readonly httpStatus?: number) {
         super(message);
         this.name = 'PdfFetchFailure';
     }
@@ -236,6 +236,9 @@ interface Entry {
     accessMethod?: string;
     host?: string;
     requests: number;
+    /** Additional response evidence private to retrieval history. */
+    responseHost?: string;
+    httpStatus?: number;
     /** Each error with the host of the request it belongs to. */
     errors: Array<ClassifiedError & { host?: string }>;
     /** Set once the entry's outcome is known beyond what its errors say. */
@@ -255,7 +258,7 @@ export interface PdfFetchDiagnostics {
     /** The fetch was cancelled or abandoned. Later callbacks are ignored. */
     stop(): void;
     /** A file was downloaded by the latest entry. */
-    markSucceeded(): void;
+    markSucceeded(url?: string): void;
     /** The downloaded file's type cannot be attached. */
     markUnsupportedType(): void;
     /**
@@ -272,6 +275,8 @@ export interface PdfFetchDiagnostics {
      * after a long cascade is still reported.
      */
     attempts(): PdfFetchAttempt[];
+    /** Library attempts are captured separately, including any session fallback. */
+    history(): { attempts: PdfFetchAttempt[]; truncated: boolean };
     /**
      * Hosts any request was challenged on (`bot_challenge`) or skipped at for
      * a challenge (`captcha_skipped`). Unlike `attempts()`, which keeps one
@@ -317,20 +322,21 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
     // or a meta refresh ends on another host and still reads `no_pdf_found`,
     // and a DOI that doi.org answers with a page of its own (several registered
     // destinations) reads `already_tried`. Both are rare.
-    const resolve = (): PdfFetchAttempt[] => entries
+    const resolve = (history = false): PdfFetchAttempt[] => entries
         .filter(entry => entry.requests > 0)
         .map((entry) => {
             const worst = entry.final ? undefined : mostInformative(entry.errors);
             const outcome: PdfFetchOutcome = entry.final
                 ?? worst?.outcome
                 ?? (isDoiResolverHost(entry.host) ? 'already_tried' : 'no_pdf_found');
-            const host = worst?.host ?? entry.host;
+            const host = (history && entry.responseHost) || worst?.host || entry.host;
+            const status = history ? entry.httpStatus ?? worst?.status : worst?.status;
             return {
                 ...(entry.accessMethod ? { accessMethod: entry.accessMethod } : {}),
                 ...(host ? { host } : {}),
                 outcome: entry.libraryDetail ?? outcome,
                 ...(worst?.skipped ? { skipped: true } : {}),
-                ...(worst?.status !== undefined ? { status: worst.status } : {}),
+                ...(status !== undefined ? { status } : {}),
             };
         });
 
@@ -341,6 +347,10 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
         if (inFlight && !inFlight.final && inFlight.errors.length === 0) inFlight.final = 'cancelled';
         stopped = true;
     };
+
+    const cap = (all: PdfFetchAttempt[]) => all.length <= MAX_PDF_FETCH_ATTEMPTS
+        ? all
+        : [...all.slice(0, MAX_PDF_FETCH_ATTEMPTS - 1), all[all.length - 1]];
 
     return {
         onAccessMethodStart(accessMethod) {
@@ -365,10 +375,13 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             stop();
         },
         stop,
-        markSucceeded() {
+        markSucceeded(url) {
             succeeded = true;
             const entry = latest();
-            if (entry) entry.final = 'ok';
+            if (entry) {
+                entry.final = 'ok';
+                if (url) entry.responseHost = hostOf(url);
+            }
         },
         markUnsupportedType() {
             unsupportedType = true;
@@ -382,6 +395,7 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
                 succeeded = true;
             } else {
                 entry.errors.push({ ...classifyRequestError(error), host });
+                if (error instanceof PdfFetchFailure) entry.httpStatus = error.httpStatus;
                 if (libraryDetail) entry.libraryDetail = libraryDetail;
             }
             entries.push(entry);
@@ -397,10 +411,11 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
             return hosts;
         },
         attempts() {
-            const all = resolve();
-            return all.length <= MAX_PDF_FETCH_ATTEMPTS
-                ? all
-                : [...all.slice(0, MAX_PDF_FETCH_ATTEMPTS - 1), all[all.length - 1]];
+            return cap(resolve());
+        },
+        history() {
+            const all = resolve(true).filter(a => a.accessMethod !== LIBRARY_ACCESS_METHOD);
+            return { attempts: cap(all), truncated: all.length > MAX_PDF_FETCH_ATTEMPTS };
         },
         failureReason({ resolverCount, threw }) {
             if (resolverCount === 0) return 'no_sources';

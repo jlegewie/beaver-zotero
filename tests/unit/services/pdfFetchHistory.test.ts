@@ -176,3 +176,70 @@ describe('private PDF history', () => {
         expect(JSON.stringify(mocks.report.mock.calls)).not.toContain('vpn');
     });
 });
+
+it('keeps the intended publisher and the original identity across a session fallback and an interrupted report', async () => {
+    const history = manual();
+    const settings = { activeId: crypto.randomUUID() };
+    const id = settings.activeId;
+    const attempt = history.library({ settings, kind: () => 'saml', name: () => 'North' } as any);
+    settings.activeId = crypto.randomUUID();
+    attempt.hooks.onPublisher('Wiley.com');
+    attempt.hooks.onRequest();
+    attempt.hooks.onFallback({ status: 'failed', reason: 'no_pdf', detail: 'not_article', host: 'article.wiley.com', httpStatus: 403 });
+    attempt.hooks.onRequest();
+    attempt.record({ status: 'failed', reason: 'needs_sign_in', host: 'campus.example.edu' });
+    const diagnostics = createPdfFetchDiagnostics();
+    for (let i = 0; i < 14; i++) diagnostics.recordSourceAttempt('doi', 'doi.org', { status: 404 });
+    diagnostics.recordSourceAttempt('oa', 'repository.org');
+    history.sources(diagnostics, false);
+    history.resolved('BBBBBBBB', true, 'oa');
+    mocks.report.mockRejectedValueOnce(new Error('connection lost'));
+    history.finish(false);
+    history.finish(false);
+    await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2));
+    const [report] = mocks.report.mock.calls[0];
+    expect(report).toEqual(mocks.report.mock.calls[1][0]);
+    expect(Date.parse(report.finished_at)).toBeGreaterThan(0);
+    expect(report).toMatchObject({ publisher_host: 'wiley.com', attempts_truncated: true, status: 'saved' });
+    expect(report.attempts).toHaveLength(12);
+    expect(report.attempts.slice(0, 2)).toMatchObject([
+        { library_config_id: id, outcome: 'no_pdf', status: 403, detail: 'not_article' },
+        { library_config_id: id, outcome: 'needs_sign_in' },
+    ]);
+    expect(report.attempts.at(-1)).toMatchObject({ access_method: 'oa', host: 'repository.org', outcome: 'ok' });
+    expect(JSON.stringify(report)).not.toContain('campus');
+});
+
+it('marks a trail capped inside the resolver even when the final report fits', () => {
+    const history = new PdfFetchHistory({ ...paper, publisherHost: 'login.private.edu' }, 'automatic', 1);
+    const diagnostics = createPdfFetchDiagnostics();
+    diagnostics.onAccessMethodStart('doi');
+    diagnostics.onBeforeRequest('https://doi.org/work');
+    diagnostics.onBeforeRequest('https://journals.example.org/work');
+    for (let i = 0; i < 11; i++) diagnostics.recordSourceAttempt('oa', 'adfs.private.edu', { status: 429 });
+    diagnostics.recordSourceAttempt('oa', 'repository.org');
+    history.sources(diagnostics, false);
+    history.finish(false);
+    const [report] = mocks.report.mock.calls[0];
+    expect(report).toMatchObject({ publisher_host: 'journals.example.org', attempts_truncated: true, failure_reason: 'not_saved' });
+    expect(report.attempts.at(-1).outcome).toBe('ok');
+    expect(JSON.stringify(report)).not.toContain('private');
+});
+
+it('credits the first eligible save in proposal order even when the first file fails to attach', async () => {
+    const history = new PdfFetchHistory({ ...paper, publisherHost: 'journal.org' }, 'automatic', 1);
+    mocks.file.mockImplementation(async ([{ url }], _signal, _access, diagnostics) => {
+        diagnostics.recordSourceAttempt('record', new URL(url).hostname);
+        return { mimeType: 'application/pdf' };
+    });
+    mocks.save.mockRejectedValueOnce(new Error('disk error'))
+        .mockResolvedValueOnce({ attachment: documentFile('SECOND22') })
+        .mockResolvedValueOnce({ attachment: documentFile('THIRD333') });
+    const files = ['first', 'second', 'third'].map(file => ({ url: 'https://' + file + '.org/file.pdf' }));
+    await attachInOrder({} as any, files, new AbortController().signal, () => {}, history);
+    history.finish(false);
+    expect(mocks.report.mock.calls[0][0]).toMatchObject({
+        status: 'saved', attachment_key: 'SECOND22', access_method: 'record', publisher_host: 'journal.org',
+        attempts_truncated: false, attempts: [{ host: 'first.org' }, { host: 'second.org' }, { host: 'third.org' }],
+    });
+});

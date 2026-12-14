@@ -42,6 +42,7 @@ export interface PdfFetchOptions {
      * backend's safety-net lookup at the next user message handles that case.
      */
     actionId?: string;
+    publisherHost?: string | null;
     runId?: string;
     threadId?: string;
 }

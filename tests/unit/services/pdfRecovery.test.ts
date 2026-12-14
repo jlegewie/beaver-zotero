@@ -443,6 +443,23 @@ describe('InstancePdfRecovery jobs', () => {
         expect(t.last()).toMatchObject({ phase: 'done', items: [{ state: 'failed' }, { state: 'added' }] });
     });
 
+    it('ignores a late challenge for an undone paper and downloads the next one', async () => {
+        const t = setup();
+        const check = controllableWindow();
+        check.state.clear = true;
+        const downloads = controllableWindow();
+        downloads.window.browser = async () => {
+            t.service.cancelForItem(1, 'O');
+            return {};
+        };
+        vi.mocked(t.deps.openCheck).mockReturnValueOnce(check.window).mockReturnValueOnce(downloads.window);
+        t.results.set('O', [BLOCKED, BLOCKED, BLOCKED]);
+        t.service.start('batch', [item('O', OUP), item('P', OUP)]);
+        await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+        expect(inWindow(t)).toEqual(['O', 'O', 'O@window', 'P@window']);
+        expect(t.last().items.map(entry => entry.state)).toEqual(['failed', 'added']);
+    });
+
     it('leaves a paper waiting when the window goes in the middle of its download', async () => {
         const t = setup({
             fetch: vi.fn((_ref, _site, signal: AbortSignal, options?: { window?: CheckWindow }) => (options?.window
@@ -910,7 +927,7 @@ describe('InstancePdfRecovery: library papers', () => {
     /** A library the test drives: its state, its papers' outcomes, and how its sign-in window ends. */
     function fakeLibrary(state: 'unknown' | 'live' | 'needs_sign_in' = 'live') {
         const outcomes = new Map<string, string>();
-        let signIn: (outcome: 'signed_in' | 'closed' | 'timed_out' | 'unconfirmed') => void = () => {};
+        let signIn: (outcome: 'signed_in' | 'closed' | 'timed_out' | 'unconfirmed', closedByBeaver?: boolean) => void = () => {};
         const signInWindow = controllableWindow();
         const opened: ReturnType<typeof controllableWindow>[] = [];
         let turn: Promise<unknown> = Promise.resolve();
@@ -931,9 +948,9 @@ describe('InstancePdfRecovery: library papers', () => {
                 return run;
             }),
             signInHere: vi.fn(() => new Promise((resolve) => {
-                signIn = (outcome) => {
+                signIn = (outcome, closedByBeaver) => {
                     if (outcome === 'signed_in') state = 'live';
-                    resolve({ outcome, window: outcome === 'signed_in' ? { window: signInWindow.window, chain: {} } : null });
+                    resolve({ outcome, closedByBeaver, window: outcome === 'signed_in' ? { window: signInWindow.window, chain: {} } : null });
                 };
             })),
             openWindow: vi.fn(() => {
@@ -945,7 +962,7 @@ describe('InstancePdfRecovery: library papers', () => {
             focusWindow: vi.fn(),
             dispose: vi.fn(),
         };
-        return { library: library as any, outcomes, signInWindow, opened, finishSignIn: (outcome: Parameters<typeof signIn>[0]) => signIn(outcome) };
+        return { library: library as any, outcomes, signInWindow, opened, finishSignIn: (...args: Parameters<typeof signIn>) => signIn(...args) };
     }
 
     function libraryJob(state?: 'unknown' | 'live' | 'needs_sign_in') {
@@ -1157,6 +1174,53 @@ describe('InstancePdfRecovery: library papers', () => {
             .sort((a, b) => a[1] - b[1]).map(([kind]) => kind);
         expect(order).toEqual(['lib', 'site']);
         expect(t.last()).toMatchObject({ phase: 'done' });
+    });
+
+    it.each(['undo', 'user close', 'user close then undo'])('respects the first sign-in close in a mixed batch: %s', async (reason) => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('batch', [lib('A'), item('S')]);
+        await flush();
+        if (reason !== 'user close') {
+            t.service.cancelForItem(1, 'A');
+            expect(t.library.closeWindow).toHaveBeenCalledOnce();
+        }
+        t.finishSignIn('closed', reason === 'undo');
+        await flush();
+        if (reason === 'undo') {
+            expect(t.windows).toHaveLength(1);
+            t.windows[0].state.clear = true;
+            await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+            expect(t.fetched()).toEqual(['S']);
+        } else {
+            expect(t.last().phase).toBe('interrupted');
+            expect(t.windows).toHaveLength(0);
+            expect(t.fetched()).toEqual([]);
+        }
+        expect(t.libraryCalls()).toEqual([]);
+    });
+
+    it('keeps a second library paper in the same sign-in when the first is undone', async () => {
+        const t = libraryJob('needs_sign_in');
+        t.service.start('batch', [lib('A'), lib('B')]);
+        await flush();
+        t.service.cancelForItem(1, 'A');
+        expect(t.library.closeWindow).not.toHaveBeenCalled();
+        expect(t.library.unexpect).toHaveBeenCalledWith([expect.objectContaining({ itemKey: 'A' })]);
+        t.finishSignIn('signed_in');
+        await flush();
+        expect(t.libraryCalls()).toEqual(['B@window']);
+    });
+
+    it('does not requeue an undone paper when its library window also closes', async () => {
+        const t = libraryJob('live');
+        t.fetchLibrary.mockImplementationOnce(async () => {
+            t.service.cancelForItem(1, 'A');
+            t.opened[0].end();
+            return { status: 'failed', challenged: false };
+        });
+        t.service.start('batch', [lib('A'), lib('B')]);
+        await flush();
+        expect(t.last()).toMatchObject({ phase: 'interrupted', items: [{ state: 'failed' }, { state: 'waiting' }] });
     });
 
     it('routes cancel and focus to the library window during a sign-in', async () => {
@@ -1448,4 +1512,41 @@ describe('admitChallengeUrl', () => {
         expect(classifyRequestError(await skipped.catch((error) => error)).outcome).toBe('captcha_skipped');
         await expect(admitChallengeUrl('https://arxiv.org/pdf/1')).resolves.toBeUndefined();
     });
+});
+
+it('undo advances a site check to the next paper and lets the batch finish normally', async () => {
+    const t = setup();
+    t.service.start('batch', [item('A'), item('B')]);
+    await flush();
+    t.service.cancelForItem(1, 'A');
+    await vi.waitFor(() => expect(t.windows[0].window.show).toHaveBeenCalledWith('https://doi.org/10.1016/B', SD));
+    t.service.cancelForItem(1, 'B');
+    await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+    expect(t.windows[0].window.close).toHaveBeenCalled();
+    expect(t.fetched()).toEqual([]);
+    expect(t.published.some(job => job.phase === 'cancelled')).toBe(false);
+});
+
+it('undo cancels only that paper, including queued work, without starting a fallback', async () => {
+    const aborts: string[] = [];
+    const t = setup({
+        fetch: vi.fn(async (ref, _site, signal) => {
+            if (ref.itemKey === 'A') {
+                await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                aborts.push(ref.itemKey);
+                return BLOCKED;
+            }
+            return { status: 'added', attachmentKey: 'SAVED222', downloaded: true };
+        }),
+    });
+    t.service.start('batch', [{ ...item('A'), fallbacks: [item('A', 'papers.ssrn.com')] }, item('B'), item('C')]);
+    await flush();
+    t.windows[0].state.clear = true;
+    await vi.waitFor(() => expect(t.fetched()).toEqual(['A']));
+    t.service.cancelForItem(1, 'B');
+    t.service.cancelForItem(1, 'A');
+    await vi.waitFor(() => expect(t.last().phase).toBe('done'));
+    expect(aborts).toEqual(['A']);
+    expect(t.fetched()).toEqual(['A', 'C']);
+    expect(t.last().items[2].state).toBe('added');
 });

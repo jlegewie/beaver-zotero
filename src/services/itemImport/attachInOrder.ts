@@ -191,6 +191,7 @@ export async function attachInOrder(
 
 export interface AttachInOrderTaskOptions {
     actionId?: string;
+    publisherHost?: string | null;
     runId?: string;
     threadId?: string;
     onAttachmentResolved?: (payload: AttachmentResolvedPayload) => void;
@@ -219,7 +220,7 @@ export function scheduleAttachInOrderTask(
     scheduleBackgroundTask(generateTaskId('pdf_fetch', libraryId, itemKey), 'pdf_fetch', async (signal: AbortSignal) => {
         const startedAt = Date.now();
         let primary: Zotero.Item | null = null;
-        const history = new PdfFetchHistory({ actionId: options.actionId, libraryId, itemKey }, 'automatic', generation);
+        const history = new PdfFetchHistory({ actionId: options.actionId, publisherHost: options.publisherHost, libraryId, itemKey }, 'automatic', generation);
         try {
             assertAccess();
             const parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, itemKey);

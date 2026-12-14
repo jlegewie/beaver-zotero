@@ -76,15 +76,12 @@ const SAML_UNCONFIRMED_QUIET_MS = 15_000;
 const POLL_MS = 500;
 
 /** What a library attempt in a browser found. */
-export type LibraryAttemptResult =
-    | { status: 'pdf'; bytes: Uint8Array; url: string; host: string | null }
-    | { status: 'failed'; reason: Exclude<LibraryFailure, 'library_limit'>; host: string | null; detail?: LibraryFailureDetail };
+export type LibraryAttemptResult<Reason extends LibraryFailure = Exclude<LibraryFailure, 'library_limit'>> =
+    | { status: 'pdf'; bytes: Uint8Array; url: string; host: string | null; httpStatus?: number }
+    | { status: 'failed'; reason: Reason; host: string | null; detail?: LibraryFailureDetail; httpStatus?: number };
 
 /** What a paper's library fetch came to. `host` is the publisher's, never a library or sign-in host. */
-export type LibraryFetchResult =
-    | { status: 'pdf'; bytes: Uint8Array; url: string; host: string | null }
-    | { status: 'failed'; reason: LibraryFailure; host: string | null; detail?: LibraryFailureDetail }
-    | { status: 'cancelled' };
+export type LibraryFetchResult = LibraryAttemptResult<LibraryFailure> | { status: 'cancelled' };
 
 /** A window in the library's container, and the redirect chain its pages made. */
 export interface LibraryWindow {
@@ -182,6 +179,8 @@ export interface LibraryFetchOptions {
      * lookup and again when its turn comes.
      */
     assertAccess?: () => void;
+    /** The DOI target, even if sign-in prevents reaching the article. */
+    onPublisher?: (host: string) => void;
     /** Called only when the library browser is actually tried, after admission and pacing. */
     onRequest?: () => void;
     /** A warm publisher session failed and the library link will be tried next. */
@@ -382,7 +381,7 @@ export class LibraryAccess {
         if (refused && !(refused.status === 'failed' && refused.reason === 'library_limit')) return this.refuse(key, refused, options.doi);
         if (options.signal.aborted || !this.allowed(options)) return { status: 'cancelled' };
         const session = this.session;
-        const targetBase = await this.targetBase(options.doi);
+        const targetBase = await this.targetBase(options.doi, options.onPublisher);
         if (options.signal.aborted || session !== this.session || !this.allowed(options)) return { status: 'cancelled' };
         const config = this.deps.config();
         const refusedLater = this.refusal(options, targetBase, true, config ? this.paperLink(config.prefix, options.doi) : undefined);
@@ -432,7 +431,7 @@ export class LibraryAccess {
         const key = refKey(ref);
         if (!this.connected() || options.signal.aborted || !this.allowed(options)) return { status: 'cancelled' };
         const session = this.session;
-        const targetBase = await this.targetBase(options.doi);
+        const targetBase = await this.targetBase(options.doi, options.onPublisher);
         if (session !== this.session || !this.allowed(options)) return { status: 'cancelled' };
         const result = await this.attemptAtTurn(key, options, targetBase, browse, false);
         this.record(key, result, options.doi);
@@ -444,7 +443,7 @@ export class LibraryAccess {
     exclusive<T>(task: () => Promise<T>): Promise<T> {
         const run = this.turn.then(task);
         this.turn = run.then(() => undefined, (error) => {
-            logger(`libraryAccess: a queued task failed: ${error}`, 1);
+            logger('libraryAccess: a queued task failed', 1);
         });
         return run;
     }
@@ -472,7 +471,11 @@ export class LibraryAccess {
      * window, or its time runs out. The window stays open after a sign-in,
      * for the caller to use and close; otherwise it is closed.
      */
-    async signInHere(url: string, hold = this.holdForSignIn()): Promise<{ outcome: SignInOutcome; window: LibraryWindow | null }> {
+    async signInHere(url: string, hold = this.holdForSignIn()): Promise<{
+        outcome: SignInOutcome;
+        window: LibraryWindow | null;
+        closedByBeaver?: boolean;
+    }> {
         const session = this.session;
         if (!this.signInHolds.has(hold)) return { outcome: 'closed', window: null };
         let opened: LibraryWindow | null = null;
@@ -485,6 +488,9 @@ export class LibraryAccess {
             if (session !== this.session) {
                 opened.window.close();
                 return { outcome: 'closed', window: null };
+            }
+            if (outcome === 'closed') {
+                return { outcome, window: null, closedByBeaver: opened.window.endedBy() === 'beaver' };
             }
             // A previously confirmed link can be disabled between sign-ins.
             // Keep it in Settings for inspection, but stop sending papers to it.
@@ -918,9 +924,14 @@ export class LibraryAccess {
     }
 
     /** Null for a completed lookup with no target, undefined for a failed request. */
-    private async targetBase(doi: string): Promise<string | null | undefined> {
+    private async targetBase(doi: string, onPublisher?: (host: string) => void): Promise<string | null | undefined> {
         try {
-            return await this.deps.targetBase(doi);
+            const base = await this.deps.targetBase(doi);
+            if (base && onPublisher) {
+                const target = this.deps.targetUrl?.(doi);
+                onPublisher((target && hostOf(target)) || base);
+            }
+            return base;
         } catch {
             return undefined; // A DOI-only link can still be used.
         }
