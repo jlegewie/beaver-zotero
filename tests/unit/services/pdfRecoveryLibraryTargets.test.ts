@@ -19,10 +19,14 @@ const pdf = { status: 'pdf', bytes: new Uint8Array([1]), url: 'https://www.jstor
 beforeEach(() => {
     vi.clearAllMocks();
     prefs.clear();
-    prefs.set('libraryAccessLink', 'saml:idp.example.edu|urn:example:university');
-    prefs.set('libraryAccessConfirmed', true);
+    const first = { id: 'one', kind: 'saml', prefix: 'saml:idp.example.edu|urn:example:university', name: 'Example' };
+    prefs.set('libraryAccessConfirmation', JSON.stringify(['a', first.id, first.kind, first.prefix, first.name]));
+    const account = { subscribe: (listener: any) => listener({
+        session: { user: { id: 'a' } }, generation: 1,
+        data: { profile: { user_id: 'a' }, library_access: { revision: 1, libraries: [first] } },
+    }) };
     request.mockReset();
-    vi.stubGlobal('Zotero', { HTTP: { request }, Beaver: { runtime: { publish: vi.fn() } } });
+    vi.stubGlobal('Zotero', { HTTP: { request }, Beaver: { account, runtime: { publish: vi.fn() } } });
 });
 
 afterEach(() => {

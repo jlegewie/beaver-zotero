@@ -6,7 +6,7 @@ import { recordBackendHttpSuccess } from './backendReachability';
 import { getApiBaseUrl, getTransportConfigurationError } from './config';
 import { getRuntimeAdapter } from '../platform/runtime';
 
-type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /**
  * The 403 details the backend's bearer scheme emits when a request arrives
@@ -365,9 +365,10 @@ export class ApiService {
         if (generation !== undefined) assertCredentialGeneration(generation);
         try {
             return JSON.parse(responseText) as T;
-        } catch (parseError) {
-            logger(`${method}: JSON parse error. Response text: ${responseText}`);
-            throw parseError;
+        } catch {
+            // Profile and settings responses can contain private account data.
+            logger(`${method}: JSON parse error`, 2);
+            throw new SyntaxError('Invalid API response');
         }
     }
     
@@ -585,6 +586,13 @@ export class ApiService {
             const generation = this.responseGenerations.get(response);
             if (generation !== undefined) assertCredentialGeneration(generation);
             return { bytes, headers: response.headers };
+        });
+    }
+
+    protected async put<T>(endpoint: string, body: unknown, options?: RequestOptions): Promise<T> {
+        return withDeadline(options, async (deadline) => {
+            const response = await this.request(endpoint, 'PUT', body, deadline, { assertDispatch: options?.assertDispatch });
+            return await this.parseJsonResponse<T>(response, 'PUT');
         });
     }
 

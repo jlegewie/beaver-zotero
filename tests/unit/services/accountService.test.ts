@@ -62,6 +62,16 @@ describe('AccountService identity payloads', () => {
         vi.unstubAllGlobals();
     });
 
+    it('sends only portable library fields, with account and revision preconditions', async () => {
+        const entry = { id: 'library', kind: 'vpn' as const, name: 'Campus', prefix: '' };
+        await accountService.updateLibraryAccess('account', {
+            revision: 4, libraries: [{ ...entry, confirmed: true, cookies: 'private' } as typeof entry],
+        });
+        expect(sentBody()).toEqual({ expected_user_id: 'account', expected_revision: 4, libraries: [entry] });
+        expect(fetchMock.mock.calls[0][0]).toMatch(/library-access\/settings$/);
+        expect(fetchMock.mock.calls[0][1].method).toBe('PUT');
+    });
+
     it('sends the install identity and version when loading the profile', async () => {
         await accountService.getProfileWithPlan();
 

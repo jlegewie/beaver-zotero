@@ -101,10 +101,7 @@ declare namespace _ZoteroTypes {
       "tables.openAfterCreate": boolean;
       "tables.fillWaitSeconds": number;
       "cloudPreparationConsent": string;
-      "libraryAccessKind": string;
-      "libraryAccessLink": string;
-      "libraryAccessName": string;
-      "libraryAccessConfirmed": boolean;
+      "libraryAccessConfirmation": string;
       "libraryAccessDaily": string;
       "libraryAccessPromptDismissed": boolean;
     };

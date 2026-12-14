@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Button from '@beaver/agent-ui/primitives/Button';
 import { AlertCircleIcon, ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from '@beaver/agent-ui/icons';
-import { logger } from '@beaver/agent-core/platform/logger';
-import { getPref } from '../../../../src/utils/prefs';
+import type { LibrarySettings } from '../../../../src/services/pdfRecovery/library/settings';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
 import type { LibraryKind, LibraryState, SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
@@ -18,9 +17,9 @@ import { takeLibrarySettingsFocus } from '../../../host/zotero/components/pdfRec
 import { ExternalLink, SectionDescription, SectionLabel } from '../components/SettingsElements';
 import InstitutionSearch from './InstitutionSearch';
 import LookupResult, { type LookupState } from './LookupResult';
-import ManualLinkSetup from './ManualLinkSetup';
+import ManualLinkSetup, { NAME_HINT } from './ManualLinkSetup';
 import { hasNewHosts, lookupView, optionView, savedMethod, SERVICES, type FoundLibrary, type LookupView, type SignInChoice } from './lookupView';
-import { libraryLinkKind, libraryLinkPlace, parseSavedLink } from '../../../../src/services/pdfRecovery/library/link';
+import { libraryLinkKind, libraryLinkPlace, libraryName } from '../../../../src/services/pdfRecovery/library/link';
 import { useInstitutionSuggestions } from './useInstitutionSuggestions';
 
 /**
@@ -80,10 +79,12 @@ const SavedLibrary: React.FC<{
     name: string;
     prefix: string;
     connected: boolean;
+    unsupported: boolean;
     state: LibraryState;
     fromCard: boolean;
     kind: LibraryKind | null;
     status: ConnectStatus;
+    pending: boolean;
     panel: SavedPanel;
     changeLabel: string;
     onCancel(): void;
@@ -92,21 +93,24 @@ const SavedLibrary: React.FC<{
     onRemove(): void;
     onChange(): void;
 }> = ({
-    name, prefix, connected, state, fromCard, kind, status, panel, changeLabel,
+    name, prefix, connected, unsupported, state, fromCard, kind, status, panel, changeLabel, pending,
     onCancel, onConnect, onRemove, onConfirmRemove, onChange,
 }) => {
     const changing = panel === 'change';
     const removing = panel === 'remove';
     const vpn = kind === 'vpn';
-    const connecting = status === 'connecting' || status === 'signing_in';
+    const connecting = pending || status === 'connecting' || status === 'signing_in';
     const active = connected && state === 'live';
-    const label = vpn ? 'VPN reminder' : connecting ? 'Signing in…' : active ? 'Connected'
+    const label = pending || unsupported ? null : vpn ? 'VPN reminder' : connecting ? 'Signing in…' : active ? 'Connected'
         : status === 'timed_out' ? CONNECT_TEXT.timed_out
         : !connected ? 'Not connected' : state === 'needs_sign_in' ? 'Sign-in required' : null;
-    const message = vpn ? VPN_TEXT
+    const message = pending ? null
+        : unsupported ? 'This version of Beaver can’t use this method. Update Beaver or choose another method.'
+        : vpn ? VPN_TEXT
         : status === 'unconfirmed' && kind === 'saml' ? CONNECT_TEXT.unconfirmed_saml
         : status !== 'idle' && status !== 'signed_in' ? CONNECT_TEXT[status]
         : active && fromCard ? RETURN_TO_CHAT
+        : !connected ? 'Sign in on this computer to access your library.'
         : connected && state === 'needs_sign_in' ? 'Return to your chat to sign in and get the missing PDFs.' : null;
     return (
         <>
@@ -145,7 +149,7 @@ const SavedLibrary: React.FC<{
                         <Button variant="ghost-secondary" className="library-access-remove" onClick={onConfirmRemove}>
                             {vpn ? 'Remove reminder' : 'Remove library'}
                         </Button>
-                        {!connected && !vpn && status !== 'not_enabled' && (
+                        {!unsupported && !connected && !vpn && status !== 'not_enabled' && (
                             <Button variant="solid" onClick={onConnect}>
                                 {status === 'idle' ? 'Connect' : 'Try again'}
                             </Button>
@@ -156,7 +160,7 @@ const SavedLibrary: React.FC<{
             {removing && (
                 <div className="library-access-footer">
                     <div className="font-color-primary text-sm" role="alert">
-                        {vpn ? 'Remove this VPN reminder from Beaver?' : 'Clear this library’s saved sign-in from Beaver and start over?'}
+                        Remove {vpn ? 'this VPN reminder' : 'this library'} from your Beaver account on all computers?
                         {' '}Your Zotero items won’t change.
                     </div>
                     <div className="library-access-actions">
@@ -174,30 +178,38 @@ const SavedLibrary: React.FC<{
 
 // Reuse one library's choices in this renderer, including the last working
 // option during a switch. Never cache a confirmation or raw response.
-let lastLookup: { prefix: string; name: string; view: FoundLibrary; previous?: SignInChoice } | null = null;
+let lastLookup: { generation: number; prefix: string; name: string; view: FoundLibrary; previous?: SignInChoice } | null = null;
 
-/**
- * Settings for getting paywalled PDFs through the user's university library.
- *
- * The user finds their institution (suggestions from the institutions list,
- * or a name of their own), and the backend looks up its library link; or
- * they paste the link themselves. Connect saves it and signs in once in a
- * window. Zotero 9 and later only. The link stays in Zotero's local
- * preferences; the institution's name leaves the computer only when the user
- * looks it up.
- *
- * Self-contained: it reads and changes the library through
- * `Zotero.Beaver.pdfRecovery.library`, so it can sit on any settings page.
- */
+type Editor = ReturnType<LibrarySettings['editor']>;
+
+/** The editor and its drafts belong to a single signed-in account. */
 const LibraryAccessSection: React.FC = () => {
-    const supported = canOpenCheckWindow();
     const library = useLibraryAccess();
-    const saved = library.name !== null;
-    const link = saved && library.kind !== 'vpn' ? parseSavedLink(String(getPref('libraryAccessLink') ?? '')) : null;
-    const prefix = link?.ok ? link.prefix : '';
+    const editor = Zotero.Beaver.pdfRecovery?.library?.settings?.editor();
+    useEffect(() => {
+        if (canOpenCheckWindow()) void Zotero.Beaver.account?.refresh();
+    }, []);
+    if (!canOpenCheckWindow()) return null;
+    if (!editor || editor.revision === undefined) {
+        return (
+            <div>
+                <SectionLabel>University Library</SectionLabel>
+                <SectionDescription>Library settings are unavailable. Check your connection and try again.</SectionDescription>
+                <Button variant="outline" onClick={() => void Zotero.Beaver.account?.refresh(true)}>Retry</Button>
+            </div>
+        );
+    }
+    return <LibraryEditor key={editor.generation} library={library} editor={editor} />;
+};
+
+const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; editor: Editor }> = ({ library, editor }) => {
+    const savedName = editor.unsupportedName ?? library.name;
+    const saved = savedName !== null;
+    const { prefix, generation, pending } = editor;
+    const [saveError, setSaveError] = useState<string | null>(null);
     const [panel, setPanel] = useState<SavedPanel>(null);
     const changing = panel === 'change';
-    const cached = lastLookup?.prefix === prefix && lastLookup.name === library.name ? lastLookup : null;
+    const cached = lastLookup?.generation === generation && lastLookup.prefix === prefix && lastLookup.name === library.name ? lastLookup : null;
     const canLookup = library.name !== null && isLookupName(library.name);
     const methods = cached?.view;
     const canChange = methods && (methods.choices.length > 1 || hasNewHosts(methods.choices[0], prefix));
@@ -212,8 +224,9 @@ const LibraryAccessSection: React.FC = () => {
     // When the list already identifies the current method, it replaces the summary.
     const comparing = changing && !!current && match?.kind === 'found' && match.choices.length > 1;
     const vpnName = vpnNameOverride ?? match?.name ?? library.name ?? query.trim();
+    const invalidVpnName = !!vpnName.trim() && !libraryName(vpnName);
     const [fromCard, setFromCard] = useState(false);
-    const suggestions = useInstitutionSuggestions(supported && !saved);
+    const suggestions = useInstitutionSuggestions(!saved);
     const sectionRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     // The newest lookup; an older one's answer is dropped.
@@ -224,7 +237,7 @@ const LibraryAccessSection: React.FC = () => {
     const shownStatus: ConnectStatus = status !== 'idle' ? status
         : library.activity?.step === 'sign_in' ? 'signing_in'
         : library.connectOutcome ?? 'idle';
-    const connecting = shownStatus === 'connecting' || shownStatus === 'signing_in';
+    const connecting = pending || shownStatus === 'connecting' || shownStatus === 'signing_in';
 
     const resetDraft = () => {
         lookupId.current++;
@@ -238,9 +251,8 @@ const LibraryAccessSection: React.FC = () => {
     // A change elsewhere (including another Settings window) ends this draft.
     useEffect(() => {
         resetDraft();
-        setStatus((current) => current === 'closed' ? 'idle' : current);
         return () => { lookupId.current++; };
-    }, [prefix, library.name, library.kind]);
+    }, [editor.revision, prefix, library.name, library.kind]);
 
     // Follow the user's action, without pulling focus back from another setting.
     const previousPanel = useRef<SavedPanel>(null);
@@ -294,13 +306,11 @@ const LibraryAccessSection: React.FC = () => {
         };
     }, []);
 
-    if (!supported) return null;
-    const recovery = () => Zotero.Beaver.pdfRecovery?.library;
     const showResult = (label: string, view: LookupView) => {
         if (saved && view.kind === 'found') {
             const method = savedMethod(view, prefix);
             if (method && (view.name === library.name || method.name === library.name)) {
-                lastLookup = { prefix, name: library.name, view };
+                lastLookup = { generation, prefix, name: library.name, view };
             }
         }
         setLookup({ state: 'done', label, view });
@@ -356,18 +366,28 @@ const LibraryAccessSection: React.FC = () => {
         else showResult(name, optionView(option));
     };
 
-    const connect = async (prefix: string, name: string) => {
-        if (changing) resetDraft();
-        else lookupId.current++;
-        setStatus('connecting');
+    const save = async (operation: () => Promise<unknown>) => {
+        setSaveError(null);
         try {
-            // How it ended reaches this section through the library's state.
-            const outcome = await recovery()?.connect(prefix, name);
-            setStatus(outcome ? 'idle' : 'closed');
+            await operation();
         } catch (error) {
-            logger(`LibraryAccessSection: connect failed: ${error instanceof Error ? error.name : 'error'}`, 1);
-            setStatus('closed');
+            const code = (error as { status?: number })?.status;
+            setSaveError(code === 409
+                ? 'Your library changed on another computer. Your change wasn’t saved. Review the latest settings and try again.'
+                : code === 423 ? 'Another window is saving your library. Try again in a moment.'
+                : code === 422 ? 'Check the library name and sign-in address, then try again.'
+                : operation === editor.disconnect && !editor.unsupportedName && library.kind !== 'vpn'
+                    ? 'Disconnected on this computer. Couldn’t confirm removal from your account. Try again.'
+                : 'Couldn’t confirm the change. Check your connection and try again.');
+        } finally {
+            setStatus('idle');
         }
+    };
+
+    const connect = (prefix: string, name: string) => {
+        lookupId.current++;
+        setStatus('connecting');
+        return save(() => editor.connect(prefix, name));
     };
 
     const reconnect = () => {
@@ -387,31 +407,33 @@ const LibraryAccessSection: React.FC = () => {
 
     const remove = () => {
         lastLookup = null;
-        recovery()?.disconnect();
-        setStatus('idle');
+        void save(editor.disconnect);
     };
 
     const chooseVpn = () => {
         lastLookup = null;
-        recovery()?.saveVpn(vpnName.trim());
-        setStatus('idle');
+        void save(() => editor.saveVpn(vpnName.trim()));
     };
 
     return (
-        <div ref={sectionRef}>
+        <div ref={sectionRef} onChangeCapture={() => setSaveError(null)} onClickCapture={() => setSaveError(null)}>
             <SectionLabel>University Library</SectionLabel>
             <SectionDescription>
                 For papers you add in chat, Beaver checks your library’s subscriptions if it can’t find a free PDF.
-                You choose when to sign in.
+                Your library settings sync across computers. Sign in separately on each computer.
             </SectionDescription>
-            <div className="library-access-card">
+            {pending && <div className="font-color-secondary text-sm" role="status">Saving…</div>}
+            {saveError && <div className="font-color-red text-sm mb-2 mx-1" role="alert">{saveError}</div>}
+            <div className="library-access-card" aria-busy={pending}>
                 {saved && (!comparing || setup) && (
                     <SavedLibrary
+                        pending={pending}
                         panel={panel}
                         changeLabel={changeLabel}
                         onCancel={resetDraft}
                         onConfirmRemove={() => setPanel('remove')}
-                        name={library.name ?? ''}
+                        name={savedName ?? ''}
+                        unsupported={!!editor.unsupportedName}
                         prefix={prefix}
                         connected={library.connected}
                         state={library.state}
@@ -448,13 +470,14 @@ const LibraryAccessSection: React.FC = () => {
                                     onCancel={comparing ? resetDraft : undefined}
                                     previous={library.connected ? undefined : cached?.previous}
                                     connected={library.connected}
+                                    failed={!!library.connectOutcome}
                                     disabled={connecting}
                                     onConnect={(link, name) => {
                                         if (match?.kind !== 'found') return;
                                         // A newly advertised address hasn't worked here yet.
                                         const working = current && !hasNewHosts(current, prefix) ? current : undefined;
                                         const previous = library.connected ? working : cached?.previous;
-                                        lastLookup = { prefix: link, name, view: match, previous };
+                                        lastLookup = { generation, prefix: link, name, view: match, previous };
                                         void connect(link, name);
                                     }}
                                     onChoose={choose}
@@ -489,11 +512,12 @@ const LibraryAccessSection: React.FC = () => {
                                     My university uses a VPN
                                 </button>
                             </div>
-                            {setup === 'link' && changing && library.connected && (
-                                <div className="font-color-primary text-sm">Connecting replaces your current method even if sign-in fails.</div>
+                            {setup === 'link' && changing && (
+                                <div className="font-color-primary text-sm">Switching replaces your saved method on all computers even if sign-in fails.</div>
                             )}
                             <ManualLinkSetup
-                                key={prefix}
+                                key={editor.revision}
+                                switching={changing}
                                 open={setup === 'link'}
                                 disabled={connecting}
                                 onConnect={(link, name) => { lastLookup = null; void connect(link, name); }}
@@ -501,7 +525,7 @@ const LibraryAccessSection: React.FC = () => {
                             {setup === 'vpn' && (
                                 <>
                                     <div className="font-color-secondary text-sm">
-                                        {changing && 'Saving a VPN reminder replaces your saved sign-in. '}
+                                        {changing && 'Saving a VPN reminder replaces your saved sign-in on all computers. '}
                                         Beaver can remind you to connect your VPN when a PDF is missing.
                                     </div>
                                     <div className="display-flex flex-row flex-wrap items-center gap-2">
@@ -510,14 +534,16 @@ const LibraryAccessSection: React.FC = () => {
                                             className="library-access-input preference-input text-base flex-1 min-w-0"
                                             value={vpnName}
                                             aria-label="University name for VPN"
+                                            aria-invalid={invalidVpnName}
                                             placeholder="University name"
                                             disabled={connecting}
                                             onChange={(event) => setVpnName(event.target.value)}
                                         />
-                                        <Button variant="outline" disabled={connecting || !vpnName.trim()} onClick={chooseVpn}>
+                                        <Button variant="outline" disabled={connecting || !vpnName.trim() || invalidVpnName} onClick={chooseVpn}>
                                             Save VPN reminder
                                         </Button>
                                     </div>
+                                    {invalidVpnName && <div role="alert" className="font-color-red text-sm">{NAME_HINT}</div>}
                                 </>
                             )}
                         </div>

@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
     snapshot: { connected: false, name: null as string | null, activity: null as { step: string } | null, connectOutcome: null as string | null } as {
         connected: boolean; name: string | null; activity: { step: string } | null; connectOutcome?: string | null; state?: string; kind?: string;
     },
-    prefs: {} as Record<string, unknown>,
+    editor: {} as Record<string, unknown>,
     lookupLibrary: vi.fn(),
     getInstitutions: vi.fn(),
     connect: vi.fn(),
@@ -23,7 +23,6 @@ vi.mock('../../../react/host/zotero/components/pdfRecovery/libraryPrompt', () =>
     takeLibrarySettingsFocus: mocks.takeFocus,
 }));
 vi.mock('../../../src/services/pdfRecovery/checkWindow', () => ({ canOpenCheckWindow: () => true }));
-vi.mock('../../../src/utils/prefs', () => ({ getPref: (key: string) => mocks.prefs[key] }));
 vi.mock('../../../src/services/pdfRecovery/library/lookup', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../src/services/pdfRecovery/library/lookup')>()),
     lookupLibrary: mocks.lookupLibrary,
@@ -63,10 +62,12 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(async () => {
     vi.clearAllMocks();
     mocks.snapshot = { connected: false, name: null, activity: null };
-    mocks.prefs = {};
     mocks.getInstitutions.mockResolvedValue(LIST);
     mocks.connect.mockResolvedValue('signed_in');
-    (Zotero as any).Beaver = { pdfRecovery: { library: { connect: mocks.connect, disconnect: mocks.disconnect, saveVpn: mocks.saveVpn } } };
+    mocks.editor = { prefix: '', revision: 0, generation: 1, connect: mocks.connect, disconnect: mocks.disconnect, saveVpn: mocks.saveVpn };
+    (Zotero as any).Beaver = { pdfRecovery: { library: { settings: {
+        editor: () => ({ ...mocks.editor }),
+    } } } };
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -99,6 +100,45 @@ async function key(name: string, init: KeyboardEventInit = {}) {
 }
 
 describe('LibraryAccessSection', () => {
+    it('explains sync and clears a stale save warning when the user edits again', async () => {
+        expect(container.textContent).toContain('Your library settings sync across computers. Sign in separately on each computer.');
+        mocks.saveVpn.mockRejectedValueOnce({ status: 409 });
+        await type('Example University');
+        await act(async () => button('My university uses a VPN').click());
+        await act(async () => button('Save VPN reminder').click());
+        expect(container.textContent).toContain('changed on another computer');
+        await type('Other University');
+        expect(container.textContent).not.toContain('changed on another computer');
+    });
+
+    it('allows removal of an unsupported default without offering Connect', async () => {
+        mocks.editor.unsupportedName = 'Example Institute';
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(container.textContent).toContain('Update Beaver');
+        expect(button('Connect')).toBeUndefined();
+        expect(button('Other setup options')).toBeDefined();
+        await act(async () => button('Remove library').click());
+        await act(async () => button('Remove').click());
+        expect(mocks.disconnect).toHaveBeenCalledOnce();
+    });
+
+    it('drops unsaved manual links on account replacement, even with identical settings', async () => {
+        await act(async () => button('Set up manually with a library link').click());
+        const link = container.querySelector<HTMLInputElement>('input[aria-label="Library link"]')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(link, 'private');
+            link.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        mocks.editor.generation = 2;
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        await act(async () => button('Set up manually with a library link').click());
+        expect(container.querySelector<HTMLInputElement>('input[aria-label="Library link"]')!.value).toBe('');
+        mocks.editor.revision = undefined;
+        await act(async () => root.render(React.createElement(LibraryAccessSection)));
+        expect(input()).toBeNull();
+        expect(button('Retry')).toBeDefined();
+    });
+
     it('suggests institutions with their country as the user types, and credits the list', async () => {
         await type('harv');
         expect(options().map((o) => o.textContent)).toEqual([
@@ -266,7 +306,7 @@ describe('LibraryAccessSection', () => {
         });
 
         it('keeps Connect available when the publisher could not confirm the return', async () => {
-            mocks.prefs.libraryAccessLink = 'saml:idp.example.edu|urn:example:university';
+            mocks.editor.prefix = 'saml:idp.example.edu|urn:example:university';
             mocks.snapshot = { connected: false, kind: 'saml', name: 'Example', activity: null, connectOutcome: 'return_failed' };
             await act(async () => root.render(React.createElement(LibraryAccessSection)));
             expect(container.textContent).toContain('Not connected');
@@ -274,11 +314,11 @@ describe('LibraryAccessSection', () => {
             expect(container.textContent).toContain("publisher didn’t confirm your direct sign-in");
             expect(container.textContent).not.toContain("didn't open");
             await act(async () => button('Try again').click());
-            expect(mocks.connect).toHaveBeenCalledWith(mocks.prefs.libraryAccessLink, 'Example');
+            expect(mocks.connect).toHaveBeenCalledWith(mocks.editor.prefix, 'Example');
         });
 
         it('explains how to retry or choose another university sign-in with a library saved', async () => {
-            mocks.prefs.libraryAccessLink = 'saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth';
+            mocks.editor.prefix = 'saml:idp.uni-tuebingen.de|https://idp.uni-tuebingen.de/shibboleth';
             mocks.snapshot = { connected: false, kind: 'saml', name: 'University of Tübingen', activity: null, connectOutcome: 'unconfirmed' };
             mocks.connect.mockResolvedValue('unconfirmed');
             await act(async () => root.render(React.createElement(LibraryAccessSection)));
@@ -430,7 +470,7 @@ describe('LibraryAccessSection', () => {
 describe('LibraryAccessSection with a library set up', () => {
     it('shows the connected library and disconnects it', async () => {
         mocks.snapshot = { connected: true, state: 'live', name: 'Harvard University', activity: null };
-        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        mocks.editor.prefix = 'https://go.openathens.net/redirector/harvard.edu?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Harvard University');
         expect(container.textContent).toContain('Connected');
@@ -458,14 +498,16 @@ describe('LibraryAccessSection with a library set up', () => {
 
     it('offers to sign in again with a saved library that is not connected', async () => {
         mocks.snapshot = { connected: false, name: 'Harvard University', activity: null };
-        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        mocks.editor.prefix = 'https://go.openathens.net/redirector/harvard.edu?url=';
         // The library publishes how the Connect ended before it resolves.
         mocks.connect.mockImplementation(async () => {
             mocks.snapshot = { ...mocks.snapshot, connectOutcome: 'closed' };
+            root.render(React.createElement(LibraryAccessSection));
             return 'closed';
         });
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Not connected');
+        expect(container.textContent).toContain('Sign in on this computer to access your library.');
         expect(container.textContent).toContain('harvard.edu');
         await act(async () => button('Connect').click());
         expect(mocks.connect).toHaveBeenCalledWith('https://go.openathens.net/redirector/harvard.edu?url=', 'Harvard University');
@@ -476,7 +518,7 @@ describe('LibraryAccessSection with a library set up', () => {
 
     it('shows how the last Connect ended when Settings open again', async () => {
         mocks.snapshot = { connected: false, name: 'Harvard University', activity: null, connectOutcome: 'timed_out' };
-        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        mocks.editor.prefix = 'https://go.openathens.net/redirector/harvard.edu?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Sign-in timed out');
         expect(button('Try again').disabled).toBe(false);
@@ -484,7 +526,7 @@ describe('LibraryAccessSection with a library set up', () => {
 
     it('shows a sign-in already running, and waits for it instead of starting another', async () => {
         mocks.snapshot = { connected: false, name: 'Harvard University', activity: { step: 'sign_in' } };
-        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        mocks.editor.prefix = 'https://go.openathens.net/redirector/harvard.edu?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Signing in…');
         expect(container.textContent).toContain('Continue in the library window.');
@@ -495,7 +537,7 @@ describe('LibraryAccessSection with a library set up', () => {
 
     it('shows the import card signing in again with a connected library, and keeps it from being disconnected', async () => {
         mocks.snapshot = { connected: true, state: 'live', name: 'Harvard University', activity: { step: 'sign_in' } };
-        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/harvard.edu?url=';
+        mocks.editor.prefix = 'https://go.openathens.net/redirector/harvard.edu?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain('Signing in…');
         expect(container.textContent).toContain('harvard.edu');
@@ -525,6 +567,9 @@ describe('LibraryAccessSection with a library set up', () => {
             await act(async () => button('My university uses a VPN').click());
             expect(button('Save VPN reminder').disabled).toBe(true);
             const name = container.querySelector<HTMLInputElement>('input[aria-label="University name for VPN"]')!;
+            await type('A'.repeat(201));
+            expect(button('Save VPN reminder').disabled).toBe(true);
+            expect(container.textContent).toContain('200 characters');
             await type('Northlake');
             expect(name.value).toBe('Northlake');
             await act(async () => {
@@ -546,7 +591,7 @@ describe('LibraryAccessSection with a library set up', () => {
             expect(button('Connect')).toBeUndefined();
             expect(input()).toBeNull();
             await act(async () => button('Remove reminder').click());
-            expect(container.textContent).toContain('Remove this VPN reminder from Beaver?');
+            expect(container.textContent).toContain('Remove this VPN reminder from your Beaver account on all computers?');
             await act(async () => button('Remove').click());
             expect(mocks.disconnect).toHaveBeenCalled();
         });
@@ -554,7 +599,7 @@ describe('LibraryAccessSection with a library set up', () => {
 
     it('says when OpenAthens turned the link away at Connect', async () => {
         mocks.snapshot = { connected: false, name: 'University of Oxford', activity: null, connectOutcome: 'not_enabled' };
-        mocks.prefs.libraryAccessLink = 'https://go.openathens.net/redirector/ox.ac.uk?url=';
+        mocks.editor.prefix = 'https://go.openathens.net/redirector/ox.ac.uk?url=';
         await act(async () => root.render(React.createElement(LibraryAccessSection)));
         expect(container.textContent).toContain("OpenAthens disabled this library link.");
         expect(container.textContent).toContain('Not connected');
@@ -648,12 +693,49 @@ describe('choosing and changing a library sign-in', () => {
         expect(mocks.connect).toHaveBeenCalledWith(proxy('a.example.edu').prefix, mixed.institution_name);
     });
 
+    it('keeps the synced method selected before any sign-in on this computer', async () => {
+        mocks.editor.generation = 93;
+        mocks.snapshot = { name: mixed.institution_name, connected: false, kind: 'ezproxy', activity: null };
+        mocks.editor.prefix = mixed.candidates[1].prefix;
+        mocks.lookupLibrary.mockResolvedValue(mixed);
+        await reopen();
+        await click('Look up methods');
+        expect(radios()[1].checked).toBe(true);
+        expect(button('Switch').disabled).toBe(true);
+        await pick(0);
+        expect(container.textContent).toContain('on all computers even if sign-in fails');
+        expect(button('Switch').disabled).toBe(false);
+        await click('Set up manually with a library link');
+        expect(button('Connect')).toBeUndefined();
+    });
+
+    it('filters unsafe provider identifiers and keeps the new save locked through sign-in', async () => {
+        const done = Promise.withResolvers<string>();
+        mocks.connect.mockImplementationOnce((prefix, name) => {
+            mocks.editor.revision = 1;
+            mocks.editor.prefix = prefix;
+            mocks.snapshot = { name, connected: false, kind: 'ezproxy', activity: null };
+            root.render(React.createElement(LibraryAccessSection));
+            return done.promise;
+        });
+        await find({ ...mixed, institution_name: 'X'.repeat(201),
+            candidates: [{ ...idp, entity_id: 'urn:example;session=private' }, proxy('proxy.example.edu')] });
+        expect(container.textContent).not.toContain('Direct sign-in');
+        await click('Connect');
+        expect(mocks.connect).toHaveBeenCalledWith(proxy('proxy.example.edu').prefix, 'Example Library');
+        expect(container.textContent).toContain('Signing in…');
+        expect(button('Remove library')).toBeUndefined();
+        await act(async () => done.resolve('closed'));
+        expect(button('Remove library')).toBeDefined();
+    });
+
     it('reopens the options, cancels without disconnecting, switches, and retries the failed selection', async () => {
         mocks.connect.mockImplementation(async (prefix, name) => {
             const connected = prefix === mixed.candidates[1].prefix;
-            mocks.prefs.libraryAccessLink = prefix;
+            mocks.editor.prefix = prefix;
             mocks.snapshot = { name, connected, kind: 'ezproxy', state: connected ? 'live' : 'unknown',
                 activity: null, connectOutcome: connected ? null : 'timed_out' };
+            root.render(React.createElement(LibraryAccessSection));
             return connected ? 'signed_in' : 'timed_out';
         });
         await find();
@@ -692,13 +774,13 @@ describe('choosing and changing a library sign-in', () => {
         expect(radios()[1].checked).toBe(true);
         expect(document.activeElement).toBe(radios()[1]);
         expect(radios()[1].closest('label')?.textContent).toContain('Previously connected');
-        await click('Connect');
+        await click('Switch');
         expect(container.textContent).toContain('Connected');
     });
 
     it('keeps safety guidance when replacing a working sign-in', async () => {
         mocks.snapshot = { name: 'Example University', connected: true, kind: 'ezproxy', state: 'live', activity: null };
-        mocks.prefs.libraryAccessLink = proxy('before.example.edu').prefix;
+        mocks.editor.prefix = proxy('before.example.edu').prefix;
         await reopen();
         mocks.lookupLibrary.mockResolvedValue({ ...mixed, candidates: [idp, { ...proxy('new.example.edu'), verified: false }] });
         await click('Look up methods');
@@ -722,7 +804,7 @@ describe('choosing and changing a library sign-in', () => {
 
     it('offers an explicit address update for a saved provider only when new sign-in hosts appear', async () => {
         mocks.snapshot = { name: 'Example University', connected: true, kind: 'saml', state: 'live', activity: null };
-        mocks.prefs.libraryAccessLink = 'saml:old.example.edu,login.example.edu|urn:example:campus';
+        mocks.editor.prefix = 'saml:old.example.edu,login.example.edu|urn:example:campus';
         await reopen();
         mocks.lookupLibrary.mockResolvedValue({ ...mixed, candidates: [
             { ...idp, sso_hosts: ['login.example.edu', 'old.example.edu'] },
@@ -732,7 +814,7 @@ describe('choosing and changing a library sign-in', () => {
         expect(button('Connect')).toBeUndefined();
         await click('Cancel');
         expect(button('Other setup options')).toBeDefined();
-        mocks.prefs.libraryAccessLink = 'saml:old.example.edu|urn:example:campus';
+        mocks.editor.prefix = 'saml:old.example.edu|urn:example:campus';
         await reopen();
         mocks.lookupLibrary.mockResolvedValue({ ...mixed, candidates: [{ ...idp, sso_hosts: ['new.example.edu'] }] });
         await click('Look up methods');
@@ -744,7 +826,7 @@ describe('choosing and changing a library sign-in', () => {
 
     it('does not describe a new sign-in address as previously connected after a failed switch', async () => {
         mocks.snapshot = { name: 'Former University', connected: true, kind: 'saml', state: 'live', activity: null };
-        mocks.prefs.libraryAccessLink = 'saml:former.example.edu|urn:example:campus';
+        mocks.editor.prefix = 'saml:former.example.edu|urn:example:campus';
         mocks.lookupLibrary.mockResolvedValue({ ...mixed, institution_name: 'Former University', candidates: [idp, proxy('new.example.edu')] });
         await reopen();
         await click('Look up methods');
@@ -752,7 +834,7 @@ describe('choosing and changing a library sign-in', () => {
         await pick(0);
         await click('Switch');
         mocks.snapshot = { name: 'Former University', connected: false, kind: 'ezproxy', activity: null, connectOutcome: 'closed' };
-        mocks.prefs.libraryAccessLink = proxy('new.example.edu').prefix;
+        mocks.editor.prefix = proxy('new.example.edu').prefix;
         await reopen();
         await click('Change method');
         expect(radios()[1].checked).toBe(true);
@@ -763,7 +845,7 @@ describe('choosing and changing a library sign-in', () => {
         await find({ ...mixed, candidates: [idp] });
         await click('Connect');
         mocks.snapshot = { name: mixed.institution_name, connected: false, kind: 'saml', activity: null, connectOutcome: 'timed_out' };
-        mocks.prefs.libraryAccessLink = 'saml:login.example.edu|urn:example:campus';
+        mocks.editor.prefix = 'saml:login.example.edu|urn:example:campus';
         await reopen();
         expect(button('Change method')).toBeUndefined();
         await click('Other setup options');
@@ -797,7 +879,7 @@ describe('choosing and changing a library sign-in', () => {
 
     it('reuses matching results after the first explicit lookup of an older library', async () => {
         mocks.snapshot = { name: 'Older Library', connected: true, kind: 'ezproxy', state: 'live', activity: null };
-        mocks.prefs.libraryAccessLink = proxy('proxy.example.edu').prefix;
+        mocks.editor.prefix = proxy('proxy.example.edu').prefix;
         mocks.lookupLibrary.mockResolvedValue({ ...mixed, institution_name: 'Older Library' });
         await reopen();
         await click('Look up methods');
@@ -811,7 +893,7 @@ describe('choosing and changing a library sign-in', () => {
 
     it('keeps both methods visible after an explicit lookup and retries the picked institution', async () => {
         mocks.snapshot = { name: 'Example College', connected: true, state: 'unknown', kind: 'openathens', activity: null };
-        mocks.prefs.libraryAccessLink = FOUND.candidates[0].prefix;
+        mocks.editor.prefix = FOUND.candidates[0].prefix;
         await reopen();
         mocks.lookupLibrary.mockResolvedValueOnce({ status: 'ambiguous', candidates: [], options: [
             { institution_name: ' Example College ', country: 'Canada', candidates: [] },
@@ -833,9 +915,9 @@ describe('choosing and changing a library sign-in', () => {
         expect(mocks.connect).toHaveBeenCalledWith('saml:login.example.edu|urn:example:campus', 'Example College');
     });
 
-    it('looks up a legacy name only on request and ignores a late response after Cancel', async () => {
+    it('looks up a saved name only on request and ignores a late response after Cancel', async () => {
         mocks.snapshot = { name: 'My Library', connected: true, kind: 'ezproxy', state: 'live', activity: null };
-        mocks.prefs.libraryAccessLink = proxy('old.example.edu').prefix;
+        mocks.editor.prefix = proxy('old.example.edu').prefix;
         await reopen();
         expect(mocks.lookupLibrary).not.toHaveBeenCalled();
         let finish!: (response: unknown) => void;

@@ -80,7 +80,7 @@ function signInInstructions(choice: SignInChoice): string {
 }
 
 const FoundResult: React.FC<Omit<LookupResultProps, 'lookup' | 'onChoose'> & { view: FoundLibrary }> = ({
-    view, disabled, savedPrefix, savedName, current, previous, connected, onConnect, onCancel,
+    view, disabled, savedPrefix, savedName, current, previous, connected, failed, onConnect, onCancel,
 }) => {
     const group = useId();
     const [picked, setPicked] = useState<SignInChoice | null>(null);
@@ -93,7 +93,7 @@ const FoundResult: React.FC<Omit<LookupResultProps, 'lookup' | 'onChoose'> & { v
     }
     // Keep the current method selected until the user chooses a replacement.
     // After a failed switch, offer the last working method first.
-    const first = connected && current ? current
+    const first = !failed && current ? current
         : previous && previous !== current && choices.includes(previous) ? previous
         : choices.find((choice) => choice !== current) ?? choices[0];
     const recommended = connected ? choices[0] : first;
@@ -138,7 +138,7 @@ const FoundResult: React.FC<Omit<LookupResultProps, 'lookup' | 'onChoose'> & { v
                                 <span className="font-color-secondary text-sm">{choiceDetail(choice, view)}</span>
                                 {choice === current && (
                                     <span className={connected || updated ? 'library-access-recommended text-sm' : 'font-color-secondary text-sm'}>
-                                        {updated ? 'Updated' : connected ? 'Current' : 'Last tried'}
+                                        {updated ? 'Updated' : connected ? 'Current' : failed ? 'Last tried' : 'Saved'}
                                     </span>
                                 )}
                                 {choice === recommended && choice !== current && (choice === previous || (choice.verified && !choice.evidence)) && (
@@ -181,15 +181,15 @@ const FoundResult: React.FC<Omit<LookupResultProps, 'lookup' | 'onChoose'> & { v
                     {disabled ? (showInstitution && 'Continue in the library window.') : (
                         <>
                             {!unchanged && (!connected || !chosen.verified) && <div>{signInInstructions(chosen)}</div>}
-                            {connected && <div>Switching replaces your current method even if sign-in fails.</div>}
-                            {unchanged && !connected && 'Choose a different method to connect.'}
+                            {savedName && <div>Switching replaces your saved method on all computers even if sign-in fails.</div>}
+                            {unchanged && !connected && 'Cancel to sign in with your saved method.'}
                         </>
                     )}
                 </div>
                 <div className="library-access-actions">
                     {onCancel && <Button variant="ghost-secondary" onClick={onCancel}>Cancel</Button>}
                     <Button variant="solid" onClick={connect} disabled={disabled || blocked}>
-                        {connected ? 'Switch' : 'Connect'}
+                        {savedName ? 'Switch' : 'Connect'}
                     </Button>
                 </div>
             </div>
@@ -250,6 +250,7 @@ interface LookupResultProps {
     previous?: SignInChoice;
     onCancel?(): void;
     connected?: boolean;
+    failed?: boolean;
     /** A sign-in or another change is running: Connect waits. */
     disabled: boolean;
     onConnect(prefix: string, name: string): void;

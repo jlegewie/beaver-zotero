@@ -24,11 +24,11 @@
  * start the sign-in only when that gives no PDF. A publisher that isn't set up for the sign-in, or
  * one Beaver has no direct link for, ends its papers at once, untried.
  *
- * The library link and the institution never leave the computer and are
- * never logged.
+ * Only the chosen method syncs. Sign-in confirmation and cookies stay local.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
+import type { LibrarySettings } from './settings';
 import type { LibraryWindowHandle } from './panel';
 import { isCheckPage } from '../pageResponses';
 import { isSignInForm } from './article';
@@ -252,7 +252,7 @@ export class LibraryAccess {
     /** Papers a recovery job will try in turn, announced so the window can count them. */
     private expected = new Set<string>();
 
-    constructor(private readonly deps: LibraryAccessDeps) {}
+    constructor(private readonly deps: LibraryAccessDeps, readonly settings?: LibrarySettings) {}
 
     /** Identifies the library configuration for work that waits for a browser turn. */
     get connectionVersion(): number {
@@ -314,7 +314,6 @@ export class LibraryAccess {
     }
 
     snapshot(): LibraryAccessSnapshot {
-        // Each read parses the saved preferences: once per snapshot.
         const config = this.deps.config();
         const limitReached = this.dailyLimitReached();
         return {
@@ -524,18 +523,13 @@ export class LibraryAccess {
      * sign-in went through the service; otherwise it stays saved, not connected.
      */
     async connect(prefix: string, name: string): Promise<SignInOutcome> {
-        this.endSession();
+        this.replaceConfig({ kind: libraryLinkKind(prefix), prefix, name, confirmed: false });
         const session = this.session;
-        this.endWaiting(null);
-        this.deps.saveConfig({ kind: libraryLinkKind(prefix), prefix, name, confirmed: false });
-        this.deps.clearContainer();
-        this.outcomes.clear();
-        this.details.clear();
-        this.connectOutcome = null;
-        this.setState('unknown');
         const link = libraryPaperLink(prefix, LIBRARY_TEST_DOI, LIBRARY_TEST_URL);
         if (!link) return 'unconfirmed';
-        const outcome = await this.signIn(link.url);
+        // The account save has already succeeded. A window failure only
+        // means this computer could not confirm sign-in.
+        const outcome = await this.signIn(link.url).catch(() => 'unconfirmed' as const);
         const saved = this.deps.config();
         // Not after a disconnect or another Connect meanwhile, which have their own result.
         if (session === this.session && saved?.prefix === prefix) {
@@ -544,13 +538,6 @@ export class LibraryAccess {
         }
         this.publish();
         return outcome;
-    }
-
-    /** Rename the connected library. */
-    rename(name: string): void {
-        const saved = this.deps.config();
-        if (saved && name.trim()) this.deps.saveConfig({ ...saved, name: name.trim() });
-        this.publish();
     }
 
     /** Open the library's window on `url`, in the caller's turn (`exclusive`). */
@@ -596,11 +583,17 @@ export class LibraryAccess {
     }
 
     /** Replace the saved library, ending everything the previous one had: its window, attempts, session and container. */
-    private replaceConfig(config: LibraryConfig | null): void {
+    replaceConfig(config: LibraryConfig | null): void {
         this.endSession();
         // At once, not after the window's closing delay: its page could keep the sign-in alive.
         this.deps.closeAllWindows();
         this.window = null;
+        this.activity = null;
+        this.activityKey = null;
+        this.running = null;
+        this.expected.clear();
+        this.windowSession++;
+        this.sessionResults = [];
         this.endWaiting(null);
         this.deps.saveConfig(config);
         this.deps.clearContainer();
@@ -613,6 +606,7 @@ export class LibraryAccess {
 
     dispose(): void {
         this.disposed = true;
+        this.settings?.dispose();
         this.endSession();
         this.window?.window.close();
         this.endWaiting(null);
@@ -975,7 +969,7 @@ export class LibraryAccess {
         return stored && stored.date === this.deps.today() ? stored.count : 0;
     }
 
-    private publish(): void {
+    publish(): void {
         if (this.disposed) return;
         try {
             this.deps.publish(this.snapshot());

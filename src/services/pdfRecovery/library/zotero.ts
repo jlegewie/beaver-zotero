@@ -1,7 +1,6 @@
 /**
- * The library service wired to Zotero: its saved link (local preferences
- * only), its cookie container, its hidden browser for attempts that ask
- * nothing of the user, and its window (`LibraryPanel`) for the user's.
+ * The library service wired to Zotero: its saved method, its cookie container,
+ * its hidden browser for attempts that ask nothing of the user, and its window (`LibraryPanel`) for the user's.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -15,34 +14,14 @@ import {
     SIGN_IN_TIMEOUT_MS,
     type LibraryAttemptInput,
     type LibraryAttemptResult,
-    type LibraryConfig,
     type LibraryWindow,
 } from './access';
 import { runLibraryAttempt } from './attempt';
 import { baseDomain, displayHost, hostOf, libraryGateway, RedirectChain, type LibraryGateway } from './chain';
-import { parseSavedLink, scienceDirectArticle } from './link';
+import { LibrarySettings } from './settings';
+import { scienceDirectArticle } from './link';
 import { LibraryPanel } from './panel';
 import { LIBRARY_ACCESS_CHANGED_EVENT } from './types';
-
-/**
- * The saved library, when it is one Beaver can use on this Zotero (9 and
- * later): a VPN by its name, a link kind by its link.
- */
-function readConfig(): LibraryConfig | null {
-    if (!canOpenCheckWindow()) return null;
-    const name = String(getPref('libraryAccessName') ?? '').trim();
-    if (getPref('libraryAccessKind') === 'vpn') return name ? { kind: 'vpn', prefix: '', name, confirmed: false } : null;
-    const parsed = parseSavedLink(String(getPref('libraryAccessLink') ?? ''));
-    if (!parsed.ok) return null;
-    return { kind: parsed.kind, prefix: parsed.prefix, name: name || parsed.name, confirmed: getPref('libraryAccessConfirmed') === true };
-}
-
-function saveConfig(config: LibraryConfig | null): void {
-    setPref('libraryAccessKind', config?.kind ?? '');
-    setPref('libraryAccessLink', config?.prefix ?? '');
-    setPref('libraryAccessName', config?.name ?? '');
-    setPref('libraryAccessConfirmed', !!config?.confirmed);
-}
 
 /** Remove everything the library's container holds, its cookies first among them. */
 function clearContainer(): void {
@@ -137,6 +116,8 @@ function today(): string {
 }
 
 export function createLibraryAccess(): LibraryAccess {
+    const account = Zotero.Beaver.account;
+    const settings = account && canOpenCheckWindow() ? new LibrarySettings(account) : undefined;
     // The window shows the library's state: created first, it reads the library once both exist.
     let library: LibraryAccess | null = null;
     const panel = new LibraryPanel({
@@ -145,14 +126,14 @@ export function createLibraryAccess(): LibraryAccess {
         snapshot: () => library!.snapshot(),
         // A proxied page shows as its publisher's.
         displayHost: (host) => {
-            const prefix = readConfig()?.prefix;
+            const prefix = settings?.config?.prefix;
             return prefix ? displayHost(libraryGateway(prefix), host) : host;
         },
         resetSession: () => library?.resetSession(),
     });
     library = new LibraryAccess({
-        config: readConfig,
-        saveConfig,
+        config: () => settings?.config ?? null,
+        saveConfig: config => settings?.saveLocal(config),
         attempt,
         targetBase,
         targetUrl: (doi) => targets.get(doi.toLowerCase())?.url ?? null,
@@ -175,6 +156,7 @@ export function createLibraryAccess(): LibraryAccess {
         },
         now: () => Date.now(),
         delay: systemDelay,
-    });
+    }, settings);
+    settings?.start(library);
     return library;
 }
