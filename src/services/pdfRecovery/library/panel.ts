@@ -14,8 +14,8 @@
  * One caller holds the window at a time (`hold`), in the library's queue
  * turn; a recovery job keeps the hold a sign-in gave it. The window closes a
  * few seconds after the hold ends, once the library has nothing left to try
- * there (longer when a paper got no PDF, and not while the pointer is on the
- * banner, so its reasons can be read). The user closing it ends the hold.
+ * there (longer when a paper got no PDF). Hovering over the banner keeps
+ * paper results open to read. The user closing the window ends the hold.
  *
  * Plugin realm only. Never logs a URL.
  */
@@ -26,7 +26,7 @@ import type { PageWindow } from '../checkWindow';
 import { watchPageResponses, type PageResponse } from '../pageResponses';
 import { windowSiteBrowser } from '../siteBrowserSource';
 import { isLibraryTestArticle } from './access';
-import { libraryPanelView, type LibraryPanelView } from './panelView';
+import { libraryPanelView, isStandaloneSignIn, type LibraryPanelView } from './panelView';
 import type { LibraryAccessSnapshot } from './types';
 
 const WINDOW_URL = 'chrome://beaver/content/libraryWindow.xhtml';
@@ -102,7 +102,7 @@ export class LibraryPanel {
     private closeTimer: any = null;
     /** When the window closes (ms), once it has nothing left to do. */
     private closingAt: number | null = null;
-    /** The pointer is on the banner: the window doesn't close under it. */
+    /** Track hover even during sign-in, in case papers follow in this window. */
     private pointerOnBanner = false;
     private timerModule: ReturnType<typeof getSystemTimers> | null = null;
 
@@ -220,6 +220,10 @@ export class LibraryPanel {
         text('beaver-library-tally', view.tally);
         text('beaver-library-subject', view.subject?.text ?? null);
         doc.getElementById('beaver-library-subject')?.parentElement?.setAttribute('data-paper', String(view.subject?.paper ?? false));
+        // Announce the successful sign-in without repeating the status every second.
+        const detail = doc.getElementById('beaver-library-detail');
+        if (view.mode === 'done' && isStandaloneSignIn(this.state().session)) detail?.setAttribute('role', 'timer');
+        else if (detail?.getAttribute('role') === 'timer') detail.removeAttribute('role');
         text('beaver-library-status', view.status);
         text('beaver-library-detail', view.detail);
         text('beaver-library-footer-text', view.footer);
@@ -326,8 +330,7 @@ export class LibraryPanel {
             return;
         }
         if (!this.idle()) return;
-        // Paused while the pointer is on the banner: leaving it starts the countdown again.
-        if (this.pointerOnBanner) {
+        if (this.closePaused()) {
             this.render();
             return;
         }
@@ -344,21 +347,16 @@ export class LibraryPanel {
         this.render();
     }
 
-    /** Nothing holds the window and nothing is left to do, but the pointer on the banner keeps it open. */
+    /** A standalone sign-in closes on time even if the pointer is over the banner. */
     private closePaused(): boolean {
-        return this.pointerOnBanner && !this.current && !!this.element && this.idle();
+        return this.pointerOnBanner && !this.current && !!this.element && this.idle() && !isStandaloneSignIn(this.state().session);
     }
 
-    /** The pointer came onto the banner or left it: pause the closing countdown, or start it again. */
+    /** Only reset the countdown when entering or leaving a pause. */
     private pointerMoved(onBanner: boolean): void {
-        if (this.pointerOnBanner === onBanner) return;
+        const wasPaused = this.closePaused();
         this.pointerOnBanner = onBanner;
-        if (onBanner) {
-            this.cancelClose();
-            this.render();
-        } else {
-            this.scheduleClose();
-        }
+        if (this.closePaused() !== wasPaused) this.scheduleClose();
     }
 
     private idle(): boolean {

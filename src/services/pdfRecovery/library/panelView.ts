@@ -20,7 +20,7 @@
  * Esbuild- and webpack-safe: plain functions, no Zotero.
  */
 
-import { LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot, type LibraryActivity, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryResult } from './types';
+import { LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot, type LibraryActivity, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryResult, type LibrarySession } from './types';
 
 /** How long a check stays up before the window asks the user to look at it. */
 export const CHECK_ATTENTION_MS = 8_000;
@@ -29,7 +29,7 @@ const SHOW_GIVING_UP_MS = 4 * 60_000;
 
 /**
  * The window's own timers, in ms from now: when it closes once done
- * (`paused` while the pointer is on its banner), and when it gives up waiting.
+ * (`paused` while reading paper results), and when it gives up waiting.
  */
 export interface LibraryPanelTimers {
     closingIn: number | 'paused' | null;
@@ -59,11 +59,11 @@ export interface LibraryPanelView {
     subject: { text: string; paper: boolean } | null;
     /** What the window does now, or how the work ended. */
     status: string | null;
-    /** What the user can do, or why papers got no PDF. */
+    /** What the user can do, the outcome of a paper, or the countdown after sign-in. */
     detail: string | null;
     /** What closing the window does; null once done. */
     footer: string | null;
-    /** When the window closes by itself. */
+    /** Countdown in the footer, when needed. */
     timer: string | null;
 }
 
@@ -152,6 +152,11 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
     }
 }
 
+/** A successful sign-in with no papers to report in this window. */
+export function isStandaloneSignIn(session: LibrarySession): boolean {
+    return session.signedIn && session.total === 0;
+}
+
 /** How the work went, once nothing is left: the status card's two lines. */
 function summary(results: readonly LibraryResult[], added: number, library: string, signedIn: boolean): { status: string | null; detail: string | null } {
     const done = results.length;
@@ -201,21 +206,24 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
 
     // Nothing left to do: the window says how it went, and closes.
     if (timers.closingIn !== null && !activity) {
-        const { signedIn } = session;
-        const { status, detail } = summary(results, added, library, signedIn);
+        const showSignIn = isStandaloneSignIn(session);
+        const { status, detail } = summary(results, added, library, showSignIn);
+        const closing = timers.closingIn === 'paused'
+            ? 'This window stays open while the pointer is on it.'
+            : showSignIn
+                ? `This window will close in ${plural(Math.max(1, Math.ceil(timers.closingIn / 1000)), 'second')}.`
+                : `This window closes in ${countdown(timers.closingIn)}.`;
         return {
-            mode: added > 0 && added < done ? 'partial' : added > 0 || (done === 0 && signedIn) ? 'done' : 'done_empty',
+            mode: added > 0 && added < done ? 'partial' : added > 0 || showSignIn ? 'done' : 'done_empty',
             headline,
             count,
             tally: null,
             segments,
             subject: null,
             status,
-            detail,
+            detail: showSignIn ? closing : detail,
             footer: null,
-            timer: timers.closingIn === 'paused'
-                ? 'This window stays open while the pointer is on it.'
-                : `This window closes in ${countdown(timers.closingIn)}.`,
+            timer: showSignIn ? null : closing,
         };
     }
 

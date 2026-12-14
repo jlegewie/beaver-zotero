@@ -21,6 +21,7 @@ vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({ watchPageRes
 import { watchPageResponses } from '../../../src/services/pdfRecovery/pageResponses';
 import { LIBRARY_TEST_URL } from '../../../src/services/pdfRecovery/library/access';
 import { LibraryPanel } from '../../../src/services/pdfRecovery/library/panel';
+import type { LibrarySession } from '../../../src/services/pdfRecovery/library/types';
 
 /** A chrome window as `Services.ww.openWindow` gives it: blank at first, its own document once loaded. */
 function fakeWindow() {
@@ -79,12 +80,12 @@ describe('LibraryPanel', () => {
         (globalThis as any).Zotero = saved.Zotero;
     });
 
-    const panel = (results: Array<{ title: string; outcome: 'added' | 'no_pdf' }> = [], kind: 'saml' | 'ezproxy' = 'ezproxy') => new LibraryPanel({
+    const panel = (session: LibrarySession = { total: 1, results: [], signedIn: false }, kind: 'saml' | 'ezproxy' = 'ezproxy') => new LibraryPanel({
         userContextId: 4_000_001,
         userAgent: () => 'UA',
         snapshot: () => ({
             connected: true, name: 'Example Library', kind, state: 'live', waiting: [], running: null, outcomes: {}, details: {},
-            dailyLimitReached: false, connectOutcome: null, activity: null, session: { total: results.length || 1, results, signedIn: false },
+            dailyLimitReached: false, connectOutcome: null, activity: null, session,
         }),
         resetSession: vi.fn(),
         // A proxied page shows as its publisher's.
@@ -100,7 +101,7 @@ describe('LibraryPanel', () => {
     });
 
     it.each(['saml', 'ezproxy'] as const)('allows only a SAML destination from cache during %s sign-in', (kind) => {
-        const hold = panel([], kind).hold({ timeoutMs: 60_000 });
+        const hold = panel(undefined, kind).hold({ timeoutMs: 60_000 });
         win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
         const [, respond, options] = vi.mocked(watchPageResponses).mock.calls[0];
         expect(options?.cached).toBe(true);
@@ -159,8 +160,26 @@ describe('LibraryPanel', () => {
         expect(await hold.browser()).toBeNull();
     });
 
+    it('closes five seconds after sign-in even if the pointer is already on the banner or moves across it', async () => {
+        const hold = panel({ total: 0, results: [], signedIn: true }).hold({ timeoutMs: 60_000 });
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await hold.browser();
+        const banner = win.document.getElementById('beaver-library-banner');
+        banner.dispatch('mouseenter');
+        hold.close();
+        expect(win.document.getElementById('beaver-library-detail').textContent).toBe('This window will close in 5 seconds.');
+        expect(win.document.getElementById('beaver-library-timer').textContent).toBe('');
+        const close = timeouts[delays.indexOf(5_000)];
+        banner.dispatch('mouseleave');
+        banner.dispatch('mouseenter');
+        close();
+        expect(win.close).toHaveBeenCalledOnce();
+    });
+
     it('stays longer when a paper got no PDF, and not at all while the pointer is on the banner', async () => {
-        const hold = panel([{ title: 'A', outcome: 'added' }, { title: 'B', outcome: 'no_pdf' }]).hold({ timeoutMs: 60_000 });
+        const hold = panel({
+            total: 2, signedIn: true, results: [{ title: 'A', outcome: 'added' }, { title: 'B', outcome: 'no_pdf' }],
+        }).hold({ timeoutMs: 60_000 });
         win.fire('unload', 'about:blank');
         win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
         await hold.browser();

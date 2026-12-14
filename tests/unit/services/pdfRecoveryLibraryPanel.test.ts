@@ -142,11 +142,21 @@ describe('libraryPanelView', () => {
             status: 'No PDF for these 2 papers.',
             detail: 'See each result on the import card in your chat.',
         });
-        // A sign-in that went through is a good ending, not an empty one.
-        expect(libraryPanelView(snapshot(null, [], 0, true), NOW, DONE))
-            .toMatchObject({ mode: 'done', headline: 'Harvard Library', status: 'Signed in to Harvard Library.' });
         // A library already signed in, with nothing tried in the window: no sign-in to claim.
         expect(libraryPanelView(snapshot(null, [], 0, false), NOW, DONE)).toMatchObject({ mode: 'done_empty', headline: 'Harvard Library', status: null });
+    });
+
+    it('puts the countdown under a successful sign-in only when there are no paper results', () => {
+        const signedIn = snapshot(null, [], 0, true);
+        expect(libraryPanelView(signedIn, NOW, DONE)).toMatchObject({
+            mode: 'done', status: 'Signed in to Harvard Library.',
+            detail: 'This window will close in 5 seconds.', footer: null, timer: null,
+        });
+        expect(libraryPanelView(signedIn, NOW, { closingIn: 900, givesUpIn: null }).detail)
+            .toBe('This window will close in 1 second.');
+        expect(libraryPanelView(snapshot(null, [got('A')], 1, true), NOW, DONE)).toMatchObject({
+            status: 'Got the PDF.', detail: 'It is saved in Zotero.', timer: 'This window closes in 5 s.',
+        });
     });
 
     it('words how each paper ended', () => {
