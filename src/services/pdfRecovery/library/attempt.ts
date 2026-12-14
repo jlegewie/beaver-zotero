@@ -204,12 +204,13 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         if (article || !host) return host;
         return options.targetBase && baseDomain(host) === options.targetBase ? options.targetBase : null;
     };
+    const responseStatus = () => lastResponse && lastResponse.status >= 100 ? { httpStatus: lastResponse.status } : {};
     const failed = (
         reason: Extract<LibraryAttemptResult, { status: 'failed' }>['reason'],
         location = '',
         detail?: LibraryFailureDetail,
     ): LibraryAttemptResult => (
-        { status: 'failed', reason, host: reportedHost(location), ...(detail ? { detail } : {}) }
+        { status: 'failed', reason, host: reportedHost(location), ...(location && detail !== 'pdf_link_no_answer' ? responseStatus() : {}), ...(detail ? { detail } : {}) }
     );
     /** The article still to load after a sign-in that returns to the publisher's homepage. */
     let next = options.next ?? '';
@@ -237,7 +238,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
     const decided = (location: string): LibraryAttemptResult | null => {
         const got = file as typeof file;
         if (got === 'not_pdf') return failed('no_pdf', location, 'pdf_link_not_pdf');
-        if (got) return { status: 'pdf', bytes: got.bytes, url: got.url, host: reportedHost(got.url) };
+        if (got) return { status: 'pdf', bytes: got.bytes, url: got.url, host: reportedHost(got.url), ...responseStatus() };
         if (blocked === 'sign_in') return failed('needs_sign_in');
         if (blocked === 'pdf_redirect') return failed('needs_check', location, 'check_on_pdf_link');
         if (chain.looping) return failed('sign_in_failed');

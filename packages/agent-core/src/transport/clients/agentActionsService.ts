@@ -68,6 +68,9 @@ export interface PdfFetchReport {
     access_method?: string;
     failure_reason?: string;
     elapsed_ms: number;
+    finished_at: string;
+    publisher_host?: string;
+    attempts_truncated: boolean;
     attempts: Array<{
         access_method: string;
         host?: string;
@@ -75,6 +78,7 @@ export interface PdfFetchReport {
         detail?: string;
         status?: number;
         skipped?: boolean;
+        library_config_id?: string;
         library_name?: string;
         library_method?: 'ezproxy' | 'openathens' | 'saml';
     }>;
@@ -84,8 +88,18 @@ export interface PdfFetchSummary {
     action_id: string;
     library_ref: string;
     zotero_key: string;
-    attachment_key: string;
-    library_name: string;
+    saved_attachments: Array<{
+        attachment_key: string;
+        access_method?: string | null;
+        library_name?: string | null;
+    }>;
+    last_failure?: { reason: string; detail?: string | null } | null;
+    last_library_attempt?: {
+        library_config_id?: string | null;
+        outcome: string;
+        detail?: string | null;
+        skipped?: boolean | null;
+    } | null;
 }
 
 /** The outcome of an import's background PDF fetch, as the backend's `attachment_resolved` event carries it. */
@@ -403,11 +417,11 @@ export class AgentActionsService extends ApiService {
     }
 
     reportPdfFetch(report: PdfFetchReport, options?: RequestOptions): Promise<{ outcome: AttachmentResolutionOutcome }> {
-        return this.post('/api/v1/agent-actions/pdf-fetches', report, options);
+        return this.post('/api/v1/agent-actions/pdf-fetches', report, { ...options, privateErrors: true });
     }
 
     pdfFetchSummaries(actionIds: string[], options?: RequestOptions): Promise<{ summaries: PdfFetchSummary[] }> {
-        return this.post('/api/v1/agent-actions/pdf-fetches/summaries', { action_ids: actionIds }, options);
+        return this.post('/api/v1/agent-actions/pdf-fetches/summaries', { action_ids: actionIds }, { ...options, privateErrors: true });
     }
 
     /**

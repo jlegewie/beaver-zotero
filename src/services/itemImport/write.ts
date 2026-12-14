@@ -604,6 +604,7 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
         const recordFiles = Array.isArray(plan.attachments) ? plan.attachments : null;
         if (recordFiles?.length && filesEditable) {
             scheduleAttachInOrderTask(libraryID, item.key, recordFiles, {
+                publisherHost: plan.publisher_host,
                 actionId: options.actionId,
                 runId: options.runId,
                 threadId: options.threadId ?? undefined,
@@ -639,6 +640,7 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
                 pdfCandidates: candidates,
                 guardedOnly,
                 oaStatus: plan.oa_status,
+                publisherHost: plan.publisher_host,
                 libraryAccess: true,
                 actionId: options.actionId,
                 runId: options.runId,

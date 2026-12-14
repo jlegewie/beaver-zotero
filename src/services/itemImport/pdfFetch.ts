@@ -164,7 +164,7 @@ export function schedulePdfFetchTask(
         'pdf_fetch',
         async (signal: AbortSignal) => {
             const startedAt = Date.now();
-            const history = new PdfFetchHistory({ actionId: options.actionId, libraryId, itemKey }, 'automatic', generation);
+            const history = new PdfFetchHistory({ actionId: options.actionId, publisherHost: options.publisherHost, libraryId, itemKey }, 'automatic', generation);
             let started = false;
             let item: Zotero.Item | null = null;
             let attachedPdf: Zotero.Item | null = null;
@@ -231,7 +231,7 @@ export function schedulePdfFetchTask(
                     attachedPdf = outcome.attachment;
                     accessMethod = outcome.accessMethod;
                     attachedByFetch = 'accessMethod' in outcome;
-                    logger(`schedulePdfFetchTask: Attached PDF via ${accessMethod ?? 'existing'}`, 2);
+                    logger('schedulePdfFetchTask: PDF attached', 2);
                 }
             } catch {
                 threw = true;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { agentActionsService } from '@beaver/agent-core/transport/clients/agentActionsService';
 import type { ItemCreatingAgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { pdfHistoryEvidence } from '../../../../../src/services/pdfRecovery/historyEvidence';
 import { PDF_FETCH_SAVED_EVENT } from '../../../../../src/services/pdfFetchHistory';
 import { libraryRefForLibraryID, resolveLibraryRef } from '../../../../../src/utils/libraryIdentity';
 import { accountGenerationAtom, searchableLibraryIdsAtom } from '../../../../atoms/profile';
@@ -35,16 +36,16 @@ export function usePdfAttribution(actions: ItemCreatingAgentAction[], pdfs?: Map
                 const assertDispatch = () => {
                     const owner = Zotero.Beaver;
                     if (revision !== request || owner.account?.getGeneration() !== generation || !owner.libraryScopeInitialized
-                        || batch.some(row => !owner.searchableLibraryIds?.includes(row.libraryId))) throw new Error('PDF out of scope');
+                        || batch.some(row => !owner.searchableLibraryIds?.includes(row.libraryId)
+                            || libraryRefForLibraryID(row.libraryId) !== row.ref)) throw new Error('PDF out of scope');
                 };
                 assertDispatch();
                 const { summaries } = await agentActionsService.pdfFetchSummaries(batch.map(row => row.id), { assertDispatch, timeoutMs: 15000 });
                 assertDispatch();
-                for (const entry of summaries) {
-                    if (batch.some(row => row.id === entry.action_id && row.ref === entry.library_ref
-                        && row.item === entry.zotero_key && row.key === entry.attachment_key)) {
-                        names.set(entry.action_id, entry.library_name);
-                    }
+                for (const row of batch) {
+                    const summary = summaries.find(entry => entry.action_id === row.id);
+                    const { retrievedThrough } = pdfHistoryEvidence(row, summary);
+                    if (retrievedThrough) names.set(row.id, retrievedThrough);
                 }
             }
             setResult({ rows: stable, names });

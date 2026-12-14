@@ -120,7 +120,7 @@ export async function downloadAttachmentFile(
         timers.clearTimeout(timer);
         assertCurrent();
         if (!result?.url) return null;
-        diagnostics?.markSucceeded();
+        diagnostics?.markSucceeded(result.url);
         const mimeType = result.mimeType || await Zotero.MIME.getMIMETypeFromFile(path);
         if (!attachments.FIND_AVAILABLE_FILE_TYPES.includes(mimeType)) {
             diagnostics?.markUnsupportedType();

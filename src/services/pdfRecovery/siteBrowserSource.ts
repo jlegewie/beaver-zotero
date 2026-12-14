@@ -126,7 +126,7 @@ export function catchFile(
             // As Zotero's MIME handler does: the page's own listener sees the load end.
             original.onStopRequest(channel, Components.results.NS_BINDING_ABORTED);
         } catch (error) {
-            logger(`siteBrowserSource: could not take the file response: ${error}`, 2);
+            logger('siteBrowserSource: could not take the file response', 2);
         }
     }, options);
 }
@@ -158,7 +158,7 @@ function noPdfFailure(
     // Before the page: a file shows none, so the page still up says nothing about it.
     if (response?.file) return stalledFile(site);
     if (isCheckPage(response, location, title)) {
-        return new PdfFetchFailure('bot_challenge', `${site.name} challenged the PDF link`, response?.challenged ? response.url : location);
+        return new PdfFetchFailure('bot_challenge', `${site.name} challenged the PDF link`, response?.challenged ? response.url : location, response?.status);
     }
     if (!response) return new PdfFetchFailure('network_error', `${site.name} did not answer the PDF link`);
     const status = response.status;
@@ -166,7 +166,7 @@ function noPdfFailure(
     const answer = location && withoutHash(location) === withoutHash(page)
         ? 'sent the PDF link back to the paper\'s page'
         : `answered the PDF link with a page (HTTP ${status})`;
-    return new PdfFetchFailure(outcome, `${site.name} ${answer}, not the PDF`);
+    return new PdfFetchFailure(outcome, `${site.name} ${answer}, not the PDF`, undefined, status);
 }
 
 /** What a download has seen so far, which both of its waits read. */
@@ -248,7 +248,7 @@ async function downloadFromSite(
         // finishes loading leaves them the empty HTML.
         const html = await browser.html();
         const link = pdfLink({ url: page, doi: paper.doi, html });
-        if (!link) throw new PdfFetchFailure('no_pdf_found', `${site.name} page has no PDF link`);
+        if (!link) throw new PdfFetchFailure('no_pdf_found', `${site.name} page has no PDF link`, undefined, state.lastResponse?.status);
         assertCurrent();
 
         // A document that loads after the link opens is a page, not the PDF.
@@ -415,7 +415,7 @@ async function waitForSitePage(
         const failed = !check && response && onSite && hostOfUrl(response.url) === host
             ? outcomeOfStatus(response.status)
             : undefined;
-        if (failed) throw new PdfFetchFailure(failed, `${site.name} answered the paper's page with HTTP ${response!.status}`);
+        if (failed) throw new PdfFetchFailure(failed, `${site.name} answered the paper's page with HTTP ${response!.status}`, undefined, response!.status);
         if (!check && isSitePage(site, location, title)) return location;
         const now = Date.now();
         // Only the site's own check blocks it: another site's is where the page led instead.
@@ -423,7 +423,7 @@ async function waitForSitePage(
             challengedSince ??= now;
             if (attended) started = now;
             else if (now - challengedSince > CHALLENGE_TIMEOUT_MS) {
-                throw new PdfFetchFailure('bot_challenge', `${site.name} kept its check up`, location);
+                throw new PdfFetchFailure('bot_challenge', `${site.name} kept its check up`, location, response?.status);
             }
         } else {
             challengedSince = null;
@@ -431,7 +431,7 @@ async function waitForSitePage(
         if (check || !isOtherSitePage(site, location, title)) elsewhere = null;
         else if (elsewhere?.location !== location) elsewhere = { location, since: now };
         else if (now - elsewhere.since > OFF_SITE_MS) {
-            throw new PdfFetchFailure('no_pdf_found', `The paper's page led to ${host}, not ${site.name}`);
+            throw new PdfFetchFailure('no_pdf_found', `The paper's page left ${site.name}`);
         }
         if (now - started > (attended ? WINDOW_PAGE_TIMEOUT_MS : PAGE_TIMEOUT_MS)) {
             throw new PdfFetchFailure('no_pdf_found', `The paper's page on ${site.name} did not load`);
@@ -519,7 +519,7 @@ export function siteBrowserSource(
             diagnostics?.recordSourceAttempt(SITE_BROWSER_ACCESS_METHOD, host, error);
             if (signal.aborted) throw error;
             assertAccess();
-            logger(`siteBrowserSource: ${site.name} download of ${pageUrl} failed: ${error}`, 2);
+            logger(`siteBrowserSource: download failed: ${error instanceof PdfFetchFailure ? error.message : 'error'}`, 2);
             // The site turned an unattended download down: chat runs stop
             // counting on it until a download gets through again, and skip
             // the host that showed a check, as they do after Zotero's requests.

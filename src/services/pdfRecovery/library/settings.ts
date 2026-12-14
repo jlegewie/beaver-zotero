@@ -22,6 +22,8 @@ export class LibrarySettings {
     private library!: LibraryAccess;
     private pending = false;
     private confirmation = '';
+    private routeId?: string;
+    get activeId(): string | undefined { return this.routeId; }
     config: LibraryConfig | null = null;
 
     constructor(private readonly account: InstanceAccount) {}
@@ -35,6 +37,7 @@ export class LibrarySettings {
         this.unsubscribe?.();
         this.generation = -1;
         this.settings = undefined;
+        this.routeId = undefined;
     }
 
     /** Bind local confirmation to one exact method on one account, across restarts. */
@@ -68,6 +71,7 @@ export class LibrarySettings {
         // An unsupported default is still removable at the revision we read.
         const saved = this.settings?.libraries[0];
         const first = saved && validMethod(saved) ? saved : undefined;
+        this.routeId = first?.id;
         const key = first ? JSON.stringify([userId, first.id, first.kind, first.prefix, first.name]) : '';
         const previous = this.confirmation;
         this.confirmation = key;
@@ -102,11 +106,12 @@ export class LibrarySettings {
                 method = { ...method, name: libraryName(method.name)! };
             }
             const [first, ...rest] = settings.libraries;
-            const same = method && first && method.prefix === first.prefix && method.name === first.name && method.kind === first.kind;
+            const sameRoute = first && method?.kind === first.kind && method.prefix === first.prefix;
+            const same = sameRoute && method?.name === first.name;
             if (!same) {
                 // Removal immediately revokes this device even when the server cannot be reached.
                 if (!method && this.config) this.library.replaceConfig({ ...this.config, confirmed: false });
-                const libraries = method ? [{ ...method, id: first?.id ?? crypto.randomUUID() }, ...rest] : rest;
+                const libraries = method ? [{ ...method, id: sameRoute ? first.id : crypto.randomUUID() }, ...rest] : rest;
                 this.pending = true;
                 this.library.publish();
                 try {

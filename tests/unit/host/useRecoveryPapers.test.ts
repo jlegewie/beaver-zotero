@@ -341,9 +341,9 @@ it('credits only the exact saved PDF on reopening and keeps Open PDF when attrib
     const action = importAction('AAAAAAAA', 1);
     const summary = {
         action_id: action.id, library_ref: 'u', zotero_key: 'AAAAAAAA',
-        attachment_key: 'BBBBBBBB', library_name: 'Example University',
+        saved_attachments: [{ attachment_key: 'BBBBBBBB', access_method: 'library', library_name: 'Example University' }],
     };
-    mocks.summaries.mockResolvedValue({ summaries: [summary, { ...summary, library_ref: 'g2', library_name: 'Other' }] });
+    mocks.summaries.mockResolvedValue({ summaries: [summary, { ...summary, library_ref: 'g2' }] });
     function Row({ attachmentKey }: { attachmentKey: string }) {
         const pdf = { attachmentId: 33, attachmentKey, fetching: false };
         const names = usePdfAttribution([action as any], new Map([['1-AAAAAAAA', pdf]]));

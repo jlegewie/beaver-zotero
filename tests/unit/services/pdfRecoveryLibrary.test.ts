@@ -798,8 +798,10 @@ describe('LibraryAccess', () => {
     });
 
     it('fetches a paper and records it as added', async () => {
-        const { library, attempts } = setup();
-        const result = await library.fetch(ref('A'), fetchOptions());
+        const { library, attempts } = setup({ targetUrl: () => 'https://journal.publisher.com/article' });
+        const onPublisher = vi.fn();
+        const result = await library.fetch(ref('A'), { ...fetchOptions(), onPublisher });
+        expect(onPublisher).toHaveBeenCalledWith('journal.publisher.com');
         expect(result.status).toBe('pdf');
         expect(attempts[0]).toMatchObject({ doi: DOI, targetBase: 'publisher.com' });
         expect(library.outcome(ref('A'))).toBe('added');
@@ -1458,6 +1460,14 @@ describe('LibraryAccess', () => {
             windows[0].visit([[`${ez}x`, { status: 200, cookies: { sent: ['ezproxy'], set: [] } }]]);
             expect(await signingIn).toBe('signed_in');
             expect(library.state()).toBe('live');
+        });
+
+        it.each([true, false])('preserves who closed sign-in before the next poll (user first=%s)', async (userFirst) => {
+            const { library, windows } = setup();
+            const result = library.signInHere('https://go.openathens.net/x');
+            if (userFirst) windows[0].end('user');
+            library.closeWindow();
+            expect(await result).toMatchObject({ outcome: 'closed', closedByBeaver: !userFirst });
         });
 
         it('keeps the window open after signInHere succeeds, for the caller', async () => {

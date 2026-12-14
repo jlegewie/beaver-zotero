@@ -49,13 +49,14 @@ it('edits just the default in place, removes it, and requires local confirmation
     const old = settings.editor();
     await old.connect(athens, 'Campus');
     expect(write).toHaveBeenCalledWith({ revision: 4, libraries: [
-        { id: proxy.id, name: 'Campus', kind: 'openathens', prefix: athens }, saml, vpn,
+        { id: expect.stringMatching(/^[a-f0-9-]{36}$/), name: 'Campus', kind: 'openathens', prefix: athens }, saml, vpn,
     ] }, 1);
     expect(library.connected()).toBe(true);
     await expect(old.disconnect()).rejects.toMatchObject({ status: 409 });
     await settings.editor().saveVpn('New');
     expect(library.snapshot()).toMatchObject({ kind: 'vpn', connected: false });
-    expect(write.mock.calls[1][0].libraries).toEqual([{ ...vpn, id: proxy.id, name: 'New' }, saml, vpn]);
+    expect(write.mock.calls[1][0].libraries[0].id).not.toBe(write.mock.calls[0][0].libraries[0].id);
+    expect(write.mock.calls[1][0].libraries).toEqual([{ ...vpn, id: expect.stringMatching(/^[a-f0-9-]{36}$/), name: 'New' }, saml, vpn]);
     await settings.editor().disconnect();
     expect(write.mock.calls[2][0]).toEqual({ revision: 6, libraries: [saml, vpn] });
     expect(library.snapshot()).toMatchObject({ name: 'East', kind: 'saml', connected: false });
@@ -190,4 +191,22 @@ it('retains an unsupported default for removal without activating it or clearing
     expect(write).toHaveBeenCalledWith({ revision: 3, libraries: [proxy, vpn] }, 1);
     expect(library.snapshot()).toMatchObject({ name: proxy.name, connected: false });
     expect(signIn).not.toHaveBeenCalled();
+});
+
+it('keeps the synced UUID through a rename, normalization and sign-in, and rotates it for a different prefix', async () => {
+    const { receive, settings, write, library } = device();
+    receive({ revision: 1, libraries: [proxy, saml] });
+    await settings.editor().connect('https://PROXY.example.edu:443/login?qurl=', 'Renamed');
+    expect(write.mock.calls[0][0].libraries).toEqual([{ ...proxy, name: 'Renamed' }, saml]);
+    expect(library.connected()).toBe(true);
+    await settings.editor().connect(proxy.prefix, 'Renamed');
+    expect(write).toHaveBeenCalledOnce();
+    receive({ revision: 3, libraries: [{ ...proxy, name: 'Renamed' }, vpn] });
+    receive(null);
+    expect(settings.activeId).toBe(proxy.id);
+    receive({ revision: 3, libraries: [{ ...proxy, name: 'Renamed' }, vpn] });
+    await settings.editor().connect('https://proxy.other.edu/login?qurl=', 'Renamed');
+    expect(settings.activeId).toBe(write.mock.calls[1][0].libraries[0].id);
+    expect(settings.activeId).not.toBe(proxy.id);
+    expect(write.mock.calls[1][0].libraries[1]).toEqual(vpn);
 });

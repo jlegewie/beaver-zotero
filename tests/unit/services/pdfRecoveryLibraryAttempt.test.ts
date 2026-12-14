@@ -440,7 +440,7 @@ describe('library attempt on the article', () => {
         const html = `${ARTICLE_HTML}<meta name="citation_pdf_url" content="/a.pdf">`;
         openPdfLink.mockImplementation((_element: unknown, link: string) => respond(link, 403));
         expect(await runLibraryAttempt(browserOn(ARTICLE, html) as any, options()))
-            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'pdf_link_refused', host: 'journals.example.org' });
+            .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'pdf_link_refused', host: 'journals.example.org', httpStatus: 403 });
         expect(await runLibraryAttempt(browserOn(ARTICLE, ARTICLE_HTML) as any, options()))
             .toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'no_pdf_link' });
     });
