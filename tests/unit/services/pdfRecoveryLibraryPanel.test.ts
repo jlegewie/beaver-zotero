@@ -152,6 +152,9 @@ describe('libraryPanelView', () => {
             mode: 'done', status: 'Signed in to Harvard Library.',
             detail: 'This window will close in 5 seconds.', footer: null, timer: null,
         });
+        // A tick just before a whole second should not repeat the previous number.
+        expect(libraryPanelView(signedIn, NOW, { closingIn: 4_001, givesUpIn: null }).detail)
+            .toBe('This window will close in 4 seconds.');
         expect(libraryPanelView(signedIn, NOW, { closingIn: 900, givesUpIn: null }).detail)
             .toBe('This window will close in 1 second.');
         expect(libraryPanelView(snapshot(null, [got('A')], 1, true), NOW, DONE)).toMatchObject({

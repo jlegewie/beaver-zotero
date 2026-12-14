@@ -191,6 +191,8 @@ export class LibraryPanel {
     render(snapshot?: LibraryAccessSnapshot): void {
         if (snapshot) this.snapshot = snapshot;
         if (!this.win || this.win.closed) return;
+        // A new paper can be announced before it takes the window.
+        if (this.closingAt !== null && !this.idle()) this.cancelClose();
         const now = Date.now();
         // A publisher's consent page waits for the user to read it and confirm:
         // the hold doesn't give up meanwhile, and the banner shows no countdown.
@@ -222,8 +224,15 @@ export class LibraryPanel {
         doc.getElementById('beaver-library-subject')?.parentElement?.setAttribute('data-paper', String(view.subject?.paper ?? false));
         // Announce the successful sign-in without repeating the status every second.
         const detail = doc.getElementById('beaver-library-detail');
-        if (view.mode === 'done' && isStandaloneSignIn(this.state().session)) detail?.setAttribute('role', 'timer');
-        else if (detail?.getAttribute('role') === 'timer') detail.removeAttribute('role');
+        if (view.mode === 'done' && isStandaloneSignIn(this.state().session)) {
+            if (detail && detail.getAttribute('role') !== 'timer') {
+                detail.setAttribute('role', 'timer');
+                detail.setAttribute('aria-live', 'off');
+            }
+        } else if (detail?.getAttribute('role') === 'timer') {
+            detail.removeAttribute('role');
+            detail.removeAttribute('aria-live');
+        }
         text('beaver-library-status', view.status);
         text('beaver-library-detail', view.detail);
         text('beaver-library-footer-text', view.footer);
@@ -336,6 +345,8 @@ export class LibraryPanel {
         }
         const after = this.state().session.results.some((result) => result.outcome !== 'added') ? CLOSE_AFTER_FAILED_MS : CLOSE_AFTER_MS;
         this.closingAt = Date.now() + after;
+        // Count whole seconds from sign-in, not from when the window opened.
+        if (isStandaloneSignIn(this.state().session)) this.startTicking();
         this.closeTimer = this.timers.setTimeout(() => {
             this.closeTimer = null;
             if (this.current || !this.idle()) {
@@ -464,12 +475,13 @@ export class LibraryPanel {
     }
 
     private startTicking(): void {
+        this.timers.clearTimeout(this.tick);
         const next = () => {
             this.tick = this.timers.setTimeout(() => {
                 if (!this.win) return;
+                next();
                 this.render();
                 if (!this.current && !this.closeTimer && this.idle()) this.scheduleClose();
-                next();
             }, TICK_MS);
         };
         next();

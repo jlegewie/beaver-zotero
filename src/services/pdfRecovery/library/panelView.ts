@@ -211,7 +211,7 @@ export function libraryPanelView(snapshot: LibraryAccessSnapshot, at: number, ti
         const closing = timers.closingIn === 'paused'
             ? 'This window stays open while the pointer is on it.'
             : showSignIn
-                ? `This window will close in ${plural(Math.max(1, Math.ceil(timers.closingIn / 1000)), 'second')}.`
+                ? `This window will close in ${plural(Math.max(1, Math.round(timers.closingIn / 1000)), 'second')}.`
                 : `This window closes in ${countdown(timers.closingIn)}.`;
         return {
             mode: added > 0 && added < done ? 'partial' : added > 0 || showSignIn ? 'done' : 'done_empty',

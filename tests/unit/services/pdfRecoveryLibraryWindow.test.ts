@@ -5,7 +5,7 @@ const timeouts: Array<() => void> = [];
 const delays: number[] = [];
 const cleared = new Set<number>();
 vi.mock('../../../src/utils/systemTimers', () => ({
-    getSystemTimers: () => ({
+    getSystemTimers: vi.fn(() => ({
         // A cleared timer's callback does nothing when a test runs it.
         setTimeout: (callback: () => void, ms: number) => {
             delays.push(ms);
@@ -14,14 +14,15 @@ vi.mock('../../../src/utils/systemTimers', () => ({
             return id;
         },
         clearTimeout: (id: number) => cleared.add(id),
-    }),
+    })),
 }));
 vi.mock('../../../src/services/pdfRecovery/pageResponses', () => ({ watchPageResponses: vi.fn(() => () => {}) }));
 
+import { getSystemTimers } from '../../../src/utils/systemTimers';
 import { watchPageResponses } from '../../../src/services/pdfRecovery/pageResponses';
 import { LIBRARY_TEST_URL } from '../../../src/services/pdfRecovery/library/access';
 import { LibraryPanel } from '../../../src/services/pdfRecovery/library/panel';
-import type { LibrarySession } from '../../../src/services/pdfRecovery/library/types';
+import type { LibraryAccessSnapshot, LibrarySession } from '../../../src/services/pdfRecovery/library/types';
 
 /** A chrome window as `Services.ww.openWindow` gives it: blank at first, its own document once loaded. */
 function fakeWindow() {
@@ -29,8 +30,12 @@ function fakeWindow() {
     const nodes: Record<string, any> = {};
     const node = () => {
         const own: Record<string, Array<() => void>> = {};
+        const attributes = new Map<string, string>();
         return {
-            hidden: false, textContent: '', style: {}, append: vi.fn(), setAttribute: vi.fn(), getAttribute: () => null, replaceChildren: vi.fn(), parentElement: null,
+            hidden: false, textContent: '', style: {}, append: vi.fn(), replaceChildren: vi.fn(), parentElement: null,
+            setAttribute: vi.fn((key: string, value: string) => attributes.set(key, value)),
+            getAttribute: (key: string) => attributes.get(key) ?? null,
+            removeAttribute: (key: string) => attributes.delete(key),
             addEventListener: (type: string, listener: () => void) => (own[type] ??= []).push(listener),
             dispatch: (type: string) => (own[type] ?? []).forEach((listener) => listener()),
         };
@@ -76,6 +81,7 @@ describe('LibraryPanel', () => {
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         (globalThis as any).Services = saved.Services;
         (globalThis as any).Zotero = saved.Zotero;
     });
@@ -160,20 +166,59 @@ describe('LibraryPanel', () => {
         expect(await hold.browser()).toBeNull();
     });
 
-    it('closes five seconds after sign-in even if the pointer is already on the banner or moves across it', async () => {
+    it('counts from sign-in and closes after five seconds regardless of hover', async () => {
+        vi.useFakeTimers();
+        vi.mocked(getSystemTimers).mockReturnValueOnce({ setTimeout, clearTimeout });
         const hold = panel({ total: 0, results: [], signedIn: true }).hold({ timeoutMs: 60_000 });
         win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
         await hold.browser();
+        // Sign-in finishes between the window's regular updates.
+        vi.advanceTimersByTime(200);
         const banner = win.document.getElementById('beaver-library-banner');
         banner.dispatch('mouseenter');
         hold.close();
-        expect(win.document.getElementById('beaver-library-detail').textContent).toBe('This window will close in 5 seconds.');
+        const detail = win.document.getElementById('beaver-library-detail');
+        expect(detail.textContent).toBe('This window will close in 5 seconds.');
+        expect(detail.getAttribute('aria-live')).toBe('off');
         expect(win.document.getElementById('beaver-library-timer').textContent).toBe('');
-        const close = timeouts[delays.indexOf(5_000)];
+        vi.advanceTimersByTime(1_000);
+        expect(detail.textContent).toBe('This window will close in 4 seconds.');
         banner.dispatch('mouseleave');
+        vi.advanceTimersByTime(3_000);
         banner.dispatch('mouseenter');
-        close();
+        expect(detail.textContent).toBe('This window will close in 1 second.');
+        vi.advanceTimersByTime(999);
+        expect(win.closed).toBe(false);
+        vi.advanceTimersByTime(1);
         expect(win.close).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('stops counting down for a queued paper and restarts if it is withdrawn', async () => {
+        vi.useFakeTimers();
+        vi.mocked(getSystemTimers).mockReturnValueOnce({ setTimeout, clearTimeout });
+        const library = panel({ total: 0, results: [], signedIn: true });
+        const hold = library.hold({ timeoutMs: 60_000 });
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await hold.browser();
+        hold.close();
+        const queued: LibraryAccessSnapshot = {
+            connected: true, name: 'Example Library', kind: 'ezproxy', state: 'live', waiting: [], running: null,
+            outcomes: {}, details: {}, dailyLimitReached: false, connectOutcome: null, activity: null,
+            session: { total: 1, results: [], signedIn: true },
+        };
+        library.render(queued);
+        expect(win.document.getElementById('beaver-library-status').textContent).toBe('Waiting for the next paper…');
+        expect(win.document.getElementById('beaver-library-detail').getAttribute('aria-live')).toBeNull();
+        expect(win.document.getElementById('beaver-library-timer').textContent).toBe('');
+        vi.advanceTimersByTime(6_000);
+        expect(win.closed).toBe(false);
+        library.render({ ...queued, session: { ...queued.session, total: 0 } });
+        vi.advanceTimersByTime(1_000);
+        expect(win.document.getElementById('beaver-library-detail').textContent).toBe('This window will close in 5 seconds.');
+        vi.advanceTimersByTime(5_000);
+        expect(win.close).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
     });
 
     it('stays longer when a paper got no PDF, and not at all while the pointer is on the banner', async () => {
