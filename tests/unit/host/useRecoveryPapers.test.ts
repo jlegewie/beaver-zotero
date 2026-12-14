@@ -9,7 +9,11 @@ import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
-import type { PdfRecoveryPaper } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
+import { paperPdfStates, type PdfRecoveryPaper } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
+import { ImportRowPdf } from '../../../react/host/zotero/components/importCard/ImportRowPdf';
+import { rowPdfView } from '../../../react/host/zotero/components/importCard/importCardRows';
+import { createLibraryAccess } from '../../../src/services/pdfRecovery/library/zotero';
+import { LIBRARY_DAILY_LIMIT } from '../../../src/services/pdfRecovery/library/types';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -35,11 +39,12 @@ vi.mock('../../../src/utils/attachmentFiles', () => ({
     filterPdfAttachments: async (ids: string[]) => ids.filter((id) => mocks.pdfKeys.has(id)),
 }));
 vi.mock('../../../src/utils/itemDisplayName', () => ({ getItemDisplayName: () => 'Kim 2025' }));
-vi.mock('../../../src/services/pdfRecovery/itemPage', () => ({ itemPageUrl: () => 'https://doi.org/10.1016/x', itemDoi: () => '10.1016/x' }));
+vi.mock('../../../react/runtime/navigation', () => ({ viewAttachment: vi.fn() }));
 
 import { usePdfRecoveryCard, useRecoveryPapers, type PdfRecoveryCardData } from '../../../react/host/zotero/components/pdfRecovery/usePdfRecoveryCard';
 
 let root: Root | null = null;
+let container: HTMLElement;
 let latest: PdfRecoveryPaper[] | null = null;
 let blocked: Record<string, string> = {};
 let searchable = [1, 2];
@@ -54,7 +59,8 @@ const item = (key: string) => ({
     isRegularItem: () => true,
     getAttachments: () => (mocks.pdfKeys.has(key) ? [key] : []),
     getDisplayTitle: () => `Paper ${key}`,
-    getField: () => '',
+    getField: (field: string) => field === 'DOI' ? '10.8123/unknown' : '',
+    loadDataType: async () => {},
 });
 
 function importAction(key: string, libraryId: number, overrides: Record<string, any> = {}): AgentAction {
@@ -111,6 +117,7 @@ beforeEach(() => {
     (globalThis as any).Zotero = {
         VersionHeader: { getPlainFirefoxUA: () => 'Mozilla/5.0' },
         openInViewer: () => null,
+        Utilities: { cleanDOI: (doi: string) => doi },
         Beaver: {
             get libraryScopeInitialized() { return true; },
             get searchableLibraryIds() { return searchable; },
@@ -129,10 +136,12 @@ beforeEach(() => {
         Notifier: { registerObserver: () => 'observer', unregisterObserver: () => {} },
         Prefs: { get: (key: string) => (key.endsWith('.libraryAccessPromptDismissed') ? promptDismissed : undefined) },
     };
-    root = createRoot(document.createElement('div'));
+    container = document.createElement('div');
+    root = createRoot(container);
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     act(() => root?.unmount());
     root = null;
 });
@@ -236,6 +245,45 @@ describe('useRecoveryPapers', () => {
         await render([closedImport('BBBB2222')]);
         expect(latest?.[0]).toMatchObject({ siteHost: 'library', needsPdf: true });
         expect(latest?.[0].library).toBeUndefined();
+    });
+
+    it('opens an untried DOI without a sign-in link from a reopened daily-limit row, even across midnight', async () => {
+        vi.setSystemTime(new Date(2026, 11, 3, 12));
+        const prefs: Record<string, unknown> = {
+            libraryAccessLink: 'saml:idp.example.edu|urn:example:university',
+            libraryAccessConfirmed: true,
+            libraryAccessDaily: JSON.stringify({ date: '2026-12-03', count: LIBRARY_DAILY_LIMIT }),
+        };
+        const request = vi.fn().mockResolvedValue({
+            status: 200, response: { values: [{ type: 'URL', data: { value: 'https://unsupported.example/article' } }] },
+        });
+        const launchURL = vi.fn();
+        const set = vi.fn();
+        Object.assign(Zotero, {
+            Prefs: { get: (key: string) => prefs[key.split('.').pop()!], set },
+            HTTP: { request }, launchURL,
+        });
+        libraryAccess = createLibraryAccess();
+        await renderCard([closedImport('AAAA1111')]);
+        const recovery = paperPdfStates(card!.model).get('1-AAAA1111');
+        expect(recovery?.paper.library).toEqual({ outcome: 'daily_limit', waiting: false, detail: undefined });
+        const onFetch = vi.fn();
+        await act(async () => root!.render(React.createElement(ImportRowPdf, {
+            view: rowPdfView({ recovery }), vpn: false, needsSignIn: false, onFetch,
+        })));
+        const button = container.querySelector('button')!;
+        expect(button.textContent).toBe('Open article');
+        await act(async () => button.click());
+        expect(launchURL).toHaveBeenCalledExactlyOnceWith('https://doi.org/10.8123/unknown');
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('Daily limit reached');
+
+        vi.setSystemTime(new Date(2026, 11, 4, 12));
+        await act(async () => button.click());
+        expect(launchURL).toHaveBeenCalledTimes(2);
+        expect(launchURL).toHaveBeenLastCalledWith('https://doi.org/10.8123/unknown');
+        expect(request).toHaveBeenCalledExactlyOnceWith('GET', 'https://doi.org/api/handles/10.8123/unknown?type=URL', expect.anything());
+        expect(onFetch).not.toHaveBeenCalled();
+        expect(set).not.toHaveBeenCalled();
     });
 
     it('marks only a paper Beaver could otherwise get as stopped by the daily limit', async () => {

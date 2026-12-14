@@ -19,7 +19,7 @@ async function openLibraryArticle(paper: PdfRecoveryPaper): Promise<boolean> {
             || detail === 'no_direct_link' || detail === 'not_set_up';
         const doi = itemDoi(item);
         if (!doi) return false;
-        const url = direct ? itemPageUrl(item) : await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi);
+        const url = direct ? itemPageUrl(item) : await Zotero.Beaver.pdfRecovery?.library?.articleLink(doi, outcome);
         if (!url) return false;
         Zotero.launchURL(url);
         return true;

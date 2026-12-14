@@ -274,19 +274,20 @@ export class LibraryAccess {
     }
 
     /**
-     * The paper's link through the connected library, from the DOI's
-     * registered target (`libraryPaperLink`), looked up first if it isn't
-     * known yet.
+     * The browser link through the connected library. At the daily limit,
+     * an untried paper may have no sign-in link, so offer its DOI instead.
      */
-    async articleLink(doi: string): Promise<string | null> {
+    async articleLink(doi: string, outcome?: LibraryItemOutcome): Promise<string | null> {
         const config = this.deps.config();
         if (!config?.confirmed) return null;
         const session = this.session;
-        if (!this.deps.targetUrl?.(doi)) await this.targetBase(doi);
+        const hasTarget = !!this.deps.targetUrl?.(doi) || !!(await this.targetBase(doi));
         if (session !== this.session || !this.connected()) return null;
         const link = this.paperLink(config.prefix, doi);
         // A sign-in that returns to the publisher's homepage: the article itself.
-        return link ? link.next ?? link.url : null;
+        if (link) return link.next ?? link.url;
+        if (outcome !== 'daily_limit' || !hasTarget) return null;
+        return `https://doi.org/${doi.split('/').map(encodeURIComponent).join('/')}`;
     }
 
     /** The test article's link through the library, where a sign-in window opens. */

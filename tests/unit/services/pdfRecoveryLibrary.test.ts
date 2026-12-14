@@ -1716,6 +1716,28 @@ describe('university sign-in (SAML)', () => {
             expect(await library.articleLink(DOI)).toBeNull();
         });
 
+        it('preserves a supported sign-in link at the daily limit and requires a target for the DOI fallback', async () => {
+            const { library } = connected({ targetBase: async () => null });
+            expect(await library.articleLink(WILEY, 'daily_limit')).toBe(samlDirectLink(IDP, WILEY)?.url);
+            expect(await library.articleLink(DOI, 'daily_limit')).toBeNull();
+        });
+
+        it('keeps a failed article lookup retryable at the daily limit', async () => {
+            const targetBase = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('publisher.example');
+            const { library } = connected({ targetBase });
+            const doi = '10.8123/article#1';
+            expect(await library.articleLink(doi, 'daily_limit')).toBeNull();
+            expect(await library.articleLink(doi, 'daily_limit')).toBe('https://doi.org/10.8123/article%231');
+        });
+
+        it('drops the daily-limit article link if the connection changes during lookup', async () => {
+            const { library, setConfig } = connected();
+            const pending = library.articleLink(DOI, 'daily_limit');
+            library.disconnect();
+            setConfig({ kind: 'openathens', prefix: PREFIX, name: 'Example Library', confirmed: true });
+            expect(await pending).toBeNull();
+        });
+
         it('releases queued imports and turns away new ones only while a paper is signing in', async () => {
             const { library } = connected();
             const options = { ...clickOptions(), doi: WILEY };
