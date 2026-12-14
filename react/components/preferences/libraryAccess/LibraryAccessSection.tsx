@@ -4,7 +4,7 @@ import { AlertCircleIcon, ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getPref } from '../../../../src/utils/prefs';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
-import type { LibraryKind, LibraryState, SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
+import { LIBRARY_DAILY_LIMIT, type LibraryKind, type LibraryState, type SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
     isLookupName,
     lookupFailure,
@@ -524,6 +524,12 @@ const LibraryAccessSection: React.FC = () => {
                     </>
                 )}
             </div>
+            {library.kind !== 'vpn' && setup !== 'vpn' && (
+                <div className="font-color-secondary text-sm px-1 pt-2">
+                    Publishers may restrict access after unusually high download activity. To protect your access,
+                    Beaver makes up to {LIBRARY_DAILY_LIMIT} PDF requests a day through your library. Failed attempts count.
+                </div>
+            )}
             {!saved && <Attribution sources={suggestions.sources} />}
         </div>
     );

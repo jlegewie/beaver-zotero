@@ -3,6 +3,8 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ImportRowPdf } from '../../../react/host/zotero/components/importCard/ImportRowPdf';
+import { ImportPdfTray } from '../../../react/host/zotero/components/importCard/ImportPdfTray';
+import { pdfRecoveryCardModel } from '../../../react/host/zotero/components/pdfRecovery/pdfRecoveryCardModel';
 import { rowPdfView, type RowPdfView } from '../../../react/host/zotero/components/importCard/importCardRows';
 import { viewAttachment } from '../../../react/runtime/navigation';
 
@@ -28,6 +30,22 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
+});
+
+it('explains the library limit alongside a Get PDF button for another site', async () => {
+    const start = vi.fn();
+    vi.stubGlobal('Zotero', { Beaver: { pdfRecovery: { start } } });
+    const other = { ...paper, itemKey: 'B', siteHost: 'www.sciencedirect.com', library: undefined };
+    const model = pdfRecoveryCardModel([
+        { ...paper, needsPdf: false, library: { outcome: 'daily_limit', waiting: false } },
+        other,
+    ], null)!;
+    await act(async () => root.render(React.createElement(ImportPdfTray, { model, cardKey: 'run-1' })));
+    expect(container.textContent).toContain('40 attempts today');
+    expect(container.textContent).toContain('ScienceDirect blocked 1 PDF');
+    expect(button().textContent).toBe('Get PDF');
+    await act(async () => button().click());
+    expect(start).toHaveBeenCalledExactlyOnceWith('run-1', [other]);
 });
 
 it('preserves the status and action nodes from request through progress and completion', async () => {

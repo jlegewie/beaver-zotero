@@ -5,7 +5,7 @@ import type {
 } from '../../../../../src/services/pdfRecovery/service';
 import { pdfRecoverySite } from '../../../../../src/services/pdfRecovery/sites';
 import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/library/link';
-import { libraryAttemptEnded, LIBRARY_FALLBACK_NAME, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
+import { libraryAttemptEnded, LIBRARY_DAILY_LIMIT, LIBRARY_FALLBACK_NAME, type LibraryFailureDetail, type LibraryItemOutcome, type LibraryState } from '../../../../../src/services/pdfRecovery/library/types';
 
 /** One paper the card lists, with the recovery site its PDF comes from (`siteHost`), or `library`. */
 export interface PdfRecoveryPaper extends PdfRecoveryJobItem {
@@ -57,13 +57,14 @@ export interface PdfRecoveryPaperRow {
 
 /**
  * The PDFs a site's check blocked, as the tray under the import
- * card reports them: one line, and one button that fetches every paper still
- * missing its PDF.
+ * card reports them, with one button for the papers it can still fetch.
  */
 export interface PdfRecoveryCardModel {
     state: PdfRecoveryCardState;
     /** The tray's line: what is blocked, what a running job does, or how the last one ended. Absent: no tray. */
     text?: string;
+    /** A separate limit notice when the tray still offers PDFs from other sites. */
+    limitNotice?: string;
     /** The line points to the rows and is redundant while they are visible. */
     detailsOnly?: boolean;
     /** The tray's button: Get PDF(s), Sign in for PDF(s) (the library needs a sign-in), or Try again after a job got none or some. */
@@ -188,6 +189,10 @@ export function pdfRecoveryCardModel(
         };
     }
 
+    const limited = [...rows, ...noted].some((row) => !row.paper.hasPdf && row.paper.library?.outcome === 'daily_limit');
+    const limitNotice = limited
+        ? `To protect your access, Beaver paused library PDF downloads after ${LIBRARY_DAILY_LIMIT} attempts today. Open articles in your browser or retry tomorrow.`
+        : undefined;
     const needsSignIn = (batch: PdfRecoveryPaper[]) => !library.vpn && batch.every(isLibraryPaper)
         && batch.some((paper) => paperNeedsSignIn(paper, library.state !== 'live'));
     // A failed paper the card can no longer get (attached by hand since, or
@@ -225,6 +230,7 @@ export function pdfRecoveryCardModel(
         return {
             state: 'offer',
             text: line,
+            limitNotice,
             button: signIn ? 'sign_in' : retryOnly ? 'retry' : 'get',
             fetch,
             // An interrupted paper can reach the daily limit while it waits.
@@ -236,18 +242,14 @@ export function pdfRecoveryCardModel(
         };
     }
 
-    // Library papers the daily limit kept from being tried, whether a job had
-    // them (it reached the limit partway) or not: the tray says so, as nothing else does.
-    const limited = [...rows, ...noted].some((row) => !row.paper.hasPdf && row.paper.library?.outcome === 'daily_limit');
-    const limitLine = `Beaver's daily limit for ${library.name} is reached. Try again tomorrow.`;
     // The receipt of the papers the card's jobs tried. A failed paper that has
     // its PDF now (attached by hand since) no longer counts as missing.
     const missing = failed.filter((row) => !row.paper.hasPdf);
     const signIn = needsSignIn(retryable);
     const retry = retryable.length > 0 ? { button: signIn ? 'sign_in' as const : 'retry' as const, fetch: retryable } : {};
-    if (limited) {
-        const text = retryable.length ? `${limitLine} You can retry the other sites now.` : limitLine;
-        return { state: 'done', text, ...retry, rows: [...rows, ...noted] };
+    if (limitNotice) {
+        const message = retryable.length ? { limitNotice, text: 'Retry other sites now.' } : { text: limitNotice };
+        return { state: 'done', ...message, ...retry, rows: [...rows, ...noted] };
     }
     if (retryable.length === 0 && [...rows, ...noted].some(({ paper }) => libraryEnded(paper))) {
         return { state: 'done', text: 'Expand for details and article links.', detailsOnly: true, rows: [...rows, ...noted] };

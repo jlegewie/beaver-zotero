@@ -6,7 +6,7 @@ import { getPdfsLabel, signInLabel, type PdfRecoveryCardModel } from '../pdfReco
 
 /**
  * The tray below the import header: the PDFs a site's check blocked, or
- * that the user's university library may have, one line and one button. Get
+ * that the user's university library may have. Get
  * PDF(s) (or Sign in for PDF(s)) starts the job keyed by the card; while its window is
  * up, Show window brings it forward (closing that window ends the check or the
  * sign-in); downloads draw their progress along the bottom edge.
@@ -23,7 +23,12 @@ export const ImportPdfTray: React.FC<{
         : 'Try again';
     const progress = model.progress && model.progress.total > 0 ? model.progress.done / model.progress.total : null;
     return (
-        <div className="import-card-tray">
+        <div className="import-card-tray" style={model.limitNotice ? { flexWrap: 'wrap' } : undefined}>
+            {model.limitNotice && (
+                <span className="import-card-tray-text" style={{ flexBasis: '100%' }} role="status">
+                    {model.limitNotice}
+                </span>
+            )}
             <span className="import-card-tray-text" role="status">
                 {model.text}
             </span>

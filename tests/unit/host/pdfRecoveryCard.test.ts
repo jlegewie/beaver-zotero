@@ -383,16 +383,18 @@ describe("the card's library papers", () => {
             .toMatchObject({ state: 'checking', text: 'Getting PDFs through Harvard Library (1 of 2 checked)', progress: { done: 1, total: 2 } });
     });
 
+    const limitNotice = 'To protect your access, Beaver paused library PDF downloads after 40 attempts today. Open articles in your browser or retry tomorrow.';
+
     it("says when Beaver's daily limit for the library kept papers from being tried", () => {
         const limited = libPaper('L', { outcome: 'daily_limit', waiting: false }, false);
         expect(pdfRecoveryCardModel([limited], null, live)).toMatchObject({
-            state: 'done', text: "Beaver's daily limit for Harvard Library is reached. Try again tomorrow.",
+            state: 'done', text: limitNotice,
         });
         expect(paperPdfStates(pdfRecoveryCardModel([limited], null, live)).get('1-L')).toMatchObject({ state: 'library_ended' });
         // A batch reached the limit partway: the refused paper is the job's, and the tray still says why.
         const added = libPaper('A', { outcome: 'added', waiting: false }, false);
         const partway = pdfRecoveryCardModel([{ ...added, hasPdf: true }, limited], job('done', ['added', 'failed'], {}, ['library', 'library']), live);
-        expect(partway).toMatchObject({ state: 'done', text: "Beaver's daily limit for Harvard Library is reached. Try again tomorrow." });
+        expect(partway).toMatchObject({ state: 'done', text: limitNotice });
         expect(partway!.button).toBeUndefined();
     });
 
@@ -400,7 +402,7 @@ describe("the card's library papers", () => {
         // The user closed the sign-in window; other imports then reached the limit.
         const limited = (key: string) => libPaper(key, { outcome: 'daily_limit', waiting: false }, false);
         const model = pdfRecoveryCardModel([limited('A'), limited('B')], job('interrupted', ['waiting', 'waiting'], {}, ['library', 'library']), signedOut)!;
-        expect(model).toMatchObject({ state: 'done', text: "Beaver's daily limit for Harvard Library is reached. Try again tomorrow." });
+        expect(model).toMatchObject({ state: 'done', text: limitNotice });
         expect(paperPdfStates(model).get('1-A')).toMatchObject({ state: 'library_ended', actionable: true });
         expect(paperPdfStates(model).get('1-B')).toMatchObject({ state: 'library_ended', actionable: true });
     });
@@ -409,7 +411,7 @@ describe("the card's library papers", () => {
         // The job had both: the library's window was refused A at the limit; B still waits on its site's check.
         const limited = libPaper('A', { outcome: 'daily_limit', waiting: false }, false);
         const model = pdfRecoveryCardModel([limited, paper('B')], job('interrupted', [state, 'waiting'], {}, ['library', SD]), live)!;
-        expect(model).toMatchObject({ state: 'offer', text: 'ScienceDirect blocked 1 PDF', button: 'get' });
+        expect(model).toMatchObject({ state: 'offer', limitNotice, text: 'ScienceDirect blocked 1 PDF', button: 'get' });
         expect(model.fetch?.map((p) => p.itemKey)).toEqual(['B']);
         expect(paperPdfStates(model).get('1-A')).toMatchObject({ state: 'library_ended' });
     });
@@ -438,7 +440,7 @@ describe("the card's library papers", () => {
         const limited = libPaper('A', { outcome: 'daily_limit', waiting: false }, false);
         const other = paper('B');
         const model = pdfRecoveryCardModel([limited, other], job('done', ['failed', 'failed'], {}, ['library', SD]), live);
-        expect(model).toMatchObject({ text: expect.stringContaining('retry the other sites'), button: 'retry', fetch: [other] });
+        expect(model).toMatchObject({ limitNotice, text: 'Retry other sites now.', button: 'retry', fetch: [other] });
     });
 
     it('takes a failed import with no recovery site through a connected library only', () => {
