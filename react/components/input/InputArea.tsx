@@ -5,7 +5,7 @@ import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StopIcon, GlobalSearchIcon, ArrowUpLineIcon } from '../icons/icons';
 import { useAtom, useSetAtom, useAtomValue, useStore } from 'jotai';
-import { newThreadAtom, currentThreadIdAtom } from '../../atoms/threads';
+import { newThreadAtom } from '../../atoms/threads';
 import { currentMessageContentAtom, currentMessagePillsAtom, pendingPillInsertsAtom, composerResetTokenAtom, pendingAttachmentTokensAtom, clearComposerAtom, composerSourceSearchTextAtom } from '../../atoms/messageComposition';
 import { sendWSMessageAtom, isWSChatPendingAtom, sendingInShownChatAtom, stopMessageOnItsWayAtom, stopParkedFillAtom, setRunPermissionModeAtom, approvalVerdictInFlightAtom, streamingDoneRunIdsAtom, isRunReconnectingAtom, stoppingPreviousRunAtom } from '../../atoms/agentRunAtoms';
 import { pendingApprovalsAtom, agentActionsByRunAtom } from '../../agents/agentActions';
@@ -19,7 +19,7 @@ import AddSourcesMenu from '../ui/menus/AddSourcesMenu';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { isLibraryTabAtom, isWebSearchAllowedAtom, isWebSearchEnabledAtom } from '../../atoms/ui';
 import { currentNoteItemAtom } from '../../atoms/zoteroContext';
-import { selectedModelAtom, isUsingBeaverCreditsAtom } from '../../atoms/models';
+import { selectedModelAtom } from '../../atoms/models';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import PendingActionsBar from './PendingActionsBar';
@@ -36,13 +36,12 @@ import { tablePlusToolsNoticeAtom } from '../../atoms/chatAccess';
 import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
 import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
 import BackToSuggestions from '../pages/firstRun/BackToSuggestions';
-import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom, threadRunIdsAtom } from '@beaver/agent-core/run-state/atoms';
+import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom } from '@beaver/agent-core/run-state/atoms';
 import { runningChatJobsAtom } from '../../atoms/jobCalls';
 import { PromptOrigin, isRunFinished } from '@beaver/agent-core/agents/types';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
 import { firstRunNextStepsDismissedAtom } from '../../atoms/firstRun';
-import { dismissHighTokenWarningForThreadAtom, dismissedHighTokenWarningByThreadAtom, backendHighTokenUsageRunsAtom } from '../../atoms/messageUIState';
-import { getLastRequestInputTokens } from '../../utils/runUsage';
+import { longThreadTipAtom } from '../../atoms/longThreadTip';
 import { getPref } from '../../../src/utils/prefs';
 import { LexicalEditorInput, LexicalEditorInputHandle, SlashCommandDescriptor } from '@beaver/agent-ui/composer/LexicalEditorInput';
 import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
@@ -57,8 +56,6 @@ import { featureTaskSendBlockAtom } from '../../atoms/featureCredits';
 import { withRequest } from '../../utils/featureCredits';
 import { useEventSubscription } from '../../hooks/useEventSubscription';
 import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
-
-const HIGH_INPUT_TOKEN_WARNING_THRESHOLD = 100_000;
 
 interface InputAreaProps {
     // Kept for backward-compat with callers that only need `.focus()`.
@@ -98,7 +95,6 @@ const InputArea: React.FC<InputAreaProps> = ({
     const [messageContent, setMessageContent] = useAtom(currentMessageContentAtom);
     const [messagePills, setMessagePills] = useAtom(currentMessagePillsAtom);
     const selectedModel = useAtomValue(selectedModelAtom);
-    const isUsingBeaverCredits = useAtomValue(isUsingBeaverCreditsAtom);
     const newThread = useSetAtom(newThreadAtom);
     const [selectionRestoreTick, setSelectionRestoreTick] = useState(0);
     const isLibraryTab = useAtomValue(isLibraryTabAtom);
@@ -108,12 +104,8 @@ const InputArea: React.FC<InputAreaProps> = ({
     // contents, and subscribing to the runs re-renders it on every streamed
     // frame of the response it sits under.
     const lastRun = useAtomValue(lastRunSummaryAtom);
-    const runIds = useAtomValue(threadRunIdsAtom);
     const hasWhereToStartRun = useAtomValue(hasWhereToStartRunAtom);
-    const currentThreadId = useAtomValue(currentThreadIdAtom);
-    const dismissedHighTokenByThread = useAtomValue(dismissedHighTokenWarningByThreadAtom);
-    const dismissHighTokenWarning = useSetAtom(dismissHighTokenWarningForThreadAtom);
-    const backendHighTokenUsageRuns = useAtomValue(backendHighTokenUsageRunsAtom);
+    const [warningThreadId, dismissLongThreadTip] = useAtom(longThreadTipAtom);
     const isWebSearchAllowed = useAtomValue(isWebSearchAllowedAtom);
     const currentNoteItem = useAtomValue(currentNoteItemAtom);
     // Only the oldest staged pill is claimable; the rest follow as it is
@@ -270,21 +262,6 @@ const InputArea: React.FC<InputAreaProps> = ({
     const scanOcrNotice = useAtomValue(scanOcrNoticeAtom);
     const showScanOcrNotice = scanOcrNotice !== null && !hideScanOcrNotice;
 
-    const lastRunUsage = lastRun?.totalUsage;
-    const lastRequestInputTokens = lastRunUsage ? getLastRequestInputTokens(lastRunUsage) : null;
-    const warningThreadId = lastRun?.threadId ?? currentThreadId;
-    const isHighTokenDismissed = warningThreadId ? dismissedHighTokenByThread[warningThreadId] : false;
-    const showHighTokenUsageWarningMessage = getPref('showHighTokenUsageWarningMessage');
-    const threadHasHighTokenUsage = runIds.some(runId => backendHighTokenUsageRuns[runId])
-        || (lastRequestInputTokens !== null && lastRequestInputTokens > HIGH_INPUT_TOKEN_WARNING_THRESHOLD);
-    const canShowHighTokenWarning = Boolean(
-        showHighTokenUsageWarningMessage &&
-        warningThreadId &&
-        threadHasHighTokenUsage &&
-        !isHighTokenDismissed &&
-        lastRequestInputTokens !== null
-    );
-
     // First-run next steps — driven by persisted origin on the last run, with
     // session-only dismissal tracked in a Set atom. Mirrors the predicates
     // previously used in AgentRunView.
@@ -370,7 +347,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                                     ? 'next-steps'
                                     : canShowBackToSuggestions
                                         ? 'back-to-suggestions'
-                                        : canShowHighTokenWarning
+                                        : warningThreadId
                                             ? 'high-token'
                                             : null;
 
@@ -704,7 +681,7 @@ const InputArea: React.FC<InputAreaProps> = ({
         e.preventDefault();
         e.stopPropagation();
         if (!warningThreadId) return;
-        dismissHighTokenWarning(warningThreadId);
+        dismissLongThreadTip(warningThreadId);
     };
 
     const handleWebSearchToggle = () => {
@@ -724,10 +701,10 @@ const InputArea: React.FC<InputAreaProps> = ({
 
     const webSearchTooltipContent = isWebSearchAllowed
         ? (isWebSearchEnabled ? 'Stop requesting web search' : 'Request web search')
-        : 'Web search requires Beaver credits';
+        : 'Web search requires Plus Tools';
     const webSearchDescription = isWebSearchAllowed
         ? (isWebSearchEnabled ? 'Web search is enabled.' : 'Web search is disabled.')
-        : 'Web search is unavailable. It requires Beaver credits. Use a Beaver model, or enable Plus Tools in Settings, API Keys.';
+        : 'Web search requires Plus Tools. Use a Beaver model, or enable Plus Tools in Settings, API Keys.';
     const menuPortalContainer = inputRef.current?.closest('[id^="beaver-react-root-"], #beaver-pane-window, #beaver-pane-floating-popup') as HTMLElement | null;
 
     return (
@@ -750,7 +727,6 @@ const InputArea: React.FC<InputAreaProps> = ({
                         newThread({ window: surfaceWindow });
                     }}
                     onDismiss={handleDismissHighTokenWarning}
-                    isUsingBeaverCredits={isUsingBeaverCredits}
                 />
             )}
 
@@ -943,7 +919,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                         customContent={
                             !isWebSearchAllowed ? (
                                 <div className="px-2 py-1 display-flex flex-col gap-1">
-                                    <span className="text-base font-color-secondary font-medium">Web search requires Beaver credits</span>
+                                    <span className="text-base font-color-secondary font-medium">Web search requires Plus Tools</span>
                                     <span className="text-sm font-color-tertiary">Use a Beaver model, or enable Plus Tools in Settings → API Keys</span>
                                 </div>
                             ) : isWebSearchEnabled ? (

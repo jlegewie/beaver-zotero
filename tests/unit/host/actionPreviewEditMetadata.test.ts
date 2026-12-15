@@ -18,8 +18,6 @@ vi.mock('../../../react/host/zotero/components/CreateCollectionPreview', () => (
 vi.mock('../../../react/host/zotero/components/OrganizeItemsPreview', () => ({ OrganizeItemsPreview: () => null }));
 vi.mock('../../../react/host/zotero/components/CreateItemsPreview', () => ({ CreateItemsPreview: () => null }));
 vi.mock('../../../react/host/zotero/components/ImportItemsPreview', () => ({ ImportItemsPreview: () => null }));
-vi.mock('../../../react/host/zotero/components/ConfirmExtractionPreview', () => ({ ConfirmExtractionPreview: () => null }));
-vi.mock('../../../react/host/zotero/components/ConfirmExternalSearchPreview', () => ({ ConfirmExternalSearchPreview: () => null }));
 vi.mock('../../../react/components/agentRuns/EditNotePreview', () => ({ EditNotePreview: () => null }));
 vi.mock('../../../react/host/zotero/components/CreateNotePreview', () => ({ CreateNotePreview: () => null }));
 vi.mock('../../../react/host/zotero/components/ManageTagsPreview', () => ({ ManageTagsPreview: () => null }));
@@ -84,5 +82,21 @@ describe('ActionPreview edit_metadata', () => {
         (Zotero as any).Items.getByLibraryAndKey = vi.fn(() => ({ itemTypeID: 7 }));
 
         expect(renderToStaticMarkup(element())).toContain('7');
+    });
+});
+
+describe.each(['confirm_extraction', 'confirm_external_search'])('legacy %s preview', (toolName) => {
+    const preview = (status: React.ComponentProps<typeof ActionPreview>['status']) =>
+        renderToStaticMarkup(React.createElement(ActionPreview, {
+            toolName, status,
+            previewData: { actionType: toolName, actionData: { attachment_count: 8, label: 'Methods', extra_credits: 2, total_credits: 3 } } as any,
+        }));
+
+    it('keeps a live legacy quote visible only while awaiting a decision', () => {
+        expect(preview('awaiting')).toContain('3 credits');
+        for (const status of ['pending', 'applied', 'undone', 'rejected', 'error'] as const) {
+            expect(preview(status)).toContain('Methods');
+            expect(preview(status)).not.toMatch(/credit|charge|pricing/i);
+        }
     });
 });

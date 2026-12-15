@@ -24,7 +24,7 @@ export type ResolvedVersionAction =
 
 const DEFAULT_ACTION: VersionUpdateAction = { type: 'open-beaver', label: 'Open Beaver' };
 
-export const PLUS_TOOLS_OFF_NOTE = 'With your own API key, this needs Plus Tools, which use your Beaver credits.';
+export const PLUS_TOOLS_OFF_NOTE = 'With your own API key, this needs Plus Tools. Questions with Plus Tools cost 0.25 Beaver credits each.';
 export const NO_CREDITS_NOTE = 'This uses Beaver credits, and you have none left.';
 export const FEATURE_TASK_LABEL = 'Try it for free';
 

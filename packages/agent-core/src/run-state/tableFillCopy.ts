@@ -52,15 +52,19 @@ export function filledText(answered: number, total: number): string {
     return answered === total ? `Filled ${count(total, "item")}` : `Filled ${answered.toLocaleString("en-US")} of ${count(total, "item")}`;
 }
 
-/** The pricing sentence, the same everywhere a fill is priced. */
-export function pricingSentence(
-    prices: TableFillPricing,
-    titleAbstractRows = 0,
-): string {
-    const sentence = `Filling costs ${creditsText(prices.document)} per item, charged as each item is filled. Items that can't be read are free.`;
-    if (titleAbstractRows > 0 && prices.title_abstract !== prices.document)
-        return `${sentence} An item answered from its title and abstract costs ${formatCredits(prices.title_abstract)}.`;
-    return sentence;
+/** Per-item rates for the sources this fill actually uses. */
+function fillRates(prices: TableFillPricing, documents: number, titleAbstract: number): string {
+    if (documents && titleAbstract && prices.document !== prices.title_abstract)
+        return `${creditsText(prices.document)} per full document or ${creditsText(prices.title_abstract)} for title and abstract only`;
+    return `${creditsText(documents ? prices.document : prices.title_abstract)} per item`;
+}
+
+export const FILL_CHARGE_NOTE = "Table fills are charged separately from chat. Failed items are free.";
+
+/** The table tab's pricing tooltip. */
+export function pricingSentence(plan: Pick<TableFillPlanSummary, "prices" | "documents" | "title_abstract">): string {
+    if (!plan.documents && !plan.title_abstract) return FILL_CHARGE_NOTE;
+    return `Filling costs ${fillRates(plan.prices, plan.documents, plan.title_abstract)}. ${FILL_CHARGE_NOTE}`;
 }
 
 /**
@@ -510,8 +514,8 @@ function cheapestItem(
 
 /**
  * Why a plan cannot start when the balance cannot pay for a single item it
- * fills, so the fill would stop before answering anything: "Filling uses
- * Beaver credits: 0.2 per item. You have 0 credits." When running fills hold
+ * fills, so the fill would stop before answering anything: "Filling costs
+ * 0.2 credits per item. You have 0 credits." When running fills hold
  * the account's credits, that is the reason, and waiting for them is a way
  * out: "… Fills already running may use up to 2 of your 2.02 credits. Wait
  * for them to finish or add credits." Null when the balance pays for an item,
@@ -526,7 +530,7 @@ export function noCreditsText(
     if (balance == null || plan.credits <= 0) return null;
     const cheapest = cheapestItem(plan);
     if (cheapest == null || balance + 1e-9 >= cheapest) return null;
-    const price = `Filling uses Beaver credits: ${formatCredits(plan.documents ? plan.prices.document : plan.prices.title_abstract)} per item.`;
+    const price = `Filling costs ${fillRates(plan.prices, plan.documents, plan.title_abstract)}.`;
     const running = runningFillsText(balance, accountBalance);
     if (running) return `${price} ${running}. Wait for them to finish or add credits.`;
     return `${price} You have ${creditsText(accountBalance ?? balance)}.`;

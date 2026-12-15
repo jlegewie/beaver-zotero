@@ -299,9 +299,7 @@ export interface WSRunCompleteEvent extends WSBaseEvent {
      */
     continuation?: ContinuationOffer | null;
     /**
-     * @deprecated Always false. Runs are no longer paused at a turn threshold;
-     * a long run is metered and confirmed through the credit limit. Still on
-     * the wire for clients released before that change.
+     * @deprecated Always false. Retained for clients that support a turn threshold.
      */
     soft_cap_triggered?: boolean;
     /**
@@ -2899,16 +2897,9 @@ export interface WSBatchApprovalRequest extends WSBaseEvent {
      * that predates the field.
      */
     cost_warning?: string;
-    /**
-     * Short line about the confirmation limit approving raises, shown beside
-     * the title; empty when the run has no credit ledger or the user switched
-     * confirmations off, and the chip is then hidden.
-     */
+    /** Server-provided maximum for the question, shown verbatim beside the batch title when present. */
     credit_chip: string;
-    /**
-     * The sentence the chip abbreviates, shown on hover; empty under the same
-     * conditions as the chip.
-     */
+    /** Explanation of what the maximum covers, shown on hover. */
     credit_tooltip: string;
     /** Coverage mode the card preselects */
     default_mode: BatchApprovalMode;
@@ -3797,10 +3788,7 @@ export interface ChargingPermissions {
      */
     credit_confirm_threshold: number | null;
     /**
-     * Whether to pause a long-running run at a turn threshold, read only by a
-     * backend that predates the long-running surcharge. Omitted by this build:
-     * such a backend defaults to pausing, which is the safe direction. A
-     * current backend meters run length instead and ignores this.
+     * Legacy turn threshold. Omitted so older servers keep their default pause.
      */
     pause_long_running_agent?: boolean;
 }
