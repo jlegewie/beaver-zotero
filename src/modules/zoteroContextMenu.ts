@@ -14,6 +14,7 @@
  * importing only from safe sources (builtinActions, actions types, prefs).
  */
 
+import { selectedItems } from '../services/pdfRecovery/selectionInput';
 import { resolveChatWindow } from '../runtime/navigation';
 
 import {
@@ -520,6 +521,18 @@ function buildItemMenuItems(itemActions: Action[]): any[] {
                 setVisible(false);
             }
         }),
+    });
+
+    menus.push({
+        menuType: 'menuitem' as const,
+        l10nID: 'beaver-context-menu-action',
+        l10nArgs: JSON.stringify({ title: 'Find missing PDFs' }),
+        onShowing: safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
+            context.setVisible(!!Zotero.Beaver.pdfRecovery && !!context.items?.some((item: Zotero.Item) => item.isRegularItem()));
+        }),
+        onCommand: (_event: any, context: any) => {
+            if (context.items?.length) Zotero.Beaver.pdfRecovery?.findMissing(selectedItems(context.items));
+        },
     });
 
     // Action items

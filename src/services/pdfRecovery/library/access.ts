@@ -364,9 +364,13 @@ export class LibraryAccess {
     }
 
 
+    remainingToday(): number {
+        return Math.max(0, LIBRARY_DAILY_LIMIT - this.dailyCount());
+    }
+
     /** Whether today's attempts reached the daily limit. */
     dailyLimitReached(): boolean {
-        return this.dailyCount() >= LIBRARY_DAILY_LIMIT;
+        return this.remainingToday() === 0;
     }
 
     /**

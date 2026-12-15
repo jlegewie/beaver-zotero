@@ -13,6 +13,7 @@ import { importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { filterDocumentAttachments } from '../../utils/attachmentFiles';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
 import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindow';
+import { findMissing } from './selectionJob';
 import { itemDoi, itemPageUrl } from './itemPage';
 import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess } from './library/access';
 import { runLibraryAttempt } from './library/attempt';
@@ -22,6 +23,7 @@ import {
     InstancePdfRecovery,
     PDF_RECOVERY_CHANGED_EVENT,
     type PdfRecoveryFetchResult,
+    type PdfRecoveryItemRef,
     type PdfRecoveryJobItem,
 } from './service';
 import { pdfRecoverySite, type PdfRecoverySite } from './sites';
@@ -60,11 +62,17 @@ async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Pro
 async function fetchLibraryPdf(
     history: PdfFetchHistory,
     library: LibraryAccess,
-    ref: PdfRecoveryJobItem,
+    ref: PdfRecoveryItemRef,
     signal: AbortSignal,
-    options: { window: PageWindow },
+    options: { window: PageWindow; assertCurrent?: () => void },
 ): Promise<PdfRecoveryFetchResult> {
-    const assertAccess = pdfSaveAccessCheck(ref.libraryId);
+    const access = pdfSaveAccessCheck(ref.libraryId);
+    let added: { attachmentKey: string; downloaded: boolean } | null = null;
+    const assertAccess = () => {
+        access();
+        // The library checks access again after a successful save.
+        if (!added) options.assertCurrent?.();
+    };
     try {
         try {
             assertAccess();
@@ -85,7 +93,6 @@ async function fetchLibraryPdf(
         const element = await options.window.browser();
         if (!element) return { status: 'failed', challenged: false };
         const browser = windowSiteBrowser(element);
-        let added: { attachmentKey: string; downloaded: boolean } | null = null;
         // Saved within the attempt, so the window counts a PDF only once Zotero has it.
         const attempt = history.library(library);
         let received = false;
@@ -124,7 +131,8 @@ async function fetchLibraryPdf(
             return { status: 'added', ...saved };
         }
         if (!received) attempt.record(result);
-        return { status: 'failed', challenged: result.status === 'failed' && result.reason === 'needs_check' };
+        return { status: 'failed', challenged: result.status === 'failed' && result.reason === 'needs_check',
+            reason: received ? 'not_saved' : result.status === 'failed' ? result.reason : result.status };
     } catch {
         logger('pdfRecovery: PDF fetch failed', 2);
     }
@@ -203,6 +211,10 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
         return fetch;
     };
     return new InstancePdfRecovery({
+        closeSelection: () => library.selection?.close(),
+        findMissing: (scope, recovery) => findMissing(scope, recovery, library,
+            (history, paper, signal, window, assertCurrent) =>
+                fetchLibraryPdf(history, library, paper, signal, { window, assertCurrent })),
         generation: () => Zotero.Beaver.account?.getGeneration(),
         checkUrl: ref => checkUrl(ref, fetches.get(ref)),
         beginCheck: ref => history(ref).beginCheck(),

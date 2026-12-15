@@ -166,6 +166,18 @@ describe('LibraryPanel', () => {
         expect(await hold.browser()).toBeNull();
     });
 
+    it('protects a live hold but lets a new selection replace a completed countdown', async () => {
+        const library = panel({ total: 1, results: [{ title: 'Paper', outcome: 'added' }], signedIn: true });
+        const hold = library.hold({ timeoutMs: 60_000 });
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await hold.browser();
+        expect(library.focusIfOpen()).toBe(true);
+        expect(win.close).not.toHaveBeenCalled();
+        hold.close();
+        expect(library.focusIfOpen()).toBe(false);
+        expect(win.close).toHaveBeenCalledOnce();
+    });
+
     it('counts from sign-in and closes after five seconds regardless of hover', async () => {
         vi.useFakeTimers();
         vi.mocked(getSystemTimers).mockReturnValueOnce({ setTimeout, clearTimeout });

@@ -12,7 +12,7 @@ item-info-row-example-label = Example Row
 item-pane-status = Beaver Status
 
 beaver-context-menu-submenu =
-    .label = Beaver Actions
+    .label = Beaver
 
 beaver-context-menu-context-header =
     .label = { $context }

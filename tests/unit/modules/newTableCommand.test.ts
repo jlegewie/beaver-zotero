@@ -173,6 +173,39 @@ describe('the menu entries', () => {
         return { own, menuElem };
     };
 
+    it('offers Find missing PDFs only on items and reads the selection when invoked', async () => {
+        initContextMenus();
+        const entries = (target: string) => registered.filter(m => m.target === target)
+            .flatMap(m => m.menus).flatMap(m => m.menus ?? []);
+        const find = (entry: any) => entry.l10nArgs === JSON.stringify({ title: 'Find missing PDFs' });
+        const item = entries('main/library/item').find(find);
+        expect(item).toBeDefined();
+        const collections = entries('main/library/collection');
+        expect(collections.some(find)).toBe(false);
+        expect(collections.some(entry => entry.l10nID === 'beaver-context-menu-add-action')).toBe(true);
+        const previous = Z.Beaver.pdfRecovery;
+        const findMissing = vi.fn();
+        try {
+            const menu = menuState();
+            Z.Beaver.pdfRecovery = undefined;
+            item.onShowing(null, { ...menu, items: [{ isRegularItem: () => true }] });
+            expect(menu.state.visible).toBe(false);
+            Z.Beaver.pdfRecovery = { findMissing };
+            item.onShowing(null, { ...menu, items: [{ isRegularItem: () => false }] });
+            expect(menu.state.visible).toBe(false);
+            item.onShowing(null, { ...menu, items: [{ isRegularItem: () => true }] });
+            expect(menu.state.visible).toBe(true);
+            expect(findMissing).not.toHaveBeenCalled();
+            const items = [{ key: 'A' }, { key: 'B' }];
+            item.onCommand(null, { items });
+            const [source] = findMissing.mock.calls[0];
+            expect(source.intent).toBe('batch');
+            expect((await source.read().next()).value).toEqual(items);
+        } finally {
+            Z.Beaver.pdfRecovery = previous;
+        }
+    });
+
     it('adds New Beaver Table to the File menu below New Note, for library tabs where a table can be filed', async () => {
         initContextMenus();
         expect(registered.some((m) => m.target === 'main/library/addNote')).toBe(false);

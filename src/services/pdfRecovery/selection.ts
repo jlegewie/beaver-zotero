@@ -1,0 +1,137 @@
+import { attachmentDocumentType } from '../../utils/attachmentFiles';
+import { isPdfFetchInProgress } from '../../utils/backgroundTasks';
+import { libraryRefForLibraryID } from '../../utils/libraryIdentity';
+import { systemDelay } from '../../utils/systemTimers';
+import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
+import { withTimeout } from '../itemImport/zoteroApis';
+import { itemDoi } from './itemPage';
+import type { PdfRecoveryItemRef } from './service';
+
+export interface Selection {
+    label: string;
+    intent: 'single' | 'batch';
+    read(generation: number | undefined, signal: AbortSignal): AsyncIterable<Zotero.Item[] | { reason: string; retry?: boolean }>;
+}
+
+export interface Paper extends PdfRecoveryItemRef {
+    review?: { checked: boolean; reason: string };
+    source?: string;
+    title: string;
+    byline: string;
+    doi: string;
+    outcome?: string;
+}
+
+export interface Discovery {
+    papers: Paper[];
+    skipped: Map<string, number>;
+    canRetry: boolean;
+}
+
+const types = new Set(['journalArticle', 'conferencePaper', 'preprint']);
+const chunk = 50;
+
+export function supportedPaper(item: Zotero.Item): boolean {
+    return item.isRegularItem() && types.has(item.itemType);
+}
+
+export const attached = 'Already attached';
+export const unknown = 'Could not check attachments';
+export const unavailable = 'No longer available';
+
+export function accessIssue(libraryId: number, generation: number | undefined): string | undefined {
+    const account = Zotero.Beaver.account;
+    if (!account?.getSnapshot().session || generation !== account.getGeneration()) return 'Sign in to Beaver and try again';
+    if (!Zotero.Beaver.libraryScopeInitialized) return 'Library access is still loading';
+    if (!libraryRefForLibraryID(libraryId)) return 'Library unavailable';
+    if (!Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) return 'Library excluded';
+    try {
+        pdfSaveAccessCheck(libraryId)();
+    } catch {
+        return 'Library is read-only or unavailable';
+    }
+}
+
+/** A missing local file is still an attachment. Never fetch a second copy for it. */
+async function inspect(item: Zotero.Item, generation: number | undefined): Promise<Paper | string> {
+    const libraryId = item.libraryID;
+    const itemKey = item.key;
+    const issue = accessIssue(libraryId, generation);
+    if (issue) return issue;
+    if (item.deleted) return 'In Trash';
+    if (!supportedPaper(item)) return 'Unsupported item type';
+    const doi = itemDoi(item);
+    if (!doi) return 'No valid DOI';
+    if (isPdfFetchInProgress(libraryId, itemKey) || Zotero.Beaver.pdfRecovery?.recovering(libraryId, itemKey)) return 'Download in progress';
+    const ids = item.getAttachments();
+    const files = await Zotero.Items.getAsync(ids);
+    if (files.length !== ids.length) return unknown;
+    for (const file of files) {
+        if (!file || !file.isAttachment()) return unknown;
+        if (!file.deleted && attachmentDocumentType(file)) return attached;
+    }
+    const title = String(item.getField('title') || '').replace(/<[^>]+>/g, '').trim() || doi;
+    const year = /\b\d{4}\b/.exec(String(item.getField('date') || ''))?.[0];
+    const byline = [item.getField('firstCreator'), year].filter(Boolean).join(' · ');
+    return { libraryId, itemKey, title, byline, doi };
+}
+
+/** Look up the paper again at each source boundary, including after a queue wait. */
+export async function recheck(paper: Paper, generation: number | undefined): Promise<string | undefined> {
+    try {
+        const read = async () => {
+            const issue = accessIssue(paper.libraryId, generation);
+            if (issue) return issue;
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(paper.libraryId, paper.itemKey);
+            if (!item || item.deleted) return unavailable;
+            await Zotero.Items.loadDataTypes([item], ['itemData', 'childItems', 'creators']);
+            const result = await inspect(item, generation);
+            if (typeof result === 'string') return result;
+            if (result.doi !== paper.doi) return 'DOI changed';
+        };
+        return await withTimeout(read(), 15_000, 'Paper');
+    } catch {
+        return unknown;
+    }
+}
+
+/** Deduplicate across input groups and check local metadata in bounded batches. */
+export async function discover(selection: Selection, generation: number | undefined, signal: AbortSignal): Promise<Discovery> {
+    const papers: Paper[] = [];
+    const skipped = new Map<string, number>();
+    const seen = new Set<string>();
+    const skip = (why: string) => skipped.set(why, (skipped.get(why) ?? 0) + 1);
+    async function check(items: Zotero.Item[]) {
+        for (let i = 0; i < items.length && !signal.aborted; i += chunk) {
+            await systemDelay(0);
+            if (signal.aborted) return;
+            const batch = items.slice(i, i + chunk).filter(item => {
+                const id = `${item.libraryID}-${item.key}`;
+                if (seen.has(id)) return false;
+                seen.add(id);
+                return true;
+            });
+            try {
+                await withTimeout(Zotero.Items.loadDataTypes(batch, ['itemData', 'childItems', 'creators']), 15_000, 'Paper metadata');
+                const results = await Promise.all(batch.map(item =>
+                    withTimeout(inspect(item, generation), 15_000, 'Paper').catch(() => unknown)));
+                for (const result of results) {
+                    if (typeof result === 'string') skip(result);
+                    else papers.push(result);
+                }
+            } catch {
+                for (let j = 0; j < batch.length; j++) skip(unknown);
+            }
+        }
+    }
+    let canRetry = false;
+    for await (const group of selection.read(generation, signal)) {
+        if (signal.aborted) break;
+        if (Array.isArray(group)) await check(group);
+        else {
+            skip(group.reason);
+            if (group.retry) canRetry = true;
+        }
+    }
+    return { papers, skipped, canRetry: canRetry || skipped.has(unknown) };
+}

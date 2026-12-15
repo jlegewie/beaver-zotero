@@ -168,7 +168,7 @@ beforeEach(() => {
             }),
             get: () => false,
         },
-        Notifier: { registerObserver: () => 'observer', unregisterObserver: () => {} },
+        Notifier: { registerObserver: vi.fn(() => 'observer'), unregisterObserver: () => {} },
         Prefs: { get: (key: string) => (key.endsWith('.libraryAccessPromptDismissed') ? promptDismissed : undefined) },
     };
     container = document.createElement('div');
@@ -252,6 +252,44 @@ describe('useRecoveryPapers', () => {
         dailyLimitReached: false, activity: null, session: { total: 0, results: [], signedIn: false }, ...overrides,
     });
     const closedImport = (key: string) => ({ ...importAction(key, 1), proposed_data: { source: { kind: 'identifier' }, oa_status: 'closed', publisher_host: null } }) as AgentAction;
+
+    it('keeps an explicit retry after reopening with a local B attempt, then opens a later attachment', async () => {
+        const action = closedImport('AAAA1111');
+        libraryAccess = { snapshot: () => snapshot({ name: 'B', configId: 'B' }) };
+        mocks.summaries.mockResolvedValue({ summaries: [{
+            action_id: action.id, library_ref: 'u', zotero_key: 'AAAA1111', saved_attachments: [],
+            last_library_attempt: { library_config_id: 'A', outcome: 'no_pdf' },
+        }] });
+        const read = vi.fn().mockResolvedValueOnce(new Map([['1-AAAA1111', []]]))
+            .mockResolvedValue(new Map([['1-AAAA1111', [{ attempts: [{ access_method: 'library', library_config_id: 'B', outcome: 'no_pdf' }] }]]]));
+        Object.assign(Zotero.Beaver, { db: { pdfHistory: { read } } });
+        const onFetch = vi.fn();
+        function Row() {
+            const imported = useRead([action]);
+            const recovery = usePdfRecoveryCard('run-1', useRecoveryPapers([action], imported));
+            const history = usePdfHistory([action as any], imported?.byItem, 'B');
+            return React.createElement(ImportRowPdf, {
+                view: rowPdfView({ library: imported?.byItem.get('1-AAAA1111'), history: history?.get(action.id),
+                    recovery: paperPdfStates(recovery?.model ?? null).get('1-AAAA1111'), libraryName: 'B' }),
+                vpn: false, needsSignIn: false, onFetch,
+            });
+        }
+        await act(async () => root!.render(React.createElement(Row)));
+        expect(container.textContent).toContain('Try B');
+        await act(async () => root!.render(null));
+        await act(async () => root!.render(React.createElement(Row)));
+        expect(container.textContent).not.toContain('Try B');
+        await act(async () => container.querySelector('button')!.click());
+        expect(onFetch).toHaveBeenCalledOnce();
+
+        const [observer] = vi.mocked(Zotero.Notifier.registerObserver).mock.calls.at(-1)!;
+        mocks.pdfKeys.add('AAAA1111');
+        await act(async () => {
+            observer.notify('add', 'item', [33], { 33: { key: 'AAAA1111' } });
+            await new Promise(resolve => setTimeout(resolve, 300));
+        });
+        expect(container.textContent).toBe('PDF savedOpen PDF');
+    });
 
     it('keeps offering to connect a library after one was disconnected at its daily limit', async () => {
         libraryAccess = { snapshot: () => snapshot({ connected: false, name: null, state: 'unknown', dailyLimitReached: true }) };

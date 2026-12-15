@@ -56,6 +56,7 @@
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ChallengeUrlSkipped, SiteBusySkipped } from '../../utils/pdfChallengeUrls';
 import type { CheckWindow, PageWindow } from './checkWindow';
+import type { Selection } from './selection';
 import type { LibraryAccess } from './library/access';
 import { LIBRARY_TARGET_ID } from './library/link';
 import { LIBRARY_FALLBACK_NAME } from './library/types';
@@ -146,11 +147,13 @@ export type PdfRecoveryFetchResult =
     /** The item has a PDF now; `downloaded` when this download saved it from the site itself. */
     | { status: 'added'; attachmentKey: string; downloaded: boolean }
     /** No PDF; `challenged` when the site's check stopped it. */
-    | { status: 'failed'; challenged: boolean }
+    | { status: 'failed'; challenged: boolean; reason?: string }
     /** The item is gone, or its library may no longer be written. */
     | { status: 'unavailable' };
 
 export interface PdfRecoveryDeps {
+    closeSelection?(): void;
+    findMissing?(scope: Selection, recovery: InstancePdfRecovery): Promise<void>;
     /** The account generation; a job ends when it changes. */
     generation(): number | undefined;
     /** The page the user passes the check on, for an item: its `pageUrl`, else its DOI link or URL. */
@@ -206,6 +209,46 @@ export class InstancePdfRecovery {
     private disposed = false;
 
     constructor(private readonly deps: PdfRecoveryDeps) {}
+
+    /** Queued or active papers already owned by a recovery card. */
+    recovering(libraryId: number, itemKey: string): boolean {
+        for (const job of this.jobs.values()) {
+            if (job.phase !== 'checking' && job.phase !== 'downloading') continue;
+            if (job.items.some(item => item.libraryId === libraryId && item.itemKey === itemKey
+                && (item.state === 'waiting' || item.state === 'downloading'))) return true;
+        }
+        return false;
+    }
+
+    findMissing(scope: Selection): void {
+        if (this.disposed) return;
+        for (const job of this.jobs.values()) {
+            if (!this.windows.has(job.key) && !this.isSigningIn(job.key)) continue;
+            this.focus(job.key);
+            return;
+        }
+        void this.deps.findMissing?.(scope, this).catch(() => logger('Could not check selected papers', 1));
+    }
+
+    /** A confirmed selection shares the queue with chat recovery, without a chat receipt. */
+    async runSelection(task: () => Promise<void>): Promise<void> {
+        const turn = this.jobTurn.then(() => { if (!this.disposed) return task(); });
+        this.jobTurn = turn.catch(() => {});
+        await turn;
+    }
+
+    /** A manual site retry is allowed through the same pacing gate as a card's retry. */
+    async probe<T>(site: PdfRecoverySite, task: () => Promise<T>): Promise<T> {
+        const host = site.host;
+        this.probing.set(host, (this.probing.get(host) ?? 0) + 1);
+        try {
+            return await task();
+        } finally {
+            const left = (this.probing.get(host) ?? 1) - 1;
+            if (left > 0) this.probing.set(host, left);
+            else this.probing.delete(host);
+        }
+    }
 
     /** The job a card started, while the session keeps it. */
     job(key: string): PdfRecoveryJobSnapshot | null {
@@ -418,6 +461,7 @@ export class InstancePdfRecovery {
     dispose(): void {
         this.disposed = true;
         this.active?.controller.abort();
+        this.deps.closeSelection?.();
         this.deps.library?.dispose();
         for (const window of this.windows.values()) window.close();
         this.windows.clear();
@@ -815,17 +859,12 @@ export class InstancePdfRecovery {
     ): Promise<PdfRecoveryFetchResult> {
         const host = site.host;
         this.setItem(job, entry, 'downloading');
-        this.probing.set(host, (this.probing.get(host) ?? 0) + 1);
-        try {
+        return this.probe(site, async () => {
             const result = await this.fetchPaper(entry, signal =>
                 this.deps.fetch(entry, site, signal, window ? { window } : undefined), window);
             if (!window && result.status === 'added' && result.downloaded) this.openUntil.set(host, this.deps.now() + SITE_OPEN_MS);
             return result;
-        } finally {
-            const left = (this.probing.get(host) ?? 1) - 1;
-            if (left > 0) this.probing.set(host, left);
-            else this.probing.delete(host);
-        }
+        });
     }
 
     private async fetchPaper(
