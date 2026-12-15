@@ -177,9 +177,13 @@ describe('the menu entries', () => {
         initContextMenus();
         const entries = (target: string) => registered.filter(m => m.target === target)
             .flatMap(m => m.menus).flatMap(m => m.menus ?? []);
-        const find = (entry: any) => entry.l10nArgs === JSON.stringify({ title: 'Find missing PDFs' });
+        const find = (entry: any) => entry.l10nID === 'beaver-context-menu-find-pdfs';
         const item = entries('main/library/item').find(find);
-        expect(item).toBeDefined();
+        const menuItems = entries('main/library/item');
+        expect(menuItems[0]).toBe(item);
+        expect(menuItems[1].menuType).toBe('separator');
+        expect(menuItems[1].onShowing).toBe(item.onShowing);
+        expect(menuItems[2].l10nID).toBe('beaver-context-menu-context-header');
         const collections = entries('main/library/collection');
         expect(collections.some(find)).toBe(false);
         expect(collections.some(entry => entry.l10nID === 'beaver-context-menu-add-action')).toBe(true);

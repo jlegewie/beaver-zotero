@@ -10,6 +10,8 @@ import { discover, recheck, type Paper } from '../../../src/services/pdfRecovery
 import { collectionItems, selectedItems } from '../../../src/services/pdfRecovery/selectionInput';
 import { LIBRARY_DAILY_LIMIT } from '../../../src/services/pdfRecovery/library/types';
 import { findMissing, retrieve } from '../../../src/services/pdfRecovery/selectionJob';
+import { getCardPdfs } from '../../../src/services/pdfRecovery/cardSelection';
+import { InstancePdfRecovery, type PdfRecoveryDeps } from '../../../src/services/pdfRecovery/service';
 import { SelectionView } from '../../../src/services/pdfRecovery/selectionView';
 
 const mock = vi.hoisted(() => ({ download: vi.fn(), report: vi.fn(), resolved: vi.fn(), save: vi.fn(), read: vi.fn(), busy: vi.fn() }));
@@ -279,7 +281,7 @@ it('uses the allowance at confirmation and distinguishes failed saves from skipp
     await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
     expect(fetch).toHaveBeenCalledOnce();
     expect(Array.from(document.querySelectorAll('.paper strong'), el => el?.textContent)).toEqual(['Could not save PDF', 'Daily limit reached', 'Daily limit reached']);
-    expect(document.body.textContent).toContain('retry other papers now');
+    expect(document.body.textContent).toContain('Library requests resume tomorrow');
 });
 
 it('keeps an in-flight save after stop, leaves remaining work cancelled and never starts sign-in', async () => {
@@ -316,7 +318,7 @@ it('offers a publisher check even if a later free resolver throws', async () => 
 it('appends a successful retry without overwriting the challenge that preceded a timeout', async () => {
     Object.assign(Zotero, { VersionHeader: { getPlainFirefoxUA: vi.fn() }, openInViewer: vi.fn() });
     library.connected = () => false;
-    library.selection.publisher = (_name: string, run: (browser: object) => Promise<unknown>) => run({});
+    library.selection.publisher = (run: (browser: object) => Promise<unknown>) => run({});
     fixture.probe = (_site: unknown, task: () => Promise<unknown>) => task();
     mock.download.mockImplementationOnce(async (_item, _sources, _signal, _guard, diagnostics) => {
         diagnostics.onAccessMethodStart('doi');
@@ -566,4 +568,194 @@ it.each([
     await run(papers);
     expect(papers.map(p => p.outcome)).toEqual([reason, reason, reason]);
     expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('leads with saved files, keeps attempted failures visible and expands cancelled work last', async () => {
+    items = Array.from({ length: 175 }, (_, i) => paper(String(i)));
+    const { papers } = await check();
+    for (const paper of papers) paper.outcome = 'Cancelled';
+    papers[0].freeResult = 'No free copy found';
+    papers[150].outcome = 'Search failed';
+    for (const paper of papers.slice(-4)) paper.outcome = 'Saved';
+    view.results(papers, 4);
+    expect(document.querySelector('h1')!.textContent).toBe('4 of 175 PDFs saved');
+    expect(Array.from(document.querySelectorAll('section > .paper strong'), n => n?.textContent))
+        .toEqual(['Saved', 'Saved', 'Saved', 'Saved', 'Search failed']);
+    const group = document.querySelector('details')!;
+    expect(group.open).toBe(false);
+    expect(group.querySelector('summary')!.textContent).toBe('170 cancelled');
+    group.querySelector('summary')!.click();
+    expect(group.open).toBe(true);
+    expect(group.querySelectorAll('.paper')).toHaveLength(170);
+    expect(group.querySelector('.paper')!.textContent).toContain('No free copy found');
+});
+
+it('reveals the exact saved file and refuses to follow a stale or moved attachment', async () => {
+    const selectItem = vi.fn();
+    const file = { ...pdf('SAVED'), parentKey: 'A', id: 71 };
+    items.push(file);
+    Object.assign(Zotero, { getMainWindow: () => ({ ZoteroPane: { selectItem }, focus: vi.fn() }) });
+    mock.download.mockResolvedValueOnce({ attachment: file, accessMethod: 'oa' });
+    await findMissing(selectedItems(items.slice(0, 1)), fixture, library, vi.fn());
+    const link = () => document.querySelector<HTMLButtonElement>('button.reveal')!;
+    await vi.waitFor(() => expect(link()?.textContent).toBe('A'));
+    Zotero.Beaver.searchableLibraryIds = [];
+    link().click();
+    await vi.waitFor(() => expect(selectItem).toHaveBeenCalledWith(71));
+    file.parentKey = 'C';
+    link().click();
+    await vi.waitFor(() => expect(link().disabled).toBe(true));
+    expect(selectItem).toHaveBeenCalledOnce();
+});
+
+function cardFixture() {
+    document.getElementById('pdf-selection')!.replaceChildren();
+    const fetchLibrary = vi.fn().mockResolvedValue({ status: 'failed', reason: 'no_pdf', challenged: false });
+    const checkUrl = vi.fn<PdfRecoveryDeps['checkUrl']>(async () => 'https://example.org');
+    const finishFetch = vi.fn();
+    Object.assign(library, {
+        name: () => 'University', expect: vi.fn(), unexpect: vi.fn(), closeWindow: vi.fn(),
+        exclusive: vi.fn(() => { throw Error('nested queue'); }),
+    });
+    const deps: PdfRecoveryDeps = {
+        generation: () => generation, fetchLibrary, checkUrl, finishFetch, libraryLimited: vi.fn(),
+        openCheck: vi.fn(), fetch: vi.fn(), publish: vi.fn(), library, delay: vi.fn(), now: Date.now,
+        getPdfs: (key, items, recovery) => getCardPdfs(key, items, recovery, library),
+    };
+    const service = new InstancePdfRecovery(deps);
+    const refs = items.map(({ key }) => ({ libraryId: 1, itemKey: key, actionId: 'import-' + key, siteHost: 'library' }));
+    return { service, refs, fetchLibrary, checkUrl, finishFetch, deps };
+}
+
+it('reviews the import batch before any job or reporting, then runs only checked references with original action ids', async () => {
+    const { service, refs, fetchLibrary, checkUrl } = cardFixture();
+    service.getPdfs('card', refs);
+    await vi.waitFor(() => expect(document.querySelector('footer strong')?.textContent).toBe('3 of 3 selected'));
+    expect(service.job('card')).toBeNull();
+    expect(checkUrl).not.toHaveBeenCalled();
+    expect(mock.save).not.toHaveBeenCalled();
+    expect(document.querySelector('.allowance-warning')?.textContent).toContain('1 library request left');
+    const boxes = document.querySelectorAll<HTMLInputElement>('.paper input');
+    boxes[0].click();
+    boxes[2].click();
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+    fetchLibrary.mockResolvedValueOnce({ status: 'added', attachmentKey: 'FILE', downloaded: true });
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(fetchLibrary).toHaveBeenCalledOnce();
+    expect(fetchLibrary.mock.calls[0][0]).toMatchObject({ itemKey: 'B', actionId: 'import-B' });
+    expect(service.job('card')?.items).toMatchObject([{ itemKey: 'B', state: 'added' }]);
+    expect(document.querySelector('.reveal')?.textContent).toBe('B');
+    expect(library.exclusive).not.toHaveBeenCalled();
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('keeps import batch intent when one paper remains, and cancelling review starts nothing', async () => {
+    const { service, refs, checkUrl, finishFetch } = cardFixture();
+    items[1].deleted = true;
+    items[2].deleted = true;
+    await getCardPdfs('card', refs, service, library);
+    expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected');
+    buttons().at(-2)!.click();
+    expect(library.selection.close).toHaveBeenCalledOnce();
+    expect(checkUrl).not.toHaveBeenCalled();
+    expect(finishFetch).not.toHaveBeenCalled();
+    expect(service.job('card')).toBeNull();
+});
+
+it('runs an explicit single card request directly and skips sign-in when the last allowance is gone', async () => {
+    const { service, refs, fetchLibrary, deps } = cardFixture();
+    library.dailyLimitReached = () => true;
+    await getCardPdfs('card', refs.slice(0, 1), service, library);
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Daily limit reached'));
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    expect(deps.libraryLimited).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'import-A' }));
+    expect(library.openWindow).not.toHaveBeenCalled();
+});
+
+it('keeps earlier saves and a committed in-flight attachment when the user stops an import batch', async () => {
+    const { service, refs, fetchLibrary } = cardFixture();
+    fetchLibrary.mockResolvedValueOnce({ status: 'added', attachmentKey: 'FILE1', downloaded: true })
+        .mockImplementationOnce(async (_item, signal) => {
+            buttons().at(-1)!.click();
+            expect(signal.aborted).toBe(true);
+            return { status: 'added', attachmentKey: 'FILE2', downloaded: true };
+        });
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('2 of 3 PDFs saved'));
+    expect(service.job('card')?.phase).toBe('cancelled');
+    expect(document.querySelector('summary')?.textContent).toBe('1 cancelled');
+    expect(fetchLibrary).toHaveBeenCalledTimes(2);
+});
+
+it('keeps URL-only publisher candidates without counting them against the library allowance', async () => {
+    const { service, refs } = cardFixture();
+    items[0] = paper('A', { DOI: '' });
+    refs[0].siteHost = 'www.sciencedirect.com';
+    await getCardPdfs('card', refs.slice(0, 2), service, library);
+    expect(document.querySelector('footer strong')?.textContent).toBe('2 of 2 selected');
+    expect(document.querySelector('.allowance-warning')).toBeNull();
+});
+
+it.each(['busy', 'stop'])('releases the sign-in hold when library admission ends before the job runs (%s)', async mode => {
+    const { service, refs, fetchLibrary } = cardFixture();
+    const held = Symbol();
+    Object.assign(library, {
+        kind: () => 'ezproxy', holdForSignIn: vi.fn(() => held), releaseSignIn: vi.fn(),
+        useSelectionPanel: vi.fn(() => mode === 'stop' ? new Promise<void>(() => {}) : Promise.resolve()),
+    });
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(library.useSelectionPanel).toHaveBeenCalledOnce());
+    if (mode === 'stop') buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(library.releaseSignIn).toHaveBeenCalledWith(held);
+    expect(fetchLibrary).not.toHaveBeenCalled();
+    expect(document.querySelector('.paper strong')?.textContent).toBe(mode === 'busy' ? 'Institution busy' : 'Cancelled');
+});
+
+it('reports an attachment found between library and publisher attempts instead of the earlier miss', async () => {
+    const { service, refs, checkUrl } = cardFixture();
+    checkUrl.mockResolvedValueOnce('https://example.org').mockResolvedValueOnce({ attachmentKey: 'FILE' });
+    await getCardPdfs('card', [{ ...refs[0], fallbacks: [{ siteHost: 'www.sciencedirect.com' }] }], service, library);
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Already attached'));
+    expect(service.job('card')?.items[0].attachmentKey).toBe('FILE');
+});
+
+it('does not tell untouched publishers to sign in when the library timed out', async () => {
+    const { service, refs } = cardFixture();
+    Object.assign(library, {
+        kind: () => 'ezproxy', holdForSignIn: vi.fn(), signInLink: () => 'https://example.org',
+        signInHere: async () => ({ outcome: 'timed_out', window: null }),
+    });
+    refs[1].siteHost = 'www.sciencedirect.com';
+    await getCardPdfs('card', refs.slice(0, 2), service, library);
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect([...document.querySelectorAll('.paper strong')].map(node => node?.textContent)).toEqual(['Sign-in needed', 'Not tried']);
+});
+
+it('does not blame the items if the institution disconnects during review', async () => {
+    const { service, refs, fetchLibrary } = cardFixture();
+    await getCardPdfs('card', refs, service, library);
+    library.connected = () => false;
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+    expect(document.querySelector('.paper strong')?.textContent).toBe('Institution unavailable');
+    expect(fetchLibrary).not.toHaveBeenCalled();
+});
+
+it('stops before a prior job finishes and never starts the cancelled card later', async () => {
+    const { service, refs, checkUrl } = cardFixture();
+    let release!: () => void;
+    const hold = service.runSelection(() => new Promise(resolve => { release = resolve; }));
+    await getCardPdfs('card', refs, service, library);
+    buttons().at(-1)!.click();
+    buttons().at(-1)!.click();
+    await vi.waitFor(() => expect(document.querySelector('summary')?.textContent).toBe('3 cancelled'));
+    release();
+    await hold;
+    await service.runSelection(async () => {});
+    expect(checkUrl).not.toHaveBeenCalled();
 });

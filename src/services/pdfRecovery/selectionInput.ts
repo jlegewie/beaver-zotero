@@ -1,4 +1,5 @@
 import { withTimeout } from '../itemImport/zoteroApis';
+import type { PdfRecoveryItemRef } from './service';
 import { accessIssue, type Selection } from './selection';
 
 /** Snapshot the invocation before Zotero's selection can change. */
@@ -30,6 +31,32 @@ export function collectionItems(collections: Zotero.Collection[]): Selection {
                 } catch {
                     yield { reason: 'Could not check collection', retry: true };
                 }
+            }
+        },
+    };
+}
+
+/** Resolve the card's references locally, retaining the intent of the original click. */
+export function importedPapers(refs: PdfRecoveryItemRef[]): Selection {
+    return {
+        label: refs.length === 1 ? 'Imported paper' : 'Imported papers',
+        intent: refs.length === 1 ? 'single' : 'batch',
+        async *read(generation, signal) {
+            for (let i = 0; i < refs.length && !signal.aborted; i += 50) {
+                const items = [];
+                for (const { libraryId, itemKey } of refs.slice(i, i + 50)) {
+                    if (signal.aborted) return;
+                    const issue = accessIssue(libraryId, generation);
+                    if (issue) { yield { reason: issue }; continue; }
+                    try {
+                        const item = await withTimeout(Zotero.Items.getByLibraryAndKeyAsync(libraryId, itemKey), 15_000, 'Paper');
+                        if (item) items.push(item);
+                        else yield { reason: 'No longer available' };
+                    } catch {
+                        yield { reason: 'Could not check paper', retry: true };
+                    }
+                }
+                yield items;
             }
         },
     };

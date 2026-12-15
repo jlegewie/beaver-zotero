@@ -5,7 +5,7 @@ import { systemDelay } from '../../utils/systemTimers';
 /** Trusted chrome only. No metadata or control is injected into a publisher's document. */
 export class SelectionView {
     private readonly root: HTMLElement;
-    private readonly stop: HTMLElement;
+    private stop?: HTMLButtonElement;
     private readonly title: HTMLElement;
     private readonly detail: HTMLElement;
     private readonly body: HTMLElement;
@@ -14,7 +14,8 @@ export class SelectionView {
     private readonly count: HTMLElement;
     refreshReview?: () => void;
 
-    constructor(private doc: Document, scope: string, private close: () => void, private cancel: () => void) {
+    constructor(private doc: Document, scope: string, private close: () => void, private cancel: () => void,
+        private reveal?: (paper: Paper) => Promise<boolean>) {
         this.root = doc.getElementById('pdf-selection')!;
         const heading = this.node('header');
         const logo = this.node('img');
@@ -34,8 +35,6 @@ export class SelectionView {
         this.progress.setAttribute('aria-label', 'Papers finished');
         this.count = this.node('strong');
         this.root.append(heading, this.detail, this.body, this.footer);
-        this.stop = doc.getElementById('pdf-stop')!;
-        this.stop.addEventListener('click', cancel);
         this.panel();
     }
 
@@ -74,7 +73,19 @@ export class SelectionView {
         const row = this.node(box ? 'label' : 'div');
         row.className = 'paper';
         const description = this.node('div');
-        description.append(this.node('b', paper.title));
+        const reveal = this.reveal;
+        if (!box && paper.attachmentKey && reveal) {
+            const link = this.button(paper.title, async () => {
+                if (!await reveal(paper)) {
+                    link.disabled = true;
+                    description.append(this.node('small', 'Could not show this attachment in Zotero'));
+                }
+            });
+            link.className = 'reveal';
+            link.title = 'Show attachment in Zotero';
+            link.setAttribute('aria-label', 'Show attachment in Zotero — ' + paper.title);
+            description.append(link);
+        } else description.append(this.node('b', paper.title));
         if (paper.byline) description.append(this.node('small', paper.byline));
         if (box && paper.review) description.append(this.node('small', paper.review.reason));
         if (box) row.append(box);
@@ -85,23 +96,24 @@ export class SelectionView {
             const result = this.node('div');
             result.className = 'outcome';
             result.append(status);
-            if (paper.source) result.append(this.node('small', paper.source));
+            const source = paper.source ?? (paper.outcome === 'Cancelled' || paper.outcome === 'Library not tried' ? paper.freeResult : undefined);
+            if (source) result.append(this.node('small', source));
             row.append(result);
         }
         return row;
     }
 
-    private allowance(remaining: number | null, selected: number) {
+    private allowance(remaining: number | null, selected: number, guidance: string) {
         const warn = remaining !== null && selected > remaining;
         this.detail.className = warn ? 'review-allowance allowance-warning' : 'review-allowance';
         if (remaining === null) {
-            this.detail.textContent = 'Beaver will look for free copies.';
+            this.detail.textContent = guidance;
             return;
         }
         const left = remaining === 0 ? 'No library requests left today' :
             `${remaining} library request${remaining === 1 ? '' : 's'} left today`;
         if (!warn) {
-            this.detail.textContent = `${left}. Beaver checks free sources first.`;
+            this.detail.textContent = `${left}. ${guidance}`;
             return;
         }
         const heading = this.node('strong', left);
@@ -109,10 +121,11 @@ export class SelectionView {
             + `To protect library access, Beaver makes up to ${LIBRARY_DAILY_LIMIT} PDF requests a day through your library. `
             + 'Failed attempts count toward this limit. ';
         const next = remaining === 0 ? 'Library requests resume tomorrow. ' : '';
-        this.detail.replaceChildren(heading, message, this.node('span', next + 'Beaver checks free sources for every selected paper first.'));
+        this.detail.replaceChildren(heading, message, this.node('span', next + guidance));
     }
 
-    async review({ papers, skipped, canRetry }: Discovery, remaining: () => number | null, retry: () => void, start: (chosen: Paper[]) => void) {
+    async review({ papers, skipped, canRetry }: Discovery, remaining: () => number | null, retry: () => void, start: (chosen: Paper[]) => void,
+        guidance = 'Beaver checks free sources for every selected paper first.', usesLibrary?: (paper: Paper) => boolean) {
         const size = papers.length;
         this.title.textContent = size ? `${size} ${size === 1 ? 'paper needs' : 'papers need'} a PDF` : 'No eligible papers';
         const reasons = [...skipped].map(([reason, n]) => `${reason} (${n})`).join(' · ');
@@ -142,7 +155,8 @@ export class SelectionView {
             const n = boxes.filter(box => box.checked).length;
             selected.textContent = `${n} of ${size} selected`;
             find.disabled = !n;
-            this.allowance(remaining(), n);
+            const requests = usesLibrary ? papers.filter((p, i) => boxes[i].checked && usesLibrary(p)).length : n;
+            this.allowance(remaining(), requests, guidance);
             all.checked = n === size;
             all.indeterminate = n > 0 && n < size;
         };
@@ -176,10 +190,11 @@ export class SelectionView {
         this.detail.className = '';
         this.detail.textContent = '';
         this.title.textContent = 'Waiting for PDF retrieval…';
-        this.body.replaceChildren(this.progress, this.count);
-        const stop = this.button('Stop', this.cancel);
-        this.footer.replaceChildren(stop);
-        stop.focus();
+        this.progress.removeAttribute('value');
+        this.body.replaceChildren(this.progress);
+        this.stop = this.button('Stop', this.cancel);
+        this.footer.replaceChildren(this.count, this.stop);
+        this.stop.focus();
     }
 
     waiting(done: number, total: number, saved: number) {
@@ -187,11 +202,13 @@ export class SelectionView {
         this.title.textContent = 'Waiting for your institution…';
         this.updateProgress(done, total, saved);
         this.detail.textContent = '';
+        this.detail.removeAttribute('title');
     }
 
-    advance(paper: Paper, done: number, total: number, saved: number, browser = false) {
-        this.title.textContent = 'Checking free sources';
+    advance(paper: Paper, done: number, total: number, saved: number, browser = false, status = 'Checking free sources') {
+        this.title.textContent = status;
         this.detail.textContent = paper.title;
+        this.detail.title = paper.title;
         this.updateProgress(done, total, saved);
         if (browser) this.doc.documentElement.setAttribute('data-selection', 'browser');
         else this.panel();
@@ -202,30 +219,35 @@ export class SelectionView {
         if (done) this.progress.value = done;
         else this.progress.removeAttribute('value');
         this.count.textContent = `${done} of ${total} finished · ${saved} saved`;
-        this.doc.getElementById('beaver-library-footer-text')!.textContent = this.count.textContent;
     }
 
     stopping() {
         this.title.textContent = 'Stopping…';
-        this.stop.textContent = 'Stopping…';
+        if (this.stop) this.stop.disabled = true;
     }
 
     results(papers: Paper[], saved: number) {
         this.panel();
         this.title.textContent = papers.length === 1 ? papers[0].outcome! : `${saved} of ${papers.length} PDFs saved`;
         const hints = [];
-        if (saved) hints.push('Saved PDFs are attached to their papers in Zotero.');
-        const limited = papers.some(p => p.outcome === 'Daily limit reached');
-        if (limited) hints.push('Beaver skipped library requests for papers marked “Daily limit reached”. Library requests resume tomorrow.');
-        if (papers.some(p => p.outcome === 'Library link disabled')) {
-            hints.push('Check your library link in Beaver Settings.');
-        } else if (papers.some(p => p.outcome !== 'Saved' && p.outcome !== 'Already attached' && p.outcome !== 'Daily limit reached')) {
-            hints.push(limited ? 'You can retry other papers now.' : 'To retry, click Done and choose Find missing PDFs again.');
-        }
+        if (papers.some(p => p.outcome === 'Daily limit reached')) hints.push('Library requests resume tomorrow.');
+        if (papers.some(p => p.outcome === 'Library link disabled')) hints.push('Check your library link in Beaver Settings.');
         this.detail.textContent = hints.join(' ');
+        this.detail.removeAttribute('title');
         this.body.replaceChildren();
         this.body.tabIndex = 0;
-        for (const paper of papers) this.body.append(this.row(paper));
+        const stopped = papers.filter(p => p.outcome === 'Cancelled');
+        for (const paper of papers) if (paper.outcome === 'Saved') this.body.append(this.row(paper));
+        for (const paper of papers) {
+            if (paper.outcome !== 'Saved' && paper.outcome !== 'Cancelled') this.body.append(this.row(paper));
+        }
+        if (stopped.length) {
+            const group = this.node('details');
+            group.append(this.node('summary', `${stopped.length} cancelled`));
+            for (const paper of stopped) group.append(this.row(paper));
+            this.body.append(group);
+        }
+        this.body.scrollTop = 0;
         const done = this.button('Done', this.close, true);
         this.footer.replaceChildren(done);
         done.focus();

@@ -16,6 +16,9 @@ export interface Selection {
 export interface Paper extends PdfRecoveryItemRef {
     review?: { checked: boolean; reason: string };
     source?: string;
+    attachmentKey?: string;
+    /** The free search finished before the library step was interrupted. */
+    freeResult?: string;
     title: string;
     byline: string;
     doi: string;
@@ -53,15 +56,15 @@ export function accessIssue(libraryId: number, generation: number | undefined): 
 }
 
 /** A missing local file is still an attachment. Never fetch a second copy for it. */
-async function inspect(item: Zotero.Item, generation: number | undefined): Promise<Paper | string> {
+async function inspect(item: Zotero.Item, generation: number | undefined, hasRoute = false): Promise<Paper | string> {
     const libraryId = item.libraryID;
     const itemKey = item.key;
     const issue = accessIssue(libraryId, generation);
     if (issue) return issue;
     if (item.deleted) return 'In Trash';
-    if (!supportedPaper(item)) return 'Unsupported item type';
+    if (!item.isRegularItem() || (!hasRoute && !supportedPaper(item))) return 'Unsupported item type';
     const doi = itemDoi(item);
-    if (!doi) return 'No valid DOI';
+    if (!hasRoute && !doi) return 'No valid DOI';
     if (isPdfFetchInProgress(libraryId, itemKey) || Zotero.Beaver.pdfRecovery?.recovering(libraryId, itemKey)) return 'Download in progress';
     const ids = item.getAttachments();
     const files = await Zotero.Items.getAsync(ids);
@@ -70,10 +73,10 @@ async function inspect(item: Zotero.Item, generation: number | undefined): Promi
         if (!file || !file.isAttachment()) return unknown;
         if (!file.deleted && attachmentDocumentType(file)) return attached;
     }
-    const title = String(item.getField('title') || '').replace(/<[^>]+>/g, '').trim() || doi;
+    const title = String(item.getField('title') || '').replace(/<[^>]+>/g, '').trim() || doi || 'Untitled paper';
     const year = /\b\d{4}\b/.exec(String(item.getField('date') || ''))?.[0];
     const byline = [item.getField('firstCreator'), year].filter(Boolean).join(' · ');
-    return { libraryId, itemKey, title, byline, doi };
+    return { libraryId, itemKey, title, byline, doi: doi ?? '' };
 }
 
 /** Look up the paper again at each source boundary, including after a queue wait. */
@@ -96,7 +99,7 @@ export async function recheck(paper: Paper, generation: number | undefined): Pro
 }
 
 /** Deduplicate across input groups and check local metadata in bounded batches. */
-export async function discover(selection: Selection, generation: number | undefined, signal: AbortSignal): Promise<Discovery> {
+export async function discover(selection: Selection, generation: number | undefined, signal: AbortSignal, hasRoute = false): Promise<Discovery> {
     const papers: Paper[] = [];
     const skipped = new Map<string, number>();
     const seen = new Set<string>();
@@ -114,7 +117,7 @@ export async function discover(selection: Selection, generation: number | undefi
             try {
                 await withTimeout(Zotero.Items.loadDataTypes(batch, ['itemData', 'childItems', 'creators']), 15_000, 'Paper metadata');
                 const results = await Promise.all(batch.map(item =>
-                    withTimeout(inspect(item, generation), 15_000, 'Paper').catch(() => unknown)));
+                    withTimeout(inspect(item, generation, hasRoute), 15_000, 'Paper').catch(() => unknown)));
                 for (const result of results) {
                     if (typeof result === 'string') skip(result);
                     else papers.push(result);
@@ -134,4 +137,23 @@ export async function discover(selection: Selection, generation: number | undefi
         }
     }
     return { papers, skipped, canRetry: canRetry || skipped.has(unknown) };
+}
+
+/** Reveal only this run's attachment, still under the same parent and account. */
+export async function revealAttachment(paper: Paper, generation: number | undefined): Promise<boolean> {
+    const { attachmentKey, libraryId } = paper;
+    const sameAccount = () => generation === Zotero.Beaver.account?.getGeneration();
+    if (!attachmentKey || !sameAccount()) return false;
+    try {
+        const file = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, attachmentKey);
+        if (!file || file.deleted || !file.isAttachment() || file.parentKey !== paper.itemKey
+            || !attachmentDocumentType(file) || !sameAccount()) return false;
+        const win = Zotero.getMainWindow();
+        if (!win?.ZoteroPane) return false;
+        if (await win.ZoteroPane.selectItem(file.id) === false) return false;
+        win.focus();
+        return true;
+    } catch {
+        return false;
+    }
 }

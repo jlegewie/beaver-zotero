@@ -13,6 +13,7 @@ import { importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { filterDocumentAttachments } from '../../utils/attachmentFiles';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
 import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindow';
+import { getCardPdfs } from './cardSelection';
 import { findMissing } from './selectionJob';
 import { itemDoi, itemPageUrl } from './itemPage';
 import { LIBRARY_USER_CONTEXT_ID, type LibraryAccess } from './library/access';
@@ -189,7 +190,7 @@ async function fetchRecoveryPdf(
             history.attachment(outcome.attachment, 'accessMethod' in outcome, outcome.accessMethod);
             // A resolver may have found the free copy on another host: only the site's own file opens it.
             const fromSite = !site || diagnostics.attempts().some((attempt) => attempt.outcome === 'ok' && pdfRecoverySite(attempt.host) === site);
-            return { status: 'added', attachmentKey: outcome.attachment.key, downloaded: 'accessMethod' in outcome && fromSite };
+            return { status: 'added', attachmentKey: outcome.attachment.key, created: 'accessMethod' in outcome, downloaded: 'accessMethod' in outcome && fromSite };
         }
     } catch (error) {
         logger('pdfRecovery: PDF fetch failed', 2);
@@ -211,6 +212,7 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
         return fetch;
     };
     return new InstancePdfRecovery({
+        getPdfs: (key, items, recovery) => getCardPdfs(key, items, recovery, library),
         closeSelection: () => library.selection?.close(),
         findMissing: (scope, recovery) => findMissing(scope, recovery, library,
             (history, paper, signal, window, assertCurrent) =>
@@ -218,6 +220,7 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
         generation: () => Zotero.Beaver.account?.getGeneration(),
         checkUrl: ref => checkUrl(ref, fetches.get(ref)),
         beginCheck: ref => history(ref).beginCheck(),
+        libraryLimited: ref => history(ref).library(library).record({ status: 'failed', reason: 'library_limit', host: null }),
         openCheck: openCheckWindow,
         fetch: (ref, site, signal, options) => fetchRecoveryPdf(history(ref), ref, site, signal, options),
         finishFetch(ref, cancelled) {

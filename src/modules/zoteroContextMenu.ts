@@ -504,6 +504,19 @@ function singleSelectedNote(context: any): Zotero.Item | null {
 function buildItemMenuItems(itemActions: Action[]): any[] {
     const menus: any[] = [];
 
+    // Retrieval is a built-in command, separate from the user's prompts.
+    const showFind = safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
+        context.setVisible(!!Zotero.Beaver.pdfRecovery && !!context.items?.some((item: Zotero.Item) => item.isRegularItem()));
+    });
+    menus.push({
+        menuType: 'menuitem',
+        l10nID: 'beaver-context-menu-find-pdfs',
+        onShowing: showFind,
+        onCommand: (_event: any, context: any) => {
+            if (context.items?.length) Zotero.Beaver.pdfRecovery?.findMissing(selectedItems(context.items));
+        },
+    }, { menuType: 'separator', onShowing: showFind });
+
     // Disabled context header — only visible when some selected items are
     // filtered out (mixed types, trashed, notes, etc.)
     menus.push({
@@ -523,18 +536,6 @@ function buildItemMenuItems(itemActions: Action[]): any[] {
         }),
     });
 
-    menus.push({
-        menuType: 'menuitem' as const,
-        l10nID: 'beaver-context-menu-action',
-        l10nArgs: JSON.stringify({ title: 'Find missing PDFs' }),
-        onShowing: safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
-            context.setVisible(!!Zotero.Beaver.pdfRecovery && !!context.items?.some((item: Zotero.Item) => item.isRegularItem()));
-        }),
-        onCommand: (_event: any, context: any) => {
-            if (context.items?.length) Zotero.Beaver.pdfRecovery?.findMissing(selectedItems(context.items));
-        },
-    });
-
     // Action items
     for (const action of itemActions) {
         menus.push({
@@ -551,7 +552,13 @@ function buildItemMenuItems(itemActions: Action[]): any[] {
     }
 
     if (itemActions.length > 0) {
-        menus.push({ menuType: 'separator' as const });
+        menus.push({
+            menuType: 'separator',
+            onShowing: safeOnShowing('actions-separator', (_event: any, { items, setVisible }: any) => {
+                const kinds = itemMenuSelection?.kinds;
+                setVisible(!!kinds && itemActions.some(action => offersActionForItems(action, kinds, items)));
+            }),
+        });
     }
 
     menus.push({

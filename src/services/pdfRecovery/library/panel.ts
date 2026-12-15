@@ -107,12 +107,14 @@ export class LibraryPanel {
     private timerModule: ReturnType<typeof getSystemTimers> | null = null;
 
     private onDismiss?: () => void;
+    private showingPublisher = false;
 
     constructor(private readonly deps: LibraryPanelDeps) {}
 
     /** A selection owns the window through review and results, across browser holds. */
     async present(onDismiss: () => void): Promise<Document | null> {
         this.snapshot = null;
+        this.showingPublisher = false;
         this.onDismiss = onDismiss;
         if (!await this.open()) {
             if (this.onDismiss !== onDismiss) return null;
@@ -135,7 +137,16 @@ export class LibraryPanel {
     }
 
     /** A publisher check uses Zotero's normal cookies, never the sign-in container. */
-    async publisher<T>(name: string, run: (browser: any) => Promise<T>): Promise<T> {
+    async publisher<T>(run: (browser: any) => Promise<T>): Promise<T> {
+        const page = this.openPublisher();
+        try {
+            return await run(page.browser);
+        } finally {
+            page.close();
+        }
+    }
+
+    openPublisher() {
         const doc = this.win.document;
         const library = this.element;
         library.setAttribute('hidden', 'true');
@@ -145,23 +156,30 @@ export class LibraryPanel {
         doc.getElementById('beaver-library-page').append(browser);
         const stop = this.stopFollowingAddress;
         this.element = browser;
-        try {
-            browser.browsingContext.customUserAgent = this.deps.userAgent();
-            this.followAddress(browser);
-            this.renderAddress();
-            doc.getElementById('beaver-library-headline').textContent = name;
-            doc.getElementById('beaver-library-status').textContent = 'Complete the publisher check if asked.';
-            this.activate();
-            return await run(browser);
-        } finally {
+        this.showingPublisher = true;
+        const close = () => {
             browser.remove();
             if (this.win?.document === doc) {
                 this.stopFollowingAddress?.();
                 this.stopFollowingAddress = stop;
+                this.showingPublisher = false;
                 this.element = library;
                 library.removeAttribute('hidden');
                 this.render();
             } else stop?.();
+        };
+        try {
+            browser.browsingContext.customUserAgent = this.deps.userAgent();
+            this.followAddress(browser);
+            this.renderAddress();
+            doc.documentElement.setAttribute('data-mode', 'working');
+            doc.getElementById('beaver-library-status').textContent = 'Complete the publisher check if asked.';
+            doc.getElementById('beaver-library-detail').textContent = '';
+            this.activate();
+            return { browser, win: this.win as Window, close };
+        } catch (error) {
+            close();
+            throw error;
         }
     }
 
@@ -260,6 +278,7 @@ export class LibraryPanel {
     /** Show the library's state `snapshot` in the banner (the latest one without it); bring the window forward when it needs the user. */
     render(snapshot?: LibraryAccessSnapshot): void {
         if (snapshot) this.snapshot = snapshot;
+        if (this.showingPublisher) return;
         if (!this.win || this.win.closed) return;
         // A new paper can be announced before it takes the window.
         if (this.closingAt !== null && !this.idle()) this.cancelClose();
@@ -323,7 +342,7 @@ export class LibraryPanel {
             bar.replaceChildren(...segments);
         }
         doc.documentElement.setAttribute('data-mode', view.mode);
-        doc.title = view.mode !== 'working' && view.status ? `Beaver: ${view.status}` : `Beaver: ${view.headline}`;
+        if (!this.onDismiss) doc.title = view.mode !== 'working' && view.status ? `Beaver: ${view.status}` : `Beaver: ${view.headline}`;
         if (view.mode !== this.mode) {
             if (view.mode === 'attention') this.activate();
             this.mode = view.mode;

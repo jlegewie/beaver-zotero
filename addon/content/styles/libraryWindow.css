@@ -345,13 +345,37 @@
     text-align: end;
 }
 
-/* The selection window alternates between trusted chrome and the existing browser. */
-:root:not([data-selection="panel"]) #pdf-selection,
-:root:not([data-selection="browser"]) #pdf-stop,
-:root[data-selection="panel"] > :is(#beaver-library-banner, #beaver-library-address, #beaver-library-page, #beaver-library-footer),
-:root[data-selection="browser"] :is(#beaver-library-count, #beaver-library-tally, #beaver-library-bar) {
+/* The trusted heading, paper and controls stay in place around either browser. */
+:root:not([data-selection]) #pdf-selection,
+:root[data-selection] #beaver-library-footer,
+:root[data-selection="panel"] > :is(#beaver-library-banner, #beaver-library-address, #beaver-library-page),
+:root[data-selection="browser"] :is(.bl-header, .bl-bar, .bl-subject) {
     display: none;
 }
+:root[data-selection="browser"] #pdf-selection { display: contents; }
+:root[data-selection="browser"] #pdf-selection section { display: none; }
+:root[data-selection="browser"] #pdf-selection header,
+:root[data-selection="browser"] #pdf-selection p {
+    background: var(--bl-bg);
+}
+:root[data-selection="browser"] #pdf-selection p {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin: 0;
+    padding: 12px 26px 10px;
+}
+:root[data-selection="browser"] #beaver-library-banner {
+    background: var(--bl-bg);
+    padding: 0 26px 12px;
+}
+:root[data-selection="browser"] .bl-card {
+    height: auto;
+    background: var(--bl-banner);
+}
+:root[data-selection="browser"] .bl-detail { white-space: normal; }
+:root[data-selection="browser"] .bl-detail:empty { display: none; }
+:root[data-selection="browser"] #beaver-library-page { min-height: 60px; }
 
 :root[data-selection] {
     min-width: 400px;
@@ -396,6 +420,7 @@
     overflow: auto;
 }
 
+#pdf-selection p:empty { margin-block: 8px; }
 #pdf-selection section {
     flex: 1;
     overflow: auto;
@@ -429,7 +454,24 @@
 #pdf-selection strong { font-size: 13px; font-weight: 600; }
 #pdf-selection .paper .outcome { flex: 0 1 auto; max-width: 36%; text-align: end; }
 #pdf-selection .saved { color: var(--bl-success); }
-#pdf-selection label { cursor: pointer; }
+#pdf-selection label.paper { align-items: flex-start; }
+#pdf-selection label, #pdf-selection summary { cursor: pointer; }
+#pdf-selection summary {
+    border-top: 1px solid var(--bl-border);
+    padding-block: 14px;
+    color: var(--bl-muted);
+    font-weight: 550;
+}
+#pdf-selection button.reveal {
+    padding: 0;
+    border: none;
+    text-align: start;
+    background: transparent;
+    color: var(--bl-accent);
+    overflow-wrap: anywhere;
+}
+#pdf-selection button.reveal::after { content: " ↗"; }
+#pdf-selection button.reveal:hover { text-decoration: underline; }
 #pdf-selection label:hover { background: var(--bl-banner); }
 #pdf-selection input {
     margin: 2px;
@@ -451,7 +493,7 @@
     border-top: 1px solid var(--bl-border);
     justify-content: flex-end;
 }
-#pdf-selection button, #pdf-stop {
+#pdf-selection button {
     margin: 0;
     padding: 7px 16px;
     border-radius: 7px;
@@ -474,8 +516,8 @@
     border-color: transparent;
 }
 #pdf-selection button:disabled { opacity: .5; cursor: default; }
-#pdf-selection button:enabled:hover, #pdf-stop:hover { filter: brightness(.92); }
-#pdf-selection :focus-visible, #pdf-stop:focus-visible {
+#pdf-selection button:enabled:hover { filter: brightness(.92); }
+#pdf-selection :focus-visible {
     outline: 2px solid var(--bl-accent);
     outline-offset: 2px;
 }
@@ -523,6 +565,8 @@
 @media (max-height: 500px) {
     #pdf-selection header { padding: 12px 16px 0; }
     #pdf-selection p { margin: 8px 16px 12px; }
+    :root[data-selection="browser"] #pdf-selection p { padding: 8px 16px; }
+    :root[data-selection="browser"] #beaver-library-banner { padding: 0 16px 8px; }
     #pdf-selection section { padding-inline: 16px; }
     #pdf-selection footer { padding: 10px 16px; }
     #pdf-selection .paper { padding-block: 9px; }

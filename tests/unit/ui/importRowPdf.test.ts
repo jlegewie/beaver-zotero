@@ -34,8 +34,8 @@ afterEach(async () => {
 });
 
 it('explains the library limit alongside a Get PDF button for another site', async () => {
-    const start = vi.fn();
-    vi.stubGlobal('Zotero', { Beaver: { pdfRecovery: { start } } });
+    const getPdfs = vi.fn();
+    vi.stubGlobal('Zotero', { Beaver: { pdfRecovery: { getPdfs } } });
     const other = { ...paper, itemKey: 'B', siteHost: 'www.sciencedirect.com', library: undefined };
     const model = pdfRecoveryCardModel([
         { ...paper, needsPdf: false, library: { outcome: 'daily_limit', waiting: false } },
@@ -46,7 +46,18 @@ it('explains the library limit alongside a Get PDF button for another site', asy
     expect(container.textContent).toContain('ScienceDirect blocked 1 PDF');
     expect(button().textContent).toBe('Get PDF');
     await act(async () => button().click());
-    expect(start).toHaveBeenCalledExactlyOnceWith('run-1', [other], 'import-card');
+    expect(getPdfs).toHaveBeenCalledExactlyOnceWith('run-1', [other]);
+});
+
+it('hands the full Get PDFs offer to the review window with its original references', async () => {
+    const getPdfs = vi.fn();
+    vi.stubGlobal('Zotero', { Beaver: { pdfRecovery: { getPdfs } } });
+    const batch = [paper, { ...paper, itemKey: 'B', actionId: 'action-b' }];
+    const model = pdfRecoveryCardModel(batch, null, { name: 'Library', state: 'live' })!;
+    await act(async () => root.render(React.createElement(ImportPdfTray, { model, cardKey: 'run' })));
+    expect(button().textContent).toBe('Get PDFs');
+    await act(async () => button().click());
+    expect(getPdfs).toHaveBeenCalledExactlyOnceWith('run', batch);
 });
 
 it('preserves the status and action nodes from request through progress and completion', async () => {
