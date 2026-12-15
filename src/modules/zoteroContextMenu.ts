@@ -147,6 +147,7 @@ const NEW_TABLE_COLLECTION_MENU_ID = 'beaver-new-table-collection-menu';
 // item and collection context menus); MenuManager renders them the same way,
 // so they appear exactly where Zotero's own icons do on each platform.
 const TABLE_ICON = `chrome://${config.config.addonRef}/content/icons/table.svg`;
+const FIND_PDFS_ICON = `chrome://${config.config.addonRef}/content/icons/find-pdfs.svg`;
 const ACTIONS_ICON = `chrome://${config.config.addonRef}/content/icons/beaver-actions.svg`;
 const PLUGIN_ID = config.config.addonID;
 
@@ -305,6 +306,18 @@ function registerMenus(): void {
         pluginID: PLUGIN_ID,
         target: 'main/library/item',
         menus: [{
+            menuType: 'menuitem' as const,
+            l10nID: 'beaver-context-menu-find-pdfs',
+            icon: FIND_PDFS_ICON,
+            onShowing: safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
+                context.setVisible(!!Zotero.Beaver.pdfRecovery && !!context.items?.some((item: Zotero.Item) =>
+                    item.isRegularItem() && !item.deleted && !item.isFeedItem
+                ));
+            }),
+            onCommand: (_event: any, context: any) => {
+                if (context.items?.length) Zotero.Beaver.pdfRecovery?.findMissing(selectedItems(context.items));
+            },
+        }, {
             menuType: 'submenu' as const,
             l10nID: 'beaver-context-menu-submenu',
             icon: ACTIONS_ICON,
@@ -503,19 +516,6 @@ function singleSelectedNote(context: any): Zotero.Item | null {
 
 function buildItemMenuItems(itemActions: Action[]): any[] {
     const menus: any[] = [];
-
-    // Retrieval is a built-in command, separate from the user's prompts.
-    const showFind = safeOnShowing('find-missing-pdfs', (_event: any, context: any) => {
-        context.setVisible(!!Zotero.Beaver.pdfRecovery && !!context.items?.some((item: Zotero.Item) => item.isRegularItem()));
-    });
-    menus.push({
-        menuType: 'menuitem',
-        l10nID: 'beaver-context-menu-find-pdfs',
-        onShowing: showFind,
-        onCommand: (_event: any, context: any) => {
-            if (context.items?.length) Zotero.Beaver.pdfRecovery?.findMissing(selectedItems(context.items));
-        },
-    }, { menuType: 'separator', onShowing: showFind });
 
     // Disabled context header — only visible when some selected items are
     // filtered out (mixed types, trashed, notes, etc.)

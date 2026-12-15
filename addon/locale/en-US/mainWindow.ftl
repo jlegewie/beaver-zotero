@@ -12,10 +12,10 @@ item-info-row-example-label = Example Row
 item-pane-status = Beaver Status
 
 beaver-context-menu-submenu =
-    .label = Beaver
+    .label = Beaver Actions
 
 beaver-context-menu-find-pdfs =
-    .label = Find missing PDFs…
+    .label = Find Missing PDFs with Beaver…
 
 beaver-context-menu-context-header =
     .label = { $context }
