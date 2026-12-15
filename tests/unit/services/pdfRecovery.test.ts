@@ -863,10 +863,13 @@ describe('InstancePdfRecovery jobs', () => {
         t.service.start('answer-1', [item('A')]);
         await flush();
         t.setGeneration(2);
+        const published = t.published.length;
+        t.service.resetAccount();
         t.windows[0].state.clear = true;
         await flush();
         expect(t.fetched()).toEqual([]);
-        expect(t.last().phase).toBe('cancelled');
+        expect(t.published).toHaveLength(published);
+        expect(t.service.job('answer-1')).toBeNull();
         expect(t.windows[0].window.close).toHaveBeenCalled();
     });
 

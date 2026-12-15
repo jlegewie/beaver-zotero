@@ -274,7 +274,6 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
     };
 
     scheduleBackgroundTask(generateTaskId('snapshot', libraryId, itemKey), 'snapshot', async (signal: AbortSignal) => {
-        const startedAt = Date.now();
         let snapshot: Zotero.Item | null = null;
         let browser: any = null;
         let release: () => void = () => {};
@@ -339,8 +338,6 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
                     zoteroKey: itemKey,
                     attachmentStatus: captured ? 'available' : 'failed',
                     attachmentKey: captured ? `${libraryId}-${captured.key}` : undefined,
-                    accessMethod: captured ? 'snapshot' : undefined,
-                    elapsedMs: Date.now() - startedAt,
                     failureReason: captured ? undefined : failureReason,
                 });
             }

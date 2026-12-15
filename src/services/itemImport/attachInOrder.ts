@@ -33,7 +33,7 @@ import {
     saveDownloadedAttachment,
     type DownloadedFile,
 } from '../pdfAttachmentFetch';
-import { PdfFetchHistory } from '../pdfFetchHistory';
+import { automaticPdfDiagnostics, importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { createPdfFetchDiagnostics, PDF_FETCH_CANCELLED_MESSAGE, type PdfFetchDiagnostics } from '../pdfFetchDiagnostics';
 import { fetchRecordSnapshot, saveRecordSnapshot, type RecordSnapshotResponse } from './recordSnapshot';
 
@@ -218,9 +218,8 @@ export function scheduleAttachInOrderTask(
     };
 
     scheduleBackgroundTask(generateTaskId('pdf_fetch', libraryId, itemKey), 'pdf_fetch', async (signal: AbortSignal) => {
-        const startedAt = Date.now();
         let primary: Zotero.Item | null = null;
-        const history = new PdfFetchHistory({ actionId: options.actionId, publisherHost: options.publisherHost, libraryId, itemKey }, 'automatic', generation);
+        const history = importPdfHistory({ publisherHost: options.publisherHost, libraryId, itemKey }, 'automatic', generation, options.actionId);
         try {
             assertAccess();
             const parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, itemKey);
@@ -229,19 +228,18 @@ export function scheduleAttachInOrderTask(
         } catch {
             logger('itemImport/attachInOrder: task failed', 1);
         } finally {
-            history.finish(signal.aborted);
+            const result = history.finish(signal.aborted);
             if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
                 && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
                 const attachment = primary as Zotero.Item | null;
                 options.onAttachmentResolved?.({
+                    pdfDiagnostics: automaticPdfDiagnostics(result),
                     threadId: options.threadId,
                     actionId: options.actionId,
                     libraryId,
                     zoteroKey: itemKey,
                     attachmentStatus: attachment ? 'available' : 'failed',
                     attachmentKey: attachment ? `${libraryId}-${attachment.key}` : undefined,
-                    accessMethod: attachment ? RECORD_ACCESS_METHOD : undefined,
-                    elapsedMs: Date.now() - startedAt,
                     failureReason: attachment ? undefined : 'error',
                 });
             }

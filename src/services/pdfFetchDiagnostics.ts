@@ -243,7 +243,7 @@ interface Entry {
     errors: Array<ClassifiedError & { host?: string }>;
     /** Set once the entry's outcome is known beyond what its errors say. */
     final?: PdfFetchOutcome;
-    /** The user's library's own account of its failure, reported as the outcome. */
+    /** The user's library's own account of its failure, classified separately. */
     libraryDetail?: LibraryFailureDetail;
 }
 
@@ -265,18 +265,17 @@ export interface PdfFetchDiagnostics {
      * Record one request to a source outside Zotero's resolver cascade as a
      * finished attempt: a success without `error`, otherwise a failure
      * classified like a cascade error. Recorded even after the cascade
-     * stopped, since such a source runs on its own budget. A failed library
-     * attempt's `libraryDetail` stands as its outcome on the wire.
+     * stopped, since such a source runs on its own budget.
      */
     recordSourceAttempt(accessMethod: string, host: string, error?: unknown, libraryDetail?: LibraryFailureDetail): void;
     /**
-     * Wire-ready attempts in order, capped at {@link MAX_PDF_FETCH_ATTEMPTS}.
+     * Resolver attempts in order, capped at {@link MAX_PDF_FETCH_ATTEMPTS}.
      * Over the cap the last attempt is kept, so a fallback source that runs
      * after a long cascade is still reported.
      */
     attempts(): PdfFetchAttempt[];
     /** Library attempts are captured separately, including any session fallback. */
-    history(): { attempts: PdfFetchAttempt[]; truncated: boolean };
+    history(threw: boolean): { attempts: PdfFetchAttempt[]; failure: string };
     /**
      * Hosts any request was challenged on (`bot_challenge`) or skipped at for
      * a challenge (`captcha_skipped`). Unlike `attempts()`, which keeps one
@@ -413,9 +412,12 @@ export function createPdfFetchDiagnostics(): PdfFetchDiagnostics {
         attempts() {
             return cap(resolve());
         },
-        history() {
-            const all = resolve(true).filter(a => a.accessMethod !== LIBRARY_ACCESS_METHOD);
-            return { attempts: cap(all), truncated: all.length > MAX_PDF_FETCH_ATTEMPTS };
+        history(threw) {
+            const attempts = resolve(true).filter(a => a.accessMethod !== LIBRARY_ACCESS_METHOD);
+            const outcomes = new Set(attempts.map(a => a.outcome));
+            const failure = outcomes.has('ok') ? 'not_saved' : timedOut ? 'timeout' : unsupportedType ? 'unsupported_type'
+                : PDF_FAILURE_PRIORITY.find(outcome => outcomes.has(outcome)) ?? (threw ? 'error' : 'no_attempts');
+            return { attempts, failure };
         },
         failureReason({ resolverCount, threw }) {
             if (resolverCount === 0) return 'no_sources';

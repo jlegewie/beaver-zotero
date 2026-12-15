@@ -45,3 +45,13 @@ it('defers to the local check, current session, running job and access limits', 
     expect(pdfHistoryEvidence({ ...current, session: { outcome: 'no_pdf' } }, history))
         .toMatchObject({ previous: undefined, retry: 'manual' });
 });
+
+it('uses retained attempts solely to suppress route suggestions on the card', () => {
+    const changed = { ...current, libraryConfigId: 'other' };
+    for (const localAttempt of [true, null]) {
+        expect(pdfHistoryEvidence({ ...changed, localAttempt }, history)).toMatchObject({
+            newRoute: false, retry: 'manual', previous: undefined, retrievedThrough: undefined,
+        });
+    }
+    expect(pdfHistoryEvidence({ ...changed, localAttempt: false }, history).newRoute).toBe(true);
+});

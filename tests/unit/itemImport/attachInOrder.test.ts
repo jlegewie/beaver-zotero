@@ -233,10 +233,21 @@ describe('attachInOrder with a registry record', () => {
 
 describe('scheduleAttachInOrderTask', () => {
     it('reports the primary file as the attachment', async () => {
-        Z.Beaver = { libraryScopeInitialized: true, searchableLibraryIds: [1], account: { getGeneration: () => 1 } };
+        Z.Beaver = { libraryScopeInitialized: true, searchableLibraryIds: [1], account: { userId: 'test', getGeneration: () => 1 } };
+        Z.Users = { getCurrentUserID: () => 1, getLocalUserKey: () => 'local' };
+        Z.Libraries.userLibraryID = 1;
         Z.Libraries.get = vi.fn(() => ({ editable: true, filesEditable: true }));
-        Z.Items = { ...(Z.Items ?? {}), getByLibraryAndKeyAsync: vi.fn(async () => parent) };
+        Z.Items = {
+            getByLibraryAndKeyAsync: vi.fn(async () => parent), getIDFromLibraryAndKey: () => parent.id,
+            get: () => ({ isRegularItem: () => true }),
+        };
         const protocol = attachment('PROT0001', '2026-11-02 12:00:00');
+        protocol.isAttachment = () => true;
+        protocol.attachmentContentType = 'application/pdf';
+        mocks.downloadAttachmentFile.mockImplementationOnce(async (_resolvers, _signal, _access, diagnostics) => {
+            diagnostics.recordSourceAttempt('record', 'cdn.example');
+            return { url: files[0].url };
+        });
         mocks.saveDownloadedAttachment.mockResolvedValue({ attachment: protocol, created: true });
         const onAttachmentResolved = vi.fn();
         scheduleAttachInOrderTask(1, 'PARENTAA', [files[0]], { actionId: 'a1', onAttachmentResolved });
@@ -246,7 +257,10 @@ describe('scheduleAttachInOrderTask', () => {
             actionId: 'a1',
             attachmentStatus: 'available',
             attachmentKey: '1-PROT0001',
-            accessMethod: 'record',
+            pdfDiagnostics: {
+                attempts: [{ access_method: 'record', outcome: 'ok' }],
+                access_method: 'record', elapsed_ms: expect.any(Number),
+            },
         }));
     });
 });

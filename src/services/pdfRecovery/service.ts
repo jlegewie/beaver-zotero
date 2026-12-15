@@ -154,7 +154,8 @@ export interface PdfRecoveryDeps {
     /** The account generation; a job ends when it changes. */
     generation(): number | undefined;
     /** The page the user passes the check on, for an item: its `pageUrl`, else its DOI link or URL. */
-    checkUrl(item: PdfRecoveryJobItem): Promise<string | null>;
+    checkUrl(item: PdfRecoveryJobItem): Promise<string | { attachmentKey: string } | null>;
+    beginCheck?(item: PdfRecoveryJobItem): void;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
     /**
      * Get one paper's PDF: in the background, or with `window`, in that
@@ -209,7 +210,7 @@ export class InstancePdfRecovery {
     /** The job a card started, while the session keeps it. */
     job(key: string): PdfRecoveryJobSnapshot | null {
         const job = this.jobs.get(key);
-        return job ? this.snapshot(job) : null;
+        return job && job.generation === this.deps.generation() ? this.snapshot(job) : null;
     }
 
     /**
@@ -222,7 +223,7 @@ export class InstancePdfRecovery {
      * site is dropped. A job already running for `key` is returned as
      * it is.
      */
-    start(key: string, items: PdfRecoveryJobItem[]): PdfRecoveryJobSnapshot | null {
+    start(key: string, items: PdfRecoveryJobItem[], origin?: 'import-card'): PdfRecoveryJobSnapshot | null {
         const refKey = (item: PdfRecoveryItemRef) => `${item.libraryId}-${item.itemKey}`;
         const library = this.deps.library;
         const libraryOffered = !!library && (library.connected() || library.kind() === 'vpn');
@@ -231,7 +232,7 @@ export class InstancePdfRecovery {
             if (copies.length === 0) return [];
             const [first, ...rest] = copies;
             const wantedItem: PdfRecoveryItemSnapshot = {
-                actionId: item.actionId,
+                actionId: origin === 'import-card' ? item.actionId : undefined,
                 publisherHost: item.publisherHost,
                 libraryId: item.libraryId,
                 itemKey: item.itemKey,
@@ -406,6 +407,14 @@ export class InstancePdfRecovery {
         }
     }
 
+    resetAccount(): void {
+        this.active?.controller.abort();
+        for (const window of this.windows.values()) window.close();
+        this.windows.clear();
+        this.jobs.clear();
+        this.blockedHosts.clear();
+    }
+
     dispose(): void {
         this.disposed = true;
         this.active?.controller.abort();
@@ -546,6 +555,11 @@ export class InstancePdfRecovery {
                         const url = await this.deps.checkUrl(entry);
                         if (!this.current(job) || version !== library.connectionVersion) return;
                         if (entry.state !== 'waiting') continue;
+                        if (url && typeof url !== 'string') {
+                            entry.attachmentKey = url.attachmentKey;
+                            this.setItem(job, entry, 'added');
+                            continue;
+                        }
                         if (!url) {
                             this.fail(job, entry);
                             continue;
@@ -699,11 +713,17 @@ export class InstancePdfRecovery {
                     const url = await this.deps.checkUrl(entry);
                     if (!this.current(job)) break;
                     if (entry.state !== 'waiting') continue;
+                    if (url && typeof url !== 'string') {
+                        entry.attachmentKey = url.attachmentKey;
+                        this.setItem(job, entry, 'added');
+                        continue;
+                    }
                     if (!url) {
                         // Deleted, its library left the scope, or it has no page.
                         this.fail(job, entry);
                         continue;
                     }
+                    this.deps.beginCheck?.(entry);
                     // A window that downloads loads each paper's page itself.
                     // It opens on the first paper's page, so the viewer's own
                     // first load can only replace that load with the same
@@ -888,7 +908,7 @@ export class InstancePdfRecovery {
     }
 
     private publish(job: Job): void {
-        if (this.disposed) return;
+        if (this.disposed || job.generation !== this.deps.generation() || this.jobs.get(job.key) !== job) return;
         try {
             this.deps.publish(this.snapshot(job));
         } catch (error) {

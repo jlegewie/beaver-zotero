@@ -55,7 +55,7 @@ export interface AckActionsResponse {
     skipped?: AckSkippedAction[];
 }
 
-/** Private retrieval diagnostics. Never included in an action result or a run event. */
+/** Compact outcome of an import retrieval. Never included in an action result or a run event. */
 export interface PdfFetchReport {
     id: string;
     action_id: string;
@@ -67,21 +67,15 @@ export interface PdfFetchReport {
     attachment_key?: string;
     access_method?: string;
     failure_reason?: string;
-    elapsed_ms: number;
+    failure_detail?: string;
     finished_at: string;
     publisher_host?: string;
-    attempts_truncated: boolean;
-    attempts: Array<{
-        access_method: string;
-        host?: string;
-        outcome: string;
-        detail?: string;
-        status?: number;
-        skipped?: boolean;
-        library_config_id?: string;
-        library_name?: string;
-        library_method?: 'ezproxy' | 'openathens' | 'saml';
-    }>;
+    library_config_id?: string;
+    library_name?: string;
+    library_method?: 'ezproxy' | 'openathens' | 'saml';
+    library_outcome?: string;
+    library_detail?: string;
+    library_skipped?: boolean;
 }
 
 export interface PdfFetchSummary {
@@ -102,6 +96,14 @@ export interface PdfFetchSummary {
     } | null;
 }
 
+/** Bounded operational diagnostics for automatic imports only. */
+export interface AutomaticPdfDiagnostics {
+    attempts: { access_method: string; outcome: string; host?: string; status?: number }[];
+    attempts_truncated?: true;
+    elapsed_ms?: number;
+    access_method?: string;
+}
+
 /** The outcome of an import's background PDF fetch, as the backend's `attachment_resolved` event carries it. */
 export interface AttachmentResolvedReport {
     thread_id?: string;
@@ -111,11 +113,9 @@ export interface AttachmentResolvedReport {
     library_ref?: string;
     attachment_status: 'available' | 'failed';
     attachment_key?: string;
-    access_method?: string;
-    elapsed_ms?: number;
     failure_reason?: string;
     blocked_host?: string;
-    attempts?: Array<{ access_method?: string; host?: string; outcome: string; status?: number }>;
+    pdf_diagnostics?: AutomaticPdfDiagnostics;
 }
 
 /**
@@ -413,7 +413,7 @@ export class AgentActionsService extends ApiService {
         report: AttachmentResolvedReport & { action_id: string },
         options?: RequestOptions,
     ): Promise<{ outcome: AttachmentResolutionOutcome }> {
-        return this.post<{ outcome: AttachmentResolutionOutcome }>('/api/v1/agent-actions/attachment-resolved', report, options);
+        return this.post<{ outcome: AttachmentResolutionOutcome }>('/api/v1/agent-actions/attachment-resolved', report, { ...options, privateErrors: true });
     }
 
     reportPdfFetch(report: PdfFetchReport, options?: RequestOptions): Promise<{ outcome: AttachmentResolutionOutcome }> {
