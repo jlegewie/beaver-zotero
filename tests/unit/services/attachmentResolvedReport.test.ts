@@ -52,7 +52,7 @@ describe('reportAttachmentResolved', () => {
         await reportAttachmentResolved(blocked);
 
         expect(mocks.report).toHaveBeenCalledTimes(1);
-        expect(mocks.report.mock.calls[0][0]).toMatchObject({
+        expect(JSON.parse(JSON.stringify(mocks.report.mock.calls[0][0]))).toEqual({
             action_id: 'action-1',
             thread_id: 'thread-1',
             library_id: 1,
@@ -61,7 +61,6 @@ describe('reportAttachmentResolved', () => {
             attachment_status: 'failed',
             failure_reason: 'bot_challenge',
             blocked_host: 'academic.oup.com',
-            attempts: [{ access_method: 'doi', host: 'academic.oup.com', outcome: 'bot_challenge', status: 403 }],
         });
         expect(mocks.delay).not.toHaveBeenCalled();
     });

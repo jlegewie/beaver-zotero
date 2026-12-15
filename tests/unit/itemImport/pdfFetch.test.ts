@@ -50,10 +50,11 @@ beforeEach(() => {
     onAttachmentResolved = vi.fn();
     item = { key: 'ITEM0001', getAttachments: vi.fn(async () => []), getField: vi.fn(() => '') };
     vi.stubGlobal('Zotero', {
-        Beaver: { account: { getGeneration: () => 1 }, libraryScopeInitialized: true, searchableLibraryIds: [1] },
+        Beaver: { account: { userId: 'test', getGeneration: () => 1 }, libraryScopeInitialized: true, searchableLibraryIds: [1] },
+        Users: { getCurrentUserID: () => 1, getLocalUserKey: () => 'local' },
         Attachments: { LINK_MODE_LINKED_URL: 3 },
         Libraries: { userLibraryID: 1, get: () => ({ editable: true, filesEditable: true }) },
-        Items: { getByLibraryAndKeyAsync: vi.fn(async () => item), getAsync: vi.fn() },
+        Items: { getIDFromLibraryAndKey: () => 1, get: () => ({ isRegularItem: () => true }), getByLibraryAndKeyAsync: vi.fn(async () => item), getAsync: vi.fn() },
     });
     mocks.buildPdfResolvers.mockReturnValue([{ url: 'https://a.example/x.pdf' }]);
 });
@@ -210,7 +211,7 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(payload.attempts).toBeUndefined();
     });
 
-    it('reports the reason and attempts recorded by the fetch', async () => {
+    it('reports the failure reason without diagnostics', async () => {
         mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
             diagnostics.onAccessMethodStart('doi');
             diagnostics.onBeforeRequest('https://doi.org/10.1/x');
@@ -220,7 +221,6 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(await runTask()).toMatchObject({
             attachmentStatus: 'failed',
             failureReason: 'rate_limited',
-            attempts: [{ accessMethod: 'doi', host: 'doi.org', outcome: 'rate_limited', status: 429 }],
         });
     });
 
@@ -290,7 +290,7 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(await runTask()).toMatchObject({ failureReason: 'no_attempts' });
     });
 
-    it('sends the failed attempts but no reason when a later entry attaches the PDF', async () => {
+    it('sends only the attachment when a later entry attaches the PDF', async () => {
         mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
             diagnostics.onAccessMethodStart('doi');
             diagnostics.onBeforeRequest('https://doi.org/10.1/x');
@@ -302,8 +302,6 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(payload).toMatchObject({
             attachmentStatus: 'available',
             attachmentKey: '1-PDFKEYAA',
-            accessMethod: 'openalex_content',
-            attempts: [{ outcome: 'not_found' }, { outcome: 'ok' }],
         });
         expect(payload.failureReason).toBeUndefined();
     });
@@ -325,7 +323,7 @@ describe('schedulePdfFetchTask failure telemetry', () => {
             diagnostics.markSucceeded();
             throw new Error('disk full');
         });
-        expect(await runTask()).toMatchObject({ failureReason: 'error', attempts: [{ outcome: 'ok' }] });
+        expect(await runTask()).toMatchObject({ failureReason: 'error' });
     });
 });
 
@@ -419,10 +417,7 @@ describe('completed automatic PDF retrievals', () => {
         const [report] = mocks.reportPdfFetch.mock.calls[0];
         expect(report).toMatchObject({
             trigger: 'automatic', action_id: 'a', attachment_key: 'BBBBBBBB', status: 'saved', access_method: 'library',
-            attempts: [
-                { access_method: 'doi', status: 404, outcome: 'not_found' },
-                { access_method: 'library', outcome: 'ok', library_method: 'saml', library_name: 'Example University' },
-            ],
+            library_outcome: 'ok', library_method: 'saml', library_name: 'Example University',
         });
         expect(JSON.stringify(report)).not.toMatch(/private|https:|bytes|New University/);
         expect(JSON.stringify(oldEvent)).not.toMatch(/University|saml/);
@@ -444,7 +439,7 @@ describe('completed automatic PDF retrievals', () => {
         });
         await runTask({ actionId: 'a' });
         expect(mocks.reportPdfFetch.mock.calls[0][0]).toMatchObject({
-            status: 'failed', failure_reason: 'not_saved', attempts: [{ outcome: 'ok' }],
+            status: 'failed', failure_reason: 'not_saved',
         });
     });
 

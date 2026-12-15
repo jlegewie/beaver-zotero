@@ -46,7 +46,7 @@ it('explains the library limit alongside a Get PDF button for another site', asy
     expect(container.textContent).toContain('ScienceDirect blocked 1 PDF');
     expect(button().textContent).toBe('Get PDF');
     await act(async () => button().click());
-    expect(start).toHaveBeenCalledExactlyOnceWith('run-1', [other]);
+    expect(start).toHaveBeenCalledExactlyOnceWith('run-1', [other], 'import-card');
 });
 
 it('preserves the status and action nodes from request through progress and completion', async () => {

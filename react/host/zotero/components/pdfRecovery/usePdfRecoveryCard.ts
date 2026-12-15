@@ -15,7 +15,7 @@ import { LIBRARY_TARGET_ID } from '../../../../../src/services/pdfRecovery/libra
 import { libraryAttemptEnded, LIBRARY_FALLBACK_NAME, type LibraryAccessSnapshot } from '../../../../../src/services/pdfRecovery/library/types';
 import { useLibraryAccess } from './useLibraryAccess';
 import { tryGetWindowRuntime } from '../../../../runtime/windowRuntime';
-import { searchableLibraryIdsAtom } from '../../../../atoms/profile';
+import { accountGenerationAtom, searchableLibraryIdsAtom } from '../../../../atoms/profile';
 import { usePreference } from '../../../../hooks/usePreference';
 import { getPref } from '../../../../../src/utils/prefs';
 import { pdfRecoveryCardModel, type PdfRecoveryCardModel, type PdfRecoveryPaper } from './pdfRecoveryCardModel';
@@ -213,13 +213,16 @@ export function useRecoveryPapers(
  * @param papers The answer's `useRecoveryPapers`.
  */
 export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryPaper[] | null): PdfRecoveryCardData | null {
-    const [job, setJob] = useState<PdfRecoveryJobSnapshot | null>(null);
+    const generation = useAtomValue(accountGenerationAtom);
+    const [receipt, setReceipt] = useState<{ generation: number; job: PdfRecoveryJobSnapshot | null }>();
+    const job = receipt && receipt.generation === generation && receipt.job?.key === key ? receipt.job : null;
     const hasPapers = papers !== null;
     const { name: libraryName, state: libraryState, connected, kind, connectOutcome, configId } = useLibraryAccess();
 
     // The job, from the plugin's published snapshots.
     useEffect(() => {
         if (!key || !hasPapers) return;
+        const setJob = (job: PdfRecoveryJobSnapshot | null) => setReceipt({ generation, job });
         setJob(Zotero.Beaver.pdfRecovery?.job(key) ?? null);
         const runtime = tryGetWindowRuntime();
         if (!runtime) return;
@@ -227,7 +230,7 @@ export function usePdfRecoveryCard(key: string | undefined, papers: PdfRecoveryP
             // A PDF the job adds reaches the papers through the library observer.
             if (snapshot?.key === key) setJob(snapshot);
         });
-    }, [key, hasPapers]);
+    }, [key, hasPapers, generation]);
 
     // Null while there is nothing to show, so the answer's review block can tell.
     return useMemo(() => {

@@ -41,7 +41,7 @@ export const ImportPdfTray: React.FC<{
                 <Button
                     variant="outline"
                     rightIcon={model.button === 'retry' ? RepeatIcon : model.button === 'get' ? DownloadIcon : undefined}
-                    onClick={() => recovery()?.start(cardKey, fetch)}
+                    onClick={() => recovery()?.start(cardKey, fetch, 'import-card')}
                     className="flex-none whitespace-nowrap"
                 >
                     {label}

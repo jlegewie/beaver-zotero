@@ -423,6 +423,10 @@ export class InstanceAccount {
     getSnapshot(): AccountSnapshot {
         return copy(this.snapshot);
     }
+    get userId(): string | undefined {
+        return this.snapshot.session?.user.id;
+    }
+
     getGeneration(): number {
         return this.snapshot.generation;
     }

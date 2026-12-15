@@ -2,7 +2,6 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { agentActionsService, type AttachmentResolvedReport } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { libraryRefForLibraryID } from '../utils/libraryIdentity';
 import { systemDelay } from '../utils/systemTimers';
-import type { PdfFetchAttempt } from './pdfFetchDiagnostics';
 
 export interface AttachmentResolvedPayload {
     threadId?: string;
@@ -11,18 +10,8 @@ export interface AttachmentResolvedPayload {
     zoteroKey: string;
     attachmentStatus: 'available' | 'failed';
     attachmentKey?: string;
-    /**
-     * Which resolver produced the file — one we supplied ('openalex') or one of
-     * Zotero's own ('doi', 'url', 'oa', 'custom'). Without it the attach rate is
-     * a single number with no way to tell which sources earn their place.
-     */
-    accessMethod?: string;
-    /** Wall-clock duration of the whole fetch task. */
-    elapsedMs?: number;
     /** Why a `failed` fetch failed (e.g. `bot_challenge`, `forbidden`, `timeout`); absent when available. */
     failureReason?: string;
-    /** Resolver entries tried in order, host and outcome only; omitted when none were tried. */
-    attempts?: PdfFetchAttempt[];
     /**
      * Host of the PDF recovery site whose human check stopped a `failed`
      * fetch (`www.sciencedirect.com`), from every request error, not just the
@@ -41,18 +30,8 @@ export function attachmentResolvedReport(payload: AttachmentResolvedPayload): At
         library_ref: libraryRefForLibraryID(payload.libraryId) ?? undefined,
         attachment_status: payload.attachmentStatus,
         attachment_key: payload.attachmentKey,
-        access_method: payload.accessMethod,
-        elapsed_ms: payload.elapsedMs,
         failure_reason: payload.failureReason,
         blocked_host: payload.blockedHost,
-        attempts: payload.attempts?.length
-            ? payload.attempts.map((attempt) => ({
-                access_method: attempt.accessMethod,
-                host: attempt.host,
-                outcome: attempt.outcome,
-                status: attempt.status,
-            }))
-            : undefined,
     };
 }
 
@@ -92,8 +71,8 @@ export async function reportAttachmentResolved(payload: AttachmentResolvedPayloa
             outcome = (await agentActionsService.reportAttachmentResolved(report, {
                 assertDispatch: () => { if (!reportable()) throw new Error('Library or account no longer in scope'); },
             })).outcome;
-        } catch (error: any) {
-            logger(`reportAttachmentResolved: could not report ${payload.zoteroKey}: ${error?.message ?? error}`, 2);
+        } catch {
+            logger('reportAttachmentResolved: could not report attachment status', 2);
             return;
         }
         if (outcome !== 'pending') return;

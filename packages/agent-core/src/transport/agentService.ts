@@ -1479,12 +1479,15 @@ export class AgentService {
             sanitizedData.result = '[stripped document result for log]';
         }
         // Log the sanitized and stripped data
-        logger(`AgentService: Sending "${sanitizedData.type}"`, sanitizedData, 1);
+        if (sanitizedData.type !== 'attachment_resolved') {
+            logger(`AgentService: Sending "${sanitizedData.type}"`, sanitizedData, 1);
+        }
 
         try {
             this.ws.send(message);
         } catch (error) {
-            logger(`AgentService: Send failed: ${error}`, 1);
+            logger(sanitizedData.type === 'attachment_resolved'
+                ? 'AgentService: Attachment status send failed' : `AgentService: Send failed: ${error}`, 1);
             return false;
         }
         return true;

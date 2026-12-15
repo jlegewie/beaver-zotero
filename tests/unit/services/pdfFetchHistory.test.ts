@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
-import { PdfFetchHistory } from '../../../src/services/pdfFetchHistory';
+import { importPdfHistory, PdfFetchHistory } from '../../../src/services/pdfFetchHistory';
 import { createInstancePdfRecovery } from '../../../src/services/pdfRecovery';
 import { attachInOrder } from '../../../src/services/itemImport/attachInOrder';
 
 const mocks = vi.hoisted(() => ({
-    report: vi.fn(), download: vi.fn(), delay: vi.fn(), kind: vi.fn(), file: vi.fn(), save: vi.fn(),
+    local: vi.fn(), report: vi.fn(), download: vi.fn(), delay: vi.fn(), kind: vi.fn(), file: vi.fn(), save: vi.fn(),
 }));
 vi.mock('@beaver/agent-core/transport/clients/agentActionsService', () => ({ agentActionsService: { reportPdfFetch: mocks.report } }));
 vi.mock('../../../src/utils/systemTimers', async (original) => ({ ...await original(), systemDelay: mocks.delay }));
@@ -25,20 +25,23 @@ const documentFile = (key: string, attachmentContentType = 'application/pdf') =>
 });
 
 const paper = { libraryId: 1, itemKey: 'AAAAAAAA', actionId: 'a', siteHost: 'library' };
-const manual = () => new PdfFetchHistory(paper, 'manual', 1);
+const manual = () => importPdfHistory(paper, 'manual', 1, 'a');
 let generation = 1;
 
 beforeEach(() => {
     vi.resetAllMocks();
     generation = 1;
+    mocks.local.mockResolvedValue(undefined);
     mocks.kind.mockReturnValue('vpn');
     mocks.report.mockResolvedValue({ outcome: 'recorded' });
     vi.stubGlobal('Zotero', {
         getString: () => 'Full Text',
         Attachments: { LINK_MODE_LINKED_URL: 3 },
-        Beaver: { runtime: { publish: vi.fn() }, account: { getGeneration: () => generation }, libraryScopeInitialized: true, searchableLibraryIds: [1] },
+        Users: { getCurrentUserID: () => 1, getLocalUserKey: () => 'local' },
+        Beaver: { db: { pdfHistory: { save: mocks.local } }, runtime: { publish: vi.fn() }, account: { userId: 'test', getGeneration: () => generation }, libraryScopeInitialized: true, searchableLibraryIds: [1] },
         Libraries: { userLibraryID: 1, get: () => ({ editable: true }) },
         Items: {
+            getIDFromLibraryAndKey: () => 1, get: () => ({ isRegularItem: () => true }),
             getAsync: async () => documentFile('PRESENT2', 'application/epub+zip'),
             getByLibraryAndKeyAsync: async (_id: number, key: string) => ({
                 key, loadDataType: vi.fn(), getField: () => '10.1016/test', getAttachments: () => key === 'EXISTING' ? [5] : [],
@@ -50,7 +53,7 @@ beforeEach(() => {
 
 describe('private PDF history', () => {
     it.each([true, false])('distinguishes a lost library session from a task abort (%s)', aborted => {
-        const history = new PdfFetchHistory(paper, 'automatic', 1);
+        const history = importPdfHistory(paper, 'automatic', 1, 'a');
         const diagnostics = createPdfFetchDiagnostics();
         diagnostics.onAccessMethodStart('doi');
         diagnostics.onBeforeRequest('https://publisher.org/first');
@@ -60,7 +63,7 @@ describe('private PDF history', () => {
         history.library({} as any).record({ status: 'cancelled' });
         history.sources(diagnostics, false);
         history.finish(aborted);
-        const [report] = mocks.report.mock.calls[0];
+        const [, report] = mocks.local.mock.calls[0];
         expect(report).toMatchObject({
             status: aborted ? 'cancelled' : 'failed', failure_reason: aborted ? 'cancelled' : 'rate_limited',
             attempts: [{ status: 429, outcome: 'rate_limited' }, { outcome: 'cancelled', skipped: true }],
@@ -69,7 +72,7 @@ describe('private PDF history', () => {
     });
 
     it('keeps a failed save across a missing second PDF', async () => {
-        const history = new PdfFetchHistory(paper, 'automatic', 1);
+        const history = importPdfHistory(paper, 'automatic', 1, 'a');
         mocks.file.mockImplementation(async ([{ url }], _signal, _access, diagnostics) => {
             const missing = url.endsWith('missing');
             diagnostics.recordSourceAttempt('record', 'publisher.org', missing ? { status: 404 } : undefined);
@@ -80,13 +83,13 @@ describe('private PDF history', () => {
         await attachInOrder({} as any, files, new AbortController().signal, () => {}, history);
         expect(mocks.save).toHaveBeenCalledTimes(1);
         history.finish(false);
-        expect(mocks.report.mock.calls[0][0]).toMatchObject({
+        expect(mocks.local.mock.calls[0][1]).toMatchObject({
             status: 'failed', failure_reason: 'not_saved', attempts: [{ outcome: 'ok' }, { outcome: 'not_found' }],
         });
     });
 
     it.each(['application/pdf', 'application/epub+zip', 'application/octet-stream', undefined])('credits an EPUB saved from a record declaring %s', async content_type => {
-        const history = new PdfFetchHistory(paper, 'automatic', 1);
+        const history = importPdfHistory(paper, 'automatic', 1, 'a');
         mocks.file.mockImplementation(async (_resolvers, _signal, _access, diagnostics) => {
             diagnostics.recordSourceAttempt('record', 'publisher.org');
             return { mimeType: 'application/epub+zip' };
@@ -96,7 +99,7 @@ describe('private PDF history', () => {
         await attachInOrder({} as any, files, new AbortController().signal, () => {}, history);
         expect(mocks.save).toHaveBeenCalledTimes(1);
         history.finish(false);
-        expect(mocks.report.mock.calls[0][0]).toMatchObject({
+        expect(mocks.local.mock.calls[0][1]).toMatchObject({
             status: 'saved', attachment_key: 'EPUB2222', access_method: 'record', attempts: [{ outcome: 'ok' }],
         });
     });
@@ -111,11 +114,11 @@ describe('private PDF history', () => {
         service.start('job', [{
             ...paper, siteHost: 'www.thelancet.com', pageUrl: 'https://www.thelancet.com/article/test',
             fallbacks: [{ siteHost: 'papers.ssrn.com', pageUrl: 'https://doi.org/10.2139/ssrn.42' }],
-        }]);
+        }], 'import-card');
         await vi.waitFor(() => expect(service.job('job')?.phase).toBe('done'));
         expect(mocks.report).toHaveBeenCalledTimes(1);
-        expect(mocks.report.mock.calls[0][0]).toMatchObject({
-            status: 'saved', trigger: 'manual', action_id: 'a', attempts: [{ outcome: 'not_found' }, { outcome: 'ok' }],
+        expect(mocks.local.mock.calls[0][1]).toMatchObject({
+            status: 'saved', trigger: 'manual', attempts: [{ outcome: 'not_found' }, { outcome: 'ok' }],
         });
     });
 
@@ -152,7 +155,7 @@ describe('private PDF history', () => {
         history.library({ name: () => 'https://secret', kind: () => 'ezproxy' } as any)
             .record({ status: 'failed', reason: 'needs_check', detail: 'check_site', host: null });
         history.finish(false);
-        const [report] = mocks.report.mock.calls[0];
+        const [, report] = mocks.local.mock.calls[0];
         expect(report.attempts).toHaveLength(12);
         expect(report.attempts[0]).toMatchObject({ access_method: 'unknown', skipped: true });
         expect(report.attempts.at(-1)).toMatchObject({ outcome: 'needs_check', detail: 'check_site', skipped: true, library_method: 'ezproxy' });
@@ -165,11 +168,11 @@ describe('private PDF history', () => {
             diagnostics.recordSourceAttempt('oa', 'publisher.org', item.key === 'AAAAAAAA' ? { status: 403 } : undefined);
             return item.key === 'AAAAAAAA' ? { attachment: null } : { attachment: documentFile('DDDDDDDD', 'application/epub+zip'), accessMethod: 'oa' };
         });
-        service.start('job', [paper, { ...paper, itemKey: 'CCCCCCCC', actionId: 'c' }, { ...paper, itemKey: 'EXISTING', actionId: 'e' }]);
+        service.start('job', [paper, { ...paper, itemKey: 'CCCCCCCC', actionId: 'c' }, { ...paper, itemKey: 'EXISTING', actionId: 'e' }], 'import-card');
         await vi.waitFor(() => expect(service.job('job')?.phase).toBe('done'));
         expect(mocks.report.mock.calls.map(([r]) => [r.action_id, r.trigger, r.status, r.access_method]))
             .toEqual([['a', 'manual', 'failed', undefined], ['c', 'manual', 'saved', 'oa']]);
-        service.start('job', [paper]);
+        service.start('job', [paper], 'import-card');
         await vi.waitFor(() => expect(service.job('job')?.phase).toBe('done'));
         expect(mocks.report).toHaveBeenCalledTimes(3);
         expect(new Set(mocks.report.mock.calls.map(([r]) => r.id)).size).toBe(3);
@@ -197,8 +200,11 @@ it('keeps the intended publisher and the original identity across a session fall
     history.finish(false);
     history.finish(false);
     await vi.waitFor(() => expect(mocks.report).toHaveBeenCalledTimes(2));
-    const [report] = mocks.report.mock.calls[0];
-    expect(report).toEqual(mocks.report.mock.calls[1][0]);
+    const [, report] = mocks.local.mock.calls[0];
+    expect(mocks.report.mock.calls[0][0]).toEqual(mocks.report.mock.calls[1][0]);
+    expect(mocks.report.mock.calls[0][0]).toMatchObject({
+        id: report.id, library_config_id: id, library_outcome: 'needs_sign_in', library_method: 'saml', library_name: 'North',
+    });
     expect(Date.parse(report.finished_at)).toBeGreaterThan(0);
     expect(report).toMatchObject({ publisher_host: 'wiley.com', attempts_truncated: true, status: 'saved' });
     expect(report.attempts).toHaveLength(12);
@@ -211,7 +217,7 @@ it('keeps the intended publisher and the original identity across a session fall
 });
 
 it('marks a trail capped inside the resolver even when the final report fits', () => {
-    const history = new PdfFetchHistory({ ...paper, publisherHost: 'login.private.edu' }, 'automatic', 1);
+    const history = importPdfHistory({ ...paper, publisherHost: 'login.private.edu' }, 'automatic', 1, 'a');
     const diagnostics = createPdfFetchDiagnostics();
     diagnostics.onAccessMethodStart('doi');
     diagnostics.onBeforeRequest('https://doi.org/work');
@@ -220,14 +226,14 @@ it('marks a trail capped inside the resolver even when the final report fits', (
     diagnostics.recordSourceAttempt('oa', 'repository.org');
     history.sources(diagnostics, false);
     history.finish(false);
-    const [report] = mocks.report.mock.calls[0];
+    const [, report] = mocks.local.mock.calls[0];
     expect(report).toMatchObject({ publisher_host: 'journals.example.org', attempts_truncated: true, failure_reason: 'not_saved' });
     expect(report.attempts.at(-1).outcome).toBe('ok');
     expect(JSON.stringify(report)).not.toContain('private');
 });
 
 it('credits the first eligible save in proposal order even when the first file fails to attach', async () => {
-    const history = new PdfFetchHistory({ ...paper, publisherHost: 'journal.org' }, 'automatic', 1);
+    const history = importPdfHistory({ ...paper, publisherHost: 'journal.org' }, 'automatic', 1, 'a');
     mocks.file.mockImplementation(async ([{ url }], _signal, _access, diagnostics) => {
         diagnostics.recordSourceAttempt('record', new URL(url).hostname);
         return { mimeType: 'application/pdf' };
@@ -238,8 +244,127 @@ it('credits the first eligible save in proposal order even when the first file f
     const files = ['first', 'second', 'third'].map(file => ({ url: 'https://' + file + '.org/file.pdf' }));
     await attachInOrder({} as any, files, new AbortController().signal, () => {}, history);
     history.finish(false);
-    expect(mocks.report.mock.calls[0][0]).toMatchObject({
+    expect(mocks.local.mock.calls[0][1]).toMatchObject({
         status: 'saved', attachment_key: 'SECOND22', access_method: 'record', publisher_host: 'journal.org',
         attempts_truncated: false, attempts: [{ host: 'first.org' }, { host: 'second.org' }, { host: 'third.org' }],
+    });
+});
+
+it('keeps standalone jobs local even with the same paper and an action from an open card', async () => {
+    const service = createInstancePdfRecovery();
+    mocks.download.mockImplementation(async (_item, _sources, _signal, _access, diagnostics) => {
+        diagnostics.recordSourceAttempt('oa', 'publisher.org');
+        return { attachment: documentFile('DDDDDDDD'), accessMethod: 'oa' };
+    });
+    service.start('menu', [paper]);
+    await vi.waitFor(() => expect(mocks.local).toHaveBeenCalledTimes(1));
+    expect(mocks.report).not.toHaveBeenCalled();
+    service.start('job', [paper], 'import-card');
+    await vi.waitFor(() => expect(mocks.local).toHaveBeenCalledTimes(2));
+    const [menu, card] = mocks.local.mock.calls.map(([, result]) => result);
+    expect(menu).toMatchObject({ status: 'saved', attachment_key: 'DDDDDDDD', access_method: 'oa' });
+    expect(menu.id).not.toBe(card.id);
+    expect(mocks.report).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(JSON.stringify(mocks.report.mock.calls[0][0]))).toEqual({
+        id: card.id, action_id: 'a', library_id: 1, library_ref: 'u', zotero_key: paper.itemKey, trigger: 'manual',
+        status: 'saved', attachment_key: 'DDDDDDDD', access_method: 'oa', finished_at: card.finished_at,
+    });
+    expect(mocks.download).toHaveBeenCalledTimes(2);
+    service.resetAccount();
+    expect(service.job('job')).toBeNull();
+});
+
+it('preserves a free failure and a separate skipped route even when the local write fails', () => {
+    mocks.local.mockRejectedValueOnce(new Error('disk'));
+    const history = manual();
+    const diagnostics = createPdfFetchDiagnostics();
+    diagnostics.recordSourceAttempt('oa', 'article.example', { status: 404 });
+    history.sources(diagnostics, false);
+    const route = crypto.randomUUID();
+    history.library({ settings: { activeId: route }, kind: () => 'saml', name: () => 'A' } as any)
+        .record({ status: 'failed', reason: 'needs_check', detail: 'check_site', host: null });
+    const result = history.finish(false)!;
+    expect(history.finish(true)).toBe(result);
+    expect(Object.isFrozen(result.attempts[0])).toBe(true);
+    expect(JSON.parse(JSON.stringify(mocks.report.mock.calls[0][0]))).toEqual({
+        id: history.id, finished_at: result.finished_at, library_id: 1, library_ref: 'u', zotero_key: paper.itemKey,
+        trigger: 'manual', action_id: 'a', status: 'failed', failure_reason: 'not_found',
+        library_config_id: route, library_method: 'saml', library_name: 'A', library_skipped: true,
+        library_outcome: 'needs_check', library_detail: 'check_site',
+    });
+});
+
+it('keeps the settled route ahead of later skips and cancellations, without borrowing their details', () => {
+    const history = new PdfFetchHistory(paper, 'manual', 1);
+    const step = (name: string) => history.library({ kind: () => 'saml', name: () => name } as any);
+    const actual = step('North');
+    actual.hooks.onRequest();
+    actual.record({ status: 'failed', reason: 'no_pdf', detail: 'no_pdf_link', host: null });
+    step('East').record({ status: 'failed', reason: 'library_limit', host: null });
+    step('West').record({ status: 'cancelled' });
+    expect(history.finish(true)).toMatchObject({
+        status: 'cancelled', failure_reason: 'cancelled', library_name: 'North', library_skipped: false,
+        library_outcome: 'no_pdf', library_detail: 'no_pdf_link',
+        attempts: [{ outcome: 'no_pdf' }, { outcome: 'library_limit' }, { outcome: 'cancelled' }],
+    });
+    expect(mocks.report).not.toHaveBeenCalled();
+});
+
+it('keeps a delivered file distinct from a failed save and lets an attachment beat late cancellation', () => {
+    const fetch = () => {
+        const history = manual();
+        history.library({ kind: () => 'ezproxy' } as any).record({ status: 'pdf', host: 'journal.org' } as any);
+        return history;
+    };
+    expect(fetch().finish(false)).toMatchObject({ status: 'failed', failure_reason: 'not_saved', library_outcome: 'ok' });
+    const unsupported = fetch();
+    unsupported.attachment(documentFile('BADDDDDD', 'text/plain') as any, true, 'library');
+    expect(unsupported.finish(false)).toMatchObject({ failure_reason: 'unsupported_type', library_outcome: 'ok' });
+    const history = fetch();
+    history.resolved('BBBBBBBB', true, 'library');
+    expect(history.finish(true)).toMatchObject({ status: 'saved', access_method: 'library', library_outcome: 'ok' });
+});
+
+it('records only the paper whose check actually started when a window closes', async () => {
+    const controller = new AbortController();
+    vi.spyOn(await import('../../../src/services/pdfRecovery/checkWindow'), 'openCheckWindow').mockImplementationOnce(() => {
+        controller.abort();
+        return { signal: controller.signal, close: vi.fn() } as any;
+    });
+    const service = createInstancePdfRecovery();
+    const first = { ...paper, siteHost: 'www.thelancet.com', pageUrl: 'https://www.thelancet.com/article/test' };
+    service.start('job', [first, { ...first, itemKey: 'UNTOUCHED' }], 'import-card');
+    await vi.waitFor(() => expect(mocks.local).toHaveBeenCalledTimes(1));
+    expect(mocks.local.mock.calls[0][1]).toMatchObject({ status: 'cancelled', attempts: [] });
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.report).toHaveBeenCalledTimes(1);
+});
+
+it('reports an existing file before a site check without starting a retrieval', async () => {
+    const service = createInstancePdfRecovery();
+    service.start('job', [{ ...paper, itemKey: 'EXISTING', siteHost: 'www.thelancet.com' }], 'import-card');
+    await vi.waitFor(() => expect(service.job('job')?.phase).toBe('done'));
+    expect(service.job('job')?.items[0]).toMatchObject({ state: 'added', attachmentKey: 'PRESENT2' });
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.report).not.toHaveBeenCalled();
+    expect(mocks.local).not.toHaveBeenCalled();
+});
+
+it('does not infer a challenge from opening a check that led elsewhere', () => {
+    const history = manual();
+    history.beginCheck();
+    expect(history.finish(false)?.failure_reason).toBe('no_attempts');
+});
+
+it('keeps a later source failure separate from an earlier library outcome', () => {
+    const history = manual();
+    const route = history.library({ kind: () => 'saml' } as any);
+    route.hooks.onRequest();
+    route.record({ status: 'failed', reason: 'no_pdf', detail: 'no_pdf_link', host: null });
+    const diagnostics = createPdfFetchDiagnostics();
+    diagnostics.recordSourceAttempt('oa', 'journal.org', { status: 503 });
+    history.sources(diagnostics, false);
+    expect(history.finish(false)).toMatchObject({
+        failure_reason: 'server_error', library_outcome: 'no_pdf', library_detail: 'no_pdf_link',
     });
 });

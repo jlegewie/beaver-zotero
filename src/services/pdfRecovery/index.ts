@@ -9,7 +9,7 @@ import { buildPdfResolvers } from '../../utils/pdfResolvers';
 import { systemDelay } from '../../utils/systemTimers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics, LIBRARY_ACCESS_METHOD } from '../pdfFetchDiagnostics';
-import { PdfFetchHistory } from '../pdfFetchHistory';
+import { importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { filterDocumentAttachments } from '../../utils/attachmentFiles';
 import { pdfSaveAccessCheck } from '../itemImport/pdfFetch';
 import { openCheckWindow, type CheckWindow, type PageWindow } from './checkWindow';
@@ -32,12 +32,19 @@ import { pdfRecoverySite, type PdfRecoverySite } from './sites';
  * has a page. The attempt itself resolves the library link and records why
  * a publisher couldn't be reached.
  */
-async function checkUrl(ref: PdfRecoveryJobItem): Promise<string | null> {
+async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Promise<string | { attachmentKey: string } | null> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     try {
         assertAccess();
         const item = await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.itemKey);
         if (!item || item.deleted) return null;
+        await item.loadDataType('childItems');
+        const [existing] = await filterDocumentAttachments(item.getAttachments());
+        if (existing) {
+            assertAccess();
+            pending?.alreadyAttached();
+            return { attachmentKey: existing.key };
+        }
         if (!ref.pageUrl) await item.loadDataType('itemData');
         assertAccess();
         return ref.pageUrl ?? itemPageUrl(item);
@@ -68,7 +75,10 @@ async function fetchLibraryPdf(
         if (!item || item.deleted) return { status: 'unavailable' };
         await Zotero.Items.loadDataTypes([item], ['itemData', 'creators', 'childItems']);
         const existing = await filterDocumentAttachments(item.getAttachments());
-        if (existing.length > 0) return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
+        if (existing.length > 0) {
+            history.alreadyAttached();
+            return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
+        }
         const doi = itemDoi(item);
         if (!doi || !library.connected()) return { status: 'failed', challenged: false };
         const title = String(item.getField('title') || '') || null;
@@ -148,7 +158,10 @@ async function fetchRecoveryPdf(
         // Creators too: the user's filename template may name the file after them.
         await Zotero.Items.loadDataTypes([item], ['itemData', 'creators', 'childItems']);
         const existing = await filterDocumentAttachments(item.getAttachments());
-        if (existing.length > 0) return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
+        if (existing.length > 0) {
+            history.alreadyAttached();
+            return { status: 'added', attachmentKey: existing[0].key, downloaded: false };
+        }
         // The window's download goes in the window or not at all.
         const window = options.window ? await options.window.browser() : undefined;
         if (options.window && !window) return { status: 'failed', challenged: false };
@@ -184,14 +197,15 @@ export function createInstancePdfRecovery(): InstancePdfRecovery {
     const history = (ref: PdfRecoveryJobItem) => {
         let fetch = fetches.get(ref);
         if (!fetch) {
-            fetch = new PdfFetchHistory(ref, 'manual', Zotero.Beaver.account?.getGeneration());
+            fetch = importPdfHistory(ref, 'manual', Zotero.Beaver.account?.getGeneration(), ref.actionId);
             fetches.set(ref, fetch);
         }
         return fetch;
     };
     return new InstancePdfRecovery({
         generation: () => Zotero.Beaver.account?.getGeneration(),
-        checkUrl,
+        checkUrl: ref => checkUrl(ref, fetches.get(ref)),
+        beginCheck: ref => history(ref).beginCheck(),
         openCheck: openCheckWindow,
         fetch: (ref, site, signal, options) => fetchRecoveryPdf(history(ref), ref, site, signal, options),
         finishFetch(ref, cancelled) {

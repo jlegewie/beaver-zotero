@@ -126,6 +126,7 @@ declare namespace Zotero {
         const remoteMissingFiles: Map<string, number> | undefined;
 
         const db: {
+            readonly pdfHistory: import('../src/services/pdfHistoryStore').PdfHistoryStore;
             /**
              * Initialize the database by creating tables if they don't exist.
              * Should be called once after constructing the class.

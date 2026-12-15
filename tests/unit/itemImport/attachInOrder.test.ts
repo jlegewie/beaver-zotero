@@ -246,7 +246,6 @@ describe('scheduleAttachInOrderTask', () => {
             actionId: 'a1',
             attachmentStatus: 'available',
             attachmentKey: '1-PROT0001',
-            accessMethod: 'record',
         }));
     });
 });

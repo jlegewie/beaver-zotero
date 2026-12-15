@@ -13,7 +13,7 @@ import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTa
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics, LIBRARY_ACCESS_METHOD, PdfFetchFailure, type PdfFailureOutcome } from '../pdfFetchDiagnostics';
-import { PdfFetchHistory } from '../pdfFetchHistory';
+import { importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { itemDoi } from '../pdfRecovery/itemPage';
 import { hostOf } from '../pdfRecovery/library/chain';
 import type { LibraryFailure } from '../pdfRecovery/library/types';
@@ -163,8 +163,7 @@ export function schedulePdfFetchTask(
         taskId,
         'pdf_fetch',
         async (signal: AbortSignal) => {
-            const startedAt = Date.now();
-            const history = new PdfFetchHistory({ actionId: options.actionId, publisherHost: options.publisherHost, libraryId, itemKey }, 'automatic', generation);
+            const history = importPdfHistory({ publisherHost: options.publisherHost, libraryId, itemKey }, 'automatic', generation, options.actionId);
             let started = false;
             let item: Zotero.Item | null = null;
             let attachedPdf: Zotero.Item | null = null;
@@ -254,7 +253,6 @@ export function schedulePdfFetchTask(
                     history.finish(signal.aborted);
                 }
                 if (current()) {
-                    const attempts = diagnostics.attempts();
                     // For the PDF recovery card, before the thread reloads with `blocked_host`:
                     // the first challenged site that may recover this work, publishers first,
                     // else the first one.
@@ -269,12 +267,9 @@ export function schedulePdfFetchTask(
                         zoteroKey: itemKey,
                         attachmentStatus: attachedPdf ? 'available' : 'failed',
                         attachmentKey: attachedPdf ? `${libraryId}-${attachedPdf.key}` : undefined,
-                        accessMethod: attachedByFetch ? accessMethod : undefined,
-                        elapsedMs: Date.now() - startedAt,
                         failureReason: attachedPdf
                             ? undefined
                             : libraryFailure ?? diagnostics.failureReason({ resolverCount, threw }),
-                        attempts: attempts.length ? attempts : undefined,
                         blockedHost: blocked,
                     });
                 }
