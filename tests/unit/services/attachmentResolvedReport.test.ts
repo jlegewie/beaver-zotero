@@ -144,6 +144,30 @@ describe('reportAttachmentResolved', () => {
         expect(mocks.delay).toHaveBeenCalledTimes(1);
     });
 
+    it('preserves recovery hints when the pending import loses its original parent', async () => {
+        Object.assign(Zotero.Beaver.account, { userId: 'test' });
+        Zotero.Beaver.libraryScopeInitialized = true;
+        let itemId = 1;
+        Object.assign(Zotero, {
+            Users: { getLocalUserKey: () => 'local', getCurrentUserID: () => 1 },
+            Items: { getIDFromLibraryAndKey: () => itemId, get: () => ({ isRegularItem: () => true }) },
+        });
+        const sent: any[] = [];
+        mocks.report.mockImplementation(async (report, options) => {
+            options.assertDispatch();
+            sent.push(JSON.parse(JSON.stringify(report)));
+            return { outcome: sent.length === 1 ? 'pending' : 'recorded' };
+        });
+        mocks.delay.mockImplementationOnce(async () => { itemId++; });
+        const pdfDiagnostics = { attempts: [{ access_method: 'doi', outcome: 'forbidden', status: 403 }] };
+        await reportAttachmentResolved({ ...blocked, pdfDiagnostics });
+        expect(sent).toHaveLength(2);
+        expect(sent[0].pdf_diagnostics).toEqual(pdfDiagnostics);
+        expect(sent[1]).toMatchObject({ failure_reason: 'bot_challenge', blocked_host: 'academic.oup.com' });
+        expect(sent[1]).not.toHaveProperty('pdf_diagnostics');
+        expect(mocks.delay).toHaveBeenCalledTimes(1);
+    });
+
     it('sends nothing for an import with no action', async () => {
         await reportAttachmentResolved({ ...blocked, actionId: undefined });
 

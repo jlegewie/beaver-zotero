@@ -13,7 +13,7 @@ import { generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTa
 import { buildPdfResolvers, type PdfFetchOptions } from '../../utils/pdfResolvers';
 import { fetchPdfAttachment, zoteroResolverSource, type PdfSource } from '../pdfAttachmentFetch';
 import { createPdfFetchDiagnostics, LIBRARY_ACCESS_METHOD, PdfFetchFailure, type PdfFailureOutcome } from '../pdfFetchDiagnostics';
-import { importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
+import { automaticPdfDiagnostics, importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { itemDoi } from '../pdfRecovery/itemPage';
 import { hostOf } from '../pdfRecovery/library/chain';
 import type { LibraryFailure } from '../pdfRecovery/library/types';
@@ -204,11 +204,11 @@ export function schedulePdfFetchTask(
                 const resolvers = options.guardedOnly ? [] : buildPdfResolvers(item, options);
                 resolverCount = options.guardedOnly ? candidates.filter((candidate) => candidate.url).length : resolvers.length;
                 if (resolverCount === 0) {
-                    logger(`schedulePdfFetchTask: No resolvers for ${itemKey}`, 2);
+                    logger('schedulePdfFetchTask: No resolvers', 2);
                     return;
                 }
 
-                logger(`schedulePdfFetchTask: Trying ${resolverCount} sources for ${itemKey}`, 2);
+                logger(`schedulePdfFetchTask: Trying ${resolverCount} sources`, 2);
                 // Where to look, in order; the first source with a file wins.
                 // The user's own download comes first; the backend's cached
                 // open-access copy is the fallback for when it fails, except
@@ -250,8 +250,8 @@ export function schedulePdfFetchTask(
                 if (started) {
                     history.sources(diagnostics, threw);
                     if (attachedPdf) history.attachment(attachedPdf, attachedByFetch, accessMethod);
-                    history.finish(signal.aborted);
                 }
+                const result = started ? history.finish(signal.aborted) : undefined;
                 if (current()) {
                     // For the PDF recovery card, before the thread reloads with `blocked_host`:
                     // the first challenged site that may recover this work, publishers first,
@@ -261,6 +261,7 @@ export function schedulePdfFetchTask(
                     const blocked = (challenged.find((site) => siteTakesOaStatus(site, options.oaStatus)) ?? challenged[0])?.host;
                     if (blocked) Zotero.Beaver.pdfRecovery?.noteBlocked(libraryId, itemKey, blocked);
                     options.onAttachmentResolved?.({
+                        pdfDiagnostics: automaticPdfDiagnostics(result),
                         threadId: options.threadId,
                         actionId: options.actionId,
                         libraryId,

@@ -96,6 +96,14 @@ export interface PdfFetchSummary {
     } | null;
 }
 
+/** Bounded operational diagnostics for automatic imports only. */
+export interface AutomaticPdfDiagnostics {
+    attempts: { access_method: string; outcome: string; host?: string; status?: number }[];
+    attempts_truncated?: true;
+    elapsed_ms?: number;
+    access_method?: string;
+}
+
 /** The outcome of an import's background PDF fetch, as the backend's `attachment_resolved` event carries it. */
 export interface AttachmentResolvedReport {
     thread_id?: string;
@@ -107,6 +115,7 @@ export interface AttachmentResolvedReport {
     attachment_key?: string;
     failure_reason?: string;
     blocked_host?: string;
+    pdf_diagnostics?: AutomaticPdfDiagnostics;
 }
 
 /**

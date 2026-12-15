@@ -33,7 +33,7 @@ import {
     saveDownloadedAttachment,
     type DownloadedFile,
 } from '../pdfAttachmentFetch';
-import { importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
+import { automaticPdfDiagnostics, importPdfHistory, type PdfFetchHistory } from '../pdfFetchHistory';
 import { createPdfFetchDiagnostics, PDF_FETCH_CANCELLED_MESSAGE, type PdfFetchDiagnostics } from '../pdfFetchDiagnostics';
 import { fetchRecordSnapshot, saveRecordSnapshot, type RecordSnapshotResponse } from './recordSnapshot';
 
@@ -228,11 +228,12 @@ export function scheduleAttachInOrderTask(
         } catch {
             logger('itemImport/attachInOrder: task failed', 1);
         } finally {
-            history.finish(signal.aborted);
+            const result = history.finish(signal.aborted);
             if (!signal.aborted && generation === Zotero.Beaver.account?.getGeneration()
                 && Zotero.Beaver.searchableLibraryIds?.includes(libraryId)) {
                 const attachment = primary as Zotero.Item | null;
                 options.onAttachmentResolved?.({
+                    pdfDiagnostics: automaticPdfDiagnostics(result),
                     threadId: options.threadId,
                     actionId: options.actionId,
                     libraryId,

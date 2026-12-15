@@ -2,6 +2,7 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { agentActionsService, type AttachmentResolvedReport } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { libraryRefForLibraryID } from '../utils/libraryIdentity';
 import { systemDelay } from '../utils/systemTimers';
+import { currentPdfTarget, pdfTarget } from './pdfHistoryStore';
 
 export interface AttachmentResolvedPayload {
     threadId?: string;
@@ -18,6 +19,7 @@ export interface AttachmentResolvedPayload {
      * attempt trail. The backend stores it on the import for the recovery card.
      */
     blockedHost?: string;
+    pdfDiagnostics?: AttachmentResolvedReport['pdf_diagnostics'];
 }
 
 /** The outcome as the backend takes it, over a run's socket or over HTTP. */
@@ -32,6 +34,7 @@ export function attachmentResolvedReport(payload: AttachmentResolvedPayload): At
         attachment_key: payload.attachmentKey,
         failure_reason: payload.failureReason,
         blocked_host: payload.blockedHost,
+        pdf_diagnostics: payload.pdfDiagnostics,
     };
 }
 
@@ -60,25 +63,35 @@ export async function reportAttachmentResolved(payload: AttachmentResolvedPayloa
     const actionId = payload.actionId;
     if (!actionId) return;
     const generation = Zotero.Beaver?.account?.getGeneration();
+    const target = payload.pdfDiagnostics && pdfTarget({ libraryId: payload.libraryId, itemKey: payload.zoteroKey }, generation);
     const reportable = () => generation === Zotero.Beaver?.account?.getGeneration()
         && !!Zotero.Beaver?.searchableLibraryIds?.includes(payload.libraryId);
-    const report = { ...attachmentResolvedReport(payload), action_id: actionId };
-    for (let attempt = 0; ; attempt++) {
-        if (!reportable()) return;
+    const staleDiagnostics = new Error('PDF diagnostics no longer in scope');
+    let report = { ...attachmentResolvedReport(payload), action_id: actionId };
+    let attempt = 0;
+    while (reportable()) {
         let outcome: string;
         try {
-            // Checked again right before the request leaves, after any wait for credentials.
             outcome = (await agentActionsService.reportAttachmentResolved(report, {
-                assertDispatch: () => { if (!reportable()) throw new Error('Library or account no longer in scope'); },
+                assertDispatch: () => {
+                    if (!reportable()) throw new Error('Library or account no longer in scope');
+                    if (report.pdf_diagnostics && (!target || !currentPdfTarget(target))) throw staleDiagnostics;
+                },
             })).outcome;
-        } catch {
+        } catch (error) {
+            // The HTTP body was serialized before waiting for credentials. Rebuild it
+            // without optional diagnostics and preserve the original resolution.
+            if (error === staleDiagnostics) {
+                report = { ...report, pdf_diagnostics: undefined };
+                continue;
+            }
             logger('reportAttachmentResolved: could not report attachment status', 2);
             return;
         }
         if (outcome !== 'pending') return;
-        const delay = REPORT_RETRY_DELAYS_MS[attempt];
+        const delay = REPORT_RETRY_DELAYS_MS[attempt++];
         if (delay === undefined) {
-            logger(`reportAttachmentResolved: action ${actionId} never applied; outcome for ${payload.zoteroKey} not stored`, 2);
+            logger('reportAttachmentResolved: import still pending, dropping attachment event', 2);
             return;
         }
         await systemDelay(delay);

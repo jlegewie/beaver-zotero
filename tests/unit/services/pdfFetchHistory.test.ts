@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
-import { importPdfHistory, PdfFetchHistory } from '../../../src/services/pdfFetchHistory';
+import { automaticPdfDiagnostics, importPdfHistory, PdfFetchHistory } from '../../../src/services/pdfFetchHistory';
 import { createInstancePdfRecovery } from '../../../src/services/pdfRecovery';
 import { attachInOrder } from '../../../src/services/itemImport/attachInOrder';
 
@@ -60,14 +60,19 @@ describe('private PDF history', () => {
         diagnostics.onRequestError({ name: 'SiteBusySkipped' });
         diagnostics.onBeforeRequest('https://publisher.org/next');
         diagnostics.onRequestError({ status: 429 });
-        history.library({} as any).record({ status: 'cancelled' });
+        const library = history.library({} as any);
+        library.hooks.onRequest();
+        library.record({ status: 'cancelled' });
         history.sources(diagnostics, false);
         history.finish(aborted);
         const [, report] = mocks.local.mock.calls[0];
         expect(report).toMatchObject({
             status: aborted ? 'cancelled' : 'failed', failure_reason: aborted ? 'cancelled' : 'rate_limited',
-            attempts: [{ status: 429, outcome: 'rate_limited' }, { outcome: 'cancelled', skipped: true }],
+            attempts: [{ status: 429, outcome: 'rate_limited' }, { outcome: 'cancelled' }],
         });
+        const projection = automaticPdfDiagnostics(report);
+        if (aborted) expect(projection).toBeUndefined();
+        else expect(projection?.attempts.at(-1)).toEqual({ access_method: 'library', outcome: 'skipped' });
         expect(report.attempts[0].skipped).toBeUndefined();
     });
 
@@ -158,6 +163,7 @@ describe('private PDF history', () => {
         const [, report] = mocks.local.mock.calls[0];
         expect(report.attempts).toHaveLength(12);
         expect(report.attempts[0]).toMatchObject({ access_method: 'unknown', skipped: true });
+        expect(automaticPdfDiagnostics(report)).toBeUndefined();
         expect(report.attempts.at(-1)).toMatchObject({ outcome: 'needs_check', detail: 'check_site', skipped: true, library_method: 'ezproxy' });
         expect(JSON.stringify(report)).not.toMatch(/secret|example.edu/);
     });
@@ -228,6 +234,10 @@ it('marks a trail capped inside the resolver even when the final report fits', (
     history.finish(false);
     const [, report] = mocks.local.mock.calls[0];
     expect(report).toMatchObject({ publisher_host: 'journals.example.org', attempts_truncated: true, failure_reason: 'not_saved' });
+    const diagnosticsForImport = automaticPdfDiagnostics(report);
+    expect(diagnosticsForImport?.attempts).toHaveLength(12);
+    expect(diagnosticsForImport?.attempts_truncated).toBe(true);
+    expect(JSON.stringify(diagnosticsForImport)).not.toMatch(/host|private/);
     expect(report.attempts.at(-1).outcome).toBe('ok');
     expect(JSON.stringify(report)).not.toContain('private');
 });

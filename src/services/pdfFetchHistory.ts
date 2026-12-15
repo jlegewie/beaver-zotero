@@ -1,10 +1,10 @@
 import { isApiError } from '@beaver/agent-core/types/apiErrors';
-import { agentActionsService, type PdfFetchReport } from '@beaver/agent-core/transport/clients/agentActionsService';
+import { agentActionsService, type AutomaticPdfDiagnostics, type PdfFetchReport } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { attachmentDocumentType } from '../utils/attachmentFiles';
 import { currentPdfTarget, pdfTarget, type PdfParent, type PdfTarget } from './pdfHistoryStore';
 import { systemDelay } from '../utils/systemTimers';
 import { REPORT_RETRY_DELAYS_MS } from './attachmentResolved';
-import { MAX_PDF_FETCH_ATTEMPTS, type PdfFetchDiagnostics } from './pdfFetchDiagnostics';
+import { MAX_PDF_FETCH_ATTEMPTS, PDF_FAILURE_PRIORITY, type PdfFetchDiagnostics } from './pdfFetchDiagnostics';
 import type { LibraryAccess, LibraryFetchResult } from './pdfRecovery/library/access';
 import { isOpenAthensHost, isTwoFactorHost } from './pdfRecovery/library/chain';
 import { libraryName } from './pdfRecovery/library/link';
@@ -49,6 +49,36 @@ function contentHost(value?: string | null): string | undefined {
 
 function httpStatus(status?: number): number | undefined {
     return status && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+}
+
+// Exact public hosts only. A subdomain can identify a subscriber or a sign-in service.
+const DIAGNOSTIC_HOSTS = new Set([
+    'www.sciencedirect.com', 'www.thelancet.com', 'papers.ssrn.com', 'academic.oup.com',
+    'onlinelibrary.wiley.com', 'www.tandfonline.com', 'doi.org', 'dx.doi.org', 'arxiv.org',
+    'pmc.ncbi.nlm.nih.gov', 'link.springer.com', 'www.nature.com', 'content.openalex.org',
+]);
+const DIAGNOSTIC_OUTCOMES = new Set<string>(['ok', ...PDF_FAILURE_PRIORITY]);
+
+/** Project the bounded local result before it crosses the import completion callback. */
+export function automaticPdfDiagnostics(result?: PdfRetrieval): AutomaticPdfDiagnostics | undefined {
+    if (result?.trigger !== 'automatic' || result.status === 'cancelled' || !result.attempts.length) return;
+    return {
+        elapsed_ms: result.elapsed_ms <= 3_600_000 ? result.elapsed_ms : undefined,
+        access_method: result.access_method,
+        attempts_truncated: result.attempts_truncated || undefined,
+        attempts: result.attempts.map(({ access_method, outcome, skipped, host, status }) => {
+            if (access_method === 'library') {
+                const bypassed = skipped || outcome === 'cancelled';
+                return { access_method, outcome: outcome === 'ok' ? 'ok' : bypassed ? 'skipped' : 'failed' };
+            }
+            return {
+                access_method,
+                outcome: DIAGNOSTIC_OUTCOMES.has(outcome) ? outcome : 'failed',
+                host: host && DIAGNOSTIC_HOSTS.has(host) ? host : undefined,
+                status,
+            };
+        }),
+    };
 }
 
 /** Keep the final outcome, then the latest library steps, then the earliest free sources, in order. */
@@ -171,7 +201,10 @@ export class PdfFetchHistory {
 
     finish(cancelled: boolean): PdfRetrieval | undefined {
         if (this.result !== undefined) return this.result ?? undefined;
-        if (!this.attachmentFailure && !this.failure && !this.saved && !this.attempts.length) {
+        // The completion callback can also publish diagnostics. All consumers share this check.
+        const target = this.target;
+        if (!target || !currentPdfTarget(target)
+            || (!this.attachmentFailure && !this.failure && !this.saved && !this.attempts.length)) {
             this.result = null;
             return;
         }
@@ -206,11 +239,8 @@ export class PdfFetchHistory {
             attempts: Object.freeze(boundedAttempts(this.attempts).map(a => Object.freeze(a))),
         });
         this.result = result;
-        const target = this.target;
-        if (target && currentPdfTarget(target)) {
-            void Zotero.Beaver?.db?.pdfHistory?.save(target, result).catch(() => {});
-            void this.onComplete?.(target, result).catch(() => {});
-        }
+        void Zotero.Beaver?.db?.pdfHistory?.save(target, result).catch(() => {});
+        void this.onComplete?.(target, result).catch(() => {});
         return result;
     }
 }

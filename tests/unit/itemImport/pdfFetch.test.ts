@@ -31,6 +31,7 @@ vi.mock('../../../src/services/itemImport/pdfLinkImport', async (importOriginal)
 }));
 
 import { schedulePdfFetchTask } from '../../../src/services/itemImport/pdfFetch';
+import { attachmentResolvedReport } from '../../../src/services/attachmentResolved';
 
 const documentFile = (key: string, attachmentContentType = 'application/pdf') => ({
     key, isAttachment: () => true, attachmentContentType,
@@ -211,7 +212,7 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(payload.attempts).toBeUndefined();
     });
 
-    it('reports the failure reason without diagnostics', async () => {
+    it('keeps the recovery reason alongside the resolver status', async () => {
         mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
             diagnostics.onAccessMethodStart('doi');
             diagnostics.onBeforeRequest('https://doi.org/10.1/x');
@@ -221,6 +222,7 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(await runTask()).toMatchObject({
             attachmentStatus: 'failed',
             failureReason: 'rate_limited',
+            pdfDiagnostics: { attempts: [{ access_method: 'doi', host: 'doi.org', outcome: 'rate_limited', status: 429 }] },
         });
     });
 
@@ -290,13 +292,14 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(await runTask()).toMatchObject({ failureReason: 'no_attempts' });
     });
 
-    it('sends only the attachment when a later entry attaches the PDF', async () => {
+    it('reports a refused source even when a fallback succeeds on Import without an action', async () => {
         mocks.fetchPdfAttachment.mockImplementation(async (_i, _r, _s, _a, diagnostics) => {
             diagnostics.onAccessMethodStart('doi');
             diagnostics.onBeforeRequest('https://doi.org/10.1/x');
-            diagnostics.onRequestError({ message: 'HTTP 404', status: 404 });
+            diagnostics.onRequestError({ message: 'private error', status: 403 });
+            diagnostics.recordSourceAttempt('private resolver', 'campus.academic.oup.com', { status: 503 });
             diagnostics.recordSourceAttempt('openalex_content', 'content.openalex.org');
-            return { attachment: { key: 'PDFKEYAA' }, accessMethod: 'openalex_content' };
+            return { attachment: documentFile('PDFKEYAA'), accessMethod: 'openalex_content' };
         });
         const payload = await runTask();
         expect(payload).toMatchObject({
@@ -304,6 +307,15 @@ describe('schedulePdfFetchTask failure telemetry', () => {
             attachmentKey: '1-PDFKEYAA',
         });
         expect(payload.failureReason).toBeUndefined();
+        expect(attachmentResolvedReport(payload).pdf_diagnostics).toEqual({
+            attempts: [
+                { access_method: 'doi', host: 'doi.org', status: 403, outcome: 'forbidden' },
+                { access_method: 'unknown', status: 503, outcome: 'server_error' },
+                { access_method: 'openalex_content', host: 'content.openalex.org', outcome: 'ok' },
+            ],
+            access_method: 'openalex_content', elapsed_ms: expect.any(Number),
+        });
+        expect(mocks.reportPdfFetch).not.toHaveBeenCalled();
     });
 
     it('reports an existing PDF as available without a reason or attempts', async () => {
@@ -313,6 +325,7 @@ describe('schedulePdfFetchTask failure telemetry', () => {
         expect(payload).toMatchObject({ attachmentStatus: 'available', attachmentKey: '1-EXISTING' });
         expect(payload.failureReason).toBeUndefined();
         expect(payload.attempts).toBeUndefined();
+        expect(payload.pdfDiagnostics).toBeUndefined();
         expect(mocks.fetchPdfAttachment).not.toHaveBeenCalled();
     });
 
@@ -393,6 +406,19 @@ describe("schedulePdfFetchTask: the user's library", () => {
 });
 
 describe('completed automatic PDF retrievals', () => {
+    it.each(['trash', 'profile'])('withholds diagnostics after a mid-fetch change to the %s', async change => {
+        mocks.fetchPdfAttachment.mockImplementation(async (_item, _sources, _signal, _check, diagnostics) => {
+            diagnostics.recordSourceAttempt('doi', 'doi.org', { status: 403 });
+            if (change === 'trash') Zotero.Items.get = () => ({ deleted: true, isRegularItem: () => true });
+            else Zotero.Users.getCurrentUserID = () => 2;
+            return { attachment: null };
+        });
+        const event = await runTask({ actionId: 'a' });
+        expect(event.attachmentStatus).toBe('failed');
+        expect(event.pdfDiagnostics).toBeUndefined();
+        expect(mocks.reportPdfFetch).not.toHaveBeenCalled();
+    });
+
     it('reports a late library success without sending the institution to the tool', async () => {
         let name = 'Example University';
         item.libraryID = 1;
@@ -420,7 +446,15 @@ describe('completed automatic PDF retrievals', () => {
             library_outcome: 'ok', library_method: 'saml', library_name: 'Example University',
         });
         expect(JSON.stringify(report)).not.toMatch(/private|https:|bytes|New University/);
-        expect(JSON.stringify(oldEvent)).not.toMatch(/University|saml/);
+        expect(oldEvent.pdfDiagnostics).toEqual({
+            attempts: [
+                { access_method: 'doi', host: 'doi.org', outcome: 'not_found', status: 404 },
+                { access_method: 'library', outcome: 'ok' },
+            ],
+            elapsed_ms: expect.any(Number), access_method: 'library',
+        });
+        expect(JSON.stringify(oldEvent)).not.toMatch(/University|saml|private|publisher.org/);
+        expect(JSON.stringify(report)).not.toMatch(/attempts|elapsed_ms|diagnostics/);
     });
 
     it('reports an automatic EPUB as saved with the same child key as the attachment event', async () => {
