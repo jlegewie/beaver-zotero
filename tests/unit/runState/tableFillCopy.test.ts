@@ -106,11 +106,12 @@ describe("table fill copy", () => {
         expect([formatCredits(9.2), formatCredits(0.05), formatCredits(6), formatCredits(0.30000000000000004)]).toEqual(["9.2", "0.05", "6", "0.3"]);
     });
 
-    it("states the price in one sentence", () => {
-        expect(pricingSentence({ document: 0.2, title_abstract: 0.05 })).toBe(
-            "Filling costs 0.2 credits per item, charged as each item is filled. Items that can't be read are free.",
+    it("shows each applicable rate and separates the fill from chat, including failed items", () => {
+        expect(pricingSentence(plan())).toBe(
+            "Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. Table fills are charged separately from chat. Failed items are free.",
         );
-        expect(pricingSentence({ document: 0.2, title_abstract: 0.05 }, 3)).toMatch(/title and abstract costs 0.05\.$/);
+        expect(pricingSentence(plan({ documents: 0 }))).toContain("Filling costs 0.05 credits per item.");
+        expect(pricingSentence(plan({ documents: 0, title_abstract: 0 }))).not.toContain("per item");
     });
 
     it("lights the button for new and stale work only, plus rows a document would improve", () => {
@@ -240,7 +241,7 @@ describe("table fill copy", () => {
         expect(balanceShortfall(fill, prices, 6, { partial: true, exactPart: () => null })!.part!.rows).toBe(30);
         // Not one item: blocked, with the no-credits text.
         expect(balanceShortfall(fill, prices, 0.1, { partial: true })).toEqual({
-            text: "Filling uses Beaver credits: 0.2 per item. You have 0.1 credits.",
+            text: "Filling costs 0.2 credits per item. You have 0.1 credits.",
             blocked: true,
             affordable: null,
             part: null,
@@ -302,26 +303,26 @@ describe("table fill copy", () => {
 
     it("says why a plan cannot start only when the balance cannot pay for one item", () => {
         // The cheapest item the plan pays for sets the bar: 0.05 for title and abstract.
-        expect(noCreditsText(plan(), 0)).toBe("Filling uses Beaver credits: 0.2 per item. You have 0 credits.");
+        expect(noCreditsText(plan(), 0)).toBe("Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. You have 0 credits.");
         expect(noCreditsText(plan(), 0.04)).not.toBeNull();
         // Short because running fills hold the account's credits: says how much, at most, and that waiting helps.
         expect(noCreditsText(plan(), 0, 1)).toBe(
-            "Filling uses Beaver credits: 0.2 per item. Fills already running may use up to 1 of your 1 credit. Wait for them to finish or add credits.",
+            "Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. Fills already running may use up to 1 of your 1 credit. Wait for them to finish or add credits.",
         );
         expect(noCreditsText(plan(), 0.02, 2.02)).toBe(
-            "Filling uses Beaver credits: 0.2 per item. Fills already running may use up to 2 of your 2.02 credits. Wait for them to finish or add credits.",
+            "Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. Fills already running may use up to 2 of your 2.02 credits. Wait for them to finish or add credits.",
         );
         // A hold below the display precision is rounding residue, not a running fill.
-        expect(noCreditsText(plan(), 0.01, 0.012)).toBe("Filling uses Beaver credits: 0.2 per item. You have 0.01 credits.");
+        expect(noCreditsText(plan(), 0.01, 0.012)).toBe("Filling costs 0.2 credits per full document or 0.05 credits for title and abstract only. You have 0.01 credits.");
         expect(noCreditsText(plan(), 0.05)).toBeNull();
         // Only documents: one costs 0.2.
         expect(noCreditsText(plan({ title_abstract: 0 }), 0.1)).toBe(
-            "Filling uses Beaver credits: 0.2 per item. You have 0.1 credits.",
+            "Filling costs 0.2 credits per item. You have 0.1 credits.",
         );
         expect(noCreditsText(plan({ title_abstract: 0 }), 0.2)).toBeNull();
         // Only title and abstract: priced at theirs.
         expect(noCreditsText(plan({ documents: 0, title_abstract: 3, credits: 0.15 }), 0.01)).toBe(
-            "Filling uses Beaver credits: 0.05 per item. You have 0.01 credits.",
+            "Filling costs 0.05 credits per item. You have 0.01 credits.",
         );
         // Unknown balance, or a plan that costs nothing: never blocked here.
         expect(noCreditsText(plan(), null)).toBeNull();

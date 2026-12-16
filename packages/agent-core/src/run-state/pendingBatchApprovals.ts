@@ -65,21 +65,12 @@ export interface PendingBatchApproval {
     destructiveWarning: string;
     /**
      * What the job costs the user directly, rendered verbatim in its own
-     * block; set only for a run on the user's own API key that is large enough
-     * to warn about, and empty for everyone else — including every run whose
-     * cost the credit chip already quotes.
+     * block when the user's own API provider may charge for the job.
      */
     costWarning: string;
-    /**
-     * Short line about the confirmation limit approving raises, shown beside
-     * the title. Empty when the run has no credit ledger or the user switched
-     * confirmations off, and the chip is then hidden.
-     */
+    /** Server-provided maximum for the question, shown verbatim beside the batch title when present. */
     creditChip: string;
-    /**
-     * The sentence the chip abbreviates, shown on hover; empty under the same
-     * conditions as the chip.
-     */
+    /** Explanation of what the maximum covers, shown on hover. */
     creditTooltip: string;
     /** Coverage mode the card preselects */
     defaultMode: BatchApprovalMode;

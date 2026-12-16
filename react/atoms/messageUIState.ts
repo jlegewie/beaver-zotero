@@ -170,33 +170,6 @@ export const setRunErrorVisibilityAtom = atom(
 );
 
 // ---------------------------------------------------------------------------
-// Input warning dismissal state
-// ---------------------------------------------------------------------------
-
-/**
- * Tracks dismissed high token usage warnings by thread ID.
- * Once dismissed in a thread, the warning stays hidden for that thread's session.
- */
-export const dismissedHighTokenWarningByThreadAtom = atom<Record<string, boolean>>({});
-
-/**
- * Mark the high token usage warning as dismissed for a thread.
- */
-export const dismissHighTokenWarningForThreadAtom = atom(
-    null,
-    (get, set, threadId: string) => {
-        const current = get(dismissedHighTokenWarningByThreadAtom);
-        set(dismissedHighTokenWarningByThreadAtom, { ...current, [threadId]: true });
-    }
-);
-
-/**
- * Transient backend flags from WSRunCompleteEvent, keyed by run ID.
- * These are NOT persisted -- they only live for the current session.
- */
-export const backendHighTokenUsageRunsAtom = atom<Record<string, boolean>>({});
-
-// ---------------------------------------------------------------------------
 // Annotation groups (expanded or not; what is being written is session state)
 // ---------------------------------------------------------------------------
 

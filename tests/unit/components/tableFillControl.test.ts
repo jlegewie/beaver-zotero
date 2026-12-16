@@ -177,7 +177,8 @@ describe('TableFillButton', () => {
         const popover = container.querySelector('[role="dialog"]')!;
         expect(popover.querySelector('.bt-fill-title')?.textContent).toBe('Fill 2 items');
         const cost = popover.querySelector('.bt-fill-cost')!;
-        expect(cost.textContent).toBe('0.4 credits');
+        expect(cost.textContent).toBe('0.4 credits total');
+        expect(popover.textContent).toContain('Filling this part costs up to 0.2 credits.');
         expect(cost.getAttribute('title')).toContain('Filling costs 0.2 credits per item');
         expect(popover.textContent).toContain('2 from PDF');
         // Never filled: no change lines, the heading says what is filled.
@@ -244,8 +245,8 @@ describe('TableFillButton', () => {
         render(React.createElement(TableFillButton, { tableRef: ref, table: spec([row('a'), row('b')]), job: null, improvableRows: new Set<string>() }));
         await act(async () => buttonNamed('Fill 2 rows')!.click());
         const popover = container.querySelector('[role="dialog"]')!;
-        expect(popover.querySelector('.bt-fill-cost')?.textContent).toBe('1.4 credits');
-        expect(popover.textContent).toContain('Filling uses Beaver credits: 0.2 per item. You have 0 credits.');
+        expect(popover.querySelector('.bt-fill-cost')?.textContent).toBe('1.4 credits total');
+        expect(popover.textContent).toContain('Filling costs 0.2 credits per item. You have 0 credits.');
         expect(popover.textContent).toContain('You can still add rows and edit cells by hand.');
         expect(popover.querySelectorAll('.bt-fill-callout')).toHaveLength(1);
         expect(popover.querySelector('.bt-fill-callout')!.getAttribute('role')).toBe('alert');

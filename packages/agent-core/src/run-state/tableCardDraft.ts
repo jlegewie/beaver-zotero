@@ -1042,7 +1042,7 @@ export function costBreakdown(cost: TableCardCost, prices: TableFillPricing | nu
     const each = (price: number | undefined) => (price === undefined ? null : `${formatCredits(price)} each`);
     if (cost.documents) rows.push({ label: 'Full text', papers: plural(cost.documents, 'item'), rate: each(prices?.document) });
     if (cost.title_abstract)
-        rows.push({ label: 'Abstract only', papers: plural(cost.title_abstract, 'item'), rate: each(prices?.title_abstract) });
+        rows.push({ label: 'Title and abstract only', papers: plural(cost.title_abstract, 'item'), rate: each(prices?.title_abstract) });
     if (cost.no_input) rows.push({ label: 'Skipped', papers: plural(cost.no_input, 'item'), rate: 'free' });
     return rows;
 }

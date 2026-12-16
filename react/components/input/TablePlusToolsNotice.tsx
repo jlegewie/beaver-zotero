@@ -64,7 +64,7 @@ const TablePlusToolsNotice: React.FC<TablePlusToolsNoticeProps> = ({ placement }
                         {link('Switch to the Beaver model', () => selectBeaverModel())}
                         {' or '}
                         {link('turn on Plus Tools', turnOnPlusTools)}
-                        {` to fill and edit ${them}.`}
+                        {` to fill and edit ${them}. Table fills are charged separately.`}
                     </>
                 ) : (
                     <>

@@ -62,8 +62,8 @@ const SCOPE_PRIMARY = '184 items';
 const SCOPE_SECONDARY = 'in Computational Social Science and its subcollections';
 const COST_WARNING =
     'This job runs on your own API key and makes many more model requests than a normal chat turn.';
-const CREDIT_CHIP = 'Asks again at 12 credits';
-const CREDIT_TOOLTIP = 'Approving raises this thread’s confirmation limit to 12 credits.';
+const CREDIT_CHIP = 'Up to 12.25 credits';
+const CREDIT_TOOLTIP = 'Includes your question and all batches approved for it. The final charge may be lower.';
 const DECLINE_WITH_INSTRUCTIONS = 'Send instructions';
 
 function approval(overrides: Partial<PendingBatchApproval> = {}): PendingBatchApproval {
