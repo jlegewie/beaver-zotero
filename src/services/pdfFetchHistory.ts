@@ -258,7 +258,10 @@ async function reportImport(target: PdfTarget, actionId: string, result: PdfRetr
         status: result.status, attachment_key: result.attachment_key, access_method: result.access_method,
         failure_reason: result.failure_reason, failure_detail: result.failure_detail,
         library_config_id: result.library_config_id, library_method: result.library_method, library_name: result.library_name,
-        library_outcome: result.library_outcome, library_detail: result.library_detail, library_skipped: result.library_skipped,
+        // The server doesn't accept `sign_in_refused` yet and would refuse the whole report: it stays in local history.
+        library_outcome: result.library_outcome,
+        library_detail: result.library_detail === 'sign_in_refused' ? undefined : result.library_detail,
+        library_skipped: result.library_skipped,
     };
     const inScope = () => currentPdfTarget(target);
     const assertDispatch = () => {

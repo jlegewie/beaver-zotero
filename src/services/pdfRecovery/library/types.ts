@@ -29,8 +29,9 @@ export type LibraryState = 'unknown' | 'live' | 'needs_sign_in';
  * How a sign-in window ended. `not_enabled`: OpenAthens turned the link away
  * (its redirector isn't enabled for the organisation in the link).
  * `return_failed`: the publisher didn't complete the return from the university.
+ * `refused`: the university's sign-in turned the test article's publisher away.
  */
-export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'return_failed' | 'not_enabled' | 'closed' | 'timed_out';
+export type SignInOutcome = 'signed_in' | 'unconfirmed' | 'return_failed' | 'refused' | 'not_enabled' | 'closed' | 'timed_out';
 
 /**
  * Why a library attempt gave no PDF (`failure_reason` on the wire):
@@ -58,6 +59,9 @@ export type LibraryFailure = 'needs_sign_in' | 'sign_in_failed' | 'needs_check' 
  * - `not_set_up`: a university sign-in's direct link stayed with the publisher
  *   (its institution picker, an error page) and never reached the university:
  *   the publisher isn't set up for that sign-in;
+ * - `sign_in_refused`: the university's sign-in turned the publisher away
+ *   before asking the user anything (a federation hub that hasn't connected
+ *   the publisher for the university);
  * - `no_direct_link`: not tried, Beaver has no university sign-in link for the
  *   paper's publisher;
  * - `doi_lookup_failed`: the DOI lookup failed and the link needs its result;
@@ -78,6 +82,7 @@ export type LibraryFailureDetail =
     | 'check_site'
     | 'not_provided'
     | 'not_set_up'
+    | 'sign_in_refused'
     | 'no_direct_link'
     | 'doi_lookup_failed'
     | 'not_article'

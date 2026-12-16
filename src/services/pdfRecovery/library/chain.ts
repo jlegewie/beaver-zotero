@@ -22,6 +22,7 @@
  * A university sign-in (SAML) has no service between the publisher and the
  * university: the publisher's direct link goes straight to the identity
  * provider. Its chain goes `before` → `idp` → `returned` (`samlGateway`).
+ * Its sign-in can also turn the publisher away (`refusedSignIn`).
  *
  * The service is the library link's `LibraryGateway`, which also maps a
  * proxied host back to the publisher's.
@@ -273,6 +274,13 @@ export interface ChainResponse {
     cookies?: { sent: readonly string[]; set: readonly string[] };
 }
 
+/**
+ * Error statuses that don't refuse a sign-in: an authentication challenge
+ * (the browser asks for the password itself), a request timeout, a rate limit
+ * and a gateway that couldn't reach the server are temporary.
+ */
+const NOT_A_REFUSAL = new Set([401, 407, 408, 429, 502, 503, 504]);
+
 /** Most documents a chain may load before it counts as a loop. */
 const MAX_DOCUMENTS = 25;
 /** How often one URL may load before the chain counts as a loop. */
@@ -298,6 +306,19 @@ export class RedirectChain {
     reachedIdp = false;
     /** One URL reached three times from elsewhere, or too many documents: a sign-in loop. */
     looping = false;
+    /** The university's sign-in showed a page (a 2xx document): the user may be signing in. */
+    private signInShown = false;
+    /** The chain came back to the publisher after the university's sign-in. */
+    private returned = false;
+    /**
+     * A university sign-in (SAML) turned the publisher away: the latest
+     * document is one of its sign-on hosts' error documents, before it showed
+     * any page and before the chain came back to the publisher. A bot check
+     * known only by its page title can look the same: the page decides. A federation hub
+     * (SURFconext, WAYF, Feide) does so for a publisher that it, or the
+     * university, hasn't connected; no sign-in follows.
+     */
+    refusedSignIn = false;
     /**
      * The latest document, when it is a page of the EZproxy server's own for a
      * browser that has a session: the server's message about the link (a site
@@ -350,6 +371,7 @@ export class RedirectChain {
     reachedArticle(url = this.last): void {
         if (this.gateway.kind !== 'saml' || this.phase === 'idp') return;
         this.phase = 'returned';
+        this.returned = true;
         const host = url && hostOf(url);
         this.pdfHosts = Object.values(SAML_PUBLISHERS).find((publisher) => host && publisher.articleHost(host))?.pdfHosts ?? [];
     }
@@ -397,6 +419,7 @@ export class RedirectChain {
         }
         this.sessionPage = null;
         this.samlPage = false;
+        this.refusedSignIn = false;
         const host = hostOf(url);
         if (!host) return this.phase;
         this.phase = isTwoFactorHost(host) ? 'idp'
@@ -406,8 +429,11 @@ export class RedirectChain {
         if (this.phase === 'idp') {
             this.reachedIdp = true;
             // A university sign-in may start on a two-factor host (Microsoft, Okta): it entered the sign-in all the same.
-            if (this.gateway.kind === 'saml') this.enteredService = true;
-        }
+            if (this.gateway.kind === 'saml') {
+                this.enteredService = true;
+                this.readSignIn(host, response);
+            }
+        } else if (this.phase === 'returned') this.returned = true;
         return this.phase;
     }
 
@@ -428,6 +454,14 @@ export class RedirectChain {
         if (isOpenAthensHost(host)) return this.phase === 'returned' ? 'returned' : 'service';
         // After the return, the publisher's pages are its own, sign-in or not.
         return this.phase === 'returned' ? 'returned' : 'idp';
+    }
+
+    /** A university sign-in's document: whether it showed a page, or turned the publisher away first. */
+    private readSignIn(host: string, response: ChainResponse): void {
+        const status = response.status ?? 0;
+        if (response.challenged || this.signInShown || this.returned) return;
+        if (status >= 200 && status < 300) this.signInShown = true;
+        else if (status >= 400 && !NOT_A_REFUSAL.has(status) && this.gateway.isServiceHost(host)) this.refusedSignIn = true;
     }
 
     private samlPhase(host: string, response: ChainResponse): ChainPhase {

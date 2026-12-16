@@ -130,6 +130,8 @@ export function lastText(outcome: LibraryItemOutcome, detail: LibraryFailureDeta
             return `${library} doesn't offer this publisher.`;
         case 'not_set_up':
             return `The publisher didn't send Beaver on to ${library}'s sign-in.`;
+        case 'sign_in_refused':
+            return `${library}'s sign-in doesn't accept this publisher.`;
         case 'no_direct_link':
             return `Beaver can't use ${library}'s sign-in at this publisher yet.`;
         case 'doi_lookup_failed':

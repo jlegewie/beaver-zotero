@@ -932,6 +932,100 @@ describe('library attempt through a university sign-in (SAML)', () => {
         });
     });
 
+    describe('a hub federation refusing the publisher', () => {
+        const HUB = 'engine.surfconext.nl';
+        const start = 'https://oup-sp.sams-sigma.com/Shibboleth.sso/Login?entityID=x';
+        /** Runs in the window until the attempt ends or `waitMs` of polling passes: its result, and whether it ended by itself. */
+        async function inWindow(responses: ReturnType<typeof page>[], gateway = samlGateway([HUB]), waitMs = 60_000) {
+            const browser = browserThrough([{ responses, html: '<h1>Error</h1>' }]);
+            const controller = new AbortController();
+            const started = clock;
+            let ended = false;
+            const pending = runLibraryAttempt({ ...browser, attended: true } as any, saml(start, {
+                gateway, doi: '10.1093/x', targetBase: 'oup.com', signal: controller.signal,
+            })).finally(() => { ended = true; });
+            for (let n = 0; n < 2_000 && !ended && clock - started < waitMs; n++) await Promise.resolve();
+            const endedByItself = clock - started < waitMs;
+            controller.abort();
+            return { result: await pending, ended: endedByItself };
+        }
+
+        it('ends at once when the hub answers the hand-off with its error page (SURFconext 400)', async () => {
+            const { result, ended } = await inWindow([
+                page(start, 302),
+                page(`https://${HUB}/authentication/idp/single-sign-on/key:1/abc`, 302),
+                page(`https://${HUB}/authentication/feedback/unknown-preselected-idp?idp-hash=abc`, 400),
+            ]);
+            expect(ended).toBe(true);
+            expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'sign_in_refused', host: null });
+        });
+
+        it('ends at once on a hub that refuses with an empty server error (WAYF 500)', async () => {
+            const { result, ended } = await inWindow([
+                page('https://shibbolethsp.jstor.org/start?entityID=x', 302),
+                page('https://shibbolethsp.jstor.org/Shibboleth.sso/Login?entityID=x', 302),
+                page('https://birk.wayf.dk/birk3/id.ku.dk/nidp/saml2/sso?SAMLRequest=x', 500),
+            ], samlGateway(['birk.wayf.dk']));
+            expect(ended).toBe(true);
+            expect(result).toMatchObject({ status: 'failed', reason: 'no_pdf', detail: 'sign_in_refused' });
+        });
+
+        it('keeps waiting for the user once the sign-in showed a page, whatever the university answers next', async () => {
+            const { result, ended } = await inWindow([
+                page(start, 302),
+                page(`https://${HUB}/login`),
+                page(`https://${HUB}/login/submit`, 500),
+            ]);
+            expect(ended).toBe(false);
+            expect(result).not.toMatchObject({ detail: 'sign_in_refused' });
+        });
+
+        it('keeps waiting while the error page is a bot check known by its title', async () => {
+            checkUntil = clock + 1_000_000;
+            const { ended } = await inWindow([page(start, 302), page(`https://${HUB}/sso`, 403)]);
+            expect(ended).toBe(false);
+        });
+
+        it('waits for the error page itself to show before reading it as a refusal', async () => {
+            const refusal = page(`https://${HUB}/authentication/feedback/unknown-preselected-idp`, 400);
+            const browser = browserThrough([{ responses: [page(start, 302), refusal], html: '' }]);
+            const shown = { spec: `https://${HUB}/authentication/idp/single-sign-on/key:1/abc` };
+            // The response came; the browser still shows the page before it.
+            browser.load.mockImplementationOnce(() => {
+                for (const response of [page(start, 302), refusal]) {
+                    for (const listener of chainListeners) listener(response, { cancel: vi.fn() });
+                    for (const listener of responseListeners) listener(response);
+                }
+                browser.element.currentURI = shown;
+            });
+            const controller = new AbortController();
+            const steps: string[] = [];
+            let ended = false;
+            const pending = runLibraryAttempt({ ...browser, attended: true } as any, saml(start, {
+                gateway: samlGateway([HUB]), signal: controller.signal, onStep: (step: string) => steps.push(step),
+            })).finally(() => { ended = true; });
+            try {
+                for (let n = 0; n < 500 && !ended; n++) await Promise.resolve();
+                expect(ended).toBe(false);
+                // Queued imports aren't ended as needing a sign-in that can't follow.
+                expect(steps).not.toContain('sign_in');
+                browser.element.currentURI = { spec: refusal.url };
+                for (let n = 0; n < 500 && !ended; n++) await Promise.resolve();
+                expect(ended).toBe(true);
+                expect(await pending).toMatchObject({ detail: 'sign_in_refused' });
+            } finally {
+                // A failed expectation must not leave the attempt polling forever.
+                controller.abort();
+                await pending;
+            }
+        });
+
+        it('keeps waiting at an authentication challenge (401)', async () => {
+            const { ended } = await inWindow([page(start, 302), page(`https://${HUB}/sso`, 401)]);
+            expect(ended).toBe(false);
+        });
+    });
+
     it('loads the article after a sign-in that returns to the publisher\'s homepage', async () => {
         const article = 'https://www.cambridge.org/core/product/identifier/S1/type/journal_article';
         const browser = browserThrough([

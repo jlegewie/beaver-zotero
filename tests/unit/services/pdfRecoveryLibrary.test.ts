@@ -1698,6 +1698,77 @@ describe('university sign-in (SAML)', () => {
             expect(chain.signedIn).toBe(true);
         });
 
+        describe('a sign-in that turns the publisher away', () => {
+            type Hop = [string, number];
+            const read = (ssoHosts: string, hops: Hop[]) => {
+                const chain = new RedirectChain(libraryGateway(`saml:${ssoHosts}|urn:example:university`));
+                for (const [url, status] of hops) chain.push(url, { status });
+                return chain;
+            };
+
+            it.each<[string, string, Hop[]]>([
+                ['SURFconext, after a redirect on the hub', 'engine.surfconext.nl', [
+                    ['https://oup-sp.sams-sigma.com/Shibboleth.sso/Login?entityID=x', 302],
+                    ['https://engine.surfconext.nl/authentication/idp/single-sign-on/key:1/abc', 302],
+                    ['https://engine.surfconext.nl/authentication/feedback/unknown-preselected-idp', 400],
+                ]],
+                ['WAYF, with an empty server error', 'birk.wayf.dk', [
+                    ['https://shibbolethsp.jstor.org/start?entityID=x', 302],
+                    ['https://shibbolethsp.jstor.org/Shibboleth.sso/Login?entityID=x', 302],
+                    ['https://birk.wayf.dk/birk3/id.ku.dk/nidp/saml2/sso?SAMLRequest=x', 500],
+                ]],
+                ['Feide, a hub that is the IdP itself', 'idp.feide.no', [
+                    ['https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 302],
+                    ['https://idp.feide.no/simplesaml/saml2/idp/SSOService.php?SAMLRequest=x', 500],
+                ]],
+                ['Microsoft as the sign-on host', 'login.microsoftonline.com', [
+                    ['https://fsso.springer.com/saml/login?idp=x', 302],
+                    ['https://login.microsoftonline.com/x/saml2', 400],
+                ]],
+            ])('reads %s as a refusal', (_name, sso, hops) => {
+                const chain = read(sso, hops);
+                expect(chain.refusedSignIn).toBe(true);
+                expect(chain.phase).toBe('idp');
+                expect(chain.signedIn).toBe(false);
+            });
+
+            it.each<[string, string, Hop[]]>([
+                ['a hub handing on to the university\'s own sign-in (WAYF to Microsoft)', 'birk.wayf.dk', [
+                    ['https://fsso.springer.com/saml/login?idp=x', 302],
+                    ['https://birk.wayf.dk/birk3/id.ku.dk/nidp/saml2/sso?SAMLRequest=x', 302],
+                    ['https://login.microsoftonline.com/x/saml2', 200],
+                ]],
+                ['an error after the sign-in showed its page', 'idp.example.edu', [
+                    ['https://fsso.springer.com/saml/login?idp=x', 302],
+                    ['https://idp.example.edu/login', 200],
+                    ['https://idp.example.edu/login', 500],
+                ]],
+                ['an authentication challenge', 'idp.example.edu', [['https://idp.example.edu/sso', 401]]],
+                ['a temporary outage', 'idp.example.edu', [['https://idp.example.edu/sso', 503]]],
+                ['an error off the sign-on hosts', 'idp.example.edu', [
+                    ['https://idp.example.edu/sso', 302],
+                    ['https://cas.example.edu/login', 500],
+                ]],
+                ['an error on the publisher\'s side', 'idp.example.edu', [
+                    ['https://shibboleth.cambridge.org/Shibboleth.sso/discovery?entityID=x', 500],
+                ]],
+                ['an error once the chain came back to the publisher', 'idp.example.edu', [
+                    ['https://fsso.springer.com/saml/login?idp=x', 302],
+                    ['https://idp.example.edu/sso', 302],
+                    ['https://fsso.springer.com/saml/acs', 302],
+                    ['https://idp.example.edu/sso', 400],
+                ]],
+            ])('doesn\'t read %s as a refusal', (_name, sso, hops) => {
+                expect(read(sso, hops).refusedSignIn).toBe(false);
+            });
+
+            it('doesn\'t read a bot check on the sign-on host as a refusal', () => {
+                const chain = new RedirectChain(libraryGateway(LINK));
+                chain.push(`https://${SSO}/sso`, { status: 403, challenged: true });
+                expect(chain.refusedSignIn).toBe(false);
+            });
+        });
+
         it('knows a publisher page reached without the sign-in', () => {
             const chain = new RedirectChain(libraryGateway(LINK));
             chain.push('https://www.science.org/action/ssostart?idp=x');
@@ -1990,6 +2061,57 @@ describe('university sign-in (SAML)', () => {
             windows[0].end(by);
             expect(await connecting).toBe(by === 'timeout' ? 'timed_out' : 'closed');
             expect(library.snapshot()).toMatchObject({ connected: false, state: 'unknown', activity: null });
+        });
+
+        it('ends Connect at once when the university\'s sign-in turns Springer Nature away', async () => {
+            const { library, deps, windows, setConfig } = setup();
+            setConfig(null);
+            const connecting = library.connect(LINK, 'HU Berlin');
+            await flush();
+            let ended = false;
+            void connecting.then(() => { ended = true; });
+            windows[0].visit(['https://fsso.springer.com/saml/login', [`https://${SSO}/sso`, { status: 302 }], [`https://${SSO}/error`, { status: 400 }]], 1_000);
+            await flush();
+            // Not waiting for a sign-in that can't follow: without the refusal, only the window's closing ends it.
+            if (!ended) windows[0].end('user');
+            expect(await connecting).toBe('refused');
+            expect(deps.config()).toMatchObject({ prefix: LINK, confirmed: false });
+            expect(library.snapshot()).toMatchObject({ connected: false, state: 'unknown', connectOutcome: 'refused', activity: null });
+        });
+
+        it('keeps Connect waiting while an error page on the sign-on host is a bot check', async () => {
+            const { library, windows } = setup();
+            const connecting = library.connect(LINK, 'HU Berlin');
+            await flush();
+            let ended = false;
+            void connecting.then(() => { ended = true; });
+            windows[0].visit(['https://fsso.springer.com/saml/login', [`https://${SSO}/sso`, { status: 403 }]], 1_000);
+            windows[0].state.title = 'Just a moment...';
+            await flush();
+            expect(ended).toBe(false);
+            windows[0].end('user');
+            expect(await connecting).toBe('closed');
+        });
+
+        it('ends a publisher\'s papers untried for the session once the university\'s sign-in turned it away', async () => {
+            const { library, attempts, setConfig } = connected();
+            const refused = async () => ({ status: 'failed' as const, reason: 'no_pdf' as const, host: null, detail: 'sign_in_refused' as const });
+            expect(await library.exclusive(() => library.attemptHere(ref('A'), { ...clickOptions(), doi: WILEY }, refused)))
+                .toMatchObject({ reason: 'no_pdf', detail: 'sign_in_refused' });
+            const browse = vi.fn(refused);
+            // Unattended and in the window alike, and not as a sign-in to ask for.
+            expect(await library.fetch(ref('B'), fetchOptions({ doi: WILEY }))).toMatchObject({ reason: 'no_pdf', detail: 'sign_in_refused' });
+            expect(await library.exclusive(() => library.attemptHere(ref('C'), { ...clickOptions(), doi: WILEY }, browse)))
+                .toMatchObject({ reason: 'no_pdf', detail: 'sign_in_refused' });
+            expect(browse).not.toHaveBeenCalled();
+            expect(attempts).toHaveLength(0);
+            // Another publisher still tries its own.
+            expect((await library.fetch(ref('D'), fetchOptions({ doi: SPRINGER }))).status).toBe('pdf');
+            expect(attempts).toHaveLength(1);
+            // A new connection tries the publisher again.
+            library.disconnect();
+            setConfig({ kind: 'saml', prefix: LINK, name: 'HU Berlin', confirmed: true });
+            expect((await library.fetch(ref('E'), fetchOptions({ doi: WILEY }))).status).toBe('pdf');
         });
 
         it('leaves the sign-in unconfirmed when Springer Nature keeps the window on its own pages', async () => {

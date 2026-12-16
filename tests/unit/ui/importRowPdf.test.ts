@@ -114,6 +114,7 @@ it.each([false, true])('offers another attempt for a DOI lookup failure (sign-in
 it.each([
     ['no_direct_link', 'No university sign-in link'],
     ['not_set_up', 'Publisher didn’t start sign-in'],
+    ['sign_in_refused', 'Sign-in refused publisher'],
 ] as const)('opens the DOI directly for %s', async (detail, label) => {
     const launchURL = vi.fn();
     vi.stubGlobal('Zotero', {
