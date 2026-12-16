@@ -135,6 +135,10 @@
     background: var(--bl-success);
 }
 
+.bl-segment[data-state="checked"] {
+    background: color-mix(in srgb, var(--bl-accent) 35%, var(--bl-track));
+}
+
 .bl-segment[data-state="failed"] {
     background: repeating-linear-gradient(120deg, var(--bl-failed) 0 4px, var(--bl-track) 4px 6px);
 }
@@ -358,13 +362,6 @@
 :root[data-selection="browser"] #pdf-selection p {
     background: var(--bl-bg);
 }
-:root[data-selection="browser"] #pdf-selection p {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    margin: 0;
-    padding: 12px 26px 10px;
-}
 :root[data-selection="browser"] #beaver-library-banner {
     background: var(--bl-bg);
     padding: 0 26px 12px;
@@ -480,11 +477,50 @@
     accent-color: #2765cd;
     flex: none;
 }
-#pdf-selection progress {
-    display: block;
-    width: 100%;
-    margin: 28px 0 10px;
-    accent-color: var(--bl-accent);
+#pdf-selection .skipped, #pdf-selection .current-paper {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+}
+#pdf-selection .skipped {
+    margin: 0;
+    padding-block: 14px;
+    border-bottom: 1px solid var(--bl-border);
+    max-height: none;
+}
+#pdf-selection .skipped strong, #pdf-selection .current-paper strong {
+    flex: none;
+    color: var(--bl-fg);
+}
+/* Reserve the same line between papers and on either side of sign-in. */
+#pdf-selection p.current-paper {
+    flex: none;
+    box-sizing: content-box;
+    height: 1.45em;
+    margin: 0;
+    padding: 12px 26px 10px;
+    overflow: hidden;
+}
+#pdf-selection .current-paper cite {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-style: normal;
+    color: var(--bl-fg);
+}
+#pdf-selection .paper-progress {
+    display: flex;
+    flex: none;
+    gap: clamp(0px, 100% / var(--papers) - 3px, 3px);
+    height: 6px;
+    padding: 0 26px 16px;
+    background: var(--bl-bg);
+}
+#pdf-selection .paper-progress .bl-segment[data-state="current"] {
+    min-width: 5px;
+}
+#pdf-selection .paper-progress:not([hidden]) + section {
+    border-top: none;
 }
 #pdf-selection footer {
     order: 2;
@@ -565,7 +601,8 @@
 @media (max-height: 500px) {
     #pdf-selection header { padding: 12px 16px 0; }
     #pdf-selection p { margin: 8px 16px 12px; }
-    :root[data-selection="browser"] #pdf-selection p { padding: 8px 16px; }
+    #pdf-selection p.current-paper { padding: 8px 16px; }
+    #pdf-selection .paper-progress { padding: 0 16px 10px; }
     :root[data-selection="browser"] #beaver-library-banner { padding: 0 16px 8px; }
     #pdf-selection section { padding-inline: 16px; }
     #pdf-selection footer { padding: 10px 16px; }

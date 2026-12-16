@@ -206,9 +206,10 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
     const waiting = new Map<Paper, PdfFetchHistory>();
     const current = () => !signal.aborted && generation === Zotero.Beaver.account?.getGeneration();
     const institution = () => library.connected() && library.connectionVersion === version;
-    const advance = (paper: Paper, status?: string) => view.advance(paper, done, papers.length, count, !!status, status);
+    const advance = (paper: Paper, status?: string) => view.advance(paper, done, count, !!status, status);
     const finish = (paper: Paper, outcome: string) => {
         paper.outcome = outcome;
+        view.complete(paper, outcome === saved || outcome === attached);
         done++;
         if (outcome === saved) count++;
         if (outcome === attached) waiting.get(paper)?.alreadyAttached();
@@ -241,7 +242,7 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
             else atLimit(paper, history);
         }
         if (!current() || !waiting.size) return;
-        view.waiting(done, papers.length, count);
+        view.waiting(done, count, 'Waiting for your institution…');
         const started = await takeTurn(signal, library.useSelectionPanel, async () => {
             let window: PageWindow | undefined;
             const close = () => library.closeWindow();
@@ -249,11 +250,11 @@ export async function retrieve(papers: Paper[], recovery: InstancePdfRecovery, l
             try {
                 for (const [paper, history] of waiting) {
                     if (!current() || !institution()) break;
+                    advance(paper, 'Checking library access');
                     const skip = await recheck(paper, generation);
                     if (!current() || !institution()) break;
                     if (skip) { finish(paper, skip); continue; }
                     if (atLimit(paper, history)) continue;
-                    advance(paper, 'Checking library access');
                     if (!window && library.kind() !== 'saml' && library.state() !== 'live') {
                         const url = library.signInLink();
                         const login = url ? await library.signInHere(url) : null;
@@ -389,7 +390,7 @@ export async function presentSelection(scope: Selection, library: Access, option
         if (signal.aborted) return;
         const start = (papers: Paper[]) => {
             if (signal.aborted || !papers.length) return;
-            view.working();
+            view.working(papers);
             void options.run(papers, view, signal, generation).catch(() => {
                 Zotero.logError(Error('Could not get selected PDFs'));
                 if (!view.open()) return;

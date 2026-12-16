@@ -10,7 +10,9 @@ export class SelectionView {
     private readonly detail: HTMLElement;
     private readonly body: HTMLElement;
     private readonly footer: HTMLElement;
-    private readonly progress: HTMLProgressElement;
+    private readonly progress: HTMLElement;
+    private readonly segments = new Map<Paper, HTMLElement>();
+    private current?: Paper;
     private readonly count: HTMLElement;
     refreshReview?: () => void;
 
@@ -31,10 +33,13 @@ export class SelectionView {
         this.detail = this.node('p');
         this.body = this.node('section');
         this.footer = this.node('footer');
-        this.progress = this.node('progress');
+        this.progress = this.node('div');
+        this.progress.className = 'paper-progress';
+        this.progress.hidden = true;
+        this.progress.setAttribute('role', 'progressbar');
         this.progress.setAttribute('aria-label', 'Papers finished');
         this.count = this.node('strong');
-        this.root.append(heading, this.detail, this.body, this.footer);
+        this.root.append(heading, this.detail, this.progress, this.body, this.footer);
         this.panel();
     }
 
@@ -128,11 +133,18 @@ export class SelectionView {
         guidance = 'Beaver checks free sources for every selected paper first.', usesLibrary?: (paper: Paper) => boolean) {
         const size = papers.length;
         this.title.textContent = size ? `${size} ${size === 1 ? 'paper needs' : 'papers need'} a PDF` : 'No eligible papers';
+        const skippedCount = [...skipped.values()].reduce((sum, n) => sum + n, 0);
         const reasons = [...skipped].map(([reason, n]) => `${reason} (${n})`).join(' · ');
         this.body.replaceChildren();
+        if (skippedCount) {
+            const summary = this.node('p');
+            summary.className = 'skipped';
+            summary.append(this.node('strong', `${skippedCount} skipped`), this.node('span', reasons));
+            this.body.append(summary);
+        }
         const again = this.button('Check again', retry);
         if (!size) {
-            this.detail.textContent = reasons || 'There are no papers to check.';
+            this.detail.textContent = skippedCount ? '' : 'There are no papers to check.';
             const done = this.button('Done', this.close, true);
             this.footer.replaceChildren(again, done);
             done.focus();
@@ -177,7 +189,6 @@ export class SelectionView {
             boxes.push(box);
             this.body.append(this.row(paper, box));
         }
-        if (reasons) this.body.append(this.node('p', 'Skipped — ' + reasons));
         tools.inert = false;
         this.refreshReview = update;
         update();
@@ -185,40 +196,65 @@ export class SelectionView {
         all.focus();
     }
 
-    working() {
+    working(papers: Paper[]) {
         this.refreshReview = undefined;
-        this.detail.className = '';
+        this.detail.className = 'current-paper';
         this.detail.textContent = '';
         this.title.textContent = 'Waiting for PDF retrieval…';
-        this.progress.removeAttribute('value');
-        this.body.replaceChildren(this.progress);
+        this.body.replaceChildren();
+        this.progress.hidden = papers.length < 2;
+        this.progress.setAttribute('aria-valuemax', String(papers.length));
+        this.progress.style.setProperty('--papers', String(papers.length));
+        for (const paper of papers) {
+            const element = this.node('span');
+            element.className = 'bl-segment';
+            this.segments.set(paper, element);
+            this.progress.append(element);
+        }
+        this.updateProgress(0, 0);
         this.stop = this.button('Stop', this.cancel);
         this.footer.replaceChildren(this.count, this.stop);
         this.stop.focus();
     }
 
-    waiting(done: number, total: number, saved: number) {
+    complete(paper: Paper, added: boolean) {
+        const segment = this.segments.get(paper);
+        if (!segment) return;
+        const state = added ? 'added' : 'failed';
+        if (segment.dataset.state !== state) segment.dataset.state = state;
+    }
+
+    waiting(done: number, saved: number, status: string) {
         this.panel();
-        this.title.textContent = 'Waiting for your institution…';
-        this.updateProgress(done, total, saved);
+        this.title.textContent = status;
+        this.updateProgress(done, saved);
         this.detail.textContent = '';
         this.detail.removeAttribute('title');
     }
 
-    advance(paper: Paper, done: number, total: number, saved: number, browser = false, status = 'Checking free sources') {
+    advance(paper: Paper, done: number, saved: number, browser = false, status = 'Checking free sources') {
         this.title.textContent = status;
-        this.detail.textContent = paper.title;
-        this.detail.title = paper.title;
-        this.updateProgress(done, total, saved);
+        if (this.current !== paper) {
+            this.detail.replaceChildren(this.node('strong', 'Current paper'), this.node('cite', paper.title));
+            this.detail.title = paper.title;
+        }
+        this.updateProgress(done, saved, paper);
         if (browser) this.doc.documentElement.setAttribute('data-selection', 'browser');
         else this.panel();
     }
 
-    private updateProgress(done: number, total: number, saved: number) {
-        this.progress.max = total;
-        if (done) this.progress.value = done;
-        else this.progress.removeAttribute('value');
-        this.count.textContent = `${done} of ${total} finished · ${saved} saved`;
+    private updateProgress(done: number, saved: number, current?: Paper) {
+        // A free search can leave a paper waiting for a second pass through the library.
+        if (this.current !== current) {
+            const previous = this.current && this.segments.get(this.current);
+            if (previous?.dataset.state === 'current') previous.dataset.state = 'checked';
+            const active = current && this.segments.get(current);
+            if (active) active.dataset.state = 'current';
+            this.current = current;
+        }
+        this.count.textContent = `${done} of ${this.segments.size} finished · ${saved} saved`;
+        this.progress.setAttribute('aria-valuenow', String(done));
+        this.progress.setAttribute('aria-valuetext', this.count.textContent);
     }
 
     stopping() {
@@ -228,6 +264,11 @@ export class SelectionView {
 
     results(papers: Paper[], saved: number) {
         this.panel();
+        this.progress.hidden = true;
+        this.progress.replaceChildren();
+        this.segments.clear();
+        this.current = undefined;
+        this.detail.className = '';
         this.title.textContent = papers.length === 1 ? papers[0].outcome! : `${saved} of ${papers.length} PDFs saved`;
         const hints = [];
         if (papers.some(p => p.outcome === 'Daily limit reached')) hints.push('Library requests resume tomorrow.');

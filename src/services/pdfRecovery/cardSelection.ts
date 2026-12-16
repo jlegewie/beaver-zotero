@@ -46,14 +46,20 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
                 update(snapshot) {
                     if (signal.aborted || !view.open()) return;
                     const entries = snapshot.items.filter(item => item.inRun);
+                    let done = 0;
+                    let saved = 0;
+                    for (const item of entries) {
+                        if (item.state !== 'added' && item.state !== 'failed') continue;
+                        done++;
+                        if (item.state === 'added' && outcomes.get(id(item)) === 'Saved') saved++;
+                        view.complete(chosen.get(id(item))!, item.state === 'added');
+                    }
                     const current = entries.find(item => item.state === 'downloading')
                         ?? entries.find(item => item.state === 'waiting' && item.siteHost === snapshot.checking?.host);
-                    if (!current) return;
-                    const saved = entries.filter(item => item.state === 'added' && outcomes.get(id(item)) === 'Saved').length;
-                    const done = entries.filter(item => item.state === 'added' || item.state === 'failed').length;
+                    if (!current) return view.waiting(done, saved, 'Finding PDFs…');
                     const status = current.siteHost === LIBRARY_TARGET_ID ? 'Checking library access'
                         : `Checking ${pdfRecoverySite(current.siteHost)?.name ?? 'the publisher site'}`;
-                    view.advance(chosen.get(id(current))!, done, papers.length, saved, !!snapshot.checking, status);
+                    view.advance(chosen.get(id(current))!, done, saved, !!snapshot.checking, status);
                 },
             });
             if (!view.open()) return;

@@ -38,7 +38,12 @@ const paper = (key: string, fields: Record<string, string> = {}) => ({
 const collection = (members: any[]) => ({ name: 'Reading', libraryID: 1, loadDataType: vi.fn(), getChildItems: () => members });
 const check = () => discover(selectedItems(items), 1, controller.signal);
 const buttons = () => Array.from(document.querySelectorAll('#pdf-selection button')) as HTMLButtonElement[];
-const run = (papers: Paper[], fetch = vi.fn()) => retrieve(papers, fixture, library, fetch, view, controller.signal, 1, library.connected() ? 1 : undefined);
+const run = (papers: Paper[], fetch = vi.fn()) => {
+    view.working(papers);
+    return retrieve(papers, fixture, library, fetch, view, controller.signal, 1, library.connected() ? 1 : undefined);
+};
+const progress = () => Array.from(document.querySelectorAll('.paper-progress .bl-segment'),
+    segment => (segment as HTMLElement).dataset.state ?? 'pending');
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -177,6 +182,48 @@ it('takes a snapshot and keeps batch intent even after deduplication', async () 
     input.splice(0, 2, items[1]);
     expect(source.intent).toBe('batch');
     expect((await discover(source, 1, controller.signal)).papers.map(p => p.itemKey)).toEqual(['A']);
+});
+
+it('summarizes skipped items separately from the papers the user can select', async () => {
+    const found = await check();
+    found.skipped = new Map([['No valid DOI', 9], ['Already attached', 2], ['Unsupported item type', 3]]);
+    await view.review(found, () => null, vi.fn(), vi.fn());
+    expect(document.querySelector('.skipped strong')?.textContent).toBe('14 skipped');
+    expect(document.querySelector('.skipped span')?.textContent)
+        .toBe('No valid DOI (9) · Already attached (2) · Unsupported item type (3)');
+    expect(document.querySelector('footer strong')?.textContent).toBe('3 of 3 selected');
+});
+
+it('keeps every paper in place through the free pass and library fallback, then retires the bar', async () => {
+    const seen: string[][] = [];
+    const labels: string[] = [];
+    const fetch = vi.fn(async () => {
+        seen.push(progress());
+        labels.push(document.querySelector('.current-paper strong')!.textContent!);
+        return { status: 'failed', reason: 'no_pdf' };
+    });
+    mock.download.mockResolvedValueOnce({ attachment: null })
+        .mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
+    await run((await check()).papers, fetch);
+    expect(seen).toEqual([['current', 'added', 'checked'], ['failed', 'added', 'current']]);
+    expect(labels).toEqual(['Current paper', 'Current paper']);
+    expect(document.querySelector<HTMLElement>('[role="progressbar"]')?.hidden).toBe(true);
+    expect(document.querySelector('.current-paper')).toBeNull();
+});
+
+it('advances the title and count before a slow library recheck', async () => {
+    const { papers } = await check();
+    const get = Zotero.Items.getByLibraryAndKeyAsync;
+    const snapshots: unknown[] = [];
+    const fetch = vi.fn(async () => ({ status: 'added', downloaded: true }));
+    Zotero.Items.getByLibraryAndKeyAsync = async (libraryId, key) => {
+        if (fetch.mock.calls.length === 1 && key === 'B') {
+            snapshots.push([document.querySelector('cite')?.textContent, progress(), document.querySelector('footer strong')?.textContent]);
+        }
+        return get(libraryId, key);
+    };
+    await run(papers, fetch);
+    expect(snapshots).toEqual([['B', ['added', 'current', 'checked'], '1 of 3 finished · 1 saved']]);
 });
 
 it('preselects every paper and updates the warning, count and action at the limit and at zero selected', async () => {
@@ -675,8 +722,11 @@ it('runs an explicit single card request directly and skips sign-in when the las
 
 it('keeps earlier saves and a committed in-flight attachment when the user stops an import batch', async () => {
     const { service, refs, fetchLibrary } = cardFixture();
+    let active: unknown;
     fetchLibrary.mockResolvedValueOnce({ status: 'added', attachmentKey: 'FILE1', downloaded: true })
         .mockImplementationOnce(async (_item, signal) => {
+            active = [progress(), document.querySelector('cite')?.textContent,
+                document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')];
             buttons().at(-1)!.click();
             expect(signal.aborted).toBe(true);
             return { status: 'added', attachmentKey: 'FILE2', downloaded: true };
@@ -687,6 +737,7 @@ it('keeps earlier saves and a committed in-flight attachment when the user stops
     expect(service.job('card')?.phase).toBe('cancelled');
     expect(document.querySelector('summary')?.textContent).toBe('1 cancelled');
     expect(fetchLibrary).toHaveBeenCalledTimes(2);
+    expect(active).toEqual([['added', 'current', 'pending'], 'B', '1']);
 });
 
 it('keeps URL-only publisher candidates without counting them against the library allowance', async () => {
