@@ -33,11 +33,9 @@ export interface ShowFeatureTipOptions {
 /**
  * Shows a tip if the moment is right, and records that it was shown.
  *
- * A tip is shown once, never while another popup of either kind is up, and
- * never within the gap of the previous tip, the release notes, or the welcome
- * card (unless the tip `skipsWelcomeGap`) — the user is being told one thing
- * at a time. Returns whether it was shown; the trigger uses that to stop
- * asking.
+ * Show once, without stacking on another popup. Most tips also wait after
+ * other tips, release notes and the welcome card. Immediate feedback can
+ * skip that wait. Return whether the trigger can stop asking.
  */
 export const showFeatureTipAtom = atom(
     null,
@@ -51,7 +49,7 @@ export const showFeatureTipAtom = atom(
             if (isFeatureTipDeferred(state, tipId, Date.now())) return false;
             const otherShownAt = [getPref('versionUpdatePopupShownAt')];
             if (!definition.skipsWelcomeGap) otherShownAt.push(getPref('onboardingWelcomeShownAt'));
-            if (isWithinFeatureTipGap(state, Date.now(), otherShownAt)) {
+            if (!definition.skipsTipGap && isWithinFeatureTipGap(state, Date.now(), otherShownAt)) {
                 logger(`showFeatureTipAtom: Holding "${tipId}" (another tip was shown recently)`);
                 return false;
             }

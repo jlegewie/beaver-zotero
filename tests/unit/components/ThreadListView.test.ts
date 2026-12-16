@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
     user: {},
     drafts: {},
     draftIds: {},
+    deleted: {},
+    setDeleted: vi.fn(),
     records: [] as any[],
     openDraft: vi.fn(),
     current: null as string | null,
@@ -30,14 +32,17 @@ vi.mock('jotai', () => ({
         if (atom === mocks.draftIds) return new Set(mocks.records.map(r => r.threadId));
         return atom === mocks.views ? new Map() : null;
     },
-    useSetAtom: (atom: unknown) => atom === mocks.listOpen ? mocks.setListOpen : vi.fn(),
+    useSetAtom: (atom: unknown) => atom === mocks.listOpen ? mocks.setListOpen : atom === mocks.deleted ? mocks.setDeleted : vi.fn(),
     useStore: () => ({ get: () => mocks.current, set: mocks.openDraft }),
 }));
 vi.mock('../../../react/atoms/ui', () => ({ isThreadListViewAtom: mocks.listOpen, threadListFilterAtom: {}, threadListResultKindAtom: {}, showAllThreadInstancesAtom: {} }));
 vi.mock('../../../react/atoms/threads', () => ({ currentThreadIdAtom: {}, newThreadAtom: {} }));
-vi.mock('../../../react/atoms/threadList', () => ({ chatDraftsAtom: mocks.drafts, draftThreadIdsAtom: mocks.draftIds, threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
+vi.mock('../../../react/atoms/threadList', () => ({ chatDraftsAtom: mocks.drafts, deletedDraftsAtom: mocks.deleted, draftThreadIdsAtom: mocks.draftIds, threadViewsAtom: mocks.views, threadViewKey: () => 'key' }));
 vi.mock('../../../react/atoms/auth', () => ({ userAtom: mocks.user }));
 vi.mock('../../../react/atoms/profile', () => ({ searchableLibraryIdsAtom: {} }));
+vi.mock('../../../src/utils/zoteroDataLoading', () => ({
+    loadItemDisplayData: async ([item]: any[]) => { item.loaded = true; },
+}));
 vi.mock('../../../react/atoms/runActivity', () => ({
     useThreadRowMarks: () => ({ status: null, unseen: undefined, words: [] }),
 }));
@@ -112,6 +117,27 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMocks(); });
 
 describe('the sidebar chat list', () => {
+    it('labels a textless draft with the first available source after loading its display data', async () => {
+        const item = {
+            loaded: false,
+            getDisplayTitle() {
+                if (!this.loaded) throw new Error('Item data not loaded');
+                return 'Forest ecology';
+            },
+        };
+        const lookup = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(item);
+        vi.stubGlobal('Zotero', { ...Zotero, Items: { getByLibraryAndKeyAsync: lookup } });
+        try {
+            const items = ['missing', 'available'].map(key => ({ key, libraryId: 1 }));
+            mocks.records = [{ id: 'new', threadId: null, message: { content: '', items, collections: [], views: [] } }];
+            mocks.history = makeHistory({ pinned: [], groups: [] });
+            await act(async () => { root.render(React.createElement(ThreadListView)); });
+            expect(container.querySelector('.history-row-main')?.textContent).toBe('Forest ecology');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('shows first messages above pinned chats and marks a reply without showing its text', async () => {
         const first = { id: 'new', threadId: null, message: { content: 'Compare\ntwo sources' } };
         mocks.records = [
@@ -123,6 +149,10 @@ describe('the sidebar chat list', () => {
         render();
         const buttons = container.querySelectorAll<HTMLButtonElement>('.history-row-main');
         expect([...buttons].map(b => b.textContent)).toEqual(['Compare two sources', 'Reading listnow']);
+        const group = container.querySelector('section[aria-label="New chat drafts"]')!;
+        expect(group.querySelectorAll('.thread-draft-icon')).toHaveLength(1);
+        expect(group.querySelector('.thread-group-header .thread-draft-icon')).not.toBeNull();
+        expect(buttons[1].querySelector('.thread-draft-icon')).not.toBeNull();
         expect(buttons[1].getAttribute('aria-label')).toContain('Draft reply');
         await act(async () => buttons[0].click());
         expect(mocks.openDraft).toHaveBeenCalledWith(expect.anything(), { resumeDraft: first });
@@ -142,17 +172,13 @@ describe('the sidebar chat list', () => {
         const first = { id: 'new', userId: 'user', windowId: 'main', threadId: null, message: { content: 'A question' } };
         mocks.records = [first];
         mocks.history = makeHistory({ pinned: [], groups: [] });
-        const remove = vi.fn(() => true);
-        const save = vi.fn();
-        (Zotero as any).Beaver = { drafts: { remove, save } };
+        const discard = vi.fn(() => ({ record: first }));
+        (Zotero as any).Beaver = { drafts: { discard } };
         render();
         expect(container.textContent).not.toContain('No chats yet');
         act(() => container.querySelector<HTMLButtonElement>('[aria-label="Delete draft: A question"]')!.click());
-        expect(remove).toHaveBeenCalledWith(first);
-        mocks.records = [];
-        render();
-        act(() => container.querySelector<HTMLButtonElement>('.draft-deleted button')!.click());
-        expect(save).toHaveBeenCalledWith('user', 'main', null, first.message);
+        expect(discard).toHaveBeenCalledWith(first);
+        expect(mocks.setDeleted.mock.calls[0][0]([])).toEqual([{ record: first }]);
         expect(mocks.openDraft).not.toHaveBeenCalled();
         expect(mocks.history.deleteThread).not.toHaveBeenCalled();
     });

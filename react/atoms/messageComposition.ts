@@ -368,6 +368,7 @@ export const hasComposerDraftAtom = atom(get => {
 export const clearComposerAtom = atom(
     null,
     (get, set) => {
+        set(removePopupMessageAtom, 'draft-sources');
         set(currentMessageContentAtom, '');
         set(readerActionContextAtom, null);
         set(currentMessagePillsAtom, []);

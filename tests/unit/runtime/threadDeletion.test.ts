@@ -72,6 +72,17 @@ describe('deleting a chat from a window', () => {
         expect(deleteThread).toHaveBeenCalledWith('thread-1', 'window-1', expect.any(Number));
     });
 
+    it('mentions both the response and saved replies before deleting a marked chat', async () => {
+        const { storedChatDraftsAtom } = await import('../../../react/atoms/threadList');
+        store.set(storedChatDraftsAtom, [{ threadId: 'thread-1' } as any]);
+        store.set(runActivityAtom, [{ threadId: 'thread-1', sessionId: 's1', awaiting: null, startedAt: 1 }]);
+        confirm.mockReturnValue(1);
+        await confirmAndDeleteThread('thread-1', win);
+        expect(confirm.mock.calls[0][0].text).toContain('stop the response and discard its draft replies');
+        expect(deleteThread).not.toHaveBeenCalled();
+        store.set(storedChatDraftsAtom, []);
+    });
+
     it('asks as before for a chat with nothing going', async () => {
         store.set(runActivityAtom, [{ threadId: 'thread-2', sessionId: 's2', awaiting: null, startedAt: 1 }]);
 

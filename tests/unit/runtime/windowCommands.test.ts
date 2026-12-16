@@ -16,7 +16,7 @@ const stopFollowing = vi.hoisted(() => vi.fn());
 vi.mock('../../../react/atoms/unsentMessages', () => ({ stopFollowingMessageBox: stopFollowing }));
 import { windowCommands } from '../../../react/runtime/windowCommands';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { currentMessageContentAtom } from '../../../react/atoms/messageComposition';
+import { currentMessageContentAtom, pendingAttachmentTokensAtom, composerResetTokenAtom } from '../../../react/atoms/messageComposition';
 
 beforeEach(() => {
     state.store = createStore();
@@ -26,12 +26,6 @@ beforeEach(() => {
     (Zotero as any).Prompt = { confirm: state.confirm };
     state.store.set(currentThreadIdAtom, 'current');
     state.store.set(currentMessageContentAtom, 'unsent draft');
-});
-it('does not replace a draft when its owner cancels', async () => {
-    state.confirm.mockReturnValue(1);
-    expect(await windowCommands['open-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
-    expect(state.load).not.toHaveBeenCalled();
-    expect(state.store.get(currentMessageContentAtom)).toBe('unsent draft');
 });
 it('preserves the draft when loading fails', async () => {
     state.load.mockResolvedValue(false);
@@ -91,6 +85,18 @@ it('rejects navigation during destination loading', async () => {
 });
 
 describe('a notification click that opens a chat in a main window', () => {
+    it('keeps an unfinished upload in place and allows the switch once it finishes', async () => {
+        state.store.set(currentMessageContentAtom, '');
+        const token = state.store.get(composerResetTokenAtom);
+        state.store.set(pendingAttachmentTokensAtom, [token]);
+        expect(await windowCommands['show-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
+        expect(state.load).not.toHaveBeenCalled();
+        expect(state.alert).toHaveBeenCalledOnce();
+        expect(state.store.get(pendingAttachmentTokensAtom)).toEqual([token]);
+        state.store.set(pendingAttachmentTokensAtom, []);
+        expect(await windowCommands['show-chat']({ threadId: 'requested' })).toMatchObject({ ok: true });
+    });
+
     it('ignores an alert dispatched for a previous account before revealing or prompting', async () => {
         expect(await windowCommands['show-chat']({ threadId: 'requested', generation: -1 })).toEqual({ ok: false, canceled: true });
         expect(state.focus).not.toHaveBeenCalled();
@@ -98,19 +104,10 @@ describe('a notification click that opens a chat in a main window', () => {
         expect(state.load).not.toHaveBeenCalled();
     });
 
-    it('asks before replacing a draft written for the chat shown, and keeps it when the user cancels', async () => {
-        state.confirm.mockReturnValue(1);
-        expect(await windowCommands['show-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
-        expect(state.confirm).toHaveBeenCalledOnce();
-        expect(state.confirm.mock.calls[0][0].text).toBe('Save the draft in the Beaver sidebar and open this chat?');
-        expect(state.load).not.toHaveBeenCalled();
-        expect(stopFollowing).not.toHaveBeenCalled();
-        expect(state.store.get(currentMessageContentAtom)).toBe('unsent draft');
-    });
-
-    it('opens the chat once the user agrees to save the draft and switch', async () => {
+    it('uses the guarded switch without a second confirmation', async () => {
         expect(await windowCommands['show-chat']({ threadId: 'requested' })).toMatchObject({ ok: true });
         expect(state.load).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'requested', preserveDraft: false }));
+        expect(state.confirm).not.toHaveBeenCalled();
         expect(stopFollowing).not.toHaveBeenCalled();
     });
 
@@ -131,17 +128,7 @@ describe('a notification click that opens a chat in a main window', () => {
         expect(state.load).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'requested', preserveDraft: false }));
     });
 
-    it('replaces nothing when the user edits the draft while it asks', async () => {
-        state.confirm.mockImplementation(() => {
-            state.store.set(currentMessageContentAtom, 'typed on');
-            return 0;
-        });
-        expect(await windowCommands['show-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
-        expect(state.load).not.toHaveBeenCalled();
-        expect(state.store.get(currentMessageContentAtom)).toBe('typed on');
-    });
-
-    it('opens a closed sidebar without touching its draft, then asks as for an open one', async () => {
+    it('opens a closed sidebar without touching its draft, when the load fails', async () => {
         const { eventManager } = await import('../../../react/events/eventManager');
         const { currentMessageItemsAtom } = await import('../../../react/atoms/messageComposition');
         // Opening the sidebar empties the message box's attachments unless told to keep the draft.
@@ -149,10 +136,10 @@ describe('a notification click that opens a chat in a main window', () => {
             if (name === 'toggleChat' && !detail?.keepDraft) state.store.set(currentMessageItemsAtom, []);
         }) as any);
         state.store.set(currentMessageItemsAtom, [{ libraryID: 1, key: 'ITEM0001' }] as any);
-        state.confirm.mockReturnValue(1);
+        state.load.mockResolvedValue(false);
         expect(await windowCommands['show-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
         expect(eventManager.dispatch).toHaveBeenCalledWith('toggleChat', expect.objectContaining({ forceOpen: true, keepDraft: true }));
-        expect(state.confirm).toHaveBeenCalledOnce();
+        expect(state.confirm).not.toHaveBeenCalled();
         expect(state.store.get(currentMessageContentAtom)).toBe('unsent draft');
         expect(state.store.get(currentMessageItemsAtom)).toHaveLength(1);
     });

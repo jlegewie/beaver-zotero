@@ -1392,6 +1392,28 @@ describe('local chat drafts', () => {
         onTestFinished(() => drafts.flush());
     });
 
+    it('introduces drafts once across replies and first messages, only after a successful save', async () => {
+        const prefs = new Map();
+        vi.mocked(Zotero.Prefs.get).mockImplementation(key => prefs.get(key));
+        vi.mocked(Zotero.Prefs.set).mockImplementation((key, value) => { prefs.set(key, value); });
+        onTestFinished(() => {
+            vi.mocked(Zotero.Prefs.get).mockReset();
+            vi.mocked(Zotero.Prefs.set).mockReset();
+        });
+        const leave = async (content: string) => {
+            store.set(currentMessageContentAtom, content);
+            await store.set(newThreadAtom, { skipAutoPopulate: true });
+            await Zotero.Beaver.drafts.flush();
+            return store.get(popupMessagesAtom).map(message => message.id);
+        };
+        vi.mocked(IOUtils.writeUTF8).mockRejectedValueOnce(new Error('disk full'));
+        expect(await leave('Reply')).toEqual([]);
+        expect(await leave('First message')).toEqual(['feature-tip:chat-drafts']);
+        store.set(popupMessagesAtom, []);
+        await open('t');
+        expect(await leave('Another reply')).toEqual([]);
+    });
+
     it('parks a reply only on a successful switch, then restores it once with its pills', async () => {
         const { currentMessagePillsAtom } = await import('../../../react/atoms/messageComposition');
         const pills = [{ commandName: 'outline', actionId: 'a' }];
@@ -1412,6 +1434,51 @@ describe('local chat drafts', () => {
         await open('other');
         await open('t');
         expect(store.get(currentMessageContentAtom)).toBe('');
+    });
+
+    it('keeps a visible reader passage with the original document, but never saves a highlight by itself', async () => {
+        const { isProfileLoadedAtom, localZoteroLibrariesAtom } = await import('../../../react/atoms/profile');
+        const { currentReaderAttachmentAtom, readerTextSelectionAtom, stagedReaderActionContextAtom } =
+            await import('../../../react/atoms/messageComposition');
+        const before = { loaded: store.get(isProfileLoadedAtom), libraries: store.get(localZoteroLibrariesAtom), items: Zotero.Items };
+        const item = { id: 77, libraryID: 1, key: 'SOURCE01' } as any;
+        const passage = { text: 'The reference code is pinecone 371.', page: 2 };
+        store.set(isProfileLoadedAtom, true);
+        store.set(localZoteroLibrariesAtom, [{ library_id: 1 }] as any);
+        Zotero.Items = { ...Zotero.Items, getByLibraryAndKeyAsync: vi.fn().mockResolvedValue(item) } as any;
+        onTestFinished(() => {
+            store.set(isProfileLoadedAtom, before.loaded);
+            store.set(localZoteroLibrariesAtom, before.libraries);
+            store.set(currentReaderAttachmentAtom, null);
+            store.set(readerTextSelectionAtom, null);
+            Zotero.Items = before.items;
+        });
+        store.set(currentReaderAttachmentAtom, item);
+        store.set(readerTextSelectionAtom, passage);
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        expect(Zotero.Beaver.drafts.list('user-1')).toHaveLength(0);
+        store.set(currentMessageContentAtom, 'Explain this');
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        const [record] = Zotero.Beaver.drafts.list('user-1');
+        store.set(currentReaderAttachmentAtom, { id: 78, libraryID: 1, key: 'SOURCE02' } as any);
+        store.set(readerTextSelectionAtom, { text: 'Another passage', page: 1 });
+        await store.set(newThreadAtom, { resumeDraft: record });
+        expect(store.get(stagedReaderActionContextAtom)).toMatchObject({ item, selection: passage });
+        expect(store.get(currentMessageItemsAtom)).toEqual([item]);
+    });
+
+    it('warns about missing files and unavailable items while recovering the text', async () => {
+        store.set(currentMessageContentAtom, 'Read the paper');
+        store.set(currentMessageItemsAtom, [{ libraryID: 99, key: 'MISSING1' }] as any);
+        store.set(currentMessageExternalFilesAtom, [{ extKey: 'missing-file' }] as any);
+        await open('other');
+        await open('t');
+        expect(store.get(currentMessageContentAtom)).toBe('Read the paper');
+        expect(store.get(currentMessageItemsAtom)).toEqual([]);
+        expect(store.get(currentMessageExternalFilesAtom)).toEqual([]);
+        expect(store.get(popupMessagesAtom)).toContainEqual(expect.objectContaining({ id: 'draft-sources', type: 'warning' }));
+        await store.set(newThreadAtom, { skipAutoPopulate: true });
+        expect(store.get(popupMessagesAtom).map(p => p.id)).not.toContain('draft-sources');
     });
 
     it('associates a follow-up with the first turn even when the server names it after navigation', async () => {

@@ -42,11 +42,12 @@ it('keeps drafts in memory without overwriting an unreadable profile file', asyn
     vi.mocked(IOUtils.readUTF8).mockRejectedValueOnce(new Error('unreadable'));
     const drafts = new ChatDrafts();
     await drafts.load();
+    expect(drafts.storageError).toBe('read');
     drafts.save('user', 'sidebar', null, message('Question'));
     await drafts.flush();
     expect(drafts.list('user')).toHaveLength(1);
     expect(IOUtils.writeUTF8).not.toHaveBeenCalled();
-    expect(Zotero.Beaver.runtime.publish).toHaveBeenCalledWith('notification:popup', expect.objectContaining({ type: 'warning' }));
+    expect(drafts.storageError).toBe('read');
 });
 
 it('follows the first turn to its assigned chat and rescues a reply after a remote deletion', async () => {
@@ -75,6 +76,60 @@ it('moves malformed JSON aside so the next draft can still be saved', async () =
         await drafts.flush();
         expect(move).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/\.corrupt$/), { noOverwrite: true });
         expect(IOUtils.writeUTF8).toHaveBeenCalledOnce();
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
+it('keeps a failed write visible until a subsequent change persists the whole list', async () => {
+    const drafts = new ChatDrafts();
+    vi.mocked(IOUtils.writeUTF8).mockRejectedValueOnce(new Error('disk full'));
+    drafts.save('one', 'sidebar', null, message('First'));
+    await drafts.flush();
+    expect(drafts.storageError).toBe('write');
+    drafts.save('one', 'sidebar', null, message('Second'));
+    await drafts.flush();
+    expect(drafts.storageError).toBeNull();
+    expect(JSON.parse(vi.mocked(IOUtils.writeUTF8).mock.calls.at(-1)![1])).toEqual(drafts.list('one'));
+});
+
+it('undoes adjacent deletions in place even when navigation saved another draft', async () => {
+    const drafts = new ChatDrafts();
+    const save = (text: string) => drafts.save('one', 'sidebar', null, message(text));
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(save);
+    const batch = [drafts.discard(c)!, drafts.discard(b)!];
+    expect(drafts.discard(c)).toBeUndefined();
+    const e = save('e');
+    drafts.undo(batch);
+    expect(drafts.list('one')).toEqual([e, d, c, b, a]);
+    const removed = drafts.discard(d)!;
+    drafts.remove(c);
+    drafts.undo([removed]);
+    expect(drafts.list('one')).toEqual([e, d, b, a]);
+    await drafts.flush();
+});
+
+it('backs up damaged entries and keeps the readable drafts available', async () => {
+    const copy = vi.fn();
+    vi.stubGlobal('IOUtils', { ...IOUtils, copy });
+    try {
+        const valid = { id: '1', threadId: null, userId: 'one', windowId: 'a', message: message('Good') };
+        const damaged = { ...valid, id: '2', message: { ...message('Bad'), collections: [null] } };
+        const badLabel = { ...valid, id: '3', message: { ...message(''), views: [{ name: { broken: true } }] } };
+        vi.mocked(IOUtils.exists).mockResolvedValueOnce(true);
+        vi.mocked(IOUtils.readUTF8).mockResolvedValueOnce(JSON.stringify([damaged, badLabel, valid]));
+        const drafts = new ChatDrafts();
+        await drafts.load();
+        expect(drafts.storageError).toBe('damaged');
+        expect(copy).toHaveBeenCalledOnce();
+        expect(drafts.list('one')).toEqual([valid]);
+        vi.mocked(IOUtils.writeUTF8).mockRejectedValueOnce(new Error('disk full'));
+        drafts.save('one', 'sidebar', null, message('First'));
+        await drafts.flush();
+        expect(drafts.storageError).toBe('write');
+        drafts.save('one', 'sidebar', null, message('Next'));
+        await drafts.flush();
+        expect(drafts.storageError).toBe('damaged');
     } finally {
         vi.unstubAllGlobals();
     }

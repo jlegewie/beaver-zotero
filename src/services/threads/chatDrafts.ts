@@ -11,6 +11,13 @@ export interface ChatDraft {
     message: UnsentDraft;
 }
 
+export interface DeletedDraft {
+    record: ChatDraft;
+    older: Set<string>;
+}
+
+export type DraftStorageError = 'read' | 'write' | 'damaged';
+
 function isDraft(value: ChatDraft): boolean {
     const message = value?.message;
     return !!value && typeof value.id === 'string' && typeof value.windowId === 'string' && typeof value.userId === 'string'
@@ -18,6 +25,11 @@ function isDraft(value: ChatDraft): boolean {
         && typeof message?.content === 'string'
         && [message.items, message.pills, message.collections, message.automaticCollections,
             message.automaticItemKeys, message.views, message.files, message.fileKeys].every(Array.isArray)
+        && [message.collections, message.automaticCollections, message.views]
+            .every(entries => entries.every(entry => typeof entry?.name === 'string'))
+        && message.pills.every(entry => !!entry && typeof entry === 'object')
+        && (!message.readerAction || (Number.isInteger(message.readerAction.item?.libraryId)
+            && typeof message.readerAction.item?.key === 'string'))
         && message.files.length === 0 && message.fileKeys?.every(key => typeof key === 'string') === true
         && message.items.every(item => Number.isInteger(item?.libraryId) && typeof item.key === 'string');
 }
@@ -30,7 +42,12 @@ function isDraft(value: ChatDraft): boolean {
 export class ChatDrafts {
     private records: ChatDraft[] = [];
     private pending = Promise.resolve();
-    private readable = true;
+    private loadError: 'read' | 'damaged' | null = null;
+    private writeFailed = false;
+
+    get storageError(): DraftStorageError | null {
+        return this.writeFailed ? 'write' : this.loadError;
+    }
 
     private get path(): string {
         return PathUtils.join(Zotero.Profile.dir, 'beaver-chat-drafts.json');
@@ -44,13 +61,19 @@ export class ChatDrafts {
                 const stored = JSON.parse(text);
                 if (!Array.isArray(stored)) throw new Error('Invalid draft file');
                 this.records = stored.filter(isDraft);
+                if (this.records.length !== stored.length) this.loadError = 'damaged';
             } catch {
                 // Keep the original for recovery, and let later drafts save normally.
-                await IOUtils.move(this.path, this.path + '.' + Date.now() + '.corrupt', { noOverwrite: true });
+                this.loadError = 'damaged';
+            }
+            if (this.loadError === 'damaged') {
+                const backup = this.path + '.' + Date.now() + '.corrupt';
+                if (this.records.length) await IOUtils.copy(this.path, backup, { noOverwrite: true });
+                else await IOUtils.move(this.path, backup, { noOverwrite: true });
             }
         } catch {
             // Do not overwrite an unreadable file with an empty list.
-            this.readable = false;
+            this.loadError = 'read';
         }
     }
 
@@ -58,11 +81,34 @@ export class ChatDrafts {
         return this.records.filter(record => record.userId === userId);
     }
 
-    save(userId: string, windowId: string, threadId: string | null, message: UnsentDraft): void {
+    save(userId: string, windowId: string, threadId: string | null, message: UnsentDraft): ChatDraft {
         // Copy plain data into the plugin realm. File records can contain
         // local paths and are resolved again by key when the draft opens.
         const copy = JSON.parse(JSON.stringify(message));
-        this.records.unshift({ id: crypto.randomUUID(), userId, windowId, threadId, message: copy });
+        const record = { id: crypto.randomUUID(), userId, windowId, threadId, message: copy };
+        this.records.unshift(record);
+        this.changed();
+        return record;
+    }
+
+    discard(record: ChatDraft): DeletedDraft | undefined {
+        const index = this.records.indexOf(record);
+        if (record.threadId !== null || index < 0) return;
+        // The next row may itself be opened before Undo.
+        const older = new Set(this.records.slice(index + 1)
+            .filter(r => r.userId === record.userId && !r.threadId).map(r => r.id));
+        this.records.splice(index, 1);
+        this.changed();
+        return { record, older };
+    }
+
+    /** Reverse deletion order so adjacent rows find their original neighbors. */
+    undo(deleted: DeletedDraft[]): void {
+        for (const { record, older } of [...deleted].reverse()) {
+            if (this.records.some(r => r.id === record.id)) continue;
+            const index = this.records.findIndex(r => older.has(r.id));
+            this.records.splice(index < 0 ? this.records.length : index, 0, record);
+        }
         this.changed();
     }
 
@@ -101,21 +147,22 @@ export class ChatDrafts {
 
     private changed(): void {
         this.pending = this.pending.then(async () => {
-            if (!this.readable) return this.warn();
-            const path = this.path;
-            if (this.records.length) {
-                await IOUtils.writeUTF8(path, JSON.stringify(this.records), { tmpPath: path + '.tmp' });
-            } else {
-                await IOUtils.remove(path, { ignoreAbsent: true });
+            if (this.loadError === 'read') return;
+            const failedBefore = this.writeFailed;
+            try {
+                const path = this.path;
+                if (this.records.length) {
+                    await IOUtils.writeUTF8(path, JSON.stringify(this.records), { tmpPath: path + '.tmp' });
+                } else {
+                    await IOUtils.remove(path, { ignoreAbsent: true });
+                }
+                this.writeFailed = false;
+            } catch {
+                this.writeFailed = true;
             }
-        }).catch(() => this.warn());
+            if (failedBefore !== this.writeFailed) Zotero.Beaver.runtime?.publish(DRAFTS_CHANGED, undefined);
+        });
         Zotero.Beaver.runtime?.publish(DRAFTS_CHANGED, undefined);
     }
 
-    private warn(): void {
-        Zotero.Beaver.runtime?.publish('notification:popup', {
-            id: 'draft-storage', type: 'warning', title: 'Couldn’t update local drafts',
-            text: 'Copy important drafts before quitting Zotero. Recent changes may not be saved.', expire: true,
-        });
-    }
 }

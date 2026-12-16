@@ -10,7 +10,6 @@ import {
 import {
     addItemToCurrentMessageItemsAtom,
     composerDraftAtom,
-    hasComposerDraftAtom,
 } from "../atoms/messageComposition";
 import { loadThreadAtom } from "../atoms/threads";
 import { threadNavigationSeqAtom } from "../atoms/threadNavigation";
@@ -41,10 +40,7 @@ interface OpenChatRequest {
 /**
  * Open the persisted chat `threadId` in this window's chat view (with
  * `reveal`, open the sidebar first). Opening the same chat keeps the draft;
- * switching away from a user-written draft asks first (automatic
- * selection attachments are not a draft). Nothing is replaced if the window
- * navigates, or, for another chat, if the user edits the draft, while it asks
- * or loads.
+ * switching chats saves it only if the guarded load succeeds.
  */
 async function openChat(request: OpenChatRequest, reveal: boolean) {
     if (!request.threadId) throw new Error("A persisted chat is required");
@@ -62,6 +58,13 @@ async function openChat(request: OpenChatRequest, reveal: boolean) {
     const navigation = store.get(threadNavigationSeqAtom);
     const destination = store.get(currentThreadIdAtom);
     const sameChat = destination === request.threadId;
+    const draft = store.get(composerDraftAtom);
+    // An unfinished upload or insertion can't be saved with the rest of the draft.
+    if (!sameChat && (draft.pendingPills.length || draft.pendingAttachments.includes(draft.resetToken))) {
+        win.focus();
+        win.alert('Wait for the attachment or insertion to finish, then open the chat again.');
+        return { ok: false, canceled: true };
+    }
     let draftEdited = false;
     const unsubscribe = store.sub(composerDraftAtom, () => {
         draftEdited = true;
@@ -76,28 +79,9 @@ async function openChat(request: OpenChatRequest, reveal: boolean) {
 
         win.focus();
         store.set(isThreadListViewAtom, false);
-        // Let the thread view replace the list and reveal the composer before the native prompt.
         await waitForSurface(win, 0);
-        if (!current()) return { ok: false, canceled: true };
-        eventManager.dispatch("focusInput", {});
         if (!canCommit()) return { ok: false, canceled: true };
-        if (!sameChat && store.get(hasComposerDraftAtom)) {
-            // The composer focus handler defers focus until its surface has mounted.
-            await waitForSurface(win, 75);
-            if (!canCommit()) return { ok: false, canceled: true };
-            const choice = Zotero.Prompt.confirm({
-                window: win,
-                title: "Open chat",
-                text: win.__beaverRuntime?.kind === "standalone"
-                    ? "Save the draft in the Beaver window and open this chat?"
-                    : "Save the draft in the Beaver sidebar and open this chat?",
-                button0: "Save draft and open",
-                button1: "Cancel",
-                defaultButton: 1,
-            });
-            if (choice !== 0) return { ok: false, canceled: true };
-            if (!canCommit()) return { ok: false, canceled: true };
-        }
+        eventManager.dispatch("focusInput", {});
         // Never stops a response: the window views the opened chat's session.
         if (reveal && sameChat) return { ok: true, activeRunId: store.get(activeRunAtom)?.id ?? null };
         const loaded = await store.set(loadThreadAtom, {

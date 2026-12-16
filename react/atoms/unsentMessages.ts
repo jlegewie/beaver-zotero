@@ -5,6 +5,7 @@
  */
 
 import { atom } from 'jotai';
+import { lookupItem, lookupFile } from '../utils/draftSources';
 import type { CollectionReference } from '@beaver/agent-core/types/zotero';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
@@ -56,14 +57,6 @@ export function toUnsentDraft(draft: ComposerDraft): UnsentDraft {
     };
 }
 
-async function lookupItem(ref: UnsentItemRef): Promise<Zotero.Item | null> {
-    try {
-        return (await Zotero.Items.getByLibraryAndKeyAsync(ref.libraryId, ref.key)) || null;
-    } catch {
-        return null;
-    }
-}
-
 export const UNSENT_NOTICE_PREFIX = 'unsent-message:';
 
 /** Id of the "Message not sent" notice for a chat's kept message (null: a new chat). */
@@ -81,14 +74,6 @@ export function isUnsentNoticeOf(noticeId: string, kept: { threadId: string | nu
     return kept.threadId !== null || kept.windowId === null || kept.windowId === windowId;
 }
 
-async function lookupFile(extKey: string): Promise<ExternalFileRecord | null> {
-    try {
-        return (await Zotero.Beaver?.db?.getExternalFileByKey(extKey)) ?? null;
-    } catch {
-        return null;
-    }
-}
-
 /** A draft with its Zotero items and external files resolved; deleted ones are left out. */
 export interface HydratedDraft {
     draft: UnsentDraft;
@@ -97,9 +82,12 @@ export interface HydratedDraft {
 }
 
 export async function hydrateDraft(draft: UnsentDraft): Promise<HydratedDraft> {
+    const sources = draft.items.map(lookupItem);
+    const reader = draft.readerAction?.item;
+    const index = reader ? draft.items.findIndex(ref => itemKey(ref) === itemKey(reader)) : -1;
     const [items, readerItem, files] = await Promise.all([
-        Promise.all(draft.items.map(lookupItem)),
-        draft.readerAction ? lookupItem(draft.readerAction.item) : Promise.resolve(null),
+        Promise.all(sources),
+        reader ? sources[index] ?? lookupItem(reader) : null,
         Promise.all((draft.fileKeys ?? []).map(lookupFile)),
     ]);
     const found = files.filter((file): file is ExternalFileRecord => !!file);

@@ -13,6 +13,7 @@ vi.mock('../../../src/utils/prefs', () => ({
 }));
 vi.mock('../../../react/constants/featureTips', () => ({
     FEATURE_TIPS: {
+        'chat-drafts': { id: 'chat-drafts', inPanel: true, skipsTipGap: true },
         'run-status-popup': { id: 'run-status-popup', title: 'T', text: 't', icon: () => null, inPanel: true },
         'preferred-language': { id: 'preferred-language', title: 'T', text: 't', icon: () => null, inPanel: true, skipsWelcomeGap: true },
     },
@@ -35,6 +36,16 @@ beforeEach(() => {
 });
 
 describe('showFeatureTipAtom', () => {
+    it('gives immediate draft feedback after a recent tip without covering it or repeating', () => {
+        expect(store.set(showFeatureTipAtom, 'run-status-popup')).toBe(true);
+        expect(store.set(showFeatureTipAtom, 'chat-drafts')).toBe(false);
+        store.set(dismissFeatureTipAtom, 'run-status-popup');
+        expect(store.set(showFeatureTipAtom, 'chat-drafts')).toBe(true);
+        expect(inPanel()).toEqual(['feature-tip:chat-drafts']);
+        store.set(dismissFeatureTipAtom, 'chat-drafts');
+        expect(createStore().set(showFeatureTipAtom, 'chat-drafts')).toBe(false);
+    });
+
     it('postpones the quick prompt release tip for seven days without marking it seen', () => {
         vi.useFakeTimers();
         const now = Date.UTC(2026, 8, 9);

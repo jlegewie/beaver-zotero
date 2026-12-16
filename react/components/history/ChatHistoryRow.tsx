@@ -12,6 +12,7 @@ import { formatCompactTime } from '../../utils/formatCompactTime';
 import { formatTimeAgo } from '../../utils/formatTimeAgo';
 import { highlightMatch } from '../../utils/highlightMatch';
 import ThreadRowMark from '../ThreadRowMark';
+import DraftIcon from '../icons/DraftIcon';
 import { DeleteIcon, EditIcon, PinIcon, PinOffIcon } from '../icons/icons';
 import {
     copyChatLinkMenuItem,
@@ -124,11 +125,7 @@ const ChatHistoryRow: React.FC<ChatHistoryRowProps> = ({
                 <>
                     {hasDraft && (
                         <Tooltip content="Draft reply" singleLine anchorDisplay="inline-flex">
-                            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                                strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="thread-draft-icon" aria-hidden="true">
-                                <path d="M8 2H3.5A1.5 1.5 0 0 0 2 3.5v9A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V8" />
-                                <path d="m6 10 .6-2.6 5.8-5.8a1.4 1.4 0 0 1 2 2L8.6 9.4Z" />
-                            </svg>
+                            <DraftIcon className="thread-draft-icon" />
                         </Tooltip>
                     )}
                     <ThreadRowMark status={status} unseen={unseen} />
