@@ -368,6 +368,7 @@ function libraryReason(paper: PdfRecoveryPaper): string {
     }
     switch (attempt?.detail) {
         case 'no_direct_link': return 'No university sign-in link';
+        case 'sign_in_refused': return 'Sign-in refused publisher';
         case 'not_provided': return 'Library link failed';
         case 'no_pdf_link': return 'No PDF link found';
         case 'not_article': return 'Article not found';

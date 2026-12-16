@@ -22,7 +22,8 @@
  * at the university, so once a publisher gave a PDF this session, unattended
  * attempts there open the article itself, in the publisher's own session, and
  * start the sign-in only when that gives no PDF. A publisher that isn't set up for the sign-in, or
- * one Beaver has no direct link for, ends its papers at once, untried.
+ * one Beaver has no direct link for, ends its papers at once, untried. So does, for the session,
+ * a publisher the university's sign-in turned away.
  *
  * Only the chosen method syncs. Sign-in confirmation and cookies stay local.
  */
@@ -114,13 +115,15 @@ export function isLibraryTestArticle(url: string): boolean {
 
 /** Connect waits for the test article after the university hand-off. PDF access is a separate question. */
 function samlSignInOutcome(window: LibraryWindowHandle, chain: RedirectChain, quiet: number): SignInOutcome | null {
-    if (quiet < SIGNED_IN_QUIET_MS || chain.phase === 'idp') return null;
+    if (quiet < SIGNED_IN_QUIET_MS || (chain.phase === 'idp' && !chain.refusedSignIn)) return null;
     const response = window.lastResponse();
     if (!response || response.file || (response.status >= 300 && response.status < 400)) return null;
     // A response can arrive while the previous page is still visible.
     const location = window.location();
     const page = response.url.split(/[?#]/)[0];
     if (page !== location.split(/[?#]/)[0] || isCheckPage(response, location, window.title())) return null;
+    // The university's sign-in turned the test article's publisher away: no sign-in follows.
+    if (chain.refusedSignIn) return 'refused';
     if (chain.signedIn && isLibraryTestArticle(page)) return 'signed_in';
     // A successful intermediate page may need the user to review consent.
     if (chain.reachedIdp) return response.status >= 400 ? 'return_failed' : null;
@@ -231,6 +234,8 @@ export class LibraryAccess {
     /** Paper → publisher session whose success clears this paper's sign-in prompt. */
     private signInPapers = new Map<string, string>();
     private notSetUp = new Set<string>();
+    /** University sign-in: publishers (`site`) the university's sign-in turned away this session. */
+    private refusedSites = new Set<string>();
     /** University sign-in: publishers that gave a PDF this session, whose own session serves their articles. */
     private publisherSessions = new Set<string>();
     /** The library's window, while one is open. */
@@ -638,6 +643,7 @@ export class LibraryAccess {
         this.signInSites.clear();
         this.signInPapers.clear();
         this.notSetUp.clear();
+        this.refusedSites.clear();
         this.publisherSessions.clear();
         this.active?.abort();
     }
@@ -678,8 +684,9 @@ export class LibraryAccess {
      * once its publisher (`targetBase`) is known: that publisher's check
      * stopped an unattended attempt this session. Once its link is known
      * (`link`; null when the library has none for it): a university sign-in
-     * has no direct link for its publisher, or (unattended) a previous
-     * attempt there stalled or reached the university's sign-in.
+     * has no direct link for its publisher, or turned it away this session,
+     * or (unattended) a previous attempt there stalled or reached the
+     * university's sign-in.
      */
     private refusal(
         options: LibraryFetchOptions,
@@ -691,6 +698,8 @@ export class LibraryAccess {
         if (link === null) {
             return { status: 'failed', reason: 'no_pdf', host: null, detail: targetBase === undefined ? 'doi_lookup_failed' : 'no_direct_link' };
         }
+        // The university's sign-in turned this publisher away: it does so again, in the window too.
+        if (link?.site && this.refusedSites.has(link.site)) return { status: 'failed', reason: 'no_pdf', host: null, detail: 'sign_in_refused' };
         // An earlier hand-off may have stalled. Let the user try this paper in the window.
         if (hidden && link?.site && this.notSetUp.has(link.site)) return { status: 'failed', reason: 'needs_check', host: null, detail: 'not_set_up' };
         const signingIn = this.signInHolds.size > 0 || this.samlSignInActive();
@@ -864,6 +873,7 @@ export class LibraryAccess {
                 if (link.site) this.signInSites.add(publisher);
                 else this.setState('needs_sign_in');
             }
+            if (result.detail === 'sign_in_refused' && link.site) this.refusedSites.add(link.site);
             if (result.detail === 'not_set_up' && link.site) {
                 this.notSetUp.add(link.site);
                 if (hidden) return { ...result, reason: 'needs_check' };

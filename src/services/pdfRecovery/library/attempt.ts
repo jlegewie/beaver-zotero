@@ -24,7 +24,9 @@
  * A university sign-in's direct link that stays on the publisher's pages without
  * ever reaching the university (the publisher's own institution picker, an
  * error page) means the publisher isn't set up for that university's sign-in
- * (`not_set_up`). A publisher whose sign-in returns to its homepage has the
+ * (`not_set_up`). One whose university turns the publisher away, with an error
+ * page on its sign-on host, ends at once (`sign_in_refused`): no sign-in
+ * follows. A publisher whose sign-in returns to its homepage has the
  * article loaded after it (`next`).
  *
  * A failed attempt says why in `detail`, for diagnostics.
@@ -289,8 +291,14 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
                 if (checkSince !== null) step('opening', { host: gateway.publisherHost(host) });
                 checkSince = null;
                 const quiet = Math.min(now - since, now - responseAt);
+                // The university turned the publisher away, once its error page shows, stayed up and isn't a
+                // check. Only in the window: unattended, no request reaches the university's sign-on hosts.
+                if (chain.refusedSignIn && (lastResponse as PageResponse | null)?.url === location && quiet >= SETTLE_MS) {
+                    return failed('no_pdf', location, 'sign_in_refused');
+                }
                 // A SAML hand-off can return automatically. Only a settled sign-in should release queued imports.
-                if (attended && gateway.kind === 'saml' && chain.phase === 'idp' && host && quiet >= SETTLE_MS) step('sign_in');
+                // Not while a refusal waits for its page to show: no sign-in follows it.
+                if (attended && gateway.kind === 'saml' && chain.phase === 'idp' && !chain.refusedSignIn && host && quiet >= SETTLE_MS) step('sign_in');
                 const transit = !host || isTransitPage(location) || !!(lastResponse as PageResponse | null)?.file;
                 // A hand-off that stays put may be the publisher's consent page (Atypon's `saml2post`),
                 // and a page of OpenAthens's its message that the library doesn't give access.

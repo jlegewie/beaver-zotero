@@ -304,6 +304,19 @@ it('preserves a free failure and a separate skipped route even when the local wr
     });
 });
 
+it('keeps a sign-in refusal in local history but leaves it out of the server report', async () => {
+    const history = manual();
+    const step = history.library({ kind: () => 'saml', name: () => 'UvA' } as any);
+    step.hooks.onRequest();
+    step.record({ status: 'failed', reason: 'no_pdf', detail: 'sign_in_refused', host: null });
+    history.finish(false);
+    expect(mocks.local.mock.calls[0][1]).toMatchObject({ library_outcome: 'no_pdf', library_detail: 'sign_in_refused' });
+    await vi.waitFor(() => expect(mocks.report).toHaveBeenCalled());
+    const [report] = mocks.report.mock.calls[0];
+    expect(report).toMatchObject({ library_outcome: 'no_pdf', failure_reason: 'no_pdf' });
+    expect(report.library_detail).toBeUndefined();
+});
+
 it('keeps the settled route ahead of later skips and cancellations, without borrowing their details', () => {
     const history = new PdfFetchHistory(paper, 'manual', 1);
     const step = (name: string) => history.library({ kind: () => 'saml', name: () => name } as any);
