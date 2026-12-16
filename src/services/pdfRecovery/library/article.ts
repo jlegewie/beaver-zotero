@@ -108,18 +108,20 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 
 /**
  * An Atypon platform's file links to the paper (`/doi/<kind>/<doi>`), in page
- * order, as the files' own links (`?download=true`); a reader is swapped for `pdf`.
+ * order. SAGE and INFORMS can supply their own download parameters. A
+ * reader is swapped for `pdf` with the download flag.
  */
-function atyponLinks(page: SitePage, kinds: string): string[] {
+function atyponLinks(page: SitePage, kinds: string, fileHost: string | null): string[] {
     if (!page.doi) return [];
     // The DOI in the link's own path, not in a query or fragment that names another link.
-    const pattern = new RegExp(`href\\s*=\\s*["']([^"'?#]*/doi/(${kinds})/${escapeRegExp(page.doi)})(?:[?#][^"']*)?["']`, 'gi');
+    const pattern = new RegExp(`href\\s*=\\s*["']([^"'?#]*/doi/(${kinds})/${escapeRegExp(page.doi)})(\\?[^"'#]*)?(?:#[^"']*)?["']`, 'gi');
     const links: string[] = [];
     for (const match of page.html.matchAll(pattern)) {
         try {
             const kind = match[2].toLowerCase() === 'pdfdirect' ? 'pdfdirect' : 'pdf';
             const url = new URL(match[1].replace(/\/doi\/[a-z]+\//i, `/doi/${kind}/`), page.url);
-            url.search = '?download=true';
+            if (fileHost && url.hostname !== fileHost && new URL(overHttps(url.href, page.url)).origin !== new URL(page.url).origin) continue;
+            url.search = fileHost && /^(pdf|pdfdirect)$/i.test(match[2]) ? match[3]?.replace(/&amp;/g, '&') ?? '' : '?download=true';
             links.push(url.href);
         } catch { /* not a link */ }
     }
@@ -143,19 +145,42 @@ const ADDRESS_PDF_LINKS: ReadonlyArray<{ host: string; path: RegExp; file(id: st
     { host: 'muse.jhu.edu', path: /^\/(?:pub\/\d+\/)?article\/(\d+)\/?$/, file: (id) => `/article/${id}/pdf` },
 ];
 
-/** ScienceDirect's file link: its address is in the page's state, not a link. */
-function scienceDirectPdfLink(page: SitePage, url: URL): string | null {
-    const download = /"pdfDownload":\{[^{}]*"urlMetadata":\{"queryParams":\{"md5":"([0-9a-f]+)","pid":"([^"]+)"\},"pii":"([A-Z0-9]+)","pdfExtension":"(\/[a-z]+)","path":"([a-z/]+)"/i.exec(page.html);
-    if (!download) return null;
-    const [, md5, pid, pii, extension, path] = download;
-    return `${url.origin}/${path}/${pii}${extension}?md5=${md5}&pid=${encodeURIComponent(pid)}`;
+/** PII in a ScienceDirect article or file address. */
+function scienceDirectPii(url: string): string | undefined {
+    return /^\/science\/article\/(?:abs\/)?pii\/([a-z0-9]+)(?:\/|$)/i.exec(new URL(url).pathname)?.[1].toUpperCase();
 }
 
-/** The publisher's own file link for the page: ScienceDirect's, or one from `ADDRESS_PDF_LINKS`. */
+/** Read ScienceDirect's download metadata only for the article on screen. */
+function scienceDirectPdfLink(page: SitePage, pii: string): string | null {
+    const url = new URL(page.url);
+    const path = `/science/article/pii/${pii}/pdfft`;
+    // The state can be embedded in JavaScript. Decode just the metadata and its query parameters.
+    const metadata = /"pdfDownload"\s*:\s*\{[^{}]*"urlMetadata"\s*:\s*(\{(?:[^{}]|\{[^{}]*\})*\})/g;
+    for (const [, json] of page.html.matchAll(metadata)) {
+        try {
+            const data = JSON.parse(json);
+            if (data.pii?.toUpperCase() !== pii || data.path !== 'science/article/pii' || data.pdfExtension !== '/pdfft') continue;
+            const { md5, pid } = data.queryParams ?? {};
+            if (typeof md5 === 'string' && /^[0-9a-f]+$/i.test(md5) && typeof pid === 'string' && pid) {
+                return `${url.origin}${path}?md5=${md5}&pid=${encodeURIComponent(pid)}`;
+            }
+        } catch { /* malformed download metadata */ }
+    }
+    // Some pages render the download as a link instead.
+    for (const [, href] of page.html.matchAll(/<a\b[^>]*?\shref\s*=\s*["']([^"']*\/pdfft[^"']*)["']/gi)) {
+        try {
+            const link = new URL(href.replace(/&amp;/g, '&'), url);
+            if (link.pathname.toLowerCase() !== path.toLowerCase()) continue;
+            if (link.origin === url.origin || link.origin === 'https://www.sciencedirect.com') return url.origin + path + link.search;
+        } catch { /* not a link */ }
+    }
+    return null;
+}
+
+/** The publisher's own file link from `ADDRESS_PDF_LINKS`. */
 function sitePdfLink(page: SitePage, publisher: string | null): string | null {
     try {
         const url = new URL(page.url);
-        if (publisher === 'www.sciencedirect.com') return scienceDirectPdfLink(page, url);
         const rule = ADDRESS_PDF_LINKS.find((entry) => entry.host === publisher);
         const id = rule?.path.exec(url.pathname)?.[1];
         return rule && id ? `${url.origin}${rule.file(id)}` : null;
@@ -241,15 +266,26 @@ function throughProxy(link: string, pageUrl: string, publisher: string | null): 
  */
 export function libraryPdfLinks(page: SitePage, gateway: LibraryGateway): string[] {
     const publisher = gateway.publisherHost(hostOf(page.url));
+    const fileHost = publisher === 'journals.sagepub.com' || publisher === 'pubsonline.informs.org' ? publisher : null;
+    const pii = publisher === 'www.sciencedirect.com' || publisher === 'sciencedirect.com' ? scienceDirectPii(page.url) : undefined;
+    const citation = citationPdfUrl(page);
+    const citedPii = pii && citation && scienceDirectPii(citation);
     const links = [
         pdfRecoverySite(publisher)?.pdfLink?.(page),
-        sitePdfLink(page, publisher),
-        citationPdfUrl(page),
-        ...atyponLinks(page, 'pdf|pdfdirect|epdf'),
+        pii ? scienceDirectPdfLink(page, pii) : sitePdfLink(page, publisher),
+        citedPii && citedPii !== pii ? null : citation,
+        ...atyponLinks(page, 'pdf|pdfdirect|epdf', fileHost),
         ...platformPdfLinks(page),
-        ...atyponLinks(page, 'reader'),
+        ...atyponLinks(page, 'reader', fileHost),
     ].filter((link): link is string => !!link).map((link) => throughProxy(overHttps(link, page.url), page.url, publisher));
-    return [...new Set(links)].slice(0, MAX_PDF_LINKS);
+    const unique = new Set(links);
+    // A bare file link and the download link derived from its reader name the same file.
+    if (fileHost) {
+        for (const link of unique) {
+            if (!link.includes('?')) unique.delete(`${link}?download=true`);
+        }
+    }
+    return [...unique].slice(0, MAX_PDF_LINKS);
 }
 
 /**

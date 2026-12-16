@@ -48,6 +48,8 @@ import { baseDomain, hostOf, isTwoFactorHost, OPENATHENS_SIGN_IN_HOST, RedirectC
 const SETTLE_MS = 3_000;
 /** How long a check may stay up in an attempt that asks nothing of the user before it counts as one it can't pass. */
 const CHECK_TIMEOUT_MS = 10_000;
+/** Give a ScienceDirect check a minute in the window without using the whole sign-in timeout. */
+const SCIENCEDIRECT_CHECK_MS = 60_000;
 /** Longest the PDF link may go without answering, or a file without new data. */
 const ANSWER_TIMEOUT_MS = 10_000;
 /** How long a page that loaded instead of the PDF may still lead to it. */
@@ -207,6 +209,17 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         return options.targetBase && baseDomain(host) === options.targetBase ? options.targetBase : null;
     };
     const responseStatus = () => lastResponse && lastResponse.status >= 100 ? { httpStatus: lastResponse.status } : {};
+    const stopStalledScienceDirectCheck = (location: string, elapsed: number): boolean => {
+        if (!attended || elapsed < SCIENCEDIRECT_CHECK_MS) return false;
+        const raw = hostOf(location);
+        if (!raw || gateway.isServiceHost(raw)) return false;
+        // SAML recognises the asset host only for file delivery after the article.
+        const host = gateway.publisherHost(raw) ?? raw;
+        if (host !== 'www.sciencedirect.com' && host !== 'sciencedirect.com' && !(article && host === 'pdf.sciencedirectassets.com')) return false;
+        // Stop the check from forwarding to a file during the next paper's turn.
+        browser.load('about:blank');
+        return true;
+    };
     const failed = (
         reason: Extract<LibraryAttemptResult, { status: 'failed' }>['reason'],
         location = '',
@@ -285,7 +298,9 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             if (isCheckPage(lastResponse, location, current.title)) {
                 checkSince ??= now;
                 step('check', { host: gateway.publisherHost(host) });
-                if (!attended && now - checkSince > CHECK_TIMEOUT_MS) return failed('needs_check', location, 'check_not_cleared');
+                if ((!attended && now - checkSince > CHECK_TIMEOUT_MS) || stopStalledScienceDirectCheck(location, now - checkSince)) {
+                    return failed('needs_check', location, 'check_not_cleared');
+                }
             } else {
                 // The check cleared: the page goes on loading.
                 if (checkSince !== null) step('opening', { host: gateway.publisherHost(host) });
@@ -356,6 +371,7 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
         answeredAt = linkAt;
         /** The page that asks the user to confirm first, while the user does (in the window): its response and the document read. */
         let confirming: { response: PageResponse; document: unknown } | null = null;
+        let checkSince: number | null = null;
         openPdfLink(browser.element, link, article);
         for (;;) {
             await systemDelay(POLL_MS);
@@ -391,12 +407,16 @@ export async function runLibraryAttempt(browser: SiteBrowser, options: LibraryAt
             if (response?.file || !response || responseAt < linkAt) continue;
             if (isCheckPage(response, current.location, current.title)) {
                 step('check', { host });
-                if (!attended) return failed('needs_check', current.location, 'check_on_pdf_link');
+                checkSince ??= now;
+                if (!attended || stopStalledScienceDirectCheck(current.location, now - checkSince)) {
+                    return failed('needs_check', current.location, 'check_on_pdf_link');
+                }
                 // The user passes it in the window, and the PDF follows.
                 answeredAt = now;
                 continue;
             }
             // Not (or no longer) a check: the link's own answer, unless it went back through the sign-in.
+            checkSince = null;
             if (chain.phase !== 'service' && chain.phase !== 'idp') step('pdf', { host, link: { index, count } });
             if (now - responseAt > PAGE_INSTEAD_GRACE_MS) {
                 // A page that asks the user to confirm before the file comes (a publisher's terms of use).

@@ -114,6 +114,9 @@ describe('library link', () => {
         expect(libraryArticleLink(PREFIX, '10.1016/j.cell.2026.04.025', target)).toBe(`${PREFIX}${encodeURIComponent(article)}`);
         expect(libraryArticleLink('https://ezproxy.example.edu/login?url=', '10.1016/j.cell.2026.04.025', target))
             .toBe(`https://ezproxy.example.edu/login?url=${article}`);
+        for (const address of [target + '?via=ihub', article.replace('/pii/', '/abs/pii/')]) {
+            expect(libraryArticleLink(PREFIX, '10.1016/x', address)).toBe(PREFIX + encodeURIComponent(article));
+        }
         // Any other resolver address, or none, keeps the DOI link.
         expect(libraryArticleLink(PREFIX, '10.1016/x', 'https://linkinghub.elsevier.com/retrieve/articleSelectSinglePerm?pii=S1'))
             .toBe(`${PREFIX}https%3A%2F%2Fdoi.org%2F10.1016%2Fx`);
@@ -584,6 +587,18 @@ describe('article page', () => {
         expect(libraryPdfLinks(page(`https://journals.sagepub.com/doi/${DOI}`, html), OA)[0]).toBe(`https://journals.sagepub.com/doi/pdf/${DOI}?download=true`);
     });
 
+    it.each(['journals.sagepub.com', 'pubsonline.informs.org'])('keeps the file links supplied by %s on the library proxy', (host) => {
+        const origin = `https://${host.replaceAll('.', '-')}.ezproxy.lib.example.edu`;
+        const html = `<a href="${origin.replace('https:', 'http:')}/doi/pdf/${DOI}">PDF</a>
+            <a href="/doi/reader/${DOI}">Reader</a>
+            <a href="https://${host}/doi/pdfdirect/${DOI}?a=1&amp;b=2#page=1">Download</a>
+            <a href="https://other.org/doi/reader/${DOI}">Another site</a>
+            <a href="/doi/pdf/10.1000/other">Other paper</a>`;
+        expect(libraryPdfLinks(page(`${origin}/doi/${DOI}`, html), ezproxyGateway('ezproxy.lib.example.edu'))).toEqual([
+            `${origin}/doi/pdf/${DOI}`, `${origin}/doi/pdfdirect/${DOI}?a=1&b=2`,
+        ]);
+    });
+
     it('lists the page\'s PDF links in order, at most three, without repeats, and no other "PDF" links', () => {
         const html = [
             '<meta name="citation_pdf_url" content="/content/a.pdf">',
@@ -628,6 +643,21 @@ describe('article page', () => {
             .toBe('https://www-sciencedirect-com.ezproxy.lib.example.edu/science/article/pii/S0049089X06000135/pdfft?md5=aa87bd&pid=1-s2.0-S0049089X06000135-main.pdf');
         // A page without it has no file link of its own.
         expect(libraryPdfLinks(page('https://www.sciencedirect.com/science/article/pii/S1', '<p>Abstract</p>'), OA)).toEqual([]);
+    });
+
+    it("reads reordered ScienceDirect metadata or a rendered link for the same PII only", () => {
+        const origin = 'https://www-sciencedirect-com.ezproxy.lib.example.edu';
+        const ez = ezproxyGateway('ezproxy.lib.example.edu');
+        const article = `${origin}/science/article/abs/pii/s123`;
+        const urlMetadata = { pdfExtension: '/pdfft', path: 'science/article/pii', pii: 'S123', queryParams: { pid: 'A+B', md5: 'a123' } };
+        const state = JSON.stringify({ article: { pdfDownload: { urlMetadata } } }, null, 2);
+        expect(libraryPdfLinks(page(article, state), ez)).toEqual([`${origin}/science/article/pii/S123/pdfft?md5=a123&pid=A%2BB`]);
+        const others = state.replace('S123', 'S124') + '<a href="/science/article/pii/S124/pdfft">Related</a>'
+            + '<meta name="citation_pdf_url" content="/science/article/pii/S124/pdfft">'
+            + '<a href="https://other.org/science/article/pii/S123/pdfft">Other</a>';
+        expect(libraryPdfLinks(page(article, others), ez)).toEqual([]);
+        const link = '<a href="https://www.sciencedirect.com/science/article/pii/S123/pdfft?a=b&amp;c=d">PDF</a>';
+        expect(libraryPdfLinks(page(article, others + link), ez)).toEqual([`${origin}/science/article/pii/S123/pdfft?a=b&c=d`]);
     });
 
     it("builds IEEE Xplore's, APA PsycNet's and Project MUSE's file links from the article's address", () => {
@@ -1565,6 +1595,17 @@ describe('university sign-in (SAML)', () => {
             // Without a registered target, from the DOI where its address is predictable.
             expect(link('10.1080/0001', null)?.url)
                 .toBe(`https://www.tandfonline.com/action/ssostart?idp=${enc(IDP)}&redirectUri=${enc('/doi/full/10.1080/0001')}`);
+        });
+
+        it('starts INFORMS sign-in with the article path, including when only the DOI is available', () => {
+            const article = 'https://pubsonline.informs.org/doi/10.1287/mnsc.2023.4695';
+            for (const target of [article, null]) {
+                expect(link('10.1287/mnsc.2023.4695', target)).toEqual({
+                    site: 'informs', article,
+                    url: `https://pubsonline.informs.org/action/ssostart?idp=${enc(IDP)}&redirectUri=${enc('/doi/10.1287/mnsc.2023.4695')}`,
+                });
+            }
+            expect(link('10.1287/mnsc.2023.4695', 'https://pubsonline.informs.org.example.com/doi/x')).toBeNull();
         });
 
         it('covers Springer Nature, OUP, JSTOR and IEEE in their own forms', () => {
