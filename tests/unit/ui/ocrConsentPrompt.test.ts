@@ -165,7 +165,11 @@ it('records the answer on the backend and shows the page limit and the Datalab c
         expect(container.textContent).toContain('Beaver Plus now includes OCR');
         expect(container.textContent).not.toContain('Beaver Pro');
         // The consent covers any scan Beaver reads; the limit is stated as what OCR can do.
-        expect(container.textContent).toContain('When Beaver reads a scanned PDF, it uploads the file');
+        expect(container.textContent).toContain('temporarily uploads the file to its OCR service');
+        expect(container.textContent).toContain('deletes the uploaded PDF after processing');
+        expect(container.textContent).toContain('stores the extracted text on its servers');
+        expect(container.textContent).toContain('deletes the text when you turn OCR off or after 6 months without use');
+        expect(container.textContent).toContain('Your original Zotero file is unchanged.');
         expect(container.textContent).toContain('read, cite and annotate scans of up to 500 pages');
         expect(container.textContent).toContain('Powered by Datalab');
         expect(container.querySelector('a[href="https://www.datalab.to"]')).not.toBeNull();
