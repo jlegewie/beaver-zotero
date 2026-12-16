@@ -54,6 +54,19 @@ describe('ApiService authentication recovery', () => {
         vi.unstubAllGlobals();
     });
 
+    it.each([true, false])('rejects a refreshed token for another account (proactive=%s)', async proactive => {
+        mockSupabase.auth.getSession.mockResolvedValue({ data: {
+            session: { access_token: 'initial', user: { id: 'first' }, expires_at: proactive ? 1 : undefined },
+        } });
+        mockSupabase.auth.refreshSession.mockResolvedValue({ data: {
+            session: { access_token: 'replacement', user: { id: 'second' } },
+        } });
+        fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
+        await expect(service.post('/request', {}, { expectedAccountId: 'first' }))
+            .rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+        expect(fetchMock).toHaveBeenCalledTimes(proactive ? 0 : 1);
+    });
+
     it('reports a repeated 401 once with the originating generation', async () => {
         const report = vi.fn();
         setCredentialAdapter({ auth: mockSupabase.auth as any, getGeneration: () => 7, reportSessionRejected: report });
