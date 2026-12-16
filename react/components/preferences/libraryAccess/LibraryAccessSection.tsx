@@ -3,7 +3,7 @@ import Button from '@beaver/agent-ui/primitives/Button';
 import { AlertCircleIcon, ArrowRightIcon, CheckmarkCircleIcon, Icon, LibraryIcon, Spinner } from '@beaver/agent-ui/icons';
 import type { LibrarySettings } from '../../../../src/services/pdfRecovery/library/settings';
 import { canOpenCheckWindow } from '../../../../src/services/pdfRecovery/checkWindow';
-import { LIBRARY_DAILY_LIMIT, type LibraryKind, type LibraryState, type SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
+import { pdfRequestLimitExplanation, type LibraryKind, type LibraryState, type SignInOutcome } from '../../../../src/services/pdfRecovery/library/types';
 import {
     isLookupName,
     lookupFailure,
@@ -419,7 +419,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
         <div ref={sectionRef} onChangeCapture={() => setSaveError(null)} onClickCapture={() => setSaveError(null)}>
             <SectionLabel>University Library</SectionLabel>
             <SectionDescription>
-                For papers you add in chat, Beaver checks your library’s subscriptions if it can’t find a free PDF.
+                When Beaver can’t find a free PDF, it can check your institution’s subscriptions.
                 Your library settings sync across computers. Sign in separately on each computer.
             </SectionDescription>
             {pending && <div className="font-color-secondary text-sm" role="status">Saving…</div>}
@@ -552,8 +552,7 @@ const LibraryEditor: React.FC<{ library: ReturnType<typeof useLibraryAccess>; ed
             </div>
             {library.kind !== 'vpn' && setup !== 'vpn' && (
                 <div className="font-color-secondary text-sm px-1 pt-2">
-                    Publishers may restrict access after unusually high download activity. To protect your access,
-                    Beaver makes up to {LIBRARY_DAILY_LIMIT} PDF requests a day through your library. Failed attempts count.
+                    {pdfRequestLimitExplanation(changing ? null : library.name)} Free copies don’t count toward this limit.
                 </div>
             )}
             {!saved && <Attribution sources={suggestions.sources} />}

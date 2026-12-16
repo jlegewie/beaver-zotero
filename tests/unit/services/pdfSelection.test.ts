@@ -70,7 +70,7 @@ beforeEach(() => {
     document.body.innerHTML = '<main id="pdf-selection"></main><button id="pdf-stop"></button><span id="beaver-library-footer-text"></span>';
     view = new SelectionView(document, 'Reading', vi.fn(), vi.fn());
     library = {
-        settings: { activeId: route }, state: () => 'unknown', connected: () => true, kind: () => 'saml', remainingToday: () => 1, dailyLimitReached: () => false,
+        name: () => 'Example University', settings: { activeId: route }, state: () => 'unknown', connected: () => true, kind: () => 'saml', remainingToday: () => 1, dailyLimitReached: () => false,
         connectionVersion: 1, useSelectionPanel: (run: any) => run(),
         selection: { clearPage: vi.fn(), close: vi.fn(), focusIfOpen: vi.fn(), present: () => document },
         standard: { focusIfOpen: vi.fn() },
@@ -156,7 +156,7 @@ it('reviews a collection with one candidate and a mixed selection, lets the user
         await findMissing(selection, fixture, library, vi.fn());
         expect(document.querySelector('header')?.textContent).toContain(selection.label);
         expect(document.querySelector('footer strong')?.textContent).toBe('1 of 1 selected');
-        expect(buttons().at(-1)?.textContent).toBe('Find PDFs');
+        expect(buttons().at(-1)?.textContent).toBe('Find PDF');
         buttons().at(-2)?.click();
     }
     expect(library.selection.close).toHaveBeenCalledTimes(3);
@@ -235,7 +235,7 @@ it('preselects every paper and updates the warning, count and action at the limi
     const count = () => document.querySelector('footer strong')?.textContent;
     const warning = () => document.querySelector('.allowance-warning')?.textContent;
     expect(count()).toBe('3 of 3 selected');
-    expect(warning()).toContain('1 institution request left today');
+    expect(warning()).toContain('1 PDF request left through your institution today');
     expect(warning()).toContain(`${LIBRARY_DAILY_LIMIT} PDF requests`);
     expect(warning()).toContain('Failed attempts count');
     expect(warning()).toContain('3 papers for free copies');
@@ -248,6 +248,7 @@ it('preselects every paper and updates the warning, count and action at the limi
     expect(start).not.toHaveBeenCalled();
     boxes[3].click();
     expect(count()).toBe('1 of 3 selected');
+    expect(find.textContent).toBe('Find PDF');
     expect(warning()).toBeUndefined();
     expect(boxes[0].indeterminate).toBe(true);
     boxes[2].click();
@@ -278,10 +279,10 @@ it('reflects an exhausted allowance during review and still checks every free so
     const fetch = vi.fn();
     await findMissing(selectedItems(items), fixture, library, fetch);
     expect(document.querySelector('.allowance-warning')).toBeNull();
-    expect(document.body.textContent).toContain('3 institution requests left today');
+    expect(document.body.textContent).toContain('then try Example University. You have 3 PDF requests left today');
     remaining = 0;
     window.dispatchEvent(new Event('focus'));
-    expect(document.querySelector('.allowance-warning')?.textContent).toContain('No institution requests left today');
+    expect(document.querySelector('.allowance-warning')?.textContent).toContain('Daily limit reached for Example University');
     expect(document.querySelectorAll('.paper input:checked')).toHaveLength(3);
     mock.download.mockResolvedValueOnce({ attachment: pdf('NEW'), accessMethod: 'oa' });
     buttons().at(-1)!.click();
@@ -291,7 +292,7 @@ it('reflects an exhausted allowance during review and still checks every free so
     expect(library.openWindow).not.toHaveBeenCalled();
     expect(document.querySelector('.allowance-warning')).toBeNull();
     expect(Array.from(document.querySelectorAll('.paper strong'), el => el?.textContent)).toEqual(['Saved', 'Daily limit reached', 'Daily limit reached']);
-    expect(document.body.textContent).toContain('Institution requests resume tomorrow');
+    expect(document.body.textContent).toContain('You can try Example University again tomorrow');
     expect(mock.save).toHaveBeenCalledTimes(3);
     expect(mock.save.mock.calls[1][1]).toMatchObject({
         library_outcome: 'daily_limit', library_skipped: true, failure_reason: 'not_found',
@@ -329,7 +330,7 @@ it('uses the allowance at confirmation and distinguishes failed saves from skipp
     await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
     expect(fetch).toHaveBeenCalledOnce();
     expect(Array.from(document.querySelectorAll('.paper strong'), el => el?.textContent)).toEqual(['Could not save PDF', 'Daily limit reached', 'Daily limit reached']);
-    expect(document.body.textContent).toContain('Institution requests resume tomorrow');
+    expect(document.body.textContent).toContain('You can try Example University again tomorrow');
 });
 
 it('keeps an in-flight save after stop, leaves remaining work cancelled and never starts sign-in', async () => {
@@ -682,7 +683,7 @@ it('reviews the import batch before any job or reporting, then runs only checked
     expect(service.job('card')).toBeNull();
     expect(checkUrl).not.toHaveBeenCalled();
     expect(mock.save).not.toHaveBeenCalled();
-    expect(document.querySelector('.allowance-warning')?.textContent).toContain('1 institution request left');
+    expect(document.querySelector('.allowance-warning')?.textContent).toContain('1 PDF request left through University today');
     const boxes = document.querySelectorAll<HTMLInputElement>('.paper input');
     boxes[0].click();
     boxes[2].click();
@@ -789,7 +790,7 @@ it('saves independent papers before sign-in and retries only the timed-out paper
     });
     refs[1].siteHost = 'www.sciencedirect.com';
     await getCardPdfs('card', refs.slice(0, 2), service, library);
-    expect(document.querySelector('.review-allowance')?.textContent).toContain('1 paper needs institution access.');
+    expect(document.querySelector('.review-allowance')?.textContent).toContain('1 paper needs access through University.');
     buttons().at(-1)!.click();
     await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
     expect(deps.fetch).toHaveBeenCalledBefore(library.signInHere);
@@ -833,8 +834,14 @@ it('shows each skipped item when nothing is eligible and rechecks a corrected DO
     items = [paper('No identifier', { DOI: '' })];
     await findMissing(selectedItems(items), fixture, library, vi.fn());
     expect(document.querySelector('h1')?.textContent).toBe('This paper needs a valid DOI');
-    expect(document.querySelector('details')?.open).toBe(true);
-    expect(document.querySelector('.skip-item')?.textContent).toContain('No identifier');
+    expect(document.querySelector('details')).toBeNull();
+    expect(document.querySelector('.skip-item b')?.textContent).toBe('No identifier');
+    expect(document.body.textContent).not.toContain('No valid DOI');
+    const selectItem = vi.fn();
+    items[0].id = 43;
+    Object.assign(Zotero, { getMainWindow: () => ({ ZoteroPane: { selectItem }, focus: vi.fn() }) });
+    document.querySelector<HTMLButtonElement>('.skip-item .reveal')!.click();
+    await vi.waitFor(() => expect(selectItem).toHaveBeenCalledWith(43));
     expect(mock.download).not.toHaveBeenCalled();
     Object.assign(items[0], paper('No identifier', { DOI: '10.1234/valid' }));
     buttons().find(b => b.textContent === 'Check again')!.click();
@@ -874,7 +881,7 @@ it('keeps a stopped single paper visible, reveals its parent and rechecks before
     files = [pdf('ALREADY')];
     items[0].getAttachments = () => [0];
     buttons().find(b => b.textContent === 'Try again (1)')!.click();
-    await vi.waitFor(() => expect(document.querySelector('.skip-item')?.textContent).toContain('Already attached'));
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('This paper already has an attachment'));
     expect(mock.download).toHaveBeenCalledOnce();
     expect(mock.report).not.toHaveBeenCalled();
 });
@@ -898,7 +905,7 @@ it('matches progress to the free pass, including while queued for the institutio
     expect(snapshots).toEqual([0, 1, 2, 3].map(n => [String(n), `${n} of 3 checked · 0 saved`]));
 });
 
-it('uses a newly connected institution when retrying a stopped publisher search', async () => {
+it.each(['single', 'batch'])('uses a newly connected institution when retrying a stopped %s publisher search', async intent => {
     const { service, refs, deps, fetchLibrary } = cardFixture();
     library.connected = () => false;
     (service as any).openUntil.set('www.sciencedirect.com', Infinity);
@@ -907,14 +914,25 @@ it('uses a newly connected institution when retrying a stopped publisher search'
         buttons().at(-1)!.click();
         return { status: 'failed', challenged: false };
     }).mockResolvedValue({ status: 'failed', challenged: false });
-    await getCardPdfs('card', refs.slice(0, 1), service, library);
+    const batch = intent === 'batch';
+    await getCardPdfs('card', refs.slice(0, batch ? 2 : 1), service, library);
+    if (batch) {
+        document.querySelectorAll<HTMLInputElement>('.paper input')[1].click();
+        buttons().at(-1)!.click();
+    }
     await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('Search stopped'));
-    buttons().find(b => b.textContent === 'Try again (1)')!.click();
-    await vi.waitFor(() => expect(document.querySelector('.review-allowance')).not.toBeNull());
+    const retry = buttons().find(b => b.textContent === 'Try again (1)')!;
+    if (batch) {
+        retry.click();
+        await vi.waitFor(() => expect(document.querySelector('.review-allowance button')?.textContent).toBe('Connect your institution'));
+    }
     library.connected = () => true;
     library.connectionVersion++;
-    window.dispatchEvent(new Event('focus'));
-    buttons().at(-1)!.click();
+    if (batch) {
+        window.dispatchEvent(new Event('focus'));
+        expect(document.querySelector('.review-allowance')?.textContent).toContain('1 PDF request left today');
+        buttons().at(-1)!.click();
+    } else retry.click();
     await vi.waitFor(() => expect(fetchLibrary).toHaveBeenCalledOnce());
     expect(deps.fetch).toHaveBeenCalledTimes(2);
     expect(fetchLibrary.mock.calls[0][0]).toMatchObject({ itemKey: 'A', actionId: 'import-A' });
@@ -970,7 +988,9 @@ it('reports a blocked download when no publisher check can be offered', async ()
     });
     const [a] = (await check()).papers;
     await run([a]);
-    expect(a.outcome).toBe('Download refused');
+    expect(a.outcome).toBe('Download blocked');
+    view.results([a, { ...a, title: 'B' }], 0);
+    expect(document.querySelector('p')?.textContent).toBe('2 blocked.');
 });
 
 it('drops the previous source error when the fallback cannot even open', async () => {
@@ -1006,4 +1026,52 @@ it('hides institution setup for a configured VPN even when only free papers or n
     library.kind = () => null;
     boxes[1].click();
     expect(info.querySelector('button')?.textContent).toBe('Connect your institution');
+});
+
+it('retries one explicit paper immediately, but keeps a one-paper remainder of a batch in review', async () => {
+    library.connected = () => false;
+    for (const selection of [items.slice(0, 1), [items[0], paper('D', { DOI: '' })]]) {
+        mock.download.mockClear();
+        await findMissing(selectedItems(selection), fixture, library, vi.fn());
+        if (selection.length > 1) buttons().at(-1)!.click();
+        await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('No PDF found'));
+        buttons().find(button => button.textContent === 'Try again (1)')!.click();
+        if (selection.length === 1) {
+            await vi.waitFor(() => expect(mock.download).toHaveBeenCalledTimes(2));
+        } else {
+            await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Find PDF'));
+            expect(mock.download).toHaveBeenCalledOnce();
+            buttons().at(-1)!.click();
+        }
+        await vi.waitFor(() => expect(buttons().at(-1)?.textContent).toBe('Done'));
+        expect(mock.download).toHaveBeenCalledTimes(2);
+        expect(mock.report).not.toHaveBeenCalled();
+    }
+});
+
+it('prioritizes correcting the DOI in a mixed empty selection and only reveals available items', async () => {
+    items = [paper('Needs DOI', { DOI: '' }), { ...paper('Book'), itemType: 'book' },
+        { ...paper('Trashed'), deleted: true }, { ...paper('Private'), libraryID: 2 }];
+    await findMissing(selectedItems(items), fixture, library, vi.fn());
+    expect(document.querySelector('details')?.open).toBe(true);
+    expect(document.querySelector('p')?.textContent).toContain('correct the DOI');
+    expect(document.querySelector('p')?.textContent).toContain('journal articles');
+    expect(document.body.textContent).not.toContain('Private');
+    expect(document.querySelectorAll('.skip-item .reveal')).toHaveLength(2);
+    const link = document.querySelector<HTMLButtonElement>('.skip-item .reveal')!;
+    items[0].deleted = true;
+    link.click();
+    await vi.waitFor(() => expect(link.disabled).toBe(true));
+    expect(mock.download).not.toHaveBeenCalled();
+});
+
+it('gives a single reason when a paper disappears before retry', async () => {
+    library.connected = () => false;
+    await findMissing(selectedItems(items.slice(0, 1)), fixture, library, vi.fn());
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('No PDF found'));
+    items = [];
+    buttons().find(button => button.textContent === 'Try again (1)')!.click();
+    await vi.waitFor(() => expect(document.querySelector('h1')?.textContent).toBe('No longer available'));
+    expect(document.querySelector('.skipped, .reveal')).toBeNull();
+    expect(mock.download).toHaveBeenCalledOnce();
 });

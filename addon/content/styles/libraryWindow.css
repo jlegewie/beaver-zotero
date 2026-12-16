@@ -468,7 +468,7 @@
     color: var(--bl-accent);
     overflow-wrap: anywhere;
 }
-#pdf-selection .paper button.reveal { display: block; font-size: 13px; margin-top: 4px; }
+#pdf-selection .paper button.reveal, #pdf-selection .skip-item button.reveal { display: block; font-size: 13px; margin-top: 4px; }
 #pdf-selection .skip-item { padding-block: 8px; overflow-wrap: anywhere; }
 #pdf-selection .skip-item:last-child { padding-bottom: 14px; }
 #pdf-selection .busy-notice { order: 1; background: var(--bl-needs-bg); color: var(--bl-needs-fg); padding: 8px 26px; }

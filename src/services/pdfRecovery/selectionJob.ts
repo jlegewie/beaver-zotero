@@ -32,13 +32,14 @@ const signIn = 'Sign-in needed';
 const failedSave = 'Could not save PDF';
 const failed = 'Search failed';
 
-const freeFailures = new Set([failed, 'Timed out', 'Download refused', 'Publisher check needed', 'Publisher check incomplete']);
+const blocked = 'Download blocked';
+const freeFailures = new Set([failed, 'Timed out', blocked, 'Publisher check needed', 'Publisher check incomplete']);
 
 export function sourceProblem(reason: string): string | undefined {
     switch (reason) {
         case 'bot_challenge':
         case 'captcha_skipped':
-        case 'forbidden': return 'Download refused';
+        case 'forbidden': return blocked;
         case 'timeout': return 'Timed out';
         case 'network_error':
         case 'server_error':
@@ -415,7 +416,7 @@ export async function presentSelection(scope: Selection, library: Access, option
     const view = new SelectionView(doc, scope.label, () => panel.close(), () => {
         view.stopping();
         controller.abort();
-    }, paper => revealResult(paper, generation));
+    }, paper => revealResult(paper, generation), () => library.name());
     const connect = () => {
         if (generation !== Zotero.Beaver.account?.getGeneration()) return;
         const settings = library.openLibrarySettings();
@@ -436,7 +437,7 @@ export async function presentSelection(scope: Selection, library: Access, option
     view.retry = failed => {
         if (!view.open() || generation !== Zotero.Beaver.account?.getGeneration()) return;
         const retry = paperReferences(failed, scope.label);
-        void presentSelection({ ...retry, intent: 'batch' }, library, { ...options, defaults: undefined })
+        void presentSelection({ ...retry, intent: scope.intent }, library, { ...options, defaults: undefined })
             .catch(() => Zotero.logError(Error('Could not retry the PDF search')));
     };
     const refresh = () => view.refreshReview?.();

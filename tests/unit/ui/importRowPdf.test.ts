@@ -42,7 +42,7 @@ it('explains the library limit alongside a Find PDF button for another site', as
         other,
     ], null)!;
     await act(async () => root.render(React.createElement(ImportPdfTray, { model, cardKey: 'run-1' })));
-    expect(container.textContent).toContain('40 attempts today');
+    expect(container.textContent).toContain('40 PDF requests through your institution');
     expect(container.textContent).toContain('ScienceDirect blocked 1 PDF');
     expect(button().textContent).toBe('Find PDF');
     await act(async () => button().click());

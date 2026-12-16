@@ -196,7 +196,7 @@ export function pdfRecoveryCardModel(
 
     const limited = [...rows, ...noted].some((row) => !row.paper.hasPdf && row.paper.library?.outcome === 'daily_limit');
     const limitNotice = limited
-        ? `To protect your access, Beaver paused library PDF downloads after ${LIBRARY_DAILY_LIMIT} attempts today. Open articles in your browser or retry tomorrow.`
+        ? `Beaver reached today’s limit of ${LIBRARY_DAILY_LIMIT} PDF requests through ${library.name}. Open articles in your browser or try again tomorrow.`
         : undefined;
     const needsSignIn = (batch: PdfRecoveryPaper[]) => !library.vpn && batch.every(isLibraryPaper)
         && batch.some((paper) => paperNeedsSignIn(paper, library.state === 'needs_sign_in'));

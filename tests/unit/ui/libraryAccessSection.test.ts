@@ -476,7 +476,7 @@ describe('LibraryAccessSection with a library set up', () => {
         expect(container.textContent).toContain('Connected');
         expect(container.textContent).toContain('harvard.edu');
         expect(container.textContent).toContain('Publishers may restrict access');
-        expect(container.textContent).toContain('Failed attempts count.');
+        expect(container.textContent).toContain('40 PDF requests a day through Harvard University. Failed attempts count.');
         expect(input()).toBeNull();
         await act(async () => button('Remove library').click());
         expect(container.textContent).toContain('Your Zotero items won’t change.');
@@ -557,7 +557,7 @@ describe('LibraryAccessSection with a library set up', () => {
             await type('Humboldt');
             await key('Enter');
             await act(async () => button('Set up manually with a library link').click());
-            expect(container.textContent).toContain('40 PDF requests a day through your library');
+            expect(container.textContent).toContain('40 PDF requests a day through your institution');
             expect(container.textContent?.match(/My university uses a VPN/g)).toHaveLength(1);
             await act(async () => button('My university uses a VPN').click());
             expect(container.textContent).not.toContain('40 PDF requests');

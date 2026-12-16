@@ -1,5 +1,5 @@
-import { LIBRARY_DAILY_LIMIT } from './library/types';
-import { attached, type Discovery, type Paper } from './selection';
+import { LIBRARY_FALLBACK_NAME, pdfRequestLimitExplanation } from './library/types';
+import { attached, type Discovery, type Paper, type PaperTarget } from './selection';
 import { systemDelay } from '../../utils/systemTimers';
 
 interface ReviewAccess {
@@ -25,9 +25,10 @@ export class SelectionView {
     retry?: (papers: Paper[]) => void;
     connect?: () => void;
     private readonly notice: HTMLElement;
+    private institution = LIBRARY_FALLBACK_NAME;
 
     constructor(private doc: Document, scope: string, private close: () => void, private cancel: () => void,
-        private reveal?: (paper: Paper) => Promise<boolean>) {
+        private reveal?: (paper: PaperTarget) => Promise<boolean>, private institutionName: () => string | null = () => null) {
         this.root = doc.getElementById('pdf-selection')!;
         const heading = this.node('header');
         const logo = this.node('img');
@@ -90,27 +91,30 @@ export class SelectionView {
         this.doc.title = 'Beaver · Find missing PDFs';
     }
 
+    private addReveal(description: HTMLElement, paper: PaperTarget) {
+        const reveal = this.reveal;
+        if (!reveal) return;
+        const link = this.button('Show in Zotero', async () => {
+            if (!await reveal(paper)) {
+                link.disabled = true;
+                link.textContent = 'Could not show in Zotero';
+            } else if (link.isConnected) {
+                // Keep the search available without covering the highlighted row.
+                this.doc.defaultView?.minimize?.();
+            }
+        });
+        link.className = 'reveal';
+        link.setAttribute('aria-label', 'Show in Zotero — ' + paper.title);
+        description.append(link);
+    }
+
     private row(paper: Paper, box?: HTMLInputElement) {
         const row = this.node(box ? 'label' : 'div');
         row.className = 'paper';
         const description = this.node('div');
         description.append(this.node('b', paper.title));
         if (paper.byline) description.append(this.node('small', paper.byline));
-        const reveal = this.reveal;
-        if (!box && reveal) {
-            const link = this.button('Show in Zotero', async () => {
-                if (!await reveal(paper)) {
-                    link.disabled = true;
-                    link.textContent = 'Could not show in Zotero';
-                } else if (link.isConnected) {
-                    // Keep the report available without covering the highlighted row.
-                    this.doc.defaultView?.minimize?.();
-                }
-            });
-            link.className = 'reveal';
-            link.setAttribute('aria-label', 'Show in Zotero — ' + paper.title);
-            description.append(link);
-        }
+        if (!box) this.addReveal(description, paper);
         if (box && paper.review) description.append(this.node('small', paper.review.reason));
         if (box) row.append(box);
         row.append(description);
@@ -137,32 +141,40 @@ export class SelectionView {
         const warn = remaining !== null && requests > remaining;
         const expanded = this.detail.querySelector('details')?.open;
         this.detail.className = warn ? 'review-allowance allowance-warning' : 'review-allowance';
-        const first = free && requests && remaining ? ' first' : '';
-        const freeSearch = free ? `Beaver will check ${free === 1 ? '1 paper' : `${free} papers`} for free copies${first}.` : '';
         if (remaining === null) {
             this.detail.textContent = free ? 'Beaver will look for free copies. ' : '';
             if (connect) this.detail.append(this.connectButton(connect));
             return;
         }
+        const name = this.institutionName()?.trim() || LIBRARY_FALLBACK_NAME;
         const institutionOnly = selected - free;
-        const sources = institutionOnly && free
-            ? freeSearch + ` ${institutionOnly === 1 ? '1 paper needs' : `${institutionOnly} papers need`} institution access.`
-            : freeSearch;
-        const left = remaining === 0 ? 'No institution requests left today' :
-            `${remaining} institution request${remaining === 1 ? '' : 's'} left today`;
+        const left = `${remaining} PDF request${remaining === 1 ? '' : 's'} left`;
+        const sources: string[] = [];
+        if (free) {
+            const first = remaining && requests ? ' first' : '';
+            sources.push(`Beaver will check ${free} ${free === 1 ? 'paper' : 'papers'} for free copies${first}.`);
+            if (institutionOnly) {
+                const subject = institutionOnly === 1 ? '1 paper needs' : `${institutionOnly} papers need`;
+                sources.push(`${subject} access through ${name}.`);
+            }
+        }
         if (!warn) {
-            this.detail.textContent = [requests ? left + '.' : '', sources].filter(Boolean).join(' ');
+            if (requests && !institutionOnly) {
+                this.detail.textContent = `Beaver will look for free copies first, then try ${name}. You have ${left} today.`;
+            } else {
+                if (requests) sources.push(free ? `You have ${left} today.` : `You have ${left} through ${name} today.`);
+                this.detail.textContent = sources.join(' ');
+            }
             return;
         }
-        const heading = this.node('strong', left);
+        const heading = this.node('strong', remaining ? `${left} through ${name} today` : `Daily limit reached for ${name}`);
+        if (!remaining) sources.push(`You can try ${name} again tomorrow.`);
+        else if (free) sources.push('Free copies don’t count toward this limit.');
+        else sources.push('Some papers may have to wait until tomorrow.');
         const why = this.node('details');
         why.open = !!expanded;
-        why.append(this.node('summary', 'Why this limit?'),
-            'Publishers may restrict access after unusually high download activity. '
-            + `To protect access, Beaver makes up to ${LIBRARY_DAILY_LIMIT} PDF requests a day through your institution. Failed attempts count toward this limit.`);
-        const next = remaining ? `Up to ${remaining} ${remaining === 1 ? 'paper' : 'papers'} can be tried through your institution.`
-            : 'Institution requests resume tomorrow.';
-        this.detail.replaceChildren(heading, [sources, next].filter(Boolean).join(' '), why);
+        why.append(this.node('summary', 'Why this limit?'), pdfRequestLimitExplanation(name));
+        this.detail.replaceChildren(heading, sources.join(' '), why);
     }
 
     async review({ papers, skipped, skippedItems, canRetry }: Discovery, remaining: () => number | null, retry: () => void,
@@ -173,23 +185,27 @@ export class SelectionView {
         this.body.replaceChildren();
         this.detail.className = '';
         if (skippedCount) {
+            const singleSkip = !size && skippedCount === 1;
             const group = this.node('details');
             group.open = !size;
             const summary = this.node('summary');
             summary.className = 'skipped';
             summary.append(this.node('strong', `${skippedCount} skipped`), this.node('span', reasons));
             group.append(summary);
-            for (const [index, { title, reason }] of skippedItems.entries()) {
+            for (const [index, item] of skippedItems.entries()) {
                 if (index && index % 100 === 0) {
                     await systemDelay(0);
                     if (this.doc.defaultView?.closed || !this.body.isConnected) return;
                 }
                 const row = this.node('div');
                 row.className = 'skip-item';
-                row.append(this.node('b', title), this.node('small', reason));
-                group.append(row);
+                row.append(this.node('b', item.title));
+                if (!singleSkip) row.append(this.node('small', item.reason));
+                if (!item.deleted) this.addReveal(row, item);
+                if (singleSkip) this.body.append(row);
+                else group.append(row);
             }
-            this.body.append(skippedItems.length ? group : summary);
+            if (!singleSkip) this.body.append(skippedItems.length ? group : summary);
         }
         const again = this.button('Check again', retry);
         if (!size) {
@@ -198,9 +214,11 @@ export class SelectionView {
             this.title.textContent = allAttached ? (skippedCount === 1 ? 'This paper already has an attachment' : `All ${skippedCount} papers already have attachments`)
                 : noDoi ? (skippedCount === 1 ? 'This paper needs a valid DOI' : 'These papers need valid DOIs')
                 : skipped.size === 1 ? [...skipped.keys()][0] : 'No papers to search';
-            this.detail.textContent = noDoi ? 'Add the DOI in Zotero, then check again.'
-                : skipped.has('Unsupported item type') ? 'Select journal articles, conference papers or preprints with a DOI.'
-                : skippedCount ? '' : 'There are no papers to check.';
+            const missing = skipped.get('No valid DOI');
+            const guidance = [];
+            if (missing) guidance.push(`Add or correct the ${missing === 1 ? 'DOI' : 'DOIs'} in Zotero, then check again.`);
+            if (skipped.has('Unsupported item type')) guidance.push('Select journal articles, conference papers or preprints with a DOI.');
+            this.detail.textContent = skippedCount ? guidance.join(' ') : 'There are no papers to check.';
             const done = this.button('Done', this.close, true);
             this.footer.replaceChildren(...(canRetry || skipped.has('No valid DOI') || skipped.has('Download in progress') ? [again] : []), done);
             done.focus();
@@ -219,10 +237,11 @@ export class SelectionView {
         this.body.append(tools);
         const selected = this.node('strong');
         selected.setAttribute('role', 'status');
-        const find = this.button('Find PDFs', () => start(papers.filter((_, i) => boxes[i].checked)), true);
+        const find = this.button('', () => start(papers.filter((_, i) => boxes[i].checked)), true);
         const update = () => {
             const n = boxes.filter(box => box.checked).length;
             selected.textContent = `${n} of ${size} selected`;
+            find.textContent = n === 1 ? 'Find PDF' : 'Find PDFs';
             find.disabled = !n;
             const count = (uses?: (paper: Paper) => boolean) => uses ? papers.filter((p, i) => boxes[i].checked && uses(p)).length : n;
             const requests = count(access.usesInstitution);
@@ -259,6 +278,7 @@ export class SelectionView {
     }
 
     working(papers: Paper[]) {
+        this.institution = this.institutionName()?.trim() || LIBRARY_FALLBACK_NAME;
         this.refreshReview = undefined;
         this.detail.className = 'current-paper';
         this.detail.textContent = '';
@@ -351,14 +371,14 @@ export class SelectionView {
         const hints: string[] = [];
         if (!single && counts.size && !(counts.size === 1 && counts.has('Stopped'))) {
             const labels: Record<string, string> = {
-                'No PDF found': 'not found', 'Daily limit reached': 'reached the daily limit',
+                'No PDF found': 'not found', 'Download blocked': 'blocked', 'Daily limit reached': 'reached the daily limit',
                 'Sign-in needed': 'awaiting sign-in', 'Search failed': 'failed', 'Could not save PDF': 'could not be saved',
                 'DOI lookup failed': 'with a DOI lookup error', 'Sign-in timed out': 'with a sign-in timeout',
             };
             const summary = [...counts].map(([reason, n]) => `${n} ${labels[reason] ?? reason.toLowerCase()}`);
             hints.push(summary.join(' · ') + '.');
         }
-        if (counts.has('Daily limit reached')) hints.push('Institution requests resume tomorrow. Choose Try again to review unsaved papers.');
+        if (counts.has('Daily limit reached')) hints.push(`You can try ${this.institution} again tomorrow.`);
         if (counts.has('Institution link disabled')) hints.push('Check your institution in Beaver Settings.');
         if (counts.has('Sign-in timed out') || counts.has('Sign-in needed')) hints.push('Try again to sign in.');
         this.detail.textContent = hints.join(' ');

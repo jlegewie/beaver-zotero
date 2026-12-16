@@ -13,13 +13,16 @@ export interface Selection {
     read(generation: number | undefined, signal: AbortSignal): AsyncIterable<Zotero.Item[] | { reason: string; retry?: boolean }>;
 }
 
-export interface Paper extends PdfRecoveryItemRef {
+export interface PaperTarget extends PdfRecoveryItemRef {
+    title: string;
+    attachmentKey?: string;
+}
+
+export interface Paper extends PaperTarget {
     review?: { checked: boolean; reason: string };
     source?: string;
-    attachmentKey?: string;
     /** The free search finished before the library step was interrupted. */
     freeResult?: string;
-    title: string;
     byline: string;
     doi: string;
     outcome?: string;
@@ -28,7 +31,7 @@ export interface Paper extends PdfRecoveryItemRef {
 export interface Discovery {
     papers: Paper[];
     skipped: Map<string, number>;
-    skippedItems: { title: string; reason: string }[];
+    skippedItems: (PaperTarget & { reason: string; deleted: boolean })[];
     canRetry: boolean;
 }
 
@@ -111,7 +114,9 @@ export async function discover(selection: Selection, generation: number | undefi
         if (!item || accessIssue(item.libraryID, generation)) return;
         try {
             const title = String(item.getField('title') || '').replace(/<[^>]+>/g, '').trim();
-            skippedItems.push({ title: title || 'Untitled item', reason });
+            skippedItems.push({
+                libraryId: item.libraryID, itemKey: item.key, title: title || 'Untitled item', reason, deleted: item.deleted,
+            });
         } catch { /* The counted reason is still available. */ }
     };
     async function check(items: Zotero.Item[]) {
@@ -150,7 +155,7 @@ export async function discover(selection: Selection, generation: number | undefi
 }
 
 /** Reveal the saved attachment or the original paper for an unsuccessful search. */
-export async function revealResult(paper: Paper, generation: number | undefined): Promise<boolean> {
+export async function revealResult(paper: PaperTarget, generation: number | undefined): Promise<boolean> {
     const { attachmentKey, libraryId } = paper;
     const sameAccount = () => generation === Zotero.Beaver.account?.getGeneration();
     if (!sameAccount()) return false;

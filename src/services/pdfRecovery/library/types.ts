@@ -175,9 +175,15 @@ export interface LibraryAccessSnapshot {
 }
 
 /** What the card and the window call a library whose name isn't known. */
-export const LIBRARY_FALLBACK_NAME = 'your university library';
+export const LIBRARY_FALLBACK_NAME = 'your institution';
 
 /** Most unattended library attempts per run. */
 export const LIBRARY_RUN_LIMIT = 10;
 /** Most library attempts per day, attended or not. */
 export const LIBRARY_DAILY_LIMIT = 40;
+
+export function pdfRequestLimitExplanation(name: string | null) {
+    return 'Publishers may restrict access after unusually high download activity. '
+        + `To protect your access, Beaver makes up to ${LIBRARY_DAILY_LIMIT} PDF requests a day through ${name?.trim() || LIBRARY_FALLBACK_NAME}. `
+        + 'Failed attempts count.';
+}

@@ -394,7 +394,7 @@ describe("the card's library papers", () => {
             .toMatchObject({ state: 'checking', text: 'Finding PDFs through Harvard Library (2 of 3 checked)', progress: { done: 2, total: 3 } });
     });
 
-    const limitNotice = 'To protect your access, Beaver paused library PDF downloads after 40 attempts today. Open articles in your browser or retry tomorrow.';
+    const limitNotice = 'Beaver reached today’s limit of 40 PDF requests through Harvard Library. Open articles in your browser or try again tomorrow.';
 
     it("says when Beaver's daily limit for the library kept papers from being tried", () => {
         const limited = libPaper('L', { outcome: 'daily_limit', waiting: false }, false);
