@@ -4972,22 +4972,30 @@
 
 
 [id^="beaver-pane-"] .thread-draft-icon {
-    color: #a76a00;
+    color: var(--fill-secondary);
+    transform: translateY(-0.5px);
 }
 
-@media (prefers-color-scheme: dark) {
-    [id^="beaver-pane-"] .thread-draft-icon {
-        color: #ffc041;
-    }
+[id^="beaver-pane-"] .new-chat-draft {
+    display: flex;
+    align-items: center;
 }
 
-[id^="beaver-pane-"] .new-chat-draft .history-row-main {
-    padding-inline-end: calc(var(--history-row-pad-x) + var(--history-row-actions-width));
+[id^="beaver-pane-"] .new-chat-draft:is(:hover, :focus-within) .history-row {
+    background-color: var(--history-row-hover);
 }
 
-[id^="beaver-pane-"] .new-chat-draft .history-row-actions {
-    opacity: 1;
-    pointer-events: auto;
+/* Match the target and inset of the other history actions. Detailed rows
+   have an additional 4px outer margin. */
+[id^="beaver-pane-"] .new-chat-draft > .icon-only {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    margin-inline-end: 4px;
+}
+
+[id^="beaver-pane-"] .new-chat-draft .history-row-detailed + .icon-only {
+    margin-inline-end: 8px;
 }
 
 [id^="beaver-pane-"] .draft-deleted {

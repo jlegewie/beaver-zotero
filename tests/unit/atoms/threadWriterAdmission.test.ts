@@ -1439,16 +1439,16 @@ describe('local chat drafts', () => {
         store.set(runActivityAtom, []);
     });
 
-    it('recovers an unlisted reply locally without fetching its old chat', async () => {
+    it('keeps a saved reply tied to its chat when asked to resume it as a first message', async () => {
         store.set(currentMessageContentAtom, 'Recover this');
         await store.set(newThreadAtom, { skipAutoPopulate: true });
         const [reply] = Zotero.Beaver.drafts.list('user-1');
         expect(reply.threadId).toBe('t');
-        await store.set(newThreadAtom, { resumeDraft: reply });
-        expect(store.get(currentThreadIdAtom)).toBeNull();
+        expect(await store.set(newThreadAtom, { resumeDraft: reply })).toBeUndefined();
+        expect(store.get(currentMessageContentAtom)).toBe('');
+        expect(Zotero.Beaver.drafts.list('user-1')).toEqual([reply]);
+        expect(await open('t')).toBe(true);
         expect(store.get(currentMessageContentAtom)).toBe('Recover this');
-        expect(loadThreadRunsMock).not.toHaveBeenCalled();
-        expect(Zotero.Beaver.drafts.list('user-1')).toEqual([]);
     });
 
     it('keeps text typed while a deleted chat is still on screen', async () => {

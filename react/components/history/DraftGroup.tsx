@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import HistoryRow, { type HistoryRowDensity } from '@beaver/agent-ui/primitives/HistoryRow';
+import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import type { ChatDraft } from '../../../src/services/threads/chatDrafts';
 import { userAtom } from '../../atoms/auth';
 import { newThreadAtom } from '../../atoms/threads';
@@ -9,15 +10,14 @@ import { CancelIcon } from '../icons/icons';
 
 interface Props {
     drafts: ChatDraft[];
-    unlistedReplies?: boolean;
     density: HistoryRowDensity;
     groupClass?: string;
     labelClass: string;
     onOpened?: () => void;
 }
 
-/** Drafts that can be opened in a new chat without fetching the source chat. */
-export default function DraftGroup({ drafts, unlistedReplies, density, onOpened, groupClass, labelClass }: Props) {
+/** Unsent first messages shown above the chat list. */
+export default function DraftGroup({ drafts, density, onOpened, groupClass, labelClass }: Props) {
     const store = useStore();
     const user = useAtomValue(userAtom);
     const [deleted, setDeleted] = useState<ChatDraft | null>(null);
@@ -36,25 +36,30 @@ export default function DraftGroup({ drafts, unlistedReplies, density, onOpened,
 
     const canUndo = deleted && deleted.userId === user?.id;
     if (!drafts.length && !canUndo) return null;
-    const rows = (
-        <>
+    return (
+        <section className={groupClass} aria-label="Drafts for new chats">
+            <div className={labelClass}>New chat drafts</div>
             {drafts.map(record => {
                 const name = record.message.content.trim().replace(/\s+/g, ' ').slice(0, 120) || 'Attached sources';
                 return (
-                    <HistoryRow
-                        key={record.id}
-                        density={density}
-                        className="new-chat-draft"
-                        name={name}
-                        ariaLabel={unlistedReplies ? `Open reply in a new chat, ${name}` : `Resume new chat draft, ${name}`}
-                        onOpen={() => void open(record)}
-                        quickActions={[{
-                            label: `Delete draft: ${name}`, icon: CancelIcon, danger: true,
-                            onClick: () => {
+                    <div key={record.id} className="new-chat-draft">
+                        <HistoryRow
+                            density={density}
+                            className="flex-1"
+                            name={name}
+                            ariaLabel={`Resume new chat draft, ${name}`}
+                            onOpen={() => void open(record)}
+                        />
+                        <IconButton
+                            icon={CancelIcon}
+                            variant="ghost-secondary"
+                            ariaLabel={`Delete draft: ${name}`}
+                            title="Delete draft"
+                            onClick={() => {
                                 if (Zotero.Beaver.drafts.remove(record)) setDeleted(record);
-                            },
-                        }]}
-                    />
+                            }}
+                        />
+                    </div>
                 );
             })}
             {canUndo && (
@@ -66,20 +71,6 @@ export default function DraftGroup({ drafts, unlistedReplies, density, onOpened,
                     }}>Undo</button>
                 </div>
             )}
-        </>
-    );
-    return unlistedReplies ? (
-        <details className={groupClass}>
-            <summary className={`${labelClass} cursor-pointer`}>Other draft replies</summary>
-            <div className="px-3 py-1 text-sm font-color-secondary">
-                These chats aren’t listed here. Select a reply to continue in a new chat.
-            </div>
-            {rows}
-        </details>
-    ) : (
-        <section className={groupClass} aria-label="Drafts for new chats">
-            <div className={labelClass}>New chat drafts</div>
-            {rows}
         </section>
     );
 }

@@ -287,10 +287,13 @@ read-only copies filled by `attachAccountProjection` (`react/runtime/accountProj
 Do not write those atoms from components. Each window owns its active composer,
 unsaved settings editors and chat model selection. Switching chats or closing a window
 parks the composition in `addon.drafts`, stored in the local profile by Beaver account.
-Reopening it takes it into just that window. History offers local recovery at the end
-of a complete chat list for replies whose chats are absent. A missing row alone
-never deletes a draft or changes which chat it belongs to. Account replacement clears the active
-composer. Same-user token refresh preserves drafts and history.
+Reopening it takes it into just that window. History shows first messages above
+the list and marks replies on their own chat rows. If a chat disappears without
+a confirmed deletion, the reply stays in the local profile without expiring.
+History cannot open or discard it while the chat is absent. A confirmed deletion
+on another device moves the reply to new chat drafts. Deleting the chat here
+discards its saved replies. Account replacement clears the active composer.
+Same-user token refresh preserves drafts and history.
 
 Renderers register `setCredentialAdapter` and `setSupabaseClientProvider` so the webpack
 copy of agent-core talks to the instance client. Shared hosts that omit those adapters

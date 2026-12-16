@@ -167,18 +167,12 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
     const showChatDrafts = filterLabel === null && showChats;
     const firstMessages = showChatDrafts ? drafts.filter(({ threadId, message }) =>
         threadId === null && message.content.toLowerCase().includes(typedQuery.toLowerCase())) : [];
-    // Absence from a list is not proof of deletion. Offer local recovery
-    // only at the end of the unfiltered list, without changing the draft.
-    const complete = showChatDrafts && !typedQuery && !activeQuery && view.status === 'ready' && !view.hasMore;
-    const unlisted = complete ? drafts.filter(({ threadId }) => threadId &&
-        !pinnedThreads.some(t => t.id === threadId) &&
-        !groups.some(group => group.threads.some(t => t.id === threadId))) : [];
     // Pinned chats come from every known chat, not only this view's page.
     const hasRows = groups.length > 0 || pinnedThreads.length > 0;
     // Tables match as the user types; chats once the search settles. Until
     // then no chat result is "not found".
     const chatsSettled = !combined || (history.searchQuery === activeQuery && view.status === 'ready');
-    const showEmpty = !isLoading && !firstMessages.length && !unlisted.length && !hasRows && !view.error && !tablesPending && chatsSettled;
+    const showEmpty = !isLoading && !firstMessages.length && !hasRows && !view.error && !tablesPending && chatsSettled;
     const noChatsLabel = combined && showTables
         ? (typedQuery ? 'No matching chats or tables' : `No chats or tables related to ${filterLabel}`)
         : activeQuery ? 'No matching chats' : filterLabel ? `No chats about ${filterLabel}` : null;
@@ -220,11 +214,6 @@ const HistoryListBody: React.FC<HistoryListBodyProps> = ({
                         dateGroup.threads.map(chatRow),
                         dateGroup.label,
                     ))}
-
-                    {complete && (
-                        <DraftGroup unlistedReplies drafts={unlisted} density={style.density} onOpened={onChatOpened}
-                            groupClass={style.group} labelClass={style.label} />
-                    )}
 
                     {view.error && !isLoading && (
                         <div className={variant === 'nav' ? 'px-2' : undefined}>

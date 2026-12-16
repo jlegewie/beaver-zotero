@@ -261,7 +261,7 @@ export const newThreadAtom = atom(
         options?: {
             window?: Window;
             skipAutoPopulate?: boolean;
-            /** Resume a first message or an explicitly recovered reply in a new chat. */
+            /** Resume a saved first message in a new chat. */
             resumeDraft?: ChatDraft;
             /** Keep the composer's text and pills; attachments are still reset. */
             preserveDraft?: boolean;
@@ -278,7 +278,7 @@ export const newThreadAtom = atom(
         const resume = options?.resumeDraft;
         let restored;
         if (resume) {
-            if (!get(chatDraftsAtom).includes(resume)) return;
+            if (resume.threadId !== null || !get(chatDraftsAtom).includes(resume)) return;
             const previous = get(threadNavigationSeqAtom);
             const request = get(threadLoadRequestSeqAtom) + 1;
             set(threadLoadRequestSeqAtom, request);

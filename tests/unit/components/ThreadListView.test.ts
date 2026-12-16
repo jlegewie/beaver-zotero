@@ -114,7 +114,11 @@ afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMock
 describe('the sidebar chat list', () => {
     it('shows first messages above pinned chats and marks a reply without showing its text', async () => {
         const first = { id: 'new', threadId: null, message: { content: 'Compare\ntwo sources' } };
-        mocks.records = [first, { id: 'existing', threadId: thread.id, message: { content: 'private reply' } }];
+        mocks.records = [
+            first,
+            { id: 'existing', threadId: thread.id, message: { content: 'private reply' } },
+            { id: 'missing', threadId: 'absent', message: { content: 'Unlisted reply' } },
+        ];
         mocks.history = makeHistory({ pinned: [thread], groups: [] });
         render();
         const buttons = container.querySelectorAll<HTMLButtonElement>('.history-row-main');
@@ -125,26 +129,13 @@ describe('the sidebar chat list', () => {
         expect(mocks.history.selectThread).not.toHaveBeenCalled();
     });
 
-    it('offers local recovery only after the full unfiltered list omits a reply’s chat', async () => {
-        const reply = { id: 'r', threadId: 'missing', message: { content: 'Unlisted reply' } };
-        mocks.records = [reply, { id: 'v', threadId: thread.id, message: { content: 'Listed reply' } }];
-        mocks.history = makeHistory({ pinned: [], groups: [{ label: 'Today', threads: [thread] }] });
-        mocks.history.view.hasMore = true;
+    it('keeps the empty state when the only draft belongs to an absent chat', () => {
+        mocks.records = [{ id: 'r', threadId: 'missing', message: { content: 'Unlisted reply' } }];
+        mocks.history = makeHistory({ pinned: [], groups: [] });
         render();
-        expect(container.querySelector('details')).toBeNull();
-        mocks.history.view.hasMore = false;
-        mocks.history.searchQuery = 'Unlisted';
-        render();
-        expect(container.querySelector('details')).toBeNull();
-        mocks.history.searchQuery = '';
-        render();
-        const section = container.querySelector('details')!;
-        expect(section.open).toBe(false);
-        act(() => section.querySelector('summary')!.click());
-        expect(section.textContent).not.toContain('Listed reply');
-        await act(async () => section.querySelector<HTMLButtonElement>('[aria-label="Open reply in a new chat, Unlisted reply"]')!.click());
-        expect(mocks.openDraft).toHaveBeenCalledWith(expect.anything(), { resumeDraft: reply });
-        expect(mocks.history.selectThread).not.toHaveBeenCalled();
+        expect(container.textContent).toContain('No chats yet');
+        expect(container.textContent).not.toContain('Unlisted reply');
+        expect(container.querySelector('.history-row-main')).toBeNull();
     });
 
     it('deletes a first message without opening it or deleting a chat', () => {
