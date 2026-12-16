@@ -410,7 +410,7 @@
     font-size: 13px;
     color: var(--bl-muted);
 }
-#pdf-selection h1 { font-size: 20px; margin: 0; }
+#pdf-selection h1 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
 #pdf-selection p {
     margin: 12px 26px 18px;
     color: var(--bl-muted);

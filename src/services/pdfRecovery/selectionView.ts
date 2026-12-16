@@ -9,6 +9,14 @@ interface ReviewAccess {
     vpn?(): boolean;
 }
 
+// Only offer another run for an interruption or a failure that could clear on retry.
+const retryable = new Set([
+    'Stopped', 'Timed out', 'Sign-in timed out', 'Sign-in needed', 'Search failed',
+    'Could not save PDF', 'Download failed', 'Could not open browser', 'Could not open article',
+    'DOI lookup failed', 'Could not check item', 'Publisher check incomplete', 'Publisher check needed',
+    'Institution busy', 'Institution not tried', 'Institution unavailable', 'DOI changed', 'Not tried', 'Could not check attachments',
+]);
+
 /** Trusted chrome only. No metadata or control is injected into a publisher's document. */
 export class SelectionView {
     private readonly root: HTMLElement;
@@ -27,8 +35,9 @@ export class SelectionView {
     private readonly notice: HTMLElement;
     private institution = LIBRARY_FALLBACK_NAME;
 
-    constructor(private doc: Document, scope: string, private close: () => void, private cancel: () => void,
-        private reveal?: (paper: PaperTarget) => Promise<boolean>, private institutionName: () => string | null = () => null) {
+    constructor(doc: Document, scope: string, private close: () => void, private cancel: () => void,
+        private reveal?: (paper: PaperTarget) => Promise<boolean>, private institutionName: () => string | null = () => null,
+        private intent: 'single' | 'batch' = 'batch') {
         this.root = doc.getElementById('pdf-selection')!;
         const heading = this.node('header');
         const logo = this.node('img');
@@ -60,12 +69,40 @@ export class SelectionView {
         this.panel();
     }
 
+    get doc() {
+        return this.root.ownerDocument;
+    }
+
+    get checkingAccess() {
+        return `Checking access through ${this.institution}`;
+    }
+
+    get waitingForAccess() {
+        return `Waiting for ${this.institution}…`;
+    }
+
+    private display(text: string) {
+        const name = this.institution;
+        const subject = name === LIBRARY_FALLBACK_NAME ? 'Your institution' : name;
+        switch (text) {
+            case 'Institution': return subject;
+            case 'Institution not tried': return `${subject} not tried`;
+            case 'Institution unavailable': return `${subject} unavailable`;
+            case 'Institution busy': return `${subject} busy`;
+            case 'Institution link disabled': return `Link to ${name} disabled`;
+            case 'No institution link for this publisher': return `No link through ${name} for this publisher`;
+            case 'Publisher unavailable through institution': return `Publisher unavailable through ${name}`;
+            default: return text;
+        }
+    }
+
     open() {
         return !!this.doc.defaultView && !this.doc.defaultView.closed;
     }
 
     checking() {
         this.refreshReview = undefined;
+        this.notice.textContent = '';
         this.detail.className = '';
         this.title.textContent = 'Checking for missing PDFs…';
         this.detail.textContent = '';
@@ -98,9 +135,6 @@ export class SelectionView {
             if (!await reveal(paper)) {
                 link.disabled = true;
                 link.textContent = 'Could not show in Zotero';
-            } else if (link.isConnected) {
-                // Keep the search available without covering the highlighted row.
-                this.doc.defaultView?.minimize?.();
             }
         });
         link.className = 'reveal';
@@ -119,13 +153,13 @@ export class SelectionView {
         if (box) row.append(box);
         row.append(description);
         if (paper.outcome) {
-            const status = this.node('strong', paper.outcome);
+            const status = this.node('strong', this.display(paper.outcome));
             if (paper.outcome === 'Saved') status.className = 'saved';
             const result = this.node('div');
             result.className = 'outcome';
             result.append(status);
             const source = paper.source ?? (paper.outcome === 'Stopped' || paper.outcome === 'Institution not tried' || paper.outcome === 'Daily limit reached' ? paper.freeResult : undefined);
-            if (source) result.append(this.node('small', source));
+            if (source) result.append(this.node('small', this.display(source)));
             row.append(result);
         }
         return row;
@@ -178,7 +212,12 @@ export class SelectionView {
     }
 
     async review({ papers, skipped, skippedItems, canRetry }: Discovery, remaining: () => number | null, retry: () => void,
-        start: (chosen: Paper[]) => void, access: ReviewAccess = {}) {
+        start: (chosen: Paper[]) => void, access: ReviewAccess = {}, restore?: ReadonlySet<Paper>) {
+        if (restore) {
+            this.endProgress();
+            this.footer.replaceChildren();
+            this.notice.textContent = 'Could not open the PDF window. Your selection is unchanged. Try again.';
+        }
         const size = papers.length;
         const skippedCount = [...skipped.values()].reduce((sum, n) => sum + n, 0);
         const reasons = [...skipped].map(([reason, n]) => `${reason} (${n})`).join(' · ');
@@ -265,7 +304,7 @@ export class SelectionView {
             }
             const box = this.node('input');
             box.type = 'checkbox';
-            box.checked = paper.review?.checked ?? true;
+            box.checked = restore?.has(paper) ?? paper.review?.checked ?? true;
             box.addEventListener('change', update);
             boxes.push(box);
             this.body.append(this.row(paper, box));
@@ -277,9 +316,14 @@ export class SelectionView {
         all.focus();
     }
 
-    working(papers: Paper[]) {
+    // Capture the name when retrieval takes its route, after any window change.
+    beginRetrieval() {
         this.institution = this.institutionName()?.trim() || LIBRARY_FALLBACK_NAME;
+    }
+
+    working(papers: Paper[]) {
         this.refreshReview = undefined;
+        this.notice.textContent = '';
         this.detail.className = 'current-paper';
         this.detail.textContent = '';
         this.root.setAttribute('data-running', 'true');
@@ -350,7 +394,7 @@ export class SelectionView {
         if (this.stop) this.stop.disabled = true;
     }
 
-    results(papers: Paper[], saved: number) {
+    private endProgress() {
         this.panel();
         this.progress.hidden = true;
         this.progress.replaceChildren();
@@ -359,6 +403,10 @@ export class SelectionView {
         this.detail.className = '';
         this.root.removeAttribute('data-running');
         this.notice.textContent = '';
+    }
+
+    results(papers: Paper[], saved: number) {
+        this.endProgress();
         const single = papers.length === 1;
         const counts = new Map<string, number>();
         for (const { outcome } of papers) {
@@ -366,21 +414,29 @@ export class SelectionView {
         }
         const outcome = papers[0]?.outcome;
         this.title.textContent = single ? outcome === 'Saved' ? 'PDF saved' : outcome === 'Stopped' ? 'Search stopped'
-            : outcome === attached ? 'PDF already attached' : outcome ?? 'Search finished'
+            : outcome === attached ? 'PDF already attached' : this.display(outcome ?? 'Search finished')
             : `${saved} of ${papers.length} PDFs saved`;
         const hints: string[] = [];
         if (!single && counts.size && !(counts.size === 1 && counts.has('Stopped'))) {
             const labels: Record<string, string> = {
                 'No PDF found': 'not found', 'Download blocked': 'blocked', 'Daily limit reached': 'reached the daily limit',
                 'Sign-in needed': 'awaiting sign-in', 'Search failed': 'failed', 'Could not save PDF': 'could not be saved',
+                'Publisher unavailable through institution': 'without publisher access',
+                'No institution link for this publisher': 'without a publisher link',
+                'No DOI or article link': 'without a DOI or article link', 'Could not check item': 'could not be checked',
+                'Link did not lead to the paper': 'with an incorrect article link',
                 'DOI lookup failed': 'with a DOI lookup error', 'Sign-in timed out': 'with a sign-in timeout',
             };
-            const summary = [...counts].map(([reason, n]) => `${n} ${labels[reason] ?? reason.toLowerCase()}`);
+            const summary = [...counts].map(([reason, n]) => {
+                if (labels[reason]) return `${n} ${labels[reason]}`;
+                const label = this.display(reason);
+                return label === reason ? `${n} ${reason.toLowerCase()}` : `${label} (${n})`;
+            });
             hints.push(summary.join(' · ') + '.');
         }
         if (counts.has('Daily limit reached')) hints.push(`You can try ${this.institution} again tomorrow.`);
-        if (counts.has('Institution link disabled')) hints.push('Check your institution in Beaver Settings.');
-        if (counts.has('Sign-in timed out') || counts.has('Sign-in needed')) hints.push('Try again to sign in.');
+        if (counts.has('Institution link disabled')) hints.push(`Check the link to ${this.institution} in Beaver Settings.`);
+        if (counts.has('Sign-in timed out') || counts.has('Sign-in needed')) hints.push(`Sign in to ${this.institution} on your next attempt.`);
         this.detail.textContent = hints.join(' ');
         if (this.connect && papers.some(p => p.outcome !== 'Saved' && p.outcome !== attached)) {
             this.detail.append(' ', this.connectButton(this.connect));
@@ -403,9 +459,10 @@ export class SelectionView {
         this.body.scrollTop = 0;
         const done = this.button('Done', this.close, true);
         const retry = this.retry;
-        const eligible = papers.filter(p => p.outcome !== 'Saved' && p.outcome !== attached && p.outcome !== 'No longer available');
+        const eligible = papers.filter(p => p.outcome && retryable.has(p.outcome));
+        const retryLabel = this.intent === 'single' ? 'Try again' : `Review retries (${eligible.length})`;
         this.footer.replaceChildren(...(retry && eligible.length
-            ? [this.button(`Try again (${eligible.length})`, () => retry(eligible))] : []), done);
+            ? [this.button(retryLabel, () => retry(eligible))] : []), done);
         done.focus();
     }
 }

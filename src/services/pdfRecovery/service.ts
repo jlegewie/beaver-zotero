@@ -152,12 +152,16 @@ export type PdfRecoveryFetchResult =
     /** The item is gone, or its library may no longer be written. */
     | { status: 'unavailable' };
 
+export type PageCheck = string | { attachmentKey: string } | { reason: 'no_page' | 'lookup_failed' } | null;
+
+type FetchRoute = 'publisher' | 'institution' | 'network';
+
 export interface CardWindow {
     signal: AbortSignal;
     update(snapshot: PdfRecoveryJobSnapshot): void;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
     libraryTurn(run: () => Promise<void>): Promise<void>;
-    result(item: PdfRecoveryItemRef, result: PdfRecoveryFetchResult): void;
+    result(item: PdfRecoveryItemRef, result: PdfRecoveryFetchResult, route?: FetchRoute): void;
 }
 
 export interface PdfRecoveryDeps {
@@ -167,7 +171,7 @@ export interface PdfRecoveryDeps {
     /** The account generation; a job ends when it changes. */
     generation(): number | undefined;
     /** The page the user passes the check on, for an item: its `pageUrl`, else its DOI link or URL. */
-    checkUrl(item: PdfRecoveryJobItem): Promise<string | { attachmentKey: string } | null>;
+    checkUrl(item: PdfRecoveryJobItem): Promise<PageCheck>;
     beginCheck?(item: PdfRecoveryJobItem): void;
     libraryLimited?(item: PdfRecoveryJobItem): void;
     openCheck(url: string, site: PdfRecoverySite): CheckWindow;
@@ -601,7 +605,10 @@ export class InstancePdfRecovery {
             return;
         }
         if (!library?.connected() || !this.deps.fetchLibrary) {
-            for (const entry of waiting()) this.setItem(job, entry, 'failed');
+            for (const entry of waiting()) {
+                job.ui?.result(entry, { status: 'failed', reason: 'institution_unavailable', challenged: false });
+                this.setItem(job, entry, 'failed');
+            }
             return;
         }
         const fetchLibrary = this.deps.fetchLibrary;
@@ -655,15 +662,7 @@ export class InstancePdfRecovery {
                         const url = await this.deps.checkUrl(entry);
                         if (!this.current(job) || version !== library.connectionVersion) return;
                         if (entry.state !== 'waiting') continue;
-                        if (url && typeof url !== 'string') {
-                            entry.attachmentKey = url.attachmentKey;
-                            this.setItem(job, entry, 'added');
-                            continue;
-                        }
-                        if (!url) {
-                            this.fail(job, entry);
-                            continue;
-                        }
+                        if (!this.pageReady(job, entry, url)) continue;
                         if (limited()) {
                             this.deps.libraryLimited?.(entry);
                             job.ui?.result(entry, { status: 'failed', reason: 'library_limit', challenged: false });
@@ -679,7 +678,7 @@ export class InstancePdfRecovery {
                         window.keepOpen();
                         this.setItem(job, entry, 'downloading');
                         const currentWindow = window;
-                        const result = await this.fetchPaper(job, entry, signal => fetchLibrary(entry, signal, { window: currentWindow }), window);
+                        const result = await this.fetchPaper(job, entry, 'institution', signal => fetchLibrary(entry, signal, { window: currentWindow }), window);
                         if (!this.current(job)) return;
                         if (result.status === 'added') {
                             entry.attachmentKey = result.attachmentKey;
@@ -722,7 +721,7 @@ export class InstancePdfRecovery {
             if (!this.current(job)) return;
             if (entry.state !== 'waiting') continue;
             this.setItem(job, entry, 'downloading');
-            const result = await this.fetchPaper(job, entry, signal => this.deps.fetch(entry, null, signal));
+            const result = await this.fetchPaper(job, entry, 'network', signal => this.deps.fetch(entry, null, signal));
             if (!this.current(job)) return;
             if (result.status === 'added') {
                 entry.attachmentKey = result.attachmentKey;
@@ -820,16 +819,7 @@ export class InstancePdfRecovery {
                     const url = await this.deps.checkUrl(entry);
                     if (!this.current(job)) break;
                     if (entry.state !== 'waiting') continue;
-                    if (url && typeof url !== 'string') {
-                        entry.attachmentKey = url.attachmentKey;
-                        this.setItem(job, entry, 'added');
-                        continue;
-                    }
-                    if (!url) {
-                        // Deleted, its library left the scope, or it has no page.
-                        this.fail(job, entry);
-                        continue;
-                    }
+                    if (!this.pageReady(job, entry, url)) continue;
                     this.deps.beginCheck?.(entry);
                     // A window that downloads loads each paper's page itself.
                     // It opens on the first paper's page, so the viewer's own
@@ -923,7 +913,7 @@ export class InstancePdfRecovery {
         const host = site.host;
         this.setItem(job, entry, 'downloading');
         return this.probe(site, async () => {
-            const result = await this.fetchPaper(job, entry, signal =>
+            const result = await this.fetchPaper(job, entry, 'publisher', signal =>
                 this.deps.fetch(entry, site, signal, window ? { window } : undefined), window);
             if (!window && result.status === 'added' && result.downloaded) this.openUntil.set(host, this.deps.now() + SITE_OPEN_MS);
             return result;
@@ -933,6 +923,7 @@ export class InstancePdfRecovery {
     private async fetchPaper(
         job: Job,
         entry: PdfRecoveryItemSnapshot,
+        route: FetchRoute,
         fetch: (signal: AbortSignal) => Promise<PdfRecoveryFetchResult>,
         window?: PageWindow,
     ): Promise<PdfRecoveryFetchResult> {
@@ -948,7 +939,7 @@ export class InstancePdfRecovery {
                 entry.attachmentKey = result.attachmentKey;
                 this.setItem(job, entry, 'added');
             }
-            if (downloading(entry) || (entry.state === 'added' && result.status === 'added')) job.ui?.result(entry, result);
+            if (downloading(entry) || (entry.state === 'added' && result.status === 'added')) job.ui?.result(entry, result, route);
             return downloading(entry) ? result : { status: 'unavailable' };
         } finally {
             window?.signal.removeEventListener('abort', stop);
@@ -972,6 +963,22 @@ export class InstancePdfRecovery {
             return false;
         }
         return true;
+    }
+
+    /** Resolve the local item check before opening either kind of browser. */
+    private pageReady(job: Job, entry: PdfRecoveryItemSnapshot, page: PageCheck): page is string {
+        if (typeof page === 'string') return true;
+        if (page && 'attachmentKey' in page) {
+            entry.attachmentKey = page.attachmentKey;
+            this.setItem(job, entry, 'added');
+        } else if (page === null) {
+            job.ui?.result(entry, { status: 'unavailable' });
+            this.setItem(job, entry, 'failed');
+        } else {
+            job.ui?.result(entry, { status: 'failed', reason: page.reason, challenged: false });
+            this.fail(job, entry);
+        }
+        return false;
     }
 
     /**

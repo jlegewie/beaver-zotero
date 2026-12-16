@@ -47,7 +47,7 @@ function fakeWindow() {
         document: {
             title: '',
             documentElement: node(),
-            getElementById: (id: string) => (nodes[id] ??= node()),
+            getElementById: (id: string) => (nodes[id] ??= { ...node(), replaceWith: (other: any) => { nodes[id] = other; } }),
             createElementNS: () => node(),
             createXULElement: () => (win.browser = {
                 setAttribute: vi.fn(), remove: vi.fn(),
@@ -58,8 +58,12 @@ function fakeWindow() {
             }),
         },
         addEventListener: (type: string, listener: (event: any) => void) => (listeners[type] ??= []).push(listener),
+        removeEventListener: (type: string, listener: (event: any) => void) => {
+            listeners[type] = listeners[type].filter(l => l !== listener);
+        },
         close: vi.fn(() => { win.closed = true; }),
         focus: vi.fn(),
+        requestAnimationFrame: (fn: () => void) => fn(),
         fire: (type: string, href: string) => {
             for (const listener of [...(listeners[type] ?? [])]) listener({ target: { location: { href } } });
         },
@@ -128,6 +132,103 @@ describe('LibraryPanel', () => {
         expect(win.browser).not.toBe(original);
         expect(win.browser.setAttribute).toHaveBeenCalledWith('usercontextid', '4000001');
         expect(await host.hold({ timeoutMs: 10_000 }).browser()).toBe(win.browser);
+    });
+
+    it('releases a report at the same coordinates, then pins a fresh isolated browser before work', async () => {
+        const host = panel();
+        const dismiss = vi.fn();
+        const opened = host.present(dismiss);
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await opened;
+        host.clearPage();
+        const section = { scrollTop: 57 };
+        const root = win.document.getElementById('pdf-selection');
+        root.querySelector = () => section;
+        Object.assign(win, { innerWidth: 612, innerHeight: 427, screenX: 125, screenY: 55 });
+        const loose = fakeWindow();
+        const pinned = fakeWindow();
+        const open = (globalThis as any).Services.ww.openWindow;
+        open.mockReturnValueOnce(loose).mockReturnValueOnce(pinned);
+        const reveal = host.setPinned(false);
+        expect(open.mock.calls[1][3]).toContain('width=612,height=427,left=125,top=55');
+        expect(open.mock.calls[1][3]).not.toContain('alwaysontop');
+        loose.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await reveal;
+        expect(loose.document.getElementById('pdf-selection')).toBe(root);
+        expect(section.scrollTop).toBe(57);
+        expect(win.closed).toBe(true);
+        expect(loose.browser).toBeUndefined();
+        await host.setPinned(false);
+        expect(open).toHaveBeenCalledTimes(2);
+        const start = host.setPinned(true);
+        expect(open.mock.calls[2][3]).toContain('alwaysontop');
+        pinned.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await start;
+        expect(pinned.browser.setAttribute).toHaveBeenCalledWith('usercontextid', '4000001');
+        expect(loose.closed).toBe(true);
+        expect(dismiss).not.toHaveBeenCalled();
+        host.close();
+        expect(dismiss).toHaveBeenCalledOnce();
+    });
+
+    it('stops a stalled pin immediately, ignores a late load and lets the next search open', async () => {
+        const host = panel();
+        const opened = host.present(vi.fn());
+        const url = 'chrome://beaver/content/libraryWindow.xhtml';
+        win.fire('load', url);
+        await opened;
+        win.document.getElementById('pdf-selection').querySelector = () => ({ scrollTop: 0 });
+        const loose = fakeWindow();
+        const stalled = fakeWindow();
+        const open = (globalThis as any).Services.ww.openWindow;
+        open.mockReturnValueOnce(loose).mockReturnValueOnce(stalled);
+        const reveal = host.setPinned(false);
+        loose.fire('load', url);
+        await reveal;
+
+        const controller = new AbortController();
+        const pin = host.setPinned(true, controller.signal);
+        const timer = timeouts.length;
+        controller.abort();
+        await expect(pin).resolves.toBe(false);
+        expect(cleared.has(timer)).toBe(true);
+        expect(stalled.closed).toBe(true);
+        stalled.fire('load', url);
+        expect(stalled.browser).toBeUndefined();
+        expect(loose.closed).toBe(false);
+        expect(await host.present(vi.fn())).toBe(loose.document);
+    });
+
+    it('closes a pending replacement if the report is dismissed before load', async () => {
+        const host = panel();
+        const dismiss = vi.fn();
+        const opened = host.present(dismiss);
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await opened;
+        const loose = fakeWindow();
+        (globalThis as any).Services.ww.openWindow.mockReturnValueOnce(loose);
+        const reveal = host.setPinned(false);
+        win.fire('unload', 'chrome://beaver/content/libraryWindow.xhtml');
+        await expect(reveal).resolves.toBe(false);
+        expect(loose.closed).toBe(true);
+        expect(dismiss).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the original report usable if its replacement never loads', async () => {
+        const host = panel();
+        const opened = host.present(vi.fn());
+        win.fire('load', 'chrome://beaver/content/libraryWindow.xhtml');
+        await opened;
+        const loose = fakeWindow();
+        (globalThis as any).Services.ww.openWindow.mockReturnValueOnce(loose);
+        const reveal = host.setPinned(false);
+        loose.fire('unload', 'about:blank');
+        expect(cleared.has(timeouts.length)).toBe(false);
+        expect(delays.at(-1)).toBeGreaterThan(5000);
+        timeouts.at(-1)!();
+        expect(await reveal).toBe(false);
+        expect(loose.closed).toBe(true);
+        expect(await host.present(vi.fn())).toBe(win.document);
     });
 
     it('sets the window up once its own document loads, not ending the hold when the blank one unloads', async () => {

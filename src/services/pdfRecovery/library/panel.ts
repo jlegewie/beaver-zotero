@@ -108,11 +108,14 @@ export class LibraryPanel {
 
     private onDismiss?: () => void;
     private showingPublisher = false;
+    private pinned = true;
+    private moving?: Promise<void>;
 
     constructor(private readonly deps: LibraryPanelDeps) {}
 
     /** A selection owns the window through review and results, across browser holds. */
     async present(onDismiss: () => void): Promise<Document | null> {
+        if (this.moving) await this.moving;
         if (this.onDismiss) {
             const root = this.win?.document.getElementById('pdf-selection');
             if (root?.hasAttribute('data-running')) {
@@ -535,6 +538,93 @@ export class LibraryPanel {
         return element;
     }
 
+    private watchWindow(win: any) {
+        // The window's own document unloading is its closing; the blank document it opens with unloads first.
+        win.addEventListener('unload', (event: any) => {
+            if (String(event?.target?.location?.href ?? event?.target?.URL ?? '').startsWith('about:blank')) return;
+            if (this.win !== win) return;
+            this.gone(this.closingByBeaver ? 'beaver' : 'user');
+        });
+    }
+
+    /** Gecko fixes the native floating level at window creation. Move only the
+     * trusted checklist/report, never an active browser or sign-in session. */
+    async setPinned(pinned: boolean, signal?: AbortSignal): Promise<boolean> {
+        if (this.moving) await this.moving;
+        if (signal?.aborted) return false;
+        const old = this.win;
+        if (!old || old.closed || !this.onDismiss || this.current || this.showingPublisher) return false;
+        const root = old.document.getElementById('pdf-selection');
+        if (this.pinned !== pinned) {
+            this.moving = this.moveSelection(old, root, pinned, signal)
+                .catch(() => {
+                    if (!old.closed) logger('libraryPanel: could not change the PDF window level', 2);
+                })
+                .finally(() => { this.moving = undefined; });
+            await this.moving;
+        }
+        if (!this.win || this.win.closed || this.pinned !== pinned || (pinned && !this.ready)) return false;
+        if (!pinned && this.win === old && !root.hasAttribute('data-running')) this.activate(Zotero.getMainWindow());
+        return true;
+    }
+
+    private async moveSelection(old: any, root: HTMLElement, pinned: boolean, signal?: AbortSignal) {
+        if (!pinned && root.hasAttribute('data-running')) return;
+        const level = pinned ? ',alwaysontop' : '';
+        const features = `chrome,dialog=no,resizable${level},width=${old.innerWidth},height=${old.innerHeight},left=${old.screenX},top=${old.screenY}`;
+        const next = (Services.ww as any).openWindow(null, WINDOW_URL, '_blank', features, null);
+        try {
+            const loaded = await new Promise<boolean>(resolve => {
+                // A window closed during about:blank may never send load or unload.
+                const cancel = () => finish(false);
+                const ready = () => finish(true);
+                const closed = (event: any) => {
+                    if ((event.target?.location?.href ?? event.target?.URL) !== 'about:blank' || next.closed) cancel();
+                };
+                const timeout = this.timers.setTimeout(cancel, 20_000);
+                const finish = (success: boolean) => {
+                    this.timers.clearTimeout(timeout);
+                    old.removeEventListener('unload', closed);
+                    next.removeEventListener('unload', closed);
+                    next.removeEventListener('load', ready);
+                    signal?.removeEventListener('abort', cancel);
+                    resolve(success);
+                };
+                old.addEventListener('unload', closed, { once: true });
+                next.addEventListener('unload', closed);
+                next.addEventListener('load', ready);
+                signal?.addEventListener('abort', cancel);
+                if (signal?.aborted) cancel();
+            });
+            if (!loaded || signal?.aborted || this.win !== old || old.closed || next.closed) return;
+            if (!pinned && root.hasAttribute('data-running')) return;
+            const doc = next.document;
+            const section = root.querySelector('section')!;
+            const scroll = section.scrollTop;
+            doc.documentElement.setAttribute('data-selection', 'panel');
+            doc.title = old.document.title;
+            this.clearPage();
+            if (pinned) this.ready = Promise.resolve(this.createBrowser(doc));
+            doc.getElementById('pdf-selection').replaceWith(root);
+            section.scrollTop = scroll;
+            this.win = next;
+            this.pinned = pinned;
+            this.watchWindow(next);
+            old.close();
+            if (pinned) {
+                this.activate();
+            } else {
+                // On macOS the new window can take focus after its load event.
+                const owner = this.onDismiss;
+                next.requestAnimationFrame(() => next.requestAnimationFrame(() => {
+                    if (this.win === next && this.onDismiss === owner && !root.hasAttribute('data-running')) this.activate(Zotero.getMainWindow());
+                }));
+            }
+        } finally {
+            if (this.win !== next && !next.closed) next.close();
+        }
+    }
+
     /** Open the window, or return the open one's browser. Settles with null if the window goes first. */
     private open(): Promise<any> {
         if (this.ready && this.win && !this.win.closed) return this.ready;
@@ -555,12 +645,7 @@ export class LibraryPanel {
             return Promise.resolve(null);
         }
         this.win = win;
-        // The window's own document unloading is its closing; the blank document it opens with unloads first.
-        win.addEventListener('unload', (event: any) => {
-            if (String(event?.target?.location?.href ?? event?.target?.URL ?? '').startsWith('about:blank')) return;
-            if (this.win !== win) return;
-            this.gone(this.closingByBeaver ? 'beaver' : 'user');
-        });
+        this.watchWindow(win);
         this.ready = new Promise<any>((resolve) => {
             this.abandonReady = () => resolve(null);
             win.addEventListener('load', () => {
@@ -589,6 +674,7 @@ export class LibraryPanel {
     private gone(by: 'user' | 'beaver'): void {
         if (!this.win) return;
         this.win = null;
+        this.pinned = true;
         this.element = null;
         this.ready = null;
         this.abandonReady?.();
@@ -622,8 +708,7 @@ export class LibraryPanel {
         next();
     }
 
-    private activate(): void {
-        const win = this.win;
+    private activate(win = this.win): void {
         if (!win || win.closed) return;
         try {
             const activate = (Zotero as any).Utilities?.Internal?.activate;

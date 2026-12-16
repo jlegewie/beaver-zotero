@@ -23,6 +23,7 @@ import { siteBrowserSource, storeFile, windowSiteBrowser } from './siteBrowserSo
 import {
     InstancePdfRecovery,
     PDF_RECOVERY_CHANGED_EVENT,
+    type PageCheck,
     type PdfRecoveryFetchResult,
     type PdfRecoveryItemRef,
     type PdfRecoveryJobItem,
@@ -35,7 +36,7 @@ import { pdfRecoverySite, type PdfRecoverySite } from './sites';
  * has a page. The attempt itself resolves the library link and records why
  * a publisher couldn't be reached.
  */
-async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Promise<string | { attachmentKey: string } | null> {
+async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Promise<PageCheck> {
     const assertAccess = pdfSaveAccessCheck(ref.libraryId);
     try {
         assertAccess();
@@ -50,9 +51,10 @@ async function checkUrl(ref: PdfRecoveryJobItem, pending?: PdfFetchHistory): Pro
         }
         if (!ref.pageUrl) await item.loadDataType('itemData');
         assertAccess();
-        return ref.pageUrl ?? itemPageUrl(item);
+        return ref.pageUrl || itemPageUrl(item) || { reason: 'no_page' };
     } catch {
-        return null;
+        try { assertAccess(); } catch { return null; }
+        return { reason: 'lookup_failed' };
     }
 }
 

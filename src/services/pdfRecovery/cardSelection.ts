@@ -49,11 +49,17 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
                     if (!entered) interrupted = 'Institution busy';
                     else if (library.connectionVersion !== version) interrupted = 'Institution unavailable';
                 },
-                result(item, result) {
-                    if (result.status === 'added' && result.created) outcomes.set(id(item), 'Saved');
-                    else if (result.status === 'failed' && !result.reason) {
-                        outcomes.set(id(item), result.challenged ? 'Publisher check needed' : 'No PDF found');
-                    } else outcomes.set(id(item), libraryResult(result));
+                result(item, result, route) {
+                    const outcome = result.status === 'added' && result.created ? 'Saved'
+                        : result.status === 'failed' && !result.reason
+                            ? result.challenged ? 'Publisher check needed' : 'No PDF found'
+                            : libraryResult(result);
+                    outcomes.set(id(item), outcome);
+                    if (outcome === 'Saved') {
+                        const paper = chosen.get(id(item))!;
+                        paper.source = route === 'network' ? 'Network'
+                            : route === 'institution' ? 'Institution' : 'Publisher or repository';
+                    }
                 },
                 update(snapshot) {
                     if (signal.aborted || !view.open()) return;
@@ -74,10 +80,11 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
                     if (!current) {
                         const waiting = entries.some(item => item.state === 'waiting' && item.siteHost !== LIBRARY_TARGET_ID);
                         return view.waiting(done, saved, snapshot.queued ? 'Waiting for another PDF search to finish…'
-                            : waiting ? 'Checking free sources' : 'Waiting for institution access…');
+                            : waiting ? 'Checking free sources' : view.waitingForAccess);
                     }
-                    const status = current.siteHost === LIBRARY_TARGET_ID ? 'Checking institution access'
-                        : `Checking ${pdfRecoverySite(current.siteHost)?.name ?? 'the publisher site'}`;
+                    const status = current.siteHost !== LIBRARY_TARGET_ID
+                        ? `Checking ${pdfRecoverySite(current.siteHost)?.name ?? 'the publisher site'}`
+                        : snapshot.checking ? view.checkingAccess : 'Checking network access';
                     view.advance(chosen.get(id(current))!, done, saved, !!snapshot.checking, status,
                         current.siteHost === LIBRARY_TARGET_ID ? entries.length : undefined);
                 },
@@ -91,8 +98,6 @@ export async function getCardPdfs(key: string, items: PdfRecoveryJobItem[], reco
                 else if (entry.state === 'added') {
                     paper.attachmentKey = entry.attachmentKey;
                     paper.outcome = outcome === 'Saved' ? 'Saved' : attached;
-                    if (paper.outcome === 'Saved') paper.source = entry.siteHost === LIBRARY_TARGET_ID
-                        ? library.kind() === 'vpn' ? 'Network' : 'Institution' : 'Publisher or repository';
                 } else if (entry.state === 'failed') paper.outcome = outcome ?? 'Search failed';
                 else if (signal.aborted || job?.phase === 'cancelled') paper.outcome = 'Stopped';
                 else if (entry.siteHost !== LIBRARY_TARGET_ID) paper.outcome = 'Publisher check incomplete';
