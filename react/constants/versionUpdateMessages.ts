@@ -734,14 +734,15 @@ const versionUpdateMessageList: VersionUpdateMessageConfig[] = [
         footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.31.0" target='_blank'>Full changelog</a>`,
     },
     {
-        version: "0.32.0-beta.1",
-        title: "Beta: Work in several chats at once",
+        version: "0.32.0",
+        title: "Work in several chats at once",
         featureList: [
             { title: "Up to four chats at a time", description: "Switch chats or close the window and responses keep running." },
             { title: "Status at a glance", description: "Chat history shows which chats are working, need you, or have new responses." },
             { title: "Notifications", description: "Get notified when a chat needs your input or a response is ready." },
         ],
         inPanel: true,
+        footer: `<a href="https://github.com/jlegewie/beaver-zotero/releases/tag/v0.32.0" target='_blank'>Full changelog</a>`,
     },
 ];
 
